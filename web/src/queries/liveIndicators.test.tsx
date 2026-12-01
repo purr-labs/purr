@@ -37,6 +37,7 @@ import { SessionList } from "../components/SessionList.tsx";
 import { useGroupStatusChecks, useGroupStatusSessions } from "../lib/groupStatus.ts";
 import { elsewhere } from "./snapshot.ts";
 import { authQuery, useAuthMutation } from "./auth.ts";
+import { usageKey } from "./keys.ts";
 import { checksQuery } from "./checks.ts";
 import { projectChecks } from "./checksMutations.ts";
 import { commitChecksQuery, useCommitChecks } from "./commitChecks.ts";
@@ -179,6 +180,26 @@ describe("live indicators, authentication, checks, activity, and identity querie
       await secondWrite.catch(() => {});
     });
     expect(secondFn).not.toHaveBeenCalled();
+  });
+
+  it("invalidates usageKey when an auth mutation settles so Settings -> Privacy updates immediately", async () => {
+    await setAccountRevision("rev-1");
+    client.setQueryData(usageKey(), { enabled: true, reported: { identities: [] } });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const { result } = renderHook(
+      () =>
+        useAuthMutation(
+          async () => ({ ok: true }),
+          (previous) => previous,
+        ),
+      { wrapper },
+    );
+    await act(async () => {
+      await result.current.mutateAsync();
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: usageKey() });
   });
 
   it("does not publish a device result after the account changes", async () => {

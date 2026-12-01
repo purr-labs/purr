@@ -4,6 +4,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -29,10 +30,11 @@ import {
   updateComment,
 } from "../actions.ts";
 import {
+  draftUpkeep,
   flushActiveDrafts,
-  orphanedDraftKeys,
   parseDraftKey,
   resolveDrafts,
+  reviewBodyDraftKey,
   type ResolvedDraft,
 } from "../lib/drafts.ts";
 import {
@@ -47,8 +49,10 @@ import {
 import { commentSnippet, pendingComments, type PendingComment } from "../lib/threads.ts";
 import { eventBlockedReason } from "../lib/selfReview.ts";
 import { useReview, useSession } from "../queries.ts";
+import { ActivePrActingContext } from "../queries/acting.ts";
+import { prKey } from "../queries/keys.ts";
 import { useActingLogin } from "../queries/auth.ts";
-import { clearDrafts, toast, useUi } from "../store.ts";
+import { clearDraft, clearDrafts, recordDraftOwner, toast, useUi } from "../store.ts";
 import { Button, IconButton } from "../ui/Button/Button.tsx";
 import { Chip, Pill } from "../ui/Chip/Chip.tsx";
 import { Sheet } from "../ui/Sheet/Sheet.tsx";
@@ -586,15 +590,22 @@ export const ReviewBar = (): ReactNode => {
     if (open) flushActiveDrafts();
   }, [open]);
 
+  // The review shown is read under the acting answer's revision, so it is the
+  // acting identity's view: drafts are judged against it as that identity only.
+  const activeActing = useContext(ActivePrActingContext);
+  const actingUserId =
+    pr !== null && activeActing?.pr === prKey(pr) ? (activeActing.acting?.userId ?? null) : null;
   useEffect(() => {
-    const orphans = orphanedDraftKeys(drafts, review).filter((key) => {
+    const { orphaned, unowned } = draftUpkeep(drafts, draftMeta, review, actingUserId);
+    if (actingUserId !== null) recordDraftOwner(unowned, actingUserId);
+    const orphans = orphaned.filter((key) => {
       const parsed = parseDraftKey(key);
       if (parsed?.kind === "reply") return !isInflight(replyKey(parsed.threadId));
       if (parsed?.kind === "edit") return !isInflight(editCommentKey(parsed.commentId));
       return false;
     });
     if (orphans.length > 0) clearDrafts(orphans);
-  }, [drafts, review]);
+  }, [drafts, draftMeta, review, actingUserId]);
   /** WHICH event's submission is in flight — local state, since the registry's
    * per-PR submit key can't say which of the three buttons started it. Whether
    * one is in flight at all comes from the registry (below), which is what also
@@ -616,13 +627,6 @@ export const ReviewBar = (): ReactNode => {
   const mention = useMentionAutocomplete();
 
   /**
-   * The PR this drawer's body belongs to, pinned when an upload starts rather
-   * than resolved when it settles: `setReviewBody` would otherwise call
-   * `activePr()` late and write the body onto whichever PR happens to be
-   * active by then.
-   */
-  const bodyPr = useUi((state) => state.pr);
-  /**
    * The last body we persisted, so the settle replay below can skip a
    * write that would be a no-op.
    */
@@ -630,12 +634,17 @@ export const ReviewBar = (): ReactNode => {
   // This composer persists on blur, so a blur skipped because an upload was in
   // flight has to be replayed when that upload settles — including when the
   // drawer has since closed and unmounted the textarea. `onSettled` fires on
-  // every settle for exactly this reason.
+  // every settle for exactly this reason. The replay is bound to the PR and
+  // user the file was pasted under: once another user acts for the PR, the
+  // body is that earlier user's and is kept as their unsaved body instead of
+  // being written as the new one.
   const attach = useAttachmentPaste(mention.textareaRef, {
-    onSettled: (value) => {
-      if (!bodyPr || savedBody.current === value) return;
+    onSettled: (value, origin) => {
+      if (!origin.pr || savedBody.current === value) return;
       savedBody.current = value;
-      void setReviewBody(value, bodyPr);
+      void setReviewBody(value, origin.pr, origin.userId).then((attempted) => {
+        if (!attempted && savedBody.current === value) savedBody.current = null;
+      });
     },
   });
   const resolvedDrafts = useMemo(
@@ -686,6 +695,11 @@ export const ReviewBar = (): ReactNode => {
     );
   }
 
+  // The acting user's body that could not be saved earlier is what they last
+  // wrote, so it is shown in place of the saved one until it lands.
+  const savedPendingBody = review.pending?.body ?? "";
+  const bodyDraftKey = reviewBodyDraftKey(actingUserId);
+  const bodyDraft = drafts[bodyDraftKey];
   const pending = pendingComments(review.threads);
   const pendingCount = pending.length;
   const hasPending = review.pending !== null || pendingCount > 0;
@@ -755,8 +769,9 @@ export const ReviewBar = (): ReactNode => {
         <div className={reviewBarClasses.heldOutbox} aria-label="Held outbox comments">
           {review.heldOutbox.map((group, idx) => {
             const isLegacy = group.owner === null;
+            const adoptLogin = actingLogin ?? session?.viewerLogin ?? "me";
             const text = isLegacy
-              ? `${plural(group.count, "comment was", "comments were")} queued before purr's update — post ${group.count === 1 ? "it" : "them"} as @${actingLogin ?? "me"}, or discard`
+              ? `${plural(group.count, "comment was", "comments were")} queued before purr's update — post ${group.count === 1 ? "it" : "them"} as @${adoptLogin}, or discard`
               : `${plural(group.count, "comment", "comments")} queued as @${group.owner?.login} — sign in as @${group.owner?.login} to send ${group.count === 1 ? "it" : "them"}, or discard`;
             return (
               <div key={idx} className={reviewBarClasses.heldOutboxItem}>
@@ -768,7 +783,7 @@ export const ReviewBar = (): ReactNode => {
                       size="sm"
                       onClick={() => void adoptOutbox(group.entryIds, pr ?? undefined)}
                     >
-                      Post as @{actingLogin ?? "me"}
+                      Post as @{adoptLogin}
                     </Button>
                   )}
                   <Button
@@ -812,7 +827,7 @@ export const ReviewBar = (): ReactNode => {
       )}
       <MarkdownEditor
         placeholder="Overall comment…"
-        defaultValue={review.pending?.body ?? ""}
+        defaultValue={bodyDraft ?? savedPendingBody}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -827,10 +842,13 @@ export const ReviewBar = (): ReactNode => {
             attach.noteValue(value);
             return;
           }
-          // `change`-event semantics: only post when the value actually changed.
-          if (value !== (review.pending?.body ?? "")) {
+          // `change`-event semantics: only post when the value differs from
+          // the saved body. Back to the saved body, an unsaved one is moot.
+          if (value !== savedPendingBody) {
             savedBody.current = value;
-            void setReviewBody(value, bodyPr ?? undefined);
+            void setReviewBody(value, pr ?? undefined);
+          } else if (bodyDraft !== undefined) {
+            clearDraft(bodyDraftKey);
           }
         }}
       />

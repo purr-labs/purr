@@ -51,6 +51,7 @@ import {
   handleLastReviewChanged,
   handleReviewChanged,
   handleStatusChanged,
+  handleAuthChanged,
   handlePrActing,
   handleReviewPublished,
   handleReviewRecordsUpdated,
@@ -838,6 +839,34 @@ describe("handleStatusChanged", () => {
     newClient();
     expect(handleStatusChanged("invalid json")).toBe(false);
     expect(handleStatusChanged("{}")).toBe(false);
+  });
+});
+
+describe("handleAuthChanged", () => {
+  it("re-reads the auth answer whichever modal is open", async () => {
+    const reads: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        reads.push(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        return Promise.resolve(
+          new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+        );
+      }),
+    );
+    const observer = new QueryObserver(queryClient, authQuery());
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await waitFor(() => expect(reads).toContain("/api/auth"));
+      reads.length = 0;
+      useUi.setState({ activeModal: null });
+      handleAuthChanged();
+      await waitFor(() => expect(reads).toContain("/api/auth"));
+    } finally {
+      unsubscribe();
+    }
   });
 });
 

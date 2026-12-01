@@ -5,15 +5,16 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useContext,
   useState,
   type CSSProperties,
   type ReactNode,
   type RefObject,
 } from "react";
-import type { PrRefPayload, SessionPayload } from "@purr/api-types";
+import type { AuthPayload, PrRefPayload, SessionPayload } from "@purr/api-types";
 import { LucideProvider } from "lucide-react";
 import { css } from "styled-system/css";
-import { Button } from "@/ui";
+import { Button, Text } from "@/ui";
 
 import {
   cycleContext,
@@ -70,6 +71,13 @@ import {
   IdentityConfirmBanner,
   IdentityConfirmDialog,
 } from "./components/IdentityConfirmNotice.tsx";
+import {
+  identityBannerActionsClass,
+  identityBannerClass,
+} from "./components/identityNoticeStyles.ts";
+import { ActivePrActingContext } from "./queries/acting.ts";
+import { servedByAnotherIdentity, useSignInScreen } from "./queries/auth.ts";
+import { useAccountRevision } from "./queries/account.ts";
 import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
 import { SignIn } from "./components/SignIn.tsx";
@@ -1298,6 +1306,33 @@ export const SessionLoadingView = ({
 };
 
 /**
+ * The default account's sign-in need while another identity can act: a notice
+ * in the identity banners' anatomy, whose action opens Settings, where the
+ * identity signs in again. It names the tab's identity only when another
+ * identity serves the PR on screen.
+ */
+const DefaultSignInNotice = ({ auth }: { auth: AuthPayload }): ReactNode => {
+  const login = auth.identities?.find((identity) => identity.status === "needs-sign-in")?.login;
+  const acting = useContext(ActivePrActingContext)?.acting;
+  const serving = servedByAnotherIdentity(acting, useAccountRevision()) ? acting?.login : null;
+  return (
+    <div role="status" className={identityBannerClass} data-default-sign-in="">
+      <Text as="span" size="caption">
+        {login === undefined
+          ? "purr's default account is signed out."
+          : `purr's default account @${login} is signed out.`}
+        {serving == null ? "" : ` This tab keeps working as @${serving}.`}
+      </Text>
+      <div className={identityBannerActionsClass}>
+        <Button size="sm" onClick={() => openExclusiveModal("settings")}>
+          Sign in
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+/**
  * The app, below the one observer of the active PR's revision its PR hooks
  * read and the one observation of every open tab's revision.
  */
@@ -1327,7 +1362,8 @@ const AppView = (): ReactNode => {
   const settled = usePrRoute();
   const session = useSession();
   const authQuery = useAuth();
-  const isSignedOut = authQuery.data?.state === "signed-out";
+  // The default account's sign-out replaces the view only when no other identity serves it.
+  const signInScreen = useSignInScreen(authQuery.data, session.error);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const viewport = useViewportWidth();
   // Budgeted before the pane so the two can't chase each other: the sidebar
@@ -1378,7 +1414,7 @@ const AppView = (): ReactNode => {
   useFileBoot();
   useDroppedScopeExit();
   useHashSync(settled);
-  useKeyboard(pr !== null && session.data !== undefined, isSignedOut);
+  useKeyboard(pr !== null && session.data !== undefined, signInScreen);
   useConversationFocus(inspectorRef);
   usePurrEvents();
   useSelectionOccurrences();
@@ -1415,7 +1451,7 @@ const AppView = (): ReactNode => {
   const panelId = "active-pr-panel";
   // The PR error view below: the open failed (a discarded answer is read again, not shown).
   const errorView =
-    !isSignedOut &&
+    !signInScreen &&
     activeCommit === null &&
     pr !== null &&
     session.data === undefined &&
@@ -1424,7 +1460,7 @@ const AppView = (): ReactNode => {
   // It is offering "Open as @x" (which holds the chip hint back).
   const openAsShown = errorView && offersOpenAs(session.error);
 
-  const content: ReactNode = isSignedOut ? (
+  const content: ReactNode = signInScreen ? (
     <SignIn />
   ) : activeCommit !== null ? (
     <CommitViewer
@@ -1580,6 +1616,9 @@ const AppView = (): ReactNode => {
     <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
       <Toolbar />
       <IdentityConfirmBanner />
+      {!signInScreen && authQuery.data?.state === "signed-out" && (
+        <DefaultSignInNotice auth={authQuery.data} />
+      )}
       <TabIdentityNotice openAsShown={openAsShown} />
       <SessionTelemetry />
       {content}

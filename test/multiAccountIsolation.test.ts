@@ -104,7 +104,7 @@ void test("removing the pinned identity resets only its sessions", async (t) => 
 void test("a signed-out pinned context swept on removal clears its PRs' per-PR state", async (t) => {
   const s = await start(t, "purr-iso-retire-signed-out-");
   const { gh, identities, controllers, hubotCtx, ref1 } = s;
-  // hubot is signed out first: its removal later moves no generation of its own.
+  // hubot is signed out first: its removal later makes no transition of its own.
   await moveHubot(s);
   assert.equal(hubotCtx.account.state().kind, "signed-out");
   for (const key of [refKey(ref1), refKey(ref2)]) {
@@ -116,7 +116,8 @@ void test("a signed-out pinned context swept on removal clears its PRs' per-PR s
   await gh.account.removeIdentity(hubot.userId);
   assert.ok(!identities.live().includes(hubotCtx), "the sweep retired hubot's context");
 
-  assert.equal(hubotCtx.account.generation(), hubotGeneration, "no generation move reset it");
+  // Retirement moves the generation without a transition: no account reset cleared them.
+  assert.equal(hubotCtx.account.generation(), hubotGeneration + 1);
   assert.deepEqual([...controllers.boundedAckTokens.keys()], [refKey(ref1)]);
   assert.deepEqual([...controllers.reviewRefreshFailing], [refKey(ref1)]);
 });
@@ -241,8 +242,13 @@ void test("a reset at a lower generation never revives an older reconcile", asyn
   const { gh, hubotCtx, root, base, head } = s;
   await moveDefault(gh, "bob");
   assert.equal(gh.account.generation(), 2);
-  // A session whose own account never moves: only the reconcile epoch can stop it.
-  const session = sessionFor(root, [base.oid, head.oid], emptyReviewState());
+  // A session bound to the default account: moving default resets its reconcile epoch, and a
+  // later reset on hubot at a lower generation must never revive the older reconcile.
+  const session = {
+    ...sessionFor(root, [base.oid, head.oid], emptyReviewState()),
+    account: gh.account,
+    deps: undefined,
+  };
   const asked = Promise.withResolvers<void>();
   const historyRead = Promise.withResolvers<boolean>();
   const reconcile = reconcileScopes(

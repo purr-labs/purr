@@ -387,10 +387,11 @@ void test("the only visible identity is a reach guess only after another was fou
     permissions: { [HUBOT]: "read" as const },
     pastInvolvementAsked: true,
   };
-  // mona could not see the repo: hubot is the only one shown to see it, octocat is not live.
+  // mona could not see the repo, but octocat is not live (never checked): must NOT claim a
+  // reach guess for hubot; falls through to step 8 default guess.
   assert.deepEqual(
     decide(inputOf({ ...base, candidates: [octocat(false), hubot(), mona()], notVisible: [MONA] })),
-    decided(HUBOT, 7, "reach"),
+    decided(OCTOCAT, 8, "default"),
   );
   // Nobody was found unable to see it: the default.
   assert.deepEqual(

@@ -31,7 +31,7 @@ import { VERSION } from "../src/version.ts";
 import {
   DISCLOSURE_VERSION,
   TERMINAL_NOTICE,
-  accountIdentity,
+  accountIdentities,
   formatTelemetryStatus,
   heartbeat,
   readUsage,
@@ -383,7 +383,7 @@ try {
   // print, or change the exit code. Commands that never sign in (`purr
   // telemetry`) send nothing: a report without a username is not one.
   const account = cli.account;
-  if (account) await heartbeat({ identity: () => accountIdentity(account) });
+  if (account) await heartbeat({ identities: () => accountIdentities(account) });
 } catch (error) {
   if (error instanceof GitError) {
     const detail = describeGitFailure(error.stderr);

@@ -240,8 +240,14 @@ export const statusAnswer = (
   });
 
 /** The session build's PR read of PR `number` at `headOid`, opened by `author`. */
-export const prReadAnswer = (number: number, headOid: string, author = "author"): string =>
+export const prReadAnswer = (
+  number: number,
+  headOid: string,
+  author = "author",
+  options?: { isPrivate?: boolean },
+): string =>
   rawPrResponse({
+    ...(options?.isPrivate !== undefined ? { isPrivate: options.isPrivate } : {}),
     id: `PR_smoke${number}`,
     number,
     title: `PR ${number}`,

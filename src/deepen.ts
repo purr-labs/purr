@@ -1147,7 +1147,12 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       const seen = job.owner;
       await job.ready;
       const consented = ensureOptions?.consented === true;
-      if (job.running) {
+      const canReplaceSignedOut =
+        consented &&
+        ensureOptions?.github !== undefined &&
+        job.github.account.state().kind === "signed-out" &&
+        ensureOptions.github.account.state().kind !== "signed-out";
+      if (job.running && !canReplaceSignedOut) {
         // An explicit Download now that lands on an ALREADY-RUNNING automatic
         // job is consent for the finishing fetch this job has not reached yet.
         // Dropped, that click did nothing at all: the job ran on to the size
@@ -1155,6 +1160,13 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
         // and ask twice.
         if (consented) job.consented = true;
         return payloadOf(dir, job);
+      }
+      if (job.running && canReplaceSignedOut) {
+        // The running job is stuck waiting on a signed-out account: drop its
+        // claim so the caller's signed-in client takes over below.
+        job.stopped = true;
+        job.running = false;
+        job.owner = {};
       }
       const shallowNow = exists(dir) && (await isShallow(dir));
       // Read before the claim, so the job opens with the commits already local.
@@ -1165,7 +1177,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
         if (consented) job.consented = true;
         return payloadOf(dir, job);
       }
-      if (job.owner !== seen) return payloadOf(dir, job);
+      if (!canReplaceSignedOut && job.owner !== seen) return payloadOf(dir, job);
       if (!shallowNow) {
         job.state = exists(dir) ? "full" : await observedState(dir);
         return payloadOf(dir, job);

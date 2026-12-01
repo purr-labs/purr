@@ -259,6 +259,11 @@ interface AnnotationsPagingEntry {
   paging: "loading" | "failed";
   /** The account whose drain fetched the page: only its change resets this entry. */
   account: CacheAccount;
+  /**
+   * Gives up the drain: the incomplete first page it owns leaves the shared
+   * cache and its readers are told, so the next reader fetches afresh.
+   */
+  abandon: () => void;
 }
 
 export const ANNOTATIONS_FAILURE_TTL_MS = 10_000;
@@ -316,7 +321,9 @@ export class AnnotationsCache {
 
   private forgetPagingOf(account: CacheAccount): void {
     for (const [commitKey, entry] of Object.entries(this.annotationsPaging)) {
-      if (entry.account === account) delete this.annotationsPaging[commitKey];
+      if (entry.account !== account) continue;
+      delete this.annotationsPaging[commitKey];
+      if (entry.paging === "loading") entry.abandon();
     }
   }
 
@@ -411,6 +418,14 @@ export class AnnotationsCache {
       fingerprint,
       paging: "loading",
       account,
+      // A reader served this page from the shared cache (another identity's,
+      // say) relies on this drain alone to finish it.
+      abandon: () => {
+        if (this.annotationsPaging[commitKey] === entry) delete this.annotationsPaging[commitKey];
+        if (this.cache.peek(key)?.value !== initial) return;
+        this.cache.delete(key);
+        onSettled?.();
+      },
     };
     this.resetPagingWith(account);
     this.annotationsPaging[commitKey] = entry;
@@ -426,8 +441,7 @@ export class AnnotationsCache {
       ) {
         return false;
       }
-      if (this.cache.peek(key)?.value === initial) this.cache.delete(key);
-      if (this.annotationsPaging[commitKey] === entry) delete this.annotationsPaging[commitKey];
+      entry.abandon();
       return true;
     };
 

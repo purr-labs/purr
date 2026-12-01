@@ -73,15 +73,22 @@ describe("deriveCourtForRow", () => {
     expect(verdict.side).toBe("reviewers");
   });
 
-  it("a team-only request never resolves to 'yours' — no membership lookup available (documented gap #3)", () => {
+  it("a team-only request resolves to 'yours' only when team:<owner>/<slug> is in you (never bare user 'core' or another org)", () => {
     const pr: CourtInputs = {
       ...BASE,
+      owner: "acme",
       reviewRequests: [{ team: "core", asCodeOwner: false }],
     };
-    // Even a viewer literally named "core" (an edge case, not a real team
-    // member) must not accidentally match the synthetic "team:core" token.
+    // A viewer literally named "core" or on another org's "core" team must not match.
     expect(deriveCourtForRow(pr, ["core"]).yours).toBe(false);
-    expect(deriveCourtForRow(pr, ["octo"]).yours).toBe(false);
+    expect(deriveCourtForRow(pr, ["octo", "team:other/core"]).yours).toBe(false);
+    // A member of acme/core matches, and non-members see @acme/core in the headline/why.
+    const nonMember = deriveCourtForRow(pr, ["octo"]);
+    expect(nonMember.headline).toBe("@acme/core's court");
+    expect(nonMember.why).toContain("Review requested from @acme/core; no review yet.");
+    const member = deriveCourtForRow(pr, ["octo", "team:acme/core"]);
+    expect(member.yours).toBe(true);
+    expect(member.headline).toBe("your court");
   });
 
   it("maps a closed (not merged) row to R2", () => {

@@ -42,6 +42,8 @@ void test("a 401 on the retry after a refresh keeps the session and its generati
     userId: "U_1",
     login: "user1",
   });
+  // The refreshed token is known as the same user's: adopting it needs no viewer check.
+  fingerprints.set(fingerprint("tok_rot_1"), { host: "github.com", userId: "U_1", login: "user1" });
 
   let refreshCount = 0;
   let viewerRecheckCount = 0;
@@ -195,6 +197,12 @@ void test("a persistent 401 after a refresh signs out without deleting", async (
   await secrets.set("github.com:U_1", serializeCredential(initialCred));
   settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
   fingerprints.set(fingerprint("tok_persist_1"), {
+    host: "github.com",
+    userId: "U_1",
+    login: "user1",
+  });
+  // The refreshed token is known as the same user's: adopting it needs no viewer check.
+  fingerprints.set(fingerprint("tok_persist_2"), {
     host: "github.com",
     userId: "U_1",
     login: "user1",
@@ -429,6 +437,12 @@ void test("a re-check that fails on the network re-arms on the next 401", async 
   };
   await secrets.set("github.com:U_1", serializeCredential(initialCred));
   fingerprints.set(fingerprint("tok_init"), {
+    host: "github.com",
+    userId: "U_1",
+    login: "user1",
+  });
+  // The refreshed token is known as the same user's: adopting it needs no viewer check.
+  fingerprints.set(fingerprint("tok_rotated"), {
     host: "github.com",
     userId: "U_1",
     login: "user1",

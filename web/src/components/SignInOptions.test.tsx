@@ -139,6 +139,25 @@ describe("SignInOptions", () => {
     expect(screen.queryByText(/Response discarded/)).toBeNull();
   });
 
+  it("another identity's keychain refusal offers Try again on the sign-in screen while the default has no error of its own", async () => {
+    await setAccountRevision("rev.1");
+    const posts: string[] = [];
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+      const urlStr =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      posts.push(urlStr);
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+    const warning = "hubot: keychain refused (test copy)";
+    renderOptions({ reason: "user", warning, keychainRetry: true });
+
+    expect(screen.getByText(warning)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(posts.some((url) => url.endsWith("/api/auth/keychain-retry"))).toBe(true);
+    });
+  });
+
   it("a Try again that is refused too shows the server's new copy in place", async () => {
     await setAccountRevision("rev.1");
     const refusedAgain = "refused again (test copy)";

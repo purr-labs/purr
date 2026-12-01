@@ -158,6 +158,8 @@ export function signInCopy(reason: "expired" | "refused"): string {
     : "purr's GitHub sign-in stopped working. Sign in again.";
 }
 
+export type RefreshOutcome = "refreshed" | "adopted";
+
 export function createAppCredential(options: {
   key: string;
   initial: AppCredential;
@@ -176,10 +178,18 @@ export function createAppCredential(options: {
   let isUnsaved = false;
   let lastSaveAttemptAt = 0;
   let lastRefreshFailure: { error: unknown; at: number } | null = null;
-  let flight: Promise<void> | null = null;
+  let flight: Promise<RefreshOutcome> | null = null;
   let saveFlight: Promise<void> | null = null;
   const retryMs = options.retryMs ?? RETRY_MS;
   const saveRetryMs = options.saveRetryMs ?? SAVE_RETRY_MS;
+
+  /** The pair this credential held before the current one, for `tokenExpired`. */
+  let superseded: AppCredential | null = null;
+
+  function replacePair(next: AppCredential): void {
+    if (pair && pair.accessToken !== next.accessToken) superseded = pair;
+    pair = next;
+  }
 
   function current(): string {
     if (!pair) throw new CredentialNeedsSignIn();
@@ -203,8 +213,25 @@ export function createAppCredential(options: {
       pair?.refreshToken && pair.expiresAt !== undefined && options.now() >= pair.expiresAt,
     );
   }
-  async function refreshPair(): Promise<void> {
-    await options.store.exclusive(async () => {
+  /**
+   * Whether `token`, a token this credential handed out, is past its expiry. A token older
+   * than the previous pair predates two refreshes and counts as expired.
+   */
+  function tokenExpired(token: string): boolean {
+    const held =
+      pair?.accessToken === token ? pair : superseded?.accessToken === token ? superseded : null;
+    if (!held) return true;
+    return held.expiresAt !== undefined && options.now() >= held.expiresAt;
+  }
+  /**
+   * How a refresh ended: `refreshed` when GitHub answered this credential's own refresh of the
+   * pair it held, `adopted` when the pair now held came from storage (another process wrote
+   * it, and the pair's owner is not known from this credential alone).
+   */
+  async function refreshPair(): Promise<RefreshOutcome> {
+    return await options.store.exclusive(async (): Promise<RefreshOutcome> => {
+      // Set once a stored pair replaced the held one: a refresh of it is not of our own pair.
+      let fromStore = false;
       if (!pair || !pair.refreshToken) throw new CredentialNeedsSignIn();
 
       let rawStored: string | null = null;
@@ -237,11 +264,12 @@ export function createAppCredential(options: {
           lastSaveAttemptAt = options.now();
         }
       } else if (stored.refreshToken !== baseline) {
-        pair = stored;
+        replacePair(stored);
         baseline = stored.refreshToken ?? null;
         isUnsaved = false;
+        fromStore = true;
         if (!expiresSoon()) {
-          return;
+          return "adopted";
         }
       } else if (isUnsaved) {
         try {
@@ -305,10 +333,10 @@ export function createAppCredential(options: {
           currentStored.refreshToken !== old.refreshToken &&
           currentStored.refreshToken !== baseline
         ) {
-          pair = currentStored;
+          replacePair(currentStored);
           baseline = currentStored.refreshToken ?? null;
           isUnsaved = false;
-          return;
+          return "adopted";
         }
         pair = null;
         isUnsaved = false;
@@ -355,7 +383,7 @@ export function createAppCredential(options: {
         clientId,
       };
       // Set pair = next before writing; a write failure keeps next in memory as unsaved.
-      pair = next;
+      replacePair(next);
       try {
         await options.store.set(options.key, serializeCredential(next));
         baseline = next.refreshToken ?? null;
@@ -364,6 +392,7 @@ export function createAppCredential(options: {
         isUnsaved = true;
         lastSaveAttemptAt = options.now();
       }
+      return fromStore ? "adopted" : "refreshed";
     });
   }
   async function retrySave(opts?: { force?: boolean }): Promise<void> {
@@ -383,7 +412,7 @@ export function createAppCredential(options: {
         }
         const stored = rawStored !== null ? parseStoredCredential(rawStored) : null;
         if (stored !== null && stored.refreshToken !== baseline) {
-          pair = stored;
+          replacePair(stored);
           baseline = stored.refreshToken ?? null;
           isUnsaved = false;
           return;
@@ -405,14 +434,15 @@ export function createAppCredential(options: {
       });
     return saveFlight;
   }
-  function refresh(): Promise<void> {
+  function refresh(): Promise<RefreshOutcome> {
     if (lastRefreshFailure !== null && options.now() - lastRefreshFailure.at < retryMs) {
       return Promise.reject(lastRefreshFailure.error);
     }
     if (!flight)
       flight = refreshPair()
-        .then(() => {
+        .then((outcome) => {
           lastRefreshFailure = null;
+          return outcome;
         })
         .catch((err: unknown) => {
           if (err instanceof CredentialNeedsSignIn) {
@@ -432,6 +462,7 @@ export function createAppCredential(options: {
     canRefresh,
     expiresSoon,
     expired,
+    tokenExpired,
     refresh,
     unsaved,
     retrySave,

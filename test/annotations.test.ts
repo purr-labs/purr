@@ -1947,6 +1947,53 @@ void test("annotations: a drain fetched by another account stops when that accou
   );
 });
 
+void test("annotations: a reader served another account's incomplete page is told when that account's drain is given up, and the next read fetches", async (t) => {
+  const defaultAccount = fakeAccount({ login: "alice", userId: "U_alice" });
+  const fetching = fakeAccount({ login: "carol", userId: "U_carol" });
+  const reader = fakeAccount({ login: "erin", userId: "U_erin" });
+  await Promise.all([defaultAccount.ready, fetching.ready, reader.ready]);
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const cache = createAnnotationsCache({ account: defaultAccount, scope });
+  const common = { sessionKey: "o/r#1", commit: "A", checks: [completedCheck("lint", "t1")] };
+  const drained = Promise.withResolvers<CommitAnnotations>();
+  let drainStarted = false;
+  let notified = 0;
+  const first = await cache.getAnnotations({
+    ...common,
+    account: fetching,
+    onSettled: () => notified++,
+    fetcher: async () => ({
+      ...emptyPayload("A", ["lint"]),
+      drain: () => {
+        drainStarted = true;
+        return drained.promise;
+      },
+    }),
+  });
+  assert.equal(first.loading, true);
+  await eventually(() => drainStarted, "the drain to start");
+
+  let readerFetches = 0;
+  const readerFetcher = async () => {
+    readerFetches++;
+    return emptyPayload("A", ["lint", "more"]);
+  };
+  const shared = await cache.getAnnotations({ ...common, account: reader, fetcher: readerFetcher });
+  assert.equal(shared.loading, true, "the incomplete page is shared");
+  assert.equal(readerFetches, 0);
+
+  await switchAway(fetching, "dave");
+  drained.resolve(emptyPayload("A", ["lint", "more"]));
+  await nextTick();
+  await nextTick();
+  assert.ok(notified >= 1, "readers of the incomplete page are told it is gone");
+
+  const again = await cache.getAnnotations({ ...common, account: reader, fetcher: readerFetcher });
+  assert.equal(readerFetches, 1, "the next reader fetches afresh");
+  assert.notEqual(again.loading, true);
+});
+
 interface SseEventRecord {
   name: string;
   data: unknown;

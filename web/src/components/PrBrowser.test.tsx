@@ -3505,11 +3505,11 @@ describe("PrBrowser identity list (merged answers)", () => {
     expect(client.getQueryData(authKey())).toBeUndefined();
   });
 
-  it("with hubot under 500 remaining, hubot's toggle tooltip says the automatic refresh is paused because of it", async () => {
+  it("with hubot under 500 remaining and octocat healthy, only hubot's toggle marks its automatic refresh paused", async () => {
     stubMerged(() =>
       merged(
         [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
-        [src("u-octo", { remaining: 300 }), src("u-hubot", { remaining: 120 })],
+        [src("u-octo", { remaining: 4000 }), src("u-hubot", { remaining: 120 })],
         { remote: { status: "ok", remaining: 120 } },
       ),
     );
@@ -3519,13 +3519,106 @@ describe("PrBrowser identity list (merged answers)", () => {
     expect(await screen.findByText(/automatic refresh is paused/)).toBeDefined();
     expect(hubotToggle().hasAttribute("data-paused")).toBe(true);
     fireEvent.mouseLeave(hubotToggle());
-    // Octocat's toggle names no pause: its remaining is not the merged one.
+    // Octocat's toggle names no pause: its budget is above 500.
     const octoToggle = identityRow()!.querySelector<HTMLElement>('[data-identity-user="u-octo"]')!;
     fireEvent.mouseEnter(octoToggle);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 600));
     });
     expect(screen.queryByText(/automatic refresh is paused/)).toBeNull();
+    expect(octoToggle.hasAttribute("data-paused")).toBe(false);
+  });
+
+  it("an identity refused by SSO while another answers: the notice names it and links to its authorization page", async () => {
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [
+          src("u-octo", { remaining: 4200 }),
+          src("u-hubot", {
+            status: "error",
+            code: "sso-required",
+            org: "acme",
+            url: "https://github.com/orgs/acme/sso?authorization_request=1",
+            message: "Authorize purr for acme's single sign-on.",
+          }),
+        ],
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(screen.getByText("Octo row")).toBeDefined());
+    const notice = await screen.findByRole("status");
+    expect(notice.hasAttribute("data-stale-sources-notice")).toBe(true);
+    const hubotRow = notice.querySelector<HTMLElement>('[data-stale-source="u-hubot"]')!;
+    expect(hubotRow.textContent).toContain("@hubot");
+    const link = within(hubotRow).getByRole("link", {
+      name: "Authorize purr for acme's single sign-on.",
+    });
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/orgs/acme/sso?authorization_request=1",
+    );
+  });
+
+  it("renders stale sources notice and per-row As staleness cue when a paused identity serves cached rows", async () => {
+    const lastGoodAt = new Date(Date.now() - 14 * 60_000).toISOString();
+    const resetAt = new Date(Date.now() + 20 * 60_000).toISOString();
+    stubMerged(() =>
+      merged(
+        [
+          row({ number: 1, title: "Octo row", as: ["u-octo"] }),
+          row({ number: 2, title: "Work cached row", as: ["u-hubot"] }),
+        ],
+        [
+          src("u-octo", { remaining: 4200 }),
+          src("u-hubot", { status: "budget", remaining: 320, lastGoodAt, resetAt }),
+        ],
+      ),
+    );
+    renderMerged({
+      ...twoAuth(),
+      identities: [
+        {
+          userId: "u-octo",
+          login: "octo",
+          source: "gh",
+          status: "active",
+          confirmed: true,
+          color: "purple",
+          label: null,
+        },
+        {
+          userId: "u-hubot",
+          login: "hubot",
+          source: "gh",
+          status: "available",
+          confirmed: true,
+          color: "teal",
+          label: "Work",
+        },
+      ],
+    });
+    await waitFor(() => expect(screen.getByText("Work cached row")).toBeDefined());
+    const notice = await screen.findByRole("status");
+    expect(notice.hasAttribute("data-stale-sources-notice")).toBe(true);
+    expect(notice.textContent).toContain("Work (@hubot)");
+    expect(notice.textContent).toContain("paused: low API budget");
+    expect(notice.textContent).toContain("showing results from");
+    expect(notice.textContent).toContain("resets in");
+
+    const staleTag = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-identity-tag][data-identity-user="u-hubot"]',
+      );
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(staleTag.hasAttribute("data-identity-stale")).toBe(true);
+    fireEvent.mouseEnter(staleTag);
+    expect(
+      await screen.findByText(
+        /Work \(@hubot\) — cached results from .* \(paused: low API budget\)/,
+      ),
+    ).toBeDefined();
   });
 
   it("a degraded source under 500 does not claim the pause", async () => {
@@ -3604,24 +3697,186 @@ describe("PrBrowser identity list (merged answers)", () => {
     expect(screen.queryByText(/of up to/)).toBeNull();
   });
 
-  it("All disables the Identity row, and the All page (no sources) has no As column", async () => {
-    stubMerged((url) =>
-      url.searchParams.get("filter") === "all"
-        ? okPayload([row({ number: 1, title: "Octo row" })])
-        : merged(
-            [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
-            [src("u-octo"), src("u-hubot")],
-          ),
+  it("All puts the Identity row in single-identity mode: All identities disabled, live pills switch All, Load loads & selects", async () => {
+    let hubotLive = false;
+    const { calls, posts } = stubMerged(
+      (url) => {
+        if (url.searchParams.get("filter") === "all") {
+          const picked = url.searchParams.get("identities");
+          if (picked === "u-hubot") {
+            return merged(
+              [row({ number: 2, title: "Hubot all row", as: ["u-hubot"] })],
+              [src("u-octo", { status: "unselected" }), src("u-hubot", { status: "ok" })],
+            );
+          }
+          return merged(
+            [row({ number: 1, title: "Octo all row", as: ["u-octo"] })],
+            [
+              src("u-octo", { status: "ok" }),
+              src("u-hubot", { status: hubotLive ? "unselected" : "not-live" }),
+            ],
+          );
+        }
+        return merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot")],
+        );
+      },
+      (path) => {
+        if (path === "/api/auth/identities/load") hubotLive = true;
+        return twoAuth();
+      },
     );
     renderMerged();
     await waitFor(() => expect(identityRow()).not.toBeNull());
-    expect(screen.getByRole("columnheader", { name: "As" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "All" }));
-    await waitFor(() => expect(toggle("All identities").hasAttribute("disabled")).toBe(true));
-    expect(hubotToggle().hasAttribute("disabled")).toBe(true);
-    await waitFor(() => expect(screen.queryByRole("columnheader", { name: "As" })).toBeNull());
-    fireEvent.mouseEnter(identityRow()!);
-    expect(await screen.findByText("The All filter reads as @octo only")).toBeDefined();
+
+    // All identities is disabled with tooltip; octo is highlighted; hubot shows Load.
+    await waitFor(() => expect(screen.getByText("Octo all row")).toBeDefined());
+    expect(toggle("All identities").hasAttribute("disabled")).toBe(true);
+    expect(identityRow()!.hasAttribute("data-single-identity-mode")).toBe(true);
+    const octoToggle = identityRow()!.querySelector<HTMLElement>('[data-identity-user="u-octo"]')!;
+    expect(octoToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(hubotToggle().hasAttribute("disabled")).toBe(false);
+    expect(hubotToggle().getAttribute("data-status")).toBe("not-live");
+
+    // Clicking Load on not-live hubot loads it and immediately switches All to hubot.
+    const loadBtn = within(identityRow()!).getByRole("button", { name: "Load @hubot" });
+    fireEvent.click(loadBtn);
+    await waitFor(() =>
+      expect(posts).toEqual([{ path: "/api/auth/identities/load", body: { userId: "u-hubot" } }]),
+    );
+    await waitFor(() => expect(screen.getByText("Hubot all row")).toBeDefined());
+    expect(calls.at(-1)).toContain("filter=all");
+    expect(calls.at(-1)).toContain("identities=u-hubot");
+    expect(hubotToggle().getAttribute("aria-pressed")).toBe("true");
+    expect(octoToggle.getAttribute("aria-pressed")).toBe("false");
+
+    // Clicking octo switches All back to octo without overwriting persisted browseIdentities.
+    fireEvent.click(octoToggle);
+    await waitFor(() => expect(calls.at(-1)).toContain("identities=u-octo"));
+    expect(readGlobal().browseIdentities).toEqual([]);
+  });
+
+  it("two stored identities and an answer without sources: no identity toggles are invented", async () => {
+    persistGlobal({ browseFilter: "all" });
+    stubMerged(() => okPayload([row({ number: 1, title: "Octo all row" })]));
+    renderMerged();
+    await waitFor(() => expect(screen.getByText("Octo all row")).toBeDefined());
+    // Only the empty placeholder that keeps the row's height; no toggle says anything.
+    expect(document.querySelector("[data-identity-row-slot]")).not.toBeNull();
+    await act(() => import("./multiIdentityUi.tsx"));
+    expect(identityRow()).toBeNull();
+  });
+
+  it("On All, an identity the server reports signed out is asked for but never shown as the selection", async () => {
+    persistGlobal({ browseFilter: "all" });
+    // Before hubot is asked for, nothing says it cannot act; asked for, its credential is refused
+    // and octo serves.
+    const { calls } = stubMerged((url) =>
+      merged(
+        [row({ number: 1, title: "Octo all row", as: ["u-octo"] })],
+        [
+          src("u-octo"),
+          src("u-hubot", {
+            status: url.searchParams.get("identities") === "u-hubot" ? "signed-out" : "unselected",
+          }),
+        ],
+      ),
+    );
+    // Settings' status for hubot says nothing about whether it can act; the server decides.
+    renderMerged(twoAuth({ identities: [octo, { ...hubot, status: "needs-sign-in" }] }));
+    await waitFor(() => expect(identityRow()).not.toBeNull());
+    fireEvent.click(hubotToggle());
+    await waitFor(() => expect(calls.at(-1)).toContain("identities=u-hubot"));
+    await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("signed-out"));
+    expect(hubotToggle().getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByText("Octo all row")).toBeDefined();
+    const octoToggle = identityRow()!.querySelector<HTMLElement>('[data-identity-user="u-octo"]')!;
+    await waitFor(() => expect(octoToggle.getAttribute("aria-pressed")).toBe("true"));
+  });
+
+  it("a first page that no longer lists an identity drops that identity's Load-more rows", async () => {
+    let hubotStored = true;
+    stubMerged((url) => {
+      if (url.searchParams.get("after") !== null) {
+        return merged(
+          [row({ number: 2, title: "Hubot private extra row", as: ["u-hubot"] })],
+          [src("u-octo"), src("u-hubot")],
+        );
+      }
+      const first = [row({ number: 1, title: "Octo row", as: ["u-octo"] })];
+      return hubotStored
+        ? merged(first, [src("u-octo"), src("u-hubot")], { total: 9, cursor: "c1" })
+        : okPayload(first);
+    });
+    const { client } = renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    await waitFor(() => expect(screen.getByText("Hubot private extra row")).toBeDefined());
+    hubotStored = false;
+    act(() => {
+      client.setQueryData(authKey(), makeAuth({ login: "octo", identities: [octo] }));
+    });
+    await act(() => client.invalidateQueries({ queryKey: browsePrefix }));
+    await waitFor(() => expect(screen.queryByText("Hubot private extra row")).toBeNull());
+    expect(screen.getByText("Octo row")).toBeDefined();
+  });
+
+  it("Refresh starts the list over: pages loaded before it are gone once it answers", async () => {
+    let firstPages = 0;
+    stubMerged((url) => {
+      if (url.searchParams.get("after") !== null) {
+        return merged(
+          [row({ number: 2, title: "Page two", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot")],
+        );
+      }
+      firstPages += 1;
+      return merged(
+        [row({ number: 1, title: `First page ${firstPages}`, as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot")],
+        { total: 9, cursor: "c1" },
+      );
+    });
+    renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.getByText("First page 2")).toBeDefined());
+    expect(screen.queryByText("Page two")).toBeNull();
+    expect(screen.getByRole("button", { name: "load more" })).toBeDefined();
+  });
+
+  it("an answer held only by the budget floor leaves Refresh usable, and it asks deliberately", async () => {
+    let paused = false;
+    const { calls } = stubMerged(() =>
+      paused
+        ? merged(
+            [row({ number: 1, title: "Cached row", as: ["u-octo", "u-hubot"] })],
+            [
+              src("u-octo", { status: "budget", remaining: 450 }),
+              src("u-hubot", { status: "budget", remaining: 450 }),
+            ],
+            { remote: { status: "budget", remaining: 450 } },
+          )
+        : merged(
+            [row({ number: 1, title: "Cached row", as: ["u-octo", "u-hubot"] })],
+            [src("u-octo"), src("u-hubot")],
+          ),
+    );
+    const { client } = renderMerged();
+    await screen.findByText("Cached row");
+    paused = true;
+    await act(() => client.invalidateQueries({ queryKey: browsePrefix }));
+    expect(calls.at(-1)).toContain("background=1");
+    await screen.findByText(/GitHub rate-limited/);
+    const refresh = screen.getByRole<HTMLButtonElement>("button", { name: "Refresh" });
+    await waitFor(() => expect(refresh.disabled).toBe(false));
+    const before = calls.length;
+    fireEvent.click(refresh);
+    await waitFor(() => expect(calls.length).toBe(before + 1));
+    expect(calls.at(-1)).not.toContain("background=1");
+    expect(screen.getByText("Cached row")).toBeDefined();
   });
 
   it("switching the identity filter resets Load-more pages, the cursor and the last good page", async () => {
@@ -3747,10 +4002,11 @@ describe("PrBrowser identity list (merged answers)", () => {
       () => answer,
     );
     renderMerged();
-    // The route answers without `you`: hubot came up signed out, so one identity can act.
+    // hubot came up signed out (`status: "needs-sign-in"`), while `you` still names both stored logins.
     answer = makeAuth({
       login: "octo",
       identities: [octo, { ...hubot, status: "needs-sign-in" as const }],
+      you: ["octo", "hubot"],
       warning: "The keychain refused",
       keychainRetry: true,
     });
@@ -3762,7 +4018,11 @@ describe("PrBrowser identity list (merged answers)", () => {
     dismissToast();
     cleanup();
 
-    answer = makeAuth({ login: "octo", identities: [octo, hubot] });
+    answer = makeAuth({
+      login: "octo",
+      identities: [octo, { ...hubot, status: "needs-sign-in" as const }],
+      you: ["octo", "hubot"],
+    });
     stubMerged(
       () =>
         merged(

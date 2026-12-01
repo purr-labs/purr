@@ -255,6 +255,11 @@ export interface PollerDeps {
    */
   ownedAtReset?: () => (key: string) => boolean;
   /**
+   * The PRs (by ref key) a pinned account's change resets, as `ownedAtReset` is for the default.
+   * Absent: a pinned account's change resets nothing here.
+   */
+  ownedAtPinnedReset?: (account: Account) => (key: string) => boolean;
+  /**
    * Reads merge-queue status for `refs` in one batch (async-merge spec §3.10).
    * Optional: when omitted, queue polling is skipped entirely.
    */

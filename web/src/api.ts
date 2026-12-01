@@ -166,6 +166,7 @@ const EXACT_PATH_KINDS: Record<string, AdoptionKind> = {
   "/api/auth/keychain-retry": "authMutation",
   "/api/auth/identities/activate": "authMutation",
   "/api/auth/identities/remove": "authMutation",
+  "/api/auth/identities/profile": "authMutation",
   "/api/auth/confirm": "authMutation",
 };
 

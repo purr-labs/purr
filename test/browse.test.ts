@@ -21,6 +21,7 @@ import {
   parseFilterParam,
   parseSortParam,
   parseStateParam,
+  type PrBrowseRequest,
   type PrBrowserDeps,
   type PrBrowseRemoteRequest,
 } from "../src/browse.ts";
@@ -705,4 +706,77 @@ void test("bare q= behaves like a first-page fetch and q searches ignore after="
   assert.equal(asked.length, 2);
   assert.equal(asked[1]?.text, "cache");
   assert.equal(asked[1]?.after, undefined);
+});
+
+void test("under the 500-point floor, automatic refresh is held back without reserving a point, and a deliberate read still goes out", async () => {
+  const clock = Date.parse("2026-09-02T00:00:00.000Z");
+  const budget = createGitHubBudget({ now: () => clock });
+  budget.record("graphql", { remaining: 450, resetAt: "2026-09-02T01:00:00.000Z" });
+  let calls = 0;
+  const browse = makeBrowse({
+    now: () => clock,
+    budget,
+    remote: async () => {
+      calls++;
+      return { rows: [], total: 0 };
+    },
+  });
+
+  const held = await browse({ ...REQUEST_BASE, scope: GLOBAL, background: true });
+  assert.equal(held.remote.status, "budget");
+  assert.equal(calls, 0);
+  assert.equal(budget.snapshot("graphql").remaining, 450, "nothing was reserved");
+
+  const deliberate = await browse({ ...REQUEST_BASE, scope: GLOBAL, after: "cursor" });
+  assert.equal(deliberate.remote.status, "ok");
+  assert.equal(calls, 1);
+});
+
+void test("a refusal made by the background floor is not served to a deliberate request for the same first page or text", async () => {
+  const clock = Date.parse("2026-09-02T00:00:00.000Z");
+  for (const q of [undefined, "needle"]) {
+    const budget = createGitHubBudget({ now: () => clock });
+    budget.record("graphql", { remaining: 450, resetAt: "2026-09-02T01:00:00.000Z" });
+    let calls = 0;
+    const browse = makeBrowse({
+      now: () => clock,
+      budget,
+      remote: async () => {
+        calls++;
+        return { rows: [], total: 0 };
+      },
+    });
+    const request: PrBrowseRequest = { ...REQUEST_BASE, scope: GLOBAL, ...(q ? { q } : {}) };
+    assert.equal((await browse({ ...request, background: true })).remote.status, "budget");
+    assert.equal(calls, 0);
+    assert.equal((await browse(request)).remote.status, "ok");
+    assert.equal(calls, 1);
+    assert.equal((await browse({ ...request, background: true })).remote.status, "ok");
+    assert.equal(calls, 1, "the successful answer stays shared");
+  }
+});
+
+void test("after the window resets, automatic refresh under the old count goes out again", async () => {
+  let clock = Date.parse("2026-09-02T00:00:00.000Z");
+  const budget = createGitHubBudget({ now: () => clock });
+  budget.record("graphql", { remaining: 450, resetAt: "2026-09-02T00:01:00.000Z" });
+  let calls = 0;
+  const browse = makeBrowse({
+    now: () => clock,
+    budget,
+    remote: async () => {
+      calls++;
+      return { rows: [], total: 0 };
+    },
+  });
+  assert.equal(
+    (await browse({ ...REQUEST_BASE, scope: GLOBAL, background: true })).remote.status,
+    "budget",
+  );
+  clock += 120_000;
+  assert.equal(
+    (await browse({ ...REQUEST_BASE, scope: GLOBAL, background: true })).remote.status,
+    "ok",
+  );
+  assert.equal(calls, 1);
 });

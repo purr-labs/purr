@@ -28,11 +28,10 @@ const payload = (over: Partial<UsagePayload> = {}): UsagePayload => ({
   noticeDue: true,
   payload: {
     installId: "(assigned on first send)",
-    login: "octocat",
-    host: "github.com",
     version: "0.2.0",
     os: "darwin",
     arch: "arm64",
+    identities: [{ provider: "github", host: "github.com", handle: "octocat", company: null }],
   },
   notice: "purr is free to use, including at work. … your GitHub username …",
   privacyUrl: PRIVACY_URL,

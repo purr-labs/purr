@@ -182,7 +182,10 @@ export const deriveReviewState = (input: DeriveReviewStateInput): ReviewStatePay
   const approvedBy = byState("APPROVED");
   const commentedBy = byState("COMMENTED");
   const dismissed = byState("DISMISSED");
-  const awaiting = byState("REQUESTED");
+  const requestedTeams = input.reviewRequests.flatMap((req) =>
+    req.slug ? [`team:${req.slug}`] : [],
+  );
+  const awaiting = [...new Set([...byState("REQUESTED"), ...requestedTeams])];
 
   const decision: ReviewDecision =
     changesRequestedBy.length > 0

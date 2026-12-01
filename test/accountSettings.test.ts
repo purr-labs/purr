@@ -18,6 +18,7 @@ const identity = (over: Partial<StoredIdentity> = {}): StoredIdentity => ({
   source: "gh",
   confirmed: true,
   addedAt: "2026-01-01T00:00:00.000Z",
+  color: "purple",
   ...over,
 });
 
@@ -97,4 +98,73 @@ void test("in-memory store preserves identities", () => {
   assert.deepEqual(store.get().identities, [identity()]);
   store.set({ mode: "auto", identities: [identity({ userId: "U_2" })] });
   assert.equal(store.get().identities?.[0]?.userId, "U_2");
+});
+
+void test("upsertIdentity assigns deterministic unused colors and preserves color/label across updates and removals", (t) => {
+  const first = upsertIdentity(
+    { mode: "auto" },
+    {
+      userId: "U_1",
+      login: "alice",
+      source: "gh",
+      confirmed: true,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    },
+  );
+  assert.equal(first.data.identities?.[0]?.color, "purple");
+
+  const second = upsertIdentity(first.data, {
+    userId: "U_2",
+    login: "bob",
+    source: "token",
+    confirmed: true,
+    addedAt: "2026-01-02T00:00:00.000Z",
+    label: "Work",
+  });
+  assert.equal(second.data.identities?.[1]?.color, "teal");
+  assert.equal(second.data.identities?.[1]?.label, "Work");
+
+  // Re-upserting an existing userId without color/label preserves both!
+  const updated = upsertIdentity(second.data, {
+    userId: "U_2",
+    login: "bob-renamed",
+    source: "app",
+    confirmed: true,
+    addedAt: "2026-01-09T00:00:00.000Z",
+  });
+  assert.equal(updated.data.identities?.[1]?.color, "teal");
+  assert.equal(updated.data.identities?.[1]?.label, "Work");
+  assert.equal(updated.data.identities?.[1]?.addedAt, "2026-01-02T00:00:00.000Z");
+
+  // Legacy settings.json without `color` hydrates deterministic distinct colors.
+  const dir = tmpDir(t, "purr-settings-legacy-color-");
+  const path = join(dir, "settings.json");
+  writeFileSync(
+    path,
+    JSON.stringify({
+      mode: { source: "gh" },
+      activeUserId: "U_1",
+      identities: [
+        {
+          userId: "U_1",
+          login: "alice",
+          source: "gh",
+          confirmed: true,
+          addedAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          userId: "U_2",
+          login: "bob",
+          source: "token",
+          confirmed: true,
+          addedAt: "2026-01-02T00:00:00.000Z",
+        },
+      ],
+    }),
+  );
+  const loaded = fileSettingsStore(path).get();
+  assert.deepEqual(
+    loaded.identities?.map((i) => i.color),
+    ["purple", "teal"],
+  );
 });

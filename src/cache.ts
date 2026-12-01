@@ -577,108 +577,138 @@ function createCacheCore<K, SK, V>(
       load: () => Promise<Classified<V>>,
       opts?: { account?: CacheAccount },
     ): Promise<Answer<V>> {
-      if (opts?.account !== undefined && policy.invalidation.on !== "shared") {
-        throw new Error("per-load account needs a shared cache");
-      }
-      if (disposed) {
-        throw new DisposedError(`Cache "${policy.name}" is disposed`);
-      }
-      const gate = opts?.account ?? account;
-      const sk = toStorageKey(k);
-      const existing = storage.get(sk);
-
-      if (existing) {
-        if (!existing.settled) {
-          // Join the in-flight load while its own gate account is still where it started,
-          // whichever account this caller has.
-          if (
-            !gatesPublication ||
-            (existing.gate !== undefined && existing.gate.generation() === existing.generation)
-          ) {
-            return await existing.promise;
-          }
-          // Its gate account moved: this caller starts a new load
-        } else if (isEntryValid(existing)) {
-          return toAnswer(existing);
+      const runGet = async (): Promise<Answer<V>> => {
+        if (opts?.account !== undefined && policy.invalidation.on !== "shared") {
+          throw new Error("per-load account needs a shared cache");
         }
-      }
+        if (disposed) {
+          throw new DisposedError(`Cache "${policy.name}" is disposed`);
+        }
+        const gate = opts?.account ?? account;
+        const sk = toStorageKey(k);
+        const existing = storage.get(sk);
 
-      const startGen = gatesPublication && gate !== undefined ? gate.generation() : undefined;
-      let resolvePromise!: (ans: Answer<V>) => void;
-      let rejectPromise!: (err: unknown) => void;
-      const promise = new Promise<Answer<V>>((res, rej) => {
-        resolvePromise = res;
-        rejectPromise = rej;
-      });
-
-      const staleOk =
-        existing?.settled && existing.kind === "ok" && isGenerationCurrent(existing.generation)
-          ? { value: existing.value!, generation: existing.generation }
-          : existing?.staleOk && isGenerationCurrent(existing.staleOk.generation)
-            ? existing.staleOk
-            : undefined;
-
-      const newEntry: CacheEntryInternal<V> = {
-        settled: false,
-        generation: startGen,
-        ...(staleOk ? { staleOk } : {}),
-        gate,
-        promise,
-      };
-      storage.set(sk, newEntry);
-
-      void (async () => {
-        try {
-          const classified = await load();
-          const settledAt = now();
-
-          const { expiresAt, retryAt: effectiveRetryAt } = computeExpiry(
-            classified,
-            settledAt,
-            policy,
-          );
-
-          const curGenStillMatches =
-            !gatesPublication || (gate !== undefined && gate.generation() === startGen);
-          // "shared" answers are fixed at settlement: they passed the publication gate or they did not.
-          const isCurrent = followsGeneration
-            ? makeIsCurrent(true, account, startGen)
-            : () => curGenStillMatches;
-
-          const answer: Answer<V> = {
-            value: classified.value,
-            kind: classified.kind,
-            retryAt: effectiveRetryAt,
-            isCurrent,
-          };
-          const isStillOurEntry = storage.get(sk) === newEntry;
-
-          if (curGenStillMatches && classified.kind !== "account" && isStillOurEntry) {
-            newEntry.settled = true;
-            newEntry.value = classified.value;
-            newEntry.kind = classified.kind;
-            newEntry.retryAt = effectiveRetryAt;
-            newEntry.expiresAt = expiresAt;
-            newEntry.settledAt = settledAt;
-            delete newEntry.gate;
-            if (classified.kind === "ok") {
-              delete newEntry.staleOk;
+        if (existing) {
+          if (!existing.settled) {
+            // Join the in-flight load while its own gate account is still where it started,
+            // whichever account this caller has.
+            if (
+              !gatesPublication ||
+              (existing.gate !== undefined && existing.gate.generation() === existing.generation)
+            ) {
+              const joinerGateGen =
+                gatesPublication && gate !== undefined && gate !== existing.gate
+                  ? gate.generation()
+                  : undefined;
+              try {
+                const ans = await existing.promise;
+                // Another identity's gate moved mid-flight: never hand its stale non-current
+                // answer to a joiner whose own gate is still current — start its own load.
+                if (
+                  joinerGateGen !== undefined &&
+                  !ans.isCurrent() &&
+                  gate !== undefined &&
+                  gate.generation() === joinerGateGen
+                ) {
+                  return await runGet();
+                }
+                return ans;
+              } catch (error) {
+                if (
+                  joinerGateGen !== undefined &&
+                  error instanceof AccountChangedError &&
+                  gate !== undefined &&
+                  gate.generation() === joinerGateGen
+                ) {
+                  return await runGet();
+                }
+                throw error;
+              }
             }
-            storage.onSettled?.(sk, newEntry);
-          } else if (isStillOurEntry) {
-            dropFailedLoad(sk, newEntry);
+            // Its gate account moved: this caller starts a new load
+          } else if (isEntryValid(existing)) {
+            return toAnswer(existing);
           }
-
-          resolvePromise(answer);
-        } catch (error) {
-          if (storage.get(sk) === newEntry) {
-            dropFailedLoad(sk, newEntry);
-          }
-          rejectPromise(error);
         }
-      })();
 
-      return await promise;
+        const startGen = gatesPublication && gate !== undefined ? gate.generation() : undefined;
+        let resolvePromise!: (ans: Answer<V>) => void;
+        let rejectPromise!: (err: unknown) => void;
+        const promise = new Promise<Answer<V>>((res, rej) => {
+          resolvePromise = res;
+          rejectPromise = rej;
+        });
+
+        const staleOk =
+          existing?.settled && existing.kind === "ok" && isGenerationCurrent(existing.generation)
+            ? { value: existing.value!, generation: existing.generation }
+            : existing?.staleOk && isGenerationCurrent(existing.staleOk.generation)
+              ? existing.staleOk
+              : undefined;
+
+        const newEntry: CacheEntryInternal<V> = {
+          settled: false,
+          generation: startGen,
+          ...(staleOk ? { staleOk } : {}),
+          gate,
+          promise,
+        };
+        storage.set(sk, newEntry);
+
+        void (async () => {
+          try {
+            const classified = await load();
+            const settledAt = now();
+
+            const { expiresAt, retryAt: effectiveRetryAt } = computeExpiry(
+              classified,
+              settledAt,
+              policy,
+            );
+
+            const curGenStillMatches =
+              !gatesPublication || (gate !== undefined && gate.generation() === startGen);
+            // "shared" answers are fixed at settlement: they passed the publication gate or they did not.
+            const isCurrent = followsGeneration
+              ? makeIsCurrent(true, account, startGen)
+              : () => curGenStillMatches;
+
+            const answer: Answer<V> = {
+              value: classified.value,
+              kind: classified.kind,
+              retryAt: effectiveRetryAt,
+              isCurrent,
+            };
+            const isStillOurEntry = storage.get(sk) === newEntry;
+
+            if (curGenStillMatches && classified.kind !== "account" && isStillOurEntry) {
+              newEntry.settled = true;
+              newEntry.value = classified.value;
+              newEntry.kind = classified.kind;
+              newEntry.retryAt = effectiveRetryAt;
+              newEntry.expiresAt = expiresAt;
+              newEntry.settledAt = settledAt;
+              delete newEntry.gate;
+              if (classified.kind === "ok") {
+                delete newEntry.staleOk;
+              }
+              storage.onSettled?.(sk, newEntry);
+            } else if (isStillOurEntry) {
+              dropFailedLoad(sk, newEntry);
+            }
+
+            resolvePromise(answer);
+          } catch (error) {
+            if (storage.get(sk) === newEntry) {
+              dropFailedLoad(sk, newEntry);
+            }
+            rejectPromise(error);
+          }
+        })();
+
+        return await promise;
+      };
+      return await runGet();
     },
 
     delete(k: K): void {

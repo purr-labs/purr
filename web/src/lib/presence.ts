@@ -27,10 +27,10 @@ const answerOf = (tab: PrRefPayload): ActingAnswer | undefined =>
 
 /**
  * The tab identities this window names, or undefined while the window has
- * no choice of identity (always with one identity). The open tabs' cached
- * acting answers decide, by their choices; while no open tab has an answer
- * (closed, or restored and never opened), the cached auth answer does, by
- * two or more identities not needing sign-in. Named: each tab whose answer
+ * no choice of identity (always with one identity): the cached auth answer
+ * listing two or more identities opens it, whatever their status (the server
+ * counts a hint only while the identity it names can act), and so does an
+ * open tab whose cached answer has choices. Named: each tab whose answer
  * has choices and no unanswered notice, by that answer's userId; each tab
  * with no answer, by its `tabActing` entry. Both are read under the tab's
  * own spelling (`prKey`, where `adoptActing` stores them); the body names
@@ -42,8 +42,9 @@ export const presenceActingOf = (
   tabs: readonly PrRefPayload[],
   tabActing: Readonly<Record<string, string>>,
 ): Record<string, string> | undefined => {
-  // The gate, over the tabs the record would name: the later tab of each key.
-  let answered = false;
+  // The gate: two or more stored identities (the server decides which hint can act), or an
+  // open tab whose answer offers a choice, over the tabs the record would name: the later tab
+  // of each key.
   let chosen = false;
   const seen = new Set<string>();
   for (let index = tabs.length - 1; index >= 0; index--) {
@@ -51,16 +52,12 @@ export const presenceActingOf = (
     const key = canonicalRefKey(tab);
     if (seen.has(key)) continue;
     seen.add(key);
-    const answer = answerOf(tab);
-    answered ||= answer !== undefined;
-    chosen ||= answer !== undefined && answer.choices.length > 0;
+    chosen ||= (answerOf(tab)?.choices.length ?? 0) > 0;
   }
-  const gate = answered
-    ? chosen
-    : (queryClient.getQueryData<AuthPayload>(authKey())?.identities ?? []).filter(
-        (i) => i.status !== "needs-sign-in",
-      ).length >= 2;
-  if (!gate) return undefined;
+  // An answer without `identities` (an older or partial payload) counts as fewer than two.
+  const identities = queryClient.getQueryData<AuthPayload>(authKey())?.identities;
+  const stored = Array.isArray(identities) ? identities.length : 0;
+  if (!chosen && stored < 2) return undefined;
   const acting: Record<string, string> = {};
   const byKey = new Map(tabs.map((tab) => [canonicalRefKey(tab), tab] as const));
   for (const [key, tab] of [...byKey].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {

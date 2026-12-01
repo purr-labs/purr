@@ -23,11 +23,10 @@ const payload = (over: Partial<UsagePayload> = {}): UsagePayload => ({
   disclosureVersion: 1,
   payload: {
     installId: "8f1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d",
-    login: "octocat",
-    host: "github.com",
     version: "0.2.0",
     os: "darwin",
     arch: "arm64",
+    identities: [{ provider: "github", host: "github.com", handle: "octocat", company: null }],
   },
   notice: "purr is free to use, including at work. … your GitHub username …",
   privacyUrl: PRIVACY_URL,
@@ -57,7 +56,7 @@ describe("SettingsPrivacy", () => {
   it("renders every field of the payload, so the promise is checkable", async () => {
     mount(payload());
     const block = await screen.findByText(/installId/);
-    for (const field of ["installId", "login", "host", "version", "os", "arch"]) {
+    for (const field of ["installId", "identities", "handle", "host", "version", "os", "arch"]) {
       expect(block.textContent).toContain(field);
     }
   });
@@ -78,6 +77,15 @@ describe("SettingsPrivacy", () => {
   it("says nothing is sent when no endpoint is configured", async () => {
     mount(payload({ endpoint: "" }));
     expect(await screen.findByText(/nothing is being sent/)).toBeTruthy();
+  });
+
+  it("describes when reports are sent and what is never sent", async () => {
+    mount(payload());
+    expect(
+      await screen.findByText(
+        /Sent once a day, and when you add an account or switch servers\. Never repo names, PR contents, diffs or file paths\./,
+      ),
+    ).toBeTruthy();
   });
 
   it("opting out PUTs optOut true and does not touch the notice route", async () => {

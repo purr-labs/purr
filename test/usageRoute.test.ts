@@ -23,6 +23,7 @@ const json = async <T>(response: Response): Promise<T> => (await response.json()
 const signedInServer = async (options: {
   login: string;
   host?: string;
+  others?: { login: string; userId: string }[];
 }): Promise<{ url: string; close: () => void }> => {
   const signedIn = fakeGitHub(undefined, options);
   await signedIn.account.ready;
@@ -99,8 +100,9 @@ void describe("usage routes (/api/usage)", () => {
       const other = await signedInServer({ login: "octocat" });
       try {
         const payload = await json<UsagePayload>(await fetch(`${other.url}/api/usage`));
-        assert.equal(payload.payload.login, "octocat");
-        assert.equal(payload.payload.host, "github.com");
+        assert.deepEqual(payload.payload.identities, [
+          { provider: "github", host: "github.com", handle: "octocat", company: null },
+        ]);
       } finally {
         other.close();
       }
@@ -110,8 +112,25 @@ void describe("usage routes (/api/usage)", () => {
       const other = await signedInServer({ login: "employee", host: "github.example.com" });
       try {
         const payload = await json<UsagePayload>(await fetch(`${other.url}/api/usage`));
-        assert.equal(payload.payload.login, null);
-        assert.equal(payload.payload.host, "github.example.com");
+        assert.deepEqual(payload.payload.identities, [
+          { provider: "github", host: "github.example.com", handle: null, company: null },
+        ]);
+      } finally {
+        other.close();
+      }
+    });
+
+    void test("lists every stored identity, the active one first", async () => {
+      const other = await signedInServer({
+        login: "octocat",
+        others: [{ login: "hubot", userId: "42" }],
+      });
+      try {
+        const payload = await json<UsagePayload>(await fetch(`${other.url}/api/usage`));
+        assert.deepEqual(
+          payload.payload.identities.map((entry) => entry.handle),
+          ["octocat", "hubot"],
+        );
       } finally {
         other.close();
       }
@@ -163,8 +182,9 @@ void describe("usage routes (/api/usage)", () => {
 
       // Prospective payload
       assert.equal(payload.payload.installId, UNASSIGNED_INSTALL_ID);
-      assert.equal(payload.payload.login, null);
-      assert.equal(payload.payload.host, "github.com");
+      assert.deepEqual(payload.payload.identities, [
+        { provider: "github", host: "github.com", handle: null, company: null },
+      ]);
       assert.equal(typeof payload.payload.version, "string");
       assert.equal(typeof payload.payload.os, "string");
       assert.equal(typeof payload.payload.arch, "string");
@@ -235,7 +255,7 @@ void describe("usage routes (/api/usage)", () => {
       assert.equal(payload.lastAttemptAt, lastAttemptAt);
       assert.equal(payload.noticeVersion, DISCLOSURE_VERSION);
       assert.equal(payload.payload.installId, installId);
-      assert.equal(payload.payload.host, "github.com");
+      assert.equal(payload.payload.identities[0]?.host, "github.com");
     });
   });
 

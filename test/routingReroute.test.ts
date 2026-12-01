@@ -99,9 +99,11 @@ void test("a removed identity's tab is re-routed through routing with from set",
   assert.deepEqual(acting, {
     userId: monalisa.userId,
     login: monalisa.login,
+    label: null,
+    color: "pink",
     revision: monalisaCtx.account.revision(),
     notice: { reason: "involved", from: fromHubot },
-    choices: [{ userId: octocat.userId, login: octocat.login }],
+    choices: [{ userId: octocat.userId, login: octocat.login, color: "purple", label: null }],
     remembered: null,
   });
   assert.deepEqual(s.hook.identityOf(ref2), { userId: monalisa.userId });
@@ -162,7 +164,7 @@ void test("a restored tab naming an unusable identity is re-routed through routi
   assert.deepEqual(acting.notice, { reason: "involved", from: fromHubot });
   assert.deepEqual(
     acting.choices,
-    [{ userId: octocat.userId, login: octocat.login }],
+    [{ userId: octocat.userId, login: octocat.login, color: "purple", label: null }],
     "hubot is known not to be usable now",
   );
   assert.deepEqual(s.hook.identityOf(s.ref), { userId: monalisa.userId });

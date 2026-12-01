@@ -28,3 +28,6 @@ web/styled-system/
 .impeccable/config.local.json
 .impeccable/hook.cache.json
 .codex/hooks.json
+
+# wrangler local state (a rehearsal database can hold live data)
+.wrangler/

@@ -6,11 +6,19 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { processTmpDir } from "./helpers/tmp.ts";
 
-import { INTERNAL_HOST, IP_ADDRESS, isWireHost, type UsagePing } from "@purr/usage-wire";
+import {
+  INTERNAL_HOST,
+  IP_ADDRESS,
+  isWireHost,
+  usageReportSchema,
+  type UsageIdentity,
+  type UsageReport,
+} from "@purr/usage-wire";
 import { USAGE_ENDPOINT, USAGE_PATH } from "@purr/constants";
+import { VERSION } from "../src/version.ts";
 import { hostProfile, isValidHost, validateHost } from "../src/account/hostProfile.ts";
-import type { Account } from "../src/account/account.ts";
-import { isValidPing } from "../usage-endpoint/src/validate.ts";
+import type { Account, AccountState } from "../src/account/account.ts";
+import type { StoredIdentity } from "../src/account/settings.ts";
 
 import {
   DISCLOSURE_VERSION,
@@ -27,9 +35,9 @@ import {
   scheduleHeartbeat,
   reportOnAccountChange,
   disarmHeartbeat,
-  githubLogin,
   classifyHost,
-  accountIdentity,
+  accountIdentities,
+  usageIdentity,
   UNRESOLVED_HOST,
   optedOut,
   type HeartbeatDeps,
@@ -43,7 +51,7 @@ interface HarnessOptions {
   initialFile?: Partial<UsageFile>;
   login?: string | null | (() => string | null);
   host?: string | (() => string);
-  identity?: () => { login: string | null; host: string };
+  identities?: () => UsageIdentity[];
   fetchStatus?: number;
   fetchHandler?: (url: string, init?: RequestInit) => Promise<Response>;
   endpoint?: string;
@@ -54,7 +62,7 @@ interface HarnessOptions {
 interface HarnessCall {
   url: string;
   init?: RequestInit;
-  body: UsagePing;
+  body: UsageReport;
 }
 
 const TEST_UUID = "8f1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d";
@@ -125,9 +133,9 @@ const setupHarness = (options: HarnessOptions = {}) => {
     return true;
   };
 
-  let identityFn: () => { login: string | null; host: string };
-  if (options.identity) {
-    identityFn = options.identity;
+  let identitiesFn: () => UsageIdentity[];
+  if (options.identities) {
+    identitiesFn = options.identities;
   } else {
     let loginFn: () => string | null;
     if (typeof options.login === "function") {
@@ -143,7 +151,7 @@ const setupHarness = (options: HarnessOptions = {}) => {
       const staticHost = options.host !== undefined ? options.host : "github.com";
       hostFn = () => staticHost;
     }
-    identityFn = () => ({ login: loginFn(), host: hostFn() });
+    identitiesFn = () => [usageIdentity(hostFn(), loginFn())];
   }
 
   const deps: HeartbeatDeps = {
@@ -151,10 +159,10 @@ const setupHarness = (options: HarnessOptions = {}) => {
     endpoint: options.endpoint ?? "https://usage.purr.test/ping",
     now: () => new Date(currentTime),
     fetch: mockFetch,
-    identity: identityFn,
+    identities: identitiesFn,
     showNotice,
     isTTY,
-    version: "0.2.0",
+    version: VERSION,
     os: "darwin",
     arch: "arm64",
   };
@@ -207,7 +215,7 @@ void describe("src/usage.ts", () => {
     });
 
     void test("NOTICE states what is collected, and leaves the call to action out", () => {
-      assert.ok(NOTICE.includes("GitHub username"));
+      assert.ok(NOTICE.includes("usernames of the github.com accounts"));
       assert.ok(/install\s+ID/.test(NOTICE));
       assert.ok(NOTICE.includes("version"));
       assert.ok(NOTICE.includes("OS"));
@@ -229,6 +237,23 @@ void describe("src/usage.ts", () => {
       // that nothing is sent until the user acts.
       assert.ok(CLI_ENABLE_HINT.includes("purr telemetry on"));
       assert.ok(CLI_ENABLE_HINT.includes("Nothing is sent from the terminal"));
+    });
+
+    void test('NOTICE mentions usernames of github.com accounts and never the old "your GitHub username"', () => {
+      assert.ok(NOTICE.includes("usernames of the github.com accounts"));
+      assert.ok(!NOTICE.includes("your GitHub username"));
+    });
+
+    void test("NOTICE says an account is reported from when it is added until it is removed", () => {
+      assert.ok(/from when you add one until you remove it/.test(NOTICE));
+      assert.ok(/even while its sign-in\s+has expired/.test(NOTICE));
+    });
+
+    void test("NOTICE states the Enterprise company-only rule and the add/switch-server triggers", () => {
+      assert.ok(/only which company they\s+belong to/.test(NOTICE));
+      assert.ok(NOTICE.includes("never the username"));
+      assert.ok(NOTICE.includes("when you add an account or switch servers"));
+      assert.ok(!NOTICE.includes("sign in or switch"));
     });
   });
 
@@ -290,10 +315,25 @@ void describe("src/usage.ts", () => {
       // A file written before identities were recorded.
       assert.equal(read({}), null);
       assert.equal(read({ reported: { host: 7 } }), null);
-      assert.deepEqual(read({ reported: { login: null, host: "github.com" } }), {
-        login: null,
-        host: "github.com",
-      });
+      // An array with any invalid entry (for example an unknown provider from a
+      // newer build) reads as null, never [] — [] would make the current
+      // identity count as news and resend at launch.
+      assert.equal(
+        read({
+          reported: [{ provider: "azure", host: "github.com", handle: null, company: null }],
+        }),
+        null,
+      );
+      assert.equal(read({ reported: [7] }), null);
+      assert.equal(read({ reported: [] }), null);
+      const valid = [
+        { provider: "github", host: "github.com", handle: "octocat", company: null },
+        { provider: "github", host: "github.com", handle: null, company: "acme" },
+      ];
+      assert.deepEqual(read({ reported: valid }), valid);
+      assert.deepEqual(read({ reported: { login: null, host: "github.com" } }), [
+        usageIdentity("github.com", null),
+      ]);
     });
 
     void test("never creates the state file when absent and returns null", () => {
@@ -451,53 +491,56 @@ void describe("src/usage.ts", () => {
     // The first-run flow: OK is pressed before signing in, then the user
     // signs in. Waiting for tomorrow's report would leave them unnamed.
     const who = { login: null as string | null, host: "github.com" };
-    const identity = () => ({ ...who });
+    const identities = () => [usageIdentity(who.host, who.login)];
 
     void test("first run: OK while signed out, then sign in, sends the username now", async () => {
       who.login = null;
       who.host = "github.com";
-      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identities });
 
       assert.equal(await heartbeat(deps), "sent");
-      assert.equal(calls[0]!.body.login, null);
+      assert.equal(calls[0]!.body.identities[0]!.handle, null);
 
       advanceTime(60_000);
       who.login = "octocat";
       assert.equal(await heartbeat(deps), "sent");
       assert.equal(calls.length, 2);
-      assert.equal(calls[1]!.body.login, "octocat");
+      assert.equal(calls[1]!.body.identities[0]!.handle, "octocat");
       assert.equal(calls[1]!.body.installId, calls[0]!.body.installId);
     });
 
     void test("switching accounts sends the new username now", async () => {
       who.login = "octocat";
       who.host = "github.com";
-      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identities });
       assert.equal(await heartbeat(deps), "sent");
 
       advanceTime(60_000);
       who.login = "hubot";
       assert.equal(await heartbeat(deps), "sent");
-      assert.equal(calls[1]!.body.login, "hubot");
+      assert.equal(calls[1]!.body.identities[0]!.handle, "hubot");
     });
 
     void test("moving to an Enterprise host sends the new host now", async () => {
       who.login = "octocat";
       who.host = "github.com";
-      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identities });
       assert.equal(await heartbeat(deps), "sent");
 
       advanceTime(60_000);
       who.login = null;
       who.host = "github.acme.com";
       assert.equal(await heartbeat(deps), "sent");
-      assert.deepEqual([calls[1]!.body.login, calls[1]!.body.host], [null, "github.acme.com"]);
+      assert.deepEqual(
+        [calls[1]!.body.identities[0]!.handle, calls[1]!.body.identities[0]!.host],
+        [null, "github.acme.com"],
+      );
     });
 
     void test("signing out, or the same identity again, waits for the day", async () => {
       who.login = "octocat";
       who.host = "github.com";
-      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identities });
       assert.equal(await heartbeat(deps), "sent");
 
       advanceTime(60_000);
@@ -514,7 +557,7 @@ void describe("src/usage.ts", () => {
       who.host = "github.com";
       const { calls, deps } = harness({
         initialFile: { noticeVersion: 0 },
-        identity,
+        identities,
         isTTY: false,
       });
       assert.notEqual(await heartbeat(deps), "sent");
@@ -529,14 +572,14 @@ void describe("src/usage.ts", () => {
       const { calls, deps } = harness({
         initialFile: {
           lastAttemptAt: new Date(BASE_TIME.getTime() - 60 * 60_000).toISOString(),
-          reported: { login: null, host: "github.com" },
+          reported: [usageIdentity("github.com", null)],
         },
-        identity,
+        identities,
       });
       scheduleHeartbeat(deps);
       await settle();
       assert.equal(calls.length, 1);
-      assert.equal(calls[0]!.body.login, "octocat");
+      assert.equal(calls[0]!.body.identities[0]!.handle, "octocat");
     });
 
     void test("startup with the identity already reported waits for the day", async () => {
@@ -545,9 +588,9 @@ void describe("src/usage.ts", () => {
       const { calls, deps } = harness({
         initialFile: {
           lastAttemptAt: new Date(BASE_TIME.getTime() - 60 * 60_000).toISOString(),
-          reported: { login: "octocat", host: "github.com" },
+          reported: [usageIdentity("github.com", "octocat")],
         },
-        identity,
+        identities,
       });
       scheduleHeartbeat(deps);
       await settle();
@@ -562,14 +605,52 @@ void describe("src/usage.ts", () => {
       const { calls, deps } = harness({
         initialFile: {
           lastAttemptAt: new Date(BASE_TIME.getTime() - 60 * 60_000).toISOString(),
-          reported: { login: null, host: "github.com" },
+          reported: [usageIdentity("github.com", null)],
         },
-        identity,
+        identities,
         fetchStatus: 429,
       });
       scheduleHeartbeat(deps);
       await settle();
       assert.equal(calls.length, 1);
+    });
+
+    void test("an old usage.json reported object does not resend the same identity at once", async () => {
+      // Written by the build before the identity list: { login, host } with the
+      // host already classified. Both wire sentinels stay as stored.
+      const rows: {
+        reported: { login: string | null; host: string };
+        host: string;
+        login: string | null;
+      }[] = [
+        {
+          reported: { login: "octocat", host: "github.com" },
+          host: "github.com",
+          login: "octocat",
+        },
+        { reported: { login: null, host: IP_ADDRESS }, host: "10.0.0.5", login: null },
+        { reported: { login: null, host: INTERNAL_HOST }, host: "ghe.internal", login: null },
+        {
+          reported: { login: "jane_acme", host: "github.com" },
+          host: "github.com",
+          login: "jane_acme",
+        },
+      ];
+      for (const row of rows) {
+        const initialFile = {
+          lastAttemptAt: new Date(BASE_TIME.getTime() - 60 * 60_000).toISOString(),
+          reported: row.reported as unknown as UsageFile["reported"],
+        };
+        const viaHeartbeat = harness({ initialFile, host: row.host, login: row.login });
+        assert.equal(await heartbeat(viaHeartbeat.deps), "debounced", JSON.stringify(row));
+        assert.equal(viaHeartbeat.calls.length, 0);
+
+        const atLaunch = harness({ initialFile, host: row.host, login: row.login });
+        scheduleHeartbeat(atLaunch.deps);
+        await settle();
+        disarmHeartbeat();
+        assert.equal(atLaunch.calls.length, 0, JSON.stringify(row));
+      }
     });
 
     void test("a report that failed is sent again at the next chance", async () => {
@@ -578,7 +659,7 @@ void describe("src/usage.ts", () => {
       let status = 204;
       const { calls, deps, advanceTime } = harness({
         initialFile: {},
-        identity,
+        identities,
         fetchHandler: async () => new Response(null, { status }),
       });
       assert.equal(await heartbeat(deps), "sent");
@@ -592,7 +673,7 @@ void describe("src/usage.ts", () => {
       status = 204;
       assert.equal(await heartbeat(deps), "sent");
       assert.deepEqual(
-        calls.map((c) => c.body.login),
+        calls.map((c) => c.body.identities[0]!.handle),
         ["octocat", "hubot", "hubot"],
       );
     });
@@ -600,12 +681,15 @@ void describe("src/usage.ts", () => {
     void test("an account change triggers the report", async () => {
       who.login = null;
       who.host = "github.com";
-      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identities });
       assert.equal(await heartbeat(deps), "sent");
       advanceTime(60_000);
 
       let listener: Parameters<Account["onChange"]>[0] | null = null;
-      const account: Pick<Account, "onChange" | "state" | "host"> = {
+      const account: Pick<
+        Account,
+        "onChange" | "state" | "host" | "identities" | "legacyUnrecorded"
+      > = {
         onChange: (l) => {
           listener = l;
           return () => {
@@ -614,6 +698,9 @@ void describe("src/usage.ts", () => {
         },
         state: () => ({ kind: "signed-in", source: "app", principal: principal("github.com") }),
         host: () => hostProfile("github.com"),
+        identities: () => [],
+        // A legacy install: its signed-in user has no entry yet.
+        legacyUnrecorded: () => true,
       };
       const stop = reportOnAccountChange(account, deps);
       listener!({ previous: null, next: principal("github.com"), generation: 2 });
@@ -621,7 +708,7 @@ void describe("src/usage.ts", () => {
       stop();
 
       assert.equal(calls.length, 2);
-      assert.equal(calls[1]!.body.login, "octocat");
+      assert.equal(calls[1]!.body.identities[0]!.handle, "octocat");
       assert.equal(listener, null);
     });
   });
@@ -665,7 +752,7 @@ void describe("src/usage.ts", () => {
   });
 
   void describe("payload and endpoint constraints", () => {
-    void test("payload has exactly six fields matching spec shape", async () => {
+    void test("payload has exactly installId, version, os, arch and identities", async () => {
       const { calls, deps } = harness({
         initialFile: { noticeVersion: DISCLOSURE_VERSION },
         login: "octocat",
@@ -676,23 +763,28 @@ void describe("src/usage.ts", () => {
       const payload = calls[0]!.body;
       assert.deepEqual(Object.keys(payload).toSorted(), [
         "arch",
-        "host",
+        "identities",
         "installId",
-        "login",
         "os",
         "version",
       ]);
+      for (const entry of payload.identities) {
+        assert.deepEqual(Object.keys(entry).toSorted(), ["company", "handle", "host", "provider"]);
+      }
       assert.deepEqual(payload, {
         installId: TEST_UUID,
-        login: "octocat",
-        host: "github.com",
-        version: "0.2.0",
+        version: VERSION,
         os: "darwin",
         arch: "arm64",
+        identities: [{ provider: "github", host: "github.com", handle: "octocat", company: null }],
       });
+      const body = JSON.stringify(payload);
+      for (const word of ["token", "userId", "email", "@"]) {
+        assert.ok(!body.includes(word), word);
+      }
     });
 
-    void test("no signed-in github.com account sends login: null", async () => {
+    void test("no signed-in github.com account sends an anonymous entry", async () => {
       const { calls, deps } = harness({
         initialFile: { noticeVersion: DISCLOSURE_VERSION },
         login: null,
@@ -700,10 +792,10 @@ void describe("src/usage.ts", () => {
 
       assert.equal(await heartbeat(deps), "sent");
       assert.equal(calls.length, 1);
-      assert.equal(calls[0]!.body.login, null);
+      assert.equal(calls[0]!.body.identities[0]!.handle, null);
     });
 
-    void test("a throwing username source still sends login: null", async () => {
+    void test("a throwing username source still sends an anonymous entry", async () => {
       const { calls, deps } = harness({
         initialFile: { noticeVersion: DISCLOSURE_VERSION },
         login: () => {
@@ -713,7 +805,7 @@ void describe("src/usage.ts", () => {
 
       assert.equal(await heartbeat(deps), "sent");
       assert.equal(calls.length, 1);
-      assert.equal(calls[0]!.body.login, null);
+      assert.equal(calls[0]!.body.identities[0]!.handle, null);
     });
 
     void test("non-https endpoint is refused without calling fetch", async () => {
@@ -836,7 +928,7 @@ void describe("src/usage.ts", () => {
       assert.ok(status.includes(TEST_UUID));
       assert.ok(status.includes("last attempted"));
       assert.ok(!status.includes("last sent"));
-      assert.ok(status.includes("0.2.0"));
+      assert.ok(status.includes(VERSION));
       assert.ok(!status.includes("anonymous"));
     });
 
@@ -925,31 +1017,6 @@ void describe("src/usage.ts", () => {
     });
   });
 
-  void describe("githubLogin()", () => {
-    void test("reports the signed-in github.com account", () => {
-      assert.equal(
-        githubLogin({ kind: "signed-in", source: "app", principal: principal("github.com") }),
-        "octocat",
-      );
-    });
-
-    void test("a GitHub Enterprise account reports null", () => {
-      assert.equal(
-        githubLogin({
-          kind: "signed-in",
-          source: "gh",
-          principal: principal("github.mycompany.internal"),
-        }),
-        null,
-      );
-    });
-
-    void test("signed out or not yet verified reports null", () => {
-      assert.equal(githubLogin({ kind: "signed-out", reason: "user" }), null);
-      assert.equal(githubLogin({ kind: "unverified", source: "gh" }), null);
-    });
-  });
-
   void describe("re-arming on consent changes", () => {
     void test("dismissing the notice re-arms the timer a surface armed, with its username", async () => {
       const { calls, deps, cleanEnv } = harness({
@@ -961,7 +1028,7 @@ void describe("src/usage.ts", () => {
       await settle();
 
       assert.equal(calls.length, 1);
-      assert.equal(calls[0]!.body.login, "octocat");
+      assert.equal(calls[0]!.body.identities[0]!.handle, "octocat");
     });
 
     void test("a process that never armed the timer sends nothing on a consent change", async () => {
@@ -1029,20 +1096,19 @@ void describe("src/usage.ts", () => {
       }
     });
 
-    void test("usagePayload returns 6-field shape without writing state", () => {
+    void test("usagePayload returns the identity-list shape without writing state", () => {
       const { dir, cleanEnv } = harness();
-      const payload = usagePayload(cleanEnv, { login: "testuser", host: "github.com" });
+      const payload = usagePayload(cleanEnv, [usageIdentity("github.com", "testuser")]);
       assert.deepEqual(Object.keys(payload).toSorted(), [
         "arch",
-        "host",
+        "identities",
         "installId",
-        "login",
         "os",
         "version",
       ]);
-      assert.equal(payload.login, "testuser");
-      assert.equal(payload.host, "github.com");
-      assert.equal(payload.version, "0.2.0");
+      assert.equal(payload.identities[0]!.handle, "testuser");
+      assert.equal(payload.identities[0]!.host, "github.com");
+      assert.equal(payload.version, VERSION);
       assert.equal(existsSync(join(dir, "usage.json")), false);
     });
 
@@ -1107,7 +1173,7 @@ void describe("a printed notice is not consent (ePrivacy Art 5(3))", () => {
       endpoint: "https://usage.example.invalid/ping",
       now: () => new Date("2026-10-17T12:00:00.000Z"),
       showNotice: () => false, // already displayed once
-      identity: () => ({ login: null, host: "github.com" }),
+      identities: () => [usageIdentity("github.com", null)],
       fetch: async (input: RequestInfo | URL) => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -1129,7 +1195,7 @@ void describe("a printed notice is not consent (ePrivacy Art 5(3))", () => {
       endpoint: "https://usage.example.invalid/ping",
       now: () => new Date("2026-10-17T12:00:00.000Z"),
       showNotice: () => true,
-      identity: () => ({ login: null, host: "github.com" }),
+      identities: () => [usageIdentity("github.com", null)],
       fetch: async (input: RequestInfo | URL) => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -1194,7 +1260,7 @@ void describe("classifyHost()", () => {
     assert.equal(classifyHost("xn--bcher-kva.example.com"), "xn--bcher-kva.example.com");
   });
 
-  void test("classifyHost totality property: every string accepted by validateHost passes isValidPing", () => {
+  void test("classifyHost totality property: every string accepted by validateHost passes usageReportSchema", () => {
     const handPicked = [
       "github.com",
       "ghe.acme.com.",
@@ -1262,52 +1328,57 @@ void describe("classifyHost()", () => {
         isWireHost(classified),
         `classified host "${classified}" from "${host}" must be a valid wire host`,
       );
-      const samplePing = {
+      const sampleReport = {
         installId: TEST_UUID,
-        login: null,
-        host: classified,
-        version: "0.2.0",
+        version: VERSION,
         os: "darwin",
         arch: "arm64",
+        identities: [usageIdentity(valid, null)],
       };
       assert.ok(
-        isValidPing(samplePing),
-        `sample ping with host "${classified}" must pass isValidPing`,
+        usageReportSchema.safeParse(sampleReport).success,
+        `sample report with host "${classified}" must pass usageReportSchema`,
       );
     }
   });
 });
 
-void describe("accountIdentity()", () => {
-  void test("returns login and github.com for signed-in github.com account", () => {
-    const account: any = {
-      state: () => ({ kind: "signed-in", source: "app", principal: principal("github.com") }),
-      host: () => ({ host: "github.com" }),
+const fakeAccountFor = (state: AccountState, host: string, stored: StoredIdentity[] = []) => ({
+  state: () => state,
+  host: () => hostProfile(host),
+  identities: () => stored,
+  // Nothing stored while signed in: a legacy install whose entry is not written yet.
+  legacyUnrecorded: () => stored.length === 0,
+});
+
+void describe("accountIdentities()", () => {
+  void test("names the signed-in github.com account", () => {
+    const signedIn: AccountState = {
+      kind: "signed-in",
+      source: "app",
+      principal: principal("github.com"),
     };
-    const ident = accountIdentity(account);
-    assert.deepEqual(ident, { login: "octocat", host: "github.com" });
+    assert.deepEqual(accountIdentities(fakeAccountFor(signedIn, "github.com")), [
+      { provider: "github", host: "github.com", handle: "octocat", company: null },
+    ]);
   });
 
-  void test("returns null login and Enterprise hostname for Enterprise account", () => {
-    const account: any = {
-      state: () => ({
-        kind: "signed-in",
-        source: "gh",
-        principal: principal("github.mycompany.internal"),
-      }),
-      host: () => ({ host: "ghe.mycompany.com" }),
+  void test("reports only the host for an Enterprise account", () => {
+    const signedIn: AccountState = {
+      kind: "signed-in",
+      source: "gh",
+      principal: principal("ghe.mycompany.com"),
     };
-    const ident = accountIdentity(account);
-    assert.deepEqual(ident, { login: null, host: "ghe.mycompany.com" });
+    assert.deepEqual(accountIdentities(fakeAccountFor(signedIn, "ghe.mycompany.com")), [
+      { provider: "github", host: "ghe.mycompany.com", handle: null, company: null },
+    ]);
   });
 
-  void test("returns null login and classified host for signed-out account", () => {
-    const account: any = {
-      state: () => ({ kind: "signed-out", reason: "user" }),
-      host: () => ({ host: "github.com" }),
-    };
-    const ident = accountIdentity(account);
-    assert.deepEqual(ident, { login: null, host: "github.com" });
+  void test("reports the host alone when signed out with nothing stored", () => {
+    assert.deepEqual(
+      accountIdentities(fakeAccountFor({ kind: "signed-out", reason: "user" }, "github.com")),
+      [{ provider: "github", host: "github.com", handle: null, company: null }],
+    );
   });
 });
 

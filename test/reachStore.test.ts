@@ -593,8 +593,13 @@ void test("setRefreshed carries SAML orgs noted from refusals (id-less, named) u
       { login: "globex" },
     ]);
 
-    // A successful read under globex clears it.
-    reach.noteRepoVisible("U_work", "globex/app", { credentialAt: cred });
+    // A successful private read under globex clears it (public reads never clear SAML).
+    reach.noteRepoVisible("U_work", "globex/public", { visibility: "public", credentialAt: cred });
+    assert.deepEqual(reach.get("U_work")?.needsAuthorising, [
+      { id: "9", login: "acme" },
+      { login: "globex" },
+    ]);
+    reach.noteRepoVisible("U_work", "globex/app", { visibility: "private", credentialAt: cred });
     assert.deepEqual(reach.get("U_work")?.needsAuthorising, [{ id: "9", login: "acme" }]);
 
     // A replaced credential carries nothing noted under the old one.
@@ -677,7 +682,7 @@ void test("an observation under a rotated credential resets the snapshot but kee
 
     // No credentialAt (a legacy entry) is no rotation: the snapshot stays.
     seed();
-    reach.noteRepoVisible("U_work", "globex/app");
+    reach.noteRepoVisible("U_work", "globex/app", { visibility: "private" });
     assert.equal(reach.get("U_work")?.credentialAt, oldCred);
     assert.deepEqual(reach.get("U_work")?.orgs, ["acme"]);
     assert.deepEqual(reach.get("U_work")?.needsAuthorising, []);

@@ -1378,12 +1378,14 @@ const SessionRowTip = ({
   title,
   act,
   actingLogin,
+  actingLabel,
   identity,
 }: {
   refText: string;
   title: string | undefined;
   act: ReturnType<typeof tabActivity>;
   actingLogin?: string | null;
+  actingLabel?: string | null;
   identity: PrIdentity | undefined;
 }): ReactNode => {
   const size = identity ? summarizeDiffSize(identity) : null;
@@ -1391,7 +1393,9 @@ const SessionRowTip = ({
     <div className={rowTipClass}>
       <strong>{refText}</strong>
       {title && <span>{title}</span>}
-      {actingLogin ? <span>as @{actingLogin}</span> : null}
+      {actingLogin ? (
+        <span>as {actingLabel ? `${actingLabel} (@${actingLogin})` : `@${actingLogin}`}</span>
+      ) : null}
       {size && (
         <span className={rowTipSizeClass}>
           +{size.exactAdditions} −{size.exactDeletions}
@@ -1536,6 +1540,8 @@ interface SessionLedgerRowProps {
   actingUserId?: string | null;
   /** That identity's login: named in the row tip, the tab card and the accessible name. */
   actingLogin?: string | null;
+  /** That identity's optional user-configured label. */
+  actingLabel?: string | null;
   identity: PrIdentity | undefined;
   position: number | undefined;
   indented: boolean;
@@ -1611,6 +1617,7 @@ const SessionLedgerRow = memo(
     you,
     actingUserId,
     actingLogin,
+    actingLabel,
     identity,
     position,
     indented,
@@ -1761,6 +1768,7 @@ const SessionLedgerRow = memo(
                 you={you}
                 active={active}
                 actingLogin={actingLogin}
+                actingLabel={actingLabel}
               />
             }
             width="wide"
@@ -1780,6 +1788,7 @@ const SessionLedgerRow = memo(
                 title={tabTitle}
                 act={act}
                 actingLogin={actingLogin}
+                actingLabel={actingLabel}
                 identity={identity}
               />
             }
@@ -2426,10 +2435,12 @@ export const SessionLedger = ({
                 const index = displayTabs.indexOf(tab);
                 const position = inGroup ? identities[key]?.stack?.position : undefined;
                 const actingUserId = multiIdentity ? tabActingUserId(tab, tabActing) : undefined;
-                const actingLogin =
+                const actingStored =
                   actingUserId == null
-                    ? null
-                    : (storedIdentities?.find((i) => i.userId === actingUserId)?.login ?? null);
+                    ? undefined
+                    : storedIdentities?.find((i) => i.userId === actingUserId);
+                const actingLogin = actingStored?.login ?? null;
+                const actingLabel = actingStored?.label ?? null;
                 return (
                   <SessionLedgerRow
                     key={key}
@@ -2446,6 +2457,7 @@ export const SessionLedger = ({
                     you={you}
                     actingUserId={actingUserId}
                     actingLogin={actingLogin}
+                    actingLabel={actingLabel}
                     identity={identities[key]}
                     position={position}
                     indented={inGroup}

@@ -5,14 +5,16 @@
  */
 
 import type {
+  ActingChoice,
   ActingNeedsAuthorisingPayload,
+  IdentityTone,
   PrRefPayload,
   RememberedPayload,
   RememberScope,
   TabNoticePayload,
   TabNoticeReason,
 } from "@purr/api-types";
-import type { Account } from "./account/account.ts";
+import type { Account, IdentityStatus } from "./account/account.ts";
 import type { StoredIdentity } from "./account/settings.ts";
 import { DisposedError, type DisposerScope } from "./cache.ts";
 import type { GitHub } from "./github.ts";
@@ -250,11 +252,16 @@ export const createIdentityContexts = (options: {
   const servedByDefault = (userId: string): boolean =>
     defaultContext.account.storedUserId() === userId;
 
-  /** Drops a live context whose user is no longer stored; its scope goes after the listeners. */
+  /**
+   * Drops a live context whose user is no longer stored; its account is retired and its scope
+   * goes after the listeners (which still see the state it had). From then on nothing bound to
+   * it (a client, a write's later steps) dispatches another request as the removed user.
+   */
   const retire = (userId: string, ctx: IdentityContext): void => {
     if (pinned.get(userId) !== ctx) return;
     pinned.delete(userId);
     notify(retiredListeners, ctx, "retired");
+    ctx.account.retire();
     ctx.scope.dispose();
   };
 
@@ -388,9 +395,79 @@ export const createIdentityContexts = (options: {
  * all start from.
  */
 export const actingCandidates = (contexts: IdentityContexts): StoredIdentity[] =>
-  contexts.default.account
-    .identities()
-    .filter((i) => contexts.canActNow(i.userId, "not-signed-out"));
+  actingAmong(contexts, contexts.default.account.identities());
+
+/** The rule `actingCandidates` and the census share: `not-signed-out`, read without a credential. */
+const actingAmong = (
+  contexts: IdentityContexts,
+  stored: readonly StoredIdentity[],
+): StoredIdentity[] => stored.filter((i) => contexts.canActNow(i.userId, "not-signed-out"));
+
+/**
+ * What the process already knows of a stored identity, without reading a credential:
+ * - `acting`: it can act now and a live context serves it;
+ * - `not-loaded`: it can act as far as is known (stored, no live context yet, nothing known
+ *   against it), so it counts as acting;
+ * - `needs-sign-in`: its live context is signed out (rejected, revoked, a dead refresh, none);
+ * - `keychain-refused`: its live context is signed out because the keychain refused its entry,
+ *   which Try again (`POST /api/auth/keychain-retry`) can recover.
+ */
+export type IdentityHealth = "acting" | "not-loaded" | "needs-sign-in" | "keychain-refused";
+
+/**
+ * The one answer to "how many identities, and which can act": every gate asks it rather than
+ * counting. `severalStored` decides what the user sees and what a payload contains;
+ * `severalActing` decides work that only makes sense with a real choice between accounts
+ * (reach refreshes, routing reads). One stored identity: both false, and nothing else is read.
+ */
+export interface IdentityCensus {
+  /** Every stored identity, in stored order. */
+  readonly stored: readonly StoredIdentity[];
+  /** Those that can act now (`actingCandidates`), in stored order. */
+  readonly acting: readonly StoredIdentity[];
+  /** A stored identity's known health; a user that is not stored reads `needs-sign-in`. */
+  healthOf(userId: string): IdentityHealth;
+  /** The status Settings lists `userId` with (`IdentityPayload.status`), from its health. */
+  statusOf(userId: string): IdentityStatus;
+  readonly severalStored: boolean;
+  readonly severalActing: boolean;
+  readonly anyActing: boolean;
+}
+
+export const identityCensus = (contexts: IdentityContexts): IdentityCensus => {
+  const { account } = contexts.default;
+  const stored = account.identities();
+  const acting = actingAmong(contexts, stored);
+  const healthOf = (userId: string): IdentityHealth => {
+    if (!stored.some((i) => i.userId === userId)) return "needs-sign-in";
+    const canAct = acting.some((i) => i.userId === userId);
+    const live = contexts.liveFor({ userId });
+    if (live === null) return canAct ? "not-loaded" : "needs-sign-in";
+    // Still loading: what the stored status says (as `canActNow` does), so nothing flickers.
+    if (!contexts.loaded(live)) return canAct ? "not-loaded" : "needs-sign-in";
+    if (canAct) return "acting";
+    const state = live.account.state();
+    return state.kind === "signed-out" && state.reason === "keychain"
+      ? "keychain-refused"
+      : "needs-sign-in";
+  };
+  return {
+    stored,
+    acting,
+    healthOf,
+    statusOf(userId: string): IdentityStatus {
+      // One health answer for every identity, the default's user included: it comes from the
+      // context that serves the user (a retained pinned context before the default account).
+      const health = healthOf(userId);
+      if (health === "needs-sign-in" || health === "keychain-refused") return "needs-sign-in";
+      // The active identity is shown as such on top of that answer.
+      return account.identityStatus(userId) === "available" ? "available" : "active";
+    },
+    severalStored: stored.length >= 2,
+    severalActing: acting.length >= 2,
+    anyActing: acting.length > 0,
+  };
+};
 
 /**
  * A live pinned context (never the default) signed out because the keychain refused it. Only
@@ -407,10 +484,12 @@ export const keychainRefused = (ctx: IdentityContext): boolean => {
 export interface ActingAnswer {
   identity: SessionIdentity;
   login: string;
+  label: string | null;
+  color: IdentityTone | null;
   ctx: IdentityContext;
   notice: TabNotice | null;
   /** Other stored identities that could serve the tab now, in stored order (spec §8.2). */
-  choices: { userId: string; login: string }[];
+  choices: ActingChoice[];
   /**
    * The choice remembered for the PR's repo (else its owner) when its identity is stored; null
    * when none applies, and always null with no `choices` (no choices file is read then).
@@ -454,7 +533,7 @@ export interface SessionBindings {
    * `exact`: a PR left bound to another user than `prefer` throws IdentityChangedError
    * (what every PR request naming an identity gets; `GET …/acting` learns the binding).
    * `route`: on `GET …/acting` with no preference, routes an unbound or `"fallback"` PR.
-   * `write`: `"content"` (`CONTENT_ROUTES`) or `"other"`. A content write — named or not — or
+   * `write`: `"content"` (`GITHUB_MUTATION_ROUTES`) or `"other"`. A GitHub-mutating write — named or not — or
    * any named write on an unbound or `"fallback"` PR routes it first when routing has a choice,
    * ignoring `prefer` (once per PR: it becomes `"routed"`). A tab binds through its acting read
    * before it writes, so such a write comes from a tab whose binding is gone (a restart, a
@@ -499,8 +578,14 @@ export interface SessionBindings {
    * A PR whose user is no longer stored is left for `resolve` to re-route in place.
    * Idempotent. Returns the PRs it moved off the default.
    */
-  migrateDefault(wasServing: string | null): PrRefPayload[];
+  migrateDefault(wasServing: string | null, opts?: { unconfirmed?: boolean }): PrRefPayload[];
   notice(ref: PrRefPayload): TabNotice | null;
+  /**
+   * Whether automatic background GitHub writes for this PR (such as migrating legacy local
+   * drafts during session open) are safe to run: false while an unanswered notice stands or
+   * while a multi-identity PR is still on an unrouted `"fallback"` binding.
+   */
+  confirmedForWrites(ref: PrRefPayload): boolean;
   /**
    * What the PR's tab acts as now (call it right after `resolve`); null while it is unbound
    * (no default identity). Reads no credential.
@@ -658,12 +743,23 @@ export const createSessionBindings = (
   /** The user the most recent live window's hint names for the PR key; lapsed windows go. */
   const hintedUserOf = (key: string): string | null => {
     let userId: string | null = null;
+    const prunedRefs = new Map<string, PrRefPayload>();
     for (const [window, acting] of hints) {
       if (!(hooks.windowLive?.(window) ?? true)) {
+        for (const [refK, entry] of acting) {
+          if (!bound.has(refK)) prunedRefs.set(refK, entry.ref);
+        }
         hints.delete(window);
         continue;
       }
       userId = acting.get(key)?.userId ?? userId;
+    }
+    if (prunedRefs.size > 0 && hooks.backgroundMoved) {
+      const moved = [...prunedRefs.values()];
+      queueMicrotask(() => {
+        const stillUnbound = moved.filter((ref) => !bound.has(refKey(ref)));
+        if (stillUnbound.length > 0) hooks.backgroundMoved?.(stillUnbound);
+      });
     }
     return userId;
   };
@@ -782,10 +878,15 @@ export const createSessionBindings = (
    * Read without a credential (`canActNow`): checking an identity no context serves for real
    * would read its keychain entry only to decide whether to show a notice.
    */
-  const choicesBesides = (userId: string) =>
+  const choicesBesides = (userId: string): ActingChoice[] =>
     actingCandidates(contexts)
       .filter((i) => i.userId !== userId)
-      .map((i) => ({ userId: i.userId, login: i.login }));
+      .map((i) => ({
+        userId: i.userId,
+        login: i.login,
+        color: i.color,
+        label: i.label ?? null,
+      }));
 
   /** Acting candidates whose stored reach says `ref.owner` withholds itself by SAML. */
   const needsAuthorisingFor = (ref: PrRefPayload): ActingNeedsAuthorisingPayload[] => {
@@ -1007,11 +1108,12 @@ export const createSessionBindings = (
       binding = bound.get(key)!;
     }
 
-    // The default changed users while signed out and no reset has run yet: its PR follows
-    // the new user in place (see migrateDefault).
+    // The default changed users while signed out and no reset has run yet: a provisional PR
+    // follows the new user in place (see migrateDefault). A concrete binding stays on its user.
     const storedDefault = contexts.default.account.storedUserId();
     if (
       records.get(key)?.ctx === contexts.default &&
+      binding.provisional &&
       storedDefault !== null &&
       binding.userId !== storedDefault &&
       contexts.default.account.state().kind === "signed-out"
@@ -1239,7 +1341,7 @@ export const createSessionBindings = (
       if (binding === undefined) return hinted(ref) ?? contexts.default;
       return contexts.liveFor(binding);
     },
-    migrateDefault(wasServing) {
+    migrateDefault(wasServing, opts) {
       // The membership read refreshes the default's stored user before it is compared.
       const stored = new Set(storedIdentities().map((i) => i.userId));
       const storedDefault = contexts.default.account.storedUserId();
@@ -1250,7 +1352,16 @@ export const createSessionBindings = (
         const binding = bound.get(key);
         if (binding === undefined || binding.userId === storedDefault) continue;
         if (!stored.has(binding.userId)) continue;
-        if (binding.userId === wasServing) {
+        if (opts?.unconfirmed && binding.userId === wasServing && storedDefault !== null) {
+          // Replacing an unconfirmed default identity ("Choose another", spec §5/§13):
+          // rebind concretely in place without leaving the default so `viewedSync.owedTo`
+          // survives and `GET .../acting` does not re-route back to the rejected identity.
+          clearNotice(ref);
+          setBinding(ref, storedDefault, false);
+          hooks.changed?.(ref);
+          continue;
+        }
+        if (binding.userId === wasServing || !binding.provisional) {
           leaveRecord(ref);
           moved.push(ref);
         } else if (storedDefault !== null) {
@@ -1262,15 +1373,28 @@ export const createSessionBindings = (
     notice(ref) {
       return notices.get(refKey(ref)) ?? null;
     },
+    confirmedForWrites(ref) {
+      const key = refKey(ref);
+      if (notices.has(key)) return false;
+      const binding = bound.get(key);
+      if (binding === undefined) return storedIdentities().length <= 1;
+      if (binding.provisional === "fallback" && choicesBesides(binding.userId).length > 0) {
+        return false;
+      }
+      return true;
+    },
     acting(ref) {
       const key = refKey(ref);
       const binding = bound.get(key);
       if (binding === undefined) return null;
       const identity = { userId: binding.userId };
+      const stored = contexts.default.account.identities().find((i) => i.userId === binding.userId);
       const choices = choicesBesides(binding.userId);
       return {
         identity,
         login: loginOf(binding.userId) ?? binding.login ?? "",
+        label: stored?.label ?? null,
+        color: stored?.color ?? null,
         ctx: records.get(key)?.ctx ?? contexts.contextFor(identity),
         notice: notices.get(key) ?? null,
         choices,

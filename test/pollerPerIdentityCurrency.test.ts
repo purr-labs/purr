@@ -218,6 +218,55 @@ void test("a default switch does not drop hubot's identity batch or queue observ
   assert.equal(queueHeld(poller, ref1), false, "the default's was dropped");
 });
 
+// A pinned account's change -------------------------------------------------------------------
+
+void test("a pinned account's change clears the attempts of its own PRs, not another identity's", async (t) => {
+  const { defaultGh, other, served } = await twoAccounts(t);
+  const reads: string[] = [];
+  let failPinned = false;
+  const poller = createPoller({
+    account: defaultGh.account,
+    accountOf: (ref) => served.get(refKey(ref)) ?? null,
+    ownedAtReset: () => (key) => served.get(key) === defaultGh.account,
+    ownedAtPinnedReset: (account) => (key) => served.get(key) === account,
+    fetchStatus: async () => base,
+    fetchIdentitiesDetailed: async (batch) => {
+      reads.push(...batch.map(refKey));
+      if (failPinned) return { byKey: { [refKey(ref2)]: { kind: "error" } } };
+      return identitiesOf(batch);
+    },
+  });
+  t.after(() => poller.stop());
+  await poller.identityTier.ensure([ref1, ref2], "scheduled");
+  assert.deepEqual(reads.toSorted(), [refKey(ref1), refKey(ref2)].toSorted());
+  reads.length = 0;
+  await poller.identityTier.ensure([ref1, ref2], "scheduled");
+  assert.deepEqual(reads, [], "both are cooling down");
+
+  failPinned = true;
+  await other.account.switchUser("token_monalisa", { id: "U_monalisa", login: "monalisa" });
+  await poller.identityTier.ensure([ref1, ref2], "scheduled");
+  assert.deepEqual(reads, [refKey(ref2)], "only the pinned account's PR reads again");
+  assert.equal(poller.identityTier.lastAttempt(ref2)?.kind, "error");
+
+  // The same user repairs the credential: a new generation, the same principal. The failed
+  // attempt's backoff is dropped for that PR only, so the next refresh reads at once.
+  reads.length = 0;
+  await poller.identityTier.ensure([ref2], "refresh");
+  assert.deepEqual(reads, [], "the failed attempt backs off");
+  const defaultObservation = poller.identityRecord(ref1);
+  const generation = other.account.generation();
+  failPinned = false;
+  await other.account.switchUser("token_monalisa_repaired", {
+    id: "U_monalisa",
+    login: "monalisa",
+  });
+  assert.ok(other.account.generation() > generation, "the repair is a new generation");
+  await poller.identityTier.ensure([ref2], "refresh");
+  assert.deepEqual(reads, [refKey(ref2)], "the repaired PR reads at once");
+  assert.equal(poller.identityRecord(ref1), defaultObservation, "the default's is untouched");
+});
+
 // A per-PR forget -----------------------------------------------------------------------------
 
 void test("forgetting PR 1 mid identity batch stores nothing for PR 1 and stores PR 2, and the ensure that joined the batch resolves", async (t) => {

@@ -463,3 +463,26 @@ void test("markExhausted closes a bucket directly, and a stale resetAt expires a
   budget.markExhausted("graphql", "2026-09-01T00:00:00.000Z");
   assert.deepEqual(budget.reserveFor("graphql"), { ok: true });
 });
+
+void test("a remaining count below the reserve stops refusing work once its reset time has passed", () => {
+  let clock = Date.parse("2026-11-30T10:00:00.000Z");
+  const budget = createGitHubBudget({ now: () => clock });
+  budget.record("search", { remaining: 4, resetAt: "2026-11-30T10:01:00.000Z" });
+  budget.record("core", { remaining: 99, resetAt: "2026-11-30T10:01:00.000Z" });
+  assert.equal(budget.reserveFor("search").ok, false);
+  assert.equal(budget.reserveFor("core").ok, false);
+
+  clock = Date.parse("2026-11-30T10:01:00.000Z");
+  assert.equal(budget.reserveFor("search").ok, true);
+  assert.equal(budget.reserveFor("core").ok, true);
+  assert.equal(budget.snapshot("search").remaining, null);
+});
+
+void test("a window that has reset does not lift a secondary-limit cooldown", () => {
+  let clock = 0;
+  const budget = createGitHubBudget({ now: () => clock });
+  budget.record("core", { remaining: 50, resetAt: new Date(30_000).toISOString() });
+  budget.recordHeaders(null, new Headers({ "retry-after": "120" }), 1, 429);
+  clock = 60_000;
+  assert.equal(budget.reserveFor("core").ok, false);
+});

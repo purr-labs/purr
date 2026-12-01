@@ -37,7 +37,7 @@ const startTestServer = async (fake: FakeGitHub) => {
   return { server, base: `http://127.0.0.1:${address.port}` };
 };
 
-const HEALTHY = { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" };
+const HEALTHY = { remaining: 4998, resetAt: "2099-01-01T01:00:00Z" };
 
 /** Keeps the budget healthy for the DURATION of one test, no
  * matter what that test does to it. */
@@ -52,7 +52,7 @@ const searchResponse = (
   JSON.stringify({
     data: {
       search: { issueCount, pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes },
-      rateLimit: { cost: 1, remaining: 4900, resetAt: "2026-09-02T01:00:00Z" },
+      rateLimit: { cost: 1, remaining: 4900, resetAt: "2099-01-01T01:00:00Z" },
     },
   });
 
@@ -103,6 +103,7 @@ void test("GET /api/prs/browse returns rows, total, viewer and an ok remote stat
   // `remaining` rides even the happy path — the in-band `rateLimit` this
   // fixture's search response carries (see `searchResponse` above).
   assert.deepEqual(payload.remote, { status: "ok", remaining: 4900 });
+  assert.ok(!("sources" in payload), "one stored identity's answer lists no sources");
 });
 
 void test("GET /api/prs/browse round-trips a row's stack membership over HTTP", async (t) => {
@@ -259,7 +260,7 @@ void test("a refused reservation answers 'budget' and spawns nothing", async (t)
   const gh = fakeGitHub(t, { defaultDeny: true });
   // No canned responses at all — a spawn here would be a bug, not just an
   // unlucky race, because the gate must refuse BEFORE any call is made.
-  gh.github.budget.record("graphql", { remaining: 150, resetAt: "2026-09-02T01:00:00.000Z" });
+  gh.github.budget.record("graphql", { remaining: 150, resetAt: "2099-01-01T01:00:00.000Z" });
 
   const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
@@ -271,7 +272,7 @@ void test("a refused reservation answers 'budget' and spawns nothing", async (t)
   delete payload.remote.nextAttemptAt;
   assert.deepEqual(payload.remote, {
     status: "budget",
-    resetAt: "2026-09-02T01:00:00.000Z",
+    resetAt: "2099-01-01T01:00:00.000Z",
     remaining: 150,
   });
   assert.equal(payload.rows.length, 0);

@@ -30,6 +30,7 @@ import {
   rereadActing,
   rereadUnansweredGuesses,
   staleActing,
+  useActivePrRevision,
   usePrRevision,
   usePrRevisions,
   useForgetRemembered,
@@ -105,6 +106,18 @@ const openTabsWrapper = ({ children }: { children: ReactNode }) =>
     QueryClientProvider,
     { client: queryClient },
     createElement(OpenTabRevisionsProvider, null, children),
+  );
+
+/** Both root providers, as the app mounts them: the active PR's observer and every tab's keep-alive. */
+const appWrapper = ({ children }: { children: ReactNode }) =>
+  createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    createElement(
+      OpenTabRevisionsProvider,
+      null,
+      createElement(PrRevisionProvider, null, children),
+    ),
   );
 
 let uninstall: () => void = () => {};
@@ -716,6 +729,19 @@ describe("the active PR's revision", () => {
     } finally {
       quiet.mockRestore();
     }
+  });
+
+  it("when PrRevisionProvider is mounted for another PR, useActivePrRevision falls back to cached actingOf(ref)", async () => {
+    const secondRef = { owner: "octo", repo: "purr", number: 8 };
+    const secondPr = "/api/pr/octo/purr/8";
+    server((path) => {
+      if (path === `${secondPr}/acting`)
+        return json(acting({ revision: "rev-other" }), "rev-other");
+      return json(acting({ revision: "rev-work" }), "rev-work");
+    });
+    await ensureActing(secondRef);
+    const { result } = renderHook(() => useActivePrRevision(secondRef), { wrapper });
+    expect(result.current).toBe("rev-other");
   });
 });
 
@@ -1481,5 +1507,150 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a switch against acting reads in flight", () => {
+  const home = acting({ userId: "u-home", login: "home", revision: "rev-home" });
+  const work = acting({ choices: [{ userId: "u-home", login: "home" }] });
+
+  /** GETs answer from `gets` in order (each held until released); PUT answers the switch. */
+  const heldServer = (put: () => Promise<Response>) => {
+    const gets: { method: string; release: (body: PrActingPayload) => void }[] = [];
+    const methods: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        methods.push(method);
+        if (method === "PUT") return put();
+        const { promise, resolve } = Promise.withResolvers<Response>();
+        gets.push({ method, release: (body) => resolve(json(body, body.revision)) });
+        return promise;
+      }),
+    );
+    return { gets, methods };
+  };
+
+  it("an older read landing after the switch keeps the switched identity", async () => {
+    const net = heldServer(() => Promise.resolve(json(work, work.revision)));
+    const first = ensureActing(fixtureRef);
+    await vi.waitFor(() => expect(net.gets.length).toBe(1));
+    net.gets[0]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+    await first;
+    staleActing(prKey(fixtureRef));
+    await vi.waitFor(() => expect(net.gets.length).toBe(2));
+    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
+    await act(() => result.current.mutateAsync({ userId: "u-work" }));
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe("u-work");
+    // The read started before the switch answers last, with the old identity.
+    await act(async () => {
+      net.gets[1]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe("u-work");
+    expect(useUi.getState().tabActing[prKey(fixtureRef)]).toBe("u-work");
+  });
+
+  it("a re-read asked for while the switch posts is read again after it", async () => {
+    const { promise: putHeld, resolve: releasePut } = Promise.withResolvers<void>();
+    const net = heldServer(async () => {
+      await putHeld;
+      return json(work, work.revision);
+    });
+    const first = ensureActing(fixtureRef);
+    await vi.waitFor(() => expect(net.gets.length).toBe(1));
+    net.gets[0]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+    await first;
+    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
+    let switched: Promise<unknown> = Promise.resolve();
+    act(() => {
+      switched = result.current.mutateAsync({ userId: "u-work" });
+    });
+    await vi.waitFor(() => expect(net.methods).toContain("PUT"));
+    // A `pr-acting` re-read arrives while the PUT is posting; its answer predates the switch.
+    staleActing(prKey(fixtureRef));
+    await vi.waitFor(() => expect(net.gets.length).toBe(2));
+    releasePut();
+    await act(async () => {
+      await switched;
+    });
+    // The in-flight read is superseded by a fresh one, sent after the switch.
+    await vi.waitFor(() => expect(net.gets.length).toBe(3));
+    await act(async () => {
+      net.gets[1]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+      net.gets[2]!.release(work);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe("u-work");
+    expect(useUi.getState().tabActing[prKey(fixtureRef)]).toBe("u-work");
+  });
+
+  it("a switch answering after the tab went to the background re-reads a newer answer that landed meanwhile", async () => {
+    resetUi({ pr: fixtureRef, routeSettled: true, tabs: [fixtureRef, otherRef] });
+    let current: PrActingPayload = { ...home, choices: [{ userId: "u-work", login: "work" }] };
+    const { promise: putHeld, resolve: releasePut } = Promise.withResolvers<void>();
+    const methods: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        methods.push(method);
+        if (method === "PUT") {
+          await putHeld;
+          return json(work, work.revision);
+        }
+        return json(current, current.revision);
+      }),
+    );
+    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper: appWrapper });
+    await act(async () => {
+      await ensureActing(fixtureRef);
+    });
+    let switched: Promise<unknown> = Promise.resolve();
+    act(() => {
+      switched = result.current.mutateAsync({ userId: "u-work" });
+    });
+    await vi.waitFor(() => expect(methods).toContain("PUT"));
+    // The user moves to another tab; another window then switches this PR again.
+    act(() => useUi.setState({ pr: otherRef }));
+    current = acting({ userId: "u-carol", login: "carol", revision: "rev-carol" });
+    await act(async () => {
+      staleActing(prKey(fixtureRef));
+    });
+    await vi.waitFor(() =>
+      expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe(
+        "u-carol",
+      ),
+    );
+    releasePut();
+    await act(async () => {
+      await switched;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe(
+      "u-carol",
+    );
+    expect(useUi.getState().tabActing[prKey(fixtureRef)]).toBe("u-carol");
+  });
+
+  it("a failed switch reads again in place of the read it cancelled", async () => {
+    const net = heldServer(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: "nope" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    const first = ensureActing(fixtureRef);
+    await vi.waitFor(() => expect(net.gets.length).toBe(1));
+    net.gets[0]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+    await first;
+    staleActing(prKey(fixtureRef));
+    await vi.waitFor(() => expect(net.gets.length).toBe(2));
+    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
+    await act(() => result.current.mutateAsync({ userId: "u-work" }).catch(() => undefined));
+    await vi.waitFor(() => expect(net.gets.length).toBe(3));
   });
 });

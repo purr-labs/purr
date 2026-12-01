@@ -21,6 +21,7 @@
 // and rations exactly one remote page.
 
 import {
+  BROWSE_BUDGET_FLOOR,
   isPrInvolvement,
   isRemoteSearchable,
   type BrowsePrRow,
@@ -41,6 +42,7 @@ import {
   classifyReservationDenial,
   createCache,
   type Answer,
+  type Cache,
   type Classified,
   type DisposerScope,
 } from "./cache.ts";
@@ -87,6 +89,8 @@ export interface PrBrowseRequest {
   recentlyClosed?: boolean;
   /** The opt-in unresolved-thread count — see github.ts's own doc for why. */
   unresolvedThreads?: boolean;
+  /** Automatic refresh (not something the user just asked for): held back under the budget floor. */
+  background?: boolean;
 }
 
 export interface PrBrowseOutcome {
@@ -283,9 +287,43 @@ export const createPrBrowser = ({
     });
   };
 
+  /** Refusals made by the automatic-refresh headroom floor alone: only automatic requests may
+   * be answered with them from a cache; a deliberate request goes on to the ordinary gate. */
+  const heldBack = new WeakSet<PrBrowseOutcome>();
+  const reusable = <K>(
+    store: Cache<K, PrBrowseOutcome>,
+    key: K,
+    request: PrBrowseRequest,
+  ): Answer<PrBrowseOutcome> | undefined => {
+    const hit = store.peek(key);
+    if (hit === undefined || request.background === true || !heldBack.has(hit.value)) return hit;
+    store.delete(key);
+    return undefined;
+  };
+
   /** One budget-gated gh call, classified the same way the finder's `attempt` is. */
   const run = async (request: PrBrowseRequest): Promise<Classified<PrBrowseOutcome>> => {
     const startGen = account.generation();
+    const budgetSnap = budget.snapshot("graphql");
+    // Only automatic refresh keeps the finder's headroom; a deliberate read needs just the
+    // ordinary reserve gate below. A held-back read is not sent, so it reserves nothing.
+    if (
+      request.background === true &&
+      budgetSnap.remaining !== null &&
+      budgetSnap.remaining < BROWSE_BUDGET_FLOOR
+    ) {
+      const value: PrBrowseOutcome = {
+        rows: [],
+        total: 0,
+        remote: {
+          status: "budget",
+          ...(budgetSnap.resetAt ? { resetAt: budgetSnap.resetAt } : {}),
+          remaining: budgetSnap.remaining,
+        },
+      };
+      heldBack.add(value);
+      return { kind: "failure", value, retryAt: now() + BUDGET_BACKOFF_MS };
+    }
     const reservation = budget.reserveFor("graphql", 1);
     if (!reservation.ok) {
       const denial = classifyReservationDenial(reservation, {
@@ -428,7 +466,7 @@ export const createPrBrowser = ({
         return { rows: [], total: 0, remote: { status: "skipped", remaining: remaining() } };
       }
       const textKey = browseFirstPageKey(request);
-      const hit = textCache.peek(textKey);
+      const hit = reusable(textCache, textKey, request);
       if (hit !== undefined) return withNextAttemptAt(hit);
       const val = await coalescedText(scopeKey, textKey, () => run(request), request.signal);
       const settled = textCache.peek(textKey);
@@ -440,7 +478,7 @@ export const createPrBrowser = ({
       );
     }
     const key = cacheKey(request);
-    const hit = cache.peek(key);
+    const hit = reusable(cache, key, request);
     if (hit !== undefined) return withNextAttemptAt(hit);
     return coalescedText.serial(scopeKey, `page:${key}`, async () =>
       withNextAttemptAt(await cache.get(key, () => run(request))),

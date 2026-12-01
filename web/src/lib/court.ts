@@ -90,9 +90,17 @@ type Role = "author" | "reviewer" | "observer" | "unknown";
  * order. Whose side is yours does not read the role: each side is checked
  * against the set (`isYours`).
  */
+const displayReviewer = (login: string): string =>
+  login.startsWith("team:") ? `@${login.slice(5)}` : login;
+
 const roleOf = (review: ReviewStatePayload, author: string, you: readonly string[]): Role => {
   if (you.length === 0) return "unknown";
-  if (review.reviewers.some((reviewer) => isYou(reviewer.login, you))) return "reviewer";
+  if (
+    review.reviewers.some((reviewer) => isYou(reviewer.login, you)) ||
+    review.awaiting.some((login) => isYou(login, you))
+  ) {
+    return "reviewer";
+  }
   if (isYou(author, you)) return "author";
   return "observer";
 };
@@ -159,7 +167,7 @@ const headlineFor = (side: CourtSide, who: string[], yours: boolean, author: str
   if (side === "nobody") return "";
   if (yours) return "your court";
   if (side === "author") return `${authorPossessive(author)} court`;
-  if (who.length === 1) return `${who[0]}'s court`;
+  if (who.length === 1) return `${displayReviewer(who[0]!)}'s court`;
   return "reviewers' court";
 };
 
@@ -285,7 +293,7 @@ export const deriveCourt = (input: DeriveCourtInput): CourtVerdict => {
 
   // R7 — pending review requests.
   if (review.awaiting.length > 0) {
-    let why = `Review requested from ${joinAnd(review.awaiting)}; no review yet.`;
+    let why = `Review requested from ${joinAnd(review.awaiting.map(displayReviewer))}; no review yet.`;
     if (approvals.length > 0) {
       why += ` ${joinAnd(approvals.map((reviewer) => reviewer.login))} approved.`;
     }

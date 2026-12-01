@@ -2669,6 +2669,24 @@ export const clearDrafts = (keys: readonly string[]): void => {
   });
 };
 
+/**
+ * Records `owner` (an identity's user id) on drafts that have none yet, keeping
+ * the rest of their metadata — so their targets are later judged only as that
+ * identity (`draftUpkeep`).
+ */
+export const recordDraftOwner = (keys: readonly string[], owner: string): void => {
+  if (keys.length === 0) return;
+  useUi.setState((state) => {
+    let draftMeta: Record<string, DraftMeta> | null = null;
+    for (const key of keys) {
+      if (state.drafts[key] === undefined || state.draftMeta[key]?.owner !== undefined) continue;
+      draftMeta ??= { ...state.draftMeta };
+      draftMeta[key] = { ...state.draftMeta[key], owner };
+    }
+    return draftMeta === null ? state : { draftMeta };
+  });
+};
+
 export const openFileComposer = (path: string, panelId?: string): void => {
   useUi.setState((state) => {
     let panels = state.panels;

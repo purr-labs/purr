@@ -844,6 +844,161 @@ void test("refreshViewerState: the review-payload read failing after the last-re
   }
 });
 
+void test("refreshViewerState: a read that finishes after the you set changed keeps viewerStale and installs nothing; a published read saves the set it read with", async (t) => {
+  const cache = tmpDir(t, "purr-id-cache-");
+  const cloneDir = tmpDir(t, "purr-ref-repo-");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
+  };
+  const account = fakeAccount({ login: "bob", userId: "U_bob" });
+  await account.ready;
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
+  const fakeReview: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
+  const entryOf = (): SessionEntry => {
+    const session = makeFakeSession("octo/widget", 7, cloneDir, account, {
+      viewerLogin: undefined,
+      principal: undefined,
+    });
+    session.ledger.attach(session);
+    return {
+      session,
+      commitViews: async () => [],
+      viewerStale: true,
+      reviewStaleGen: 0,
+      reviewEpoch: 1,
+      reviewAdoptedSeq: 0,
+    };
+  };
+  const viewerFile = sessionCache.sessionViewerFile(ref, "github.com", "U_bob", deps);
+
+  // The set shrinks while the last-review read is in flight.
+  {
+    const entry = entryOf();
+    let you: string[] = ["bob", "carol", "dave"];
+    const gh = fakeGitHub(t);
+    gh.account = account;
+    gh.github.viewerLastReview = async () => {
+      you = ["bob", "carol"];
+      return {
+        login: "bob",
+        review: null,
+        reviewCommits: [],
+        reviewCommitsBefore: null,
+        baseChanges: [],
+        baseTip: null,
+      };
+    };
+    const outcome = await refreshViewerState(ref, entry, {
+      youLogins: () => you,
+      account,
+      connectivity: defaultConnectivity,
+      github: gh.github,
+      sessions: mockSessionManager(entry),
+      serverDisposerScope: testScope,
+      useSessionCache: true,
+      sessionCacheDeps: deps,
+      getReviewPayload: async () => fakeReview,
+    });
+    assert.notEqual(outcome, "published");
+    assert.equal(
+      entry.viewerStale,
+      true,
+      "the session stays dirty for a read with the current set",
+    );
+    assert.equal(entry.session.viewerLogin, undefined, "nothing was installed");
+    assert.ok(!existsSync(viewerFile), "nothing was saved");
+    // The last-review read itself answers failed: every path that reads it shares the fence.
+    you = ["bob", "carol", "dave"];
+    const read = await review.readLastReview(entry.session, {
+      github: gh.github,
+      connectivity: defaultConnectivity,
+      youLogins: () => you,
+    });
+    assert.equal(read.kind, "failed");
+  }
+
+  // The set shrinks after the last-review read answered, while the review payload is read.
+  {
+    const entry = entryOf();
+    let you: string[] = ["bob", "carol", "dave"];
+    const gh = fakeGitHub(t);
+    gh.account = account;
+    gh.github.viewerLastReview = async () => ({
+      login: "bob",
+      review: null,
+      reviewCommits: [],
+      reviewCommitsBefore: null,
+      baseChanges: [],
+      baseTip: null,
+    });
+    const outcome = await refreshViewerState(ref, entry, {
+      youLogins: () => you,
+      account,
+      connectivity: defaultConnectivity,
+      github: gh.github,
+      sessions: mockSessionManager(entry),
+      serverDisposerScope: testScope,
+      useSessionCache: true,
+      sessionCacheDeps: deps,
+      getReviewPayload: async () => {
+        you = ["bob", "carol"];
+        return fakeReview;
+      },
+    });
+    assert.equal(outcome, "stale");
+    assert.equal(entry.viewerStale, true);
+    assert.equal(entry.session.viewerLogin, undefined);
+    assert.ok(!existsSync(viewerFile));
+  }
+
+  // The set changes after the result is installed but before it is saved: the saved set is the
+  // one the read used, so a restart still sees the mismatch.
+  {
+    const entry = entryOf();
+    let you: string[] = ["bob", "carol"];
+    const gh = fakeGitHub(t);
+    gh.account = account;
+    gh.github.viewerLastReview = async () => ({
+      login: "bob",
+      review: null,
+      reviewCommits: [],
+      reviewCommitsBefore: null,
+      baseChanges: [],
+      baseTip: null,
+    });
+    const outcome = await refreshViewerState(ref, entry, {
+      youLogins: () => you,
+      account,
+      connectivity: defaultConnectivity,
+      github: gh.github,
+      sessions: mockSessionManager(entry),
+      serverDisposerScope: testScope,
+      useSessionCache: true,
+      sessionCacheDeps: deps,
+      getReviewPayload: async () => fakeReview,
+      onReviewAdopted: () => {
+        you = ["bob", "carol", "erin"];
+      },
+    });
+    assert.equal(outcome, "published");
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side read of the server's own file
+    const saved = JSON.parse(readFileSync(viewerFile, "utf8")) as sessionCache.CachedViewerFile;
+    assert.deepEqual(saved.you, ["bob", "carol"]);
+  }
+});
+
 void test("found last review + failing payload read -> outcome 'failed', viewerStale still true, no viewer field changed, ledger revision advances from scope preparation", async (t) => {
   const repoDir = initRepo(t, "purr-lr-found-fail-");
   const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
@@ -1453,8 +1608,8 @@ void test("a description save (and every other writer) right after a mismatched 
   const aliceViewerFile = sessionCache.sessionViewerFile(ref, "github.com", "U_alice", fileDeps);
   const rawBefore = readFileSync(aliceViewerFile, "utf8");
 
-  // Start PR server with Bob
-  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
+  // Start PR server with Bob (replacing Alice so single-identity restore is exercised)
+  await gh.account.replaceUser("token_bob", { id: "U_bob", login: "bob" });
   await gh.account.lease();
 
   // Block viewerLastReview so refreshViewerState does not publish

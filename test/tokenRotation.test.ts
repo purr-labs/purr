@@ -3409,7 +3409,10 @@ void test("a sign-out then sign-in as another user elsewhere is not undone", asy
     host: "github.com",
     hasPriorState: () => true,
     readGhToken: async () => null,
-    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fetchViewer: async (lease) =>
+      lease.authorize("https://api.github.com/graphql") === "tok_u2"
+        ? { id: "U_2", login: "user2" }
+        : { id: "U_1", login: "user1" },
     fingerprints: createInMemoryFingerprintStore(),
     now: timer.now,
     secrets,
@@ -3437,13 +3440,13 @@ void test("a sign-out then sign-in as another user elsewhere is not undone", asy
   );
   assert.equal(await secrets.get("github.com:U_1"), null);
 
-  // Process B (still holding U_1) reaches expiry -> signs out "elsewhere", sends no refresh, U_1 stays absent, U_2 untouched
+  // Process B (still holding U_1) reaches expiry -> drops U_1 without a refresh and follows
+  // the identity signed in elsewhere; U_1 stays absent, U_2 untouched
   await timer.advance(3600 * 1000);
-  await assert.rejects(async () => {
-    await accountB.lease();
-  }, SignedOutError);
-
-  assert.deepEqual(accountB.state(), { kind: "signed-out", reason: "none" });
+  const lease = await accountB.lease();
+  assert.equal(lease.authorize("https://api.github.com/graphql"), "tok_u2");
+  const followed = accountB.state();
+  assert.equal(followed.kind === "signed-in" && followed.principal.userId, "U_2");
   assert.equal(refreshRequests, 0, "B must not send any refresh request");
   assert.equal(await secrets.get("github.com:U_1"), null, "U_1 entry must stay absent");
   const storedU2 = parseStoredCredential((await secrets.get("github.com:U_2"))!);

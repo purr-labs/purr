@@ -29,6 +29,11 @@ const row = (number: number, overrides: Partial<BrowsePrRow> = {}): BrowsePrRow 
   ...overrides,
 });
 
+const timed = (readAt: string): readonly BrowseSource[] => [
+  { userId: "U_octocat", status: "ok", readAt: "2026-11-30T12:00:00Z" },
+  { userId: "U_hubot", status: "ok", readAt },
+];
+
 const SOURCES: readonly BrowseSource[] = [
   { userId: "U_octocat", status: "ok" },
   { userId: "U_hubot", status: "ok" },
@@ -102,4 +107,90 @@ void test("a merged copy keeps the smallest searchRank", () => {
     { rows: [row(1, { as: ["U_hubot"], searchRank: 4 })], sources: SOURCES },
   ]);
   assert.equal(unranked[0]?.searchRank, 4);
+});
+
+void test("a row's fields come from its freshest copy; as, rank and via keep their rules", () => {
+  const degraded: readonly BrowseSource[] = [
+    { userId: "U_octocat", status: "offline", lastGoodAt: "2026-11-19T00:00:00Z" },
+    { userId: "U_hubot", status: "ok" },
+  ];
+  // A copy read now beats a degraded identity's last good copy, even one updated later.
+  const stale = mergeBrowsePages([
+    {
+      rows: [row(1, { as: ["U_octocat"], title: "old title", updatedAt: "2026-11-21T00:00:00Z" })],
+      sources: degraded,
+    },
+    {
+      rows: [row(1, { as: ["U_hubot"], title: "new title", searchRank: 2 })],
+      sources: degraded,
+    },
+  ]);
+  assert.equal(stale[0]?.title, "new title");
+  assert.deepEqual(stale[0]?.as, ["U_octocat", "U_hubot"], "as keeps first-seen order");
+  assert.equal(stale[0]?.searchRank, 2);
+
+  // Between copies both read now, the later updatedAt wins; the first copy's via still follows
+  // the merged as.
+  const both = row(2, { as: ["U_octocat", "U_hubot"], via: ["U_octocat", "U_hubot"] });
+  const newer = mergeBrowsePages([
+    { rows: [both], sources: SOURCES },
+    {
+      rows: [row(2, { as: ["U_hubot"], title: "newer", updatedAt: "2026-11-22T00:00:00Z" })],
+      sources: SOURCES,
+    },
+  ]);
+  assert.equal(newer[0]?.title, "newer");
+  assert.deepEqual(newer[0]?.via, ["U_octocat", "U_hubot"]);
+  // Between copies both read now, the source read later wins even when updatedAt is equal.
+  const later = mergeBrowsePages([
+    {
+      rows: [row(4, { as: ["U_octocat"], title: "pending" })],
+      sources: timed("2026-11-30T12:00:50Z"),
+    },
+    {
+      rows: [row(4, { as: ["U_hubot"], title: "passed" })],
+      sources: timed("2026-11-30T12:00:50Z"),
+    },
+  ]);
+  assert.equal(later[0]?.title, "passed");
+  assert.deepEqual(later[0]?.as, ["U_octocat", "U_hubot"]);
+  // A copy that is not fresher changes no field.
+  const older = mergeBrowsePages([
+    { rows: [row(3, { as: ["U_octocat"], title: "kept" })], sources: SOURCES },
+    {
+      rows: [row(3, { as: ["U_hubot"], title: "older", updatedAt: "2026-11-10T00:00:00Z" })],
+      sources: SOURCES,
+    },
+  ]);
+  assert.equal(older[0]?.title, "kept");
+});
+
+void test("a degraded copy never erases a known read time, wherever it comes", () => {
+  const sources: readonly BrowseSource[] = [
+    { userId: "U_a", status: "ok", readAt: "2026-11-30T12:00:00Z" },
+    { userId: "U_b", status: "offline", lastGoodAt: "2026-11-30T11:59:00Z" },
+    { userId: "U_c", status: "ok", readAt: "2026-11-30T12:00:50Z" },
+  ];
+  const copies = {
+    a: row(5, { as: ["U_a"], checks: "PENDING", searchRank: 3, via: ["U_a"] }),
+    b: row(5, { as: ["U_b"], checks: "PENDING", searchRank: 1 }),
+    c: row(5, { as: ["U_c"], checks: "SUCCESS", searchRank: 2 }),
+  };
+  const orders: (keyof typeof copies)[][] = [
+    ["a", "b", "c"],
+    ["b", "a", "c"],
+    ["a", "c", "b"],
+  ];
+  for (const order of orders) {
+    const merged = mergeBrowsePages(order.map((key) => ({ rows: [copies[key]], sources })));
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0]?.checks, "SUCCESS", `order ${order.join("")}: the newer read wins`);
+    assert.deepEqual(
+      merged[0]?.as,
+      order.map((key) => `U_${key}`),
+      "as keeps first-seen order",
+    );
+    assert.equal(merged[0]?.searchRank, 1, "the smallest rank");
+    assert.equal(merged[0]?.via, undefined, "a via unlike the merged as is dropped");
+  }
 });

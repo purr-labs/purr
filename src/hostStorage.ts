@@ -51,12 +51,16 @@ export const isDefaultHost = (host: string): boolean => {
   return norm === "github.com";
 };
 
-export const storageRoot = (kind: StorageKind, host: string = "github.com"): string => {
+export const storageRoot = (
+  kind: StorageKind,
+  host: string = "github.com",
+  env: NodeJS.ProcessEnv = process.env,
+): string => {
   const norm = validateHost(host);
   const isDefault = norm === "github.com";
   switch (kind) {
     case "state":
-      return isDefault ? stateDir() : join(stateDir(), norm);
+      return isDefault ? stateDir(env) : join(stateDir(env), norm);
     case "cache":
       return isDefault ? cacheDir() : join(cacheDir(), norm);
     case "repos":

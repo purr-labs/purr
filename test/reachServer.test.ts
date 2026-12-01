@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import type { AuthPayload, IdentityPayload, PrActingPayload } from "@purr/api-types";
-import { createInMemorySettingsStore, type StoredIdentity } from "../src/account/settings.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import {
   fileIdentityReach,
@@ -147,11 +147,11 @@ const start = async (
   const settings = createInMemorySettingsStore({
     mode: { source: "gh" },
     activeUserId: octocat.userId,
-    identities: [octocat, ...others].map((i): StoredIdentity => ({
+    identities: [octocat, ...others].map((i) => ({
       userId: i.userId,
       login: i.login,
       ghAccount: i.login,
-      source: "gh",
+      source: "gh" as const,
       confirmed: true,
       addedAt: new Date(0).toISOString(),
       ...(CRED[i.userId] === undefined ? {} : { credentialAt: CRED[i.userId] }),
@@ -231,15 +231,16 @@ void test("live reach refresh surfaces /orgs/<login>/sso for named SAML orgs and
   assert.equal(s.reachCalls.filter((c) => c === "open").length, 1, "the store opened once");
 });
 
-void test("needsAuthorising never uses a URL from x-github-sso headers", async (t) => {
+void test("needsAuthorising never uses an untrusted host or raw URL from x-github-sso headers", async (t) => {
   const s = await start(t, "purr-reach-server-header-url-");
-  // octocat's routing read is refused by SAML with a challenge URL on the account's own host.
+  // octocat's routing read is refused by SAML with a challenge URL on an untrusted host
+  // and a query string: neither the host/org nor `authorization_request` may appear.
   s.gh.respondAlways(
     "PurrPullRequestRouting",
     {
       status: 403,
       headers: {
-        "x-github-sso": "required; url=https://github.com/orgs/evil/sso?authorization_request=x",
+        "x-github-sso": "required; url=https://evil.example/orgs/evil/sso?authorization_request=x",
       },
       body: { message: "Resource protected by organization SAML enforcement." },
     },
@@ -283,7 +284,11 @@ void test("any fresh PR read (session build, review read, poller status, routing
   // PR 2's build is answered once as octocat: its PR read, its viewer read, and (from PR 1's
   // unspent build answers) its status read; the poller's status reads then fail.
   readyPr2(s.root, s.head.oid);
-  s.gh.respondWhen("query PurrPullRequest(", prReadAnswer(2, s.head.oid), { as: octocat.login });
+  s.gh.respondWhen(
+    "query PurrPullRequest(",
+    prReadAnswer(2, s.head.oid, "author", { isPrivate: true }),
+    { as: octocat.login },
+  );
   s.gh.respondWhen(
     "viewer { id login }",
     JSON.stringify({
@@ -335,6 +340,7 @@ void test("any fresh PR read (session build, review read, poller status, routing
   await eventually(() => actingEventsFor(events, 2).length === 3, "a third pr-acting");
 
   // And a routing read: hubot (live) finds PR 3 while routing it; PR 2 (under octo) is told.
+  answerRoutingAs(s.gh, hubot.login, { visibility: "PRIVATE" });
   execFileSync("git", ["-C", s.root, "push", "-qf", "origin", `${s.head.oid}:refs/pull/3/head`]);
   writeStateFile(storageRoot("state", "github.com"), "octo/smoke", 3, {
     collapsed: [],
@@ -528,6 +534,7 @@ void test("removing a stored identity drops its reach record while two or more i
         source: "app",
         confirmed: true,
         addedAt: new Date(0).toISOString(),
+        color: "teal",
       },
     ],
   });

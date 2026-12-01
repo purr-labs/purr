@@ -48,6 +48,15 @@ export const editDraftKey = (commentId: string): string => `edit|${commentId}`;
 /** The draft key of a conversation comment. */
 export const conversationDraftKey = (): string => "conversation";
 
+/**
+ * The draft key of a pending review's overall body that could not be saved,
+ * per identity (`owner`, a user id; null when the PR had no known identity):
+ * each identity has its own pending review, so its unsaved body is offered
+ * back only while that identity acts for the PR. Not an unsent-draft row —
+ * the review drawer shows it in place of the saved body.
+ */
+export const reviewBodyDraftKey = (owner: string | null): string => `review-body|${owner ?? ""}`;
+
 const LINE_ANCHOR_RE = /^(LEFT|RIGHT):(?:(\d+)-)?(\d+)(?::(LEFT|RIGHT))?$/;
 
 const isSide = (value: string | undefined): value is Side => value === "LEFT" || value === "RIGHT";
@@ -68,6 +77,13 @@ export interface DraftMeta {
   readonly oldPath?: string | null;
   readonly rightStartLine?: number;
   readonly revs?: DraftRevs;
+  /**
+   * Reply and edit drafts only: the user id of the identity the draft belongs
+   * to, recorded the first time its target is seen editable (or visible) as
+   * that identity. Its target is judged only against reviews read as that
+   * identity; absent on drafts saved before identities were recorded.
+   */
+  readonly owner?: string;
 }
 
 export const EMPTY_DRAFT_META: Readonly<Record<string, DraftMeta>> = Object.freeze({});
@@ -100,6 +116,11 @@ export type ParsedDraftKey =
   | {
       readonly kind: "conversation";
       readonly key: string;
+    }
+  | {
+      readonly kind: "review-body";
+      readonly key: string;
+      readonly owner: string | null;
     };
 
 export type LineDraftEntry = Extract<ParsedDraftKey, { kind: "line" }> & {
@@ -180,6 +201,10 @@ export const parseDraftKey = (key: string): ParsedDraftKey | null => {
     if (!commentId) return null;
     return { kind: "edit", key, commentId };
   }
+  if (key.startsWith("review-body|")) {
+    const owner = key.slice(12);
+    return { kind: "review-body", key, owner: owner === "" ? null : owner };
+  }
   return null;
 };
 
@@ -235,11 +260,13 @@ export const asDraftMetaMap = (
         ? raw.rightStartLine
         : undefined;
     const revs = asDraftRevs(raw.revs);
+    const owner = typeof raw.owner === "string" && raw.owner.length > 0 ? raw.owner : undefined;
     if (
       scope === undefined &&
       oldPath === undefined &&
       rightStartLine === undefined &&
-      revs === undefined
+      revs === undefined &&
+      owner === undefined
     ) {
       continue;
     }
@@ -248,6 +275,7 @@ export const asDraftMetaMap = (
       ...(oldPath !== undefined ? { oldPath } : {}),
       ...(rightStartLine !== undefined ? { rightStartLine } : {}),
       ...(revs !== undefined ? { revs } : {}),
+      ...(owner !== undefined ? { owner } : {}),
     };
   }
   return out;
@@ -923,29 +951,59 @@ export const findEditableCommentTarget = (
   return null;
 };
 
+/** What `draftUpkeep` found for the reply and edit drafts. */
+export interface DraftUpkeep {
+  /** Drafts of the acting identity whose target is gone (or no longer editable) for it. */
+  readonly orphaned: readonly string[];
+  /** Drafts with no recorded identity whose target the acting identity can reach. */
+  readonly unowned: readonly string[];
+}
+
+const NO_UPKEEP: DraftUpkeep = Object.freeze({ orphaned: [], unowned: [] });
+
 /**
- * Returns `reply|<threadId>` and `edit|<commentId>` keys whose target thread or
- * comment no longer exists in a settled `ReviewPayload` (or is not editable by
- * the current viewer), so deleted comments/reviews never leave permanent ghost
- * drafts blocking review submission.
+ * Checks `reply|<threadId>` and `edit|<commentId>` drafts against a settled
+ * `ReviewPayload` read as `actingUserId`, so a comment, review or thread deleted
+ * on GitHub never leaves a permanent ghost draft blocking review submission.
+ *
+ * Which comments are editable and which threads exist differ per identity
+ * (pending threads and edit rights belong to the viewer), so a draft is only
+ * ever judged by its own identity: `orphaned` holds the acting identity's drafts
+ * whose target is gone for it. A draft with no recorded identity is never
+ * orphaned; it lands in `unowned` once its target is reachable, for the caller
+ * to record the acting identity on it. Drafts of another identity are left
+ * alone. With no known acting identity nothing is judged.
  */
-export const orphanedDraftKeys = (
+export const draftUpkeep = (
   drafts: Readonly<Record<string, string>>,
+  draftMeta: Readonly<Record<string, DraftMeta>>,
   review: ReviewPayload | undefined,
-): string[] => {
-  if (!review || review.offline || review.writeUnconfirmed) return [];
+  actingUserId: string | null,
+): DraftUpkeep => {
+  if (actingUserId === null || !review || review.offline || review.writeUnconfirmed) {
+    return NO_UPKEEP;
+  }
   const idx = draftIndex(drafts);
-  if (idx.replyByThreadId.size === 0 && idx.editByCommentId.size === 0) return [];
+  if (idx.replyByThreadId.size === 0 && idx.editByCommentId.size === 0) return NO_UPKEEP;
   const threadIds = new Set(review.threads.map((t) => t.id));
-  const out: string[] = [];
+  const orphaned: string[] = [];
+  const unowned: string[] = [];
+  const judge = (key: string, reachable: boolean): void => {
+    const owner = draftMeta[key]?.owner;
+    if (owner === undefined) {
+      if (reachable) unowned.push(key);
+    } else if (owner === actingUserId && !reachable) {
+      orphaned.push(key);
+    }
+  };
   for (const [threadId, entry] of idx.replyByThreadId) {
-    if (!threadIds.has(threadId)) out.push(entry.key);
+    judge(entry.key, threadIds.has(threadId));
   }
   for (const [commentId, entry] of idx.editByCommentId) {
     const target = findEditableCommentTarget(commentId, review, undefined, "head");
-    if (!target || !target.viewerCanUpdate) out.push(entry.key);
+    judge(entry.key, target !== null && target.viewerCanUpdate);
   }
-  return out;
+  return orphaned.length === 0 && unowned.length === 0 ? NO_UPKEEP : { orphaned, unowned };
 };
 
 const EMPTY_RESOLVED_DRAFTS: readonly ResolvedDraft[] = Object.freeze([]);

@@ -58,9 +58,10 @@ Installs the purr desktop app and the `purr` command, without admin rights.
 
 Options:
   --no-telemetry       opt out of usage reporting before purr first runs.
-                       purr otherwise reports your GitHub username once a
-                       day; see PRIVACY.md. Equivalent to `purr telemetry
-                       off`, or DO_NOT_TRACK=1 in the environment.
+                       purr otherwise reports the usernames of the github.com
+                       accounts you use with it once a day; see PRIVACY.md.
+                       Equivalent to `purr telemetry off`, or DO_NOT_TRACK=1
+                       in the environment.
 
 Environment:
   PURR_VERSION         version to install, e.g. 1.2.3 or v1.2.3 (default: latest)

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  createAccount,
   PinnedAccountError,
   serializeCredential,
   SignedOutError,
@@ -8,7 +9,12 @@ import {
   type Principal,
 } from "../src/account/account.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
-import { createInMemorySecretStore } from "./helpers/accountFakes.ts";
+import { SecretStoreError } from "../src/account/secrets.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import {
+  createInMemoryFingerprintStore,
+  createInMemorySecretStore,
+} from "./helpers/accountFakes.ts";
 import {
   createFakeGitHubEngine,
   type FakeAccount,
@@ -396,6 +402,7 @@ void test("a pinned app identity and the default account serving the same user r
   await a.activateIdentity("U_hubot");
   assert.equal((await a.lease()).authorize(rest), "access_1");
 
+  a.switchTo("access_2", hubot); // GitHub answers the refreshed token as hubot's
   a.advance(3_600_001); // shared clock: both copies of the pair have expired
   const [la, lb] = await Promise.all([a.lease(), b.lease()]);
 
@@ -404,4 +411,136 @@ void test("a pinned app identity and the default account serving the same user r
   assert.equal(b.state().kind, "signed-in");
   assert.equal(la.authorize(rest), "access_2");
   assert.equal(lb.authorize(rest), "access_2");
+});
+
+void test("a keychain refusal while following a changed entry stays retryable, and a later lease reads the entry again", async () => {
+  const secrets = createInMemorySecretStore();
+  const a = await defaultWith({
+    secrets,
+    others: [{ login: "hubot", userId: "U_hubot", source: "app" }],
+  });
+  const b = a.pinned("U_hubot");
+  await b.ready;
+  assert.equal((await b.lease()).authorize(rest), "token_hubot");
+
+  // Another process signs hubot in again: a new credential under a new credentialAt.
+  const saved = a.settings.get();
+  a.settings.set({
+    ...saved,
+    identities: (saved.identities ?? []).map((i) =>
+      i.userId === "U_hubot" ? { ...i, credentialAt: "elsewhere" } : i,
+    ),
+  });
+  secrets.data.set("github.com:U_hubot", "token_hubot2");
+  a.switchTo("token_hubot2", hubot); // GitHub knows the new token as hubot's
+  const keychain = { refusing: true };
+  const get = secrets.get.bind(secrets);
+  secrets.get = async (name) => {
+    if (keychain.refusing && name === "github.com:U_hubot") {
+      throw new SecretStoreError("keychain is locked");
+    }
+    return get(name);
+  };
+
+  await assert.rejects(b.lease(), SignedOutError);
+  const refused = b.state();
+  assert.equal(refused.kind === "signed-out" ? refused.reason : null, "keychain");
+  assert.equal("keychainRetry" in refused && refused.keychainRetry, true, "Try again is offered");
+
+  keychain.refusing = false; // unlocked
+  assert.equal((await b.lease()).authorize(rest), "token_hubot2");
+  assert.equal(b.state().kind, "signed-in");
+});
+
+void test("a pinned account whose expired token's replacement cannot be checked follows a credential stored since", async () => {
+  const HOUR = 3_600_000;
+  let now = 1_000_000;
+  const settings = createInMemorySettingsStore({
+    mode: { source: "token" },
+    activeUserId: "U_bob",
+    identities: [
+      {
+        userId: "U_bob",
+        login: "bob",
+        source: "token",
+        confirmed: true,
+        addedAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        userId: "U_alice",
+        login: "alice",
+        source: "app",
+        confirmed: true,
+        addedAt: "2026-01-01T00:00:00Z",
+        credentialAt: "before",
+      },
+    ],
+  });
+  const secrets = createInMemorySecretStore();
+  const fingerprints = createInMemoryFingerprintStore();
+  const alice = { host: "github.com", userId: "U_alice", login: "alice" };
+  fingerprints.set(fingerprint("old"), alice);
+  fingerprints.set(fingerprint("resigned"), alice);
+  secrets.data.set(
+    "github.com:U_alice",
+    serializeCredential({
+      accessToken: "old",
+      refreshToken: "old-ref",
+      expiresAt: now + HOUR,
+      clientId: "client_purr",
+    }),
+  );
+  const checked: string[] = [];
+  const account = createAccount({
+    host: "github.com",
+    serve: { userId: "U_alice" },
+    settings,
+    secrets,
+    fingerprints,
+    now: () => now,
+    readGhToken: async () => null,
+    fetch: async () =>
+      Response.json({ access_token: "pending", refresh_token: "pending-ref", expires_in: 28_800 }),
+    fetchViewer: async (lease) => {
+      checked.push(lease.authorize("https://api.github.com/graphql") ?? "none");
+      throw new Error("offline");
+    },
+  });
+  await account.ready;
+  // Another process rotated the pair; the verified token has expired and the stored
+  // replacement cannot be checked.
+  secrets.data.set(
+    "github.com:U_alice",
+    serializeCredential({
+      accessToken: "pending",
+      refreshToken: "pending-ref",
+      expiresAt: now + 8 * HOUR,
+      clientId: "client_purr",
+    }),
+  );
+  now += HOUR + 1;
+  await assert.rejects(account.lease(), /offline/);
+
+  // Another instance signs alice in again: a verified credential under a new credentialAt.
+  secrets.data.set(
+    "github.com:U_alice",
+    serializeCredential({
+      accessToken: "resigned",
+      refreshToken: "resigned-ref",
+      expiresAt: now + 8 * HOUR,
+      clientId: "client_purr",
+    }),
+  );
+  const saved = settings.get();
+  settings.set({
+    ...saved,
+    identities: (saved.identities ?? []).map((i) =>
+      i.userId === "U_alice" ? { ...i, credentialAt: "after" } : i,
+    ),
+  });
+
+  const lease = await account.lease();
+  assert.equal(lease.authorize("https://api.github.com/graphql"), "resigned");
+  assert.ok(!checked.includes("old"), "the expired token is never sent");
+  assert.equal(account.state().kind, "signed-in");
 });

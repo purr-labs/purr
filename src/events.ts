@@ -45,6 +45,8 @@ export type PurrEventPayloadMap = {
   "status-changed": StatusChangedEvent;
   "snapshot-changed": SnapshotChangedEvent;
   "pr-acting": PrActingEvent;
+  /** The auth answer (identities, the "you" set) changed server-side; no payload. */
+  "auth-changed": Record<string, never>;
 };
 
 export interface EventConnection {
@@ -230,6 +232,10 @@ export class EventBroker {
 
   publishPrActing(event: PrActingEvent): void {
     this.broadcast("pr-acting", event);
+  }
+
+  publishAuthChanged(): void {
+    this.broadcast("auth-changed", {});
   }
 
   close(): void {

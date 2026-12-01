@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { createContext, useCallback, useContext, useState } from "react";
 import { useAccountRevision } from "./account.ts";
 import {
   useMutation,
@@ -7,13 +7,18 @@ import {
   type DefaultError,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { AuthPayload, GhAccountsPayload, PrRefPayload } from "@purr/api-types";
-import { api, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
+import type {
+  AuthPayload,
+  GhAccountsPayload,
+  PrActingPayload,
+  PrRefPayload,
+} from "@purr/api-types";
+import { api, ApiError, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { youOf } from "../lib/you.ts";
-import { rereadActing, useActing } from "./acting.ts";
+import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { authKey, ghAccountsKey } from "./keys.ts";
+import { authKey, ghAccountsKey, prKey, usageKey } from "./keys.ts";
 
 export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<typeof authKey>> =>
   defineQuery({
@@ -59,16 +64,72 @@ export const useCachedAuth = (): AuthPayload | undefined => {
 };
 
 /**
- * What write rows name as "as @login" while signed in, else null: the PR's
- * tab identity for a PR's row (spec §7), the active identity's login with no
- * PR, or while the PR's acting answer names no identity (an unbound PR, which
- * the default serves) or is not known yet.
+ * The cached auth answer (`useCachedAuth`), observed once by `PrRevisionProvider` at the app's
+ * root and handed to repeated rows (write labels, identity tags), so a row adds no observer of
+ * its own. `null` outside the provider; `undefined` while nothing is cached.
+ */
+export const CachedAuthContext = createContext<AuthPayload | undefined | null>(null);
+
+/**
+ * Whether the server serves the PR as another identity than the default
+ * account: its acting answer names an identity whose revision is not the
+ * global one (the default's).
+ */
+export const servedByAnotherIdentity = (
+  acting: PrActingPayload | undefined,
+  globalRevision: string | null,
+): boolean => acting !== undefined && acting.userId !== null && acting.revision !== globalRevision;
+
+/**
+ * What write rows name as "as @login" when two or more identities are
+ * configured, else null: the PR's tab identity for a PR's row (spec §8.2), or
+ * the active identity's login when no PR or tab identity is bound yet. With a
+ * single identity signed in, returns null so write controls take no extra
+ * horizontal real estate. While the default account is signed out, only a PR
+ * another identity serves names one. Observes nothing: the auth answer comes
+ * from `CachedAuthContext` and the active PR's acting answer from
+ * `ActivePrActingContext` (both provided by `PrRevisionProvider`), so a row
+ * per thread adds no observer. A PR other than the active one reads its
+ * cached answer.
  */
 export const useActingLogin = (pr?: PrRefPayload | null): string | null => {
-  const auth = useAuth().data;
-  const acting = useActing(pr ?? null);
-  if (auth?.state !== "signed-in") return null;
-  return acting?.login ?? auth.login;
+  const auth = useContext(CachedAuthContext) ?? undefined;
+  const active = useContext(ActivePrActingContext);
+  if (auth === undefined) return null;
+  const acting =
+    pr === undefined || pr === null
+      ? undefined
+      : active !== null && (active.ref === pr || active.pr === prKey(pr))
+        ? active.acting
+        : actingOf(pr);
+  const multiIdentity = (auth.identities?.length ?? 0) >= 2 || (acting?.choices.length ?? 0) > 0;
+  if (!multiIdentity) return null;
+  if (auth.state === "signed-in") return acting?.login ?? auth.login;
+  // Read, not observed: a move of the global revision re-keys the auth answer, which re-renders.
+  return servedByAnotherIdentity(acting, getAccountRevision()) ? (acting?.login ?? null) : null;
+};
+
+/**
+ * Whether the Sign in screen stands in for what is on screen: the default
+ * account is signed out, and no other identity serves it. A PR the server
+ * serves as another identity (its acting answer, `servedByAnotherIdentity`)
+ * stays open, with its toolbar and shortcuts, and the default's sign-in is a
+ * notice instead; unless that identity is signed out too (its session refused
+ * as `identity-signed-out`). No PR open, or one the default serves: the
+ * screen. With one identity every PR is the default's, so it is the default's
+ * state alone, as before. With two or more stored identities the server says
+ * whether any can act (`anyCanAct`): while one can, nothing is replaced (Browse,
+ * the tab switcher and shortcuts stay, and the default's sign-in is a notice);
+ * when none can, the screen. Observes nothing but the global revision: the
+ * active PR's answer comes from `ActivePrActingContext`.
+ */
+export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unknown): boolean => {
+  const active = useContext(ActivePrActingContext);
+  const globalRevision = useAccountRevision();
+  if (auth?.state !== "signed-out") return false;
+  if (auth.anyCanAct !== undefined) return !auth.anyCanAct;
+  if (active?.pr == null || !servedByAnotherIdentity(active.acting, globalRevision)) return true;
+  return sessionError instanceof ApiError && sessionError.code === "identity-signed-out";
 };
 
 /** gh's own accounts for the host: what "Use GitHub CLI" offers as choices. */
@@ -114,6 +175,7 @@ export function useAuthMutation<T>(
     onSettled: () => {
       if (client.isMutating({ mutationKey: ["auth", "write"] }) === 1) {
         void client.invalidateQueries({ queryKey: authKey() });
+        void client.invalidateQueries({ queryKey: usageKey() });
       }
     },
   });

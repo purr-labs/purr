@@ -689,7 +689,11 @@ void test("GET merge returns persisted operations with box:null on a cold server
     read.operations.map((op) => [op.opId, op.state]),
     [[opId, "outcome_unknown"]],
   );
-  const ack = await postJson(`${pr}/merge/ack`, { opId, revision: read.operations[0]!.revision });
+  const ack = await postJson(
+    `${pr}/merge/ack`,
+    { opId, revision: read.operations[0]!.revision },
+    { "x-purr-account": gh.account.revision() },
+  );
   assert.equal(ack.status, 204);
   noSubmission(gh);
 });

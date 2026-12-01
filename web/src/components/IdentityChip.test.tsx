@@ -656,4 +656,34 @@ describe("IdentityChip", () => {
     expect(container.querySelector("[data-open-as]")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("uses persisted identity color and custom label on the chip and switcher menu", async () => {
+    const labeled: PrActingPayload = {
+      userId: "u-mona",
+      login: "mona",
+      label: "Work",
+      color: "coral",
+      revision: "rev-mona",
+      notice: null,
+      choices: [{ userId: "u-octo", login: "octocat", color: "amber", label: "Personal" }],
+    };
+    seedActing(labeled);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <IdentityChip pr={fixtureRef} />
+      </QueryClientProvider>,
+    );
+
+    const chipBtn = await screen.findByRole("button", { name: "This tab acts as Work (@mona)" });
+    expect(chipBtn.querySelector("[data-identity-login]")?.textContent).toBe("Work");
+    expect(chipBtn.querySelector('[data-identity-dot="coral"]')).not.toBeNull();
+
+    fireEvent.click(chipBtn);
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toContain("Work");
+    expect(menu.textContent).toContain("@mona");
+    expect(menu.textContent).toContain("Personal");
+    expect(menu.textContent).toContain("@octocat");
+    expect(menu.querySelector('[data-identity-dot="amber"]')).not.toBeNull();
+  });
 });

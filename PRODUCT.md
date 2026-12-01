@@ -48,7 +48,7 @@ Two claims carry equal weight:
 - Merge is the one irreversible, public action. It is gated: two steps with Confirm placed away from the first button, pinned to the head commit, stricter than GitHub's admin bypass, never offline, and fully disabled by `--no-merge` / `PURR_NO_MERGE`. Auto-merge and GitHub stack merges are supported. Merge queues and "Update branch" are detected but out of scope.
 - Every state-changing action is single-flight, and the button says what it is doing. Resolve and unresolve are optimistic with rollback.
 - Engineering constraints that shape UI: never commit React state during continuous gestures; no forced reflows; 0px scroll drift across view, scope, wrap and resize changes (7 invariants in `docs/superpowers/specs/2026-09-16-diff-rendering-scroll-reconciliation-and-resize-performance.md`); decisions live on the server only.
-- Daily usage report of six fields (install id, login, host, version, OS, arch), described fully in `PRIVACY.md`. `purr telemetry` and Settings → Privacy show exactly what is sent.
+- Daily usage report of five fields (`installId`, `version`, `os`, `arch`, `identities`), described fully in `PRIVACY.md`. Settings → Privacy shows what is sent, and `purr telemetry` shows what would be sent for recorded accounts.
 
 ## Brand Commitments
 

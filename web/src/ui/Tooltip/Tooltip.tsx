@@ -18,7 +18,7 @@ import { Tooltip as BaseTooltip } from "@base-ui/react";
 
 import { cva, css, cx } from "styled-system/css";
 
-import { useTooltip } from "../../lib/useTooltip.ts";
+import { useTooltipController } from "../../lib/useTooltip.ts";
 import {
   TooltipAncestorsContext,
   TOOLTIP_TRIGGER_ATTR,
@@ -189,6 +189,8 @@ const mergeDescribedBy = (
   ownId: string | undefined,
 ): string | undefined => [existing, ownId].filter(Boolean).join(" ") || undefined;
 
+const NOOP_CLOSE = (): void => {};
+
 /**
  * The one rich-tooltip primitive for the app: hover-intent or focus opens a
  * small styled popup positioned off the trigger, flipping above it and
@@ -206,30 +208,30 @@ export const Tooltip = ({
   width = "default",
   layer = "default",
 }: TooltipProps): ReactNode => {
-  const { open, id, position, triggerRef, tooltipRef, triggerProps, close } = useTooltip({
+  const { open, position, ctrl } = useTooltipController({
     hoverDelayMs,
     suppressed,
     placement,
     besideOf,
   });
-  const descendantAncestors = useTooltipNesting(open, close);
+  const descendantAncestors = useTooltipNesting(open, open ? ctrl.close : NOOP_CLOSE);
 
-  const openRef = useRef(open);
-  openRef.current = open;
+  const openTrack = useRef({ open, previousOpen: open, onOpenChange });
+  openTrack.current.open = open;
+  openTrack.current.onOpenChange = onOpenChange;
 
-  const previousOpen = useRef(open);
   useEffect(() => {
-    if (previousOpen.current === open) return;
-    previousOpen.current = open;
-    onOpenChange?.(open);
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    const track = openTrack.current;
+    if (track.previousOpen !== open) {
+      track.previousOpen = open;
+      track.onOpenChange?.(open);
+    }
   }, [open]);
 
   useEffect(
     () => () => {
-      if (openRef.current) onOpenChange?.(false);
+      if (openTrack.current.open) openTrack.current.onOpenChange?.(false);
     },
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
@@ -242,29 +244,29 @@ export const Tooltip = ({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>): void => {
     childProps.onPointerDown?.(event);
-    triggerProps.onPointerDown(event);
+    ctrl.handlePointerDown(event);
   };
 
   const onMouseEnter = (event: ReactMouseEvent<HTMLElement>): void => {
     if (isNestedTriggerEvent(event)) return;
-    triggerProps.onMouseEnter();
+    ctrl.handleMouseEnter();
   };
 
   const onMouseLeave = (event: ReactMouseEvent<HTMLElement>): void => {
-    triggerProps.onMouseLeave(event);
+    ctrl.handleMouseLeave(event);
   };
 
   const onFocus = (event: ReactFocusEvent<HTMLElement>): void => {
     if (isNestedTriggerEvent(event)) return;
     if (isFocusWithoutRing(event.target)) return;
-    triggerProps.onFocus();
+    ctrl.handleFocus();
   };
 
   const onBlur = (event: ReactFocusEvent<HTMLElement>): void => {
-    triggerProps.onBlur(event);
+    ctrl.handleBlur(event);
   };
 
-  const describedBy = mergeDescribedBy(childProps["aria-describedby"], open ? id : undefined);
+  const describedBy = mergeDescribedBy(childProps["aria-describedby"], open ? ctrl.id : undefined);
 
   const isBeside = placement === "beside" && position?.side !== undefined;
   const isAbove = Boolean(position?.above);
@@ -285,8 +287,8 @@ export const Tooltip = ({
           kind="tooltip"
           tone="card"
           as="span"
-          id={id}
-          ref={tooltipRef}
+          id={ctrl.id}
+          ref={ctrl.tooltipRef}
           role="tooltip"
           className={cx(tooltipRecipe({ width, layer: effectiveLayer }), className)}
           data-width={width}
@@ -306,7 +308,7 @@ export const Tooltip = ({
     return (
       <TooltipAncestorsContext.Provider value={descendantAncestors}>
         <span
-          ref={triggerRef}
+          ref={ctrl.triggerRef}
           {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
           tabIndex={0}
           data-tooltip-disabled-wrap=""
@@ -325,7 +327,7 @@ export const Tooltip = ({
   }
 
   const trigger = cloneElement(children, {
-    ref: composeRefs(childProps.ref, triggerRef),
+    ref: childProps.ref ? composeRefs(childProps.ref, ctrl.triggerRef) : ctrl.triggerRef,
     [TOOLTIP_TRIGGER_ATTR]: "",
     "aria-describedby": describedBy,
     onMouseEnter,

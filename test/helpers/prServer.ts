@@ -444,6 +444,10 @@ export const startPrServer = async (
         reachCalls.push("repoReach");
         return reach.repoReach(...args);
       },
+      ownerReach: (...args) => {
+        reachCalls.push("ownerReach");
+        return reach.ownerReach(...args);
+      },
       pastInvolvementOf: (...args) => {
         reachCalls.push("pastInvolvementOf");
         return reach.pastInvolvementOf(...args);

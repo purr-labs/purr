@@ -152,6 +152,8 @@ export interface TabCardProps {
   active: boolean;
   /** The login the tab acts as, named only with two or more identities. */
   actingLogin?: string | null;
+  /** That identity's optional user-configured label. */
+  actingLabel?: string | null;
 }
 
 /**
@@ -171,6 +173,7 @@ export const TabCard = ({
   you,
   active,
   actingLogin,
+  actingLabel,
 }: TabCardProps): ReactNode => {
   const progressMode = useUi((state) => state.progressMode);
   // The tab's persisted identity snapshot — the one source that exists for a
@@ -283,7 +286,11 @@ export const TabCard = ({
             </span>
           ))}
       </span>
-      {actingLogin ? <span className={lineRecipe()}>as @{actingLogin}</span> : null}
+      {actingLogin ? (
+        <span className={lineRecipe()}>
+          as {actingLabel ? `${actingLabel} (@${actingLogin})` : `@${actingLogin}`}
+        </span>
+      ) : null}
       {model.size && (
         <span className={lineRecipe()}>
           <span className={addClass}>+{model.size.additions}</span>{" "}

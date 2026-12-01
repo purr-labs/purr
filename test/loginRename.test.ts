@@ -173,7 +173,9 @@ void test("a renamed pinned identity: its first session read answering viewer hu
   assert.equal(acting.login, RENAMED_HUBOT);
   // The default identity's tab offers the renamed login as its choice.
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
-  assert.deepEqual(pr1.choices, [{ userId: hubot.userId, login: RENAMED_HUBOT }]);
+  assert.deepEqual(pr1.choices, [
+    { userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null },
+  ]);
 });
 
 void test("a renamed default identity: GET /api/auth answers the new login and the stored entry follows", async (t) => {
@@ -568,7 +570,9 @@ void test("a renamed app identity whose expired token refreshes and verifies at 
   assert.equal(acting.userId, hubot.userId);
   assert.equal(acting.login, RENAMED_HUBOT);
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
-  assert.deepEqual(pr1.choices, [{ userId: hubot.userId, login: RENAMED_HUBOT }]);
+  assert.deepEqual(pr1.choices, [
+    { userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null },
+  ]);
 });
 
 void test("after a rename adopted at verification, routing counts the renamed reviewer as involved", async (t) => {
@@ -624,7 +628,9 @@ void test("a refused renamed identity revived by keychain Try again: the refresh
   assert.equal(after.login, RENAMED_HUBOT);
   assert.equal("keychainRefused" in after, false);
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
-  assert.deepEqual(pr1.choices, [{ userId: hubot.userId, login: RENAMED_HUBOT }]);
+  assert.deepEqual(pr1.choices, [
+    { userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null },
+  ]);
 });
 
 void test("a verified login that differs only from the stored entry's is a rename: a later viewer read raises it and adoptLogin writes the stored login", async () => {

@@ -7,7 +7,10 @@ import {
   type RefObject,
 } from "react";
 
+import type { PrRefPayload } from "@purr/api-types";
+
 import { failureToast, uploadAttachment } from "../actions.ts";
+import { actingOf } from "../queries/acting.ts";
 import { toast, useUi } from "../store.ts";
 import {
   attachmentMarkdown,
@@ -72,7 +75,18 @@ export interface UseAttachmentPasteOptions {
    * closing the drawer mid-upload unmounted the textarea, the swap found no
    * node, and the body was never written at all.
    */
-  onSettled?: (value: string) => void;
+  onSettled?: (value: string, origin: AttachmentOrigin) => void;
+}
+
+/**
+ * Where a settled upload was pasted or dropped: the tab's PR then and the user
+ * acting for that PR then (`actingOf(pr).userId`, null with no acting answer).
+ * A composer that writes on settle binds its write to that same user rather
+ * than to whoever acts for the PR when the upload ends.
+ */
+export interface AttachmentOrigin {
+  readonly pr: PrRefPayload | null;
+  readonly userId: string | null;
 }
 
 export const useAttachmentPaste = (
@@ -107,7 +121,7 @@ export const useAttachmentPaste = (
    * produces the text the composer needs to persist.
    */
   const settle = useCallback(
-    (placeholder: string, replacement: string) => {
+    (placeholder: string, replacement: string, origin: AttachmentOrigin) => {
       const node = textareaRef.current;
       const base = node?.value ?? lastValue.current;
       const next = replacePlaceholder(base, placeholder, replacement);
@@ -125,7 +139,7 @@ export const useAttachmentPaste = (
         node.selectionStart = caretAfterReplacement(before.start, next);
         node.selectionEnd = caretAfterReplacement(before.end, next);
       }
-      onSettled?.(value);
+      onSettled?.(value, origin);
     },
     [onSettled, textareaRef],
   );
@@ -135,6 +149,10 @@ export const useAttachmentPaste = (
       const node = textareaRef.current;
       if (!node || files.length === 0) return;
       const activePr = useUi.getState().pr;
+      const origin: AttachmentOrigin = {
+        pr: activePr,
+        userId: activePr ? (actingOf(activePr)?.userId ?? null) : null,
+      };
       for (const file of files) {
         const rejection = attachmentRejection(file);
         if (rejection) {
@@ -160,12 +178,14 @@ export const useAttachmentPaste = (
             // Serialized through a shared queue: a 20-file drop would
             // otherwise base64 20 files on the main thread at once and fire 20
             // concurrent POSTs (each spawning gh child processes).
-            const url = await enqueueUpload(() => uploadAttachment(file, activePr));
-            settle(placeholder, attachmentMarkdown(name, url, file.type));
+            // Bound to the tab's identity now, at the paste or drop: the
+            // queue waits inside the upload's PR write.
+            const url = await uploadAttachment(file, activePr, enqueueUpload);
+            settle(placeholder, attachmentMarkdown(name, url, file.type), origin);
           } catch (error) {
             // Failure removes the placeholder: leaving `![Uploading …]()` in
             // the body would post as a broken image.
-            settle(placeholder, "");
+            settle(placeholder, "", origin);
             failureToast(`Couldn't attach ${name}`, error);
           } finally {
             bump(-1);

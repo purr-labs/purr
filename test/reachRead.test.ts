@@ -73,7 +73,7 @@ void test("reachRead collects orgs, repos, strictly-private privateRepos (exclud
       {
         method: "GET",
         path: "/user/repos",
-        query: { per_page: "100", sort: "pushed", page: "1" },
+        query: { per_page: "100", sort: "full_name", page: "1" },
       },
     ],
   );
@@ -163,7 +163,7 @@ void test("reachRead stops at MAX_REACH_PAGES and marks capped lists incomplete"
   answerRoutingByDefault(atFloor);
   atFloor.github.budget.record("core", {
     remaining: 100,
-    resetAt: "2026-09-02T01:00:00.000Z",
+    resetAt: "2099-01-01T01:00:00.000Z",
   });
   assert.deepEqual(await atFloor.github.reachRead(), { kind: "skipped" });
   assert.equal(atFloor.requests().length, 0);
@@ -171,7 +171,7 @@ void test("reachRead stops at MAX_REACH_PAGES and marks capped lists incomplete"
   const midFloor = fakeGitHub(t);
   midFloor.github.budget.record("core", {
     remaining: 102,
-    resetAt: "2026-09-02T01:00:00.000Z",
+    resetAt: "2099-01-01T01:00:00.000Z",
   });
   midFloor.respondWhen("GET /user/orgs", json([{ login: "acme" }]));
   midFloor.respondWhen("GET /user/teams", json([]));

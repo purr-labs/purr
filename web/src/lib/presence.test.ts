@@ -270,6 +270,11 @@ describe("presence", () => {
     stop();
   });
 
+  it("a cached auth answer without identities counts as fewer than two: nothing is named", () => {
+    queryClient.setQueryData(authKey(), { state: "signed-in" });
+    expect(presenceActingOf([ref(1)], { "octo/smoke#1": "U_hubot" })).toBeUndefined();
+  });
+
   it("a tab holding a mixed-case spelling is named by its lowercase key, from its answer and its tabActing entry stored under its own spelling", () => {
     const answered = ref(1, "Octo", "Smoke");
     const restored = ref(2, "Octo", "Smoke");
@@ -283,7 +288,7 @@ describe("presence", () => {
     });
   });
 
-  it("with no open tab answered, the cached auth answer decides: closing the last answered tab keeps the unopened one named until the second identity signs out", () => {
+  it("the cached auth answer listing two identities opens the gate: closing the last answered tab keeps the unopened one named until the second identity is removed", () => {
     const octocat = { userId: "U_octocat", login: "octocat", status: "active" } as const;
     const hubot = { userId: "U_hubot", login: "hubot", status: "available" } as const;
     queryClient.setQueryData(authKey(), auth([octocat, hubot]));
@@ -303,18 +308,18 @@ describe("presence", () => {
       prs: ["octo/smoke#2"],
       acting: { "octo/smoke#2": "U_hubot" },
     });
-    // The second identity signs out: the gate closes, it is not a latch.
+    // The second identity is removed: the gate closes, it is not a latch.
     queryClient.setQueryData(authKey(), auth([octocat]));
     expect(sent.at(-1)).toEqual({ window: windowId, seq: 3, prs: ["octo/smoke#2"] });
-    // A second identity that needs sign-in is no choice either.
+    // The default needs sign-in and the restored tab's identity is the only one that can act:
+    // its hint is still sent (the server decides whether it can act; the client counts no
+    // statuses).
     queryClient.setQueryData(authKey(), auth([{ ...octocat, status: "needs-sign-in" }, hubot]));
-    expect(sent).toHaveLength(3);
-    // Two that can act again: named again.
-    queryClient.setQueryData(authKey(), auth([octocat, hubot]));
     expect(sent.at(-1)?.acting).toEqual({ "octo/smoke#2": "U_hubot" });
-    // An open tab answered without choices outranks the auth answer: nothing is named.
+    expect(sent).toHaveLength(4);
+    // An open tab answered without choices is bound on the server: it is not named.
     queryClient.setQueryData(actingKey("octo/smoke#2"), answer("U_octocat"));
-    expect(Object.keys(sent.at(-1)!).toSorted()).toEqual(["prs", "seq", "window"]);
+    expect(sent.at(-1)?.acting).toEqual({});
     expect(sent).toHaveLength(5);
     stop();
   });

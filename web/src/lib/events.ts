@@ -7,6 +7,7 @@ import {
   repoSymbolsPrefix,
   statusKey,
   symbolsPrefix,
+  usageKey,
 } from "../queries/keys.ts";
 import { useEffect } from "react";
 import {
@@ -470,8 +471,17 @@ export const handlePrActing = (data: string): boolean => {
   }
   if (useUi.getState().activeModal === "settings") {
     void queryClient.invalidateQueries({ queryKey: authKey() });
+    void queryClient.invalidateQueries({ queryKey: usageKey() });
   }
   return true;
+};
+
+/**
+ * Handles `auth-changed`: the server's auth answer (identities, the "you" set with its team
+ * memberships) changed, so whichever view is open reads it again.
+ */
+export const handleAuthChanged = (): void => {
+  void queryClient.invalidateQueries({ queryKey: authKey() });
 };
 
 /**
@@ -870,6 +880,8 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       if ("data" in e && typeof e.data === "string") handlePrActing(e.data);
     };
 
+    const onAuthChangedMessage = (): void => handleAuthChanged();
+
     const onSinceMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
         handleScopeBaselineChanged(e.data);
@@ -907,6 +919,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     es.addEventListener("review-changed", onReviewChangedMessage);
     es.addEventListener("status-changed", onStatusChangedMessage);
     es.addEventListener("pr-acting", onPrActingMessage);
+    es.addEventListener("auth-changed", onAuthChangedMessage);
     es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
 
@@ -925,6 +938,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.removeEventListener("review-changed", onReviewChangedMessage);
       es.removeEventListener("status-changed", onStatusChangedMessage);
       es.removeEventListener("pr-acting", onPrActingMessage);
+      es.removeEventListener("auth-changed", onAuthChangedMessage);
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);
       es.close();

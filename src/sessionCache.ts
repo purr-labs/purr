@@ -13,6 +13,7 @@
 // fresh data is fetched only when the user explicitly asks for a refresh.
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   existsSync,
   mkdirSync,
@@ -62,6 +63,11 @@ export interface CachedSharedFile {
   review?: SharedReview;
   /** Pairs `review` with the one viewer `review` split from the same payload. */
   reviewId?: string;
+  /**
+   * Recent prior shared reviews at the same head/base keyed by their `reviewId` (capped at
+   * `MAX_PRIOR_REVIEWS`), so switching A -> B -> A keeps A's paired viewer review restorable.
+   */
+  priorReviews?: Record<string, SharedReview>;
 }
 
 /** One principal's file: `<owner>__<repo>__<number>.viewer.<base64url userId>.json`. */
@@ -81,6 +87,8 @@ export interface CachedViewerFile {
    * "unknown, may page" — the same meaning `Session.reviewCommitsBefore`
    * gives it — never as "no more pages". */
   reviewCommitsBefore?: string | null;
+  /** Normalized lowercase sorted "you" logins (>= 2 identities) when `lastReview` was computed. */
+  you?: string[];
   review?: ViewerReview;
   /** The shared file's `reviewId` this `review` was split with. */
   reviewId?: string;
@@ -147,6 +155,8 @@ export interface SessionWriteContext {
   principal: { host: string; userId: string; login?: string } | null;
   generation: number;
   viewerStale: boolean;
+  /** Current "you" logins (>= 2 stored identities), so adding/removing an identity invalidates cached `lastReview`. */
+  you?: readonly string[];
 }
 
 export interface SessionFileOps {
@@ -164,6 +174,8 @@ export interface SessionFileOps {
 
 export interface SessionCacheDeps extends SessionFileOps {
   owner: SessionOwner;
+  /** Current "you" logins (>= 2 stored identities); when changed, cached `lastReview` is dropped and refreshed. */
+  youLogins?: () => readonly string[] | undefined;
 }
 
 export interface SessionWriterDeps extends SessionFileOps {
@@ -278,16 +290,22 @@ const VIEWER_FILE_ID = /^[A-Za-z0-9_-]+\.json$/;
 /**
  * Every viewer file stored for a PR, whoever it belongs to. The id must be
  * base64url, so the files of a repo whose name continues the prefix
- * (`<repo>__<n>.viewer.x__2.viewer.<id>.json`) are not this PR's.
+ * (`<repo>__<n>.viewer.x__2.viewer.<id>.json`) are not this PR's. Throws when
+ * the directory cannot be listed.
  */
-const viewerFilesOf = (ref: PrRef, host: string, deps: SessionFileOps): string[] => {
+const listViewerFiles = (ref: PrRef, host: string, deps: SessionFileOps): string[] => {
   const dir = sessionCacheDir(host, deps);
   const prefix = viewerFilePrefix(ref);
+  return deps
+    .readdirSync(dir)
+    .filter((name) => name.startsWith(prefix) && VIEWER_FILE_ID.test(name.slice(prefix.length)))
+    .map((name) => join(dir, name));
+};
+
+/** {@link listViewerFiles}, reading an unlistable directory as holding none. */
+const viewerFilesOf = (ref: PrRef, host: string, deps: SessionFileOps): string[] => {
   try {
-    return deps
-      .readdirSync(dir)
-      .filter((name) => name.startsWith(prefix) && VIEWER_FILE_ID.test(name.slice(prefix.length)))
-      .map((name) => join(dir, name));
+    return listViewerFiles(ref, host, deps);
   } catch {
     return [];
   }
@@ -311,10 +329,130 @@ type SharedPart = Omit<CachedSharedFile, "version" | "cachedAt">;
 /** A stored session's part for one principal. */
 type ViewerPart = Omit<CachedViewerFile, "version" | "cachedAt">;
 
+/** Maximum number of prior `reviewId` -> `SharedReview` entries retained at the same head/base. */
+const MAX_PRIOR_REVIEWS = 3;
+
+const normalizeYou = (logins?: readonly string[]): string[] | undefined => {
+  if (!logins || logins.length < 2) return undefined;
+  return [...new Set(logins.map((l) => l.toLowerCase()))].toSorted();
+};
+
+const sameYou = (a?: readonly string[], b?: readonly string[]): boolean => {
+  const na = normalizeYou(a);
+  const nb = normalizeYou(b);
+  if (na === undefined && nb === undefined) return true;
+  if (na === undefined || nb === undefined || na.length !== nb.length) return false;
+  return na.every((v, i) => v === nb[i]);
+};
+
+const sanitizePriorReviews = (raw: unknown): Record<string, SharedReview> | undefined => {
+  if (!isRecord(raw)) return undefined;
+  const entries = Object.entries(raw).filter(([, v]) => isRecord(v));
+  if (entries.length === 0) return undefined;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated record values written by purr
+  return Object.fromEntries(entries.slice(-MAX_PRIOR_REVIEWS)) as Record<string, SharedReview>;
+};
+
+/** The answer when which `reviewId`s are still paired with cannot be known. */
+const UNKNOWN_REFERENCES = "unknown";
+type ReviewReferences = ReadonlySet<string> | typeof UNKNOWN_REFERENCES;
+
+const isMissingFile = (error: unknown): boolean => isRecord(error) && error.code === "ENOENT";
+
+/**
+ * The `reviewId`s that this PR's viewer files written at this head and base
+ * pair with. `committed` names the principal whose viewer file this same
+ * save rewrites against the new shared review; only that file is skipped.
+ * A directory that cannot be listed, or a viewer file that exists but cannot
+ * be read or parsed, answers `unknown`: nothing may be dropped on its account.
+ */
+const referencedReviewIds = (
+  ref: PrRef,
+  host: string,
+  deps: SessionFileOps,
+  committed: string | null,
+  span: { head: string; base: string },
+): ReviewReferences => {
+  const committedFile = committed === null ? null : sessionViewerFile(ref, host, committed, deps);
+  let files: string[];
+  try {
+    files = listViewerFiles(ref, host, deps);
+  } catch {
+    return UNKNOWN_REFERENCES;
+  }
+  const held = new Set<string>();
+  for (const file of files) {
+    if (file === committedFile) continue;
+    let parsed: unknown;
+    try {
+      parsed = readJsonFile(file, deps);
+    } catch (error) {
+      // A file removed since the listing pairs with nothing.
+      if (isMissingFile(error)) continue;
+      return UNKNOWN_REFERENCES;
+    }
+    if (!isViewerFile(parsed)) return UNKNOWN_REFERENCES;
+    if (parsed.head === span.head && parsed.base === span.base && parsed.reviewId !== undefined) {
+      held.add(parsed.reviewId);
+    }
+  }
+  return held;
+};
+
+/**
+ * The shared review fields after storing `nextReview`. An unchanged review
+ * keeps its id and prior reviews as they are, with no file read. A changed
+ * one gets a new id; the reviews it replaces at the same head and base are
+ * kept only while `references()` (asked only then) says a viewer file still
+ * pairs with them.
+ */
+const nextSharedReview = (
+  existing: SharedPart | null | undefined,
+  nextHead: string,
+  nextBase: string,
+  nextReview: SharedReview,
+  references: () => ReviewReferences,
+): { review: SharedReview; reviewId: string; priorReviews?: Record<string, SharedReview> } => {
+  const sameSpan = existing?.head === nextHead && existing.base === nextBase;
+  if (
+    sameSpan &&
+    existing.review !== undefined &&
+    existing.reviewId !== undefined &&
+    isDeepStrictEqual(existing.review, nextReview)
+  ) {
+    return {
+      review: nextReview,
+      reviewId: existing.reviewId,
+      ...(existing.priorReviews ? { priorReviews: existing.priorReviews } : {}),
+    };
+  }
+  const current: [string, SharedReview][] =
+    sameSpan && existing.review !== undefined && existing.reviewId !== undefined
+      ? [[existing.reviewId, existing.review]]
+      : [];
+  const replaced = [
+    ...(sameSpan ? Object.entries(existing.priorReviews ?? {}) : []).filter(
+      ([id]) => id !== current[0]?.[0],
+    ),
+    ...current,
+  ];
+  const held: ReviewReferences = replaced.length > 0 ? references() : new Set();
+  const kept = (
+    held === UNKNOWN_REFERENCES ? replaced : replaced.filter(([id]) => held.has(id))
+  ).slice(-MAX_PRIOR_REVIEWS);
+  return {
+    review: nextReview,
+    reviewId: randomUUID(),
+    ...(kept.length > 0 ? { priorReviews: Object.fromEntries(kept) } : {}),
+  };
+};
+
 interface StoredSession {
   shared: SharedPart;
   /** The reading principal's part; null when none is stored for them. */
   viewer: ViewerPart | null;
+  /** True when the stored viewer file's `you` set differs from the current `you` set. */
+  youStale?: boolean;
   /** Read from a version-2 file, which the next write replaces. */
   v2: boolean;
 }
@@ -332,34 +470,42 @@ const samePrincipal = (a: CachedPrincipal, b: CachedPrincipal): boolean =>
 const sharedPartOf = (
   data: CachedSharedFile | CachedV2File,
   review: { review: SharedReview; reviewId: string } | null,
-): SharedPart => ({
-  ...(data.snapshotId !== undefined ? { snapshotId: data.snapshotId } : {}),
-  repo: data.repo,
-  pr: data.pr,
-  head: data.head,
-  base: data.base,
-  dir: data.dir,
-  ...(data.clone !== undefined ? { clone: data.clone } : {}),
-  ...(data.commitChecks !== undefined ? { commitChecks: data.commitChecks } : {}),
-  ...review,
-});
+): SharedPart => {
+  const priorReviews = "priorReviews" in data ? sanitizePriorReviews(data.priorReviews) : undefined;
+  return {
+    ...(data.snapshotId !== undefined ? { snapshotId: data.snapshotId } : {}),
+    repo: data.repo,
+    pr: data.pr,
+    head: data.head,
+    base: data.base,
+    dir: data.dir,
+    ...(data.clone !== undefined ? { clone: data.clone } : {}),
+    ...(data.commitChecks !== undefined ? { commitChecks: data.commitChecks } : {}),
+    ...review,
+    ...(priorReviews ? { priorReviews } : {}),
+  };
+};
 
 const viewerPartOf = (
   principal: CachedPrincipal,
   data: CachedViewerFile | CachedV2File,
   review: { review: ViewerReview; reviewId: string } | null,
-): ViewerPart => ({
-  principal: { host: principal.host, userId: principal.userId },
-  head: data.head,
-  base: data.base,
-  ...(data.viewerLogin !== undefined ? { viewerLogin: data.viewerLogin } : {}),
-  ...(data.lastReview !== undefined ? { lastReview: data.lastReview } : {}),
-  ...(data.reviewCommits !== undefined ? { reviewCommits: data.reviewCommits } : {}),
-  ...(data.reviewCommitsBefore !== undefined
-    ? { reviewCommitsBefore: data.reviewCommitsBefore }
-    : {}),
-  ...review,
-});
+): ViewerPart => {
+  const you = "you" in data && Array.isArray(data.you) ? normalizeYou(data.you) : undefined;
+  return {
+    principal: { host: principal.host, userId: principal.userId },
+    head: data.head,
+    base: data.base,
+    ...(data.viewerLogin !== undefined ? { viewerLogin: data.viewerLogin } : {}),
+    ...(data.lastReview !== undefined ? { lastReview: data.lastReview } : {}),
+    ...(data.reviewCommits !== undefined ? { reviewCommits: data.reviewCommits } : {}),
+    ...(data.reviewCommitsBefore !== undefined
+      ? { reviewCommitsBefore: data.reviewCommitsBefore }
+      : {}),
+    ...(you ? { you } : {}),
+    ...review,
+  };
+};
 
 /** `review` and `reviewId` together, or nothing: one never travels without the other. */
 const pairedReview = <T>(
@@ -381,7 +527,7 @@ const readViewerFile = (
   deps: SessionFileOps,
   principal: CachedPrincipal,
   shared: { head: string; base: string },
-): { viewer: ViewerPart; cachedAt: string } | null => {
+): ViewerPart | null => {
   const file = sessionViewerFile(ref, host, principal.userId, deps);
   if (!deps.existsSync(file)) return null;
   try {
@@ -394,10 +540,7 @@ const readViewerFile = (
     ) {
       return null;
     }
-    return {
-      viewer: viewerPartOf(parsed.principal, parsed, pairedReview(parsed.review, parsed.reviewId)),
-      cachedAt: parsed.cachedAt,
-    };
+    return viewerPartOf(parsed.principal, parsed, pairedReview(parsed.review, parsed.reviewId));
   } catch {
     return null;
   }
@@ -441,6 +584,7 @@ const readStored = (
   host: string,
   deps: SessionFileOps,
   principal: ReadingPrincipal,
+  currentYou?: readonly string[],
 ): StoredRead => {
   const file = sessionCacheFile(ref, host, deps);
   if (!deps.existsSync(file)) return { kind: "none" };
@@ -453,31 +597,45 @@ const readStored = (
   if (!isSharedFile(parsed) && !isV2File(parsed)) {
     return { kind: "malformed", detail: "invalid cached session schema" };
   }
-  const viewerFile = principal ? readViewerFile(ref, host, deps, principal, parsed) : null;
+  const applyYou = (
+    viewer: ViewerPart | null,
+  ): { viewer: ViewerPart | null; youStale: boolean } => {
+    if (!viewer || sameYou(viewer.you, currentYou)) return { viewer, youStale: false };
+    const { lastReview: _lr, reviewCommits: _rc, reviewCommitsBefore: _rcb, ...rest } = viewer;
+    return { viewer: rest, youStale: true };
+  };
   if (isSharedFile(parsed)) {
     const shared = sharedPartOf(parsed, pairedReview(parsed.review, parsed.reviewId));
-    return { kind: "ok", stored: { shared, viewer: viewerFile?.viewer ?? null, v2: false } };
+    const { viewer, youStale } = applyYou(
+      principal ? readViewerFile(ref, host, deps, principal, parsed) : null,
+    );
+    return {
+      kind: "ok",
+      stored: { shared, viewer, ...(youStale ? { youStale: true } : {}), v2: false },
+    };
   }
+  // While the shared file is still v2, it alone is the committed session: a
+  // v3 viewer file beside it either predates it (a downgrade, then an
+  // upgrade) or is the first half of a conversion whose shared half never
+  // landed. Neither can pair with the v2 review, so the v2 file's own viewer
+  // part is read, and the next save completes the conversion.
   const stored = splitV2File(parsed, principal);
-  // After a downgrade and an upgrade, a v3 viewer file older than the v2
-  // file that replaced the shared file predates it, and the v2 file's own
-  // viewer part is the newer one.
-  const viewerFileIsCurrent =
-    viewerFile !== null && Date.parse(viewerFile.cachedAt) >= Date.parse(parsed.cachedAt);
+  const { viewer, youStale } = applyYou(stored.viewer);
   return {
     kind: "ok",
-    stored: { ...stored, viewer: viewerFileIsCurrent ? viewerFile.viewer : stored.viewer },
+    stored: { ...stored, viewer, ...(youStale ? { youStale: true } : {}) },
   };
 };
 
 /** A payload is composed only from two parts split from the same payload. */
-const composeStoredReview = ({ shared, viewer }: StoredSession): ReviewPayload | undefined =>
-  viewer?.review !== undefined &&
-  shared.review !== undefined &&
-  viewer.reviewId !== undefined &&
-  viewer.reviewId === shared.reviewId
-    ? composeReviewPayload(shared.review, viewer.review)
+const composeStoredReview = ({ shared, viewer }: StoredSession): ReviewPayload | undefined => {
+  if (viewer?.review === undefined || viewer.reviewId === undefined) return undefined;
+  const matchedShared =
+    viewer.reviewId === shared.reviewId ? shared.review : shared.priorReviews?.[viewer.reviewId];
+  return matchedShared !== undefined
+    ? composeReviewPayload(matchedShared, viewer.review)
     : undefined;
+};
 
 const writeFileAtomic = (
   file: string,
@@ -616,7 +774,7 @@ export const loadSession = async (
   const curState = account.state();
   const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
 
-  const read = readStored(ref, host, deps, curPrincipal);
+  const read = readStored(ref, host, deps, curPrincipal, deps.youLogins?.());
   if (read.kind === "none") {
     return { outcome: "no-file" };
   }
@@ -715,7 +873,7 @@ export const loadSession = async (
     outcome: "restored",
     session,
     ...(reviewPayload ? { reviewPayload } : {}),
-    viewerStale: viewer === null,
+    viewerStale: viewer === null || read.stored.youStale === true,
   };
 };
 /**
@@ -744,7 +902,24 @@ export const saveSession = (
     : existing?.shared.commitChecks;
 
   const layers = reviewPayload ? splitReviewPayload(reviewPayload) : null;
-  const reviewId = layers ? randomUUID() : undefined;
+  const sharedReviewFields = layers
+    ? nextSharedReview(existing?.shared, session.head, session.base, layers.shared, () =>
+        referencedReviewIds(
+          ref,
+          normHost,
+          deps,
+          // The viewer file is rewritten with the new review only when not
+          // viewerStale and a principal is reading.
+          !context.viewerStale && context.principal ? context.principal.userId : null,
+          session,
+        ),
+      )
+    : existing?.shared.head === session.head && existing.shared.base === session.base
+      ? {
+          ...pairedReview(existing.shared.review, existing.shared.reviewId),
+          ...(existing.shared.priorReviews ? { priorReviews: existing.shared.priorReviews } : {}),
+        }
+      : null;
 
   const shared: SharedPart = {
     snapshotId: session.snapshotId,
@@ -755,9 +930,7 @@ export const saveSession = (
     dir: session.dir,
     ...(session.clone ? { clone: session.clone } : {}),
     ...(commitChecks ? { commitChecks } : {}),
-    ...(layers
-      ? pairedReview(layers.shared, reviewId)
-      : pairedReview(existing?.shared.review, existing?.shared.reviewId)),
+    ...sharedReviewFields,
   };
 
   // The Stale-Viewer Invariant: no viewer data is written while viewerStale.
@@ -768,6 +941,7 @@ export const saveSession = (
     return writeStored(ref, shared, "none", normHost, deps, context);
   }
 
+  const you = normalizeYou(context.you);
   const viewer: ViewerPart = {
     principal: { host: context.principal.host, userId: context.principal.userId },
     head: session.head,
@@ -778,9 +952,10 @@ export const saveSession = (
     ...(session.reviewCommitsBefore !== undefined
       ? { reviewCommitsBefore: session.reviewCommitsBefore }
       : {}),
+    ...(you ? { you } : {}),
     // The principal's previous review part is kept only while still paired.
-    ...(layers
-      ? pairedReview(layers.viewer, reviewId)
+    ...(layers && sharedReviewFields?.reviewId
+      ? pairedReview(layers.viewer, sharedReviewFields.reviewId)
       : pairedReview(existing?.viewer?.review, existing?.viewer?.reviewId)),
   };
 
@@ -821,8 +996,19 @@ export const saveReviewPayload = (
   const { shared, viewer } = read.stored;
 
   const layers = splitReviewPayload(reviewPayload);
-  const reviewId = randomUUID();
-  const nextShared: SharedPart = { ...shared, review: layers.shared, reviewId };
+  const sharedReviewFields = nextSharedReview(shared, shared.head, shared.base, layers.shared, () =>
+    referencedReviewIds(
+      ref,
+      normHost,
+      deps,
+      // The viewer file is rewritten with the new review only when not
+      // viewerStale, a principal is reading, and a viewer part is stored.
+      !context.viewerStale && context.principal && viewer ? context.principal.userId : null,
+      shared,
+    ),
+  );
+  const { priorReviews: _oldPrior, ...sharedWithoutPrior } = shared;
+  const nextShared: SharedPart = { ...sharedWithoutPrior, ...sharedReviewFields };
 
   // No viewer data while viewerStale, nor into a viewer part never stored
   // for this principal (the session file belonged to someone else).
@@ -835,7 +1021,11 @@ export const saveReviewPayload = (
   if (!viewer) {
     return writeStored(ref, nextShared, "refused", normHost, deps, context);
   }
-  const nextViewer: ViewerPart = { ...viewer, review: layers.viewer, reviewId };
+  const nextViewer: ViewerPart = {
+    ...viewer,
+    review: layers.viewer,
+    reviewId: sharedReviewFields.reviewId,
+  };
   return writeStored(ref, nextShared, nextViewer, normHost, deps, context);
 };
 

@@ -37,6 +37,9 @@ export interface MultiIdentityLazySet {
   readonly BrowseIdentityFilter: LazyExoticComponent<MultiIdentityModule["BrowseIdentityFilter"]>;
   readonly BrowseIdentityPrompt: LazyExoticComponent<MultiIdentityModule["BrowseIdentityPrompt"]>;
   readonly BrowseLoadMoreNote: LazyExoticComponent<MultiIdentityModule["BrowseLoadMoreNote"]>;
+  readonly BrowseStaleSourcesNotice: LazyExoticComponent<
+    MultiIdentityModule["BrowseStaleSourcesNotice"]
+  >;
 }
 
 let nextSetId = 1;
@@ -73,6 +76,9 @@ const createLazySet = (): MultiIdentityLazySet => ({
   BrowseIdentityFilter: lazy(() => loadModule().then((m) => ({ default: m.BrowseIdentityFilter }))),
   BrowseIdentityPrompt: lazy(() => loadModule().then((m) => ({ default: m.BrowseIdentityPrompt }))),
   BrowseLoadMoreNote: lazy(() => loadModule().then((m) => ({ default: m.BrowseLoadMoreNote }))),
+  BrowseStaleSourcesNotice: lazy(() =>
+    loadModule().then((m) => ({ default: m.BrowseStaleSourcesNotice })),
+  ),
 });
 
 let lazySet: MultiIdentityLazySet = createLazySet();

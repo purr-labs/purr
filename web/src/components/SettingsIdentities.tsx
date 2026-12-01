@@ -1,17 +1,113 @@
 import { useState, type ReactNode } from "react";
-import type { AuthPayload, IdentityPayload } from "@purr/api-types";
-import { css } from "styled-system/css";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  IDENTITY_TONES,
+  MAX_IDENTITY_LABEL_LENGTH,
+  type AuthPayload,
+  type IdentityPayload,
+  type IdentityTone,
+} from "@purr/api-types";
+import { css, cva } from "styled-system/css";
 
-import { Badge, Button, HStack, ListRow, Spacer, Stack, Text } from "@/ui";
+import {
+  Badge,
+  Button,
+  HStack,
+  ListRow,
+  PopoverPopup,
+  PopoverPortal,
+  PopoverPositioner,
+  PopoverRoot,
+  PopoverTrigger,
+  Spacer,
+  Stack,
+  Text,
+  TextInput,
+} from "@/ui";
 import { post } from "../api.ts";
 import { useAuth } from "../queries.ts";
 import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
 import { rereadActing } from "../queries/acting.ts";
+import { browsePrefix } from "../queries/keys.ts";
 import { authIdentityKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { SOURCE_NAME } from "../lib/identitySource.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { SignInOptions } from "./SignInOptions.tsx";
+
+const TONE_LABELS: Record<IdentityTone, string> = {
+  purple: "Purple",
+  teal: "Teal",
+  pink: "Pink",
+  amber: "Amber",
+  coral: "Coral",
+  blue: "Blue",
+};
+
+const identityDotRecipe = cva({
+  base: {
+    display: "inline-block",
+    flex: "none",
+    width: "[8px]",
+    height: "[8px]",
+    borderRadius: "full",
+  },
+  variants: {
+    tone: {
+      blue: { background: "tabGroup.blue" },
+      purple: { background: "tabGroup.purple" },
+      teal: { background: "tabGroup.teal" },
+      amber: { background: "tabGroup.amber" },
+      coral: { background: "tabGroup.coral" },
+      pink: { background: "tabGroup.pink" },
+    },
+  },
+});
+
+const swatchRecipe = cva({
+  base: {
+    width: "[20px]",
+    height: "[20px]",
+    borderRadius: "full",
+    border: "[2px solid transparent]",
+    cursor: "pointer",
+    padding: "0",
+    flex: "none",
+    transition: "[transform 120ms ease, box-shadow 120ms ease]",
+    "&:hover": {
+      transform: "scale(1.1)",
+    },
+    "&:focus-visible": {
+      outline: "[2px solid {colors.accent}]",
+      outlineOffset: "1",
+    },
+  },
+  variants: {
+    tone: {
+      blue: { background: "tabGroup.blue" },
+      purple: { background: "tabGroup.purple" },
+      teal: { background: "tabGroup.teal" },
+      amber: { background: "tabGroup.amber" },
+      coral: { background: "tabGroup.coral" },
+      pink: { background: "tabGroup.pink" },
+    },
+    selected: {
+      true: {
+        boxShadow: "[0 0 0 2px {colors.bg.sunken}, 0 0 0 3.5px {colors.text}]",
+      },
+      false: {},
+    },
+  },
+});
+
+const popoverLayerClass = css({
+  zIndex: "popoverLayer",
+});
+
+const customizePopupClass = css({
+  width: "[260px]",
+  padding: "4",
+});
 
 const sectionClass = css({
   display: "flex",
@@ -74,11 +170,130 @@ const NeedsAuthorising = ({ identity }: { identity: IdentityPayload }): ReactNod
   );
 };
 
+const CustomizeIdentityPopover = ({
+  identity,
+  onError,
+}: {
+  identity: IdentityPayload;
+  onError: (msg: string) => void;
+}): ReactNode => {
+  const [open, setOpen] = useState(false);
+  const [labelDraft, setLabelDraft] = useState(identity.label ?? "");
+  const [colorDraft, setColorDraft] = useState<IdentityTone>(identity.color ?? "purple");
+  const [busy, setBusy] = useState(false);
+
+  const saveProfile = useAuthMutation(
+    () =>
+      post<AuthPayload>("/api/auth/identities/profile", {
+        userId: identity.userId,
+        label: labelDraft.trim() || null,
+        color: colorDraft,
+      }),
+    (_previous, data) => data,
+  );
+
+  const handleOpenChange = (next: boolean): void => {
+    if (next) {
+      setLabelDraft(identity.label ?? "");
+      setColorDraft(identity.color ?? "purple");
+    }
+    setOpen(next);
+  };
+
+  const handleSave = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await saveProfile.mutateAsync();
+      await rereadActing();
+      setOpen(false);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to save identity customization");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <PopoverRoot open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger
+        render={
+          <Button variant="ghost" size="sm" aria-label={`Customize @${identity.login}`}>
+            Customize
+          </Button>
+        }
+      />
+      <PopoverPortal>
+        <PopoverPositioner side="bottom" align="end" sideOffset={6} className={popoverLayerClass}>
+          <PopoverPopup tone="pop" className={customizePopupClass} data-identity-customize="">
+            <Stack gap="4">
+              <Stack gap="1">
+                <Text as="span" size="caption" weight="medium" tone="muted">
+                  Label
+                </Text>
+                <TextInput
+                  size="sm"
+                  aria-label="Identity label"
+                  placeholder="e.g. Work, Personal"
+                  maxLength={MAX_IDENTITY_LABEL_LENGTH}
+                  value={labelDraft}
+                  onChange={(e) => setLabelDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleSave();
+                    }
+                  }}
+                />
+              </Stack>
+              <Stack gap="2">
+                <Text as="span" size="caption" weight="medium" tone="muted">
+                  Color
+                </Text>
+                <HStack gap="3" role="radiogroup" aria-label="Identity color">
+                  {IDENTITY_TONES.map((tone) => (
+                    <button
+                      key={tone}
+                      type="button"
+                      role="radio"
+                      aria-checked={colorDraft === tone}
+                      aria-label={TONE_LABELS[tone]}
+                      data-identity-swatch={tone}
+                      className={swatchRecipe({ tone, selected: colorDraft === tone })}
+                      onClick={() => setColorDraft(tone)}
+                    />
+                  ))}
+                </HStack>
+              </Stack>
+              <HStack gap="2">
+                <Spacer />
+                <Button variant="ghost" size="sm" onClick={() => setOpen(false)} disabled={busy}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  aria-busy={busy || undefined}
+                  disabled={busy}
+                  onClick={() => void handleSave()}
+                >
+                  <ButtonProgress busy={busy} idleLabel="Save" busyLabel="Saving…" />
+                </Button>
+              </HStack>
+            </Stack>
+          </PopoverPopup>
+        </PopoverPositioner>
+      </PopoverPortal>
+    </PopoverRoot>
+  );
+};
+
 const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => {
   const activate = useAuthMutation(
     () => post<AuthPayload>("/api/auth/identities/activate", { userId: identity.userId }),
     (_previous, data) => data,
   );
+  const client = useQueryClient();
   const remove = useAuthMutation(
     () => post<AuthPayload>("/api/auth/identities/remove", { userId: identity.userId }),
     (_previous, data) => data,
@@ -100,13 +315,35 @@ const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => 
     }
   };
 
+  const displayLabel = identity.label ?? null;
+
   return (
     <Stack gap="2">
       <ListRow as="div" hoverTone="sunken">
         <Stack gap="1">
-          <Text as="strong" size="body" weight="semibold">
-            @{identity.login}
-          </Text>
+          <HStack gap="2">
+            {identity.color !== undefined && (
+              <span
+                aria-hidden="true"
+                data-identity-dot={identity.color}
+                className={identityDotRecipe({ tone: identity.color })}
+              />
+            )}
+            {displayLabel !== null ? (
+              <>
+                <Text as="strong" size="body" weight="semibold">
+                  {displayLabel}
+                </Text>
+                <Text as="span" size="caption" tone="muted">
+                  (@{identity.login})
+                </Text>
+              </>
+            ) : (
+              <Text as="strong" size="body" weight="semibold">
+                @{identity.login}
+              </Text>
+            )}
+          </HStack>
           <Text as="span" size="caption" tone="muted">
             via {SOURCE_NAME[identity.source]}
           </Text>
@@ -130,6 +367,7 @@ const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => 
             <ButtonProgress busy={activateBusy} idleLabel="Use" busyLabel="Switching…" />
           </Button>
         )}
+        <CustomizeIdentityPopover identity={identity} onError={(msg) => setError(msg)} />
         <Button
           variant="ghost"
           aria-label={`Disconnect @${identity.login}`}
@@ -138,8 +376,17 @@ const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => 
             void run(
               removeKey,
               // Tabs the removed identity served are re-routed on the server:
-              // idle ones learn it now, not at their next write.
-              () => remove.mutateAsync().then(rereadActing),
+              // idle ones learn it now, not at their next write. The PR lists
+              // ask again too: the removed identity's rows leave them.
+              () =>
+                remove
+                  .mutateAsync()
+                  .then(() =>
+                    Promise.all([
+                      rereadActing(),
+                      client.invalidateQueries({ queryKey: browsePrefix }),
+                    ]),
+                  ),
               "Failed to disconnect",
             )
           }

@@ -115,6 +115,7 @@ export const ghIdentity = (login: string, extra?: Partial<StoredIdentity>): Stor
   source: "gh",
   confirmed: true,
   addedAt: new Date(0).toISOString(),
+  color: "purple",
   ...extra,
 });
 

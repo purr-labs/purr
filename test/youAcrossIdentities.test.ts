@@ -11,8 +11,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { LastReviewPayload } from "@purr/api-types";
+import { join } from "node:path";
+import { fingerprint } from "../src/account/fingerprints.ts";
 import { addEntry } from "../src/outbox.ts";
 import { storageRoot } from "../src/hostStorage.ts";
+import { fileIdentityReach, IDENTITY_REACH_FILE } from "../src/reach.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { adoptLastReview, attachLastReview, rereadLastReview } from "../src/review.ts";
@@ -37,6 +40,7 @@ import {
   startTwoIdentities,
   startWith,
 } from "./helpers/multiAccountServer.ts";
+import { openEvents } from "./helpers/sseClient.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 
@@ -137,15 +141,69 @@ const servedPr2 = (s: Started): Session => {
 
 // ---- the "you" set on the auth answer ----------------------------------------------------
 
-void test("GET /api/auth answers you [octocat, hubot] with two stored identities that can act; drops it when hubot signs out", async (t) => {
+void test("GET /api/auth keeps you [octocat, hubot] while two identities are stored even when hubot signs out, and drops you when hubot is removed", async (t) => {
   const s = await startTwoIdentities(t, "purr-you-auth-");
   const origin = new URL(s.pr1).origin;
   const both = await bodyOf(await fetch(`${origin}/api/auth`));
   assert.deepEqual(both.you, [octocat.login, hubot.login]);
 
   await moveHubot(s);
+  const signedOutPeer = await bodyOf(await fetch(`${origin}/api/auth`));
+  assert.deepEqual(
+    signedOutPeer.you,
+    [octocat.login, hubot.login],
+    "a signed-out stored identity still counts as you",
+  );
+
+  await s.identities.default.account.removeIdentity(hubot.userId);
   const alone = await bodyOf(await fetch(`${origin}/api/auth`));
-  assert.ok(!("you" in alone), "one identity that can act has no you set");
+  assert.ok(!("you" in alone), "a single stored identity has no you set");
+});
+
+void test("GET /api/auth answers anyCanAct only with two stored identities: true while one can act, false once none can", async (t) => {
+  const s = await startTwoIdentities(t, "purr-any-can-act-");
+  const origin = new URL(s.pr1).origin;
+  assert.equal((await bodyOf(await fetch(`${origin}/api/auth`))).anyCanAct, true);
+
+  const lease = await s.gh.account.lease();
+  await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
+  const defaultOut = await bodyOf(await fetch(`${origin}/api/auth`));
+  assert.equal(defaultOut.state, "signed-out");
+  assert.equal(defaultOut.anyCanAct, true, "hubot can still act");
+
+  await moveHubot(s);
+  assert.equal((await bodyOf(await fetch(`${origin}/api/auth`))).anyCanAct, false);
+
+  await s.identities.default.account.removeIdentity(hubot.userId);
+  const alone = await bodyOf(await fetch(`${origin}/api/auth`));
+  assert.ok(!("anyCanAct" in alone), "a single stored identity's answer is unchanged");
+});
+
+void test("GET /api/auth appends team:<org>/<slug> entries from persisted reach to you without feeding them into review author lookups", async (t) => {
+  const s = await startTwoIdentities(t, "purr-you-teams-");
+  const origin = new URL(s.pr1).origin;
+  const storedHubot = s.identities.default.account
+    .identities()
+    .find((entry) => entry.userId === hubot.userId);
+  const reach = fileIdentityReach(join(s.stateDirectory, IDENTITY_REACH_FILE));
+  const now = Date.now();
+  reach.setRefreshed(
+    hubot.userId,
+    {
+      refreshedAt: new Date(now).toISOString(),
+      credentialAt: storedHubot?.credentialAt ?? null,
+      complete: { orgs: true, repos: true, teams: true },
+      orgs: ["acme"],
+      repos: ["acme/api"],
+      privateRepos: [],
+      teams: ["acme/backend"],
+      needsAuthorising: [],
+    },
+    now,
+  );
+
+  const auth = await bodyOf(await fetch(`${origin}/api/auth`));
+  assert.deepEqual(auth.you, [octocat.login, hubot.login, "team:acme/backend"]);
 });
 
 // ---- the baseline ------------------------------------------------------------------------
@@ -189,7 +247,7 @@ void test("a review by a login outside the set, or a node without author, is ign
   assert.ok(session.lastReview && !("by" in session.lastReview));
 });
 
-void test("with a second identity stored but unable to act, its review on the page is not a baseline", async (t) => {
+void test("with a second identity stored even while needing sign-in, its newer review on the page still counts as your baseline", async (t) => {
   const s = await startTwoIdentities(t, "purr-you-baseline-cannot-act-");
   await moveHubot(s);
   answerReviewsAs(s.gh, octocat.login, [
@@ -199,11 +257,8 @@ void test("with a second identity stored but unable to act, its review on the pa
   const session = s.sessions.peek(s.ref1);
   assert.ok(session, "PR 1 is served as octocat");
   assert.equal(await rereadLastReview(session), true);
-  assert.equal(session.lastReview?.reviewedOid, s.base.oid);
-  assert.ok(
-    session.lastReview && !("by" in session.lastReview),
-    "hubot's review is not a baseline",
-  );
+  assert.equal(session.lastReview?.reviewedOid, s.head.oid);
+  assert.equal(session.lastReview?.by, hubot.login);
 });
 
 void test("a full first page with none of yours runs the own-review fallback once per login", async (t) => {
@@ -457,4 +512,81 @@ void test("a blocked self-review submit on a hubot-bound session re-checks as hu
   );
   const after = await bodyOf(await fetch(`${s.pr2}/session`));
   assert.equal(after.viewerLogin, hubot.login, "session.viewerLogin changed");
+});
+
+/** A session answer's `lastReview`, or null. */
+const lastReviewOf = (body: Record<string, unknown>): Record<string, unknown> | null =>
+  typeof body.lastReview === "object" && body.lastReview !== null ? { ...body.lastReview } : null;
+
+void test("removing the identity whose review was the baseline re-reads every open session's baseline with the remaining set and tells every window", async (t) => {
+  const s = await startWith(t, "purr-you-baseline-removed-", { others: [hubot] });
+  answerReviewsAs(s.gh, octocat.login, [
+    { author: octocat.login, oid: s.base.oid, at: "2026-09-01T00:01:00Z", mine: true },
+    { author: hubot.login, oid: s.head.oid, at: "2026-09-01T00:05:00Z", state: "APPROVED" },
+  ]);
+  const opened = await bodyOf(await fetch(`${s.pr}/session`));
+  await s.gh.idle();
+  const before = lastReviewOf(opened);
+  assert.equal(before?.reviewedOid, s.head.oid);
+  assert.equal(before?.by, hubot.login);
+
+  const origin = new URL(s.pr).origin;
+  const events = await openEvents(origin);
+  t.after(() => events.close());
+  const removed = await fetch(`${origin}/api/auth/identities/remove`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
+    body: JSON.stringify({ userId: hubot.userId }),
+  });
+  assert.equal(removed.status, 200, await removed.clone().text());
+  // The viewer refresh installs the re-read baseline through the PR's ledger, which every
+  // window hears as `review-published`.
+  await eventually(
+    () => events.events.some((e) => e.name === "review-published"),
+    "review-published after the removal",
+  );
+  const after = await bodyOf(await fetch(`${s.pr}/session`));
+  const lastReview = lastReviewOf(after);
+  assert.equal(lastReview?.reviewedOid, s.base.oid, "the remaining identity's own baseline");
+  assert.ok(lastReview && !("by" in lastReview));
+});
+
+void test("removing an identity while a baseline re-read with the old set is in flight re-reads once more with the remaining set", async (t) => {
+  const mona = { login: "mona", userId: "U_mona" };
+  const s = await startWith(t, "purr-you-baseline-race-", { others: [hubot, mona] });
+  const nodes: ReviewNodeSpec[] = [
+    { author: octocat.login, oid: s.base.oid, at: "2026-09-01T00:01:00Z", mine: true },
+    { author: hubot.login, oid: s.head.oid, at: "2026-09-01T00:05:00Z", state: "APPROVED" },
+  ];
+  answerReviewsAs(s.gh, octocat.login, nodes);
+  assert.equal(lastReviewOf(await bodyOf(await fetch(`${s.pr}/session`)))?.by, hubot.login);
+  await s.gh.idle();
+
+  const origin = new URL(s.pr).origin;
+  const remove = async (userId: string): Promise<void> => {
+    const res = await fetch(`${origin}/api/auth/identities/remove`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
+      body: JSON.stringify({ userId }),
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+  };
+  // Removing mona starts a re-read with octocat + hubot; hold it while hubot is removed too.
+  const gate = s.gh.respondWhenGated("viewer{login}", reviewsAnswer(octocat.login, nodes), {
+    as: octocat.login,
+  });
+  await remove(mona.userId);
+  await gate.reached();
+  const entry = s.sessions.peekEntry(s.ref);
+  assert.ok(entry?.viewerRefresh, "the old-set re-read is in flight");
+  await remove(hubot.userId);
+  gate.release();
+
+  await eventually(
+    () => !entry.viewerStale && !entry.viewerRefresh,
+    "a re-read with the remaining set",
+  );
+  const after = lastReviewOf(await bodyOf(await fetch(`${s.pr}/session`)));
+  assert.equal(after?.reviewedOid, s.base.oid, "hubot no longer supplies the baseline");
+  assert.ok(after && !("by" in after));
 });

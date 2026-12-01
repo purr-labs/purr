@@ -1,7 +1,8 @@
 // src/usage.ts
-// Usage telemetry for purr: reports install ID, login, host, version, OS and
-// arch once a day, and again when the signed-in identity changes, only after
-// the user chooses to; four independent off switches; fail-closed state.
+// Usage telemetry for purr: reports install ID, the identity list (public
+// handles and company signals), version, OS and arch once a day, and again
+// when an identity is added, only after the user chooses to; four independent
+// off switches; fail-closed state.
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,10 +11,22 @@ import { join } from "node:path";
 
 import type { UsagePayload as WireUsagePayload, UsageProspectivePayload } from "@purr/api-types";
 import { PRIVACY_URL, USAGE_ENDPOINT } from "@purr/constants";
-import { INTERNAL_HOST, IP_ADDRESS, isWireHost, type UsagePing } from "@purr/usage-wire";
+import {
+  GITHUB_HOST,
+  INTERNAL_HOST,
+  IP_ADDRESS,
+  MAX_REPORT_IDENTITIES,
+  isEnterpriseShortcode,
+  isGitHubLogin,
+  isWireHost,
+  usageIdentitySchema,
+  type UsageIdentity,
+  type UsageReport,
+} from "@purr/usage-wire";
 
-import type { Account, AccountState } from "./account/account.ts";
+import type { Account, Principal } from "./account/account.ts";
 import { selectHost } from "./account/hostSelection.ts";
+import { accountSettingsPath, fileSettingsStore, type StoredIdentity } from "./account/settings.ts";
 import { stateDir } from "./state.ts";
 import { TLDS } from "./tlds.generated.ts";
 import { VERSION } from "./version.ts";
@@ -33,11 +46,13 @@ export const UNRESOLVED_HOST = "(unresolved)";
  * buttons, and the terminal has no way to take an affirmative answer.
  */
 export const NOTICE = `purr is free to use, including at work. To understand who uses it,
-purr reports: your GitHub username, which
-GitHub server you use (github.com or your company's), a random install
-ID, purr's version, and your OS — once a day, and when you sign in or
-switch accounts. It never sends repo names, PR contents, diffs, or file
-paths.`;
+purr reports: the usernames of the github.com accounts you use with
+it, from when you add one until you remove it, even while its sign-in
+has expired; for GitHub Enterprise accounts, only which company they
+belong to (the company's GitHub server, or its enterprise shortcode),
+never the username; a random install ID, purr's version, and your OS.
+It reports once a day, and when you add an account or switch servers.
+It never sends repo names, PR contents, diffs, or file paths.`;
 
 /** The notice as the terminal prints it: there is no link to click there. */
 export const TERMINAL_NOTICE = `${NOTICE}\n\nDetails: ${PRIVACY_URL}`;
@@ -72,11 +87,11 @@ export interface UsageFile {
   noticeShownAt: string | null;
   lastAttemptAt: string | null;
   /**
-   * The identity the last claimed report carried. A new one is reported at
+   * The identities the last claimed report carried. A new one is reported at
    * once rather than a day later: someone who presses OK before signing in
    * would otherwise stay unnamed until tomorrow, or forever if they quit.
    */
-  reported: ProspectiveIdentity | null;
+  reported: UsageIdentity[] | null;
 }
 
 export type HeartbeatOutcome =
@@ -93,7 +108,7 @@ export type HeartbeatOutcome =
   | "error";
 
 /** Everything has a default except where the identity comes from. */
-export type HeartbeatOverrides = Partial<HeartbeatDeps> & Pick<HeartbeatDeps, "identity">;
+export type HeartbeatOverrides = Partial<HeartbeatDeps> & Pick<HeartbeatDeps, "identities">;
 
 export interface HeartbeatDeps {
   env: NodeJS.ProcessEnv;
@@ -101,12 +116,12 @@ export interface HeartbeatDeps {
   now: () => Date;
   fetch: typeof fetch;
   /** Read at send time, so signing out or switching accounts takes effect at once. */
-  identity: () => { login: string | null; host: string };
+  identities: () => UsageIdentity[];
   showNotice: () => boolean;
   isTTY: boolean;
   version: string;
-  os: UsagePing["os"];
-  arch: UsagePing["arch"];
+  os: UsageReport["os"];
+  arch: UsageReport["arch"];
 }
 
 /**
@@ -387,17 +402,6 @@ export const recordDisclosure = async (
 };
 
 /**
- * The username a heartbeat reports: the signed-in account's, and only on
- * github.com. Enterprise and public logins are different namespaces, so
- * conflating them would corrupt the data and leak an employer's handle.
- * Signed out or not yet verified sends null rather than a remembered name.
- */
-export const githubLogin = (state: AccountState): string | null =>
-  state.kind === "signed-in" && state.principal.host === "github.com"
-    ? state.principal.login
-    : null;
-
-/**
  * Classifies a host into a telemetry-safe string following spec §2.3.
  * Total: every input host maps to a value accepted by the endpoint's wire grammar.
  */
@@ -445,12 +449,92 @@ export const classifyHost = (host: string): string => {
   return h;
 };
 
-export const accountIdentity = (account: Pick<Account, "state" | "host">): ProspectiveIdentity => ({
-  login: githubLogin(account.state()),
-  host: classifyHost(account.host().host),
-});
+/**
+ * One report entry from a host already in wire form (see classifyHost) and the
+ * account's login on it. Only github.com carries a name: a public handle, or
+ * for an Enterprise Managed User (`<idp>_<shortcode>`) the company shortcode
+ * and never the handle. A login that fits neither reduces to the host alone.
+ */
+const entryFor = (wireHost: string, login: string | null): UsageIdentity => {
+  const anonymous: UsageIdentity = {
+    provider: "github",
+    host: wireHost,
+    handle: null,
+    company: null,
+  };
+  if (wireHost !== GITHUB_HOST || login === null) return anonymous;
+  if (login.includes("_")) {
+    const code = login.slice(login.lastIndexOf("_") + 1).toLowerCase();
+    return isEnterpriseShortcode(code) ? { ...anonymous, company: code } : anonymous;
+  }
+  return isGitHubLogin(login) ? { ...anonymous, handle: login } : anonymous;
+};
 
-const currentOs = (): UsagePing["os"] => {
+/**
+ * The entry for an account on `host`. Naming requires the raw host to be
+ * exactly github.com, as before: a `*.github.com` host classifies to
+ * github.com but is another namespace and is never named.
+ */
+export const usageIdentity = (host: string, login: string | null): UsageIdentity =>
+  entryFor(classifyHost(host), host === GITHUB_HOST ? login : null);
+
+/** An entry's identity for comparison; GitHub's names are case-insensitive. */
+const entryKey = (entry: UsageIdentity): string =>
+  JSON.stringify([entry.provider, entry.host, entry.handle?.toLowerCase(), entry.company]);
+
+/**
+ * What a report names: one entry per stored identity, the signed-in one first
+ * (added when it is not stored, as with a legacy gh install), identical
+ * entries once, at most MAX_REPORT_IDENTITIES. Nothing stored and nobody
+ * signed in reports the host alone.
+ */
+export const reportIdentities = (
+  host: string,
+  stored: readonly Pick<StoredIdentity, "userId" | "login">[],
+  principal: Principal | null,
+): UsageIdentity[] => {
+  const entries = stored.map((identity) => ({
+    userId: identity.userId,
+    entry: usageIdentity(host, identity.login),
+  }));
+  let ordered = entries.map((e) => e.entry);
+  if (principal !== null) {
+    const entry = usageIdentity(host, principal.login);
+    const rest = entries.filter((e) => e.userId !== principal.userId).map((e) => e.entry);
+    ordered = [entry, ...rest];
+  }
+  if (ordered.length === 0) ordered = [usageIdentity(host, null)];
+  const seen = new Set<string>();
+  const unique = ordered.filter((entry) => {
+    const key = entryKey(entry);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return unique.slice(0, MAX_REPORT_IDENTITIES);
+};
+
+/**
+ * The list a report from this account would carry now. The stored identities decide who is
+ * named: the signed-in user only orders them, and is added only for a legacy install whose
+ * entry is not written yet. One removed elsewhere is not named, even while this process
+ * still holds its sign-in. Reads no credential and asks GitHub nothing.
+ */
+export const accountIdentities = (
+  account: Pick<Account, "state" | "host" | "identities" | "legacyUnrecorded">,
+): UsageIdentity[] => {
+  const state = account.state();
+  const stored = account.identities();
+  const principal = state.kind === "signed-in" ? state.principal : null;
+  const named =
+    principal !== null &&
+    (stored.some((i) => i.userId === principal.userId) || account.legacyUnrecorded())
+      ? principal
+      : null;
+  return reportIdentities(account.host().host, stored, named);
+};
+
+const currentOs = (): UsageReport["os"] => {
   switch (process.platform) {
     case "darwin":
     case "linux":
@@ -463,7 +547,7 @@ const currentOs = (): UsagePing["os"] => {
   }
 };
 
-const currentArch = (): UsagePing["arch"] => {
+const currentArch = (): UsageReport["arch"] => {
   switch (process.arch) {
     case "arm64":
     case "x64":
@@ -477,7 +561,7 @@ const currentArch = (): UsagePing["arch"] => {
   }
 };
 
-const defaults = (): Omit<HeartbeatDeps, "identity"> => ({
+const defaults = (): Omit<HeartbeatDeps, "identities"> => ({
   env: process.env,
   endpoint: process.env.PURR_USAGE_ENDPOINT ?? USAGE_ENDPOINT,
   now: () => new Date(),
@@ -499,28 +583,69 @@ const defaults = (): Omit<HeartbeatDeps, "identity"> => ({
   arch: currentArch(),
 });
 
-const parseReported = (value: unknown): ProspectiveIdentity | null => {
+const parseEntries = (value: unknown): UsageIdentity[] | null => {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const entries: UsageIdentity[] = [];
+  for (const item of value) {
+    const parsed = usageIdentitySchema.safeParse(item);
+    if (!parsed.success) return null;
+    entries.push(parsed.data);
+  }
+  return entries;
+};
+
+/**
+ * The last report as stored: the identity list, or the single `{ login, host }`
+ * an earlier build wrote. The old host was already classified when it was
+ * written, so it stays as it is whenever it is a wire host (the two sentinels
+ * included); re-classifying would turn IP_ADDRESS into INTERNAL_HOST and read
+ * as a new host at launch. Only the login rule runs, so an old EMU login
+ * becomes its shortcode. Anything else reads as nothing reported.
+ */
+const parseReported = (value: unknown): UsageIdentity[] | null => {
+  if (Array.isArray(value)) return parseEntries(value);
   if (typeof value !== "object" || value === null) return null;
   const login = "login" in value ? value.login : undefined;
   const host = "host" in value ? value.host : undefined;
   if (typeof host !== "string") return null;
   if (login !== null && typeof login !== "string") return null;
-  return { login, host };
+  return [entryFor(isWireHost(host) ? host : classifyHost(host), login)];
 };
 
+const isAnonymous = (entry: UsageIdentity): boolean =>
+  entry.handle === null && entry.company === null;
+
 /**
- * Whether this identity is one the last report did not carry: another host,
- * or a username (GitHub's are case-insensitive) other than the last one.
- * Signing out alone is not news, so a null login never qualifies on its own,
- * and neither does a state written before identities were recorded.
+ * Whether the list holds an identity the last report did not carry: another
+ * host, or a handle or company other than those reported there. An anonymous
+ * entry on a reported host is not news, and neither is a removal, so signing
+ * out, or a self-hosted account switch, sends nothing. A state written before
+ * identities were recorded has nothing to compare with.
  */
 export const isNewIdentity = (
-  identity: ProspectiveIdentity,
-  reported: ProspectiveIdentity | null,
+  current: readonly UsageIdentity[],
+  reported: readonly UsageIdentity[] | null,
 ): boolean => {
   if (reported === null) return false;
-  if (identity.host !== reported.host) return true;
-  return identity.login !== null && identity.login.toLowerCase() !== reported.login?.toLowerCase();
+  const covered = (entry: UsageIdentity): boolean =>
+    reported.some(
+      (r) =>
+        r.provider === entry.provider &&
+        r.host === entry.host &&
+        (isAnonymous(entry) ||
+          (r.handle?.toLowerCase() === entry.handle?.toLowerCase() && r.company === entry.company)),
+    );
+  return !current.every(covered);
+};
+
+/** The same set of entries, in any order. */
+export const sameIdentities = (
+  a: readonly UsageIdentity[] | null,
+  b: readonly UsageIdentity[] | null,
+): boolean => {
+  if (a === null || b === null) return false;
+  const keys = new Set(a.map(entryKey));
+  return keys.size === new Set(b.map(entryKey)).size && b.every((e) => keys.has(entryKey(e)));
 };
 
 /**
@@ -529,27 +654,21 @@ export const isNewIdentity = (
  * long-lived surface calls this once; it returns the unsubscribe.
  */
 export const reportOnAccountChange = (
-  account: Pick<Account, "onChange" | "state" | "host">,
+  account: Pick<Account, "onChange" | "state" | "host" | "identities" | "legacyUnrecorded">,
   overrides: Partial<HeartbeatDeps> = {},
 ): (() => void) =>
   account.onChange(() => {
-    void heartbeat({ ...overrides, identity: () => accountIdentity(account) });
+    void heartbeat({ ...overrides, identities: () => accountIdentities(account) });
   });
 
-/** The identity a report would carry now; never throws. */
-const readIdentity = (deps: HeartbeatDeps): ProspectiveIdentity => {
+/** The list a report would carry now; never throws. */
+const readIdentities = (deps: HeartbeatDeps): UsageIdentity[] => {
   try {
-    return deps.identity();
+    return deps.identities();
   } catch {
-    return { login: null, host: INTERNAL_HOST };
+    return [usageIdentity(INTERNAL_HOST, null)];
   }
 };
-
-const sameIdentity = (a: ProspectiveIdentity | null, b: ProspectiveIdentity | null): boolean =>
-  a !== null &&
-  b !== null &&
-  a.host === b.host &&
-  (a.login ?? "").toLowerCase() === (b.login ?? "").toLowerCase();
 
 /**
  * Never rejects: callers fire it and forget it (timers, account changes),
@@ -567,8 +686,8 @@ export const heartbeat = async (overrides: HeartbeatOverrides): Promise<Heartbea
 const runHeartbeat = async (deps: HeartbeatDeps): Promise<HeartbeatOutcome> => {
   // Read once, before the claim: the claim compares it with the last report,
   // and the payload must carry the same identity the claim decided on.
-  const identity = readIdentity(deps);
-  let previouslyReported: ProspectiveIdentity | null = null;
+  const identities = readIdentities(deps);
+  let previouslyReported: UsageIdentity[] | null = null;
 
   // 1. Cheap rejection BEFORE touching the filesystem, so an opted-out
   // machine never gets a state file or an install ID.
@@ -589,7 +708,7 @@ const runHeartbeat = async (deps: HeartbeatDeps): Promise<HeartbeatOutcome> => {
       return { verdict: "needs-notice" as const };
     }
     const lastAttempt = state.lastAttemptAt ? Date.parse(state.lastAttemptAt) : 0;
-    if (deps.now().getTime() - lastAttempt < DAY_MS && !isNewIdentity(identity, state.reported)) {
+    if (deps.now().getTime() - lastAttempt < DAY_MS && !isNewIdentity(identities, state.reported)) {
       return { verdict: "debounced" as const };
     }
     previouslyReported = state.reported;
@@ -601,7 +720,7 @@ const runHeartbeat = async (deps: HeartbeatDeps): Promise<HeartbeatOutcome> => {
         ...state,
         installId: state.installId ?? randomUUID(),
         lastAttemptAt: deps.now().toISOString(),
-        reported: identity,
+        reported: identities,
       },
     };
   }, deps.env);
@@ -617,13 +736,13 @@ const runHeartbeat = async (deps: HeartbeatDeps): Promise<HeartbeatOutcome> => {
   const sendStart = Date.now();
 
   // A report that never arrived must not count as reported: restore the
-  // previous identity, so the next chance (an account change, a restart,
+  // previous list, so the next chance (an account change, a restart,
   // the next CLI command) sends this one again. lastAttemptAt stays, so the
   // daily debounce still protects the endpoint.
   const failed = async (): Promise<HeartbeatOutcome> => {
     await updateUsage(
       (state) =>
-        sameIdentity(state.reported, identity)
+        sameIdentities(state.reported, identities)
           ? { verdict: "restored" as const, next: { ...state, reported: previouslyReported } }
           : { verdict: "kept" as const },
       deps.env,
@@ -642,13 +761,14 @@ const runHeartbeat = async (deps: HeartbeatDeps): Promise<HeartbeatOutcome> => {
   const installId = claim.state.installId;
   if (installId === null) return "state-unreadable";
 
-  const payload: UsagePing = {
+  const dispatched = readIdentities(deps);
+  const payload: UsageReport = {
     installId,
-    login: identity.login,
-    host: identity.host,
     version: deps.version,
     os: deps.os,
     arch: deps.arch,
+    // Read again here, after the lock wait: an identity removed meanwhile is not sent.
+    identities: dispatched,
   };
 
   try {
@@ -666,6 +786,16 @@ const runHeartbeat = async (deps: HeartbeatDeps): Promise<HeartbeatOutcome> => {
     }
 
     if (res.ok) {
+      // The claim recorded the list read before the wait; what was delivered is what was sent.
+      if (!sameIdentities(dispatched, identities)) {
+        await updateUsage(
+          (state) =>
+            sameIdentities(state.reported, identities)
+              ? { verdict: "revised" as const, next: { ...state, reported: dispatched } }
+              : { verdict: "kept" as const },
+          deps.env,
+        );
+      }
       return "sent";
     }
     return await failed();
@@ -682,35 +812,38 @@ const storedFile = (env: NodeJS.ProcessEnv): UsageFile | null => {
   return file === "unreadable" ? null : file;
 };
 
-export interface ProspectiveIdentity {
-  login: string | null;
-  host: string;
-}
+/** The one entry shown when the environment names no usable host (display only, never sent). */
+const unresolvedIdentity = (): UsageIdentity => ({
+  provider: "github",
+  host: UNRESOLVED_HOST,
+  handle: null,
+  company: null,
+});
 
-export const resolveProspectiveHost = (env: NodeJS.ProcessEnv = process.env): string => {
+/**
+ * What `purr telemetry` would report with no account built: the stored
+ * identities of the host the environment selects, read from settings.json
+ * with no write, no keychain and no network. A legacy gh sign-in that is not
+ * stored yet shows as the host alone until an account runs.
+ */
+export const prospectiveIdentities = (env: NodeJS.ProcessEnv = process.env): UsageIdentity[] => {
   const selection = selectHost({ env: { GH_HOST: env.GH_HOST, GH_REPO: env.GH_REPO } });
-  if ("error" in selection) {
-    return UNRESOLVED_HOST;
-  }
-  return classifyHost(selection.host);
+  if ("error" in selection) return [unresolvedIdentity()];
+  const stored = fileSettingsStore(accountSettingsPath(selection.host, env)).get().identities ?? [];
+  return reportIdentities(selection.host, stored, null);
 };
 
-/** Without an identity (`purr telemetry`, no account), the host is the one
- * the environment selects and the login is unknown. */
+/** The report's fields as the terminal and Settings show them before anything is sent. */
 export const usagePayload = (
   env: NodeJS.ProcessEnv = process.env,
-  identity?: ProspectiveIdentity,
-): UsageProspectivePayload => {
-  const { login, host } = identity ?? { login: null, host: resolveProspectiveHost(env) };
-  return {
-    installId: storedFile(env)?.installId ?? UNASSIGNED_INSTALL_ID,
-    login,
-    host,
-    version: VERSION,
-    os: currentOs(),
-    arch: currentArch(),
-  };
-};
+  identities?: UsageIdentity[],
+): UsageProspectivePayload => ({
+  installId: storedFile(env)?.installId ?? UNASSIGNED_INSTALL_ID,
+  version: VERSION,
+  os: currentOs(),
+  arch: currentArch(),
+  identities: identities ?? prospectiveIdentities(env),
+});
 
 export const telemetryOffReason = (
   file: UsageFile | null | "unreadable",
@@ -772,7 +905,7 @@ export const formatTelemetryStatus = (env: NodeJS.ProcessEnv = process.env): str
 
 export const getUsagePayload = (
   env: NodeJS.ProcessEnv = process.env,
-  identity?: ProspectiveIdentity,
+  identities?: UsageIdentity[],
 ): WireUsagePayload => {
   // readUsage, not storedFile: "unreadable" carries its own reason string.
   const file = readUsage(env);
@@ -798,7 +931,7 @@ export const getUsagePayload = (
     lastAttemptAt: stored?.lastAttemptAt ?? null,
     noticeVersion: stored?.noticeVersion ?? 0,
     disclosureVersion: DISCLOSURE_VERSION,
-    payload: usagePayload(env, identity),
+    payload: usagePayload(env, identities),
     notice: NOTICE,
     privacyUrl: PRIVACY_URL,
   };
@@ -880,7 +1013,7 @@ export const scheduleHeartbeat = (
     immediate &&
     (lastAttemptMs === 0 ||
       nowMs - lastAttemptMs >= DAY_MS ||
-      isNewIdentity(readIdentity(deps), state?.reported ?? null))
+      isNewIdentity(readIdentities(deps), state?.reported ?? null))
   ) {
     void heartbeat(deps).then(() => armNext());
   }

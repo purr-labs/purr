@@ -29,6 +29,7 @@ import {
   eventually,
   hubot,
   prReadAnswer,
+  pullRequest,
   queryOf,
   ref2,
   startTwoIdentities,
@@ -138,6 +139,82 @@ void test("an open that finishes after its PR was rebound is not installed", asy
     reads.map((r) => r.login),
     reads.map(() => hubot.login),
     "the next open built as hubot",
+  );
+});
+
+void test("an open superseded during its Viewed read adds no reviewed marks", async (t) => {
+  const s = await start(t, "purr-fence-viewed-");
+  const pr2 = await readyPr2(s);
+  answerBuildAs(s.gh, 2, s.head.oid, "octocat");
+  // GitHub tells octocat that file.txt is Viewed; that answer is held.
+  const viewed = s.gh.respondWhenGated(
+    "viewerViewedState",
+    pullRequest({
+      files: {
+        nodes: [{ path: "file.txt", viewerViewedState: "VIEWED" }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      },
+    }),
+    { as: "octocat" },
+  );
+  const opening = fetch(`${pr2}/session`);
+  await viewed.reached();
+  await s.hook.rebind(ref2, asHubot);
+  answerBuildAs(s.gh, 2, s.head.oid, hubot.login);
+  assert.equal((await fetch(`${pr2}/session`)).status, 200);
+  viewed.release();
+
+  const refused = await opening;
+  assert.equal(refused.status, 409);
+  assert.equal(await codeOf(refused), "account-changed");
+  await s.gh.idle();
+  assert.deepEqual(
+    s.sessions.peek(ref2)?.state.marks,
+    [],
+    "octocat's Viewed answer marked nothing in hubot's session",
+  );
+});
+
+void test("legacy drafts migrate once, as the identity the PR is rebound to", async (t) => {
+  const s = await start(t, "purr-fence-migrate-");
+  const pr2 = await readyPr2(s);
+  writeStateFile(storageRoot("state", "github.com"), "octo/smoke", 2, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: s.root,
+    drafts: [{ id: "d1", path: "file.txt", line: 2, side: "RIGHT", body: "old draft" }],
+  });
+  const created = JSON.stringify({
+    data: { addPullRequestReview: { pullRequestReview: { id: "PRR_1", body: "" } } },
+  });
+  s.gh.respondAlways("addPullRequestReview(", created);
+  // Chosen for the tab, so its open may post the drafts.
+  await s.hook.rebind(ref2, { userId: "U_octocat" });
+  answerBuildAs(s.gh, 2, s.head.oid, "octocat");
+  // Octocat's migration looks for its pending review; that answer is held.
+  const pending = s.gh.respondWhenGated(
+    "reviews(states:[PENDING]",
+    pullRequest({ reviews: { nodes: [] } }),
+    { as: "octocat" },
+  );
+  const opening = fetch(`${pr2}/session`);
+  await pending.reached();
+  await s.hook.rebind(ref2, asHubot);
+  answerBuildAs(s.gh, 2, s.head.oid, hubot.login);
+  const second = fetch(`${pr2}/session`);
+  pending.release();
+
+  assert.equal((await second).status, 200);
+  assert.equal((await opening).status, 409);
+  await s.gh.idle();
+  assert.deepEqual(
+    s.gh
+      .requests()
+      .filter((r) => queryOf(r).includes("addPullRequestReview("))
+      .map((r) => r.login),
+    [hubot.login],
+    "the drafts went up once, as hubot",
   );
 });
 

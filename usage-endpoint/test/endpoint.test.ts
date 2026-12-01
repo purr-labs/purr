@@ -5,30 +5,40 @@ import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
 
 import { USAGE_PATH } from "@purr/constants";
-import type { UsagePing } from "@purr/usage-wire";
+import { MAX_REPORT_IDENTITIES, type UsageIdentity, type UsageReport } from "@purr/usage-wire";
 import { bunSqliteDb, sqliteStore } from "../src/stores/sqlite.ts";
 import { sqlStore, type D1DatabaseLike } from "../src/stores/sql.ts";
 import { httpD1 } from "../src/stores/httpD1.ts";
 import { handle } from "../src/handler.ts";
+import { sqlStatements } from "./sqlStatements.ts";
 import {
   clampMonthEnd,
-  MAX_LOGINS_PER_INSTALL,
+  MAX_IDENTITIES_PER_INSTALL,
   retentionCutoff,
   type UsageStore,
 } from "../src/store.ts";
 
 const ID = "8f1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d";
-const ping = (over: Record<string, unknown> = {}): UsagePing => {
-  const base: UsagePing = {
+const ident = (over: Partial<UsageIdentity> = {}): UsageIdentity => ({
+  provider: "github",
+  host: "github.com",
+  handle: "octocat",
+  company: null,
+  ...over,
+});
+const report = (over: Record<string, unknown> = {}): UsageReport => {
+  const base: UsageReport = {
     installId: ID,
-    login: "octocat",
-    host: "github.com",
     version: "0.2.0",
     os: "darwin",
     arch: "arm64",
+    identities: [ident()],
   };
   return Object.assign(base, over);
 };
+const withIdentities = (...identities: UsageIdentity[]) => report({ identities });
+const status = async (body: unknown) =>
+  (await handle(post(body), freshSqlite().store, new Date())).status;
 
 interface TestHarness {
   store: UsageStore;
@@ -58,13 +68,7 @@ const freshD1 = async (): Promise<TestHarness> => {
     d1Databases: ["DB"],
   });
   const db = await mf.getD1Database("DB");
-  const schemaSql = readFileSync("usage-endpoint/schema.sql", "utf8");
-  const statements = schemaSql
-    .replace(/--.*$/gm, "")
-    .split(";")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-  for (const stmt of statements) {
+  for (const stmt of sqlStatements(readFileSync("usage-endpoint/schema.sql", "utf8"))) {
     await db.prepare(stmt).run();
   }
   return {
@@ -92,6 +96,20 @@ const post = (body: unknown, extra: RequestInit = {}) =>
   });
 
 describe("validation", () => {
+  test("accepts a one-entry report", async () => {
+    expect(await status(report())).toBe(204);
+  });
+  test("rejects today's six-field ping with 400, never 410", async () => {
+    const oldShape = {
+      installId: ID,
+      login: "octocat",
+      host: "github.com",
+      version: "0.2.0",
+      os: "darwin",
+      arch: "arm64",
+    };
+    expect(await status(oldShape)).toBe(400);
+  });
   test("rejects a non-v4 install id", async () => {
     // Garbage, then a well-formed UUID of another version (1), then a v4 with a bad variant.
     for (const installId of [
@@ -99,76 +117,106 @@ describe("validation", () => {
       "8f1b2c3d-4e5f-1a6b-8c9d-0e1f2a3b4c5d",
       "8f1b2c3d-4e5f-4a6b-cc9d-0e1f2a3b4c5d",
     ]) {
-      expect(
-        (await handle(post(ping({ installId })), freshSqlite().store, new Date())).status,
-      ).toBe(400);
+      expect(await status(report({ installId }))).toBe(400);
     }
   });
   test("accepts a v4 install id in either case", async () => {
-    expect(
-      (await handle(post(ping({ installId: ID.toUpperCase() })), freshSqlite().store, new Date()))
-        .status,
-    ).toBe(204);
+    expect(await status(report({ installId: ID.toUpperCase() }))).toBe(204);
   });
-  test("rejects an extra field", async () => {
-    expect(
-      (await handle(post(ping({ repo: "x/y" })), freshSqlite().store, new Date())).status,
-    ).toBe(400);
-  });
-  test("rejects a bad login", async () => {
-    expect(
-      (await handle(post(ping({ login: "-bad-" })), freshSqlite().store, new Date())).status,
-    ).toBe(400);
-  });
-  test("accepts a null login", async () => {
-    expect(
-      (await handle(post(ping({ login: null })), freshSqlite().store, new Date())).status,
-    ).toBe(204);
-  });
-  test("rejects an invalid host", async () => {
-    expect(
-      (await handle(post(ping({ host: "-bad.com" })), freshSqlite().store, new Date())).status,
-    ).toBe(400);
-    expect(
-      (await handle(post(ping({ host: "single" })), freshSqlite().store, new Date())).status,
-    ).toBe(400);
-    expect(
-      (await handle(post(ping({ host: "GitHub.com" })), freshSqlite().store, new Date())).status,
-    ).toBe(400);
-    expect((await handle(post(ping({ host: "" })), freshSqlite().store, new Date())).status).toBe(
+  test("rejects an extra field in the envelope and in an entry", async () => {
+    expect(await status(report({ repo: "x/y" }))).toBe(400);
+    expect(await status(withIdentities({ ...ident(), login: "octocat" } as UsageIdentity))).toBe(
       400,
     );
   });
-  test("accepts sentinels and valid hostnames", async () => {
-    expect(
-      (await handle(post(ping({ host: "IP_ADDRESS" })), freshSqlite().store, new Date())).status,
-    ).toBe(204);
-    expect(
-      (await handle(post(ping({ host: "INTERNAL_HOST" })), freshSqlite().store, new Date())).status,
-    ).toBe(204);
-    expect(
-      (await handle(post(ping({ host: "ghe.example.com" })), freshSqlite().store, new Date()))
-        .status,
-    ).toBe(204);
+  test("rejects a bad handle", async () => {
+    for (const bad of ["-bad-", "a b", "", "x".repeat(40)]) {
+      expect(await status(withIdentities(ident({ handle: bad })))).toBe(400);
+    }
   });
-  test("rejects an oversized body by Content-Length, without reading it", async () => {
-    const req = post("x".repeat(2048), { headers: { "content-length": "2048" } });
+  test("rejects a handle with an underscore", async () => {
+    // An Enterprise Managed User's name never leaves the machine, so it is never stored.
+    expect(await status(withIdentities(ident({ handle: "jane_acme" })))).toBe(400);
+  });
+  test("rejects a handle on a host other than github.com", async () => {
+    for (const host of ["ghe.example.com", "IP_ADDRESS", "INTERNAL_HOST", "api.github.com"]) {
+      expect(await status(withIdentities(ident({ host })))).toBe(400);
+    }
+  });
+  test("rejects a handle that travels with a company", async () => {
+    expect(await status(withIdentities(ident({ company: "acme" })))).toBe(400);
+  });
+  test("accepts a company on github.com and refuses it elsewhere", async () => {
+    expect(await status(withIdentities(ident({ handle: null, company: "acme" })))).toBe(204);
+    expect(
+      await status(withIdentities(ident({ handle: null, company: "acme", host: "ghe.acme.com" }))),
+    ).toBe(400);
+  });
+  test("rejects a company outside the shortcode pattern", async () => {
+    for (const company of ["ac", "acme-co", "ACME", "toolongcode", "ac_me"]) {
+      expect(await status(withIdentities(ident({ handle: null, company })))).toBe(400);
+    }
+  });
+  test("rejects an empty list and a list of 9", async () => {
+    expect(await status(report({ identities: [] }))).toBe(400);
+    const nine = Array.from({ length: 9 }, (_, i) => ident({ handle: `user${i}` }));
+    expect(await status(report({ identities: nine }))).toBe(400);
+    expect(await status(report({ identities: nine.slice(0, 8) }))).toBe(204);
+  });
+  test("rejects an unknown provider", async () => {
+    expect(await status(report({ identities: [{ ...ident(), provider: "gitlab" }] }))).toBe(400);
+  });
+  test("rejects an invalid host", async () => {
+    for (const host of ["-bad.com", "single", "GitHub.com", ""]) {
+      expect(await status(withIdentities(ident({ handle: null, host })))).toBe(400);
+    }
+  });
+  test("accepts sentinels and valid hostnames without a handle", async () => {
+    for (const host of ["IP_ADDRESS", "INTERNAL_HOST", "ghe.example.com"]) {
+      expect(await status(withIdentities(ident({ handle: null, host })))).toBe(204);
+    }
+  });
+  test("rejects an over-long version", async () => {
+    expect(await status(report({ version: `1.2.3-${"a".repeat(60)}` }))).toBe(400);
+    expect(await status(report({ version: `1.2.3-${"a".repeat(50)}` }))).toBe(204);
+  });
+  test("the store keeps at least as many identities as a report may carry", () => {
+    expect(MAX_IDENTITIES_PER_INSTALL).toBeGreaterThanOrEqual(MAX_REPORT_IDENTITIES);
+  });
+  test("accepts the largest client-buildable report", async () => {
+    const big = report({
+      version: "1.2.3-rc.1234567890abcdef",
+      identities: Array.from({ length: 8 }, (_, i) => ident({ handle: `${i}${"a".repeat(38)}` })),
+    });
+    expect(JSON.stringify(big).length).toBeLessThan(2048);
+    expect(await status(big)).toBe(204);
+  });
+  test("rejects a body over 2048 by Content-Length and by stream", async () => {
+    const req = post("x".repeat(2049), { headers: { "content-length": "2049" } });
     expect((await handle(req, freshSqlite().store, new Date())).status).toBe(400);
-  });
-  test("rejects an oversized body stream without Content-Length header", async () => {
-    const big = JSON.stringify(ping({ login: "a".repeat(1500) }));
+    const big = JSON.stringify(report({ version: `1.2.3-${"a".repeat(2100)}` }));
     const stream = new ReadableStream({
       start(controller) {
         controller.enqueue(new TextEncoder().encode(big));
         controller.close();
       },
     });
-    const req = new Request(`https://usage.example${USAGE_PATH}`, {
+    const streamed = new Request(`https://usage.example${USAGE_PATH}`, {
       method: "POST",
       body: stream,
       duplex: "half",
     });
-    expect((await handle(req, freshSqlite().store, new Date())).status).toBe(400);
+    expect((await handle(streamed, freshSqlite().store, new Date())).status).toBe(400);
+  });
+  test("accepts a body between the old and the new cap", async () => {
+    // Over 1024, under 2048: the largest report is near here, so a revert to 1024 must fail.
+    const big = report({
+      version: "1.2.3-rc.1234567890abcdef",
+      identities: Array.from({ length: 8 }, (_, i) => ident({ handle: `${i}${"a".repeat(38)}` })),
+    });
+    const body = JSON.stringify(big).padEnd(1100, " ");
+    const req = post(body, { headers: { "content-length": String(body.length) } });
+    expect((await handle(req, freshSqlite().store, new Date())).status).toBe(204);
   });
   test("answers only the usage path", async () => {
     for (const path of ["/ping", "/", "/usage/v2"]) {
@@ -180,32 +228,21 @@ describe("validation", () => {
     const req = new Request(`https://usage.example${USAGE_PATH}`, { method: "GET" });
     expect((await handle(req, freshSqlite().store, new Date())).status).toBe(405);
   });
-  test("rejects wrong path with 404", async () => {
-    const wrongReq = new Request("https://usage.example/wrong", {
-      method: "POST",
-      body: JSON.stringify(ping()),
-    });
-    expect((await handle(wrongReq, freshSqlite().store, new Date())).status).toBe(404);
-  });
   test("rejects malformed json with 400", async () => {
-    const req = post("not-json", {});
-    expect((await handle(req, freshSqlite().store, new Date())).status).toBe(400);
+    expect((await handle(post("not-json", {}), freshSqlite().store, new Date())).status).toBe(400);
   });
-  test("rejects non-semver version with 400", async () => {
-    expect(
-      (await handle(post(ping({ version: "bad-version" })), freshSqlite().store, new Date()))
-        .status,
-    ).toBe(400);
+  test("rejects non-semver version, unknown os and unknown arch with 400", async () => {
+    expect(await status(report({ version: "bad-version" }))).toBe(400);
+    expect(await status(report({ os: "solaris" }))).toBe(400);
+    expect(await status(report({ arch: "mips" }))).toBe(400);
   });
-  test("rejects unknown os with 400", async () => {
-    expect(
-      (await handle(post(ping({ os: "solaris" })), freshSqlite().store, new Date())).status,
-    ).toBe(400);
-  });
-  test("rejects unknown arch with 400", async () => {
-    expect(
-      (await handle(post(ping({ arch: "mips" })), freshSqlite().store, new Date())).status,
-    ).toBe(400);
+  test("cloudflare adapter answers 410 only when RETIRED=1", async () => {
+    const { default: worker } = await import("../adapters/cloudflare.ts");
+    const { db } = freshSqlite();
+    const req = () => post(report());
+    expect((await worker.fetch(req(), { DB: db, RETIRED: "1" })).status).toBe(410);
+    expect((await worker.fetch(req(), { DB: db })).status).toBe(204);
+    expect((await worker.fetch(post(report({ login: "x" })), { DB: db })).status).toBe(400);
   });
 });
 
@@ -230,289 +267,317 @@ describe("retention cutoff and clampMonthEnd", () => {
   });
 });
 
+const rows = (h: TestHarness, table: string, id = ID) =>
+  h.query(`SELECT * FROM ${table} WHERE install_id = ?`, [id]);
+
+const byText = (a: string, b: string): number => a.localeCompare(b);
+
 const runStoreContractSuite = (storeName: string, createHarness: () => Promise<TestHarness>) => {
+  const handles = async (h: TestHarness, id = ID): Promise<string[]> =>
+    (await h.query("SELECT handle FROM install_identities WHERE install_id = ?", [id]))
+      .map((r: any) => String(r.handle))
+      .toSorted(byText);
+  const withHarness = async (run: (h: TestHarness) => Promise<void>) => {
+    const harness = await createHarness();
+    try {
+      await run(harness);
+    } finally {
+      await harness.dispose?.();
+    }
+  };
+
   describe(`UsageStore contract: ${storeName}`, () => {
-    test("a batch with a failing statement persists none of it", async () => {
-      // Erasure's atomicity rests on this: forget() deletes in one batch.
-      const harness = await createHarness();
-      try {
-        await harness.store.record(ping(), new Date("2026-10-15T12:00:00Z"));
+    test("a batch with a failing statement persists none of it", () =>
+      withHarness(async (harness) => {
+        // Erasure's atomicity rests on this: forget() deletes in one batch.
+        await harness.store.record(report(), new Date("2026-10-15T12:00:00Z"));
         let failed = false;
         try {
           await harness.db.batch([
-            harness.db.prepare("DELETE FROM pings WHERE install_id = ?").bind(ID),
+            harness.db.prepare("DELETE FROM install_days WHERE install_id = ?").bind(ID),
             harness.db.prepare("INSERT INTO no_such_table (x) VALUES (1)"),
           ]);
         } catch {
           failed = true;
         }
         expect(failed).toBe(true);
-        const rows = await harness.query("SELECT * FROM pings WHERE install_id = ?", [ID]);
-        expect(rows).toHaveLength(1);
-      } finally {
-        await harness.dispose?.();
-      }
-    });
+        expect(await rows(harness, "install_days")).toHaveLength(1);
+      }));
 
     describe("record", () => {
-      test("a same-day duplicate is idempotent", async () => {
-        const harness = await createHarness();
-        try {
+      test("records installs, one identity row per entry and the day", () =>
+        withHarness(async (harness) => {
           const now = new Date("2026-10-15T12:00:00Z");
-          await harness.store.record(ping(), now);
-          await harness.store.record(ping(), now);
-
-          const pings = await harness.query("SELECT * FROM pings WHERE install_id = ?", [ID]);
-          expect(pings).toHaveLength(1);
-          expect(pings[0]?.day).toBe("2026-10-15");
-
-          const installs = await harness.query("SELECT * FROM installs WHERE install_id = ?", [ID]);
-          expect(installs).toHaveLength(1);
-          expect(installs[0]?.login).toBe("octocat");
-        } finally {
-          await harness.dispose?.();
-        }
-      });
-
-      test("a same-day repeat updates the host", async () => {
-        const harness = await createHarness();
-        try {
-          const t1 = new Date("2026-10-15T10:00:00Z");
-          const t2 = new Date("2026-10-15T14:00:00Z");
-          await harness.store.record(ping({ host: "github.com" }), t1);
-          await harness.store.record(ping({ host: "ghe.example.com" }), t2);
-
-          const pings = await harness.query("SELECT * FROM pings WHERE install_id = ?", [ID]);
-          expect(pings).toHaveLength(1);
-          expect(pings[0]?.host).toBe("ghe.example.com");
-
-          const installs = await harness.query("SELECT * FROM installs WHERE install_id = ?", [ID]);
-          expect(installs).toHaveLength(1);
-        } finally {
-          await harness.dispose?.();
-        }
-      });
-
-      test("an account switch keeps both logins and updates installs.login", async () => {
-        const harness = await createHarness();
-        try {
-          const t1 = new Date("2026-10-15T10:00:00Z");
-          const t2 = new Date("2026-10-15T14:00:00Z");
-
-          await harness.store.record(ping({ login: "alice" }), t1);
-          await harness.store.record(ping({ login: "bob" }), t2);
-
-          const installs = await harness.query("SELECT * FROM installs WHERE install_id = ?", [ID]);
-          expect(installs).toHaveLength(1);
-          expect(installs[0]?.login).toBe("bob");
-
-          const logins = await harness.query(
-            "SELECT login, first_seen, last_seen FROM install_logins WHERE install_id = ? ORDER BY first_seen ASC",
-            [ID],
+          await harness.store.record(
+            withIdentities(
+              ident({ handle: "Alice" }),
+              ident({ handle: null, company: "acme" }),
+              ident({ handle: null, host: "github.com" }),
+            ),
+            now,
           );
-          expect(logins).toHaveLength(2);
-          expect(logins[0]?.login).toBe("alice");
-          expect(logins[1]?.login).toBe("bob");
-        } finally {
-          await harness.dispose?.();
-        }
-      });
+          const installs = await rows(harness, "installs");
+          expect(installs).toHaveLength(1);
+          expect(installs[0]).toMatchObject({
+            version: "0.2.0",
+            os: "darwin",
+            arch: "arm64",
+            first_seen: now.toISOString(),
+            last_seen: now.toISOString(),
+          });
+          const identities = await rows(harness, "install_identities");
+          expect(identities).toHaveLength(3);
+          expect(identities.map((r: any) => `${r.handle}|${r.company}`).toSorted(byText)).toEqual([
+            "|",
+            "|acme",
+            "alice|",
+          ]);
+          const days = await rows(harness, "install_days");
+          expect(days).toHaveLength(1);
+          expect(days[0]?.day).toBe("2026-10-15");
+        }));
 
-      test(`login history is capped at ${MAX_LOGINS_PER_INSTALL}, evicting the oldest`, async () => {
-        const harness = await createHarness();
-        try {
+      test("a same-day duplicate is idempotent", () =>
+        withHarness(async (harness) => {
+          const now = new Date("2026-10-15T12:00:00Z");
+          await harness.store.record(report(), now);
+          await harness.store.record(report(), now);
+          expect(await rows(harness, "install_days")).toHaveLength(1);
+          expect(await rows(harness, "installs")).toHaveLength(1);
+          expect(await rows(harness, "install_identities")).toHaveLength(1);
+        }));
+
+      test("handles are stored folded; absent handle and company store ''", () =>
+        withHarness(async (harness) => {
+          await harness.store.record(
+            withIdentities(
+              ident({ handle: "OctoCat" }),
+              ident({ handle: null, host: "ghe.x.com" }),
+            ),
+            new Date("2026-10-15T12:00:00Z"),
+          );
+          const identities = await rows(harness, "install_identities");
+          expect(identities.map((r: any) => r.handle).toSorted(byText)).toEqual(["", "octocat"]);
+          expect(identities.every((r: any) => r.company === "")).toBe(true);
+          expect(identities.every((r: any) => r.provider === "github")).toBe(true);
+        }));
+
+      test("a repeat refreshes last_seen and keeps first_seen", () =>
+        withHarness(async (harness) => {
+          await harness.store.record(report(), new Date("2026-10-15T10:00:00Z"));
+          await harness.store.record(report(), new Date("2026-10-16T10:00:00Z"));
+          const [row] = await rows(harness, "install_identities");
+          expect(row?.first_seen).toBe("2026-10-15T10:00:00.000Z");
+          expect(row?.last_seen).toBe("2026-10-16T10:00:00.000Z");
+        }));
+
+      test(`identity rows are capped at ${MAX_IDENTITIES_PER_INSTALL} per install, evicting the oldest`, () =>
+        withHarness(async (harness) => {
           for (let i = 1; i <= 9; i++) {
-            const time = new Date(Date.UTC(2026, 0, i, 12, 0, 0));
-            await harness.store.record(ping({ login: `user${i}` }), time);
+            await harness.store.record(
+              withIdentities(ident({ handle: `user${i}` })),
+              new Date(Date.UTC(2026, 0, i, 12, 0, 0)),
+            );
           }
+          const names = await handles(harness);
+          expect(names).toHaveLength(MAX_IDENTITIES_PER_INSTALL);
+          expect(names).not.toContain("user1");
+          expect(names).toContain("user2");
+          expect(names).toContain("user9");
+        }));
 
-          const logins = await harness.query(
-            "SELECT login FROM install_logins WHERE install_id = ? ORDER BY last_seen ASC",
-            [ID],
+      test("anonymous host rows are evicted before handle rows", () =>
+        withHarness(async (harness) => {
+          const eight = Array.from({ length: 8 }, (_, i) => ident({ handle: `user${i}` }));
+          await harness.store.record(
+            report({ identities: eight }),
+            new Date("2026-01-01T12:00:00Z"),
           );
-          expect(logins).toHaveLength(MAX_LOGINS_PER_INSTALL);
-          const userNames = logins.map((r: any) => r.login);
-          expect(userNames).not.toContain("user1");
-          expect(userNames).toContain("user2");
-          expect(userNames).toContain("user9");
-        } finally {
-          await harness.dispose?.();
-        }
-      });
+          // A newer anonymous row must not push out a real handle.
+          await harness.store.record(
+            withIdentities(ident({ handle: null, host: "ghe.x.com" })),
+            new Date("2026-01-02T12:00:00Z"),
+          );
+          expect(await handles(harness)).toEqual(
+            eight.map((e) => String(e.handle)).toSorted(byText),
+          );
+          const hosts = (await rows(harness, "install_identities")).map((r: any) => r.host);
+          expect(hosts).not.toContain("ghe.x.com");
+        }));
+
+      test("a company-only row outranks an anonymous host row", () =>
+        withHarness(async (harness) => {
+          const seven = Array.from({ length: 7 }, (_, i) => ident({ handle: `user${i}` }));
+          await harness.store.record(
+            report({
+              identities: [...seven, ident({ handle: null, company: "acme" })],
+            }),
+            new Date("2026-01-01T12:00:00Z"),
+          );
+          await harness.store.record(
+            withIdentities(ident({ handle: null, host: "ghe.x.com" })),
+            new Date("2026-01-02T12:00:00Z"),
+          );
+          const companies = (await rows(harness, "install_identities")).map((r: any) => r.company);
+          expect(companies).toContain("acme");
+        }));
     });
 
     describe("forget", () => {
-      test("by install id removes pings, logins and the install", async () => {
-        const harness = await createHarness();
-        try {
-          const now = new Date("2026-10-15T12:00:00Z");
-          await harness.store.record(ping({ login: "octocat" }), now);
-
+      test("by install id removes days, identities and the install", () =>
+        withHarness(async (harness) => {
+          await harness.store.record(report(), new Date("2026-10-15T12:00:00Z"));
           const removed = await harness.store.forget({ installId: ID });
           expect(removed).toBeGreaterThanOrEqual(3);
+          expect(await rows(harness, "installs")).toHaveLength(0);
+          expect(await rows(harness, "install_identities")).toHaveLength(0);
+          expect(await rows(harness, "install_days")).toHaveLength(0);
+        }));
 
-          expect(
-            await harness.query("SELECT * FROM installs WHERE install_id = ?", [ID]),
-          ).toHaveLength(0);
-          expect(
-            await harness.query("SELECT * FROM install_logins WHERE install_id = ?", [ID]),
-          ).toHaveLength(0);
-          expect(
-            await harness.query("SELECT * FROM pings WHERE install_id = ?", [ID]),
-          ).toHaveLength(0);
-        } finally {
-          await harness.dispose?.();
-        }
-      });
-
-      test("by login clears installs.login and drops only that login's history", async () => {
-        const harness = await createHarness();
-        try {
-          const t1 = new Date("2026-10-15T10:00:00Z");
-          const t2 = new Date("2026-10-15T14:00:00Z");
-          await harness.store.record(ping({ login: "alice" }), t1);
-          await harness.store.record(ping({ login: "bob" }), t2);
-
-          const removed = await harness.store.forget({ login: "bob" });
-          expect(removed).toBe(1);
-
-          const installs = await harness.query("SELECT * FROM installs WHERE install_id = ?", [ID]);
-          expect(installs).toHaveLength(1);
-          expect(installs[0]?.login).toBeNull();
-
-          const logins = await harness.query(
-            "SELECT login FROM install_logins WHERE install_id = ?",
-            [ID],
+      test("by handle spares an install another handle also used", () =>
+        withHarness(async (harness) => {
+          await harness.store.record(
+            withIdentities(ident({ handle: "alice" })),
+            new Date("2026-10-15T10:00:00Z"),
           );
-          expect(logins).toHaveLength(1);
-          expect(logins[0]?.login).toBe("alice");
+          await harness.store.record(
+            withIdentities(ident({ handle: "bob" })),
+            new Date("2026-10-15T14:00:00Z"),
+          );
+          const removed = await harness.store.forget({ handle: "Bob" });
+          expect(removed).toBe(1);
+          expect(await rows(harness, "installs")).toHaveLength(1);
+          expect(await handles(harness)).toEqual(["alice"]);
+          expect(await rows(harness, "install_days")).toHaveLength(1);
+        }));
 
-          const pings = await harness.query("SELECT * FROM pings WHERE install_id = ?", [ID]);
-          expect(pings).toHaveLength(1);
-        } finally {
-          await harness.dispose?.();
-        }
-      });
-
-      test("by login removes the install when no login rows remain", async () => {
-        const harness = await createHarness();
-        try {
-          const now = new Date("2026-10-15T12:00:00Z");
-          await harness.store.record(ping({ login: "alice" }), now);
-
-          const removed = await harness.store.forget({ login: "alice" });
+      test("by handle removes an install whose other rows are anonymous or company-only", () =>
+        withHarness(async (harness) => {
+          await harness.store.record(
+            withIdentities(
+              ident({ handle: "alice" }),
+              ident({ handle: null, company: "acme" }),
+              ident({ handle: null, host: "github.com" }),
+            ),
+            new Date("2026-10-15T12:00:00Z"),
+          );
+          const removed = await harness.store.forget({ handle: "alice" });
           expect(removed).toBeGreaterThanOrEqual(3);
+          expect(await rows(harness, "installs")).toHaveLength(0);
+          expect(await rows(harness, "install_identities")).toHaveLength(0);
+          expect(await rows(harness, "install_days")).toHaveLength(0);
+        }));
 
-          expect(
-            await harness.query("SELECT * FROM installs WHERE install_id = ?", [ID]),
-          ).toHaveLength(0);
-          expect(
-            await harness.query("SELECT * FROM install_logins WHERE install_id = ?", [ID]),
-          ).toHaveLength(0);
-          expect(
-            await harness.query("SELECT * FROM pings WHERE install_id = ?", [ID]),
-          ).toHaveLength(0);
-        } finally {
-          await harness.dispose?.();
-        }
-      });
+      test("by an empty or malformed handle erases nothing", () =>
+        withHarness(async (harness) => {
+          // '' is the stored "no handle": it must never match the anonymous installs.
+          await harness.store.record(
+            withIdentities(ident({ handle: null })),
+            new Date("2026-10-15T12:00:00Z"),
+          );
+          await harness.store.record(
+            report({ installId: "11111111-1111-4111-8111-111111111111" }),
+            new Date("2026-10-15T12:00:00Z"),
+          );
+          for (const bad of ["", "  ", "@octocat", "jane_acme"]) {
+            expect(await harness.store.forget({ handle: bad })).toBe(0);
+          }
+          expect(await harness.query("SELECT * FROM installs")).toHaveLength(2);
+          expect(await harness.query("SELECT * FROM install_identities")).toHaveLength(2);
+        }));
+
+      test("by handle only matches github.com rows", () =>
+        withHarness(async (harness) => {
+          // The grammar never stores a handle elsewhere; a copied or hand-made row must not match.
+          await harness.store.record(report(), new Date("2026-10-15T12:00:00Z"));
+          await harness.db
+            .prepare("UPDATE install_identities SET host = 'ghe.x.com' WHERE install_id = ?")
+            .bind(ID)
+            .run();
+          expect(await harness.store.forget({ handle: "octocat" })).toBe(0);
+          expect(await rows(harness, "installs")).toHaveLength(1);
+        }));
     });
 
     describe("expire", () => {
-      test("is exclusive of the cutoff and drops childless installs", async () => {
-        const harness = await createHarness();
-        try {
+      test("drops rows by their own last_seen and childless installs", () =>
+        withHarness(async (harness) => {
           const idOld = "11111111-1111-4111-8111-111111111111";
           const idMixed = "22222222-2222-4222-8222-222222222222";
           const idBoundary = "33333333-3333-4333-8333-333333333333";
+          const at = (installId: string, name: string, when: string) =>
+            harness.store.record(
+              report({ installId, identities: [ident({ handle: name })] }),
+              new Date(when),
+            );
 
-          await harness.store.record(
-            ping({ installId: idOld, login: "olduser" }),
-            new Date("2024-01-01T00:00:00Z"),
-          );
+          await at(idOld, "olduser", "2024-01-01T00:00:00Z");
+          await at(idMixed, "mixeduser", "2024-01-01T00:00:00Z");
+          await at(idMixed, "newuser", "2026-06-01T00:00:00Z");
+          await at(idBoundary, "boundaryuser", "2024-06-01T00:00:00Z");
 
-          await harness.store.record(
-            ping({ installId: idMixed, login: "mixeduser" }),
-            new Date("2024-01-01T00:00:00Z"),
-          );
-          await harness.store.record(
-            ping({ installId: idMixed, login: "mixeduser" }),
-            new Date("2026-06-01T00:00:00Z"),
-          );
-
-          await harness.store.record(
-            ping({ installId: idBoundary, login: "boundaryuser" }),
-            new Date("2024-06-01T00:00:00Z"),
-          );
-
-          const cutoff = new Date("2024-06-01T00:00:00Z");
-          const removed = await harness.store.expire(cutoff);
+          const removed = await harness.store.expire(new Date("2024-06-01T00:00:00Z"));
           expect(removed).toBeGreaterThan(0);
 
-          expect(
-            await harness.query("SELECT * FROM installs WHERE install_id = ?", [idOld]),
-          ).toHaveLength(0);
-          expect(
-            await harness.query("SELECT * FROM pings WHERE install_id = ?", [idOld]),
-          ).toHaveLength(0);
-          expect(
-            await harness.query("SELECT * FROM install_logins WHERE install_id = ?", [idOld]),
-          ).toHaveLength(0);
+          expect(await rows(harness, "installs", idOld)).toHaveLength(0);
+          expect(await rows(harness, "install_days", idOld)).toHaveLength(0);
+          expect(await rows(harness, "install_identities", idOld)).toHaveLength(0);
 
-          const mixedInstalls = await harness.query("SELECT * FROM installs WHERE install_id = ?", [
-            idMixed,
-          ]);
-          expect(mixedInstalls).toHaveLength(1);
-          const mixedPings = await harness.query("SELECT * FROM pings WHERE install_id = ?", [
-            idMixed,
-          ]);
-          expect(mixedPings).toHaveLength(1);
-          expect(mixedPings[0]?.day).toBe("2026-06-01");
+          // The mixed install stays, but the identity last seen before the cutoff is gone.
+          expect(await rows(harness, "installs", idMixed)).toHaveLength(1);
+          expect(await handles(harness, idMixed)).toEqual(["newuser"]);
+          const mixedDays = await rows(harness, "install_days", idMixed);
+          expect(mixedDays.map((r: any) => r.day)).toEqual(["2026-06-01"]);
 
-          const boundaryInstalls = await harness.query(
-            "SELECT * FROM installs WHERE install_id = ?",
-            [idBoundary],
-          );
-          expect(boundaryInstalls).toHaveLength(1);
-          const boundaryPings = await harness.query("SELECT * FROM pings WHERE install_id = ?", [
-            idBoundary,
-          ]);
-          expect(boundaryPings).toHaveLength(1);
-          expect(boundaryPings[0]?.day).toBe("2024-06-01");
-        } finally {
-          await harness.dispose?.();
-        }
-      });
+          // Exclusive of the cutoff.
+          expect(await rows(harness, "installs", idBoundary)).toHaveLength(1);
+          expect(await handles(harness, idBoundary)).toEqual(["boundaryuser"]);
+          expect(await rows(harness, "install_days", idBoundary)).toHaveLength(1);
+        }));
+    });
+
+    describe("expire (orphans)", () => {
+      test("drops identity rows and installs left with no days", () =>
+        withHarness(async (harness) => {
+          await harness.store.record(report(), new Date("2026-10-15T12:00:00Z"));
+          await harness.db.prepare("DELETE FROM install_days").run();
+          await harness.store.expire(new Date("2020-01-01T00:00:00Z"));
+          expect(await rows(harness, "install_identities")).toHaveLength(0);
+          expect(await rows(harness, "installs")).toHaveLength(0);
+        }));
     });
 
     describe("report", () => {
-      test("reports active30d count and byVersion breakdown", async () => {
-        const harness = await createHarness();
-        try {
+      test("active30d, byVersion, byHost and byCompany from the last 30 days", () =>
+        withHarness(async (harness) => {
           const now = new Date();
+          const A = "11111111-1111-4111-8111-111111111111";
+          const B = "22222222-2222-4222-8222-222222222222";
+          const C = "33333333-3333-4333-8333-333333333333";
+          const D = "44444444-4444-4444-8444-444444444444";
+          await harness.store.record(report({ installId: A }), now);
           await harness.store.record(
-            ping({
-              installId: "11111111-1111-4111-8111-111111111111",
-              version: "0.2.0",
-              host: "github.com",
+            report({
+              installId: B,
+              identities: [ident(), ident({ handle: null, company: "acme" })],
             }),
             now,
           );
           await harness.store.record(
-            ping({
-              installId: "22222222-2222-4222-8222-222222222222",
-              version: "0.2.0",
-              host: "github.com",
-            }),
-            now,
-          );
-          await harness.store.record(
-            ping({
-              installId: "33333333-3333-4333-8333-333333333333",
+            report({
+              installId: C,
               version: "0.1.0",
-              host: "ghe.example.com",
+              identities: [ident({ handle: null, host: "ghe.example.com" })],
             }),
             now,
+          );
+          // Out of the 30-day window: counted nowhere.
+          await harness.store.record(
+            report({
+              installId: D,
+              identities: [ident({ handle: null, company: "oldco" })],
+            }),
+            new Date(now.getTime() - 40 * 86_400_000),
           );
 
           const rep = await harness.store.report();
@@ -525,10 +590,8 @@ const runStoreContractSuite = (storeName: string, createHarness: () => Promise<T
             { host: "github.com", installs: 2 },
             { host: "ghe.example.com", installs: 1 },
           ]);
-        } finally {
-          await harness.dispose?.();
-        }
-      });
+          expect(rep.byCompany).toEqual([{ company: "acme", installs: 1 }]);
+        }));
     });
   });
 };
@@ -593,45 +656,38 @@ const backed = () => {
 describe("httpD1: the erasure path an operator actually runs", () => {
   test("forget by install id removes every row, over HTTP", async () => {
     const { db, store } = backed();
-    await store.record(
-      ping({ installId: ID, login: "octocat", version: "0.2.0", os: "darwin", arch: "arm64" }),
-      new Date("2026-10-17T00:00:00Z"),
-    );
+    await store.record(report(), new Date("2026-10-17T00:00:00Z"));
     expect(db.query("SELECT COUNT(*) AS c FROM installs").get()).toEqual({ c: 1 });
 
     const removed = await store.forget({ installId: ID });
     expect(removed).toBeGreaterThan(0);
     expect(db.query("SELECT COUNT(*) AS c FROM installs").get()).toEqual({ c: 0 });
-    expect(db.query("SELECT COUNT(*) AS c FROM pings").get()).toEqual({ c: 0 });
-    expect(db.query("SELECT COUNT(*) AS c FROM install_logins").get()).toEqual({ c: 0 });
+    expect(db.query("SELECT COUNT(*) AS c FROM install_days").get()).toEqual({ c: 0 });
+    expect(db.query("SELECT COUNT(*) AS c FROM install_identities").get()).toEqual({ c: 0 });
   });
 
-  test("forget by login spares an install someone else also used", async () => {
+  test("forget by handle spares an install someone else also used", async () => {
     const { db, store } = backed();
-    const when = new Date("2026-10-17T00:00:00Z");
     await store.record(
-      ping({ installId: ID, login: "alice", version: "0.2.0", os: "darwin", arch: "arm64" }),
-      when,
+      withIdentities(ident({ handle: "alice" })),
+      new Date("2026-10-17T00:00:00Z"),
     );
-    await store.record(
-      ping({ installId: ID, login: "bob", version: "0.2.0", os: "darwin", arch: "arm64" }),
-      new Date("2026-10-18T00:00:00Z"),
-    );
+    await store.record(withIdentities(ident({ handle: "bob" })), new Date("2026-10-18T00:00:00Z"));
 
-    await store.forget({ login: "alice" });
+    await store.forget({ handle: "alice" });
     // Bob's install survives; Alice's name is gone from it entirely.
     expect(db.query("SELECT COUNT(*) AS c FROM installs").get()).toEqual({ c: 1 });
     expect(
-      db.query("SELECT COUNT(*) AS c FROM install_logins WHERE login = 'alice'").get(),
+      db.query("SELECT COUNT(*) AS c FROM install_identities WHERE handle = 'alice'").get(),
     ).toEqual({ c: 0 });
-    expect(db.query("SELECT COUNT(*) AS c FROM install_logins WHERE login = 'bob'").get()).toEqual({
-      c: 1,
-    });
+    expect(
+      db.query("SELECT COUNT(*) AS c FROM install_identities WHERE handle = 'bob'").get(),
+    ).toEqual({ c: 1 });
   });
 
   test("sends a bearer token and parameterised SQL, never interpolation", async () => {
     const { store, seen } = backed();
-    await store.forget({ login: "someone" });
+    await store.forget({ handle: "someone" });
     expect(seen.length).toBeGreaterThan(0);
     for (const call of seen) {
       expect(call.sql).not.toContain("someone");

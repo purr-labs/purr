@@ -1,8 +1,10 @@
 import { USAGE_PATH } from "@purr/constants";
 import type { UsageStore } from "./store.ts";
-import { isValidPing } from "./validate.ts";
+import { isValidReport } from "./validate.ts";
 
-const MAX_BODY_BYTES = 1024;
+// The largest report the client can build (8 handles of 39 characters and a long
+// prerelease version) is about 1 KB; this leaves room for it, and no more.
+const MAX_BODY_BYTES = 2048;
 
 const readBodyCapped = async (request: Request, maxBytes: number): Promise<string | null> => {
   if (!request.body) return "";
@@ -62,7 +64,7 @@ export const handle = async (request: Request, store: UsageStore, now: Date): Pr
     return new Response(null, { status: 400 });
   }
 
-  if (!isValidPing(body)) {
+  if (!isValidReport(body)) {
     return new Response(null, { status: 400 });
   }
 

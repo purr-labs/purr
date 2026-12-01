@@ -9,11 +9,19 @@
 //   - `GET /api/prs/browse` answers today's keys with no `as`, `via`, `sources` or
 //     `totalExact`, sends one search as the default, and ignores `?identities=`;
 //   - `GET …/acting?via=a&via=b` sends no routing read and binds the default;
-//   - `POST /api/auth/identities/load` does not exist (404) and reads no credential.
+//   - `POST /api/auth/identities/load` does not exist (404) with one identity, and reads no
+//     credential.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asHubot, hubot, startSingleIdentity } from "./helpers/multiAccountServer.ts";
+import {
+  asHubot,
+  eventually,
+  hubot,
+  reviewReadAnswer,
+  startSingleIdentity,
+} from "./helpers/multiAccountServer.ts";
+import { sessionsOf } from "../src/server.ts";
 import type { SingleIdentity } from "./helpers/multiAccountServer.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 
@@ -30,6 +38,7 @@ const addHubotNeedingSignIn = async (s: SingleIdentity): Promise<void> => {
         source: "app",
         confirmed: true,
         addedAt: new Date(0).toISOString(),
+        color: "teal",
       },
     ],
   });
@@ -91,7 +100,8 @@ const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Pro
   await addSecond?.();
   const auth = await getJson(`${originOf(s)}/api/auth`);
   assert.equal(auth.status, 200);
-  assert.deepEqual(Object.keys(auth.body).toSorted(), [
+  const expectedKeys = [
+    ...(addSecond ? ["anyCanAct"] : []),
     "appAvailable",
     "confirmed",
     "credentialStorage",
@@ -103,14 +113,24 @@ const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Pro
     "revision",
     "source",
     "state",
-  ]);
-  assert.ok(!("you" in auth.body), "the auth answer carries a you set");
+    ...(addSecond ? ["you"] : []),
+  ].toSorted();
+  assert.deepEqual(Object.keys(auth.body).toSorted(), expectedKeys);
+  if (addSecond) {
+    assert.equal(auth.body.anyCanAct, true);
+    assert.deepEqual(auth.body.you, ["octocat", "hubot"]);
+  } else {
+    assert.ok(!("anyCanAct" in auth.body), "one stored identity carries no anyCanAct");
+    assert.ok(!("you" in auth.body), "one stored identity carries no you set");
+  }
   assert.equal(auth.body.login, "octocat");
   const identities = Array.isArray(auth.body.identities) ? auth.body.identities : [];
   assert.equal(identities.length, addSecond ? 2 : 1);
   for (const identity of identities) {
     assert.deepEqual(Object.keys(asRecord(identity)).toSorted(), [
+      "color",
       "confirmed",
+      "label",
       "login",
       "source",
       "status",
@@ -184,8 +204,21 @@ const blockedSubmitCase = async (s: SingleIdentity, addSecond: AddSecond | null)
   const opened = await getJson(`${s.pr}/session`);
   assert.equal(opened.body.viewerLogin, "author");
   // Stored after the session is built: the second identity changes neither its viewer nor the
-  // re-check the block makes.
-  await addSecond?.();
+  // re-check the block makes. Storing it changes "you", so the baseline is read again: GitHub
+  // keeps naming the same viewer ("author", the fake otherwise names the asker's login once two
+  // identities are stored), which purr, with two stored, adopts as the identity's login.
+  if (addSecond) {
+    s.gh.respondAlways("viewer{login}", reviewReadAnswer("author"));
+    await addSecond();
+    await eventually(
+      () => s.gh.account.identities()[0]?.login === "author",
+      "the re-read adopted the viewer's login",
+    );
+    await eventually(
+      () => sessionsOf(s.server)?.peekEntry(s.ref)?.viewerRefresh === undefined,
+      "the re-read settled",
+    );
+  }
   await s.gh.idle();
   const seen = s.gh.requests().length;
   const res = await fetch(`${s.pr}/review/submit`, {
@@ -205,7 +238,9 @@ const blockedSubmitCase = async (s: SingleIdentity, addSecond: AddSecond | null)
       .map(
         (request) => `${queryOf(request).replace(/\s+/g, " ")} as ${request.login ?? "unverified"}`,
       ),
-    ["query { viewer { id login } rateLimit { cost remaining resetAt } } as octocat"],
+    [
+      `query { viewer { id login } rateLimit { cost remaining resetAt } } as ${addSecond ? "author" : "octocat"}`,
+    ],
   );
   const after = await getJson(`${s.pr}/session`);
   assert.equal(after.body.viewerLogin, "author", "session.viewerLogin changed");
@@ -216,12 +251,22 @@ const browseKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): P
   s.gh.respondAlways("search(query:$q", searchAnswer);
   const page = await getJson(`${originOf(s)}/api/prs/browse?filter=involves`);
   assert.equal(page.status, 200);
-  assert.deepEqual(Object.keys(page.body).toSorted(), ["remote", "rows", "total", "viewer"]);
-  assert.ok(!("as" in page.body) && !("sources" in page.body) && !("totalExact" in page.body));
+  // Several stored identities: the answer lists every one of them in `sources`.
+  assert.deepEqual(
+    Object.keys(page.body).toSorted(),
+    addSecond
+      ? ["remote", "rows", "sources", "total", "viewer"]
+      : ["remote", "rows", "total", "viewer"],
+  );
+  assert.ok(!("as" in page.body));
+  assert.equal("sources" in page.body, addSecond !== null);
   const rows = Array.isArray(page.body.rows) ? page.body.rows : [];
   assert.equal(rows.length, 1);
   for (const row of rows) {
-    assert.ok(!("as" in asRecord(row)) && !("via" in asRecord(row)), "a row carries an identity");
+    // With several stored identities each row names the one that read it.
+    if (addSecond === null) {
+      assert.ok(!("as" in asRecord(row)) && !("via" in asRecord(row)), "a row carries an identity");
+    }
   }
   // GitHub has more: the page carries its cursor, and nothing else is added.
   s.gh.respondAlways(
@@ -232,13 +277,12 @@ const browseKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): P
     ),
   );
   const more = await getJson(`${originOf(s)}/api/prs/browse?filter=author`);
-  assert.deepEqual(Object.keys(more.body).toSorted(), [
-    "cursor",
-    "remote",
-    "rows",
-    "total",
-    "viewer",
-  ]);
+  assert.deepEqual(
+    Object.keys(more.body).toSorted(),
+    addSecond
+      ? ["cursor", "remote", "rows", "sources", "total", "totalExact", "viewer"]
+      : ["cursor", "remote", "rows", "total", "viewer"],
+  );
 };
 
 const browseSearchCase = async (s: SingleIdentity, addSecond: AddSecond | null): Promise<void> => {
@@ -267,6 +311,8 @@ const routingCase = async (s: SingleIdentity, addSecond: AddSecond | null): Prom
   assert.equal(acting.status, 200);
   assert.deepEqual(Object.keys(acting.body).toSorted(), [
     "choices",
+    "color",
+    "label",
     "login",
     "notice",
     "revision",
@@ -287,12 +333,14 @@ const routingCase = async (s: SingleIdentity, addSecond: AddSecond | null): Prom
 const loadCase = async (s: SingleIdentity, addSecond: AddSecond | null): Promise<void> => {
   await addSecond?.();
   const reads = totalSecretReads(s);
+  // With a second stored identity Load exists (it may be the only one to load); hubot is
+  // already loaded, so loading it again reads nothing.
   const res = await fetch(`${originOf(s)}/api/auth/identities/load`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-    body: JSON.stringify({}),
+    body: JSON.stringify(addSecond ? { userId: hubot.userId } : {}),
   });
-  assert.equal(res.status, 404);
+  assert.equal(res.status, addSecond ? 200 : 404, await res.clone().text());
   await s.gh.idle();
   assert.equal(totalSecretReads(s), reads, "a credential was read");
 };

@@ -30,7 +30,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
-const HEALTHY = { remaining: 4998, resetAt: "2026-09-03T01:00:00Z" };
+const HEALTHY = { remaining: 4998, resetAt: "2099-01-01T01:00:00Z" };
 
 /** Keeps the budget healthy for the DURATION of one test, whatever
  * that test does to it. */
@@ -94,7 +94,7 @@ const identityResponse = (aliases: Record<string, unknown>, { remaining = 4996 }
   JSON.stringify({
     data: {
       ...aliases,
-      rateLimit: { cost: 1, remaining, resetAt: "2026-09-03T01:00:00Z" },
+      rateLimit: { cost: 1, remaining, resetAt: "2099-01-01T01:00:00Z" },
     },
   });
 
@@ -249,7 +249,7 @@ void test("a refused reservation answers 'budget', spawns nothing, and still ser
     connectivity: connectivity.defaultConnectivity,
   });
   // 200 remaining against a 200-point reserve floor: the gate must refuse.
-  gh.github.budget.record("graphql", { remaining: 200, resetAt: "2026-09-03T01:00:00.000Z" });
+  gh.github.budget.record("graphql", { remaining: 200, resetAt: "2099-01-01T01:00:00.000Z" });
   // No canned response at all: a spawn here is a bug, not an unlucky race.
 
   const base = await startTestServer(t, gh);
@@ -260,7 +260,7 @@ void test("a refused reservation answers 'budget', spawns nothing, and still ser
   delete payload.remote.nextAttemptAt;
   assert.deepEqual(payload.remote, {
     status: "budget",
-    resetAt: "2026-09-03T01:00:00.000Z",
+    resetAt: "2099-01-01T01:00:00.000Z",
     remaining: 200,
   });
   assert.equal(identityRequests(gh).length, 0, "the gate must refuse BEFORE any gh call");

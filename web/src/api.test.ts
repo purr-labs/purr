@@ -504,6 +504,7 @@ describe("api transport", () => {
       expect(pathKindOf("/api/auth/sign-out")).toBe("authMutation");
       expect(pathKindOf("/api/auth/identities/activate")).toBe("authMutation");
       expect(pathKindOf("/api/auth/identities/remove")).toBe("authMutation");
+      expect(pathKindOf("/api/auth/identities/profile")).toBe("authMutation");
       expect(pathKindOf("/api/auth/confirm")).toBe("authMutation");
       expect(pathKindOf("/api/auth/keychain-retry")).toBe("authMutation");
       expect(pathKindOf("http://localhost/api/auth/keychain-retry")).toBe("authMutation");

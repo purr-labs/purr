@@ -1,7 +1,7 @@
 // Wire types and runtime schemas shared between purr's local HTTP server (src/server.ts)
 // and the browser UI (web/app.ts).
 import { z } from "zod";
-import type { UsagePing } from "@purr/usage-wire";
+import type { UsageReport } from "@purr/usage-wire";
 
 /** User-selectable color-scheme mode (`system` defers to the OS). */
 export type ThemePref = "light" | "dark" | "system";
@@ -1959,23 +1959,85 @@ const browseRowKey = (row: BrowsePrRow): string => `${row.owner}/${row.repo}#${r
 const sameMembers = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((entry) => b.includes(entry));
 
-/** `kept` with `other`'s identities and rank folded in; `kept` itself when nothing changes. */
-const mergeBrowseRow = (kept: BrowsePrRow, other: BrowsePrRow): BrowsePrRow => {
-  const keptAs = kept.as ?? [];
-  const added = (other.as ?? []).filter((userId) => !keptAs.includes(userId));
+/**
+ * Whether a copy of a row on `page` was read now: one of the identities that brought it
+ * answered "ok" on that page (a degraded source's copy is its last good page, read earlier).
+ */
+const answeredNow = (row: BrowsePrRow, page: BrowsePage): boolean =>
+  (row.as ?? []).some((userId) =>
+    page.sources?.some((source) => source.userId === userId && source.status === "ok"),
+  );
+
+/**
+ * When a copy of a row on `page` was read: the latest `readAt` among the identities that brought
+ * it and answered "ok" (NaN when none says).
+ */
+const readTime = (row: BrowsePrRow, page: BrowsePage): number => {
+  const times = (row.as ?? []).flatMap((userId) =>
+    (page.sources ?? []).flatMap((source) =>
+      source.userId === userId && source.status === "ok" && source.readAt !== undefined
+        ? [Date.parse(source.readAt)]
+        : [],
+    ),
+  );
+  return times.length === 0 ? NaN : Math.max(...times);
+};
+
+/** One copy of a row, whether it was read now, and when (NaN when unknown). */
+interface BrowseCopy {
+  row: BrowsePrRow;
+  now: boolean;
+  readAt: number;
+}
+
+const copyOf = (row: BrowsePrRow, page: BrowsePage): BrowseCopy => ({
+  row,
+  now: answeredNow(row, page),
+  readAt: readTime(row, page),
+});
+
+/**
+ * Whether `other` is fresher than `kept`: read now beats a last good copy; then the source read
+ * later (checks and review state move without the PR's `updatedAt`); then the later `updatedAt`.
+ * A tie keeps `kept`.
+ */
+const isFresher = (other: BrowseCopy, kept: BrowseCopy): boolean => {
+  if (other.now !== kept.now) return other.now;
+  if (Number.isFinite(other.readAt) && Number.isFinite(kept.readAt) && other.readAt !== kept.readAt)
+    return other.readAt > kept.readAt;
+  const otherAt = Date.parse(other.row.updatedAt);
+  const keptAt = Date.parse(kept.row.updatedAt);
+  return Number.isFinite(otherAt) && (!Number.isFinite(keptAt) || otherAt > keptAt);
+};
+
+/**
+ * The copies of one row as one: the fresher copy's fields, `as` unioned in first-seen order,
+ * the smallest rank, and `kept`'s `via` only while it still equals the merged `as`.
+ */
+const mergeBrowseRow = (kept: BrowseCopy, other: BrowseCopy): BrowseCopy => {
+  const keptAs = kept.row.as ?? [];
+  const added = (other.row.as ?? []).filter((userId) => !keptAs.includes(userId));
   const rank =
-    other.searchRank !== undefined &&
-    (kept.searchRank === undefined || other.searchRank < kept.searchRank)
-      ? other.searchRank
-      : kept.searchRank;
-  if (added.length === 0 && rank === kept.searchRank) return kept;
+    other.row.searchRank !== undefined &&
+    (kept.row.searchRank === undefined || other.row.searchRank < kept.row.searchRank)
+      ? other.row.searchRank
+      : kept.row.searchRank;
+  const fresher = isFresher(other, kept);
+  if (!fresher && added.length === 0 && rank === kept.row.searchRank) return kept;
   const as = [...keptAs, ...added];
-  const { via, ...rest } = kept;
+  const { via } = kept.row;
+  const { via: _otherVia, ...fields } = fresher ? other.row : kept.row;
   return {
-    ...rest,
-    as,
-    ...(rank === undefined ? {} : { searchRank: rank }),
-    ...(via !== undefined && sameMembers(via, as) ? { via } : {}),
+    row: {
+      ...fields,
+      as,
+      ...(rank === undefined ? {} : { searchRank: rank }),
+      ...(via !== undefined && sameMembers(via, as) ? { via } : {}),
+    },
+    now: kept.now || other.now,
+    // The read time of the copy whose fields were kept: a copy that adds only `as` or a rank
+    // (a degraded source's last good copy has no read time) never moves it.
+    readAt: fresher ? other.readAt : kept.readAt,
   };
 };
 
@@ -1984,15 +2046,18 @@ const mergeBrowseRow = (kept: BrowsePrRow, other: BrowsePrRow): BrowsePrRow => {
  * - Rows are keyed by `owner/repo#number` exactly as spelled, the rule the browse table has always used
  *   (`prRefKey`, `web/src/lib/prRef.ts:31`). GitHub returns one spelling, so one identity is
  *   unchanged.
- * - The first copy's fields win; `as` lists union in first-seen order, and a merged copy keeps
- *   the smallest `searchRank` (`mergeSearchPrs`' rule; only text answers carry one).
- * - A row whose merged `as` differs from its `via` loses its `via`.
- * - A row nothing merges into (or whose copies add nothing) is returned as the same object.
+ * - A row's fields come from its freshest copy: one an identity answered "ok" with on its page
+ *   beats a degraded identity's last good copy; between equals, the source read later
+ *   (`sources[].readAt`); then the later `updatedAt`; a tie keeps the first. Its position stays where its first copy was.
+ * - `as` lists union in first-seen order, and a merged copy keeps the smallest `searchRank`
+ *   (`mergeSearchPrs`' rule; only text answers carry one).
+ * - A row keeps its first copy's `via` only while it equals the merged `as`.
+ * - A row nothing merges into (or whose copies change nothing) is returned as the same object.
  * - Pages without `sources` (one identity) dedupe by that key: a later copy
  *   is dropped.
  */
 export const mergeBrowsePages = (pages: readonly BrowsePage[]): BrowsePrRow[] => {
-  const merged: BrowsePrRow[] = [];
+  const merged: BrowseCopy[] = [];
   const at = new Map<string, number>();
   for (const page of pages) {
     for (const row of page.rows) {
@@ -2000,13 +2065,13 @@ export const mergeBrowsePages = (pages: readonly BrowsePage[]): BrowsePrRow[] =>
       const index = at.get(key);
       if (index === undefined) {
         at.set(key, merged.length);
-        merged.push(row);
+        merged.push(copyOf(row, page));
       } else if (page.sources !== undefined) {
-        merged[index] = mergeBrowseRow(merged[index]!, row);
+        merged[index] = mergeBrowseRow(merged[index]!, copyOf(row, page));
       }
     }
   }
-  return merged;
+  return merged.map((copy) => copy.row);
 };
 
 const MIN_REMOTE_QUERY = 2;
@@ -2341,8 +2406,8 @@ export interface BrowsePrRow extends SearchResultPr {
  * - "loading": still reading after the grace window, or a context whose first load has not
  *   settled.
  * - "not-live": no live context (Load builds one).
- * - "signed-out": it cannot act (it needs sign-in, or its account settled signed out); listed
- *   while two or more identities can act, never read.
+ * - "signed-out": it cannot act (it needs sign-in, its credential was refused, or its account
+ *   settled signed out); listed whenever two or more identities are stored, never read.
  * - Other `RemoteSearchStatus` values are its own read's: degraded (served with `lastGoodAt`
  *   when a last good page exists), or "skipped" when GitHub was not asked (a query too short
  *   to search remotely).
@@ -2358,6 +2423,16 @@ export interface BrowseSource {
   retryAfterMs?: number;
   remaining?: number | null;
   resetAt?: string | null;
+  /** With "error": the same sanitized details a single-source answer's `remote` carries. */
+  message?: string;
+  /** With "error": its classification code (e.g. sso-required, org-restricted). */
+  code?: string;
+  /** With code sso-required: the validated SSO authorization URL. */
+  url?: string;
+  /** With code sso-required or org-restricted: the organization. */
+  org?: string;
+  /** With "error": a permission hint for token auth. */
+  hint?: string;
 }
 
 /** One answer page as the client keeps it (first page, Load-more pages, the last good page). */
@@ -2404,13 +2479,38 @@ export interface ActingNeedsAuthorisingPayload {
   url: string | null;
 }
 
+/**
+ * Six dot tones from the tab-group palette (theme-aware). The first three are plain categorical
+ * hues, so one to three identities never read as a status; amber and coral are the warning and
+ * error hues and only come with a fourth and fifth identity. Blue, the unseen-activity dot's
+ * hue, comes last.
+ */
+export const IDENTITY_TONES = ["purple", "teal", "pink", "amber", "coral", "blue"] as const;
+export type IdentityTone = (typeof IDENTITY_TONES)[number];
+export const MAX_IDENTITY_LABEL_LENGTH = 24;
+
+/** GraphQL remaining-points floor under which PR browse pauses background refreshes for an identity. */
+export const BROWSE_BUDGET_FLOOR = 500;
+
+export const isIdentityTone = (value: unknown): value is IdentityTone =>
+  typeof value === "string" && (IDENTITY_TONES as readonly string[]).includes(value);
+
 /** One stored identity as Settings lists it. */
 export interface IdentityPayload {
   userId: string;
   login: string;
   source: "gh" | "app" | "token";
+  /**
+   * What the server knows of it, without reading a credential: `needs-sign-in` once its live
+   * context is signed out (a keychain refusal too, named by the answer's `warning` beside
+   * `keychainRetry`); `available` for one not loaded yet.
+   */
   status: "active" | "available" | "needs-sign-in";
   confirmed: boolean;
+  /** Stable color assigned on insert and configurable by the user. */
+  color?: IdentityTone;
+  /** Optional short user-configured label (null when unset). */
+  label?: string | null;
   /**
    * Present and non-empty only when >= 2 identities can act and reach recorded withheld SAML
    * orgs (from the stored snapshot with no freshness gate: shown until a read succeeds or
@@ -2462,6 +2562,8 @@ export const isHeaderSafeId = (value: unknown): value is string =>
 export interface ActingChoice {
   userId: string;
   login: string;
+  color?: IdentityTone;
+  label?: string | null;
 }
 
 /** The identity remembered for a PR's repo or owner (spec §7), as the acting answer shows it. */
@@ -2483,6 +2585,10 @@ export interface PrActingPayload {
    */
   userId: string | null;
   login: string | null;
+  /** The bound identity's configured label, or null when unset/unbound. */
+  label?: string | null;
+  /** The bound identity's configured color, or null when unbound. */
+  color?: IdentityTone | null;
   /** The bound account's revision: what PR writes send as X-Purr-Account. */
   revision: string;
   notice: TabNoticePayload | null;
@@ -2562,10 +2668,16 @@ export interface AuthPayload {
   confirmed: boolean;
   /**
    * The logins that count as "you" on this host (spec §4): every stored identity's, in stored
-   * order. Present only while two or more stored identities can act; absent otherwise, so the
+   * order. Present only while two or more identities are stored; absent otherwise, so the
    * single-identity payload is unchanged.
    */
   you?: string[];
+  /**
+   * Whether some stored identity can act now (the server's acting candidates, the answer routing
+   * and browse use). Present only while two or more identities are stored; absent otherwise, so
+   * the single-identity payload is unchanged.
+   */
+  anyCanAct?: boolean;
 }
 
 /**
@@ -2617,7 +2729,10 @@ export interface BrowsePayload {
   cursor?: string;
   viewer: string | null;
   remote: RemoteSearchState;
-  /** One per stored identity, in stored order. Present only on a merged answer. */
+  /**
+   * One per stored identity, in stored order, whenever two or more are stored (even when only
+   * one can act); absent with one stored identity.
+   */
   sources?: BrowseSource[];
   /** On a merged answer while some identity has more pages: `total` is an upper bound. */
   totalExact?: false;
@@ -4126,7 +4241,8 @@ export type PurrEventName =
   | "status-changed"
   | "whitespace-mode"
   | "snapshot-changed"
-  | "pr-acting";
+  | "pr-acting"
+  | "auth-changed";
 
 /** Payload of `formatting-updated`: which file's formatting-only classification settled. */
 export interface FormattingUpdatedEvent {
@@ -4893,8 +5009,8 @@ export const SNAPSHOT_BINDING_ROUTES: ReadonlySet<string> = new Set([
  * See docs/superpowers/specs/2026-09-21-usage-telemetry-design.md.
  */
 
-/** The six prospective fields purr reports to the telemetry endpoint. */
-export type UsageProspectivePayload = Omit<UsagePing, "installId" | "os" | "arch"> & {
+/** The fields purr reports to the telemetry endpoint, as shown before the first send. */
+export type UsageProspectivePayload = Omit<UsageReport, "installId" | "os" | "arch"> & {
   installId: string;
   os: string;
   arch: string;

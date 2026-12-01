@@ -394,12 +394,6 @@ export interface MergeServiceTimeouts {
 }
 
 export interface MergeServiceDeps {
-  /**
-   * The client a PR's reads go through: its bound identity's. Reads only — every write
-   * entry takes the client its write was admitted with, so a write never crosses a
-   * generation or an identity (AGENTS.md §6).
-   */
-  githubFor: (ref: PrRef) => GitHub;
   poller: Poller;
   sessions: SessionManager;
   mergeOpStore: MergeOpStore;
@@ -436,8 +430,20 @@ export interface MergeServiceDeps {
   timeouts?: MergeServiceTimeouts;
 }
 
+/** Who a merge read reads as (`MergeService.read`). */
+export interface MergeReadAs {
+  reads: GitHub;
+  stillServes: () => boolean;
+}
+
 export interface MergeService {
-  read: (ref: PrRef) => Promise<MergeReadPayload>;
+  /**
+   * `reads` is the client of the identity the request resolved, used for the whole read, as
+   * every write entry uses the client it was admitted with. `stillServes` answers whether that
+   * identity still serves the PR: once it does not, the read is refused rather than answered
+   * with what one identity may do under another's name.
+   */
+  read: (ref: PrRef, as: MergeReadAs) => Promise<MergeReadPayload>;
   operations: (ref: PrRef) => Promise<MergeOperationsPayload>;
   startMerge: (
     session: Session,
@@ -1028,7 +1034,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
   };
 
   return {
-    read: async (ref: PrRef): Promise<MergeReadPayload> => {
+    read: async (ref: PrRef, { reads, stillServes }: MergeReadAs): Promise<MergeReadPayload> => {
       const opsKey = prKeyOf(ref);
       const operations = await operationsOf(opsKey);
       const session = deps.sessions.peek(ref);
@@ -1038,8 +1044,8 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       if (!deps.isOnline()) {
         return { box, boxError: { error: "You're offline", code: "offline" }, operations };
       }
+      if (!stillServes()) throw new AccountChangedError("binding moved");
       try {
-        const reads = deps.githubFor(ref);
         const wire = await readBox(
           ref,
           `${ref.owner}/${ref.repo}`,
@@ -1076,6 +1082,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         const classified = classifyMergeError(error);
         boxError = { error: classified.message, code: classified.code };
       }
+      if (!stillServes()) throw new AccountChangedError("binding moved");
       if (box !== null && operations.some((view) => isBlockingForAdmission(view) !== null)) {
         box = { ...box, startActions: [], updateBranchOffered: false, stackRebase: null };
       }

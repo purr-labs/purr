@@ -12,7 +12,7 @@ import {
   groupResolvedDraftsByPath,
   lineDraftKey,
   lineDraftsForScopePath,
-  orphanedDraftKeys,
+  draftUpkeep,
   parseDraftKey,
   placeLineDrafts,
   replyDraftKey,
@@ -290,9 +290,23 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
       [editDraftKey("PRR_submitted")]: "updated review summary",
     };
 
-    expect(orphanedDraftKeys(drafts, review).toSorted()).toEqual(
+    const mine = { owner: "U_me" };
+    const ownedByMe = Object.fromEntries(Object.keys(drafts).map((key) => [key, mine]));
+    expect(draftUpkeep(drafts, ownedByMe, review, "U_me").orphaned.toSorted()).toEqual(
       [editDraftKey("C_deleted"), editDraftKey("C_other"), replyDraftKey("T_deleted")].toSorted(),
     );
+    // Another identity's view never judges these drafts.
+    expect(draftUpkeep(drafts, ownedByMe, review, "U_other")).toEqual({
+      orphaned: [],
+      unowned: [],
+    });
+    // Without a recorded identity nothing is orphaned; reachable targets are claimable.
+    expect(draftUpkeep(drafts, {}, review, "U_me")).toEqual({
+      orphaned: [],
+      unowned: [replyDraftKey("T_live"), editDraftKey("C_mine"), editDraftKey("PRR_submitted")],
+    });
+    // The recorded identity survives a reload of persisted metadata.
+    expect(asDraftMetaMap(ownedByMe, drafts)?.[editDraftKey("C_mine")]).toEqual(mine);
 
     const resolved = resolveDrafts(drafts, review, session, "head");
     expect(resolved.map((r) => r.locationLabel)).toEqual([

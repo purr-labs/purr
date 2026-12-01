@@ -248,6 +248,19 @@ describe("drag and drop", () => {
     expect(over.defaultPrevented).toBe(false);
   });
 
+  it("binds every dropped file's upload at the drop, each queued inside its upload", () => {
+    const upload = deferred();
+    const spy = vi.spyOn(actions, "uploadAttachment").mockReturnValue(upload.promise);
+    renderWithData(<Harness />);
+    fireEvent.drop(composer(), { dataTransfer: transfer(png("a.png"), png("b.png")) });
+    // Both started in the drop's own tick, the second not waiting behind the first.
+    expect(spy.mock.calls.map((call) => [call[0].name, typeof call[2]])).toEqual([
+      ["a.png", "function"],
+      ["b.png", "function"],
+    ]);
+    upload.resolve("https://x.test/a");
+  });
+
   it("handles a multi-file drop, settling the busy flag exactly once", async () => {
     vi.spyOn(actions, "uploadAttachment").mockImplementation((file: File) =>
       Promise.resolve(`https://x.test/${file.name}`),
@@ -326,7 +339,10 @@ describe("settle always reports", () => {
     upload.resolve("https://x.test/a");
 
     await waitFor(() => {
-      expect(onSettled).toHaveBeenCalledWith("my review body ![shot.png](https://x.test/a)");
+      expect(onSettled).toHaveBeenCalledWith(
+        "my review body ![shot.png](https://x.test/a)",
+        expect.anything(),
+      );
     });
   });
 
@@ -340,7 +356,7 @@ describe("settle always reports", () => {
     upload.resolve("https://x.test/a");
     // The skipped blur still has to be replayed, with the user's text intact.
     await waitFor(() => {
-      expect(onSettled).toHaveBeenCalledWith("never mind");
+      expect(onSettled).toHaveBeenCalledWith("never mind", expect.anything());
     });
   });
 
@@ -351,7 +367,7 @@ describe("settle always reports", () => {
     typeInto("keep ");
     fireEvent.paste(composer(), { clipboardData: transfer(png()) });
     await waitFor(() => {
-      expect(onSettled).toHaveBeenCalledWith("keep ");
+      expect(onSettled).toHaveBeenCalledWith("keep ", expect.anything());
     });
   });
 });
@@ -454,7 +470,7 @@ describe("onSettled", () => {
     renderWithData(<Harness onSettled={onSettled} />);
     fireEvent.paste(composer(), { clipboardData: transfer(png()) });
     await waitFor(() => {
-      expect(onSettled).toHaveBeenCalledWith("![shot.png](https://x.test/a)");
+      expect(onSettled).toHaveBeenCalledWith("![shot.png](https://x.test/a)", expect.anything());
     });
   });
 });

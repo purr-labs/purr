@@ -33,6 +33,7 @@ const unverifiedJane = async (t: TestContext) => {
           source: "token",
           confirmed: true,
           addedAt: new Date(0).toISOString(),
+          color: "teal",
         },
       ],
     },

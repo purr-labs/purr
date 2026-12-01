@@ -809,7 +809,7 @@ export const createEngine = ({
   const loadedLanguages = new Map<GrammarId, LoadedGrammar>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: in-flight grammar load promises for this worker
   const loadingLanguages = new Map<GrammarId, Promise<LoadedGrammar>>();
-  // oxlint-disable-next-line purr/no-adhoc-state -- cache: bounded 6-entry per-worker LRU of parsed AST + ScopeTree for resolve/flow
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: bounded 6-entry per-worker LRU of parsed AST + ScopeTree for resolve/flow
   const parsedUnitCache = new Map<string, CachedParsedUnit>();
   let parserPromise: Promise<Parser> | null = null;
 

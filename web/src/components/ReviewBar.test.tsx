@@ -1,7 +1,9 @@
 import { configure as configureTestingLibrary } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactElement } from "react";
+import type { ReviewPayload } from "@purr/api-types";
 
 import { deleteComment } from "../actions.ts";
 import {
@@ -23,6 +25,9 @@ import { authKey } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
+import { ReviewContext } from "../queries/review.ts";
+import { actingKey, adoptActing, installPrScope } from "../queries/acting.ts";
+import { ApiError } from "../api.ts";
 const acting = vi.hoisted(() => ({ login: null as string | null }));
 vi.mock("../queries/auth.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../queries/auth.ts")>()),
@@ -118,6 +123,64 @@ const pendingReview = () =>
 // Transient failures settle after the production quick-retry window.
 configureTestingLibrary({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 30_000 });
+
+/** An acting answer naming `userId`, at its own revision. */
+const answer = (userId: string) => ({
+  userId,
+  login: userId,
+  revision: `rev-${userId}`,
+  notice: null,
+  choices: [],
+  previousRevision: null,
+});
+
+/** The drawer rendered against one identity's review view. */
+/**
+ * A fake server for the deferred body save: records each body write with
+ * the revision it was sent under, and answers the PR's acting query with
+ * whatever `actingNow` returns.
+ */
+const bodyServer = (actingNow: () => ReturnType<typeof answer>) => {
+  const writes: { body: string; revision: string | null }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/review/body") && init?.method === "POST") {
+        writes.push({
+          body: typeof init.body === "string" ? JSON.parse(init.body).body : "",
+          revision: new Headers(init.headers).get("x-purr-account"),
+        });
+      }
+      const payload = url.includes("/acting")
+        ? actingNow()
+        : url.endsWith("/session")
+          ? makeSession()
+          : makeReview({ pending: { id: "review-A", body: "previously saved" } });
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "x-purr-account": actingNow().revision, "content-type": "application/json" },
+      });
+    }),
+  );
+  return writes;
+};
+
+/** Types `text`, pastes a file whose upload stays pending, then blurs and closes the drawer. */
+const typePasteAndClose = async (text: string): Promise<void> => {
+  bodyComposer().value = text;
+  bodyComposer().selectionStart = text.length;
+  bodyComposer().selectionEnd = text.length;
+  pastePngIntoBody();
+  await waitFor(() => expect(actions.uploadAttachment).toHaveBeenCalledTimes(1));
+  fireEvent.blur(bodyComposer());
+  act(() => useUi.setState({ drawerOpen: false }));
+};
+
+const withReview = (review: ReviewPayload): ReactElement => (
+  <ReviewContext.Provider value={review}>
+    <ReviewBar />
+  </ReviewContext.Provider>
+);
 
 describe("ReviewBar", () => {
   beforeEach(() => resetUi({ drawerOpen: true }));
@@ -761,7 +824,7 @@ describe("ReviewBar", () => {
     it("saves the swapped body even if the drawer closes mid-upload", async () => {
       const pending = deferredUpload();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
       renderWithData(<ReviewBar />, { review: pendingReview() });
 
       bodyComposer().value = "look at this ";
@@ -781,13 +844,14 @@ describe("ReviewBar", () => {
         expect(setBody).toHaveBeenCalledWith(
           "look at this ![s.png](https://x.test/a.png)",
           expect.anything(),
+          null,
         );
       });
     });
 
     it("pins the save to the PR the body was written for", async () => {
       vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/a.png");
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
       renderWithData(<ReviewBar />, { review: pendingReview() });
       pastePngIntoBody();
       await waitFor(() => expect(setBody).toHaveBeenCalled());
@@ -802,7 +866,7 @@ describe("ReviewBar", () => {
     it("does not persist an in-flight placeholder", async () => {
       const pending = deferredUpload();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
       renderWithData(<ReviewBar />, { review: pendingReview() });
       pastePngIntoBody();
       // Cleared here so a still-settling upload from an earlier test (uploads
@@ -816,6 +880,243 @@ describe("ReviewBar", () => {
       for (const call of setBody.mock.calls) {
         expect(call[0]).not.toContain("Uploading");
       }
+    });
+  });
+
+  describe("across identities", () => {
+    let uninstall: (() => void) | undefined;
+    afterEach(() => uninstall?.());
+
+    /** Seeds `userId` as the PR's acting identity. */
+    const actAs = (userId: string): void => {
+      queryClient.setQueryData(actingKey(fixtureRef), answer(userId));
+    };
+    const switchTo = async (userId: string): Promise<void> => {
+      await act(async () => {
+        queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, answer(userId)));
+      });
+    };
+
+    it("keeps one identity's edit and pending-thread reply drafts while another identity acts", async () => {
+      resetUi({
+        pr: fixtureRef,
+        drawerOpen: false,
+        routeSettled: true,
+        drafts: { "edit|c1": "unsent correction", "reply|t1": "unsent reply" },
+      });
+      uninstall = installPrScope();
+      actAs("A");
+      const forA = makeReview({
+        threads: [
+          makeThread({ comments: [makeComment({ id: "c1", viewerCanUpdate: true })] }),
+          makeThread({ id: "t1", comments: [makeComment({ id: "p1", pending: true })] }),
+        ],
+      });
+      // B can read the comment but not edit it, and cannot see A's pending thread.
+      const forB = makeReview({
+        threads: [makeThread({ comments: [makeComment({ id: "c1", viewerCanUpdate: false })] })],
+      });
+      const view = renderWithData(withReview(forA), { client: queryClient });
+      await waitFor(() => expect(useUi.getState().draftMeta["edit|c1"]?.owner).toBe("A"));
+      expect(useUi.getState().draftMeta["reply|t1"]?.owner).toBe("A");
+
+      await switchTo("B");
+      await act(async () => view.rerender(withReview(forB)));
+      expect(useUi.getState().drafts["edit|c1"]).toBe("unsent correction");
+      expect(useUi.getState().drafts["reply|t1"]).toBe("unsent reply");
+
+      // Back as A, both are listed as A's unsent drafts again.
+      await switchTo("A");
+      await act(async () => view.rerender(withReview(forA)));
+      act(() => useUi.setState({ drawerOpen: true }));
+      const list = await screen.findByRole("list", { name: "Unsent draft list" });
+      expect(within(list).getByText(/unsent correction/)).toBeTruthy();
+      expect(within(list).getByText(/unsent reply/)).toBeTruthy();
+    });
+
+    it("never deletes a draft with no recorded identity because the acting identity cannot reach its target", async () => {
+      resetUi({
+        pr: fixtureRef,
+        drawerOpen: false,
+        routeSettled: true,
+        drafts: { "edit|c1": "older correction" },
+      });
+      uninstall = installPrScope();
+      actAs("B");
+      renderWithData(
+        withReview(
+          makeReview({
+            threads: [
+              makeThread({ comments: [makeComment({ id: "c1", viewerCanUpdate: false })] }),
+            ],
+          }),
+        ),
+        { client: queryClient },
+      );
+      await act(async () => {});
+      expect(useUi.getState().drafts["edit|c1"]).toBe("older correction");
+      expect(useUi.getState().draftMeta["edit|c1"]).toBeUndefined();
+    });
+
+    it("still drops the acting identity's drafts once their comment and thread are deleted", async () => {
+      resetUi({
+        pr: fixtureRef,
+        drawerOpen: false,
+        routeSettled: true,
+        drafts: { "edit|c1": "unsent correction", "reply|t1": "unsent reply" },
+      });
+      uninstall = installPrScope();
+      actAs("A");
+      const forA = makeReview({
+        threads: [
+          makeThread({ id: "t1", comments: [makeComment({ id: "c1", viewerCanUpdate: true })] }),
+        ],
+      });
+      const view = renderWithData(withReview(forA), { client: queryClient });
+      await waitFor(() => expect(useUi.getState().draftMeta["edit|c1"]?.owner).toBe("A"));
+      await act(async () => view.rerender(withReview(makeReview())));
+      expect(useUi.getState().drafts["edit|c1"]).toBeUndefined();
+      expect(useUi.getState().drafts["reply|t1"]).toBeUndefined();
+    });
+
+    it("saves the body as the same identity when its upload succeeds", async () => {
+      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+      uninstall = installPrScope();
+      actAs("A");
+      vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/a.png");
+      const writes: unknown[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (url.endsWith("/review/body") && init?.method === "POST") {
+            writes.push({
+              ...(typeof init.body === "string" ? JSON.parse(init.body) : {}),
+              revision: new Headers(init.headers).get("x-purr-account"),
+            });
+          }
+          const payload = url.includes("/acting") ? answer("A") : makeReview();
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { "x-purr-account": "rev-A", "content-type": "application/json" },
+          });
+        }),
+      );
+      renderWithData(<ReviewBar />, { client: queryClient, review: makeReview() });
+      bodyComposer().value = "see ";
+      bodyComposer().selectionStart = 4;
+      bodyComposer().selectionEnd = 4;
+      pastePngIntoBody();
+      await waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]).toEqual({ body: "see ![s.png](https://x.test/a.png)", revision: "rev-A" });
+    });
+
+    it("writes nothing when an upload is refused after the PR's identity moved", async () => {
+      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+      uninstall = installPrScope();
+      actAs("A");
+      const pending = Promise.withResolvers<string>();
+      vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
+      const writes: unknown[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (url.endsWith("/review/body") && init?.method === "POST") {
+            writes.push(typeof init.body === "string" ? JSON.parse(init.body) : init.body);
+          }
+          const payload = url.includes("/acting")
+            ? answer("B")
+            : url.endsWith("/session")
+              ? makeSession()
+              : makeReview();
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { "x-purr-account": "rev-B", "content-type": "application/json" },
+          });
+        }),
+      );
+      renderWithData(<ReviewBar />, {
+        client: queryClient,
+        review: makeReview({ pending: { id: "review-A", body: "A-only overall comment" } }),
+      });
+      pastePngIntoBody();
+      await waitFor(() => expect(actions.uploadAttachment).toHaveBeenCalledTimes(1));
+      fireEvent.blur(bodyComposer());
+      act(() => useUi.setState({ drawerOpen: false }));
+      await switchTo("B");
+      const settled = vi.spyOn(actions, "setReviewBody");
+      await act(async () => {
+        pending.reject(new ApiError("The tab account changed", 409, "account-changed"));
+      });
+      await waitFor(() => expect(settled).toHaveBeenCalled());
+      await act(async () => {
+        await settled.mock.results[0]?.value;
+      });
+      expect(writes).toEqual([]);
+    });
+
+    it("saves the body under the new revision when the same user reauthenticates mid-upload", async () => {
+      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+      uninstall = installPrScope();
+      let current = answer("A");
+      queryClient.setQueryData(actingKey(fixtureRef), current);
+      const pending = Promise.withResolvers<string>();
+      vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
+      const writes = bodyServer(() => current);
+      renderWithData(<ReviewBar />, {
+        client: queryClient,
+        review: makeReview({ pending: { id: "review-A", body: "previously saved" } }),
+      });
+      await typePasteAndClose("newly typed analysis");
+      current = { ...answer("A"), revision: "rev-A-reauthenticated" };
+      await act(async () => {
+        queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, current));
+      });
+      const settled = vi.spyOn(actions, "setReviewBody");
+      await act(async () => {
+        pending.reject(new ApiError("The tab account changed", 409, "account-changed"));
+      });
+      await waitFor(() => expect(settled).toHaveBeenCalled());
+      await act(async () => {
+        await settled.mock.results[0]?.value;
+      });
+      expect(writes).toEqual([{ body: "newly typed analysis", revision: "rev-A-reauthenticated" }]);
+    });
+
+    it("keeps the body for its own user when another user acts as the upload settles", async () => {
+      resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+      uninstall = installPrScope();
+      let current = answer("A");
+      queryClient.setQueryData(actingKey(fixtureRef), current);
+      const pending = Promise.withResolvers<string>();
+      vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
+      const writes = bodyServer(() => current);
+      const review = makeReview({ pending: { id: "review-A", body: "previously saved" } });
+      const view = renderWithData(withReview(review), { client: queryClient });
+      await typePasteAndClose("newly typed analysis");
+      current = answer("B");
+      await switchTo("B");
+      const settled = vi.spyOn(actions, "setReviewBody");
+      await act(async () => {
+        pending.reject(new ApiError("The tab account changed", 409, "account-changed"));
+      });
+      await waitFor(() => expect(settled).toHaveBeenCalled());
+      await act(async () => {
+        await settled.mock.results[0]?.value;
+      });
+      expect(writes).toEqual([]);
+
+      // B is not offered A's text as its own body.
+      act(() => useUi.setState({ drawerOpen: true }));
+      expect(bodyComposer().value).toBe("previously saved");
+      act(() => useUi.setState({ drawerOpen: false }));
+
+      // Back as A, the drawer shows what A typed.
+      current = answer("A");
+      await switchTo("A");
+      await act(async () => view.rerender(withReview(review)));
+      act(() => useUi.setState({ drawerOpen: true }));
+      expect(bodyComposer().value).toBe("newly typed analysis");
+      expect(writes).toEqual([]);
     });
   });
 

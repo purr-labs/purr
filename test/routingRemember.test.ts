@@ -502,7 +502,9 @@ void test("a choice remembered for a removed identity is not shown", async (t) =
 
   await s.gh.account.removeIdentity(hubot.userId);
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
-  assert.deepEqual(after.choices, [{ userId: carol.userId, login: carol.login }]);
+  assert.deepEqual(after.choices, [
+    { userId: carol.userId, login: carol.login, color: "pink", label: null },
+  ]);
   assert.equal(after.remembered, null, "the entry is kept on disk and ignored");
   assert.deepEqual(choicesOnDisk().lookup("octo", "smoke"), {
     scope: "owner",

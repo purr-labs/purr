@@ -186,7 +186,14 @@ import { queryClient } from "./queryClient.ts";
 import { fetchLineBefore, type LineBeforeAsk } from "./queries/lineBefore.ts";
 import { LINE_BEFORE_NONE_TEXT, retryText } from "./lib/lineHistory.ts";
 import { sessionQuery } from "./queries/session.ts";
-import { ensureActing, hasActingAnswer, needsActing, runPrWrite } from "./queries/acting.ts";
+import {
+  actingOf,
+  ensureActing,
+  hasActingAnswer,
+  needsActing,
+  prRevisionOf,
+  runPrWrite,
+} from "./queries/acting.ts";
 import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMutations.ts";
 import { reviewQuery } from "./queries/review.ts";
 import { projectReview, runReviewMutation } from "./queries/reviewMutations.ts";
@@ -248,11 +255,12 @@ import {
   clearMountedDraftDom,
   fileDraftForScopePath,
   flushActiveDrafts,
-  orphanedDraftKeys,
+  draftUpkeep,
   parseDraftKey,
   pinnedDraftPathsInScope,
   resolveDraftScopePath,
   restoreMountedDraftDom,
+  reviewBodyDraftKey,
   type DraftEntry,
   type DraftMeta,
   type LineDraftEntry,
@@ -388,21 +396,41 @@ export const failureToast = (prefix: string, error: unknown, action?: ToastActio
  * Uploads one pasted/dropped attachment, returning its hosted URL. A PR write
  * (spec §8.3): posted to `…/attachments` of `pr` (the open PR by default),
  * whose repo GitHub requires for a user-attachment upload, as that PR's tab
- * identity at its revision. Throws — the caller (useAttachmentPaste) owns the
- * placeholder cleanup and the toast, since it must undo its own text edit.
+ * identity at its revision. Bound to the identity the tab acts as when the
+ * file was pasted or dropped: the write is registered at once (so no switch
+ * starts while the file waits in `schedule` or is read), and when the tab's
+ * revision moved meanwhile anyway (a re-route) the upload is refused as
+ * `account-changed`, as a write is that waited for an acting answer that
+ * moved, rather than sent as the new identity. `schedule` runs the reading
+ * and the post (the caller's upload queue). Throws — the caller
+ * (useAttachmentPaste) owns the placeholder cleanup and the toast, since it
+ * must undo its own text edit.
  */
-export const uploadAttachment = async (file: File, pr?: PrRefPayload | null): Promise<string> => {
+export const uploadAttachment = (
+  file: File,
+  pr?: PrRefPayload | null,
+  schedule: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
+): Promise<string> => {
   const target = pr ?? useUi.getState().pr;
-  if (!target) throw new Error("no pull request is open");
-  const data = encodeBase64(await file.arrayBuffer());
-  const payload = await runPrWrite(target, () =>
-    post<AttachmentPayload>(`${prApiPath(target)}/attachments`, {
-      name: file.name,
-      contentType: file.type,
-      data,
+  if (!target) return Promise.reject(new Error("no pull request is open"));
+  const revision = prRevisionOf(target);
+  return runPrWrite(target, () =>
+    schedule(async () => {
+      const data = encodeBase64(await file.arrayBuffer());
+      if (revision !== null && prRevisionOf(target) !== revision) {
+        throw new ApiError(
+          "The tab's account changed before this was sent",
+          409,
+          "account-changed",
+        );
+      }
+      return post<AttachmentPayload>(`${prApiPath(target)}/attachments`, {
+        name: file.name,
+        contentType: file.type,
+        data,
+      });
     }),
-  );
-  return payload.url;
+  ).then((payload) => payload.url);
 };
 
 /**
@@ -5965,10 +5993,30 @@ export const retryThreadPlacement = (): Promise<void> => {
  * late and write the body onto the wrong pending review. The single-flight
  * key is derived from that same resolved PR, so a pinned save and a live one
  * only share a key when they really are the same review.
+ *
+ * `author` binds such a deferred save to the user who acted for the PR when
+ * the decision was made (`actingOf(pr).userId` then; undefined for a live save,
+ * null when nobody was known to act): the body is written only while that same
+ * user still acts for the PR — under the PR's current revision, like any other
+ * write, so reauthenticating as the same user does not stop it — and withheld
+ * while another user, or nobody, acts. A withheld or failed save keeps the body
+ * as that user's unsaved review body for the PR (`reviewBodyDraftKey`), which
+ * the review drawer shows when that user acts again; a save that lands drops
+ * the writer's copy. Resolves whether the save was attempted.
  */
-export const setReviewBody = (body: string, ref?: PrRefPayload): Promise<void> => {
+export const setReviewBody = (
+  body: string,
+  ref?: PrRefPayload,
+  author?: string | null,
+): Promise<boolean> => {
   const pr = ref ?? activePr();
   return runExclusive(reviewBodyKey(pr), async () => {
+    const actingNow = actingOf(pr)?.userId ?? null;
+    if (author !== undefined && author !== null && actingNow !== author) {
+      saveDraftFor(pr, reviewBodyDraftKey(author), body);
+      return false;
+    }
+    const writer = author ?? actingNow;
     try {
       await mutateReview(
         pr,
@@ -5977,9 +6025,12 @@ export const setReviewBody = (body: string, ref?: PrRefPayload): Promise<void> =
         undefined,
         { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
       );
+      saveDraftFor(pr, reviewBodyDraftKey(writer), "");
     } catch (error) {
+      saveDraftFor(pr, reviewBodyDraftKey(writer), body);
       failureToast("Saving the review body failed", error);
     }
+    return true;
   });
 };
 
@@ -6000,6 +6051,7 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
       timeline: [],
     };
     let result: SubmitResult = {};
+    const submittedAs = actingOf(pr)?.userId ?? null;
     await runReviewMutation(
       client,
       pr,
@@ -6010,6 +6062,7 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
       },
       "review:submit",
     );
+    saveDraftFor(pr, reviewBodyDraftKey(submittedAs), "");
     toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
     if (isActive(pr)) useUi.setState({ drawerOpen: false });
     await runExclusive(refreshKey(pr), () => refreshPr(pr, true, { quiet: true }));
@@ -6020,6 +6073,9 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
 export const discardReview = (): Promise<void> => {
   const pr = activePr();
   return runExclusive(discardKey(pr), async () => {
+    // The discard answers the review as the identity it was sent as; drafts are
+    // only judged against it while that identity still acts for the PR.
+    const sentAs = actingOf(pr)?.userId ?? null;
     const review = await mutateReview(
       pr,
       () => send<ReviewPayload>("DELETE", prUrl(pr, "/review")),
@@ -6027,8 +6083,10 @@ export const discardReview = (): Promise<void> => {
       undefined,
       { kind: "finish-review", discard: true },
     );
-    if (isActive(pr)) {
-      const orphans = orphanedDraftKeys(useUi.getState().drafts, review);
+    saveDraftFor(pr, reviewBodyDraftKey(sentAs), "");
+    if (isActive(pr) && sentAs === (actingOf(pr)?.userId ?? null)) {
+      const { drafts, draftMeta } = useUi.getState();
+      const orphans = draftUpkeep(drafts, draftMeta, review, sentAs).orphaned;
       for (const key of orphans) clearMountedDraftDom(key, prTabKey(pr));
       if (orphans.length > 0) clearDrafts(orphans);
     }

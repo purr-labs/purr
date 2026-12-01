@@ -551,6 +551,15 @@ export interface BoundDeps {
   scopeDeps: ScopeDeps;
   /** The server's "you" set (`review.ReviewDeps.youLogins`), the same for every identity. */
   youLogins: review.ReviewDeps["youLogins"];
+  /** Whether automatic local-draft migration may run for `ref` during open. */
+  canMigrateLocalDrafts?: (ref: PrRef) => boolean;
+  /**
+   * Whether this identity still serves `ref` (`review.ReviewDeps.stillBound`). The session
+   * manager sets it from its own `stillBound` on every build it runs.
+   */
+  stillBound?: (ref: PrRef) => boolean;
+  /** GitHub's current head for `ref` (`review.ReviewDeps.currentHeadOid`). */
+  currentHeadOid?: (ref: PrRef) => Promise<string>;
 }
 
 /**
@@ -602,6 +611,11 @@ export const createOpenFn =
       ...(explicitScope ? { scope: explicitScope } : {}),
       ...(givenScopeDeps ? { scopeDeps: givenScopeDeps } : {}),
       ...(bound ? { account: bound.account } : {}),
+      ...(bound?.canMigrateLocalDrafts
+        ? { canMigrateLocalDrafts: () => bound.canMigrateLocalDrafts!(ref) }
+        : {}),
+      ...(bound?.stillBound ? { stillBound: () => bound.stillBound!(ref) } : {}),
+      ...(bound?.currentHeadOid ? { currentHeadOid: () => bound.currentHeadOid!(ref) } : {}),
     };
     // No `Deepener` ⇒ no shallow path at all, whatever `storage.json` says:
     // a shallow clone nothing can ever deepen would be a downgrade, not a
@@ -910,8 +924,24 @@ export const createSessionManager = (
   /** The deps `ref` builds with: the caller's identity over the fixed deps. */
   const depsOf = (ref: PrRef, bound?: BoundDeps): review.ReviewDeps | undefined => {
     const fixed = typeof reviewDeps === "function" ? reviewDeps(ref) : reviewDeps;
-    return bound ? { ...fixed, ...bound } : fixed;
+    if (!bound) return fixed;
+    const { canMigrateLocalDrafts, stillBound: boundStill, currentHeadOid, ...rest } = bound;
+    return {
+      ...fixed,
+      ...rest,
+      ...(canMigrateLocalDrafts ? { canMigrateLocalDrafts: () => canMigrateLocalDrafts(ref) } : {}),
+      ...(boundStill ? { stillBound: () => boundStill(ref) } : {}),
+      ...(currentHeadOid ? { currentHeadOid: () => currentHeadOid(ref) } : {}),
+    };
   };
+  /**
+   * `bound` carrying this manager's binding check, so what a build does on its own (the
+   * Viewed import, legacy draft migration) stops once its identity no longer serves the PR.
+   */
+  const fenced = (bound: BoundDeps | undefined): BoundDeps | undefined =>
+    bound && stillBound
+      ? { ...bound, stillBound: (ref: PrRef) => stillBound(ref, bound.account) }
+      : bound;
   /**
    * Throws AccountChangedError unless `bound`'s account still serves `ref`. A manager
    * without `stillBound` (built without the server) has no binding to check.
@@ -1053,7 +1083,8 @@ export const createSessionManager = (
   const acquire = (ref: PrRef): Promise<Ledger> =>
     owners.acquire(`${ref.owner}/${ref.repo}`, ref.number);
   /** Restores `ref`'s session from the disk cache, or builds it, on its acquired ledger. */
-  const openOn = async (ref: PrRef, ledger: Ledger, bound?: BoundDeps): Promise<ManagedEntry> => {
+  const openOn = async (ref: PrRef, ledger: Ledger, given?: BoundDeps): Promise<ManagedEntry> => {
+    const bound = fenced(given);
     const deps = depsOf(ref, bound);
     const initialAccount = deps?.account ?? deps?.github?.account;
     await initialAccount?.ready;
@@ -1184,8 +1215,9 @@ export const createSessionManager = (
     key: string,
     ledger: Ledger,
     options?: RebuildOptions,
-    bound?: BoundDeps,
+    given?: BoundDeps,
   ): Promise<SessionEntry> => {
+    const bound = fenced(given);
     const deps = depsOf(ref, bound);
     const initialAccount = deps?.account ?? deps?.github?.account;
     await initialAccount?.ready;

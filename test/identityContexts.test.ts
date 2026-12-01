@@ -164,6 +164,29 @@ void test("a removed user's context is retired and contextFor throws", async (t)
   assert.equal(ids.isLive(ctx), false, "the old context stays retired");
 });
 
+void test("a retired context's lease sends nothing more: a later step of a write is refused", async (t) => {
+  const gh = await withHubot(t);
+  const ids = gh.identities;
+  const ctx = ids.contextFor(asHubot);
+  await ctx.account.ready;
+  gh.respondWhen("PurrProbe", { status: 200, body: { data: { viewer: { login: "hubot" } } } });
+  // A multi-step operation holds hubot's lease across its steps.
+  const lease = await ctx.account.lease();
+  await ctx.github.graphql(lease, "query PurrProbe { viewer { login } }");
+  const generation = ctx.account.generation();
+
+  await gh.account.removeIdentity("U_hubot");
+  ids.live(); // the sweep retires hubot's context, as the auth route's answer does
+
+  assert.equal(ids.isLive(ctx), false);
+  assert.equal(ctx.account.generation(), generation + 1);
+  assert.equal(ctx.account.isCurrent(lease), false);
+  assert.equal(lease.authorize("https://api.github.com/graphql"), null);
+  await assert.rejects(ctx.github.graphql(lease, "query PurrProbe { viewer { login } }"));
+  assert.equal(gh.requestsAs("hubot").length, 1, "the second step was never dispatched");
+  await assert.rejects(ctx.account.lease(), SignedOutError);
+});
+
 void test("isLive retires a context whose user is gone before its account noticed", async (t) => {
   const gh = await withHubot(t);
   const ids = gh.identities;

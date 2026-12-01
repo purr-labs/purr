@@ -169,6 +169,22 @@ void test("a restored tab hinted as live hubot has its identity batch read as hu
   assert.deepEqual(readersOf(s.gh, 3, before), [hubot.login], "read once, as hubot");
 });
 
+void test("a restored tab hinted as live hubot is read as hubot while the default is signed out", async (t) => {
+  const { s } = await startHinting(t, "purr-hints-only-healthy-");
+  const hubotCtx = await hubotLive(s);
+  const lease = await s.gh.account.lease();
+  await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
+  assert.equal(s.gh.account.state().kind, "signed-out");
+
+  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  assert.equal(
+    s.hook.contextOf(ref3),
+    hubotCtx,
+    "the hint of the one identity that can act counts",
+  );
+  assert.equal(await stripTitle(s, 3), "PR 3 as hubot");
+});
+
 void test("a hint naming an identity with no live context reads as the default, builds no context, and reads no keychain or gh credential", async (t) => {
   const appHubot = { ...hubot, source: "app" as const };
   const { s } = await startHinting(t, "purr-hints-not-live-", { others: [appHubot] });

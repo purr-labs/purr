@@ -113,6 +113,8 @@ void test("GET acting reports the bound identity and its revision", async (t) =>
   assert.deepEqual(acting, {
     userId: octocat.userId,
     login: octocat.login,
+    label: null,
+    color: "purple",
     revision: s.gh.account.revision(),
     notice: null,
     choices: [],
@@ -129,7 +131,9 @@ void test("GET acting with a remembered identity binds an unbound PR to it", asy
   assert.equal(acting.login, hubot.login);
   assert.equal(acting.revision, hubotCtx.account.revision());
   assert.equal(res.headers.get("x-purr-account"), hubotCtx.account.revision());
-  assert.deepEqual(acting.choices, [{ userId: octocat.userId, login: octocat.login }]);
+  assert.deepEqual(acting.choices, [
+    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
+  ]);
   assert.deepEqual(s.hook.identityOf(s.ref), asHubot);
 });
 
@@ -151,7 +155,7 @@ void test("GET acting with a remembered identity that is not usable re-routes wi
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(
     acting.choices,
-    [{ userId: carol.userId, login: carol.login }],
+    [{ userId: carol.userId, login: carol.login, color: "pink", label: null }],
     "hubot is known not to be usable now",
   );
 });
@@ -240,6 +244,8 @@ void test("GET acting answers an unbound PR while the default is not signed out"
   assert.deepEqual(await bodyOf<PrActingPayload>(res), {
     userId: null,
     login: null,
+    label: null,
+    color: null,
     revision: s.gh.account.revision(),
     notice: null,
     choices: [],
@@ -318,7 +324,9 @@ void test("PUT acting switches the PR and answers the new revision", async (t) =
   assert.equal(acting.userId, hubot.userId);
   assert.equal(acting.revision, hubotCtx.account.revision());
   assert.equal(res.headers.get("x-purr-account"), hubotCtx.account.revision());
-  assert.deepEqual(acting.choices, [{ userId: octocat.userId, login: octocat.login }]);
+  assert.deepEqual(acting.choices, [
+    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
+  ]);
   assert.deepEqual(s.hook.identityOf(s.ref), asHubot);
   assert.equal(s.hook.servedBy(s.ref), hubotCtx);
   assert.equal(s.sessions.peekEntry(s.ref), undefined, "the old identity's session left memory");
@@ -475,12 +483,14 @@ void test("choices list the other stored identities that do not need sign-in", a
   await carolCtx.account.reportUnauthorized(lease, fingerprint("token_carol"));
   assert.equal(carolCtx.account.state().kind, "signed-out");
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.deepEqual(acting.choices, [{ userId: hubot.userId, login: hubot.login }]);
+  assert.deepEqual(acting.choices, [
+    { userId: hubot.userId, login: hubot.login, color: "teal", label: null },
+  ]);
 
   const asHubotTab = await bodyOf<PrActingPayload>(await putActing(s.pr, hubot.userId));
   assert.deepEqual(
     asHubotTab.choices,
-    [{ userId: octocat.userId, login: octocat.login }],
+    [{ userId: octocat.userId, login: octocat.login, color: "purple", label: null }],
     "the bound identity is never a choice",
   );
 });

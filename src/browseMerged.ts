@@ -20,9 +20,11 @@ import {
   type BrowsePage,
   type BrowsePrRow,
   type BrowseSource,
+  type FinderScope,
   type RemoteSearchState,
   type RemoteSearchStatus,
 } from "@purr/api-types";
+import type { StoredIdentity } from "./account/settings.ts";
 import {
   browseFirstPageKey,
   type PrBrowser,
@@ -30,7 +32,9 @@ import {
   type PrBrowseRequest,
 } from "./browse.ts";
 import { createCache, createWeakOwnerMemo, type Cache } from "./cache.ts";
+import type { IdentityChoices } from "./identityChoices.ts";
 import type { IdentityContext } from "./identityContexts.ts";
+import type { IdentityReachStore } from "./reach.ts";
 
 /**
  * How long a first-page answer waits for the other identities once one answered ok.
@@ -76,7 +80,185 @@ export interface MergedBrowseDeps {
 export interface MergedBrowseRequest extends PrBrowseRequest {
   /** The identity filter's selection: non-candidates drop; empty (after that) means all. */
   identities?: readonly string[];
+  /**
+   * Single-identity mode (`filter === "all"`): non-chosen identities that are not live keep
+   * `"not-live"` (so the UI can offer Load directly), while non-chosen live ones are `"unselected"`.
+   */
+  singleIdentityMode?: boolean;
 }
+
+export interface BrowseTarget {
+  owner: string;
+  repo?: string;
+}
+
+const VALID_GITHUB_SEGMENT = /^[a-z0-9._-]+$/i;
+
+/**
+ * Extracts an unambiguous repo (`owner/repo`) or owner from a browse request's scope or `q`
+ * qualifiers (`repo:owner/name`, `org:owner`, `user:owner`), ignoring double-quoted phrases.
+ */
+export const extractBrowseTarget = (
+  scope: FinderScope,
+  q: string | undefined,
+): BrowseTarget | null => {
+  if (scope.kind === "repo") {
+    return { owner: scope.owner.toLowerCase(), repo: scope.repo.toLowerCase() };
+  }
+  if (scope.kind === "owner") {
+    return { owner: scope.owner.toLowerCase() };
+  }
+  const text = q?.trim();
+  if (!text) return null;
+  // Drop double-quoted phrases so words inside quotes are never mistaken for qualifiers.
+  const unquoted = text.replace(/"[^"]*"/g, " ");
+  const owners = new Set<string>();
+  const repos = new Set<string>();
+  for (const token of unquoted.split(/\s+/)) {
+    const match = /^(repo|org|user):(\S+)$/i.exec(token);
+    if (!match) continue;
+    const kind = match[1]!.toLowerCase();
+    const raw = match[2]!;
+    if (kind === "repo") {
+      const parts = raw.split("/");
+      if (
+        parts.length === 2 &&
+        VALID_GITHUB_SEGMENT.test(parts[0]!) &&
+        VALID_GITHUB_SEGMENT.test(parts[1]!)
+      ) {
+        const owner = parts[0]!.toLowerCase();
+        const repo = parts[1]!.toLowerCase();
+        owners.add(owner);
+        repos.add(`${owner}/${repo}`);
+      }
+    } else if (VALID_GITHUB_SEGMENT.test(raw)) {
+      owners.add(raw.toLowerCase());
+    }
+  }
+  if (owners.size !== 1) return null;
+  const [owner] = owners;
+  if (owner === undefined) return null;
+  if (repos.size === 1) {
+    const [full] = repos;
+    const repo = full!.slice(owner.length + 1);
+    return { owner, repo };
+  }
+  return { owner };
+};
+
+export interface PickAllBrowseIdentityParams {
+  candidates: readonly StoredIdentity[];
+  requestedIdentities?: readonly string[];
+  target: BrowseTarget | null;
+  liveFor: (userId: string) => IdentityContext | null;
+  loaded: (ctx: IdentityContext) => boolean;
+  choices: () => IdentityChoices;
+  reach: () => IdentityReachStore;
+  defaultUserId: string | null;
+  now?: () => number;
+}
+
+/**
+ * Picks the single serving candidate for `filter === "all"` (keeping the 1-search budget):
+ * 1. Explicit single `?identities=<userId>` if it is a candidate (even if not-live, so the
+ *    response marks it `not-live` and offers Load).
+ * 2. Remembered identity choice for the target repo or owner (when live, loaded, signed in).
+ * 3. The reach store's answers (`repoReach`, `pastInvolvementOf`, `ownerReach`: fresh and
+ *    credential-matched only) across live, loaded, signed-in candidates for the target
+ *    repo/owner, preferring positive reach and avoiding one inferred unable to see it.
+ * 4. Fallback to the default identity (if live, loaded, signed in), else first live candidate.
+ */
+export const pickAllBrowseIdentity = ({
+  candidates,
+  requestedIdentities,
+  target,
+  liveFor,
+  loaded,
+  choices,
+  reach,
+  defaultUserId,
+  now = Date.now,
+}: PickAllBrowseIdentityParams): string | null => {
+  if (candidates.length === 0) return null;
+  // The only identity that can act serves, without reading choices or reach.
+  if (candidates.length === 1) return candidates[0]!.userId;
+  const isCandidate = (userId: string): boolean => candidates.some((c) => c.userId === userId);
+  const isLiveReady = (userId: string): boolean => {
+    const ctx = liveFor(userId);
+    return ctx !== null && loaded(ctx) && ctx.account.state().kind !== "signed-out";
+  };
+
+  // 1. Explicit single requested identity.
+  if (requestedIdentities?.length === 1) {
+    const requested = requestedIdentities[0]!;
+    if (isCandidate(requested)) return requested;
+  }
+
+  // 2. Remembered choice for target repo/owner (only when live, loaded, signed in).
+  if (target !== null) {
+    const remembered = choices().lookup(target.owner, target.repo ?? "");
+    if (remembered !== null && isCandidate(remembered.userId) && isLiveReady(remembered.userId)) {
+      return remembered.userId;
+    }
+  }
+
+  const liveCandidates = candidates.filter((c) => isLiveReady(c.userId));
+
+  // 3. Stored reach across live, loaded, signed-in candidates for target repo/owner.
+  if (target !== null && liveCandidates.length > 0) {
+    const reachStore = reach();
+    const nowMs = now();
+    const ownerLower = target.owner.toLowerCase();
+    const fullRepo =
+      target.repo !== undefined ? `${ownerLower}/${target.repo.toLowerCase()}` : null;
+    const repoReach =
+      fullRepo !== null ? reachStore.repoReach(liveCandidates, fullRepo, nowMs) : null;
+    const pastInvolvement =
+      fullRepo !== null ? reachStore.pastInvolvementOf(liveCandidates, fullRepo, nowMs) : null;
+
+    // Only the reach owner's answers count: each applies its own age and credential rules.
+    const ownerReach =
+      fullRepo === null ? reachStore.ownerReach(liveCandidates, ownerLower, nowMs) : null;
+
+    const scoreOf = (candidate: StoredIdentity): number => {
+      const userId = candidate.userId;
+      if (repoReach !== null && pastInvolvement !== null) {
+        if (repoReach.inferredNotVisible.has(userId)) return 0;
+        if (repoReach.visible.has(userId) || pastInvolvement.get(userId) === true) return 3;
+        if (repoReach.orgMembers.has(userId)) return 2;
+        return 1;
+      }
+      if (ownerReach?.needsAuthorising.has(userId)) return 0;
+      if (ownerReach?.known.has(userId)) return 2;
+      return 1;
+    };
+
+    // Order ties with default identity first, then stored order.
+    const ordered =
+      defaultUserId !== null
+        ? [
+            ...liveCandidates.filter((c) => c.userId === defaultUserId),
+            ...liveCandidates.filter((c) => c.userId !== defaultUserId),
+          ]
+        : liveCandidates;
+    let best = ordered[0]!;
+    let bestScore = scoreOf(best);
+    for (const candidate of ordered.slice(1)) {
+      const score = scoreOf(candidate);
+      if (score > bestScore) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+    return best.userId;
+  }
+
+  // 4. Fallback: default identity if live, else first live candidate, else first candidate.
+  if (defaultUserId !== null && isCandidate(defaultUserId) && isLiveReady(defaultUserId)) {
+    return defaultUserId;
+  }
+  return liveCandidates[0]?.userId ?? candidates[0]!.userId;
+};
 
 export interface MergedBrowseOutcome {
   rows: BrowsePrRow[];
@@ -172,6 +354,24 @@ type Settled = { outcome: PrBrowseOutcome } | { error: unknown };
 type Plan =
   | { userId: string; fixed: BrowseSource }
   | { userId: string; ctx: IdentityContext; read: Promise<Settled> };
+
+/**
+ * An erring source's details, copied from its browser's `remote`: the browser already
+ * mapped them from the response (the SSO URL validated there), so nothing raw passes.
+ */
+const errorDetailsOf = ({
+  message,
+  code,
+  url,
+  org,
+  hint,
+}: RemoteSearchState): Pick<BrowseSource, "message" | "code" | "url" | "org" | "hint"> => ({
+  ...(message === undefined ? {} : { message }),
+  ...(code === undefined ? {} : { code }),
+  ...(url === undefined ? {} : { url }),
+  ...(org === undefined ? {} : { org }),
+  ...(hint === undefined ? {} : { hint }),
+});
 
 /** One candidate's part in this answer. */
 interface SourcePart {
@@ -277,7 +477,7 @@ export const createMergedBrowser = ({
   return async (request) => {
     // The signal releases a parked text read whose answer nobody waits for; first pages ignore
     // it (`createPrBrowser`), so a late one still finishes into its identity's cache.
-    const { identities, after, ...base } = request;
+    const { identities, after, singleIdentityMode, ...base } = request;
     const ranked = (base.q?.trim() ?? "") !== "";
     const sort: Sort = base.sort === "created-desc" ? "created" : "updated";
     const key = browseFirstPageKey(base);
@@ -299,7 +499,12 @@ export const createMergedBrowser = ({
       });
       // A stored identity that cannot act (it needs sign-in): listed, never looked up or read.
       if (!canAct(userId)) return fixed("signed-out");
-      if (selected !== null && !selected.has(userId)) return fixed("unselected");
+      if (selected !== null && !selected.has(userId)) {
+        // In single-identity mode (`All`), surface non-live identities as `"not-live"` so the
+        // filter row offers Load directly on them, while non-chosen live ones stay `"unselected"`.
+        if (singleIdentityMode && liveFor(userId) === null) return fixed("not-live");
+        return fixed("unselected");
+      }
       const ctx = liveFor(userId);
       if (ctx === null) return fixed("not-live");
       // Built moments ago (its first load, perhaps a keychain prompt, is still running): it has
@@ -376,6 +581,7 @@ export const createMergedBrowser = ({
                   remaining: remote.remaining ?? budget.remaining,
                   resetAt: remote.resetAt ?? budget.resetAt,
                 }),
+            ...(remote?.status === "error" ? errorDetailsOf(remote) : {}),
           },
           read: {
             status: out ? "signed-out" : status,
@@ -429,15 +635,17 @@ export const createMergedBrowser = ({
     const merged = mergeBrowsePages(pages);
     const rows = sortRows(merged, sort, ranked);
 
-    // Completeness (first pages only): every other identity read now and reaches past the row.
-    // A row also needs each identity that brought it to have answered now: a last good page
-    // says where a row was, not where it is.
+    // Completeness (first pages only): every other acting identity read now and reaches past
+    // the row. A `not-live` (unloaded) identity has NOT been read yet, so it withholds `via`
+    // (letting clicking the row run routing without extra credential reads); only `signed-out`
+    // identities cannot act. A row also needs each identity that brought it to have answered now:
+    // a last good page says where a row was, not where it is.
     const withVia = firstPage
       ? rows.map((row) => {
           const as = row.as ?? [];
           const complete = parts.every(({ source, read }) => {
             if (as.includes(source.userId)) return read.status === "ok";
-            if (read.status === "not-live" || read.status === "signed-out") return true;
+            if (read.status === "signed-out") return true;
             return isCovered(row, read, sort, ranked);
           });
           return complete ? { ...row, via: [...as] } : row;

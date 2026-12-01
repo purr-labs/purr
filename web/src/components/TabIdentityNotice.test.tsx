@@ -708,6 +708,21 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       expect(document.querySelector("[data-tab-identity-notice]")).toBeNull();
     });
 
+    it("with no other identity to choose, the banner and the error view still offer Try again", async () => {
+      seedActing({ ...refused, choices: [] });
+      render(notice(false));
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(ROW);
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      expect(within(row).getByRole("button", { name: "Try again" })).toBeTruthy();
+      render(errorView(fixtureRef));
+      await waitFor(() => expect(refusalCaption()).toBe(REFUSED));
+      const actions = document.querySelector<HTMLElement>("[data-open-as]")!;
+      expect(Array.from(actions.children).map((el) => el.textContent)).toEqual(["Try again"]);
+    });
+
     it("the refusal row sits above the notice", async () => {
       seedActing({ ...refused, notice: { reason: "default", from: null } });
       render(notice(false));

@@ -7,16 +7,13 @@
 import type { PrRefPayload, TabNoticeReason } from "@purr/api-types";
 import { GitHubTimeoutError } from "./githubErrors.ts";
 import type { IdentityChoices } from "./identityChoices.ts";
+import { identityCensus, type IdentityContext, type IdentityContexts } from "./identityContexts.ts";
 import {
-  actingCandidates,
-  type IdentityContext,
-  type IdentityContexts,
-} from "./identityContexts.ts";
-import type {
-  IdentityReachStore,
-  ReachCandidateRef,
-  RepoVisibility,
-  WithheldSsoOrg,
+  INFERRED_REACH_MAX_AGE_MS,
+  type IdentityReachStore,
+  type ReachCandidateRef,
+  type RepoVisibility,
+  type WithheldSsoOrg,
 } from "./reach.ts";
 import type { SurpriseEvent } from "./reachController.ts";
 
@@ -50,9 +47,10 @@ export type RoutingRead =
   /**
    * This identity cannot see the repo (`NOT_FOUND` on `repository`, repository-level `FORBIDDEN`
    * such as OAuth App restrictions or IP allow lists, or any SAML `FORBIDDEN` / 403 SAML
-   * challenge — which also sets `needsAuthorising: true`).
+   * challenge — which also sets `needsAuthorising: true`, plus `samlOrg` when `X-GitHub-SSO`
+   * names the specific org).
    */
-  | { kind: "not-visible"; needsAuthorising?: boolean }
+  | { kind: "not-visible"; needsAuthorising?: boolean; samlOrg?: string }
   /** Budget refused, or the account is signed out: no request was sent. */
   | { kind: "skipped" }
   /** Anything else, timeouts included. */
@@ -153,8 +151,8 @@ type Candidates = readonly [RoutingCandidate, ...RoutingCandidate[]];
 
 export interface RoutingInput {
   /**
-   * Stored identities that can act now, in stored order, minus excluded ones. Never empty: the
-   * router routes only with two or more, so the type keeps `decide` total.
+   * Stored identities that can act now, in stored order, minus excluded ones. Never empty, so
+   * the type keeps `decide` total.
    */
   candidates: Candidates;
   /** A candidate's userId, else null. */
@@ -312,7 +310,7 @@ const settleRest = (input: RoutingInput, { tie, involved, narrowed }: Tie): Deci
   const left = nonEmpty(writers) ? writers : tie;
   if (narrowed) {
     const seen = left.filter((c) => input.reach.visible.has(c.userId));
-    if (seen.length === 1 && seen[0] && left.every((c) => c === seen[0] || !c.live)) {
+    if (seen.length === 1 && seen[0] && left.every((c) => c === seen[0])) {
       return decidedAs(seen[0], 7, "reach");
     }
   }
@@ -382,7 +380,8 @@ export interface RouteResult {
 export interface Router {
   /**
    * Which stored identity opens `ref` (spec §8.1). Null when there is nothing to choose (fewer
-   * than two candidates), before any file read or request, and also when the candidates could
+   * than two candidates, unless the default identity cannot act: the one left then opens `ref`
+   * with no read), before any file read or request, and also when the candidates could
    * not be read (an unexpected error): either way the caller binds as 4a. Null is no proof
    * that only one identity is stored.
    * `via`: the row's identities. Those that are candidates count: exactly one decides (spec
@@ -503,13 +502,22 @@ export const createRouter = (deps: {
 
   /**
    * Stored identities that can act now (spec §7), minus `exclude`, in stored order; null with
-   * fewer than two. `trial`: the live ones' contexts in `live()` order (the default first,
-   * then pinned contexts in creation order), the only ones routing reads through.
+   * fewer than two, except one left while two or more are stored and the default identity
+   * cannot act (binding to the default would open the PR signed out). `trial`: the live
+   * ones' contexts in `live()` order (the default first, then pinned contexts in creation
+   * order), the only ones routing reads through.
    */
   const gather = (exclude: string | undefined): Gathered | null => {
-    const stored = actingCandidates(contexts).filter((i) => i.userId !== exclude);
-    if (stored.length < 2) return null;
+    const census = identityCensus(contexts);
+    const stored = census.acting.filter((i) => i.userId !== exclude);
     const defaultUserId = contexts.defaultIdentity()?.userId ?? null;
+    if (stored.length === 0) return null;
+    if (
+      stored.length === 1 &&
+      (census.acting.some((i) => i.userId === defaultUserId) || !census.severalStored)
+    ) {
+      return null;
+    }
     const trial = new Map<string, IdentityContext>();
     const generations = new Map<string, number>();
     for (const ctx of contexts.live()) {
@@ -628,15 +636,16 @@ export const createRouter = (deps: {
           // refresh controller), and only while the read's generation still serves; the
           // controller records what its loop guard needs for any caller's surprise (a PR
           // route's SAML refusal records nothing itself). The same entry twice is a no-op.
+          const samlOwner = read.samlOrg ?? ref.owner;
           deps.onSurprise?.(ctx, {
-            owner: ref.owner,
+            owner: read.needsAuthorising === true ? samlOwner : ref.owner,
             repo,
             accessError: true,
             ...(read.needsAuthorising === true ? { saml: true } : {}),
           });
           if (!writes) return;
           if (read.needsAuthorising === true) {
-            store.noteNeedsAuthorising(userId, { login: ownerLower }, at);
+            store.noteNeedsAuthorising(userId, { login: samlOwner.toLowerCase() }, at);
           } else {
             store.noteRepoNotVisible(userId, repo, new Date(now()).toISOString(), at);
           }
@@ -729,13 +738,24 @@ export const createRouter = (deps: {
       const isMember = (userId: string): boolean =>
         orgMembers.has(userId) ||
         [...(teams.get(userId) ?? [])].some((team) => team.startsWith(`${ownerLower}/`));
-      const member = [...trial].find(
+      const untried = [...trial].filter(
         ([userId]) =>
-          !tried.has(userId) &&
-          !notVisible.has(userId) &&
-          !inferredNotVisible.has(userId) &&
-          isMember(userId),
+          !tried.has(userId) && !notVisible.has(userId) && !inferredNotVisible.has(userId),
       );
+      // Prefer a known org member; if none has fresh org reach yet, fall back to an untried
+      // live peer whose org membership is unknown (not proved absent by a complete fresh org list)
+      // rather than falsely treating team membership as absent.
+      const member =
+        untried.find(([userId]) => isMember(userId)) ??
+        untried.find(([userId]) => {
+          const entry = store?.get(userId) ?? null;
+          return (
+            entry === null ||
+            entry.refreshedAt === null ||
+            !entry.complete.orgs ||
+            now() - Date.parse(entry.refreshedAt) > INFERRED_REACH_MAX_AGE_MS
+          );
+        });
       if (member) {
         const read = await readAs(...member);
         if (read.kind === "found") {
@@ -855,6 +875,13 @@ export const createRouter = (deps: {
         const gathered = gather(exclude);
         if (gathered === null) return null;
         candidates = gathered.candidates;
+        // The only identity that can act opens it, with no read: the last one standing.
+        if (candidates.length === 1) {
+          return {
+            outcome: { userId: candidates[0].userId, step: 7, guess: null, notFound: false },
+            input: unread(candidates, null, []),
+          };
+        }
         const isCandidate = (userId: string | null): userId is string =>
           userId !== null && gathered.candidates.some((c) => c.userId === userId);
         named = via.filter(isCandidate);

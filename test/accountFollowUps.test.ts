@@ -312,14 +312,14 @@ void test("a retired identity's account no longer publishes pr-acting events", a
   await hubotCtx.account.ready;
   const events = await openEvents(origin);
   t.after(() => events.close());
+  const before = hubotCtx.account.revision();
   await s.gh.account.removeIdentity(hubot.userId);
   assert.equal(s.identities.isLive(hubotCtx), false);
 
-  // Work still holding the retired account (a lease) finds its entry gone: it signs out, and
-  // its revision moves. PR 2 is still recorded on it until a request re-routes it.
-  const before = hubotCtx.account.revision();
-  await assert.rejects(hubotCtx.account.lease());
+  // Retirement signs the account out and moves its revision at once; work still holding it
+  // (a lease) is refused. PR 2 is still recorded on it until a request re-routes it.
   assert.notEqual(hubotCtx.account.revision(), before);
+  await assert.rejects(hubotCtx.account.lease());
   assert.deepEqual(prActingNumbers(await eventsBefore(s, events)), []);
 });
 

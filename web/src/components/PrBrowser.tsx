@@ -44,7 +44,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DEGRADED_REMOTE_STATUSES,
   isRemoteSearchable,
@@ -160,7 +160,7 @@ import { stackGroupKey, type TabGroupColor } from "../lib/tabGroups.ts";
 import { identityFromBrowseRow, overlayLiveActivityOnBrowseRow } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
-import { browseRefetchInterval, useVisibleAndFocused } from "../lib/useBrowseRefresh.ts";
+import { isBudgetPauseOnly, useVisibleAndFocused } from "../lib/useBrowseRefresh.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
@@ -170,6 +170,7 @@ import {
   useBoot,
   useBrowsePrs,
   useBrowsePrsSearch,
+  refreshBrowsePrs,
   useOpenTabCourtVerdicts,
   useRecentPrs,
   type BrowseParams,
@@ -822,14 +823,16 @@ const mutedNowrapCellClass = css({
 const AsCell = ({
   userIds,
   compact,
+  sources,
 }: {
   userIds: readonly string[];
   compact: boolean;
+  sources?: readonly BrowseSource[];
 }): ReactNode => {
   const lazyUi = getMultiIdentityLazy();
   return (
     <IdentityUiBoundary lazyId={lazyUi.id}>
-      <lazyUi.IdentityTags userIds={userIds} max={compact ? 1 : 2} />
+      <lazyUi.IdentityTags userIds={userIds} max={compact ? 1 : 2} sources={sources} />
     </IdentityUiBoundary>
   );
 };
@@ -1420,6 +1423,38 @@ const onRowClick = (
 };
 
 const EMPTY_BROWSE_PAGE: BrowsePage = { rows: [] };
+const NO_BROWSE_PAGES: readonly BrowsePage[] = [];
+
+/**
+ * Whether a Load-more chain begun when `started` were the ok sources no longer fits the first
+ * page's `sources`: a source answers ok that was not ok then (its rows have no place in the
+ * chain's cursor), or one the chain began with is gone, unselected, signed out or not loaded (its
+ * loaded rows no longer belong to the list). A source that degrades stays: the server keeps its
+ * cursor and its last good rows. With one identity (no `sources`) a chain begun over one identity
+ * never goes out of date this way.
+ */
+const pagingChainOutdated = (
+  started: ReadonlySet<string>,
+  sources: readonly BrowseSource[] | undefined,
+): boolean => {
+  const statusOf = new Map((sources ?? []).map((source) => [source.userId, source.status]));
+  for (const [userId, status] of statusOf) {
+    if (status === "ok" && !started.has(userId)) return true;
+  }
+  for (const userId of started) {
+    const status = statusOf.get(userId);
+    if (
+      status === undefined ||
+      status === "unselected" ||
+      status === "signed-out" ||
+      status === "not-live" ||
+      status === "loading"
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
 
 /**
  * ✓ approved / ✎ changes requested / 💬 commented / ○ requested-or-required
@@ -1563,7 +1598,21 @@ const yourRole = (pr: BrowsePrRow, you: readonly string[], filter: PrInvolvement
   if (you.length === 0) return "";
   const parts: string[] = [];
   if (isYou(pr.author, you)) parts.push("A");
-  if (pr.reviewRequests.some((r) => isYou(r.login, you))) parts.push("R");
+  if (
+    pr.reviewRequests.some((r) =>
+      isYou(
+        r.login ??
+          (r.team
+            ? r.team.includes("/")
+              ? `team:${r.team}`
+              : `team:${pr.owner}/${r.team}`
+            : null),
+        you,
+      ),
+    )
+  ) {
+    parts.push("R");
+  }
   if (pr.latestReviews.some((r) => isYou(r.author, you))) parts.push("V");
   if (filter === "mentions") parts.push("M");
   return parts.join("");
@@ -1990,6 +2039,7 @@ const Row = ({
   filter,
   columns,
   compact,
+  sources,
   chipLimit,
   layoutWidth,
   isOpenTab,
@@ -2014,6 +2064,7 @@ const Row = ({
    * wrong `<col>`'s width. See `lib/browseColumns.ts`. */
   columns: readonly BrowseColumn[];
   compact: boolean;
+  sources?: readonly BrowseSource[];
   /** The UPPER BOUND on labels that get their own chip at this width
    * (`browseLabelChipLimit`); the count actually drawn is measured per row. */
   chipLimit: number;
@@ -2218,7 +2269,7 @@ const Row = ({
     as: (
       <td key="as" className={mutedNowrapCellClass}>
         {pr.as !== undefined && pr.as.length > 0 ? (
-          <AsCell userIds={pr.as} compact={compact} />
+          <AsCell userIds={pr.as} compact={compact} sources={sources} />
         ) : null}
       </td>
     ),
@@ -2584,19 +2635,33 @@ export const PrBrowser = (): ReactNode => {
   const effectiveAuthors = authorFilterDisabled ? [] : activeAuthors;
   const unresolvedThreads = unresolvedAvailable && prefs.refinements.has("unresolved");
   const authorsKey = effectiveAuthors.join(",");
-  // The identity filter: sent (and part of the key) only while two or more identities can act
-  // (`auth.you`), on an involvement filter (All reads one identity), and naming a stored
-  // identity. A selection naming none reads as all.
-  const storedIdentities = auth?.you === undefined ? undefined : auth.identities;
-  const identityFilterDisabled = prefs.filter === "all";
+  // The identity filter: sent (and part of the key) only while two or more identities are
+  // stored, the same condition under which the server answers with `sources`. Which of them can
+  // act, and which one serves, is the server's answer (`sources`), never decided here. On
+  // involvement filters, multi-select persists in `browseIdentities`. On `All` (1-search budget),
+  // an explicit single-identity pick lives in ephemeral `allIdentity` (reset when scope changes
+  // so org/repo-aware auto-selection picks the right identity).
+  const storedIdentities =
+    Array.isArray(auth?.identities) && auth.identities.length >= 2 ? auth.identities : undefined;
+  const isAllFilter = prefs.filter === "all";
+  const [allIdentity, setAllIdentity] = useState<string | null>(null);
+  useEffect(() => {
+    setAllIdentity(null);
+  }, [currentScopeKey]);
   const selectedIdentities = useMemo(() => {
-    if (storedIdentities === undefined || identityFilterDisabled) return undefined;
+    if (storedIdentities === undefined) return undefined;
+    if (isAllFilter) {
+      if (allIdentity !== null && storedIdentities.some((i) => i.userId === allIdentity)) {
+        return [allIdentity];
+      }
+      return undefined;
+    }
     // In stored order, so one set is one cache key whatever order it was clicked in.
     const known = storedIdentities
       .map((identity) => identity.userId)
       .filter((userId) => prefs.identities.includes(userId));
     return known.length > 0 ? known : undefined;
-  }, [storedIdentities, identityFilterDisabled, prefs.identities]);
+  }, [storedIdentities, isAllFilter, allIdentity, prefs.identities]);
   const identitiesKey = (selectedIdentities ?? []).join(",");
   const unfilteredAuthorParams: BrowseParams = useMemo(
     () => ({
@@ -2612,6 +2677,10 @@ export const PrBrowser = (): ReactNode => {
     [currentScopeKey, prefs.filter, prefs.state, fetchSort, unresolvedThreads, identitiesKey],
   );
   const setIdentities = (next: readonly string[] | null): void => {
+    if (isAllFilter) {
+      setAllIdentity(next && next.length === 1 ? next[0]! : null);
+      return;
+    }
     const userIds = next === null ? [] : [...next];
     setPrefs((prev) => ({ ...prev, identities: userIds }));
     persistGlobal({ browseIdentities: userIds });
@@ -2626,26 +2695,14 @@ export const PrBrowser = (): ReactNode => {
   );
 
   // Gated per design §3.5: 60s while visible+focused, paused whenever the
-  // LAST fetch itself landed in a degraded status (rate-limited/budget/
-  // offline/error) OR the shared budget's `remaining` dropped under the
-  // design's literal 500-point floor — see `useBrowseRefresh.ts`'s own doc
-  // on why both checks are one render behind and why that's the right
-  // tradeoff.
+  // last fetch itself landed in a degraded status (rate-limited/budget/
+  // offline/error) or the shared budget's `remaining` dropped under the
+  // design's literal 500-point floor, and sooner while a source is still
+  // loading. `useBrowsePrs` reads all of that from the query's own latest
+  // answer (see `browseRefetchInterval`).
   const activeAndFocused = useVisibleAndFocused();
-  const [lastRemoteStatus, setLastRemoteStatus] = useState<string | undefined>(undefined);
-  const [lastRemaining, setLastRemaining] = useState<number | null | undefined>(undefined);
-  // A merged answer's sources: a "loading" one sets the next poll (its `retryAfterMs`).
-  // A state mirror like the two above, kept for the same reason (the interval is an argument of
-  // `useBrowsePrs`, one render behind its own fetch); moving all three onto TanStack's
-  // function-form `refetchInterval` is a follow-up that touches the hook's signature.
-  const [lastSources, setLastSources] = useState<readonly BrowseSource[] | undefined>(undefined);
-  const refetchInterval = browseRefetchInterval(
-    activeAndFocused,
-    lastRemoteStatus,
-    lastRemaining,
-    lastSources,
-  );
-  const browse = useBrowsePrs(browseParams, refetchInterval);
+  const queryClient = useQueryClient();
+  const browse = useBrowsePrs(browseParams, activeAndFocused);
   const unfilteredBrowse = useBrowsePrs(unfilteredAuthorParams, false, { passive: true });
   // `browse.isFetching` is true for a silent background poll too (the
   // refetch interval above) — spinning the toolbar icon on every one of
@@ -2661,9 +2718,6 @@ export const PrBrowser = (): ReactNode => {
 
   useEffect(() => {
     if (!browse.data) return;
-    setLastRemoteStatus(browse.data.remote.status);
-    setLastRemaining(browse.data.remote.remaining);
-    setLastSources(browse.data.sources);
     if (browse.data.remote.status === "ok") {
       setLastGoodPage(browse.data);
     }
@@ -2674,20 +2728,21 @@ export const PrBrowser = (): ReactNode => {
   // more cache entries to invalidate together) and reset whenever the
   // FETCH KEY itself changes — a filter/scope/state/sort switch starts over
   // at page 1, but a same-key background refresh does not disturb pages
-  // already loaded.
+  // already loaded. A deliberate refresh, and a first page whose sources no
+  // longer match the ones the chain began from, start over too.
   const [extraPages, setExtraPages] = useState<BrowsePage[]>([]);
   // undefined: the first page's cursor applies; null: the last Load-more page had none (exhausted).
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   // Which Load-more chain an answer belongs to: bumped whenever paging starts over, so an answer
-  // that lands after a filter switch (or after a newly answering identity restarted the list) is
-  // dropped instead of appending to, or ending, the new list. The ok sources the chain started
-  // from sit beside it: a first page that brings another source up starts the chain over.
+  // that lands after a filter switch (or after a change of sources restarted the list) is
+  // dropped instead of appending to, or ending, the new list.
   const pagingEpoch = useRef(0);
-  const chainOkSources = useRef<ReadonlySet<string> | undefined>(undefined);
+  // The ok sources of the first page the chain began from (set by the first Load more).
+  const [chainOkSources, setChainOkSources] = useState<ReadonlySet<string> | undefined>(undefined);
   const restartPaging = useCallback((): void => {
     pagingEpoch.current += 1;
-    chainOkSources.current = undefined;
+    setChainOkSources(undefined);
     setExtraPages([]);
     setNextCursor(undefined);
     setLoadingMore(false);
@@ -2714,27 +2769,30 @@ export const PrBrowser = (): ReactNode => {
     authorsKey,
     identitiesKey,
   ]);
-  // A source that answers ok now but was not ok when the chain began (Load, loading -> ok,
-  // degraded -> recovered) has no entry in the chain's cursor and would answer empty on every
-  // later page: the list starts over so its rows page too (the server's rule: "a filter change
-  // or Load starts over").
+  // The first page's sources moved away from the chain's (see `pagingChainOutdated`): the loaded
+  // pages are not shown from this render on, and the chain starts over.
+  const chainOutdated =
+    chainOkSources !== undefined &&
+    !browse.isPlaceholderData &&
+    pagingChainOutdated(chainOkSources, browse.data?.sources);
   useEffect(() => {
-    const started = chainOkSources.current;
-    if (started === undefined || browse.isPlaceholderData) return;
-    const joined = (browse.data?.sources ?? []).some(
-      (source) => source.status === "ok" && !started.has(source.userId),
-    );
-    if (joined) restartPaging();
-  }, [browse.data, browse.isPlaceholderData, restartPaging]);
-  const cursor = nextCursor === null ? undefined : (nextCursor ?? browse.data?.cursor);
+    if (chainOutdated) restartPaging();
+  }, [chainOutdated, restartPaging]);
+  const shownExtraPages = chainOutdated ? NO_BROWSE_PAGES : extraPages;
+  const cursor = chainOutdated
+    ? browse.data?.cursor
+    : nextCursor === null
+      ? undefined
+      : (nextCursor ?? browse.data?.cursor);
   const loadMore = (): void => {
     if (!cursor || loadingMore) return;
     const epoch = pagingEpoch.current;
-    chainOkSources.current ??= new Set(
+    const okSources = new Set(
       (browse.data?.sources ?? [])
         .filter((source) => source.status === "ok")
         .map((source) => source.userId),
     );
+    setChainOkSources((started) => started ?? okSources);
     setLoadingMore(true);
     void api<BrowsePayload>(browseUrl(browseParams, cursor))
       .then((page) => {
@@ -2758,8 +2816,12 @@ export const PrBrowser = (): ReactNode => {
   };
 
   const degraded = browse.data ? DEGRADED_REMOTE_STATUSES.has(browse.data.remote.status) : false;
+  // Held only by the budget floor: background reads pause, a deliberate Refresh is still served.
+  const budgetPaused = browse.data
+    ? isBudgetPauseOnly(browse.data.remote.status, browse.data.sources)
+    : false;
   // Sources that failed on the latest Load more: its caption names them (they continue next click).
-  const loadMoreFailed = (extraPages.at(-1)?.sources ?? [])
+  const loadMoreFailed = (shownExtraPages.at(-1)?.sources ?? [])
     .filter((source) => DEGRADED_REMOTE_STATUSES.has(source.status))
     .map((source) => source.userId);
   // A merged answer (one with `sources`) is its own last good: the server serves each degraded
@@ -2770,27 +2832,48 @@ export const PrBrowser = (): ReactNode => {
       ? lastGoodPage
       : (browse.data ?? EMPTY_BROWSE_PAGE);
   // The sources of the page shown: the answer's own, or (degraded, no sources) the last good
-  // page's, so the column and the row stay with the rows they describe.
+  // page's, so the column and the row stay with the rows they describe. The Identity row renders
+  // these and nothing else: while a new filter's answer is on its way, the previous answer's
+  // (the placeholder's); before any answer, no row.
   const sources = firstPage.sources;
-  // The Identity row's sources: those; on All (one identity's read, so none) the stored
-  // identities, listed disabled so the row stays put across filters.
-  const filterSources: readonly BrowseSource[] | undefined =
-    sources ??
-    (identityFilterDisabled && storedIdentities !== undefined
-      ? storedIdentities.map(({ userId }) => ({ userId, status: "ok" as const }))
-      : undefined);
   // The selection as shown: the server's decision, not the request. It drops an id that
   // is not a candidate (a signed-out identity) and reads all when none is left, so the toggles
-  // never say "only carol" over a list of everyone's rows. Until the answer for the current
-  // request lands (a placeholder), the request itself.
+  // never say "only carol" over a list of everyone's rows. On `All` (single-identity mode),
+  // highlights whichever single identity `sources` shows as active (not unselected/signed-out,
+  // preferring the active non-not-live source when one exists).
   const shownSelection = useMemo((): readonly string[] | null => {
-    if (sources === undefined || browse.isPlaceholderData) return selectedIdentities ?? null;
+    if (sources === undefined || browse.isPlaceholderData) {
+      // The request, until its answer lands, minus any identity the answer shown reports as
+      // signed out: such a toggle never reads as selected over another identity's rows.
+      const requested = (selectedIdentities ?? []).filter(
+        (userId) =>
+          !sources?.some((source) => source.userId === userId && source.status === "signed-out"),
+      );
+      return requested.length > 0 ? requested : null;
+    }
+    if (isAllFilter) {
+      const hasLiveActive = sources.some(
+        (source) =>
+          source.status !== "unselected" &&
+          source.status !== "not-live" &&
+          source.status !== "signed-out",
+      );
+      const active = sources
+        .filter(
+          (source) =>
+            source.status !== "unselected" &&
+            source.status !== "signed-out" &&
+            !(hasLiveActive && source.status === "not-live"),
+        )
+        .map((source) => source.userId);
+      return active.length > 0 ? active : null;
+    }
     if (!sources.some((source) => source.status === "unselected")) return null;
     const ids = sources
       .filter((source) => source.status !== "unselected" && source.status !== "signed-out")
       .map((source) => source.userId);
     return ids.length > 0 ? ids : null;
-  }, [sources, browse.isPlaceholderData, selectedIdentities]);
+  }, [sources, browse.isPlaceholderData, selectedIdentities, isAllFilter]);
   // Every selected source still loading (and none answered): a loading line, not the empty state.
   const identityLoading =
     sources !== undefined &&
@@ -2819,7 +2902,10 @@ export const PrBrowser = (): ReactNode => {
   // key give React two siblings with the same `key`; a live resize probe caught that desyncing 7
   // rows' cells for a frame. With sources the helper also unions `as` and drops a `via` that no
   // longer matches; a row Load more adds mid-list is re-sorted below.
-  const rows = useMemo(() => mergeBrowsePages([firstPage, ...extraPages]), [firstPage, extraPages]);
+  const rows = useMemo(
+    () => mergeBrowsePages([firstPage, ...shownExtraPages]),
+    [firstPage, shownExtraPages],
+  );
   // When these rows were fetched — what an identity snapshot taken from one is
   // stamped with (never `Date.now()`, which would claim a stale row is fresh).
   const rowsAt = browse.dataUpdatedAt;
@@ -3245,6 +3331,7 @@ export const PrBrowser = (): ReactNode => {
         member={member}
         columns={columns}
         compact={compact}
+        sources={sources}
         chipLimit={chipLimit}
         layoutWidth={layoutWidth}
         isOpenTab={openTabKeys.has(key)}
@@ -3460,22 +3547,22 @@ export const PrBrowser = (): ReactNode => {
 
   return (
     <div data-pr-browser="" className={rootClass} ref={containerRef} tabIndex={-1}>
-      {filterSources === undefined &&
+      {sources === undefined &&
         storedIdentities !== undefined && (
-          // Two or more identities can act but the first answer has not arrived: keep the row's
-          // height so the toolbar does not move when it does.
+          // Two or more identities are stored but no answer with sources is shown yet: keep the
+          // row's height, empty, so the toolbar does not move when it lands.
           <div className={identityRowSlotClass} aria-hidden="true" data-identity-row-slot="" />
         )}
-      {filterSources !== undefined && (
+      {sources !== undefined && (
         <IdentityUiBoundary
           lazyId={lazyIdentityUi.id}
           fallback={<div className={identityRowSlotClass} aria-hidden="true" />}
         >
           <lazyIdentityUi.BrowseIdentityFilter
-            sources={filterSources}
+            sources={sources}
             selected={shownSelection}
             onChange={setIdentities}
-            disabled={identityFilterDisabled}
+            singleIdentityMode={isAllFilter}
             listRemaining={browse.data?.remote.remaining}
             readsAs={viewer}
           />
@@ -3731,21 +3818,28 @@ export const PrBrowser = (): ReactNode => {
           </Menu.Root>
           <Tooltip
             content={
-              degraded
-                ? "GitHub is unreachable or rate-limited — refresh is paused"
-                : "Refresh the pull request list"
+              budgetPaused
+                ? "Background refresh is paused to save GitHub budget — refresh now"
+                : degraded
+                  ? "GitHub is unreachable or rate-limited — refresh is paused"
+                  : "Refresh the pull request list"
             }
           >
             <button
               type="button"
               data-spinning={refreshing ? "" : undefined}
               className={smallToggleRecipe({ iconOnly: true, spinning: refreshing })}
-              disabled={degraded || browse.isFetching}
+              disabled={(degraded && !budgetPaused) || browse.isFetching}
               aria-busy={refreshing || undefined}
               aria-label={refreshing ? "Refreshing…" : "Refresh"}
               onClick={() => {
                 setManualRefreshing(true);
-                void browse.refetch().finally(() => setManualRefreshing(false));
+                // A deliberate refresh starts the list over (the server's rule: Load starts
+                // over), so no page loaded before it outlives it.
+                refreshBrowsePrs(queryClient, browseParams)
+                  .then(restartPaging)
+                  .catch(() => undefined)
+                  .finally(() => setManualRefreshing(false));
               }}
             >
               <SyncIcon />
@@ -3984,6 +4078,11 @@ export const PrBrowser = (): ReactNode => {
                 : undefined,
           }}
         />
+      ) : sources !== undefined &&
+        sources.some((source) => DEGRADED_REMOTE_STATUSES.has(source.status)) ? (
+        <IdentityUiBoundary lazyId={lazyIdentityUi.id}>
+          <lazyIdentityUi.BrowseStaleSourcesNotice sources={sources} />
+        </IdentityUiBoundary>
       ) : null}
 
       {browse.isPending ? (

@@ -40,17 +40,17 @@ sqlite3 /var/lib/purr-usage/usage.db < /tmp/d1-export.sql
 
 ## 4. Verify Row Counts and State
 
-Compare row counts between D1 and the target SQLite database, and verify that `pings.host` is populated:
+Compare row counts between D1 and the target SQLite database, and verify that every identity row has a host:
 
 ```bash
 # On D1
-wrangler d1 execute purr-usage --remote --command="SELECT COUNT(*) FROM installs; SELECT COUNT(*) FROM install_logins; SELECT COUNT(*) FROM pings; SELECT COUNT(*) FROM pings WHERE host IS NULL;"
+wrangler d1 execute purr-usage --remote --command="SELECT COUNT(*) FROM installs; SELECT COUNT(*) FROM install_identities; SELECT COUNT(*) FROM install_days; SELECT COUNT(*) FROM install_identities WHERE host IS NULL;"
 
 # On SQLite
-sqlite3 /var/lib/purr-usage/usage.db "SELECT 'installs', COUNT(*) FROM installs; SELECT 'install_logins', COUNT(*) FROM install_logins; SELECT 'pings', COUNT(*) FROM pings; SELECT 'pings_null_host', COUNT(*) FROM pings WHERE host IS NULL;"
+sqlite3 /var/lib/purr-usage/usage.db "SELECT 'installs', COUNT(*) FROM installs; SELECT 'install_identities', COUNT(*) FROM install_identities; SELECT 'install_days', COUNT(*) FROM install_days; SELECT 'identities_null_host', COUNT(*) FROM install_identities WHERE host IS NULL;"
 ```
 
-Verify that counts match exactly and no `pings.host` rows are NULL.
+Verify that counts match exactly and no `install_identities.host` rows are NULL.
 
 Run the test suite queries (`queries.sql`) against the new SQLite instance:
 
@@ -71,13 +71,14 @@ sqlite3 /var/lib/purr-usage/usage.db < queries.sql
 
 During DNS propagation (typically minutes to hours depending on TTL), both Cloudflare D1 and the new Bun/SQLite server may receive client pings.
 
-1. **Pings:** Pings are idempotent (`PRIMARY KEY (install_id, day)`).
+1. **Reports:** Days and identity rows are idempotent (`PRIMARY KEY (install_id, day)` and the identity key).
 2. **Reconciliation:** After DNS propagation is complete (traffic to Cloudflare drops to 0):
-   - Export any new pings written to D1 during the cutover window (copying `host` alongside `install_id` and `day`):
+   - Export the days and identity rows D1 gained during the cutover window:
      ```bash
-     wrangler d1 execute purr-usage --remote --command="SELECT install_id, day, host FROM pings WHERE day >= date('now', '-2 days');" --json > /tmp/d1-recent-pings.json
+     wrangler d1 execute purr-usage --remote --command="SELECT install_id, day FROM install_days WHERE day >= date('now', '-2 days');" --json > /tmp/d1-recent-days.json
+     wrangler d1 execute purr-usage --remote --command="SELECT * FROM install_identities WHERE last_seen >= date('now', '-2 days');" --json > /tmp/d1-recent-identities.json
      ```
-   - Insert any missing pings into SQLite, updating same-day host if needed (`ON CONFLICT (install_id, day) DO UPDATE SET host = excluded.host`).
+   - Insert any missing days into SQLite (`ON CONFLICT (install_id, day) DO NOTHING`), and upsert the identity rows on their key, keeping the earlier `first_seen` and the later `last_seen`.
 
 ---
 
@@ -100,7 +101,7 @@ Erasure requests arriving during cutover are queued and applied to every copy th
 If issues arise on the new Bun/SQLite service before full cutover:
 
 1. Revert DNS records to point back to Cloudflare Workers.
-2. Export recent pings from SQLite and replay into D1 (`INSERT OR IGNORE`).
+2. Export recent days and identity rows from SQLite and replay them into D1 (`INSERT OR IGNORE` for days, the upsert above for identities).
 3. Replay any erasure requests logged during the failed window against D1.
 4. Verify D1 status and resume normal operations.
 

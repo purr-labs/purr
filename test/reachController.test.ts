@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { answerRoutingByDefault } from "./helpers/multiAccountServer.ts";
-import { createInMemorySettingsStore, type StoredIdentity } from "../src/account/settings.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { createInMemoryIdentityReach, type ReachSnapshot } from "../src/reach.ts";
 import {
   createReachController,
@@ -71,11 +71,11 @@ const settingsWith = (
   createInMemorySettingsStore({
     mode: { source: "gh" },
     activeUserId: "U_octocat",
-    identities: [{ login: "octocat", userId: "U_octocat" }, ...others].map((i): StoredIdentity => ({
+    identities: [{ login: "octocat", userId: "U_octocat" }, ...others].map((i) => ({
       userId: i.userId,
       login: i.login,
       ghAccount: i.login,
-      source: "gh",
+      source: "gh" as const,
       confirmed: true,
       addedAt: new Date(0).toISOString(),
       ...(credentialAt[i.userId] !== undefined ? { credentialAt: credentialAt[i.userId] } : {}),
@@ -112,6 +112,8 @@ const setup = async (
   const updated: string[] = [];
   /** Each `onUpdated` with the SAML owners it names, sorted. */
   const told: [string, string[]][] = [];
+  /** The `teamsChanged` flag of each `onUpdated`. */
+  const teamsTold: (boolean | undefined)[] = [];
   const make = () =>
     createReachController({
       contexts: gh.identities,
@@ -120,7 +122,8 @@ const setup = async (
         return reach;
       },
       now: () => clock,
-      onUpdated: (userId, ssoOwners) => {
+      onUpdated: (userId, ssoOwners, teamsChanged) => {
+        teamsTold.push(teamsChanged);
         updated.push(userId);
         told.push([userId, [...ssoOwners].toSorted()]);
       },
@@ -146,6 +149,7 @@ const setup = async (
     opened: () => opened,
     updated,
     told,
+    teamsTold,
     now: () => clock,
     /** Moves the controller's clock (and the mocked timers, when enabled). */
     advance: (ms: number) => {
@@ -165,7 +169,7 @@ const signOut = async (gh: FakeGitHub, user: { login: string; userId: string }) 
   assert.equal(ctx.account.state().kind, "signed-out");
 };
 
-void test("with fewer than two acting candidates the controller never opens the store or sends a request", async (t) => {
+void test("with fewer than two acting candidates the controller never opens the store or sends a request on its own", async (t) => {
   // One stored identity.
   const alone = await setup(t, { others: [] });
   alone.controller.surprise(alone.gh.identities.default, { owner: "acme", saml: true });
@@ -197,11 +201,15 @@ void test("with fewer than two acting candidates the controller never opens the 
   t.after(() => controller.dispose());
   await settle();
   controller.surprise(gh.identities.default, { owner: "acme", saml: true });
-  assert.equal(await controller.refreshNow("U_octocat"), false);
   assert.equal(await controller.refreshNow(hubot.userId, { allowBuild: true }), false);
   await settle();
   assert.equal(opened, 0, "the reach store is never opened");
   assert.deepEqual(reachRequests(gh), []);
+  // An explicit Check again of the one that can act still checks it: with two stored, the
+  // warning it maintains is shown.
+  assert.equal(await controller.refreshNow("U_octocat"), true);
+  assert.equal(opened > 0, true);
+  assert.deepEqual(reachRequests(gh), fullRefresh("octocat"));
 });
 
 void test("a second usable identity refreshes live contexts only and builds no context for non-live identities", async (t) => {
@@ -688,6 +696,22 @@ void test("onUpdated names the SAML owners that entered or left needsAuthorising
   assert.equal(await s.controller.refreshNow("U_octocat"), true);
   assert.deepEqual(s.told.at(-1), ["U_octocat", ["acme"]]);
   assert.deepEqual(s.reach.get("U_octocat")?.needsAuthorising, []);
+});
+
+void test("onUpdated says when a refresh changed the effective team memberships, and only then", async (t) => {
+  const s = await setup(t, {
+    seed: (reach) => {
+      reach.setRefreshed(
+        "U_octocat",
+        snapshot({ refreshedAt: iso(START - HOUR), teams: ["acme/backend"] }),
+        START,
+      );
+    },
+  });
+  assert.equal(await s.controller.refreshNow("U_octocat"), true);
+  assert.deepEqual(s.teamsTold, [true], "the read found no teams: acme/backend left");
+  assert.equal(await s.controller.refreshNow("U_octocat"), true);
+  assert.deepEqual(s.teamsTold, [true, false], "the same teams again: nothing changed");
 });
 
 void test("the scheduled daily refresh drops SAML orgs noted from refusals, so one REST never names heals within a day", async (t) => {

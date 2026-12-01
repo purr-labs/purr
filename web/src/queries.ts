@@ -1,8 +1,8 @@
 import {
   type ActingAnswer,
-  holdsViewerAnswer,
   removeResetMutations,
   rereadActingWhere,
+  resetScopedViewerQueries,
   usePrRevisions,
 } from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
@@ -301,7 +301,7 @@ export type {
   CommentAnchorTarget,
 };
 
-import { accountOfKey, keyArea, keyPr, prKey } from "./queries/keys.ts";
+import { keyArea, keyPr, prKey } from "./queries/keys.ts";
 
 export * from "./queries/keys.ts";
 export * from "./queries/merge.ts";
@@ -609,34 +609,20 @@ export const handleAccountRevisionChange = async (): Promise<void> => {
   advanceReviewDemandOnAccountChange(owns);
   // Advance the client epoch and release claims before account reset hooks.
   nextEpoch(owns);
-  // Phase 3: clean up account-specific queries
-  const obsoleteHashes = new Set(
-    queryClient
-      .getQueryCache()
-      .findAll({
-        predicate: (query) => {
-          if (!ownsKey(query.queryKey) || !holdsViewerAnswer(query)) return false;
-          const account = accountOfKey(query.queryKey);
-          return account === undefined || account !== revision;
-        },
-      })
-      .map((query) => query.queryHash),
-  );
+  // Phase 3: clean up account-specific queries via the shared reset helper.
   // The PRs the default account served follow it: their acting answers are
-  // read again, and their keys move to the revision they answer. So does a
-  // PR whose answer could not be read (a signed-out default answers 401).
-  // Before any wait, so a second quick change cannot skip it; a re-read in
-  // flight is joined, never cancelled (requests are waiting on it).
-  void rereadActingWhere((query) => ownsKey(query.queryKey));
-  await queryClient.cancelQueries({ predicate: (query) => obsoleteHashes.has(query.queryHash) });
-  if (getAccountRevision() !== revision) return;
-  queryClient.removeQueries({ predicate: (query) => obsoleteHashes.has(query.queryHash) });
-  void queryClient.invalidateQueries({
-    predicate: (query) =>
-      ownsKey(query.queryKey) &&
-      query.meta?.account === "github" &&
-      accountOfKey(query.queryKey) === revision,
+  // read again before any wait, so a second quick change cannot skip it; a
+  // re-read in flight is joined, never cancelled (requests are waiting on it).
+  const completed = await resetScopedViewerQueries({
+    ownsKey,
+    nextRevision: revision,
+    stillCurrent: () => getAccountRevision() === revision,
+    beforeCancel: () => {
+      void rereadActingWhere((query) => ownsKey(query.queryKey));
+    },
+    invalidateMode: "after-remove",
   });
+  if (!completed) return;
   dropQueuedIntents(owns);
   if (hadBoot) {
     void queryClient.fetchQuery({ ...bootQuery(), staleTime: 0 }).catch(() => {});
@@ -665,7 +651,10 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
           return false;
         }
       })();
-      if (proxied) return `/api/asset-proxy?url=${encodeURIComponent(url)}`;
+      if (proxied) {
+        const prParam = pr ? `&pr=${encodeURIComponent(prKey(pr))}` : "";
+        return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}`;
+      }
       if (/^https?:\/\//i.test(url)) return url;
       if (!pr) return url;
       // The raw route is snapshot-bound: before the session pin is known there

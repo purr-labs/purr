@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   createViewedSync,
-  hasPendingUnmark,
+  keepsLocalDecision,
   needsReconcile,
   pushViewedChanges,
   queueViewedChanges,
@@ -14,10 +14,20 @@ import {
 import type { ViewedPusher } from "../src/viewedSync.ts";
 import type { SyncStatusPayload } from "@purr/api-types";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import type { GitHub } from "../src/github.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { AccountChangedError } from "../src/account/account.ts";
+import type { ViewedSync } from "../src/viewedSync.ts";
+import type { StoredIdentity } from "../src/account/settings.ts";
+import { importViewedStates, syncViewed, type Session } from "../src/review.ts";
+import { readdirSync } from "node:fs";
+import { applyReviewWrite } from "../src/reviewWrites.ts";
+import { fileReviewedAt } from "../src/coverage.ts";
+import * as store from "../src/state.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+import { withLedger } from "./helpers/ledger.ts";
 
 /** Records every call; a set of `path`s configured to reject simulates gh failures. */
 const recordingPusher = (
@@ -663,11 +673,11 @@ void test("a stale episode that begins mid-reconcile survives the reconcile's su
   assert.equal(needsReconcile("o/r#1"), false, "the next refresh clears episode 2");
 });
 
-void test("hasPendingUnmark reports true for buffered, pending, and failed unmark intents", async (t) => {
+void test("keepsLocalDecision reports true for buffered, pending, and failed unmark intents", async (t) => {
   t.after(resetForTests);
   const head = headSource(SESSION_HEAD);
 
-  assert.equal(hasPendingUnmark("o/r#1", "a.ts"), false, "unknown PR reports false");
+  assert.equal(keepsLocalDecision("o/r#1", "a.ts"), false, "unknown PR reports false");
 
   // 1. Buffered unmark
   const { pusher, calls } = controllablePusher();
@@ -677,8 +687,8 @@ void test("hasPendingUnmark reports true for buffered, pending, and failed unmar
     push: pusher,
     debounceMs: 100,
   });
-  assert.equal(hasPendingUnmark("o/r#1", "a.ts"), true, "buffered unmark reports true");
-  assert.equal(hasPendingUnmark("o/r#1", "b.ts"), false, "unrelated path reports false");
+  assert.equal(keepsLocalDecision("o/r#1", "a.ts"), true, "buffered unmark reports true");
+  assert.equal(keepsLocalDecision("o/r#1", "b.ts"), false, "unrelated path reports false");
 
   // Buffered mark (not unmark)
   void queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], {
@@ -687,17 +697,17 @@ void test("hasPendingUnmark reports true for buffered, pending, and failed unmar
     push: pusher,
     debounceMs: 100,
   });
-  assert.equal(hasPendingUnmark("o/r#1", "b.ts"), false, "buffered mark reports false");
+  assert.equal(keepsLocalDecision("o/r#1", "b.ts"), false, "buffered mark reports false");
 
   // Let debounce expire and start dispatch
   await new Promise((resolve) => setTimeout(resolve, 120));
-  assert.equal(hasPendingUnmark("o/r#1", "a.ts"), true, "in-flight unmark reports true");
+  assert.equal(keepsLocalDecision("o/r#1", "a.ts"), true, "in-flight unmark reports true");
 
   // Settle with failure
   await pushViewedChanges("o/r#2", "PR_id", [{ path: "fail.ts", reviewed: false }], async () => {
     throw new Error("gh failed");
   });
-  assert.equal(hasPendingUnmark("o/r#2", "fail.ts"), true, "failed unmark retry reports true");
+  assert.equal(keepsLocalDecision("o/r#2", "fail.ts"), true, "failed unmark retry reports true");
 
   // Settle unmarkPromise to clean up
   for (const call of calls) call.resolve();
@@ -894,6 +904,22 @@ void test("a Viewed push queued while unconfirmed waits as pending and is sent a
   assert.equal(markRequestsOf(gh).length, 1);
   assert.deepEqual(sync.syncStatus("o/r#1").pending, []);
   assert.deepEqual(sync.syncStatus("o/r#1").failed, []);
+});
+
+void test("a push waiting for confirmation when its PR is forgotten is not sent once confirmed", async (t) => {
+  const gh = unconfirmedWithB(t);
+  await gh.account.ready;
+  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  t.after(() => sync.stop());
+
+  const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(sync.syncStatus("o/r#1").pending, ["a.ts"], "the push waits for confirmation");
+
+  sync.forget("o/r#1");
+  await gh.account.confirm("U_octocat");
+  await pushed.catch(() => {});
+  assert.equal(markRequestsOf(gh).length, 0, "a forgotten PR's push stays dropped");
 });
 
 void test("pushes an identity change drops leave their PR owing a reconciliation, not an upstream-change notice", async (t) => {
@@ -1247,4 +1273,486 @@ void test("forget drops one PR's pushes only", async (t) => {
     "PR 1 sent nothing after the in-flight push; PR 2 sent everything",
   );
   assert.deepEqual(sync.syncStatus("o/r#2").pending, []);
+});
+
+const reviewedFile = (session: Session) => fileReviewedAt(session, undefined, "file.txt", "shown");
+
+const settleTick = () => new Promise((r) => setTimeout(r, 30));
+
+/** Checks or unchecks the file through the ledger, at the session's head. */
+const writeReviewed = (session: Session, reviewed: boolean) =>
+  applyReviewWrite(session, {
+    scope: "head",
+    expectedHead: session.head,
+    mode: "shown",
+    changes: [],
+    files: [{ path: "file.txt", reviewed }],
+  });
+
+/**
+ * A PR with one file, reviewed through the real ledger and disk state, and a fake GitHub
+ * whose Viewed flags follow the mark/unmark mutations it receives.
+ */
+const restartFixture = async (
+  t: TestContext,
+  identities: StoredIdentity[],
+  activeUserId: string,
+  initiallyViewed = true,
+) => {
+  const prior = process.env.PURR_STATE_DIR;
+  const stateDir = tmpDir(t, "purr-viewed-owed-state-");
+  process.env.PURR_STATE_DIR = stateDir;
+  t.after(() => {
+    if (prior === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = prior;
+  });
+  const dir = initRepo(t, "purr-viewed-owed-repo-");
+  const base = commitFile(dir, "file.txt", "one\n", "base").oid;
+  const head = commitFile(dir, "file.txt", "one\ntwo\n", "head").oid;
+  const gh = fakeGitHub(t, {
+    settings: createInMemorySettingsStore({ mode: { source: "gh" }, activeUserId, identities }),
+  });
+  await gh.account.ready;
+  const remote = { viewed: initiallyViewed };
+  gh.respondAlways("viewerViewedState", () =>
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [
+                { path: "file.txt", viewerViewedState: remote.viewed ? "VIEWED" : "UNVIEWED" },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondAlways("UnmarkFileAsViewedInput!", () => {
+    remote.viewed = false;
+    return "{}";
+  });
+  gh.respondAlways("$input: MarkFileAsViewedInput!", () => {
+    remote.viewed = true;
+    return "{}";
+  });
+  /** GitHub's current head, as the poller would report it. */
+  const github = { head };
+  const make = (sync: ViewedSync, at = head, state = store.load("o/r", 1)): Session => ({
+    repo: "o/r",
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the fields the import reads
+    pr: { id: "PR_1", number: 1, commits: [], headRefOid: at } as unknown as Session["pr"],
+    base,
+    head: at,
+    dir,
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+    owner: { scope: gh.scope, account: gh.account },
+    account: gh.account,
+    deps: {
+      github: gh.github,
+      connectivity: gh.connectivity,
+      viewedSync: sync,
+      scope: gh.scope,
+      youLogins: () => undefined,
+      currentHeadOid: async () => github.head,
+    },
+  });
+  const sent = (login: string, mutation: "MarkFileAsViewedInput!" | "UnmarkFileAsViewedInput!") =>
+    gh
+      .requestsAs(login)
+      .filter((r) =>
+        JSON.stringify(r.body).includes(
+          mutation === "MarkFileAsViewedInput!" ? `$input: ${mutation}` : mutation,
+        ),
+      ).length;
+  const unmarks = (login: string) => sent(login, "UnmarkFileAsViewedInput!");
+  const marks = (login: string) => sent(login, "MarkFileAsViewedInput!");
+  const records = (): string[] =>
+    readdirSync(stateDir, { recursive: true })
+      .map(String)
+      .filter((name) => name.endsWith(".viewed.json"));
+  /** Imports GitHub's flag, then unchecks the file while its push cannot go out yet. */
+  const uncheckWhileDeferred = async (sync: ViewedSync): Promise<Session> => {
+    const session = make(sync);
+    await importViewedStates(session);
+    assert.equal(await reviewedFile(session), true);
+    await writeReviewed(session, false);
+    // The process ends before the push goes out: its pusher never answers.
+    void sync.pushViewedChanges(
+      "o/r#1",
+      "PR_1",
+      [{ path: "file.txt", reviewed: false }],
+      () => new Promise<void>(() => {}),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(sync.keepsLocalDecision("o/r#1", "file.txt"), true);
+    return session;
+  };
+  return {
+    gh,
+    dir,
+    head,
+    github,
+    remote,
+    make,
+    reviewed: reviewedFile,
+    unmarks,
+    marks,
+    records,
+    uncheckWhileDeferred,
+  };
+};
+
+const CLEAN: SyncStatusPayload = { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 };
+
+void test("an unmark waiting for confirmation survives a restart and is settled once, as its identity", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat", { confirmed: false })], "U_octocat");
+  const before = createViewedSync({ github: f.gh.github });
+  await f.uncheckWhileDeferred(before);
+
+  // A new process: the saved state and a fresh controller.
+  const after = createViewedSync({ github: f.gh.github });
+  t.after(() => after.resetForTests());
+  const restarted = f.make(after);
+  assert.equal(await f.reviewed(restarted), false, "the uncheck was saved");
+  await importViewedStates(restarted);
+
+  assert.equal(await f.reviewed(restarted), false, "GitHub's older Viewed flag does not undo it");
+  assert.deepEqual(after.syncStatus("o/r#1").pending, ["file.txt"]);
+  await settleTick();
+  assert.equal(f.unmarks("octocat"), 0, "nothing is sent before confirmation");
+
+  await f.gh.account.confirm("U_octocat");
+  await settleTick();
+  assert.equal(f.unmarks("octocat"), 1, "exactly one unmark, sent as the owing identity");
+  assert.deepEqual(after.syncStatus("o/r#1"), CLEAN);
+  assert.deepEqual(f.records(), [], "settled: the record is gone");
+
+  // A further restart owes nothing and sends nothing.
+  const again = createViewedSync({ github: f.gh.github });
+  t.after(() => again.resetForTests());
+  await importViewedStates(f.make(again));
+  await settleTick();
+  assert.deepEqual(again.syncStatus("o/r#1"), CLEAN);
+  assert.equal(f.unmarks("octocat"), 1);
+});
+
+/**
+ * After a restart owing the deferred uncheck: a session whose reads of GitHub's Viewed flags
+ * wait for `held`, so the settlement's comparison can be placed against the queue's pushes.
+ */
+const restartedWithHeldRead = async (
+  f: Awaited<ReturnType<typeof restartFixture>>,
+  t: TestContext,
+) => {
+  await f.uncheckWhileDeferred(createViewedSync({ github: f.gh.github }));
+  const held = Promise.withResolvers<void>();
+  const heldGithub: GitHub = {
+    ...f.gh.github,
+    withLease: (lease) => {
+      const client = f.gh.github.withLease(lease);
+      return {
+        ...client,
+        viewedStates: async (...args) => {
+          await held.promise;
+          return client.viewedStates(...args);
+        },
+      };
+    },
+  };
+  const sync = createViewedSync({ github: f.gh.github });
+  t.after(() => sync.resetForTests());
+  const made = f.make(sync);
+  assert.ok(made.deps);
+  const session: Session = { ...made, deps: { ...made.deps, github: heldGithub } };
+  /** Checks the file again and queues its push; `pushed` settles once the push lands. */
+  const recheck = async () => {
+    await writeReviewed(session, true);
+    const pushed = sync.queueViewedChanges(
+      "o/r#1",
+      "PR_1",
+      [{ path: "file.txt", reviewed: true }],
+      {
+        sessionHeadOid: f.head,
+        fetchHeadOid: async () => f.github.head,
+        debounceMs: 0,
+      },
+    );
+    return { pushed };
+  };
+  return { sync, session, held, recheck };
+};
+
+void test("a recheck made while the restart's settlement waits for confirmation is what reaches GitHub", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat", { confirmed: false })], "U_octocat");
+  const { sync, session, held, recheck } = await restartedWithHeldRead(f, t);
+  await importViewedStates(session);
+  // The settlement of the owed uncheck now waits for the identity's confirmation.
+  await settleTick();
+  assert.equal(await f.reviewed(session), false);
+
+  // Before confirming, the reviewer checks the file again.
+  const { pushed } = await recheck();
+  await settleTick();
+  assert.equal(f.unmarks("octocat") + f.marks("octocat"), 0, "nothing is sent before confirmation");
+
+  await f.gh.account.confirm("U_octocat");
+  await pushed;
+  held.resolve();
+  await settleTick();
+  assert.equal(f.remote.viewed, true, "GitHub ends viewed, as the file reads locally");
+  assert.equal(await f.reviewed(session), true);
+  assert.equal(f.unmarks("octocat"), 0, "the superseded uncheck is never sent");
+  assert.deepEqual(sync.syncStatus("o/r#1"), CLEAN);
+  assert.deepEqual(f.records(), [], "settled: the record is gone");
+});
+
+void test("a recheck pushed while the settlement compares is never followed by the older uncheck", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat", { confirmed: false })], "U_octocat");
+  const { sync, session, held, recheck } = await restartedWithHeldRead(f, t);
+  await importViewedStates(session);
+  await settleTick();
+  await f.gh.account.confirm("U_octocat");
+  // The settlement has read the ledger (unreviewed) and waits on GitHub's flags.
+  await settleTick();
+  await (
+    await recheck()
+  ).pushed;
+  assert.equal(f.remote.viewed, true);
+
+  held.resolve();
+  await settleTick();
+  assert.equal(f.remote.viewed, true, "GitHub keeps the newer decision");
+  assert.equal(f.unmarks("octocat"), 0, "the older uncheck is not sent after it");
+  assert.equal(await f.reviewed(session), true);
+  assert.deepEqual(sync.syncStatus("o/r#1"), CLEAN);
+  assert.deepEqual(f.records(), []);
+});
+
+void test("a reconciliation leaves the protection of a path the queue decided meanwhile until that push lands", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat", { confirmed: false })], "U_octocat");
+  await f.uncheckWhileDeferred(createViewedSync({ github: f.gh.github }));
+  await f.gh.account.confirm("U_octocat");
+  const sync = createViewedSync({ github: f.gh.github });
+  t.after(() => sync.resetForTests());
+  sync.loadOwed("o/r#1");
+
+  const reconciled = Promise.withResolvers<{ skipped?: boolean }>();
+  const reconciling = sync.reconcileAfterRefresh("o/r#1", () => reconciled.promise);
+  // While it runs, the queue takes the path's decision; its push has not landed.
+  void sync.pushViewedChanges(
+    "o/r#1",
+    "PR_1",
+    [{ path: "file.txt", reviewed: false }],
+    () => new Promise<void>(() => {}),
+  );
+  reconciled.resolve({});
+  await reconciling;
+
+  assert.equal(f.records().length, 1, "the path stays protected on disk");
+  assert.equal(sync.keepsLocalDecision("o/r#1", "file.txt"), true);
+});
+
+void test("a mark owed at one head is not sent after the file changes upstream", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat", false);
+  const before = createViewedSync({ github: f.gh.github });
+  const old = f.make(before);
+  await writeReviewed(old, true);
+  await before.pushViewedChanges(
+    "o/r#1",
+    "PR_1",
+    [{ path: "file.txt", reviewed: true }],
+    async () => {
+      throw new Error("offline");
+    },
+  );
+  assert.deepEqual(before.syncStatus("o/r#1").failed, ["file.txt"]);
+
+  // While purr is closed, the author changes the file.
+  const newHead = commitFile(f.dir, "file.txt", "one\ntwo\nthree\n", "change").oid;
+  f.github.head = newHead;
+  const after = createViewedSync({ github: f.gh.github });
+  t.after(() => after.resetForTests());
+  const reopened = f.make(after, newHead);
+  assert.equal(await f.reviewed(reopened), false, "the new contents were never read");
+  await importViewedStates(reopened);
+  await settleTick();
+
+  assert.equal(f.marks("octocat"), 0, "the old mark is not sent for the new contents");
+  assert.equal(f.remote.viewed, false);
+  await importViewedStates(reopened);
+  assert.equal(await f.reviewed(reopened), false, "the file stays unreviewed");
+  assert.deepEqual(after.syncStatus("o/r#1"), CLEAN, "the reconciliation settled what was owed");
+  assert.deepEqual(f.records(), []);
+});
+
+void test("a session opened at an older head than GitHub's leaves the owed sync pending", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat", false);
+  const before = createViewedSync({ github: f.gh.github });
+  await writeReviewed(f.make(before), true);
+  await before.pushViewedChanges(
+    "o/r#1",
+    "PR_1",
+    [{ path: "file.txt", reviewed: true }],
+    async () => {
+      throw new Error("offline");
+    },
+  );
+  f.github.head = commitFile(f.dir, "file.txt", "one\ntwo\nthree\n", "change").oid;
+
+  // Restored at the old head (as from the session cache) while GitHub has moved on.
+  const after = createViewedSync({ github: f.gh.github });
+  t.after(() => after.resetForTests());
+  await importViewedStates(f.make(after, f.head));
+  await settleTick();
+
+  assert.equal(f.marks("octocat"), 0, "nothing is reconciled against a head GitHub left");
+  assert.deepEqual(after.syncStatus("o/r#1").pending, ["file.txt"]);
+  assert.equal(after.needsReconcile("o/r#1"), true, "the next refresh owes the sync");
+});
+
+void test("a recheck reconciled after a failed uncheck leaves nothing owed for a restart", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat");
+  const sync = createViewedSync({ github: f.gh.github });
+  t.after(() => sync.resetForTests());
+  const session = f.make(sync);
+  await importViewedStates(session);
+  assert.equal(await f.reviewed(session), true);
+  await writeReviewed(session, false);
+  await sync.pushViewedChanges(
+    "o/r#1",
+    "PR_1",
+    [{ path: "file.txt", reviewed: false }],
+    async () => {
+      throw new Error("offline");
+    },
+  );
+  assert.deepEqual(f.records().length, 1, "the failed uncheck is owed");
+
+  // The reviewer checks the file again; before its batch goes out an unrelated file changes
+  // upstream, so the batch is skipped and the next refresh reconciles.
+  await writeReviewed(session, true);
+  const newHead = commitFile(f.dir, "other.txt", "unrelated\n", "elsewhere").oid;
+  f.github.head = newHead;
+  await sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "file.txt", reviewed: true }], {
+    sessionHeadOid: f.head,
+    fetchHeadOid: async () => newHead,
+    debounceMs: 0,
+  });
+  const refreshed = f.make(sync, newHead);
+  assert.equal(await f.reviewed(refreshed), true);
+  await sync.reconcileAfterRefresh("o/r#1", () => syncViewed(refreshed));
+  assert.equal(sync.needsReconcile("o/r#1"), false);
+  assert.deepEqual(f.records(), [], "the reconciliation settled the owed sync");
+
+  const later = createViewedSync({ github: f.gh.github });
+  t.after(() => later.resetForTests());
+  await importViewedStates(f.make(later, newHead));
+  await settleTick();
+  assert.equal(f.unmarks("octocat"), 0, "the superseded uncheck is never sent");
+  assert.equal(await f.reviewed(f.make(later, newHead)), true);
+});
+
+void test("a push failing after its PR was forgotten records nothing for a restart", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat");
+  const sync = createViewedSync({ github: f.gh.github });
+  const session = f.make(sync);
+  await importViewedStates(session);
+  await writeReviewed(session, false);
+  const gate = Promise.withResolvers<void>();
+  let dispatched = false;
+  const inFlight = sync.pushViewedChanges(
+    "o/r#1",
+    "PR_1",
+    [{ path: "file.txt", reviewed: false }],
+    async () => {
+      dispatched = true;
+      await gate.promise;
+    },
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(dispatched, true);
+  sync.forget("o/r#1");
+  gate.reject(new Error("network lost"));
+  await inFlight;
+  assert.deepEqual(f.records(), [], "the late failure does not bring the push back");
+
+  const later = createViewedSync({ github: f.gh.github });
+  t.after(() => later.resetForTests());
+  await importViewedStates(f.make(later));
+  await settleTick();
+  assert.equal(f.unmarks("octocat"), 0, "nothing the rebind cancelled is sent");
+});
+
+void test("a sync owed by an identity no longer stored is dropped on restart; the uncheck stays", async (t) => {
+  const f = await restartFixture(
+    t,
+    [ghIdentity("octocat", { confirmed: false }), ghIdentity("hubot")],
+    "U_octocat",
+  );
+  const before = createViewedSync({ github: f.gh.github });
+  await f.uncheckWhileDeferred(before);
+  await f.gh.account.removeIdentity("U_octocat");
+
+  const after = createViewedSync({ github: f.gh.github });
+  t.after(() => after.resetForTests());
+  after.loadOwed("o/r#1");
+  assert.deepEqual(after.syncStatus("o/r#1").pending, [], "the dropped sync is not reported");
+  assert.equal(after.keepsLocalDecision("o/r#1", "file.txt"), false);
+  assert.equal(await f.reviewed(f.make(after)), false, "the local decision stays");
+  assert.deepEqual(f.records(), [], "the record no longer holds it");
+  assert.equal(
+    f.gh.requestsAs("hubot").filter((r) => JSON.stringify(r.body).includes("FileAsViewed")).length,
+    0,
+  );
+});
+
+void test("state written without an owed-sync record owes nothing", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat");
+  const sync = createViewedSync({ github: f.gh.github });
+  t.after(() => sync.resetForTests());
+  const session = f.make(sync, f.head, { collapsed: [], notes: [], marks: [], acks: [] });
+  await importViewedStates(session);
+  await settleTick();
+  assert.equal(await f.reviewed(session), true, "GitHub's Viewed flag imports as before");
+  assert.deepEqual(sync.syncStatus("o/r#1"), CLEAN);
+  assert.equal(sync.keepsLocalDecision("o/r#1", "file.txt"), false);
+  assert.equal(sync.needsReconcile("o/r#1"), false);
+});
+
+void test("a confirmed identity's successful push touches no owed-sync file", async (t) => {
+  const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat");
+  const accessed: string[] = [];
+  const sync = createViewedSync({
+    github: f.gh.github,
+    recordFiles: {
+      read: () => {
+        accessed.push("read");
+        return null;
+      },
+      write: (_file, record) => {
+        accessed.push(record ? "write" : "remove");
+      },
+    },
+  });
+  t.after(() => sync.resetForTests());
+  await sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "file.txt", reviewed: true }], {
+    sessionHeadOid: f.head,
+    fetchHeadOid: async () => f.head,
+    debounceMs: 0,
+    push: async () => {},
+  });
+  assert.deepEqual(accessed, [], "pushes that go out at once keep no record");
+  // A failed push is what records an owed sync.
+  await sync.pushViewedChanges(
+    "o/r#1",
+    "PR_1",
+    [{ path: "file.txt", reviewed: false }],
+    async () => {
+      throw new Error("offline");
+    },
+  );
+  assert.deepEqual(accessed, ["read", "write"]);
 });

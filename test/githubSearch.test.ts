@@ -53,7 +53,7 @@ const searchResponse = (
         pageInfo: { hasNextPage: endCursor !== null, endCursor },
         nodes,
       },
-      rateLimit: { cost: 1, remaining, resetAt: "2026-09-02T01:00:00Z" },
+      rateLimit: { cost: 1, remaining, resetAt: "2099-01-01T01:00:00Z" },
     },
   });
 
@@ -267,7 +267,7 @@ void test("searchPrs maps every field the two surfaces need from one response", 
   });
   assert.equal(total, 37, "issueCount is the FULL match count, not rows.length");
   assert.equal(cursor, undefined);
-  assert.deepEqual(rateLimit, { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" });
+  assert.deepEqual(rateLimit, { remaining: 4998, resetAt: "2099-01-01T01:00:00Z" });
   assert.deepEqual(rows, [
     {
       owner: "faux-org",
@@ -727,11 +727,11 @@ void test("a non-search graphql call reports its remaining budget to the meter",
     JSON.stringify({
       data: {
         viewer: { login: "octocat" },
-        rateLimit: { cost: 1, remaining: 1234, resetAt: "2026-09-02T03:00:00Z" },
+        rateLimit: { cost: 1, remaining: 1234, resetAt: "2099-01-01T03:00:00Z" },
       },
     }),
   );
-  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2099-01-01T03:00:00Z" });
 
   assert.equal(await gh.github.getViewerLogin(), "octocat");
   assert.equal(
@@ -749,7 +749,7 @@ void test("a 403 on ANY graphql call closes the bucket for every caller", async 
     body: { message: "API rate limit exceeded for user ID 1." },
   });
   gh.respond("(unused)", JSON.stringify({ resources: { graphql: { reset: 4102444800 } } }));
-  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2099-01-01T03:00:00Z" });
 
   // `getViewerLogin` swallows its own errors (null is its "don't know"), but the
   // meter must still have learned.
@@ -759,7 +759,7 @@ void test("a 403 on ANY graphql call closes the bucket for every caller", async 
     false,
     "a rate limit hit by a non-search call stops the searcher walking into it too",
   );
-  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2099-01-01T03:00:00Z" });
 });
 
 void test("the viewer lookup is gated: an exhausted bucket spends nothing on it", async (t) => {
@@ -771,7 +771,7 @@ void test("the viewer lookup is gated: an exhausted bucket spends nothing on it"
     "null is already this function's don't-know answer",
   );
   assert.equal(gh.requests().length, 0, "and no call was made to find out");
-  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2099-01-01T03:00:00Z" });
 });
 
 /* ------------------------------------------- the fake's own default-deny rule */
@@ -795,7 +795,7 @@ void test("a successful search teaches the process-wide meter what it spent", as
   // BEFORE the next search reads a number GitHub gave us for free.
   assert.deepEqual(gh.github.budget.snapshot("graphql"), {
     remaining: 4321,
-    resetAt: "2026-09-02T01:00:00Z",
+    resetAt: "2099-01-01T01:00:00Z",
     exhaustedUntil: null,
   });
 });

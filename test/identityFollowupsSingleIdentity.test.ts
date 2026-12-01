@@ -112,9 +112,9 @@ void test("one identity: GET /api/boot whose viewer login differs (getViewerLogi
   await assertQuiet(s, writes, events);
 });
 
-void test("one identity: GET acting has exactly the keys userId, login, revision, notice, choices", async (t) => {
+void test("one identity: GET acting has exactly the keys userId, login, label, color, revision, notice, choices", async (t) => {
   const s = await startSingleIdentity(t, "purr-followups-single-keys-");
-  const keys = ["choices", "login", "notice", "revision", "userId"];
+  const keys = ["choices", "color", "label", "login", "notice", "revision", "userId"];
   const plain = await getJson(`${s.pr}/acting`);
   assert.equal(plain.status, 200);
   assert.deepEqual(Object.keys(plain.body).toSorted(), keys);
@@ -141,6 +141,7 @@ const addHubotNeedingSignIn = async (s: SingleIdentity): Promise<void> => {
         source: "app",
         confirmed: true,
         addedAt: new Date(0).toISOString(),
+        color: "teal",
       },
     ],
   });
@@ -180,18 +181,19 @@ const keychainRefusedAnswers = async (s: SingleIdentity): Promise<string[]> => {
 
 const KEYCHAIN_MESSAGE =
   "The system keychain didn't let purr open your saved GitHub sign-in. Unlock it and choose Try again, or use GitHub CLI below, which doesn't need the keychain.";
-const authRefused = (identities: string): string =>
-  `GET auth → 200 {"state":"signed-out","reason":"keychain","error":${JSON.stringify(KEYCHAIN_MESSAGE)},"keychainRetry":true,"source":null,"host":"github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"identities":[${identities}],"confirmed":true} keychainReads=0`;
+const authRefused = (identities: string, you?: readonly string[]): string =>
+  `GET auth → 200 {"state":"signed-out","reason":"keychain","error":${JSON.stringify(KEYCHAIN_MESSAGE)},"keychainRetry":true,"source":null,"host":"github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"identities":[${identities}],"confirmed":true${you ? `,"anyCanAct":false` : ""}${you ? `,"you":${JSON.stringify(you)}` : ""}} keychainReads=0`;
 const OCTOCAT_NEEDS_SIGN_IN =
-  '{"userId":"U_octocat","login":"octocat","source":"app","status":"needs-sign-in","confirmed":true}';
-const HUBOT_AVAILABLE =
-  '{"userId":"U_hubot","login":"hubot","source":"app","status":"available","confirmed":true}';
+  '{"userId":"U_octocat","login":"octocat","source":"app","status":"needs-sign-in","confirmed":true,"color":"purple","label":null}';
+/** hubot's context was built and settled signed out: it needs sign-in. */
+const HUBOT_NEEDS_SIGN_IN =
+  '{"userId":"U_hubot","login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null}';
 const ACTING_OCTOCAT =
-  '{"userId":"U_octocat","login":"octocat","notice":null,"choices":[]} keychainReads=0';
+  '{"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[]} keychainReads=0';
 const SIGNED_OUT_401 =
   '401 {"error":"signed out","message":"signed out","code":"signed-out"} keychainReads=0';
-const keychainRefusedExpected = (identities: string): string[] => [
-  authRefused(identities),
+const keychainRefusedExpected = (identities: string, you?: readonly string[]): string[] => [
+  authRefused(identities, you),
   `GET acting → 200 ${ACTING_OCTOCAT}`,
   `GET acting named → 200 ${ACTING_OCTOCAT}`,
   `GET acting via → 200 ${ACTING_OCTOCAT}`,
@@ -212,7 +214,7 @@ void test("one identity, keychain refused at launch: today's signed-out keychain
 });
 
 void test("a second identity that needs sign-in: the same hold", async (t) => {
-  const keys = ["choices", "login", "notice", "revision", "userId"];
+  const keys = ["choices", "color", "label", "login", "notice", "revision", "userId"];
   // Signed in as octocat, with a differing viewer login: nothing is written or published.
   const quiet = await startSingleIdentity(t, "purr-followups-single-hubot-quiet-");
   await addHubotNeedingSignIn(quiet);
@@ -237,7 +239,10 @@ void test("a second identity that needs sign-in: the same hold", async (t) => {
   await refuseKeychain(refused);
   assert.deepEqual(
     await keychainRefusedAnswers(refused),
-    keychainRefusedExpected(`${OCTOCAT_NEEDS_SIGN_IN},${HUBOT_AVAILABLE}`),
+    keychainRefusedExpected(`${OCTOCAT_NEEDS_SIGN_IN},${HUBOT_NEEDS_SIGN_IN}`, [
+      "octocat",
+      "hubot",
+    ]),
   );
 });
 

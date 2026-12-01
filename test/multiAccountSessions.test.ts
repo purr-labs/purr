@@ -192,8 +192,8 @@ void test("a rebind restores the session from disk without a network rebuild", a
 /**
  * Starts a bound session's viewer refresh as hubot and holds its first read, moves only the
  * default generation, then asks again through `retrigger`: a refresh keyed on hubot's
- * generation is already in flight, so the retrigger joins it and hubot reads its last
- * review once.
+ * generation is already in flight, so the retrigger joins it. Answers how many times hubot
+ * read its last review.
  */
 const viewerRefreshesAfterDefaultMoves = async (
   t: TestContext,
@@ -232,7 +232,9 @@ void test("a bound session's viewer refresh is deduplicated on its identity's ge
   const onOpen = await viewerRefreshesAfterDefaultMoves(t, "purr-multi-dedupe-open-", async (s) => {
     assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   });
-  assert.equal(onOpen, 1, "one viewer refresh as hubot after an open");
+  // The switch also stores bob, so the "you" set changed: the joined read (begun with the old
+  // set) is followed by exactly one read with the new set, never one per retrigger.
+  assert.equal(onOpen, 2, "the joined viewer refresh as hubot, then one with the new you set");
 
   // The poller's hot tick asks again.
   const onHotTick = await viewerRefreshesAfterDefaultMoves(
@@ -243,7 +245,7 @@ void test("a bound session's viewer refresh is deduplicated on its identity's ge
       await pollerOf(s.server)?.pollNow(s.ref);
     },
   );
-  assert.equal(onHotTick, 1, "one viewer refresh as hubot after a hot tick");
+  assert.equal(onHotTick, 2, "the joined viewer refresh as hubot, then one with the new you set");
 });
 
 void test("the disk session cache of a removed identity's binding is deleted", async (t) => {
@@ -926,6 +928,39 @@ void test("the merge box of a bound session is read as its identity", async (t) 
       .filter((r) => queryOf(r).includes("viewerMergeHeadlineText"))
       .map((r) => r.login),
     [hubot.login],
+  );
+});
+
+void test("a merge read whose PR is rebound mid-read is refused, not read as the new identity", async (t) => {
+  const { pr, gh, ref, hook, head, server } = await start(t, "purr-multi-merge-rebound-");
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  gh.respondAlways("viewerMergeHeadlineText", boxJson(head.oid));
+  // The read's first step (the PR's merge records) is held while the PR is rebound.
+  const held = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  const viewsFor = server.mergeOps.viewsFor.bind(server.mergeOps);
+  server.mergeOps.viewsFor = async (key) => {
+    reached.resolve();
+    await held.promise;
+    return viewsFor(key);
+  };
+  const before = gh.requests().length;
+  const reading = fetch(`${pr}/merge`);
+  await reached.promise;
+  await hook.rebind(ref, { userId: hubot.userId });
+  held.resolve();
+
+  const res = await reading;
+  assert.equal(res.status, 409);
+  assert.equal((await jsonOf<{ code?: string }>(res)).code, "account-changed");
+  assert.deepEqual(
+    gh
+      .requests()
+      .slice(before)
+      .filter((r) => queryOf(r).includes("viewerMergeHeadlineText"))
+      .map((r) => r.login),
+    [],
+    "no box was read as hubot for octocat's request",
   );
 });
 

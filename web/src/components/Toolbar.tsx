@@ -61,7 +61,7 @@ import { IdentityChip } from "./IdentityChip.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { useActingLogin } from "../queries/auth.ts";
+import { useActingLogin, useSignInScreen } from "../queries/auth.ts";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
@@ -702,7 +702,8 @@ const handleOpenLayer = (
 export interface ToolbarProps {}
 
 export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
-  const session = useSession().data;
+  const sessionQuery = useSession();
+  const session = sessionQuery.data;
   const checkAnnotations = useCheckAnnotations("head").data;
   const review = useReview().data;
   const status = useStatus().data;
@@ -777,6 +778,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const boot = useBoot(false).data;
   const auth = useAuth().data;
   const actingLogin = useActingLogin(activeRef);
+  const signInScreen = useSignInScreen(auth, sessionQuery.error);
   const host =
     (activeRef && "host" in activeRef && typeof activeRef.host === "string"
       ? activeRef.host
@@ -889,7 +891,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const macNoDrag = isMacDesktopShell() ? { "data-tauri-drag-region": "false" } : {};
   const segStyles = tbSegRecipe();
 
-  if (auth?.state === "signed-out") {
+  if (signInScreen) {
     return (
       <header className={toolbarClass} data-toolbar="" {...macDragToolbar} aria-label="Toolbar">
         <div data-lead="" className={leadRecipe({ browse: true })} />

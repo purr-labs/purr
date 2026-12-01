@@ -104,6 +104,10 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
     "POST /api/auth/identities/load",
     "loads a stored identity's context (one credential read, Load on the browse list); writes nothing on any PR",
   ],
+  [
+    "POST /api/auth/identities/profile",
+    "updates a stored identity's local display label and color; touches no PR or GitHub state",
+  ],
   ["POST /api/auth/confirm", "confirms the active identity's source; touches no PR state"],
 ];
 

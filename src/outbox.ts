@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -25,7 +26,13 @@ import { join, resolve } from "node:path";
 import { storageRoot, stateDir } from "./hostStorage.ts";
 import { isNetworkError } from "./connectivity.ts";
 import type { PrTarget } from "./github.ts";
-import { isSamePrincipal, type Principal } from "./account/account.ts";
+import {
+  AccountChangedError,
+  SignedOutError,
+  isSamePrincipal,
+  type Principal,
+} from "./account/account.ts";
+import { AccountNotWritableError } from "./githubTransport.ts";
 import type { SignedInSet } from "./identityContexts.ts";
 import type {
   CommentMode,
@@ -153,8 +160,10 @@ export const saveOutbox = (outbox: Outbox, store: string = stateDir()): void => 
     rmSync(path, { force: true });
     return;
   }
-  mkdirSync(store, { recursive: true });
-  writeFileSync(path, JSON.stringify(outbox, null, 2));
+  mkdirSync(store, { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(outbox, null, 2), { mode: 0o600 });
+  renameSync(tmp, path);
 };
 
 /**
@@ -262,17 +271,26 @@ export const addEntry = (
   return stored;
 };
 
-/** Removes one entry by its outbox id. Returns whether it existed. */
+/** Removes one entry by its outbox id. When `currentPrincipal` is given, refuses another owner's entry. */
 export const removeEntry = (
   repo: string,
   number: number,
   entryId: string,
   store: string = stateDir(),
+  currentPrincipal?: Principal | null,
 ): boolean => {
   const outbox = loadOutbox(repo, number, store);
   if (!outbox) return false;
   const index = outbox.entries.findIndex((entry) => entry.id === entryId);
   if (index === -1) return false;
+  const entry = outbox.entries[index]!;
+  if (
+    currentPrincipal !== undefined &&
+    entry.owner &&
+    (!currentPrincipal || !isOwnedBy(entry, currentPrincipal))
+  ) {
+    return false;
+  }
   outbox.entries.splice(index, 1);
   saveOutbox(outbox, store);
   return true;
@@ -283,6 +301,8 @@ export const removeEntry = (
  * comment IS an outbox write, no GitHub round-trip involved. A body edit
  * also clears any previous `syncError`: the failure belonged to the old
  * body, and the edited entry deserves a fresh replay attempt.
+ * When `currentPrincipal` is given, refuses another owner's entry so one
+ * identity cannot rewrite text that will post as another.
  */
 export const updateEntryBody = (
   repo: string,
@@ -290,10 +310,18 @@ export const updateEntryBody = (
   entryId: string,
   body: string,
   store: string = stateDir(),
+  currentPrincipal?: Principal | null,
 ): boolean => {
   const outbox = loadOutbox(repo, number, store);
   const entry = outbox?.entries.find((candidate) => candidate.id === entryId);
   if (!outbox || !entry) return false;
+  if (
+    currentPrincipal !== undefined &&
+    entry.owner &&
+    (!currentPrincipal || !isOwnedBy(entry, currentPrincipal))
+  ) {
+    return false;
+  }
   if (entry.kind === "comment") entry.comment.body = body;
   else entry.body = body;
   delete entry.syncError;
@@ -312,20 +340,23 @@ const syntheticComment = (
   body: string,
   pending: boolean,
   ownerLogin?: string,
-): ReviewCommentPayload => ({
-  id: toLocalId(entry.id),
-  databaseId: null,
-  body,
-  createdAt: entry.createdAt,
-  pending,
-  viewerCanUpdate: true,
-  viewerCanDelete: true,
-  url: null,
-  reactions: [],
-  local: true,
-  ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
-  ...(ownerLogin === undefined ? {} : { ownerLogin }),
-});
+): ReviewCommentPayload => {
+  const canEdit = ownerLogin === undefined;
+  return {
+    id: toLocalId(entry.id),
+    databaseId: null,
+    body,
+    createdAt: entry.createdAt,
+    pending,
+    viewerCanUpdate: canEdit,
+    viewerCanDelete: canEdit,
+    url: null,
+    reactions: [],
+    local: true,
+    ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
+    ...(ownerLogin === undefined ? {} : { ownerLogin }),
+  };
+};
 
 const syntheticThread = (
   entry: OutboxEntry & { kind: "comment" },
@@ -388,19 +419,22 @@ const syntheticThread = (
 const syntheticConversation = (
   entry: OutboxEntry & { kind: "conversation" },
   ownerLogin?: string,
-): ConversationCommentPayload => ({
-  id: toLocalId(entry.id),
-  databaseId: null,
-  body: entry.body,
-  createdAt: entry.createdAt,
-  viewerCanUpdate: true,
-  viewerCanDelete: true,
-  url: null,
-  reactions: [],
-  local: true,
-  ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
-  ...(ownerLogin === undefined ? {} : { ownerLogin }),
-});
+): ConversationCommentPayload => {
+  const canEdit = ownerLogin === undefined;
+  return {
+    id: toLocalId(entry.id),
+    databaseId: null,
+    body: entry.body,
+    createdAt: entry.createdAt,
+    viewerCanUpdate: canEdit,
+    viewerCanDelete: canEdit,
+    url: null,
+    reactions: [],
+    local: true,
+    ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
+    ...(ownerLogin === undefined ? {} : { ownerLogin }),
+  };
+};
 
 /**
  * Groups the entries held for the review payload: legacy entries with no owner, and entries
@@ -540,6 +574,8 @@ export interface ReplayDeps {
    * Best-effort; never fails the replay.
    */
   onReviewPublished?: (repo: string, number: number) => Promise<void>;
+  /** Called after one PR's outbox finishes syncing >= 1 entries so open sessions refresh. */
+  onPrSynced?: (repo: string, number: number, synced: number) => void;
 }
 
 const failureText = (error: unknown): string =>
@@ -648,23 +684,38 @@ export const replayOutbox = async (
 
   // `removeEntry`/`saveOutbox` below work on fresh disk loads, never on this
   // array — iterating it directly is safe.
-  for (const entry of entriesToReplay) {
-    try {
-      await dispatchEntry(outbox, entry, deps);
-      removeEntry(outbox.repo, outbox.number, entry.id, store);
-      outcome.synced += 1;
-    } catch (error) {
-      if (isNetworkError(error)) {
-        outcome.aborted = true;
-        return outcome;
+  try {
+    for (const entry of entriesToReplay) {
+      const sentBody = entry.kind === "comment" ? entry.comment.body : entry.body;
+      try {
+        await dispatchEntry(outbox, entry, deps);
+        removeEntry(outbox.repo, outbox.number, entry.id, store);
+        outcome.synced += 1;
+      } catch (error) {
+        if (
+          isNetworkError(error) ||
+          error instanceof AccountChangedError ||
+          error instanceof SignedOutError ||
+          error instanceof AccountNotWritableError
+        ) {
+          outcome.aborted = true;
+          return outcome;
+        }
+        const stored = loadOutbox(outbox.repo, outbox.number, store);
+        const kept = stored?.entries.find((candidate) => candidate.id === entry.id);
+        if (stored && kept) {
+          const keptBody = kept.kind === "comment" ? kept.comment.body : kept.body;
+          if (keptBody === sentBody) {
+            kept.syncError = failureText(error);
+            saveOutbox(stored, store);
+          }
+        }
+        outcome.failed += 1;
       }
-      const stored = loadOutbox(outbox.repo, outbox.number, store);
-      const kept = stored?.entries.find((candidate) => candidate.id === entry.id);
-      if (stored && kept) {
-        kept.syncError = failureText(error);
-        saveOutbox(stored, store);
-      }
-      outcome.failed += 1;
+    }
+  } finally {
+    if (outcome.synced > 0) {
+      deps.onPrSynced?.(outbox.repo, outbox.number, outcome.synced);
     }
   }
   return outcome;

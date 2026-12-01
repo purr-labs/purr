@@ -69,7 +69,39 @@ export {
 export const createPoller = (deps: PollerDeps): Poller => {
   const acct = deps.account;
   // Each PR's gates are its own serving account's (spec §5): signed out skips it this tick.
-  const accountOf = deps.accountOf ?? ((): Account | undefined => acct);
+  const resolveAccountOf = deps.accountOf ?? ((): Account | undefined => acct);
+  /**
+   * Each pinned account's change resets the records of the PRs it serves, as the default's
+   * does: registered when the account first serves a PR met here, released with the poller.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: pinned accounts with their scoped reset's release
+  const scopedAccounts = new Map<Account, () => void>();
+  const accountOf = (ref: PrRef): Account | null | undefined => {
+    const account = resolveAccountOf(ref);
+    if (
+      account &&
+      account !== acct &&
+      deps.ownedAtPinnedReset !== undefined &&
+      !scopedAccounts.has(account) &&
+      !stopped
+    ) {
+      const ownedAtPinnedReset = deps.ownedAtPinnedReset;
+      scopedAccounts.set(
+        account,
+        account.registerScoped({
+          name: "poller-records",
+          reset: () => {
+            cleanupAccountState(
+              new AccountChangedError("account changed"),
+              ownedAtPinnedReset(account),
+            );
+            identityTierMgr.rearmSchedule();
+          },
+        }),
+      );
+    }
+    return account;
+  };
   const budgetOf = deps.budgetOf ?? (() => deps.budget);
   /**
    * Accounts besides the default whose change re-arms the identity schedule. Met lazily, when
@@ -866,6 +898,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
     stop: () => {
       stopped = true;
       unregisterScoped?.();
+      for (const release of scopedAccounts.values()) release();
+      scopedAccounts.clear();
       unbindAccountChange?.();
       for (const unwatch of watchedAccounts.values()) unwatch();
       watchedAccounts.clear();

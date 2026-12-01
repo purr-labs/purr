@@ -593,13 +593,28 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
         for (const key of tierAttempts.keys()) if (owns(key)) tierAttempts.delete(key);
         for (const key of invalidatedAt.keys()) if (owns(key)) invalidatedAt.delete(key);
         if (cancelOwned) {
-          // Only a batch whose every PR is selected: one with an unselected PR (rebound to
-          // another identity after it was planned) still reads that PR, and an `ensure`
-          // joined to it must resolve; its selected PRs drop by their own handles.
+          // Cancel any batch whose still-active (non-forgotten) PRs are all selected: a batch
+          // that started with `[A, B]` where `A` was already forgotten (`identityFlights.get(A)`
+          // removed) still cancels when `B`'s identity resets; one with a remaining unselected PR
+          // stays running for that PR. Check multi-PR batch keys first because single-ref entries
+          // carry wrapper flights whose `cancel` is a no-op; the batch entry holds the real cancel.
           for (const [key, flight] of identityFlights) {
-            if (!key.split(",").every(owns)) continue;
+            if (!key.includes(",")) continue;
+            const refs = key.split(",");
+            const remaining = refs.filter(
+              (r) => identityFlights.get(r)?.promise === flight.promise,
+            );
+            if (remaining.length === 0 ? !refs.every(owns) : !remaining.every(owns)) continue;
             flight.cancel(err);
             identityFlights.delete(key);
+            for (const r of remaining) identityFlights.delete(r);
+            forgottenFlights.delete(flight);
+          }
+          for (const [key, flight] of identityFlights) {
+            if (key.includes(",") || !owns(key)) continue;
+            flight.cancel(err);
+            identityFlights.delete(key);
+            forgottenFlights.delete(flight);
           }
         }
         // A batch's flight is keyed by its refs joined, and each ref's entry joins it. Only the

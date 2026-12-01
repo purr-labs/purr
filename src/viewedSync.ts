@@ -27,6 +27,10 @@ import {
   type Principal,
 } from "./account/account.ts";
 import { withWriteLease } from "./writeLease.ts";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { storageRoot } from "./hostStorage.ts";
 
 /** One file's desired Viewed state, pushed because its head-status flipped. */
 export interface ViewedChange {
@@ -108,7 +112,94 @@ interface PrSyncState {
   owedTo: Principal | null;
   /** Set by `forget`: the PR's chains stop at their next turn instead of pushing again. */
   forgotten: boolean;
+  /** The PR key this state belongs to, for its owed-sync record. */
+  key: string;
+  /**
+   * The PR's owed-sync record as last read or written here: its owner and, per protected
+   * path, the sequence number of the latest time it was protected (in memory only, so a
+   * reconciliation retires just the protections that predate it). Null: nothing owed.
+   */
+  record: { owner: string; paths: Map<string, number> } | null;
+  /** Whether the record has been read from disk into this state yet. */
+  recordLoaded: boolean;
+  /** path -> the `intentSeq` of the queue's latest decision for it (buffered or enqueued). */
+  decidedAt: Map<string, number>;
 }
+
+/**
+ * A PR's owed Viewed sync, kept next to its state file (`owner__repo__N.viewed.json`) so a
+ * restart remembers it: which stored identity owes GitHub a sync for the PR, and which
+ * paths' local reviewed state GitHub's Viewed flags must not overwrite until that sync has
+ * happened. It holds no intended state and no head: what is sent is always decided from the
+ * ledger at the current head, by the PR's reconciliation (`syncViewed`), never from here.
+ *
+ * Written only when a push waits (the identity cannot write yet) or fails; a confirmed
+ * online identity whose pushes go out at once never touches it. A missing file (state from
+ * before this record existed, or nothing owed) owes nothing. The name does not match
+ * `state.SESSION_FILE`, so the session scan ignores it.
+ *
+ * Ownership: the controller serving the PR is the only writer of the PR's record; every
+ * write or removal happens synchronously from that controller's live state for the PR, and
+ * one made after an await first checks that state is still current (not forgotten, not
+ * replaced by an account change). Separate processes are not coordinated.
+ */
+export interface OwedRecord {
+  owner: string;
+  paths: string[];
+}
+
+/** Where owed-sync records are read and written; injectable so tests can see every access. */
+export interface OwedRecordFiles {
+  read: (file: string) => OwedRecord | null;
+  /** Replaces the whole record; null (or no paths) removes it. */
+  write: (file: string, record: OwedRecord | null) => void;
+}
+
+const owedFileFor = (key: string, host: string): string =>
+  join(storageRoot("state", host), `${key.replace("/", "__").replace("#", "__")}.viewed.json`);
+
+/** What the file holds; a missing, unreadable or unknown-format file owes nothing. */
+const readRecord = (file: string): OwedRecord | null => {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("version" in parsed) ||
+      parsed.version !== 2 ||
+      !("owner" in parsed) ||
+      typeof parsed.owner !== "string" ||
+      !("paths" in parsed) ||
+      !Array.isArray(parsed.paths)
+    ) {
+      return null;
+    }
+    const paths = parsed.paths.filter((path): path is string => typeof path === "string");
+    return paths.length > 0 ? { owner: parsed.owner, paths } : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Writes the whole record: a temp file renamed over it, or removed when nothing is owed. */
+const writeRecord = (file: string, record: OwedRecord | null): void => {
+  if (record === null || record.paths.length === 0) {
+    rmSync(file, { force: true });
+    return;
+  }
+  const dir = join(file, "..");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify({ version: 2, ...record }, null, 2), { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+};
+
+const diskRecordFiles: OwedRecordFiles = { read: readRecord, write: writeRecord };
 
 const CONCURRENCY = 3;
 
@@ -143,6 +234,7 @@ export interface ViewedSyncOptions {
   github?: GitHub;
   account?: Account;
   scope?: DisposerScope;
+  recordFiles?: OwedRecordFiles;
 }
 
 const isStale = (state: PrSyncState): boolean => state.staleEpoch > state.reconciledEpoch;
@@ -166,6 +258,7 @@ const owedOnSwitch = (state: PrSyncState, next: Principal): boolean => {
 
 export const createViewedSync = (options: ViewedSyncOptions = {}) => {
   const account = options.account ?? options.github?.account;
+  const files = options.recordFiles ?? diskRecordFiles;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: viewed sync state by PR key
   const statesByKey = new Map<string, PrSyncState>();
 
@@ -194,11 +287,151 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         reconciling: false,
         owedTo: null,
         forgotten: false,
+        key,
+        record: null,
+        recordLoaded: false,
+        decidedAt: new Map(),
       };
       statesByKey.set(key, state);
     }
     return state;
   };
+
+  /** The stored identity this controller writes as. */
+  const ownUserId = (): string | null =>
+    account?.storedUserId() ?? currentOrLastKnownPrincipal()?.userId ?? null;
+
+  /** False once `state` was forgotten or replaced (an account change): it writes nothing more. */
+  const isCurrent = (state: PrSyncState): boolean =>
+    !state.forgotten && statesByKey.get(state.key) === state;
+
+  let protectSeq = 0;
+  /** Orders the queue's decisions, so a reconciliation can tell those made after it began. */
+  let intentSeq = 0;
+
+  const decide = (state: PrSyncState, path: string): void => {
+    intentSeq += 1;
+    state.decidedAt.set(path, intentSeq);
+  };
+
+  /**
+   * From now on, whether the queue owns `path`'s decision for `key`: it holds one not yet
+   * settled (buffered, verifying its head, or being pushed) or took one since this call. A
+   * reconciliation leaves such a path to the queue, which sends the ledger's latest state, so
+   * one path never gets two contradicting decisions.
+   */
+  const queueDecides = (key: string): ((path: string) => boolean) => {
+    const since = intentSeq;
+    return (path) => {
+      const state = statesByKey.get(key);
+      if (!state) return false;
+      return (
+        state.buffered.has(path) ||
+        state.pending.has(path) ||
+        (state.decidedAt.get(path) ?? 0) > since
+      );
+    };
+  };
+
+  const recordFile = (key: string): string | null =>
+    account ? owedFileFor(key, account.host().host) : null;
+
+  /**
+   * Reads the PR's record into `state` once. A record owed by an identity no longer stored is
+   * removed: nobody can sync it, and the local decision simply stands.
+   */
+  const loadRecord = (state: PrSyncState): void => {
+    if (state.recordLoaded) return;
+    state.recordLoaded = true;
+    const file = recordFile(state.key);
+    if (!file) return;
+    const read = files.read(file);
+    if (!read) return;
+    if (!account?.identities().some((identity) => identity.userId === read.owner)) {
+      try {
+        files.write(file, null);
+      } catch {
+        // Best effort: the next load tries again
+      }
+      return;
+    }
+    state.record = { owner: read.owner, paths: new Map(read.paths.map((path) => [path, 0])) };
+  };
+
+  /** Writes `state`'s record as it is in memory. Best effort: a failed write keeps memory. */
+  const persistRecord = (state: PrSyncState): void => {
+    const file = recordFile(state.key);
+    if (!file) return;
+    const record = state.record;
+    try {
+      files.write(
+        file,
+        record && record.paths.size > 0
+          ? { owner: record.owner, paths: [...record.paths.keys()] }
+          : null,
+      );
+    } catch {
+      // Best effort
+    }
+  };
+
+  /**
+   * `path`'s push could not go out now (it waits, or failed): `principal` owes GitHub a sync
+   * for the PR, and an import leaves the path's local state alone until it happens. A
+   * record owed by another identity is replaced: the PR now syncs as this one.
+   */
+  const protect = (state: PrSyncState, path: string, principal: Principal | null): void => {
+    if (!account || principal === null || !isCurrent(state)) return;
+    if (!account.identities().some((identity) => identity.userId === principal.userId)) return;
+    loadRecord(state);
+    protectSeq += 1;
+    if (state.record?.owner === principal.userId) {
+      const had = state.record.paths.has(path);
+      state.record.paths.set(path, protectSeq);
+      if (had) return;
+    } else {
+      state.record = { owner: principal.userId, paths: new Map([[path, protectSeq]]) };
+    }
+    persistRecord(state);
+  };
+
+  /** `path`'s latest intent reached GitHub as `principal`: its protection is no longer owed. */
+  const settlePath = (state: PrSyncState, path: string, principal: Principal | null): void => {
+    const record = state.record;
+    if (!record?.paths.has(path) || !isCurrent(state)) return;
+    if (principal !== null && record.owner !== principal.userId) return;
+    record.paths.delete(path);
+    if (record.paths.size === 0) state.record = null;
+    persistRecord(state);
+  };
+
+  /**
+   * A push skipped because the account is now signed in as another identity drops the sync
+   * its owner owed here, on disk too (the switch rule). Skipped for another reason (signed
+   * out, stopped), it stays owed.
+   */
+  const dropIfSwitched = (state: PrSyncState, owner: Principal | null): void => {
+    const st = account?.state();
+    if (owner === null || st?.kind !== "signed-in" || isSamePrincipal(st.principal, owner)) return;
+    if (state.record?.owner !== owner.userId || !isCurrent(state)) return;
+    state.record = null;
+    persistRecord(state);
+  };
+
+  /** The PR's record names this controller's identity as the one owing a sync. */
+  const ownsRecord = (state: PrSyncState): boolean =>
+    state.record !== null && state.record.owner === ownUserId();
+
+  /**
+   * The record owes a reconciliation: it is this identity's, and a protected path has no live
+   * push of its own (a live push settles its path when it lands).
+   */
+  const owesRecordSync = (state: PrSyncState): boolean =>
+    ownsRecord(state) && [...state.record!.paths.keys()].some((path) => !state.pending.has(path));
+
+  /** True when a push asked for now would wait (unverified, or the source unconfirmed). */
+  const wouldDefer = (): boolean =>
+    account !== undefined && !(account.canWrite() && account.confirmed());
 
   let slotGen = 0;
   let activePushes = 0;
@@ -248,19 +481,23 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       try {
         if (account && options.github) {
           const ok = await withWriteLease(account, options.github, intentPrincipal, async (gh) => {
+            // The lease may have waited (for confirmation, say) past a `forget`: a dropped
+            // PR's push stays dropped.
+            if (state.forgotten) return false;
             const pusher = push === defaultPusher ? gh.setViewed : push;
             await pusher(pullRequestId, path, intent);
             return true;
           });
           if (!ok) {
             state.pending.delete(path);
+            dropIfSwitched(state, intentPrincipal);
             return;
           }
         } else if (account) {
           if (account.state().kind === "unverified") {
             await account.whenWritable();
           }
-          if (!account.canWrite()) {
+          if (state.forgotten || !account.canWrite()) {
             state.pending.delete(path);
             return;
           }
@@ -268,6 +505,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
           const currentPrincipal = cur.kind === "signed-in" ? cur.principal : null;
           if (intentPrincipal !== null && !isSamePrincipal(intentPrincipal, currentPrincipal)) {
             state.pending.delete(path);
+            dropIfSwitched(state, intentPrincipal);
             return;
           }
           await push(pullRequestId, path, intent);
@@ -277,6 +515,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         if (pathState.generation === generation) {
           state.failed.delete(path);
           pathState.confirmed = intent;
+          settlePath(state, path, intentPrincipal);
         }
       } catch (err: unknown) {
         if (err instanceof AccountChangedError || (account && !account.canWrite())) {
@@ -285,6 +524,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         }
         if (pathState.generation === generation && state.staleEpoch === epoch) {
           state.failed.set(path, intent);
+          protect(state, path, intentPrincipal);
         }
       } finally {
         releaseSlot(slot);
@@ -305,6 +545,10 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     principal: Principal | null = currentOrLastKnownPrincipal(),
   ): Promise<void> => {
     const existing = state.paths.get(path);
+    decide(state, path);
+    // A push that will wait is recorded first: a restart before it is sent must not let
+    // GitHub's older Viewed flag overwrite the reviewer's decision.
+    if (wouldDefer()) protect(state, path, principal);
     if (existing) {
       existing.generation += 1;
       existing.latest = reviewed;
@@ -425,6 +669,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         }
       }
       state.buffered.set(path, { reviewed, principal });
+      decide(state, path);
     }
     state.batchOptions = opts;
     if (!state.batchDone) {
@@ -448,7 +693,13 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     const state = statesByKey.get(key);
     return state
       ? {
-          pending: [...new Set([...state.pending, ...state.buffered.keys()])],
+          pending: [
+            ...new Set([
+              ...state.pending,
+              ...state.buffered.keys(),
+              ...[...(state.record?.paths.keys() ?? [])].filter((path) => !state.failed.has(path)),
+            ]),
+          ],
           failed: [...state.failed.keys()],
           staleSkipped: isStale(state),
           staleEpoch: state.staleEpoch,
@@ -458,16 +709,27 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
 
   const needsReconcile = (key: string): boolean => {
     const state = statesByKey.get(key);
-    return state ? owesReconcile(state) : false;
+    return state ? owesReconcile(state) || owesRecordSync(state) : false;
   };
 
-  const hasPendingUnmark = (key: string, path: string): boolean => {
+  /**
+   * Whether an import of GitHub's Viewed flags must leave `path`'s local state alone: an
+   * unmark not yet on GitHub, or a path the PR's owed-sync record protects.
+   */
+  const keepsLocalDecision = (key: string, path: string): boolean => {
     const state = statesByKey.get(key);
     if (!state) return false;
     if (state.buffered.get(path)?.reviewed === false) return true;
     if (state.failed.get(path) === false) return true;
     if (state.pending.has(path) && state.paths.get(path)?.latest === false) return true;
+    if (state.record?.paths.has(path)) return true;
     return false;
+  };
+
+  /** Reads `key`'s owed-sync record, before anything imports GitHub's Viewed flags for it. */
+  const loadOwed = (key: string): void => {
+    if (!account) return;
+    loadRecord(stateFor(key));
   };
 
   /** `reconcile` answering `skipped` sent nothing (no writable lease), so everything stays owed. */
@@ -476,8 +738,13 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     reconcile: () => Promise<{ skipped?: boolean } | void>,
   ): Promise<void> => {
     const state = statesByKey.get(key);
-    if (!state || !owesReconcile(state) || state.reconciling) return;
+    if (!state || !(owesReconcile(state) || owesRecordSync(state)) || state.reconciling) return;
     const epoch = state.staleEpoch;
+    // The protections this reconciliation settles: one added or renewed while it runs stays.
+    const owner = ownsRecord(state) ? state.record!.owner : null;
+    const settles = new Map(owner !== null ? state.record!.paths : []);
+    // A path the queue decides meanwhile is left to it, so its protection stays until it lands.
+    const leftToQueue = queueDecides(key);
     state.reconciling = true;
     try {
       const result = await reconcile();
@@ -485,12 +752,45 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         state.reconciledEpoch = Math.max(state.reconciledEpoch, epoch);
         // Only `stop()` sets it, on a fresh state, so no newer drop can be lost here.
         state.owedTo = null;
+        const record = state.record;
+        if (owner !== null && record?.owner === owner && isCurrent(state)) {
+          for (const [path, seq] of settles) {
+            if (record.paths.get(path) === seq && !leftToQueue(path)) record.paths.delete(path);
+          }
+          if (record.paths.size === 0) state.record = null;
+          persistRecord(state);
+        }
       }
     } catch {
       // Everything stays owed
     } finally {
       state.reconciling = false;
     }
+  };
+
+  /**
+   * Settles the PR's owed-sync record when this controller's identity owes it: once GitHub's
+   * head is the session's (the same head gate as a queued batch; an unverifiable head waits),
+   * the PR's ordinary reconciliation runs, deciding every push from the current ledger.
+   */
+  const settleOwed = async (
+    key: string,
+    opts: {
+      sessionHeadOid: string;
+      fetchHeadOid: () => Promise<string>;
+      reconcile: () => Promise<{ skipped?: boolean } | void>;
+    },
+  ): Promise<void> => {
+    const state = statesByKey.get(key);
+    if (!state || !owesRecordSync(state)) return;
+    let head: string;
+    try {
+      head = await opts.fetchHeadOid();
+    } catch {
+      return;
+    }
+    if (head !== opts.sessionHeadOid || !isCurrent(state)) return;
+    await reconcileAfterRefresh(key, opts.reconcile);
   };
 
   /**
@@ -507,6 +807,12 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     const owed: string[] = [];
     for (const [key, state] of statesByKey) {
       if (next !== null && owedOnSwitch(state, next)) owed.push(key);
+      // A switch to another identity drops the sync another identity owes here, on disk too;
+      // a stop that keeps the identity (shutdown, a new credential) leaves it owed.
+      if (next !== null && state.record !== null && state.record.owner !== next.userId) {
+        state.record = null;
+        persistRecord(state);
+      }
       if (state.batchTimer) {
         clearTimeout(state.batchTimer);
         state.batchTimer = null;
@@ -528,10 +834,25 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
   /**
    * Drops one PR's queued and in-flight pushes (it moved to another identity): their waiters
    * reject with `AccountChangedError`, a push already sent settles, and its chain stops there.
-   * Other PRs' pushes are left alone.
+   * A sync this identity owes for the PR leaves its record too; a write still in flight finds
+   * the state forgotten and records nothing. Other PRs' pushes are left alone.
    */
   const forget = (key: string): void => {
+    const own = ownUserId();
     const state = statesByKey.get(key);
+    const file = recordFile(key);
+    if (own !== null && file) {
+      if (state) loadRecord(state);
+      const owner = state ? state.record?.owner : files.read(file)?.owner;
+      if (owner === own) {
+        if (state) state.record = null;
+        try {
+          files.write(file, null);
+        } catch {
+          // Best effort
+        }
+      }
+    }
     if (!state) return;
     statesByKey.delete(key);
     state.forgotten = true;
@@ -552,6 +873,11 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
   };
 
   const resetForTests = (): void => {
+    for (const state of statesByKey.values()) {
+      if (state.record === null) continue;
+      state.record = null;
+      persistRecord(state);
+    }
     stop();
     statesByKey.clear();
   };
@@ -579,15 +905,29 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     }
   };
 
+  const willOweOnSwitch = (key: string, next: Principal): boolean => {
+    const state = statesByKey.get(key);
+    return state !== undefined && owedOnSwitch(state, next);
+  };
+
+  const markOwed = (key: string, next: Principal): void => {
+    stateFor(key).owedTo = next;
+  };
+
   return {
     syncStatus,
     pushViewedChanges,
     queueViewedChanges,
     needsReconcile,
-    hasPendingUnmark,
+    keepsLocalDecision,
+    loadOwed,
     reconcileAfterRefresh,
+    queueDecides,
+    settleOwed,
     stop,
     forget,
+    willOweOnSwitch,
+    markOwed,
     recordConfirmed,
     resetForTests,
   };
@@ -615,13 +955,23 @@ export const queueViewedChanges = (
 
 export const needsReconcile = (key: string): boolean => defaultViewedSync.needsReconcile(key);
 
-export const hasPendingUnmark = (key: string, path: string): boolean =>
-  defaultViewedSync.hasPendingUnmark(key, path);
+export const keepsLocalDecision = (key: string, path: string): boolean =>
+  defaultViewedSync.keepsLocalDecision(key, path);
+
+export const loadOwed = (key: string): void => defaultViewedSync.loadOwed(key);
+
+export const settleOwed = (
+  key: string,
+  opts: Parameters<ViewedSync["settleOwed"]>[1],
+): Promise<void> => defaultViewedSync.settleOwed(key, opts);
 
 export const reconcileAfterRefresh = (
   key: string,
   reconcile: () => Promise<{ skipped?: boolean } | void>,
 ): Promise<void> => defaultViewedSync.reconcileAfterRefresh(key, reconcile);
+
+export const queueDecides = (key: string): ((path: string) => boolean) =>
+  defaultViewedSync.queueDecides(key);
 
 export const stop = (): void => defaultViewedSync.stop();
 

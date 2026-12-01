@@ -64,6 +64,14 @@ export interface RepoReachLookup {
   orgMembers: ReadonlySet<string>;
 }
 
+/** What fresh matching snapshots (same rule as `RepoReachLookup`) say about one owner. */
+export interface OwnerReachLookup {
+  /** The owner is in `orgs`, or owns a repo in `repos`. */
+  known: ReadonlySet<string>;
+  /** The owner is in `needsAuthorising` (SAML withholds it from this credential). */
+  needsAuthorising: ReadonlySet<string>;
+}
+
 /**
  * Per-host persisted reach and past repo involvement. Every `repo` parameter on this store is
  * `"owner/repo"` (case-insensitive).
@@ -85,6 +93,15 @@ export interface IdentityReachStore {
     now: number,
     knownVisibility?: RepoVisibility,
   ): RepoReachLookup;
+  /**
+   * `owner`'s place in each candidate's reach, from snapshots that are fresh (`<= 48 h`) and
+   * recorded under the candidate's current `credentialAt` only (a legacy candidate has none).
+   */
+  ownerReach(
+    candidates: readonly ReachCandidateRef[],
+    owner: string,
+    now: number,
+  ): OwnerReachLookup;
   /**
    * Cached past-involvement answers for `pool` on `owner/repo`:
    * - `"unsearchable"` (HTTP 422) maps to `false` ONLY while `< 24 h` old, regardless of other candidates;
@@ -510,6 +527,29 @@ const reachOver = (store: {
       return { visible, inferredNotVisible, orgMembers };
     },
 
+    ownerReach(candidates, owner, now) {
+      const data = store.read().data;
+      const ownerLower = owner.toLowerCase();
+      const known = new Set<string>();
+      const needsAuthorising = new Set<string>();
+      for (const candidate of candidates) {
+        const record = ownEntry(data.identities, candidate.userId);
+        if (record === null || !isFreshMatchingSnapshot(record, candidate.credentialAt, now)) {
+          continue;
+        }
+        if (record.needsAuthorising.some((org) => org.login?.toLowerCase() === ownerLower)) {
+          needsAuthorising.add(candidate.userId);
+        }
+        if (
+          record.orgs.includes(ownerLower) ||
+          record.repos.some((repo) => repo.startsWith(`${ownerLower}/`))
+        ) {
+          known.add(candidate.userId);
+        }
+      }
+      return { known, needsAuthorising };
+    },
+
     pastInvolvementOf(pool, repo, now) {
       const data = store.read().data;
       const repoLower = repo.toLowerCase();
@@ -662,8 +702,10 @@ const reachOver = (store: {
         nextPrivateRepos = base.privateRepos.filter((r) => r !== repoLower);
       }
 
+      const clearsSsoForVisibility =
+        options?.visibility === "private" || options?.visibility === "internal";
       const nextNeedsAuthorising =
-        ownerLower === ""
+        ownerLower === "" || !clearsSsoForVisibility
           ? base.needsAuthorising
           : base.needsAuthorising.filter((org) => org.login === null || org.login !== ownerLower);
       const clearedSso = nextNeedsAuthorising.length < base.needsAuthorising.length;

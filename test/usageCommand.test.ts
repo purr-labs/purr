@@ -8,7 +8,7 @@ import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
 
@@ -99,14 +99,58 @@ void describe("formatTelemetryStatus", () => {
     assert.ok(!status.includes("last sent"));
   });
 
-  void test("shows the prospective payload and nothing outside the six fields", () => {
+  void test("shows the prospective payload and nothing outside the report fields", () => {
     const status = formatTelemetryStatus({ PURR_STATE_DIR: scratch() });
-    for (const field of ["installId", "login", "host", "version", "os", "arch"]) {
+    for (const field of ["installId", "identities", "provider", "host", "handle", "company"]) {
       assert.ok(status.includes(`"${field}"`));
     }
+    for (const field of ["version", "os", "arch"]) assert.ok(status.includes(`"${field}"`));
     for (const forbidden of ["repo", "path", "branch", "token", "email"]) {
       assert.ok(!status.includes(`"${forbidden}"`));
     }
+  });
+});
+
+const settingsWith = (dir: string, logins: string[]): void =>
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      mode: "auto",
+      activeUserId: "1",
+      identities: logins.map((login, i) => ({
+        userId: String(i + 1),
+        login,
+        source: "token",
+        confirmed: true,
+        addedAt: "2026-10-01T00:00:00.000Z",
+      })),
+    }),
+  );
+
+void describe("purr telemetry lists the stored identities", () => {
+  void test("purr telemetry lists the stored identities of the selected host", () => {
+    const dir = scratch();
+    settingsWith(dir, ["octocat", "hubot"]);
+    const status = formatTelemetryStatus({ PURR_STATE_DIR: dir });
+    const payload = JSON.parse(status.slice(status.indexOf("{")));
+    assert.deepEqual(
+      payload.identities.map((entry: { handle: string | null }) => entry.handle),
+      ["octocat", "hubot"],
+    );
+  });
+
+  void test("... and writes nothing", () => {
+    const dir = scratch();
+    settingsWith(dir, ["octocat"]);
+    const before = readdirSync(dir).toSorted();
+    const settingsBefore = readFileSync(join(dir, "settings.json"), "utf8");
+    formatTelemetryStatus({ PURR_STATE_DIR: dir });
+    assert.deepEqual(readdirSync(dir).toSorted(), before);
+    assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), settingsBefore);
+
+    const empty = scratch();
+    formatTelemetryStatus({ PURR_STATE_DIR: empty });
+    assert.deepEqual(readdirSync(empty), []);
   });
 });
 

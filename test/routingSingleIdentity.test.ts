@@ -198,7 +198,7 @@ const EXPECTED_NEW_TAB: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":"U_octocat","login":"octocat","notice":null,"choices":[]} revision=current rev=current',
+      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[]} revision=current rev=current',
     ],
   },
   {
@@ -223,6 +223,21 @@ const EXPECTED_NEW_TAB: StepLog[] = [
     ],
   },
 ];
+
+/**
+ * The same steps with a second stored identity that cannot act: the same requests, and the
+ * browse answer lists both stored identities in `sources`.
+ */
+const EXPECTED_NEW_TAB_TWO_STORED: StepLog[] = EXPECTED_NEW_TAB.map((step) =>
+  step.step === "browse"
+    ? {
+        ...step,
+        answers: step.answers.map((answer) =>
+          answer.replace("keys=remote,rows,total,viewer", "keys=remote,rows,sources,total,viewer"),
+        ),
+      }
+    : step,
+);
 
 void test("one identity opens a new tab with no routing request", async (t) => {
   const s = await startSingleIdentity(t, "purr-routing-single-");
@@ -255,7 +270,7 @@ const EXPECTED_LAUNCH: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":"U_octocat","login":"octocat","notice":null,"choices":[]} revision=current rev=current',
+      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[]} revision=current rev=current',
     ],
   },
   {
@@ -298,6 +313,7 @@ const addHubotNeedingSignIn = async (s: SingleIdentity): Promise<void> => {
         source: "app",
         confirmed: true,
         addedAt: new Date(0).toISOString(),
+        color: "teal",
       },
     ],
   });
@@ -311,7 +327,7 @@ void test("a second identity that needs sign-in adds no routing work", async (t)
   const s = await startSingleIdentity(t, "purr-routing-single-hubot-");
   await addHubotNeedingSignIn(s);
   const log = await openNewTab(s);
-  assert.deepEqual(log, EXPECTED_NEW_TAB);
+  assert.deepEqual(log, EXPECTED_NEW_TAB_TWO_STORED);
   assertNoRoutingWork(s);
   assert.equal(s.identities.live().length, 2, "no context was built beyond hubot's own");
 });
@@ -358,7 +374,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":null,"login":null,"notice":null,"choices":[]} revision=current rev=current',
+      'GET acting → 200 {"userId":null,"login":null,"label":null,"color":null,"notice":null,"choices":[]} revision=current rev=current',
     ],
   },
   {

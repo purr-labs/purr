@@ -17,6 +17,8 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { testLedger } from "./helpers/ledger.ts";
 import { createDisposerScope } from "../src/cache.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { ghIdentity } from "./helpers/accountFakes.ts";
 
 const withStateDir = (t: TestContext): string => {
   const dir = tmpDir(t, "purr-migrate-");
@@ -135,6 +137,108 @@ void test("migration posts body + all drafts in ONE atomic mutation when no pend
   assert.equal("approved" in persisted, false);
   // …while the rest of the state is untouched.
   assert.deepEqual(persisted.collapsed, ["src/b.ts"]);
+});
+
+void test("two sessions of one PR migrate its drafts once", async (t) => {
+  withStateDir(t);
+  writeLegacyState();
+  const gh = fakeGitHub(t);
+  const none = JSON.stringify({
+    data: { repository: { pullRequest: { reviews: { nodes: [] } } } },
+  });
+  gh.respondAlways("reviews(states:[PENDING]", none);
+  gh.respondAlways(
+    "addPullRequestReview(",
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_mig", body: "" } } },
+    }),
+  );
+  // The first session's pending-review lookup is held.
+  const held = gh.respondWhenGated("reviews(states:[PENDING]", none);
+  const state = load("octo/widgets", 7);
+  const first = sessionFor(state, gh);
+  // Another session of the same PR: same ledger and state, another session object.
+  const second: Session = { ...first, snapshotId: "snapshot-other" };
+
+  const firstMigration = migrateLocalDrafts(first);
+  await held.reached();
+  const secondMigration = migrateLocalDrafts(second);
+  held.release();
+  await Promise.all([firstMigration, secondMigration]);
+
+  const creations = gh
+    .requests()
+    .filter((r) => JSON.stringify(r.body ?? "").includes("addPullRequestReview("));
+  assert.equal(creations.length, 1, "the drafts went up once");
+  assert.equal(legacyLocalDrafts(state), null);
+});
+
+const mutationsOf = (f: FakeGitHub) =>
+  f.requests().filter((r) => /\bmutation\b/.test(JSON.stringify(r.body ?? "")));
+
+void test("a superseded queued migration on an unconfirmed account does not hold a later open of the PR", async (t) => {
+  withStateDir(t);
+  writeLegacyState();
+  const gh = fakeGitHub(t, {
+    others: [{ userId: "U_hubot", login: "hubot" }],
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat"), ghIdentity("hubot", { confirmed: false })],
+    }),
+  });
+  const healthy = fakeGitHub(t, { login: "monalisa" });
+  await Promise.all([gh.account.ready, healthy.account.ready]);
+  const none = JSON.stringify({
+    data: { repository: { pullRequest: { reviews: { nodes: [] } } } },
+  });
+  gh.respondAlways("reviews(states:[PENDING]", none);
+  healthy.respondAlways("reviews(states:[PENDING]", none);
+  healthy.respondAlways(
+    "addPullRequestReview(",
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_mig", body: "" } } },
+    }),
+  );
+  const held = gh.respondWhenGated("reviews(states:[PENDING]", none);
+  const state = load("octo/widgets", 7);
+  const first = sessionFor(state, gh);
+  let bound = true;
+  first.deps = { ...first.deps!, stillBound: () => bound };
+  // A second open as the same identity queues behind the first.
+  const queued: Session = { ...first, snapshotId: "snapshot-queued" };
+  const later: Session = {
+    ...first,
+    snapshotId: "snapshot-later",
+    account: healthy.account,
+    owner: { scope: healthy.scope, account: healthy.account },
+    deps: {
+      github: healthy.github,
+      connectivity: healthy.connectivity,
+      youLogins: () => undefined,
+      stillBound: () => true,
+    },
+  };
+
+  const firstMigration = migrateLocalDrafts(first);
+  await held.reached();
+  const queuedMigration = migrateLocalDrafts(queued);
+  // The account now serves an identity nobody has confirmed, and the PR is rebound away.
+  await gh.account.activateIdentity("U_hubot");
+  assert.equal(gh.account.confirmed(), false);
+  bound = false;
+  const laterMigration = migrateLocalDrafts(later);
+  held.release();
+
+  const outcome = await Promise.race([
+    Promise.all([firstMigration, queuedMigration, laterMigration]).then(() => "done"),
+    new Promise((resolve) => setTimeout(resolve, 500, "waiting")),
+  ]);
+  assert.equal(outcome, "done", "no open waits for an unrelated identity's confirmation");
+  assert.equal(gh.account.confirmed(), false);
+  assert.equal(mutationsOf(gh).length, 0, "the superseded identity posts nothing");
+  assert.equal(mutationsOf(healthy).length, 1, "the later open migrates the drafts");
+  assert.equal(legacyLocalDrafts(state), null);
 });
 
 void test("migration joins an existing pending review instead of creating a second", async (t) => {

@@ -335,6 +335,25 @@ export const ssoUrl = (e: GitHubApiError, accountHost: string): string | null =>
   }
 };
 
+/**
+ * Extracts the validated SAML org login from an `X-GitHub-SSO: required; url=…/orgs/<org>/sso`
+ * header on `error` (confining the URL to `accountHost` via `ssoUrl`). Null when no validated
+ * `/orgs/<login>/sso` path is present.
+ */
+export const ssoOrgFromError = (e: GitHubApiError, accountHost: string): string | null => {
+  const url = ssoUrl(e, accountHost);
+  if (url === null) return null;
+  try {
+    const parsed = new URL(url);
+    const match = /^\/orgs\/([^/]+)\/sso(?:\/|$)/i.exec(parsed.pathname);
+    const login = match?.[1];
+    if (!login || !VALID_GITHUB_ORG_LOGIN.test(login)) return null;
+    return login;
+  } catch {
+    return null;
+  }
+};
+
 export const orgRestriction = (e: GitHubApiError): { org: string } | null => {
   const texts: string[] = [];
   if (isRecord(e.body) && typeof e.body.message === "string") texts.push(e.body.message);

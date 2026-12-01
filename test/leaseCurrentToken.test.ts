@@ -105,6 +105,10 @@ void test("a candidate lease keeps its token across a rotation", async () => {
         bootCandidateLease = lease;
         return { id: "U_1", login: "user1" };
       }
+      // The rotated token is checked before it is served: the same user.
+      if (lease.authorize("https://api.github.com/graphql") === "tok_app_rotated") {
+        return { id: "U_1", login: "user1" };
+      }
       activateCandidateLease = lease;
       signalActivateReached?.();
       return await new Promise<{ id: string; login: string }>((resolve) => {

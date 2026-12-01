@@ -15,7 +15,7 @@ import { HighlightService } from "./highlightService.ts";
 import { startServer } from "./server.ts";
 import type { PrRef } from "./sessions.ts";
 import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
-import { accountIdentity, reportOnAccountChange, scheduleHeartbeat } from "./usage.ts";
+import { accountIdentities, reportOnAccountChange, scheduleHeartbeat } from "./usage.ts";
 import { createDisposerScope } from "./cache.ts";
 
 export interface LaunchWebOptions {
@@ -117,7 +117,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   // when the user has opted out, has not seen the notice, or no endpoint is
   // configured, so this costs nothing in those cases.
   const account = options.account ?? github.account;
-  scheduleHeartbeat({ identity: () => accountIdentity(account) });
+  scheduleHeartbeat({ identities: () => accountIdentities(account) });
   // And on every sign-in or switch, so a new identity is reported at once.
   const stopReportingChanges = reportOnAccountChange(account);
   return {

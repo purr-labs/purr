@@ -966,15 +966,15 @@ void test("a viewer file for another user is ignored", async (t) => {
   assert.deepEqual(asBob.session.reviewCommits, ["b".repeat(40)]);
   assert.deepEqual(asBob.reviewPayload, bobReview);
 
-  // Alice keeps her own facts, but her review part belongs to a shared review
-  // that Bob's save replaced: the two are never composed across saves.
+  // Alice keeps her own facts AND her paired review payload across Bob's save
+  // (never mixed with Bob's viewer overlay).
   const asAlice = restoredOrThrow(
     await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
   );
   assert.equal(asAlice.viewerStale, false);
   assert.equal(asAlice.session.viewerLogin, "alice");
   assert.deepEqual(asAlice.session.lastReview, lastReviewOf("anchor-alice"));
-  assert.equal(asAlice.reviewPayload, undefined);
+  assert.deepEqual(asAlice.reviewPayload, aliceReview);
 });
 
 void test("a viewer file whose recorded principal does not match is ignored", async (t) => {
@@ -1227,7 +1227,7 @@ void test("loadReviewPayload reads only the principal's viewer file at the share
   assert.equal(payloadFor(bob), null);
 });
 
-void test("after a downgrade and upgrade, a v3 viewer file older than the v2 file yields to it", async (t) => {
+void test("beside a v2 file, a v3 viewer file yields to the v2 file's own viewer part, older or newer", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");
   const alice = fakeAccount({ login: "alice", userId: "U_alice" });
@@ -1258,6 +1258,289 @@ void test("after a downgrade and upgrade, a v3 viewer file older than the v2 fil
   writeViewer("2026-10-01T00:00:00.000Z", "anchor-v3-older");
   assert.deepEqual(await lastReviewRead(), lastReviewOf("anchor-v2"), "the newer v2 part wins");
 
+  // Newer: the first half of a conversion whose shared half never landed.
   writeViewer("2026-12-01T00:00:00.000Z", "anchor-v3-newer");
-  assert.deepEqual(await lastReviewRead(), lastReviewOf("anchor-v3-newer"));
+  assert.deepEqual(await lastReviewRead(), lastReviewOf("anchor-v2"), "the committed v2 part wins");
+});
+
+/** The review with its conversation comment's body replaced: a shared change. */
+const withConversationBody = (review: ReviewPayload, body: string): ReviewPayload => ({
+  ...review,
+  conversation: [{ ...review.conversation[0]!, body }],
+});
+
+void test("a conversion from v2 interrupted at the shared file keeps the v2 review readable, and the next save completes it", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  await alice.ready;
+  const deps = layerDeps(cache, cloneDir, alice);
+  const review = viewerFacingReview(true);
+  writeV2(deps, v2Fixture(cloneDir, review));
+  const sharedFile = sessionCache.sessionCacheFile(layerRef, deps);
+  const updated = withConversationBody(review, "Hello again");
+
+  const failingShared: SessionCacheDeps = {
+    ...deps,
+    renameSync: (from, to) => {
+      if (to === sharedFile) throw new Error("rename refused");
+      renameSync(from, to);
+    },
+  };
+  const failed = sessionCache.saveReviewPayload(
+    layerRef,
+    updated,
+    "github.com",
+    writerDeps(failingShared, alice),
+    layerContext(alice),
+  );
+  assert.equal(failed.outcome, "disk-failed");
+  assert.equal(readJson(sharedFile).version, 2, "the shared file is still the v2 file");
+  assert.ok(existsSync(sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps)));
+
+  const restored = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(restored.viewerStale, false);
+  assert.deepEqual(restored.reviewPayload, review, "the intact v2 review is served");
+  assert.deepEqual(restored.session.lastReview, lastReviewOf("anchor-v2"));
+
+  const done = sessionCache.saveReviewPayload(
+    layerRef,
+    updated,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  assert.equal(done.outcome, "written");
+  assert.equal(readJson(sharedFile).version, 3);
+  assert.deepEqual(
+    sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, deps),
+    updated,
+  );
+});
+
+void test("with one viewer, each changed review replaces the shared review and keeps no prior copy", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  await alice.ready;
+  const deps = layerDeps(cache, cloneDir, alice);
+  const review = viewerFacingReview(true);
+  sessionCache.saveSession(
+    layerRef,
+    makeFakeSession("octo/widget", 7, cloneDir, {
+      account: alice,
+      owner: { scope: createDisposerScope(), account: alice },
+    }),
+    review,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  let last = review;
+  for (const body of ["b1", "b2", "b3", "b4"]) {
+    last = withConversationBody(review, body);
+    const res = sessionCache.saveReviewPayload(
+      layerRef,
+      last,
+      "github.com",
+      writerDeps(deps, alice),
+      layerContext(alice),
+    );
+    assert.equal(res.outcome, "written");
+  }
+  const shared = readJson(sessionCache.sessionCacheFile(layerRef, deps));
+  assert.equal(shared.priorReviews, undefined, "no prior shared review is kept");
+  assert.deepEqual(
+    sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, deps),
+    last,
+  );
+});
+
+void test("a prior shared review is kept while another viewer file pairs with it, and dropped once none does", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  const bob = fakeAccount({ login: "bob", userId: "U_bob" });
+  await Promise.all([alice.ready, bob.ready]);
+  const deps = layerDeps(cache, cloneDir, alice);
+  const sessionAs = (account: Account) =>
+    makeFakeSession("octo/widget", 7, cloneDir, {
+      account,
+      owner: { scope: createDisposerScope(), account },
+    });
+  const bobReview = viewerFacingReview(false);
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(bob),
+    bobReview,
+    "github.com",
+    writerDeps(deps, bob),
+    layerContext(bob),
+  );
+  const aliceBase = viewerFacingReview(true);
+  for (const body of ["a1", "a2", "a3"]) {
+    sessionCache.saveSession(
+      layerRef,
+      sessionAs(alice),
+      withConversationBody(aliceBase, body),
+      "github.com",
+      writerDeps(deps, alice),
+      layerContext(alice),
+    );
+  }
+  const payloadFor = (account: Account) =>
+    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, deps);
+  assert.deepEqual(payloadFor(bob), bobReview, "Bob's viewer file still pairs");
+  assert.deepEqual(payloadFor(alice), withConversationBody(aliceBase, "a3"));
+  const priors = readJson(sessionCache.sessionCacheFile(layerRef, deps)).priorReviews;
+  assert.equal(
+    Object.keys(priors ?? {}).length,
+    1,
+    "only Bob's review is kept, not Alice's older ones",
+  );
+
+  // Bob moves to the current review; nothing pairs with his old one any more.
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(bob),
+    withConversationBody(bobReview, "a3"),
+    "github.com",
+    writerDeps(deps, bob),
+    layerContext(bob),
+  );
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(alice),
+    withConversationBody(aliceBase, "a4"),
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  assert.deepEqual(payloadFor(bob), withConversationBody(bobReview, "a3"));
+  assert.deepEqual(payloadFor(alice), withConversationBody(aliceBase, "a4"));
+  const after = readJson(sessionCache.sessionCacheFile(layerRef, deps)).priorReviews;
+  assert.equal(
+    Object.keys(after ?? {}).length,
+    1,
+    "Bob's old review is gone; his current one stays",
+  );
+});
+
+/** Alice (and optionally Bob) with one stored session pair each at the same review. */
+const pairedViewers = async (t: TestContext, withBob: boolean) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  const bob = fakeAccount({ login: "bob", userId: "U_bob" });
+  await Promise.all([alice.ready, bob.ready]);
+  const deps = layerDeps(cache, cloneDir, alice);
+  const review = viewerFacingReview(true);
+  for (const account of withBob ? [bob, alice] : [alice]) {
+    sessionCache.saveSession(
+      layerRef,
+      makeFakeSession("octo/widget", 7, cloneDir, {
+        account,
+        owner: { scope: createDisposerScope(), account },
+      }),
+      review,
+      "github.com",
+      writerDeps(deps, account),
+      layerContext(account),
+    );
+  }
+  const payloadFor = (account: Account) =>
+    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, deps);
+  assert.deepEqual(payloadFor(alice), review, "Alice's pair is readable before the save");
+  return { alice, bob, deps, review, payloadFor, cloneDir };
+};
+
+void test("a review save that writes only the shared file while viewerStale keeps the review the unchanged viewer file pairs with", async (t) => {
+  const { alice, deps, review, payloadFor, cloneDir } = await pairedViewers(t, false);
+  const result = sessionCache.saveReviewPayload(
+    layerRef,
+    withConversationBody(review, "changed"),
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice, true),
+  );
+  assert.equal(result.outcome, "stale-aborted", "no viewer data is written");
+  assert.deepEqual(payloadFor(alice), review, "Alice's cached review is still readable");
+
+  const sessionResult = sessionCache.saveSession(
+    layerRef,
+    makeFakeSession("octo/widget", 7, cloneDir, {
+      account: alice,
+      owner: { scope: createDisposerScope(), account: alice },
+    }),
+    withConversationBody(review, "changed again"),
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice, true),
+  );
+  assert.equal(sessionResult.outcome, "stale-aborted");
+  assert.deepEqual(payloadFor(alice), review, "a whole-session save keeps it readable too");
+});
+
+void test("a review save keeps the review another viewer file pairs with when that file cannot be read or parsed", async (t) => {
+  for (const failure of ["read", "malformed", "not a viewer file"] as const) {
+    const { alice, bob, deps, review, payloadFor } = await pairedViewers(t, true);
+    const bobFile = sessionCache.sessionViewerFile(layerRef, "github.com", "U_bob", deps);
+    const failing: SessionCacheDeps = {
+      ...deps,
+      readFileSync: (path) => {
+        if (path !== bobFile) return readFileSync(path, "utf8");
+        if (failure === "read") throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return failure === "malformed" ? "{" : "{}";
+      },
+    };
+    const result = sessionCache.saveReviewPayload(
+      layerRef,
+      withConversationBody(review, "changed"),
+      "github.com",
+      writerDeps(failing, alice),
+      layerContext(alice),
+    );
+    assert.equal(result.outcome, "written");
+    assert.deepEqual(payloadFor(bob), review, `Bob's pair survives: ${failure}`);
+    assert.deepEqual(payloadFor(alice), withConversationBody(review, "changed"));
+  }
+});
+
+void test("a single viewer's review saves list the sessions directory only when the review changes", async (t) => {
+  const { alice, deps, review, payloadFor } = await pairedViewers(t, false);
+  let listings = 0;
+  const counted: SessionCacheDeps = {
+    ...deps,
+    readdirSync: (path) => {
+      listings++;
+      return readdirSync(path);
+    },
+  };
+  for (let i = 0; i < 3; i++) {
+    sessionCache.saveReviewPayload(
+      layerRef,
+      review,
+      "github.com",
+      writerDeps(counted, alice),
+      layerContext(alice),
+    );
+  }
+  assert.equal(listings, 0, "an unchanged review lists nothing");
+  const changed = withConversationBody(review, "changed");
+  sessionCache.saveReviewPayload(
+    layerRef,
+    changed,
+    "github.com",
+    writerDeps(counted, alice),
+    layerContext(alice),
+  );
+  assert.equal(listings, 1, "a changed review lists once");
+  assert.deepEqual(payloadFor(alice), changed);
+  assert.equal(
+    readJson(sessionCache.sessionCacheFile(layerRef, deps)).priorReviews,
+    undefined,
+    "no prior shared review is kept",
+  );
 });

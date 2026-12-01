@@ -1,12 +1,12 @@
 import {
-  useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
+  type Dispatch,
   type RefCallback,
   type RefObject,
+  type SetStateAction,
 } from "react";
 
 import { pushDismissible } from "./dismissStack.ts";
@@ -295,343 +295,84 @@ export interface UseTooltipResult {
  * false, so an idle page with many tooltip triggers costs nothing until one
  * actually opens.
  */
-export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult => {
-  const { hoverDelayMs = 400, suppressed = false, placement = "below", besideOf } = options;
-  const id = useId();
-  const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState<TooltipPosition | null>(null);
-  const triggerNode = useRef<HTMLElement | null>(null);
-  const tooltipNode = useRef<HTMLElement | null>(null);
-  const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Every registered portaled descendant's root — see `registerPortal`'s
-  // and `staysWithinTriggerOrTooltip`'s docs. A plain mutable `Set` (not
-  // state): membership changes on every mount/unmount of a portaled node,
-  // and none of that needs to trigger a re-render of ITS OWN — only the
-  // dismissal checks that read it, on the next real event, care.
-  const portalNodes = useRef<Set<HTMLElement>>(new Set());
+let nextTooltipId = 0;
 
-  const triggerRef = useCallback<RefCallback<HTMLElement>>((node) => {
-    triggerNode.current = node;
-  }, []);
-  const tooltipRef = useCallback<RefCallback<HTMLElement>>((node) => {
-    tooltipNode.current = node;
-  }, []);
-  const registerPortal = useCallback((node: HTMLElement): (() => void) => {
-    portalNodes.current.add(node);
-    return () => {
-      portalNodes.current.delete(node);
-    };
-  }, []);
+export class TooltipController {
+  triggerNode: HTMLElement | null = null;
+  tooltipNode: HTMLElement | null = null;
+  openTimer: ReturnType<typeof setTimeout> | null = null;
+  portalNodes: Set<HTMLElement> | null = null;
+  hoverDelayMs: number;
+  suppressed: boolean;
+  placement: "below" | "beside";
+  besideOf: RefObject<HTMLElement | null> | undefined;
+  suppressReopenOnFocus = false;
+  private cachedId: string | null = null;
+  private cachedClose: (() => void) | null = null;
+  private cachedTriggerRef: RefCallback<HTMLElement> | null = null;
+  private cachedTooltipRef: RefCallback<HTMLElement> | null = null;
+  private cachedRegisterPortal: ((node: HTMLElement) => () => void) | null = null;
+  private cachedHandlers: {
+    onMouseEnter: () => void;
+    onMouseLeave: (event: RelatedTargetEvent) => void;
+    onFocus: () => void;
+    onBlur: (event: RelatedTargetEvent) => void;
+    onPointerDown: (event: { pointerType?: string; target: EventTarget | null }) => void;
+  } | null = null;
+  private readonly setState: Dispatch<
+    SetStateAction<{ open: boolean; position: TooltipPosition | null }>
+  >;
 
-  const clearOpenTimer = (): void => {
-    if (openTimer.current === null) return;
-    clearTimeout(openTimer.current);
-    openTimer.current = null;
-  };
+  constructor(
+    setState: Dispatch<SetStateAction<{ open: boolean; position: TooltipPosition | null }>>,
+    hoverDelayMs: number,
+    suppressed: boolean,
+    placement: "below" | "beside",
+    besideOf: RefObject<HTMLElement | null> | undefined,
+  ) {
+    this.setState = setState;
+    this.hoverDelayMs = hoverDelayMs;
+    this.suppressed = suppressed;
+    this.placement = placement;
+    this.besideOf = besideOf;
+  }
 
-  // Read through a ref by `openNow`, not closed over: the hover-intent timer
-  // fires up to `hoverDelayMs` after the mouse entered, by which time a drag may
-  // have started, and it has to see the CURRENT answer.
-  const suppressedRef = useRef(suppressed);
-  suppressedRef.current = suppressed;
+  get id(): string {
+    if (this.cachedId === null) this.cachedId = `purr-tt-${++nextTooltipId}`;
+    return this.cachedId;
+  }
 
-  /** The one writer of `open: true`, and the one place suppression is
-   * enforced — every path in (hover intent, focus) goes through here. */
-  const openNow = useCallback(() => {
-    if (suppressedRef.current) return;
-    setOpen(true);
-  }, []);
+  clearOpenTimer(): void {
+    if (this.openTimer === null) return;
+    clearTimeout(this.openTimer);
+    this.openTimer = null;
+  }
 
-  // Set right before `closeAndRefocusTrigger` (below) programmatically
-  // refocuses the trigger after an Escape close: `.focus()` fires this
-  // trigger's OWN native `focus` synchronously, in the SAME call stack —
-  // React's `onFocus` prop is `openNow`, so without this guard the popover
-  // reopened itself in the very same batch that had just closed it,
-  // undoing the close entirely (a real regression caught by this file's
-  // own two-stage-Escape test). Cleared by `onFocus` itself the moment it
-  // actually consumes one suppressed focus; a `queueMicrotask` safety net
-  // also clears it shortly after in case `.focus()` was a no-op (the
-  // trigger isn't focusable at all, e.g. a churn widget's plain hover-only
-  // span) and `onFocus` never fires to clear it — nothing here waits on
-  // that microtask before the DOM already reflects the close.
-  const suppressReopenOnFocus = useRef(false);
-  const onFocus = useCallback(() => {
-    if (suppressReopenOnFocus.current) {
-      suppressReopenOnFocus.current = false;
-      return;
-    }
-    openNow();
-  }, [openNow]);
+  openNow(): void {
+    if (this.suppressed) return;
+    this.setState((prev) => (prev.open ? prev : { open: true, position: prev.position }));
+  }
 
-  const onMouseEnter = useCallback(() => {
-    clearOpenTimer();
-    if (hoverDelayMs <= 0) {
-      openNow();
-      return;
-    }
-    openTimer.current = setTimeout(openNow, hoverDelayMs);
-  }, [hoverDelayMs, openNow]);
+  closeNow(): void {
+    this.clearOpenTimer();
+    this.setState((prev) => (prev.open || prev.position !== null ? CLOSED_STATE : prev));
+  }
 
-  const onMouseLeave = useCallback((event: RelatedTargetEvent) => {
-    if (
-      staysWithinTriggerOrTooltip(
-        event.relatedTarget,
-        triggerNode.current,
-        tooltipNode.current,
-        portalNodes.current,
-      )
-    ) {
-      return;
-    }
-    clearOpenTimer();
-    setOpen(false);
-  }, []);
+  get close(): () => void {
+    if (this.cachedClose === null) this.cachedClose = () => this.closeNow();
+    return this.cachedClose;
+  }
 
-  const close = useCallback(() => {
-    clearOpenTimer();
-    setOpen(false);
-  }, []);
-
-  /**
-   * The other half of `suppressed`: a tooltip that was ALREADY open when
-   * suppression started closes, and a pending hover-intent timer is cancelled.
-   * Both via `close`, which is idempotent — calling it while already closed
-   * reports no transition, so this cannot manufacture an `onOpenChange`.
-   *
-   * A LAYOUT effect so the close lands before the browser paints, rather than
-   * flashing the card for a frame at exactly the moment the user starts
-   * dragging under it. (That choice is an acknowledged mutation survivor: jsdom
-   * never paints, so swapping it for `useEffect` leaves every test green.)
-   * Deliberately NOT keyed on `open` as well: `openNow` is gated now, so open
-   * can no longer become true while suppressed, and there is no second
-   * direction left for this to catch.
-   */
-  useLayoutEffect(() => {
-    if (suppressed) close();
-  }, [suppressed, close]);
-
-  const onBlur = useCallback((event: RelatedTargetEvent) => {
-    if (
-      staysWithinTriggerOrTooltip(
-        event.relatedTarget,
-        triggerNode.current,
-        tooltipNode.current,
-        portalNodes.current,
-      )
-    ) {
-      return;
-    }
-    clearOpenTimer();
-    setOpen(false);
-  }, []);
-
-  /**
-   * A mouse/touch activation of the trigger dismisses its tooltip: the user has
-   * read the tip and acted on it, and a tip that outlives the click goes on to
-   * eat the next Escape (the shared dismiss stack peels the topmost layer, and
-   * that is the tooltip) — which is how "Escape didn't close the inbox after I
-   * clicked Jump to diff" happened. It also often goes stale on the spot: half
-   * these triggers are toggles whose tip describes the state that just changed.
-   *
-   * Pointer only. Keyboard activation (Enter/Space) fires `click` too, but the
-   * trigger keeps FOCUS afterwards, and a focused trigger is required to show
-   * its description (WCAG 1.4.13) — so that path deliberately leaves it open.
-   *
-   * Native `pointerdown` BUBBLES too, same caveat as `onBlur` above: for the
-   * non-portaled popovers, a pointerdown on an interactive child INSIDE the
-   * rendered tooltip content (the typeahead input, a row's button, a checks
-   * link) bubbles all the way up to this handler on the trigger — dismissing
-   * the tooltip (and, mid-click, UNMOUNTING that child) before its own click
-   * ever landed. Only a pointerdown whose target is outside the tooltip's own
-   * content (and outside any registered portal — see `staysWithinTriggerOr-
-   * -Tooltip`'s doc) counts as "the user clicked the trigger itself".
-   *
-   * Behavior change, noted rather than silently shipped: `ChecksIndicator`'s
-   * popover renders clickable `target=_blank` links (see its own doc on why
-   * it isn't the portaled `<Tooltip>` primitive). Before this fix, clicking
-   * one of those links ALSO tripped this same bug — the popover closed
-   * out from under the click — which happened to look harmless only because
-   * the link still navigated (in a new tab) regardless of whether its own
-   * container survived the same synchronous dispatch. Now the popover
-   * correctly stays open through that click, same as every other one of its
-   * interactive children; the link still navigates exactly as before.
-   */
-  const onPointerDown = useCallback(
-    (event: { pointerType?: string; target: EventTarget | null }) => {
-      // A synthesised click (`element.click()`, some assistive tech) reports an
-      // empty `pointerType`; treat only a real pointer as one.
-      if (event.pointerType === "") return;
-      // Reuses `staysWithinTriggerOrTooltip` with `trigger` omitted (`null`)
-      // rather than a second helper: unlike `onBlur`/`onMouseLeave` (where
-      // landing anywhere in EITHER the trigger or the tooltip means "still
-      // within the widget"), a pointerdown on the TRIGGER's own chrome must
-      // still dismiss — that's the whole point of this handler — so only
-      // "inside the tooltip's own rendered content (or a registered portal)"
-      // is checked here.
-      if (
-        staysWithinTriggerOrTooltip(event.target, null, tooltipNode.current, portalNodes.current)
-      ) {
-        return;
-      }
-      close();
-    },
-    [close],
-  );
-
-  // A pending hover-intent timer must never fire past unmount (a trigger
-  // removed mid-hover).
-  useEffect(() => () => clearOpenTimer(), []);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
-    // rather than each tooltip owning its own independent capture listener:
-    // N independent `document` capture listeners for Escape all fire on a
-    // single keypress regardless of any one of them calling
-    // `stopPropagation` (that only stops propagation to OTHER nodes/phases,
-    // not sibling listeners already on this same node/phase) — so with a
-    // tooltip open over an open hovercard, one Escape used to close BOTH at
-    // once instead of peeling off the topmost only.
-    //
-    // Refocuses the TRIGGER after closing — scoped to this ONE dismissal
-    // path deliberately, not folded into `close()` itself: `close()` is
-    // also what a nested tooltip calls on its ancestors
-    // (`lib/tooltipNesting.ts`) and what `onMouseLeave`/`onPointerMove`
-    // call on a plain hover-away, and refocusing the ancestor trigger in
-    // either of THOSE cases would steal focus from wherever the user
-    // actually is.
-    //
-    // ONLY when focus was already somewhere INSIDE this widget (adversarial
-    // review, R1) — an interactive popover's own input/button, the trigger
-    // itself, or a registered portal — at the moment Escape was pressed:
-    // unconditionally refocusing regressed a HOVER-opened tooltip (no click
-    // or focus at all) sitting under a resting pointer while focus was
-    // legitimately elsewhere entirely (typing in an unrelated textarea) —
-    // that hover-opened tip becomes the topmost dismissible, and Escape
-    // yanked focus off the textarea and onto the chip. When focus truly was
-    // inside (the common Escape-while-operating-the-popover case), letting
-    // it fall through to `document.body` instead — the browser's default
-    // once the focused node unmounts — would drop the user back at the top
-    // of the tab order rather than where they started, which is what this
-    // still fixes. `.focus()` on a non-focusable trigger (no `tabIndex`,
-    // e.g. a churn widget's plain hover-only span) is a no-op, so this
-    // branch is safe unconditionally once reached.
-    const closeAndRefocusTrigger = (): void => {
-      const focusWasInsideWidget = staysWithinTriggerOrTooltip(
-        document.activeElement,
-        triggerNode.current,
-        tooltipNode.current,
-        portalNodes.current,
-      );
-      close();
-      if (!focusWasInsideWidget) return;
-      suppressReopenOnFocus.current = true;
-      triggerNode.current?.focus();
-      queueMicrotask(() => {
-        suppressReopenOnFocus.current = false;
-      });
-    };
-    return pushDismissible(closeAndRefocusTrigger);
-  }, [open, close]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    // A fixed-position tooltip doesn't track its trigger's pane scrolling
-    // out from under it — dismissing is simpler and just as correct as
-    // repositioning (the trigger is still right where it was; hovering it
-    // again reopens the tooltip in the right spot). Capture so a scroll on
-    // any nested scrollable ancestor is caught, not just window-level
-    // scrolling. Scrolling INSIDE the tooltip itself (a long content list
-    // may be its own `overflow-y: auto`) must not count — that's the whole
-    // point of a scrollable list — so a scroll whose target lives inside the
-    // tooltip node is ignored rather than treated as "the trigger's pane
-    // moved".
-    const onScroll = (event: Event): void => {
-      if (
-        tooltipNode.current &&
-        event.target instanceof Node &&
-        tooltipNode.current.contains(event.target)
-      ) {
-        return;
-      }
-      setOpen(false);
-    };
-    window.addEventListener("scroll", onScroll, true);
-    return () => window.removeEventListener("scroll", onScroll, true);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    // A fixed-position tooltip is anchored to a snapshot of the trigger's
-    // rect, taken while open — a viewport resize invalidates that snapshot
-    // (the trigger itself may have moved or reflowed), so dismissing is
-    // simpler and just as correct as re-measuring, same tradeoff as the
-    // scroll-dismiss above.
-    const onResize = (): void => setOpen(false);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    // The Safari-robust half of the #13 fix: `onMouseLeave`/`onBlur` above
-    // are correct once they fire, but a leave/blur event not firing at all —
-    // observed on Safari, not reproduced on demand — leaves nothing to
-    // decide anything. This doesn't wait for an event; on every pointer
-    // move while open, it just asks where the pointer IS right now. A
-    // focus-opened trigger (WCAG 1.4.13) is exempt: it stays "open" for as
-    // long as IT is focused regardless of where the mouse happens to be
-    // (moving the mouse away from a keyboard-focused trigger must not close
-    // its own description) — but that exemption is keyed on the TRIGGER
-    // specifically, and (C2, adversarial review) is GONE the moment focus
-    // moves into a popover's own interactive child (a `PersonPicker` input):
-    // `document.activeElement` is the input then, not the trigger, so
-    // moving the mouse onto a registered PORTAL (that input's own candidate
-    // list, elsewhere in the DOM) must also be checked geometrically here,
-    // same as the trigger/tooltip rects below — the portal is part of the
-    // same widget, it just isn't a DOM descendant of `tooltip`.
-    const onPointerMove = (event: PointerEvent): void => {
-      const trigger = triggerNode.current;
-      if (trigger && document.activeElement === trigger) return;
-      if (
-        pointInsideRect(event.clientX, event.clientY, trigger) ||
-        pointInsideRect(event.clientX, event.clientY, tooltipNode.current)
-      ) {
-        return;
-      }
-      for (const portal of portalNodes.current) {
-        if (pointInsideRect(event.clientX, event.clientY, portal)) return;
-      }
-      setOpen(false);
-    };
-    document.addEventListener("pointermove", onPointerMove);
-    return () => document.removeEventListener("pointermove", onPointerMove);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    // A pointer that never gets a chance to leave normally — the OS/browser
-    // reclaims it mid-hover (a touch scroll takeover, a system gesture) —
-    // fires `pointercancel`, not `pointerleave`/`mouseleave`; treat it the
-    // same as a real leave rather than leaving the tooltip stuck open.
-    const onPointerCancel = (): void => setOpen(false);
-    document.addEventListener("pointercancel", onPointerCancel);
-    return () => document.removeEventListener("pointercancel", onPointerCancel);
-  }, [open]);
-
-  // Measures the trigger + the tooltip's own rendered size once both are
-  // mounted, in a layout effect so the placement lands before the browser
-  // paints (no visible jump from a wrong first guess to the right spot).
-  const computePosition = useCallback((): TooltipPosition | null => {
-    const trigger = triggerNode.current;
-    const tooltip = tooltipNode.current;
+  computePosition(): TooltipPosition | null {
+    const trigger = this.triggerNode;
+    const tooltip = this.tooltipNode;
     if (!trigger || !tooltip) return null;
 
     const triggerRect = trigger.getBoundingClientRect();
     const tooltipRect = tooltip.getBoundingClientRect();
 
-    if (placement === "beside") {
-      const anchorNode = besideOf?.current ?? trigger.closest(SURFACE_SELECTOR) ?? trigger;
+    if (this.placement === "beside") {
+      const anchorNode = this.besideOf?.current ?? trigger.closest(SURFACE_SELECTOR) ?? trigger;
       const anchorRect = anchorNode ? anchorNode.getBoundingClientRect() : triggerRect;
       return placeTooltipBeside(
         triggerRect,
@@ -641,54 +382,258 @@ export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult =>
     }
 
     return placeTooltip(triggerRect, { width: tooltipRect.width, height: tooltipRect.height });
-  }, [placement, besideOf]);
+  }
 
-  useLayoutEffect(() => {
-    if (!open) {
-      setPosition(null);
+  setTrigger(node: HTMLElement | null): void {
+    this.triggerNode = node;
+  }
+
+  setTooltip(node: HTMLElement | null): void {
+    this.tooltipNode = node;
+  }
+
+  get triggerRef(): RefCallback<HTMLElement> {
+    if (this.cachedTriggerRef === null) this.cachedTriggerRef = (node) => this.setTrigger(node);
+    return this.cachedTriggerRef;
+  }
+
+  get tooltipRef(): RefCallback<HTMLElement> {
+    if (this.cachedTooltipRef === null) this.cachedTooltipRef = (node) => this.setTooltip(node);
+    return this.cachedTooltipRef;
+  }
+
+  get registerPortal(): (node: HTMLElement) => () => void {
+    if (this.cachedRegisterPortal === null) {
+      this.cachedRegisterPortal = (node) => {
+        if (this.portalNodes === null) this.portalNodes = new Set();
+        this.portalNodes.add(node);
+        return () => {
+          this.portalNodes?.delete(node);
+        };
+      };
+    }
+    return this.cachedRegisterPortal;
+  }
+
+  handleFocus(): void {
+    if (this.suppressReopenOnFocus) {
+      this.suppressReopenOnFocus = false;
       return;
     }
-    const next = computePosition();
-    if (next) setPosition(next);
-  }, [open, computePosition]);
+    this.openNow();
+  }
 
+  handleMouseEnter(): void {
+    this.clearOpenTimer();
+    if (this.hoverDelayMs <= 0) {
+      this.openNow();
+      return;
+    }
+    this.openTimer = setTimeout(() => this.openNow(), this.hoverDelayMs);
+  }
+
+  handleMouseLeave(event: RelatedTargetEvent): void {
+    if (
+      staysWithinTriggerOrTooltip(
+        event.relatedTarget,
+        this.triggerNode,
+        this.tooltipNode,
+        this.portalNodes ?? undefined,
+      )
+    ) {
+      return;
+    }
+    this.closeNow();
+  }
+
+  handleBlur(event: RelatedTargetEvent): void {
+    if (
+      staysWithinTriggerOrTooltip(
+        event.relatedTarget,
+        this.triggerNode,
+        this.tooltipNode,
+        this.portalNodes ?? undefined,
+      )
+    ) {
+      return;
+    }
+    this.closeNow();
+  }
+
+  handlePointerDown(event: { pointerType?: string; target: EventTarget | null }): void {
+    if (event.pointerType === "") return;
+    if (
+      staysWithinTriggerOrTooltip(
+        event.target,
+        null,
+        this.tooltipNode,
+        this.portalNodes ?? undefined,
+      )
+    ) {
+      return;
+    }
+    this.closeNow();
+  }
+
+  get handlers() {
+    if (this.cachedHandlers === null) {
+      this.cachedHandlers = {
+        onMouseEnter: () => this.handleMouseEnter(),
+        onMouseLeave: (event) => this.handleMouseLeave(event),
+        onFocus: () => this.handleFocus(),
+        onBlur: (event) => this.handleBlur(event),
+        onPointerDown: (event) => this.handlePointerDown(event),
+      };
+    }
+    return this.cachedHandlers;
+  }
+}
+
+const CLOSED_STATE: { open: boolean; position: TooltipPosition | null } = {
+  open: false,
+  position: null,
+};
+
+/** Low-allocation hook shared by `useTooltip` and `<Tooltip>` (no eager bound closures). */
+export const useTooltipController = (
+  options: UseTooltipOptions = {},
+): { open: boolean; position: TooltipPosition | null; ctrl: TooltipController } => {
+  const { hoverDelayMs = 400, suppressed = false, placement = "below", besideOf } = options;
+  const [state, setState] = useState(CLOSED_STATE);
+  const { open, position } = state;
+
+  const ctrlRef = useRef<TooltipController | null>(null);
+  if (ctrlRef.current === null) {
+    ctrlRef.current = new TooltipController(
+      setState,
+      hoverDelayMs,
+      suppressed,
+      placement,
+      besideOf,
+    );
+  }
+  const ctrl = ctrlRef.current;
+  ctrl.hoverDelayMs = hoverDelayMs;
+  ctrl.suppressed = suppressed;
+  ctrl.placement = placement;
+  ctrl.besideOf = besideOf;
+
+  // Close before paint when suppressed; measure placement before paint when open.
+  useLayoutEffect(() => {
+    if (suppressed) {
+      ctrl.closeNow();
+      return;
+    }
+    if (!open) {
+      setState((prev) => (prev.position !== null ? CLOSED_STATE : prev));
+      return;
+    }
+    const next = ctrl.computePosition();
+    if (next) setState((prev) => (prev.open ? { open: true, position: next } : prev));
+  }, [suppressed, open, placement, besideOf, ctrl]);
+
+  // A pending hover-intent timer must never fire past unmount (a trigger removed mid-hover).
+  useEffect(() => () => ctrl.clearOpenTimer(), [ctrl]);
+
+  // All open-only global listeners (Escape dismiss stack, scroll, resize, Safari pointermove
+  // safety net, pointercancel, and tooltip ResizeObserver) live in one effect gated on `open`.
   useEffect(() => {
     if (!open) return undefined;
-    // The tooltip's own content can change size while it's open — a
-    // just-landed session refresh can add/remove rows mid hover — which the
-    // one-shot measurement above (keyed only on `open`) never sees, leaving
-    // `top`/`left` stale: for a tooltip flipped above its trigger, a stale
-    // `top` means it grows DOWNWARD into the trigger instead of staying
-    // anchored to its bottom edge. A ResizeObserver on the tooltip node
-    // re-measures on every size change, not just on open. jsdom has no
-    // ResizeObserver (guarded below; tests stub it directly).
-    if (typeof ResizeObserver === "undefined") return undefined;
-    const tooltip = tooltipNode.current;
-    if (!tooltip) return undefined;
-    const observer = new ResizeObserver(() => {
-      const next = computePosition();
-      if (next) setPosition(next);
-    });
-    observer.observe(tooltip);
-    return () => observer.disconnect();
-  }, [open, computePosition]);
 
+    const closeAndRefocusTrigger = (): void => {
+      const focusWasInsideWidget = staysWithinTriggerOrTooltip(
+        document.activeElement,
+        ctrl.triggerNode,
+        ctrl.tooltipNode,
+        ctrl.portalNodes ?? undefined,
+      );
+      ctrl.closeNow();
+      if (!focusWasInsideWidget) return;
+      ctrl.suppressReopenOnFocus = true;
+      ctrl.triggerNode?.focus();
+      queueMicrotask(() => {
+        ctrl.suppressReopenOnFocus = false;
+      });
+    };
+    const popDismiss = pushDismissible(closeAndRefocusTrigger);
+
+    const onScroll = (event: Event): void => {
+      if (
+        ctrl.tooltipNode &&
+        event.target instanceof Node &&
+        ctrl.tooltipNode.contains(event.target)
+      ) {
+        return;
+      }
+      setState(CLOSED_STATE);
+    };
+    const onResize = (): void => setState(CLOSED_STATE);
+    const onPointerMove = (event: PointerEvent): void => {
+      const trigger = ctrl.triggerNode;
+      if (trigger && document.activeElement === trigger) return;
+      if (
+        pointInsideRect(event.clientX, event.clientY, trigger) ||
+        pointInsideRect(event.clientX, event.clientY, ctrl.tooltipNode)
+      ) {
+        return;
+      }
+      if (ctrl.portalNodes) {
+        for (const portal of ctrl.portalNodes) {
+          if (pointInsideRect(event.clientX, event.clientY, portal)) return;
+        }
+      }
+      setState(CLOSED_STATE);
+    };
+    const onPointerCancel = (): void => setState(CLOSED_STATE);
+
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    document.addEventListener("pointermove", onPointerMove);
+    document.addEventListener("pointercancel", onPointerCancel);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && ctrl.tooltipNode) {
+      observer = new ResizeObserver(() => {
+        const next = ctrl.computePosition();
+        if (next) setState((prev) => (prev.open ? { open: true, position: next } : prev));
+      });
+      observer.observe(ctrl.tooltipNode);
+    }
+
+    return () => {
+      popDismiss();
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("pointercancel", onPointerCancel);
+      observer?.disconnect();
+    };
+  }, [open, placement, besideOf, ctrl]);
+
+  return { open, position, ctrl };
+};
+
+export const useTooltip = (options: UseTooltipOptions = {}): UseTooltipResult => {
+  const { open, position, ctrl } = useTooltipController(options);
+  const handlers = ctrl.handlers;
   return {
     open,
-    id,
+    get id() {
+      return ctrl.id;
+    },
     position,
-    triggerRef,
-    tooltipRef,
-    close,
-    registerPortal,
+    triggerRef: ctrl.triggerRef,
+    tooltipRef: ctrl.tooltipRef,
+    close: ctrl.close,
+    registerPortal: ctrl.registerPortal,
     triggerProps: {
       tabIndex: 0,
-      "aria-describedby": open ? id : undefined,
-      onMouseEnter,
-      onMouseLeave,
-      onFocus,
-      onBlur,
-      onPointerDown,
+      "aria-describedby": open ? ctrl.id : undefined,
+      onMouseEnter: handlers.onMouseEnter,
+      onMouseLeave: handlers.onMouseLeave,
+      onFocus: handlers.onFocus,
+      onBlur: handlers.onBlur,
+      onPointerDown: handlers.onPointerDown,
     },
   };
 };

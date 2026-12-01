@@ -207,6 +207,18 @@ void test("deriveReviewState: any REQUESTED (nothing else) → requested", () =>
   assert.deepEqual(state.awaiting, ["alice"]);
 });
 
+void test("deriveReviewState: team review request enters awaiting as team:<org>/<slug> while keeping reviewers per-user", () => {
+  const teamRequest: GhReviewRequest = {
+    __typename: "Team",
+    name: "Backend",
+    slug: "acme/backend",
+  };
+  const state = deriveReviewState(baseInput({ reviewRequests: [teamRequest] }));
+  assert.equal(state.decision, "requested");
+  assert.deepEqual(state.awaiting, ["team:acme/backend"]);
+  assert.deepEqual(state.reviewers, []);
+});
+
 void test("deriveReviewState: dismissed-only → none, never affects decision", () => {
   const state = deriveReviewState(
     baseInput({ latestReviews: [review({ author: { login: "carol" }, state: "DISMISSED" })] }),

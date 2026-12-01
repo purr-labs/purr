@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { AuthPayload, IdentityPayload, SignInPayload } from "@purr/api-types";
 import { SettingsIdentities } from "./SettingsIdentities.tsx";
 import { authKey } from "../queries.ts";
+import { browsePrefix } from "../queries/keys.ts";
 import { getAccountRevision, setAccountRevision } from "../api.ts";
 import { useUi } from "../store.ts";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
@@ -197,6 +198,21 @@ describe("SettingsIdentities", () => {
     await waitFor(() => expect(JSON.parse(body)).toEqual({ userId: "1" }));
   });
 
+  it("Disconnect marks the PR lists stale, so the removed identity's rows leave them", async () => {
+    await setAccountRevision("rev.1");
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/auth/identities/remove"))
+        return Promise.resolve(json(authPayload(), "rev.1"));
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+    const listKey = [...browsePrefix, "repo:octo/purr", "involves"];
+    client.setQueryData(listKey, { rows: [] });
+    renderSection(authPayload());
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect @octocat" }));
+    await waitFor(() => expect(client.getQueryState(listKey)?.isInvalidated).toBe(true));
+  });
+
   it("Disconnect re-reads every tab's identity, so idle tabs learn the removal", async () => {
     await setAccountRevision("rev.1");
     const reads: string[] = [];
@@ -349,6 +365,26 @@ describe("SettingsIdentities", () => {
       expect(screen.queryByText("Needs authorization")).toBeNull();
     });
 
+    it("an identity that needs sign-in keeps its Authorize link but is not offered Check again", async () => {
+      renderSection(
+        authPayload({
+          identities: [
+            identity({ userId: "1", login: "octocat", status: "active" }),
+            identity({
+              userId: "2",
+              login: "mona",
+              source: "app",
+              status: "needs-sign-in",
+              needsAuthorising: [{ org: "acme", url: ACME_SSO }],
+            }),
+          ],
+        }),
+      );
+      const reach = await findReach();
+      expect(within(reach).getByRole("link", { name: "Authorize acme" })).toBeDefined();
+      expect(within(reach).queryByRole("button", { name: "Check again for @mona" })).toBeNull();
+    });
+
     /** Answers reach-refresh with `refresh`, GET /api/auth with `auth`, and the PR's acting GET. */
     const stubCheck = (
       refresh: () => Response,
@@ -495,5 +531,64 @@ describe("SettingsIdentities", () => {
     renderSection(authPayload({ state: "signed-out", login: null, source: null, identities: [] }));
     expect(screen.queryByRole("button", { name: /Add identity|Hide options/ })).toBeNull();
     expect(screen.getByText("The identity you add becomes the active one.")).toBeDefined();
+  });
+
+  it("renders identity dots and lets the user customize label and color via popover", async () => {
+    await setAccountRevision("rev.1");
+    const initial = authPayload({
+      identities: [
+        identity({ userId: "1", login: "octocat", status: "active", color: "purple", label: null }),
+        identity({ userId: "2", login: "mona", status: "available", color: "teal", label: "Work" }),
+      ],
+    });
+    const updated = authPayload({
+      identities: [
+        identity({
+          userId: "1",
+          login: "octocat",
+          status: "active",
+          color: "amber",
+          label: "Personal",
+        }),
+        identity({ userId: "2", login: "mona", status: "available", color: "teal", label: "Work" }),
+      ],
+    });
+    const posted: { url: string; body: unknown }[] = [];
+    globalThis.fetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/auth/identities/profile")) {
+        posted.push({
+          url,
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+        });
+        return Promise.resolve(json(updated, "rev.1"));
+      }
+      return Promise.resolve(json(updated, "rev.1"));
+    });
+
+    renderSection(initial);
+
+    // Labeled row displays "Work" alongside "(@mona)" and its configured color dot.
+    expect(screen.getByText("Work")).toBeDefined();
+    expect(screen.getByText("(@mona)")).toBeDefined();
+    expect(document.querySelector('[data-identity-dot="purple"]')).not.toBeNull();
+    expect(document.querySelector('[data-identity-dot="teal"]')).not.toBeNull();
+
+    // Open Customize popover for @octocat, type a label, pick Amber, and save.
+    fireEvent.click(screen.getByRole("button", { name: "Customize @octocat" }));
+    const labelInput = await screen.findByRole("textbox", { name: "Identity label" });
+    fireEvent.change(labelInput, { target: { value: "Personal" } });
+    const colorGroup = screen.getByRole("radiogroup", { name: "Identity color" });
+    fireEvent.click(within(colorGroup).getByRole("radio", { name: "Amber" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.getByText("Personal")).toBeDefined());
+    expect(posted).toEqual([
+      {
+        url: "/api/auth/identities/profile",
+        body: { userId: "1", label: "Personal", color: "amber" },
+      },
+    ]);
+    expect(document.querySelector('[data-identity-dot="amber"]')).not.toBeNull();
   });
 });

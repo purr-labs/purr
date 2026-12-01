@@ -31,6 +31,7 @@ const searchAnswer = JSON.stringify({
           __typename: "PullRequest",
           number: 1,
           title: "PR 1",
+          updatedAt: "2020-01-01T00:00:00Z",
           repository: { nameWithOwner: "octo/smoke" },
           commits: { nodes: [] },
         },
@@ -104,6 +105,7 @@ void test("the All page and one identity carry no as", async (t) => {
         source: "app",
         confirmed: true,
         addedAt: new Date(0).toISOString(),
+        color: "teal",
       },
     ],
   });
@@ -125,16 +127,29 @@ void test("the All page and one identity carry no as", async (t) => {
   assert.equal("as" in signedOutPage, false);
 });
 
+const emptySearchAnswer = JSON.stringify({
+  data: {
+    search: {
+      issueCount: 0,
+      pageInfo: { hasNextPage: false, endCursor: null },
+      nodes: [],
+    },
+    rateLimit: { cost: 1, remaining: 4900, resetAt: "2026-09-02T01:00:00Z" },
+  },
+});
+
 void test("a tab opened from a row asks with via and binds to it without a notice", async (t) => {
   const s = await startWith(t, "purr-route-browse-open-", { others: [hubot] });
-  s.gh.respondAlways("search(query:$q", searchAnswer);
+  await s.identities.contextFor(asHubot).account.ready;
+  s.gh.respondAlways("search(query:$q", searchAnswer, { as: octocat.login });
+  s.gh.respondAlways("search(query:$q", emptySearchAnswer, { as: hubot.login });
   // By design, step 3 (the row's identity) precedes step 4 (involvement): even though hubot is
   // the requested reviewer, opening from octocat's involvement row binds octocat with no read.
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [hubot.login] });
   s.gh.respondAlways("addComment(", addCommentAnswer);
 
   const page = await getBrowse(s.pr, "filter=involves");
-  // hubot is stored but not live, so octocat's row is complete and carries its via.
+  // hubot is live and answered empty, so octocat's row is complete and carries its via.
   const via = page.rows[0]?.via;
   assert.deepEqual(via, [octocat.userId]);
 

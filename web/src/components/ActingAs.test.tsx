@@ -1,14 +1,23 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuthPayload, PrActingPayload } from "@purr/api-types";
 
+import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { authKey } from "../queries.ts";
 import { actingKey, installPrScope } from "../queries/acting.ts";
 import { useActingLogin } from "../queries/auth.ts";
+import { useUi } from "../store.ts";
 import { fixtureRef } from "../test/fixtures.tsx";
 import { ActingAs } from "./ActingAs.tsx";
+import { IdentityTags } from "./multiIdentityUi.tsx";
+import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
+
+const twoIdentities: AuthPayload["identities"] = [
+  { userId: "u-jane", login: "jane", source: "gh", status: "active", confirmed: true },
+  { userId: "u-work", login: "work", source: "app", status: "available", confirmed: true },
+];
 
 const auth = (over: Partial<AuthPayload>): AuthPayload => ({
   revision: "rev.1",
@@ -20,7 +29,7 @@ const auth = (over: Partial<AuthPayload>): AuthPayload => ({
   credentialStorage: null,
   device: null,
   appAvailable: true,
-  identities: [],
+  identities: twoIdentities,
   confirmed: true,
   ...over,
 });
@@ -36,11 +45,22 @@ const clientWith = (payload: AuthPayload): QueryClient => {
 const wrapperFor =
   (client: QueryClient) =>
   ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <PrRevisionProvider>{children}</PrRevisionProvider>
+    </QueryClientProvider>
   );
 
 describe("useActingLogin", () => {
-  it("is the active login while signed in", () => {
+  it("is null when only one identity is configured", () => {
+    for (const identities of [[], [twoIdentities[0]!]]) {
+      const { result } = renderHook(() => useActingLogin(), {
+        wrapper: wrapperFor(clientWith(auth({ identities }))),
+      });
+      expect(result.current).toBeNull();
+    }
+  });
+
+  it("is the active login while signed in with multiple identities", () => {
     const { result } = renderHook(() => useActingLogin(), {
       wrapper: wrapperFor(clientWith(auth({}))),
     });
@@ -60,7 +80,14 @@ describe("useActingLogin", () => {
 });
 
 describe("ActingAs", () => {
-  it("names the identity with a caption", () => {
+  it("renders nothing with a single identity so no real estate is consumed", () => {
+    const { container } = render(<ActingAs pr={null} />, {
+      wrapper: wrapperFor(clientWith(auth({ identities: [twoIdentities[0]!] }))),
+    });
+    expect(container.textContent).toBe("");
+  });
+
+  it("names the identity with a caption when multiple identities exist", () => {
     render(<ActingAs pr={null} />, { wrapper: wrapperFor(clientWith(auth({}))) });
     expect(screen.getByText("as @jane")).toBeTruthy();
   });
@@ -93,7 +120,12 @@ const actingAnswer = (over: Partial<PrActingPayload>) => ({
 
 describe("ActingAs follows the PR's tab identity", () => {
   let uninstall: (() => void) | undefined;
-  afterEach(() => uninstall?.());
+  beforeEach(() => useUi.setState({ pr: fixtureRef }));
+  afterEach(() => {
+    uninstall?.();
+    useUi.setState({ pr: null });
+    resetAccountRevisionForTests();
+  });
 
   it("ActingAs names the PR's identity", () => {
     uninstall = installPrScope();
@@ -105,18 +137,82 @@ describe("ActingAs follows the PR's tab identity", () => {
     expect(screen.queryByText("as @jane")).toBeNull();
   });
 
-  it("names the active identity for an unbound PR, and nothing while signed out", () => {
+  it("names the active identity for an unbound PR, and nothing while signed out", async () => {
     uninstall = installPrScope();
     const client = clientWith(auth({}));
     client.setQueryData(actingKey(fixtureRef), actingAnswer({ userId: null, login: null }));
     const { unmount } = render(<ActingAs pr={fixtureRef} />, { wrapper: wrapperFor(client) });
     expect(screen.getByText("as @jane")).toBeTruthy();
     unmount();
+    // Signed out, a PR the default account serves (its revision is the global one) names nothing.
+    await setAccountRevision("rev-work");
     const signedOut = clientWith(auth({ state: "signed-out", login: null }));
     signedOut.setQueryData(actingKey(fixtureRef), actingAnswer({}));
     const { container } = render(<ActingAs pr={fixtureRef} />, {
       wrapper: wrapperFor(signedOut),
     });
     expect(container.textContent).toBe("");
+  });
+
+  it("names the identity serving the PR while the default account is signed out", async () => {
+    uninstall = installPrScope();
+    await setAccountRevision("rev-default");
+    const signedOut = clientWith(auth({ state: "signed-out", login: null }));
+    signedOut.setQueryData(actingKey(fixtureRef), actingAnswer({}));
+    render(<ActingAs pr={fixtureRef} />, { wrapper: wrapperFor(signedOut) });
+    expect(screen.getByText("as @work")).toBeTruthy();
+  });
+});
+
+const observers = (client: QueryClient, key: readonly unknown[]): number =>
+  client.getQueryCache().find({ queryKey: key, exact: true })?.getObserversCount() ?? 0;
+
+describe("ActingAs rows add no observers", () => {
+  let uninstall: (() => void) | undefined;
+  afterEach(() => {
+    uninstall?.();
+    useUi.setState({ pr: null });
+  });
+
+  it("keeps one acting and one auth observer however many rows mount", () => {
+    uninstall = installPrScope();
+    useUi.setState({ pr: fixtureRef });
+    const mount = (rows: number, identities: AuthPayload["identities"]) => {
+      const client = clientWith(auth({ identities }));
+      client.setQueryData(actingKey(fixtureRef), actingAnswer({}));
+      const { unmount } = render(
+        <>
+          {Array.from({ length: rows }, (_, index) => (
+            <ActingAs key={index} pr={fixtureRef} />
+          ))}
+        </>,
+        { wrapper: wrapperFor(client) },
+      );
+      const count = {
+        acting: observers(client, actingKey(fixtureRef)),
+        auth: observers(client, authKey()),
+        labels: screen.queryAllByText("as @work").length,
+      };
+      unmount();
+      return count;
+    };
+    expect(mount(50, [twoIdentities[0]!])).toEqual({ acting: 1, auth: 1, labels: 0 });
+    expect(mount(1, twoIdentities)).toEqual({ acting: 1, auth: 1, labels: 1 });
+    expect(mount(50, twoIdentities)).toEqual({ acting: 1, auth: 1, labels: 50 });
+  });
+
+  it("identity tag rows read the stored identities without an auth observer each", () => {
+    const client = clientWith(auth({}));
+    const { unmount } = render(
+      <>
+        {Array.from({ length: 50 }, (_, index) => (
+          <IdentityTags key={index} userIds={["u-work"]} max={1} plain />
+        ))}
+      </>,
+      { wrapper: wrapperFor(client) },
+    );
+    expect(observers(client, authKey())).toBe(1);
+    expect(screen.getAllByText("work").length).toBe(50);
+    unmount();
   });
 });

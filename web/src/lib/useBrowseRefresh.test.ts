@@ -124,9 +124,25 @@ describe("browseRefetchInterval with a merged answer's sources", () => {
   it("is today's 60s once no source is loading, and with no sources at all", () => {
     expect(browseRefetchInterval(true, "ok", 4000, [ok])).toBe(60_000);
     expect(browseRefetchInterval(true, "ok", 4000, undefined)).toBe(60_000);
-    expect(browseRefetchInterval(true, "ok", 4000, [{ userId: "u-hubot", status: "budget" }])).toBe(
-      60_000,
-    );
+    expect(
+      browseRefetchInterval(true, "ok", 4000, [ok, { userId: "u-hubot", status: "budget" }]),
+    ).toBe(60_000);
+  });
+
+  it("keeps refreshing when one source is under 500 or degraded while another active source has headroom", () => {
+    const healthy = { userId: "u-octo", status: "ok" as const, remaining: 4800 };
+    const low = { userId: "u-hubot", status: "ok" as const, remaining: 450 };
+    const budget = { userId: "u-hubot", status: "budget" as const, remaining: 150 };
+    expect(browseRefetchInterval(true, "ok", 450, [healthy, low])).toBe(60_000);
+    expect(browseRefetchInterval(true, "ok", 150, [healthy, budget])).toBe(60_000);
+    // Pauses only when NO active source can refresh.
+    expect(
+      browseRefetchInterval(true, "ok", 120, [
+        { userId: "u-octo", status: "ok", remaining: 300 },
+        { userId: "u-hubot", status: "ok", remaining: 120 },
+      ]),
+    ).toBe(false);
+    expect(browseRefetchInterval(true, "ok", 4000, [budget])).toBe(false);
   });
 
   it("a loading source without a retry hint is ignored", () => {

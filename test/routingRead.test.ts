@@ -326,6 +326,7 @@ void test("an org-restricted answer is not-visible", async (t) => {
   assert.deepEqual(await sso.github.routingRead("acme/app", 2), {
     kind: "not-visible",
     needsAuthorising: true,
+    samlOrg: "acme",
   });
 });
 

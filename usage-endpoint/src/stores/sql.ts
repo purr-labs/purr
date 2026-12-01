@@ -1,7 +1,7 @@
-import type { UsagePing } from "@purr/usage-wire";
+import { GITHUB_HOST, isGitHubLogin, type UsageReport } from "@purr/usage-wire";
 import {
-  MAX_LOGINS_PER_INSTALL,
-  normalizeLogin,
+  MAX_IDENTITIES_PER_INSTALL,
+  normalizeHandle,
   type ReportRows,
   type UsageStore,
 } from "../store.ts";
@@ -21,176 +21,161 @@ export interface D1DatabaseLike {
   ): Promise<Array<{ success: boolean; meta?: { changes?: number } }>>;
 }
 
+const changes = (results: Array<{ meta?: { changes?: number } }>, only?: number[]): number =>
+  results.reduce(
+    (sum, r, i) => (only === undefined || only.includes(i) ? sum + (r.meta?.changes ?? 0) : sum),
+    0,
+  );
+
 export const sqlStore = (db: D1DatabaseLike): UsageStore => {
   return {
-    async record(ping: UsagePing, now: Date): Promise<void> {
+    async record(report: UsageReport, now: Date): Promise<void> {
       const nowIso = now.toISOString();
       const day = nowIso.slice(0, 10);
-      const normLogin = ping.login !== null ? normalizeLogin(ping.login) : null;
 
-      const stmts: D1PreparedStatementLike[] = [];
-
-      // 1. Insert parent: installs
-      stmts.push(
+      const stmts: D1PreparedStatementLike[] = [
         db
           .prepare(
-            `INSERT INTO installs (install_id, login, first_seen, last_seen, version, os, arch)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (install_id) DO UPDATE SET
-             login     = excluded.login,
-             last_seen = excluded.last_seen,
-             version   = excluded.version,
-             os        = excluded.os,
-             arch      = excluded.arch`,
+            `INSERT INTO installs (install_id, first_seen, last_seen, version, os, arch)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (install_id) DO UPDATE SET
+               last_seen = excluded.last_seen,
+               version   = excluded.version,
+               os        = excluded.os,
+               arch      = excluded.arch`,
           )
-          .bind(ping.installId, normLogin, nowIso, nowIso, ping.version, ping.os, ping.arch),
-      );
+          .bind(report.installId, nowIso, nowIso, report.version, report.os, report.arch),
+      ];
 
-      // 2. Insert child: install_logins (if login is non-null)
-      if (normLogin !== null) {
+      for (const entry of report.identities) {
         stmts.push(
           db
             .prepare(
-              `INSERT INTO install_logins (install_id, login, first_seen, last_seen)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT (install_id, login) DO UPDATE SET
-               last_seen = excluded.last_seen`,
+              `INSERT INTO install_identities
+                 (install_id, provider, host, handle, company, first_seen, last_seen)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (install_id, provider, host, handle, company) DO UPDATE SET
+                 last_seen = excluded.last_seen`,
             )
-            .bind(ping.installId, normLogin, nowIso, nowIso),
-        );
-
-        stmts.push(
-          db
-            .prepare(
-              `DELETE FROM install_logins
-             WHERE install_id = ? AND login NOT IN (
-               SELECT login FROM install_logins
-               WHERE install_id = ?
-               ORDER BY last_seen DESC, first_seen DESC
-               LIMIT ?
-             )`,
-            )
-            .bind(ping.installId, ping.installId, MAX_LOGINS_PER_INSTALL),
+            .bind(
+              report.installId,
+              entry.provider,
+              entry.host,
+              entry.handle === null ? "" : normalizeHandle(entry.handle),
+              entry.company ?? "",
+              nowIso,
+              nowIso,
+            ),
         );
       }
 
-      // 3. Insert child: pings
+      // Keep the newest rows, named ones (a handle or a company) before anonymous
+      // host rows, so a host row never pushes a real handle out.
       stmts.push(
         db
           .prepare(
-            `INSERT INTO pings (install_id, day, host) VALUES (?, ?, ?)
-           ON CONFLICT (install_id, day) DO UPDATE SET
-             host = excluded.host`,
+            `DELETE FROM install_identities
+             WHERE install_id = ? AND rowid NOT IN (
+               SELECT rowid FROM install_identities
+               WHERE install_id = ?
+               ORDER BY (handle <> '' OR company <> '') DESC, last_seen DESC, first_seen DESC
+               LIMIT ?
+             )`,
           )
-          .bind(ping.installId, day, ping.host),
+          .bind(report.installId, report.installId, MAX_IDENTITIES_PER_INSTALL),
+        db
+          .prepare(
+            `INSERT INTO install_days (install_id, day) VALUES (?, ?)
+             ON CONFLICT (install_id, day) DO NOTHING`,
+          )
+          .bind(report.installId, day),
       );
 
       await db.batch(stmts);
     },
 
-    async forget(key: { installId: string } | { login: string }): Promise<number> {
+    async forget(key: { installId: string } | { handle: string }): Promise<number> {
       if ("installId" in key) {
         // Delete children before parent in batch:
-        const results = await db.batch([
-          db.prepare("DELETE FROM pings WHERE install_id = ?").bind(key.installId),
-          db.prepare("DELETE FROM install_logins WHERE install_id = ?").bind(key.installId),
-          db.prepare("DELETE FROM installs WHERE install_id = ?").bind(key.installId),
-        ]);
-        return results.reduce((sum, r) => sum + (r.meta?.changes ?? 0), 0);
+        return changes(
+          await db.batch([
+            db.prepare("DELETE FROM install_days WHERE install_id = ?").bind(key.installId),
+            db.prepare("DELETE FROM install_identities WHERE install_id = ?").bind(key.installId),
+            db.prepare("DELETE FROM installs WHERE install_id = ?").bind(key.installId),
+          ]),
+        );
       }
 
-      const norm = normalizeLogin(key.login);
+      const norm = normalizeHandle(key.handle);
+      // '' is the stored "no handle", so an empty or malformed handle would match
+      // every anonymous install. Only a real github.com login erases by handle.
+      if (!isGitHubLogin(norm)) return 0;
 
       const candidateRows = await db
         .prepare(
-          `SELECT DISTINCT install_id FROM (
-             SELECT install_id FROM install_logins WHERE login = ?
-             UNION
-             SELECT install_id FROM installs WHERE login = ?
-           )`,
+          `SELECT DISTINCT install_id FROM install_identities
+           WHERE provider = 'github' AND host = ? AND handle = ?`,
         )
-        .bind(norm, norm)
+        .bind(GITHUB_HOST, norm)
         .all<{ install_id: string }>();
 
-      const soleInstalls: string[] = [];
-      const sharedInstalls: string[] = [];
+      const stmts: D1PreparedStatementLike[] = [];
+      const counted: number[] = [];
 
-      for (const row of candidateRows.results) {
-        const count = await db
-          .prepare("SELECT COUNT(*) AS c FROM install_logins WHERE install_id = ? AND login != ?")
-          .bind(row.install_id, norm)
+      for (const { install_id: id } of candidateRows.results) {
+        // Only another handle is another person; host and company rows are not.
+        const others = await db
+          .prepare(
+            "SELECT COUNT(*) AS c FROM install_identities WHERE install_id = ? AND handle <> '' AND handle <> ?",
+          )
+          .bind(id, norm)
           .first("c");
 
-        if (Number(count) === 0) {
-          soleInstalls.push(row.install_id);
+        if (Number(others) === 0) {
+          // Sole person: delete children before the parent.
+          counted.push(stmts.length, stmts.length + 1, stmts.length + 2);
+          stmts.push(
+            db.prepare("DELETE FROM install_days WHERE install_id = ?").bind(id),
+            db.prepare("DELETE FROM install_identities WHERE install_id = ?").bind(id),
+            db.prepare("DELETE FROM installs WHERE install_id = ?").bind(id),
+          );
         } else {
-          sharedInstalls.push(row.install_id);
+          counted.push(stmts.length);
+          stmts.push(
+            db
+              .prepare(
+                `DELETE FROM install_identities
+                 WHERE install_id = ? AND provider = 'github' AND host = ? AND handle = ?`,
+              )
+              .bind(id, GITHUB_HOST, norm),
+          );
         }
-      }
-
-      const stmts: D1PreparedStatementLike[] = [];
-
-      // For sole installs: delete children before parents
-      for (const id of soleInstalls) {
-        stmts.push(db.prepare("DELETE FROM pings WHERE install_id = ?").bind(id));
-        stmts.push(db.prepare("DELETE FROM install_logins WHERE install_id = ?").bind(id));
-        stmts.push(db.prepare("DELETE FROM installs WHERE install_id = ?").bind(id));
-      }
-
-      // For shared installs: delete login row, clear installs.login if equal
-      for (const id of sharedInstalls) {
-        stmts.push(
-          db
-            .prepare("DELETE FROM install_logins WHERE install_id = ? AND login = ?")
-            .bind(id, norm),
-        );
-        stmts.push(
-          db
-            .prepare("UPDATE installs SET login = NULL WHERE install_id = ? AND login = ?")
-            .bind(id, norm),
-        );
       }
 
       if (stmts.length === 0) return 0;
-
-      const results = await db.batch(stmts);
-
-      let totalRemoved = 0;
-      for (let i = 0; i < stmts.length; i++) {
-        const soleCount = soleInstalls.length * 3;
-        if (i < soleCount) {
-          totalRemoved += results[i]?.meta?.changes ?? 0;
-        } else {
-          const sharedIndex = i - soleCount;
-          if (sharedIndex % 2 === 0) {
-            totalRemoved += results[i]?.meta?.changes ?? 0;
-          }
-        }
-      }
-
-      return totalRemoved;
+      return changes(await db.batch(stmts), counted);
     },
 
     async expire(before: Date): Promise<number> {
-      const beforeDay = before.toISOString().slice(0, 10);
-      const beforeIso = before.toISOString();
-
-      const results = await db.batch([
-        // 1. Delete pings strictly older than cutoff (child)
-        db.prepare("DELETE FROM pings WHERE day < ?").bind(beforeDay),
-        // 2. Delete install_logins older than cutoff (child)
-        db.prepare("DELETE FROM install_logins WHERE last_seen < ?").bind(beforeIso),
-        // 3. Delete childless install_logins (child)
-        db.prepare(
-          "DELETE FROM install_logins WHERE install_id NOT IN (SELECT DISTINCT install_id FROM pings)",
-        ),
-        // 4. Delete childless installs (parent)
-        db.prepare(
-          "DELETE FROM installs WHERE install_id NOT IN (SELECT DISTINCT install_id FROM pings)",
-        ),
-      ]);
-
-      return results.reduce((sum, r) => sum + (r.meta?.changes ?? 0), 0);
+      return changes(
+        await db.batch([
+          // 1. Days strictly older than the cutoff
+          db
+            .prepare("DELETE FROM install_days WHERE day < ?")
+            .bind(before.toISOString().slice(0, 10)),
+          // 2. Identity rows whose own last_seen is older
+          db
+            .prepare("DELETE FROM install_identities WHERE last_seen < ?")
+            .bind(before.toISOString()),
+          // 3. Identity rows, then installs, with no days left
+          db.prepare(
+            "DELETE FROM install_identities WHERE install_id NOT IN (SELECT DISTINCT install_id FROM install_days)",
+          ),
+          db.prepare(
+            "DELETE FROM installs WHERE install_id NOT IN (SELECT DISTINCT install_id FROM install_days)",
+          ),
+        ]),
+      );
     },
 
     async report(): Promise<ReportRows> {
@@ -208,22 +193,25 @@ export const sqlStore = (db: D1DatabaseLike): UsageStore => {
 
       const hostRows = await db
         .prepare(
-          `SELECT host, COUNT(DISTINCT install_id) AS installs FROM pings
-           WHERE day > date('now', '-30 days')
+          `SELECT host, COUNT(DISTINCT install_id) AS installs FROM install_identities
+           WHERE last_seen > date('now', '-30 days')
            GROUP BY host ORDER BY installs DESC, host ASC`,
         )
         .all<{ host: string; installs: number }>();
 
+      const companyRows = await db
+        .prepare(
+          `SELECT company, COUNT(DISTINCT install_id) AS installs FROM install_identities
+           WHERE company <> '' AND last_seen > date('now', '-30 days')
+           GROUP BY company ORDER BY installs DESC, company ASC`,
+        )
+        .all<{ company: string; installs: number }>();
+
       return {
         active30d: typeof activeCount === "number" ? activeCount : Number(activeCount ?? 0),
-        byVersion: versionRows.results.map((r) => ({
-          version: r.version,
-          installs: r.installs,
-        })),
-        byHost: hostRows.results.map((r) => ({
-          host: r.host,
-          installs: r.installs,
-        })),
+        byVersion: versionRows.results.map((r) => ({ version: r.version, installs: r.installs })),
+        byHost: hostRows.results.map((r) => ({ host: r.host, installs: r.installs })),
+        byCompany: companyRows.results.map((r) => ({ company: r.company, installs: r.installs })),
       };
     },
   };

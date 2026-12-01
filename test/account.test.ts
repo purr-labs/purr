@@ -18,6 +18,7 @@ import {
   fileFingerprintStore,
   type FingerprintStore,
 } from "../src/account/fingerprints.ts";
+import { SAVE_RETRY_MS } from "../src/account/appCredential.ts";
 import { listGhAccounts, readGhToken } from "../src/account/ghSource.ts";
 import {
   createInMemorySettingsStore,
@@ -1659,6 +1660,7 @@ const tokenIdentity = (login: string, at = 1): StoredIdentity => ({
   source: "token",
   confirmed: true,
   addedAt: new Date(at).toISOString(),
+  color: "teal",
 });
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
@@ -1848,6 +1850,7 @@ void test("activateIdentity switches with one transition, and a failed activateI
     source: "token",
     confirmed: true,
     addedAt: new Date(1).toISOString(),
+    color: "teal",
   };
   const h = identityHarness({
     settings: activeFirst(ghIdentity("octocat"), bob),
@@ -1964,6 +1967,7 @@ void test("confirm takes any stored identity, active or not, and refuses one not
     source: "token",
     confirmed: false,
     addedAt: new Date(1).toISOString(),
+    color: "teal",
   };
   const h = identityHarness({
     settings: activeFirst(ghIdentity("octocat", { confirmed: false }), bob),
@@ -1992,6 +1996,7 @@ void test("whenConfirmed resolves on confirm and rejects on a principal change",
     source: "token",
     confirmed: true,
     addedAt: new Date(1).toISOString(),
+    color: "teal",
   };
   const setup = () =>
     identityHarness({
@@ -2097,6 +2102,7 @@ void test("offline removal falls back to an expired app identity unverified, not
     source: "app",
     confirmed: true,
     addedAt: new Date(1).toISOString(),
+    color: "pink",
   };
   const h = identityHarness({
     settings: activeFirst(tokenIdentity("bob", 2), app),
@@ -2395,3 +2401,425 @@ for (const observe of ["lease", "confirmed"] as const) {
     await waiting;
   });
 }
+
+// ── A new app token answers for the signed-in user before it is served ──
+
+const HOUR = 3_600_000;
+const appIdentity = (login: string): StoredIdentity => ({ ...tokenIdentity(login), source: "app" });
+const pairOf = (accessToken: string, refreshToken: string, expiresAt: number): string =>
+  serializeCredential({ accessToken, refreshToken, expiresAt, clientId: "client_purr" });
+
+/** alice signed in through purr's app; her token expires in an hour, a refresh answers `access`. */
+const appAlice = (access: string) => {
+  const refreshes: string[] = [];
+  const h = identityHarness({
+    settings: activeFirst(appIdentity("alice")),
+    fetch: async () => {
+      refreshes.push(access);
+      return Response.json({
+        access_token: access,
+        refresh_token: `ref_${access}`,
+        expires_in: 28_800,
+      });
+    },
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_alice", pairOf("tok_alice", "ref_alice", 1_000_000 + HOUR));
+      f.know("tok_alice", "alice");
+      f.viewers.set("tok_alice", viewerOf("alice"));
+      f.viewers.set("tok_alice_2", viewerOf("alice"));
+      f.viewers.set("tok_bob", viewerOf("bob"));
+    },
+  });
+  return { h, refreshes };
+};
+
+const reasonOf = (account: Account): string | null => {
+  const state = account.state();
+  return state.kind === "signed-out" ? state.reason : null;
+};
+
+void test("an app token this account refreshed is served at once with no viewer request, while a pair another process stored is checked", async () => {
+  const { h, refreshes } = appAlice("tok_alice_2");
+  await h.account.ready;
+  // GraphQL is down: the refresh's answer must not depend on it.
+  h.viewerHook.fn = async () => {
+    throw Object.assign(new Error("graphql unavailable"), { status: 502 });
+  };
+  h.advance(HOUR + 1);
+
+  const lease = await h.account.lease();
+  assert.equal(lease.authorize("https://api.github.com/graphql"), "tok_alice_2");
+  assert.deepEqual(refreshes, ["tok_alice_2"]);
+  assert.deepEqual(h.viewerCalls, [], "the account's own refresh asks GitHub nothing more");
+  assert.equal(h.fingerprints.get(fingerprint("tok_alice_2"))?.userId, "U_alice");
+
+  // Another process stores a newer pair: its owner is not known until GitHub answers.
+  h.viewerHook.fn = null;
+  h.secrets.data.set("github.com:U_alice", pairOf("tok_bob", "ref_bob", 1_000_000 + 30 * HOUR));
+  h.advance(9 * HOUR);
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.deepEqual(h.viewerCalls, ["tok_bob"]);
+  assert.equal(reasonOf(h.account), "mismatch");
+});
+
+void test("a stored app pair holding another user's token signs out with mismatch and is never recorded as the signed-in user's", async () => {
+  const { h, refreshes } = appAlice("unused");
+  await h.account.ready;
+  // The keychain entry now holds bob's pair; alice's token has expired.
+  h.secrets.data.set("github.com:U_alice", pairOf("tok_bob", "ref_bob", 1_000_000 + 10 * HOUR));
+  h.advance(HOUR + 1);
+
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.deepEqual(refreshes, [], "the stored pair was adopted without a refresh");
+  assert.equal(reasonOf(h.account), "mismatch");
+  assert.equal(h.fingerprints.get(fingerprint("tok_bob"))?.userId, "U_bob");
+});
+
+void test("an app rotation this account refreshed keeps the generation and is not checked", async () => {
+  const { h } = appAlice("tok_alice_2");
+  await h.account.ready;
+  const generation = h.account.generation();
+  h.advance(HOUR + 1);
+
+  const lease = await h.account.lease();
+  assert.equal(lease.authorize("https://api.github.com/graphql"), "tok_alice_2");
+  assert.equal(h.account.generation(), generation);
+  await h.account.lease();
+  assert.deepEqual(h.viewerCalls, []);
+});
+
+void test("concurrent leases after one app rotation share a single refresh", async () => {
+  const { h, refreshes } = appAlice("tok_alice_2");
+  await h.account.ready;
+  h.advance(HOUR + 1);
+
+  const leases = Array.from({ length: 20 }, () => h.account.lease());
+  for (const lease of await Promise.all(leases)) {
+    assert.equal(lease.authorize("https://api.github.com/graphql"), "tok_alice_2");
+  }
+  assert.deepEqual(refreshes, ["tok_alice_2"]);
+  assert.deepEqual(h.viewerCalls, []);
+});
+
+void test("a lease arriving while this account's own refresh is still saving its new pair joins it, with no viewer request", async () => {
+  const { h, refreshes } = appAlice("tok_alice_2");
+  await h.account.ready;
+  const old = await h.account.lease();
+  h.viewerHook.fn = async () => {
+    throw Object.assign(new Error("graphql unavailable"), { status: 502 });
+  };
+  const saving = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const set = h.secrets.set.bind(h.secrets);
+  h.secrets.set = async (key, value) => {
+    if (value.includes("tok_alice_2")) {
+      saving.resolve();
+      await release.promise;
+    }
+    await set(key, value);
+  };
+  h.advance(HOUR + 1);
+
+  const first = h.account.lease();
+  // The credential holds the new pair; its save has not finished.
+  await saving.promise;
+  const second = h.account.lease().then(
+    (lease) => lease.authorize("https://api.github.com/graphql"),
+    (error: unknown) => `rejected: ${String(error)}`,
+  );
+  // A 401 for the old token asks for a refresh: it joins the running one too.
+  const retry = h.account.reportUnauthorized(old, fingerprint("tok_alice")).then(
+    (again) => again,
+    (error: unknown) => `rejected: ${String(error)}`,
+  );
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  release.resolve();
+
+  assert.equal((await first).authorize("https://api.github.com/graphql"), "tok_alice_2");
+  assert.equal(await second, "tok_alice_2");
+  assert.equal(await retry, true, "the request is retried with the new token");
+  assert.deepEqual(refreshes, ["tok_alice_2"]);
+  assert.deepEqual(h.viewerCalls, [], "the account's own refresh asks GitHub nothing more");
+});
+
+void test("concurrent leases adopting a pair another process stored share a single check", async () => {
+  const { h, refreshes } = appAlice("unused");
+  await h.account.ready;
+  const gate = Promise.withResolvers<void>();
+  h.viewerHook.fn = () => gate.promise;
+  h.secrets.data.set(
+    "github.com:U_alice",
+    pairOf("tok_alice_2", "ref_alice_2", 1_000_000 + 10 * HOUR),
+  );
+  h.advance(HOUR + 1);
+
+  const leases = Array.from({ length: 20 }, () => h.account.lease());
+  await settle();
+  gate.resolve();
+  for (const lease of await Promise.all(leases)) {
+    assert.equal(lease.authorize("https://api.github.com/graphql"), "tok_alice_2");
+  }
+  assert.deepEqual(refreshes, []);
+  assert.deepEqual(h.viewerCalls, ["tok_alice_2"]);
+});
+
+void test("a stored pair's check GitHub cannot answer waits out a backoff and never serves the expired token", async () => {
+  const { h } = appAlice("unused");
+  await h.account.ready;
+  h.secrets.data.set(
+    "github.com:U_alice",
+    pairOf("tok_alice_2", "ref_alice_2", 1_000_000 + 10 * HOUR),
+  );
+  h.viewerHook.fn = async () => {
+    throw Object.assign(new Error("rate limited"), { status: 403 });
+  };
+  h.advance(HOUR + 1);
+
+  await assert.rejects(h.account.lease());
+  assert.equal(h.viewerCalls.length, 1);
+  const later = await Promise.allSettled(Array.from({ length: 20 }, () => h.account.lease()));
+  assert.ok(
+    later.every((r) => r.status === "rejected" && !(r.reason instanceof SignedOutError)),
+    "the expired token is not served, and the account is not signed out",
+  );
+  assert.equal(h.viewerCalls.length, 1, "no new check before the backoff passes");
+  assert.equal(h.account.state().kind, "signed-in");
+
+  h.viewerHook.fn = null;
+  h.advance(5_001);
+  const lease = await h.account.lease();
+  assert.equal(lease.authorize("https://api.github.com/graphql"), "tok_alice_2");
+  assert.equal(h.viewerCalls.length, 2);
+});
+
+void test("a refresh of a nearly expired pair another process stored is checked: another user's signs out with mismatch", async () => {
+  const { h, refreshes } = appAlice("tok_bob");
+  await h.account.ready;
+  // The keychain holds bob's pair, about to expire: reading it leads straight to its refresh.
+  h.secrets.data.set("github.com:U_alice", pairOf("tok_bob_old", "ref_bob", 1_000_000 + HOUR));
+  h.advance(HOUR + 1);
+
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.deepEqual(refreshes, ["tok_bob"]);
+  assert.deepEqual(h.viewerCalls, ["tok_bob"]);
+  assert.equal(reasonOf(h.account), "mismatch");
+});
+
+void test("a refresh of a stored pair still awaiting its check is checked too", async () => {
+  const { h } = appAlice("tok_unchecked");
+  await h.account.ready;
+  const first = await h.account.lease();
+  h.secrets.data.set(
+    "github.com:U_alice",
+    pairOf("tok_alice_2", "ref_alice_2", 1_000_000 + 10 * HOUR),
+  );
+  h.viewerHook.fn = async () => {
+    throw Object.assign(new Error("rate limited"), { status: 403 });
+  };
+  // An early refresh picks up the stored pair; GitHub cannot check it yet.
+  h.advance(HOUR - 60_000);
+  await h.account.lease();
+  await settle();
+  assert.deepEqual(h.viewerCalls, ["tok_alice_2"]);
+
+  // A 401 refreshes the held, never-checked pair: its answer is checked as well.
+  await h.account.reportUnauthorized(first, fingerprint("tok_alice")).catch(() => false);
+  assert.deepEqual(h.viewerCalls, ["tok_alice_2", "tok_unchecked"]);
+  assert.equal(h.account.state().kind, "signed-in");
+});
+
+void test("a stored pair a save retry adopts is checked first: another user's signs out with mismatch", async () => {
+  const { h } = appAlice("tok_alice_2");
+  await h.account.ready;
+  const oldLease = await h.account.lease();
+  // The refresh's pair cannot be saved; it serves from memory after its check.
+  const set = h.secrets.set.bind(h.secrets);
+  h.secrets.set = async () => {
+    throw new Error("keychain refused");
+  };
+  h.advance(HOUR + 1);
+  assert.equal(
+    (await h.account.lease()).authorize("https://api.github.com/graphql"),
+    "tok_alice_2",
+  );
+  // Another process stored bob's newer pair; the save retry adopts it.
+  h.secrets.set = set;
+  h.secrets.data.set("github.com:U_alice", pairOf("tok_bob", "ref_bob", 1_000_000 + 10 * HOUR));
+  h.advance(SAVE_RETRY_MS + 1);
+  const during = await h.account.lease();
+  assert.notEqual(during.authorize("https://api.github.com/graphql"), "tok_bob");
+  await settle();
+
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.equal(reasonOf(h.account), "mismatch");
+  assert.equal(oldLease.authorize("https://api.github.com/graphql"), null);
+  assert.equal(during.authorize("https://api.github.com/graphql"), null);
+  assert.equal(h.fingerprints.get(fingerprint("tok_bob"))?.userId, "U_bob");
+});
+
+void test("clearing an identity's label persists no label", async () => {
+  const h = identityHarness({
+    settings: activeFirst({ ...tokenIdentity("alice"), label: "Work" }),
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_alice", "tok_alice");
+      f.know("tok_alice", "alice");
+    },
+  });
+  await h.account.ready;
+
+  assert.equal(await h.account.updateIdentityProfile("U_alice", { label: null }), true);
+  const entry = h.settings.get().identities?.find((i) => i.userId === "U_alice");
+  assert.equal(entry?.label, undefined);
+  assert.equal(entry !== undefined && "label" in entry, false);
+});
+
+// ── Removal decides on the settings as they are when it runs ──
+
+const aliceAndBob = () =>
+  identityHarness({
+    settings: activeFirst(tokenIdentity("alice"), tokenIdentity("bob")),
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_alice", "tok_alice");
+      f.secrets.data.set("github.com:U_bob", "tok_bob_old");
+      f.know("tok_alice", "alice");
+      f.viewers.set("tok_alice", viewerOf("alice"));
+      f.viewers.set("tok_bob", viewerOf("bob"));
+    },
+  });
+
+void test("a removal queued behind an activation of the same user is refused, and the activation stands", async () => {
+  const h = aliceAndBob();
+  await h.account.ready;
+  const writing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const set = h.secrets.set.bind(h.secrets);
+  h.secrets.set = async (name, value) => {
+    writing.resolve();
+    await release.promise;
+    await set(name, value);
+  };
+
+  const activation = h.account.activate("token", "tok_bob");
+  await writing.promise; // bob's credential is being written inside the step queue
+  const removal = h.account.removeIdentity("U_bob"); // bob is not active yet
+  await settle();
+  release.resolve();
+  await activation;
+
+  await assert.rejects(removal, AccountChangedError);
+  const saved = h.settings.get();
+  assert.equal(saved.activeUserId, "U_bob");
+  assert.ok(saved.identities?.some((i) => i.userId === "U_bob"));
+  assert.equal(h.secrets.data.get("github.com:U_bob"), "tok_bob");
+  const state = h.account.state();
+  assert.equal(state.kind === "signed-in" ? state.principal.userId : null, "U_bob");
+});
+
+/** Another purr process sharing `h`'s settings and keychain; GitHub answers `login` for any token. */
+const otherProcess = async (h: IdentityHarness, login: string): Promise<Account> => {
+  const other = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => viewerOf(login),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: () => 1_000_000,
+    settings: h.settings,
+    secrets: h.secrets,
+  });
+  await other.ready;
+  return other;
+};
+
+const aliceAlone = () =>
+  identityHarness({
+    settings: activeFirst({ ...tokenIdentity("alice"), credentialAt: "first" }),
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_alice", "tok_alice");
+      f.know("tok_alice", "alice");
+      f.viewers.set("tok_alice", viewerOf("alice"));
+      f.viewers.set("tok_alice_new", viewerOf("alice"));
+    },
+  });
+
+void test("a rejected default account follows a sign-in of the same identity another process saved, and never rereads an unchanged one", async () => {
+  const h = aliceAlone();
+  await h.account.ready;
+  await h.account.reportUnauthorized(await h.account.lease(), fingerprint("tok_alice"));
+  assert.equal(reasonOf(h.account), "rejected");
+  const reads: string[] = [];
+  const get = h.secrets.get.bind(h.secrets);
+  h.secrets.get = async (name) => {
+    reads.push(name);
+    return await get(name);
+  };
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.deepEqual(reads, [], "the unchanged refused credential is not read again");
+
+  const other = await otherProcess(h, "alice");
+  await other.activate("token", "tok_alice_new");
+
+  const lease = await h.account.lease();
+  assert.equal(lease.authorize(API), "tok_alice_new");
+  assert.equal(h.account.state().kind, "signed-in");
+});
+
+void test("a signed-in default account follows a new sign-in of the same identity another process saved", async () => {
+  const h = aliceAlone();
+  await h.account.ready;
+  assert.equal((await h.account.lease()).authorize(API), "tok_alice");
+
+  const other = await otherProcess(h, "alice");
+  await other.activate("token", "tok_alice_new");
+
+  assert.equal((await h.account.lease()).authorize(API), "tok_alice_new");
+  const state = h.account.state();
+  assert.equal(state.kind === "signed-in" && state.principal.userId, "U_alice");
+});
+
+void test("a default account's own sign-in is not taken for a change made elsewhere", async () => {
+  const h = aliceAlone();
+  await h.account.ready;
+  await h.account.activate("token", "tok_alice_new");
+  const generation = h.account.generation();
+
+  assert.equal((await h.account.lease()).authorize(API), "tok_alice_new");
+  assert.equal(h.account.generation(), generation);
+});
+
+/** Runs `then` once, as soon as the next critical section under `h`'s keychain lock ends. */
+const afterNextSection = (h: IdentityHarness, then: () => Promise<unknown>): void => {
+  let armed = true;
+  const exclusive = h.secrets.exclusive.bind(h.secrets);
+  h.secrets.exclusive = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const result = await exclusive(fn);
+    if (armed) {
+      armed = false;
+      await then();
+    }
+    return result;
+  };
+};
+
+void test("removing a non-active identity keeps the credential another process saved for it right after", async () => {
+  const h = aliceAndBob();
+  await h.account.ready;
+  const other = await otherProcess(h, "bob");
+  afterNextSection(h, () => other.activate("token", "tok_bob_new"));
+
+  await h.account.removeIdentity("U_bob");
+
+  assert.equal(h.secrets.data.get("github.com:U_bob"), "tok_bob_new");
+  assert.equal(h.settings.get().activeUserId, "U_bob");
+});
+
+void test("removing the active identity keeps the credential another process saved for it right after", async () => {
+  const h = aliceAndBob();
+  await h.account.ready;
+  const other = await otherProcess(h, "alice");
+  afterNextSection(h, () => other.activate("token", "tok_alice_new"));
+
+  await h.account.removeIdentity("U_alice");
+
+  assert.equal(h.secrets.data.get("github.com:U_alice"), "tok_alice_new");
+  assert.ok(h.settings.get().identities?.some((i) => i.userId === "U_alice"));
+});

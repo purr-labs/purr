@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
+  AuthPayload,
   BootPayload,
   NotesPayload,
   MergeBoxPayload,
@@ -29,10 +30,17 @@ import {
 } from "./test/fixtures.tsx";
 
 import { readSession, restoreUiStateTransport } from "./lib/uiState.ts";
-import { DiscardedResponseError, post } from "./api.ts";
+import {
+  DiscardedResponseError,
+  post,
+  resetAccountRevisionForTests,
+  setAccountRevision,
+} from "./api.ts";
 import { actingKey, installPrScope } from "./queries/acting.ts";
+import { handleAuthChanged } from "./lib/events.ts";
 import { resetMergeOperationsForTests, settleMergeOperation } from "./lib/mergeOperations.ts";
 import {
+  authKey,
   bootKey,
   connectivityKey,
   notesKey,
@@ -1204,6 +1212,181 @@ describe("a guessed tab across a relaunch", () => {
     const sheet = await screen.findByRole("dialog", { name: "Post as @octocat?" });
     fireEvent.click(within(sheet).getByRole("button", { name: "Cancel" }));
     await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
+  });
+});
+
+/* ============================================ a signed-out default beside a serving identity
+ *
+ * The default account signed out while the server says another identity can
+ * act: the PR stays open, Browse and the tab switcher stay reachable, and the
+ * default's sign-in is a notice. When no identity can act, or with one
+ * identity, the Sign in screen stands in as before.
+ */
+describe("a signed-out default account", () => {
+  let uninstall: (() => void) | undefined;
+  afterEach(() => {
+    uninstall?.();
+    queryClient.clear();
+    resetAccountRevisionForTests();
+    vi.unstubAllGlobals();
+  });
+
+  const hubotIdentity = {
+    userId: "u-hubot",
+    login: "hubot",
+    source: "app",
+    status: "available",
+    confirmed: true,
+  } as const;
+
+  const launch = async (
+    acting: PrActingPayload | null,
+    { anyCanAct, alone = false }: { anyCanAct?: boolean; alone?: boolean } = {},
+  ): Promise<void> => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(offlineResponse())),
+    );
+    uninstall = installPrScope();
+    await setAccountRevision("rev-default");
+    resetUi({ pr: acting === null ? null : fixtureRef, tabs: [fixtureRef], booted: true });
+    queryClient.setQueryData(authKey(), {
+      revision: "rev-default",
+      state: "signed-out",
+      reason: "expired",
+      source: null,
+      host: "github.com",
+      login: null,
+      credentialStorage: null,
+      device: null,
+      appAvailable: true,
+      identities: [
+        {
+          userId: "u-octo",
+          login: "octocat",
+          source: "app",
+          status: "needs-sign-in",
+          confirmed: true,
+        },
+        ...(alone ? [] : [hubotIdentity]),
+      ],
+      confirmed: true,
+      ...(anyCanAct === undefined ? {} : { anyCanAct }),
+    });
+    if (acting !== null) {
+      queryClient.setQueryData(actingKey(fixtureRef), { ...acting, previousRevision: null });
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+      queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    }
+    launchOnSharedClient();
+  };
+
+  const hubotServes: PrActingPayload = {
+    userId: "u-hubot",
+    login: "hubot",
+    revision: "rev-hubot",
+    notice: null,
+    choices: [{ userId: "u-octo", login: "octocat" }],
+  };
+  const octocatServes: PrActingPayload = {
+    userId: "u-octo",
+    login: "octocat",
+    revision: "rev-default",
+    notice: null,
+    choices: [],
+  };
+
+  it("keeps a PR another identity serves open, naming the default's sign-in as a notice", async () => {
+    await launch(hubotServes, { anyCanAct: true });
+    await screen.findByText(
+      "purr's default account @octocat is signed out. This tab keeps working as @hubot.",
+    );
+    expect(document.querySelector("main[data-signin]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+    // The PR's own toolbar, not the signed-out one.
+    expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
+    // Shortcuts stay live.
+    fireEvent.keyDown(document.body, { key: "K", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+  });
+
+  it("Browse from a tab another identity serves shows Browse, and the tab stays reachable", async () => {
+    await launch(hubotServes, { anyCanAct: true });
+    await screen.findByText(
+      "purr's default account @octocat is signed out. This tab keeps working as @hubot.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    await waitFor(() => expect(useUi.getState().pr).toBeNull());
+    expect(document.querySelector("main[data-signin]")).toBeNull();
+    expect(document.querySelector("[data-browse-heading]")).not.toBeNull();
+    await screen.findByText("purr's default account @octocat is signed out.");
+    expect(useUi.getState().tabs).toHaveLength(1);
+    fireEvent.keyDown(document.body, { key: "K", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+  });
+
+  it("auth-changed reads auth again: once another identity can act, the Sign in screen gives way to its tab", async () => {
+    await launch(hubotServes, { anyCanAct: false });
+    const cached = queryClient.getQueryData<AuthPayload>(authKey());
+    let recovered = false;
+    let authReads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (path !== "/api/auth") return Promise.resolve(offlineResponse());
+        authReads += 1;
+        return Promise.resolve(
+          new Response(JSON.stringify({ ...cached, anyCanAct: recovered }), {
+            headers: { "content-type": "application/json", "x-purr-account": "rev-default" },
+          }),
+        );
+      }),
+    );
+    // The launch's own auth read (and its retry) settles first: nothing else reads auth again.
+    await waitFor(() => expect(queryClient.getQueryState(authKey())?.fetchStatus).toBe("idle"), {
+      timeout: 3_000,
+    });
+    expect(document.querySelector("main[data-signin]")).not.toBeNull();
+    const before = authReads;
+
+    // Another window's keychain Try again revived hubot; the server says auth-changed.
+    recovered = true;
+    act(() => {
+      handleAuthChanged();
+    });
+    await waitFor(() => expect(document.querySelector("main[data-signin]")).toBeNull());
+    expect(authReads).toBeGreaterThan(before);
+    expect(useUi.getState().activeModal).not.toBe("settings");
+    await screen.findByText(
+      "purr's default account @octocat is signed out. This tab keeps working as @hubot.",
+    );
+    expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
+  });
+
+  it("shows the Sign in screen when no identity can act, with a PR or without", async () => {
+    await launch(hubotServes, { anyCanAct: false });
+    expect(document.querySelector("main[data-signin]")).not.toBeNull();
+    expect(document.querySelector("[data-default-sign-in]")).toBeNull();
+    cleanup();
+    uninstall?.();
+    queryClient.clear();
+    await launch(null, { anyCanAct: false });
+    expect(document.querySelector("main[data-signin]")).not.toBeNull();
+    expect(document.querySelector("[data-default-sign-in]")).toBeNull();
+  });
+
+  it("with one identity, shows the Sign in screen for its PR and with no PR, as before", async () => {
+    await launch(octocatServes, { alone: true });
+    expect(document.querySelector("main[data-signin]")).not.toBeNull();
+    expect(document.querySelector("[data-default-sign-in]")).toBeNull();
+    cleanup();
+    uninstall?.();
+    queryClient.clear();
+    await launch(null, { alone: true });
+    expect(document.querySelector("main[data-signin]")).not.toBeNull();
+    expect(document.querySelector("[data-default-sign-in]")).toBeNull();
   });
 });
 

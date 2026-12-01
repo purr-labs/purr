@@ -19,7 +19,7 @@
 // the interval THAT SAME fetch was scheduled under.
 
 import { useEffect, useState } from "react";
-import { DEGRADED_REMOTE_STATUSES, type BrowseSource } from "@purr/api-types";
+import { BROWSE_BUDGET_FLOOR, DEGRADED_REMOTE_STATUSES, type BrowseSource } from "@purr/api-types";
 
 /** True while the document is visible AND the window holds focus — the
  * "someone is actually looking at this" signal a background poll should
@@ -47,7 +47,39 @@ const REFRESH_INTERVAL_MS = 60_000;
 
 /** The design's own literal floor (§3.5): "when the finder needs headroom,
  * the dashboard's background refresh pauses" at this many GraphQL points. */
-export const BUDGET_FLOOR = 500;
+export const BUDGET_FLOOR = BROWSE_BUDGET_FLOOR;
+
+const isInactiveSource = (source: BrowseSource): boolean =>
+  source.status === "unselected" ||
+  source.status === "not-live" ||
+  source.status === "signed-out" ||
+  source.status === "skipped";
+
+const canSourceRefresh = (source: BrowseSource): boolean => {
+  if (isInactiveSource(source) || DEGRADED_REMOTE_STATUSES.has(source.status)) return false;
+  if (
+    source.remaining !== null &&
+    source.remaining !== undefined &&
+    source.remaining < BUDGET_FLOOR
+  ) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Whether an answer is degraded only because its sources are held under the budget floor
+ * (`budget`): the server pauses background reads there but serves a deliberate one, so a
+ * deliberate refresh still makes sense. A rate limit, offline or error source is not a pause.
+ */
+export const isBudgetPauseOnly = (
+  remoteStatus: string,
+  sources: readonly BrowseSource[] | undefined,
+): boolean =>
+  remoteStatus === "budget" &&
+  (sources ?? []).every(
+    (source) => source.status === "budget" || !DEGRADED_REMOTE_STATUSES.has(source.status),
+  );
 
 /**
  * The smallest `retryAfterMs` among a merged answer's "loading" sources (1000 after a grace
@@ -87,6 +119,12 @@ export const browseRefetchInterval = (
   // below does not hold it back.
   const retry = loadingRetryMs(lastSources);
   if (retry !== undefined) return retry;
+  // Multi-identity per-source gate: keep refreshing as long as at least one active source
+  // can still refresh (not terminal and not under the 500-point budget floor). Paused or
+  // degraded sources are skipped on the server and keep serving their lastGood rows.
+  if (lastSources !== undefined && lastSources.length > 0) {
+    return lastSources.some(canSourceRefresh) ? REFRESH_INTERVAL_MS : false;
+  }
   if (lastRemaining !== null && lastRemaining !== undefined && lastRemaining < BUDGET_FLOOR) {
     return false;
   }

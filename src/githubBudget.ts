@@ -241,12 +241,18 @@ export function createGitHubBudget({
     return false;
   };
 
-  /** Drops an exhaustion whose `resetAt` the clock has passed. */
+  /** Drops what a closed window left behind: an exhaustion whose time has passed, and a
+   * remaining count whose reported `resetAt` the clock has passed. Secondary-limit cooldowns
+   * are tracked apart (`secondaryUntil`) and are not touched here. */
   const expire = (state: BucketState): void => {
     if (state.exhaustedUntil !== null && now() >= state.exhaustedUntil) {
       state.exhaustedUntil = null;
       // The window moved on; the old count belongs to the closed window.
       state.remaining = null;
+    }
+    if (state.remaining !== null && state.resetAt !== null) {
+      const at = Date.parse(state.resetAt);
+      if (!Number.isNaN(at) && now() >= at) state.remaining = null;
     }
   };
 

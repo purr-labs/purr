@@ -149,6 +149,11 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
   } = useKeychainRetry({ onSuccess });
   const authQueryResult = useAuth();
   const auth = authQueryResult.data;
+  // The sign-in screen names another identity's keychain refusal (the server's `warning`
+  // beside `keychainRetry`) whatever the default's own state, so Try again is there too.
+  // Settings shows the same warning and Try again above its identity list.
+  const recoveryWarning =
+    variant === "card" && auth?.keychainRetry && auth.warning ? auth.warning : null;
   const ghAccounts = useQuery(ghAccountsQuery());
 
   const [deviceCodeData, setDeviceCodeData] = useState<DeviceCodeResponsePayload | null>(null);
@@ -318,12 +323,19 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
         {statusAnnouncement}
       </div>
 
-      {auth?.state === "signed-out" && auth.error && (
+      {((auth?.state === "signed-out" && auth.error) || recoveryWarning) && (
         <>
-          <div className={errorClass} role="alert">
-            {auth.error}
-          </div>
-          {auth.keychainRetry && (
+          {auth?.state === "signed-out" && auth.error && (
+            <div className={errorClass} role="alert">
+              {auth.error}
+            </div>
+          )}
+          {recoveryWarning && (
+            <div className={hintClass} role="status">
+              {recoveryWarning}
+            </div>
+          )}
+          {auth?.keychainRetry && (
             <HStack gap="4">
               <Button
                 variant="default"

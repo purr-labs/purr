@@ -45,7 +45,7 @@
 //   `App-*.js` rather than importing `../actions.ts` here, avoiding the
 //   `actions.ts` dependency edge and the ~446 kB shared chunk Rolldown would
 //   otherwise split out.
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   useIsMutating,
   useMutation,
@@ -54,11 +54,13 @@ import {
 } from "@tanstack/react-query";
 import {
   DEGRADED_REMOTE_STATUSES,
+  IDENTITY_TONES,
   type ActingChoice,
   type ActingNeedsAuthorisingPayload,
   type AuthPayload,
   type BrowseSource,
   type IdentityPayload,
+  type IdentityTone,
   type NeedsAuthorisingOrgPayload,
   type PrActingPayload,
   type PrRefPayload,
@@ -86,6 +88,7 @@ import {
   MenuRoot,
   MenuSeparator,
   MenuTrigger,
+  Notice,
   Segmented,
   Sheet,
   SheetHead,
@@ -102,7 +105,12 @@ import { isMacDesktopShell } from "../lib/shell.ts";
 import { relativeTime } from "../lib/time.ts";
 import { BUDGET_FLOOR } from "../lib/useBrowseRefresh.ts";
 import { DiscardedResponseError, getAccountRevision, post } from "../api.ts";
-import { useCachedAuth, useKeychainRetry, useRefreshIdentityReach } from "../queries/auth.ts";
+import {
+  CachedAuthContext,
+  useCachedAuth,
+  useKeychainRetry,
+  useRefreshIdentityReach,
+} from "../queries/auth.ts";
 import {
   actingKeychainRefusedOf,
   actingNeedsAuthorisingOf,
@@ -297,27 +305,38 @@ const rememberRowClass = css({
   rowGap: "2",
 });
 
-/**
- * Six dot tones from the tab-group palette (theme-aware). The first three are plain categorical
- * hues, so one to three identities never read as a status; amber and coral are the warning and
- * error hues and only come with a fourth and fifth identity. Blue, the unseen-activity dot's
- * hue, comes last.
- */
-const IDENTITY_TONES = ["purple", "teal", "pink", "amber", "coral", "blue"] as const;
-export type IdentityTone = (typeof IDENTITY_TONES)[number];
+export type { IdentityTone };
 
 /**
- * An identity's dot tone: its slot is its index in the auth answer's `identities` (stored
- * order), mod 6, so a tone is stable while the list is and never stored. An id the answer
- * does not list (a removed identity) has no tone and draws no dot.
+ * An identity's dot tone: prefers its server-persisted `color`, falling back to its index
+ * mod 6 only when a fixture omits `color`. An id the answer does not list (a removed identity)
+ * has no tone and draws no dot.
  */
 export const identityToneOf = (
   userId: string,
   identities: readonly IdentityPayload[],
 ): IdentityTone | null => {
   const index = identities.findIndex((identity) => identity.userId === userId);
-  return index < 0 ? null : (IDENTITY_TONES[index % IDENTITY_TONES.length] ?? null);
+  if (index < 0) return null;
+  const identity = identities[index];
+  if (identity?.color !== undefined) return identity.color;
+  return IDENTITY_TONES[index % IDENTITY_TONES.length] ?? null;
 };
+
+const labelOf = (userId: string, identities: readonly IdentityPayload[]): string | null =>
+  identities.find((identity) => identity.userId === userId)?.label ?? null;
+
+const shortIdentityName = (login: string, label: string | null | undefined): string =>
+  label ? label : login;
+
+const fullIdentityName = (login: string, label: string | null | undefined): string =>
+  label ? `${label} (@${login})` : `@${login}`;
+
+const menuLoginMutedClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  fontWeight: "normal",
+});
 
 const identityDotRecipe = cva({
   base: {
@@ -408,7 +427,18 @@ export const IdentityChipMenu = ({
 
   if (!hasIdentityChoices(acting)) return null;
   const { userId, login } = acting;
-  const identities = [{ userId, login }, ...acting.choices];
+  const activeLabel = acting.label ?? labelOf(userId, storedIdentities);
+  const activeColor = acting.color ?? identityToneOf(userId, storedIdentities);
+  const activeFull = fullIdentityName(login, activeLabel);
+  const identities = [
+    { userId, login, color: activeColor, label: activeLabel },
+    ...acting.choices.map((c) => ({
+      userId: c.userId,
+      login: c.login,
+      color: c.color ?? identityToneOf(c.userId, storedIdentities),
+      label: c.label ?? labelOf(c.userId, storedIdentities),
+    })),
+  ];
   const remembered = acting.remembered ?? null;
   const forgetLabel =
     remembered === null
@@ -439,7 +469,7 @@ export const IdentityChipMenu = ({
               "Wait for this PR's writes to finish"
             ) : (
               <>
-                This tab acts as <span className={nowrapClass}>@{login}</span>
+                This tab acts as <span className={nowrapClass}>{activeFull}</span>
               </>
             )
           }
@@ -449,16 +479,16 @@ export const IdentityChipMenu = ({
             className={triggerClass}
             disabled={disabled}
             data-identity-chip=""
-            aria-label={`This tab acts as @${login}`}
+            aria-label={`This tab acts as ${activeFull}`}
             {...macNoDrag}
           >
             <Chip interactive>
               <span className={markClass}>
                 <GitHubMark size={12} />
               </span>
-              <IdentityDot tone={identityToneOf(userId, storedIdentities)} />
+              <IdentityDot tone={activeColor} />
               <span data-identity-login="" className={chipLoginClass}>
-                {login}
+                {shortIdentityName(login, activeLabel)}
               </span>
             </Chip>
           </MenuTrigger>
@@ -489,8 +519,15 @@ export const IdentityChipMenu = ({
                       icon={<GitHubMark size={12} />}
                       label={
                         <span className={menuLoginClass}>
-                          <IdentityDot tone={identityToneOf(identity.userId, storedIdentities)} />@
-                          {identity.login}
+                          <IdentityDot tone={identity.color} />
+                          {identity.label ? (
+                            <>
+                              {identity.label}{" "}
+                              <span className={menuLoginMutedClass}>@{identity.login}</span>
+                            </>
+                          ) : (
+                            `@${identity.login}`
+                          )}
                         </span>
                       }
                     />
@@ -701,7 +738,8 @@ export const SwitchIdentityAction = ({
   if (only === undefined) return null;
   if (choices.length === 1) {
     const busy = busyUserId === only.userId;
-    const label = `Switch to @${only.login}`;
+    const display = fullIdentityName(only.login, only.label);
+    const label = `Switch to ${display}`;
     return (
       <Button
         size={size}
@@ -717,7 +755,7 @@ export const SwitchIdentityAction = ({
             <span>
               Switch to{" "}
               <span data-identity-label-login="" className={identityLabelLoginClass}>
-                @{only.login}
+                {display}
               </span>
             </span>
           }
@@ -745,7 +783,7 @@ export const SwitchIdentityAction = ({
               <MenuItem
                 key={choice.userId}
                 icon={<GitHubMark size={12} />}
-                label={`@${choice.login}`}
+                label={fullIdentityName(choice.login, choice.label)}
                 onClick={() => onChoose(choice.userId)}
               />
             ))}
@@ -962,7 +1000,8 @@ const withheldOrgCopy = (entry: NeedsAuthorisingOrgPayload): ReactNode =>
  * Settings → Identities, under an identity whose reach lists SAML orgs it has
  * not authorized (`identity.needsAuthorising`, sent only with two or more
  * identities): a line per org, "Authorize <org>" for each org the server named
- * a link for, and one "Check again" for the identity. Orgs the server still
+ * a link for, and one "Check again" for the identity unless it needs sign-in
+ * (the server refuses to check one that cannot act). Orgs the server still
  * lists after a check that landed say so.
  */
 export const IdentityReachActions = ({ identity }: { identity: IdentityPayload }): ReactNode => {
@@ -1009,16 +1048,19 @@ export const IdentityReachActions = ({ identity }: { identity: IdentityPayload }
             </a>
           ),
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busyUserId !== null}
-          aria-label={busy ? undefined : `Check again for @${identity.login}`}
-          data-identity-check-again=""
-          onClick={() => void check()}
-        >
-          <ButtonProgress busy={busy} idleLabel="Check again" busyLabel="Checking…" />
-        </Button>
+        {/* An identity that needs sign-in cannot be checked: its sign-in shows instead. */}
+        {identity.status !== "needs-sign-in" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busyUserId !== null}
+            aria-label={busy ? undefined : `Check again for @${identity.login}`}
+            data-identity-check-again=""
+            onClick={() => void check()}
+          >
+            <ButtonProgress busy={busy} idleLabel="Check again" busyLabel="Checking…" />
+          </Button>
+        )}
         {stillListed && !busy && (
           <Text as="span" size="caption" tone="muted" role="status">
             {named.length > 0
@@ -1076,14 +1118,15 @@ export const NoticeBanner = ({
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
   const dismissedHints = useUi((state) => state.dismissedHints);
   const withChoices = hasIdentityChoices(acting) ? acting : null;
-  const refusal = withChoices?.keychainRefused;
+  // A refused keychain is offered Try again with or without other identities to choose.
+  const refusal = acting?.keychainRefused;
   const shownRefusal = useRefusalAsShown(refusal);
   // Another identity offered in place (this notice, the error view's "Open
   // as", Try again for a refused keychain) holds the chip hint back for the
   // rest of this mount: answering the offer must not swap its banner, or the
   // error view, for the tip.
   const offering =
-    withChoices !== null && (withChoices.notice !== null || openAsShown || refusal !== undefined);
+    (withChoices !== null && (withChoices.notice !== null || openAsShown)) || refusal !== undefined;
   const [offered, setOffered] = useState(false);
   if (offering && !offered) setOffered(true);
   // Once on screen the hint stays until its own dismiss button or the next
@@ -1098,7 +1141,7 @@ export const NoticeBanner = ({
     ((hintShown && showDiscoveryHints) ||
       shouldShowTabIdentityHint({ hasChoices: true, dismissedHints, showDiscoveryHints }));
   if (hint !== hintShown) setHintShown(hint);
-  if (withChoices === null) return null;
+  if (withChoices === null && refusal === undefined) return null;
 
   if (hint) {
     const tip = DISCOVERY_HINTS["tab-identity"];
@@ -1137,7 +1180,7 @@ export const NoticeBanner = ({
         </div>
       </div>
     );
-  if (withChoices.notice === null) return refusalRow;
+  if (withChoices === null || withChoices.notice === null) return refusalRow;
 
   const { userId, login, notice, choices } = withChoices;
   // Candidates the server names as needing SAML authorising for the PR's owner.
@@ -1235,8 +1278,8 @@ export const OpenAsChoicesInner = ({
   const refusal = useRefusalAsShown(acting?.keychainRefused);
   const refused = refusal !== null;
   const choices = acting?.choices ?? [];
-  // The server lists `needsAuthorising` only beside choices.
-  if (choices.length === 0) return children;
+  // The server lists `needsAuthorising` only beside choices; a refused keychain needs none.
+  if (choices.length === 0 && !refused) return children;
   const needsAuthorising = (acting?.needsAuthorising ?? []).filter(
     (entry) => !(ssoRequired && entry.userId === acting?.userId),
   );
@@ -1325,6 +1368,9 @@ export const IdentityWriteSheet = ({
   const login = acting?.login ?? null;
   const keepId = acting?.userId ?? null;
   const notice = acting?.notice ?? null;
+  const storedIdentities = useStoredIdentities();
+  const actingLabel = acting?.label ?? (keepId !== null ? labelOf(keepId, storedIdentities) : null);
+  const actingFull = login === null ? null : fullIdentityName(login, actingLabel);
 
   /** Sends the tab's identity choice; `sendWrites` is whether the waiting writes go. */
   const choose = async (userId: string, sendWrites: boolean): Promise<void> => {
@@ -1363,11 +1409,11 @@ export const IdentityWriteSheet = ({
             id={titleId}
             role="heading"
             aria-level={2}
-            title={login === null ? undefined : `Post as @${login}?`}
-            aria-label={login === null ? undefined : `Post as @${login}?`}
+            title={actingFull === null ? undefined : `Post as ${actingFull}?`}
+            aria-label={actingFull === null ? undefined : `Post as ${actingFull}?`}
             className={identitySheetTitleClass}
           >
-            {login === null ? "Who posts this?" : <>Post as @{login}?</>}
+            {actingFull === null ? "Who posts this?" : <>Post as {actingFull}?</>}
           </div>
         }
         onClose={() => settleIdentityAnswer(false, pending)}
@@ -1419,13 +1465,13 @@ export const IdentityWriteSheet = ({
             disabled={choosing === keepId && choosing !== null}
             onChoose={(userId) => void choose(userId, false)}
           />
-          {keepId !== null && login !== null && (
+          {keepId !== null && actingFull !== null && (
             <Button
               ref={postRef}
               variant="primary"
               disabled={choosing !== null}
-              title={`Post as @${login}`}
-              aria-label={choosing === keepId ? undefined : `Post as @${login}`}
+              title={`Post as ${actingFull}`}
+              aria-label={choosing === keepId ? undefined : `Post as ${actingFull}`}
               onClick={() => void choose(keepId, true)}
             >
               <ButtonProgress
@@ -1434,7 +1480,7 @@ export const IdentityWriteSheet = ({
                   <span>
                     Post as{" "}
                     <span data-identity-label-login="" className={identityLabelLoginClass}>
-                      @{login}
+                      {actingFull}
                     </span>
                   </span>
                 }
@@ -1474,12 +1520,73 @@ const tagLoginClass = css({
  * make room for a long one), never grow past their content, and never fall below the width that
  * still shows a mark, a dot and the start of a login.
  */
-const tagSlotClass = css({
-  display: "flex",
-  flex: "[1 1 0]",
-  maxWidth: "[max-content]",
-  minWidth: "[64px]",
+const tagSlotRecipe = cva({
+  base: {
+    display: "flex",
+    flex: "[1 1 0]",
+    maxWidth: "[max-content]",
+    minWidth: "[64px]",
+  },
+  variants: {
+    stale: {
+      true: {
+        opacity: "0.72",
+      },
+      false: {},
+    },
+  },
 });
+
+const staleGlyphClass = css({
+  flex: "none",
+  color: "tabGroup.amber",
+  display: "inline-flex",
+  alignItems: "center",
+});
+
+const staleNoticeRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "2",
+});
+
+const staleNoticeWhoClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+  fontWeight: "medium",
+  color: "text",
+});
+
+const staleReasonText = (status: BrowseSource["status"]): string => {
+  switch (status) {
+    case "budget":
+      return "paused: low API budget";
+    case "rate-limited":
+      return "rate-limited";
+    case "offline":
+      return "offline";
+    case "error":
+      return "search failed";
+    default:
+      return status;
+  }
+};
+
+const formatResetUntil = (resetAt: string | null | undefined): string | null => {
+  if (!resetAt) return null;
+  const ms = Date.parse(resetAt) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const mins = Math.ceil(ms / 60_000);
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? `resets in ${hrs}h ${rem}m` : `resets in ${hrs}h`;
+  }
+  if (mins > 1) return `resets in ${mins}m`;
+  return `resets in ${Math.max(1, Math.ceil(ms / 1000))}s`;
+};
 
 const tagsClass = css({
   display: "flex",
@@ -1501,26 +1608,47 @@ const TagView = ({
   size,
   plain = false,
   markOnly = false,
+  source,
 }: {
   userId: string;
   identities: readonly IdentityPayload[];
   size: "sm" | "inherit";
   plain?: boolean;
   markOnly?: boolean;
+  source?: BrowseSource;
 }): ReactNode => {
   const login = loginOf(userId, identities);
+  const label = labelOf(userId, identities);
+  const stale = source !== undefined && DEGRADED_REMOTE_STATUSES.has(source.status);
+  const fullName = fullIdentityName(login, label);
+  const tooltipText = stale
+    ? source.lastGoodAt !== undefined
+      ? `${fullName} — cached results from ${relativeTime(source.lastGoodAt)} (${staleReasonText(source.status)})`
+      : `${fullName} — out of date (${staleReasonText(source.status)})`
+    : fullName;
   const chip = (
-    <Chip size={size} truncate data-identity-tag="" data-identity-user={userId}>
+    <Chip
+      size={size}
+      truncate
+      data-identity-tag=""
+      data-identity-user={userId}
+      {...(stale ? { "data-identity-stale": "" } : {})}
+    >
       <span className={markClass}>
         <GitHubMark size={12} />
       </span>
       <IdentityDot tone={identityToneOf(userId, identities)} />
-      {!markOnly && <span className={tagLoginClass}>{login}</span>}
+      {!markOnly && <span className={tagLoginClass}>{shortIdentityName(login, label)}</span>}
+      {stale && (
+        <span className={staleGlyphClass} aria-hidden="true">
+          <Clock size={11} />
+        </span>
+      )}
     </Chip>
   );
   return (
-    <span className={tagSlotClass}>
-      {plain ? chip : <Tooltip content={`@${login}`}>{chip}</Tooltip>}
+    <span className={tagSlotRecipe({ stale })}>
+      {plain ? chip : <Tooltip content={tooltipText}>{chip}</Tooltip>}
     </span>
   );
 };
@@ -1534,16 +1662,7 @@ export const IdentityTag = ({
   size?: "sm" | "inherit";
 }): ReactNode => <TagView userId={userId} identities={useStoredIdentities()} size={size} />;
 
-/**
- * The As cell: a row's first `max` tags in order (two; one in the compact table); the rest as a
- * plain `+N` whose tooltip names them.
- */
-export const IdentityTags = ({
-  userIds,
-  max = 2,
-  plain = false,
-  markOnly = false,
-}: {
+interface IdentityTagsProps {
   userIds: readonly string[];
   max?: number;
   /**
@@ -1553,8 +1672,37 @@ export const IdentityTags = ({
   plain?: boolean;
   /** The mark and the tone dot only (the narrowest step); the login lives in the row's card. */
   markOnly?: boolean;
-}): ReactNode => {
-  const identities = useStoredIdentities();
+  /** Optional browse sources so tags serving stale lastGood rows show a clear staleness cue. */
+  sources?: readonly BrowseSource[];
+}
+
+/**
+ * The As cell: a row's first `max` tags in order (two; one in the compact table); the rest as a
+ * plain `+N` whose tooltip names them.
+ */
+export const IdentityTags = (props: IdentityTagsProps): ReactNode => {
+  // The auth answer the app root observes once (`CachedAuthContext`): a row adds no observer.
+  const shared = useContext(CachedAuthContext);
+  return shared === null ? (
+    <IdentityTagsStandalone {...props} />
+  ) : (
+    <IdentityTagsView {...props} identities={shared?.identities ?? NO_IDENTITIES} />
+  );
+};
+
+/** `IdentityTags` outside the app root's provider: observes the cached auth answer itself. */
+const IdentityTagsStandalone = (props: IdentityTagsProps): ReactNode => (
+  <IdentityTagsView {...props} identities={useStoredIdentities()} />
+);
+
+const IdentityTagsView = ({
+  userIds,
+  max = 2,
+  plain = false,
+  markOnly = false,
+  sources,
+  identities,
+}: IdentityTagsProps & { identities: readonly IdentityPayload[] }): ReactNode => {
   // An identity no longer stored has no login to show: draw nothing, not its raw id.
   const stored = userIds.filter((userId) => identities.some((entry) => entry.userId === userId));
   if (stored.length === 0) return null;
@@ -1569,10 +1717,17 @@ export const IdentityTags = ({
           size="sm"
           plain={plain}
           markOnly={markOnly}
+          source={sources?.find((entry) => entry.userId === userId)}
         />
       ))}
       {rest.length > 0 && (
-        <Tooltip content={rest.map((userId) => `@${loginOf(userId, identities)}`).join(", ")}>
+        <Tooltip
+          content={rest
+            .map((userId) =>
+              fullIdentityName(loginOf(userId, identities), labelOf(userId, identities)),
+            )
+            .join(", ")}
+        >
           <span className={tagMoreClass}>+{rest.length}</span>
         </Tooltip>
       )}
@@ -1664,18 +1819,17 @@ const useIdentityActions = () => {
   };
   const mutation = useMutation({
     mutationKey: LOAD_KEY,
-    mutationFn: ({ userId }: { userId: string; login: string }) =>
+    mutationFn: ({ userId }: { userId: string; login: string; onLoaded?: () => void }) =>
       post<AuthPayload>("/api/auth/identities/load", { userId }),
     // The account the click was made under: an answer for another one is not written (the
     // check `useAuthMutation` makes for the other auth writes).
     onMutate: () => ({ revision: getAccountRevision() }),
-    onSuccess: async (answer, { userId, login }, context) => {
+    onSuccess: async (answer, { userId, login, onLoaded }, context) => {
       if (context?.revision !== getAccountRevision()) return;
       client.setQueryData(authKey(), answer);
       const up =
-        answer.you !== undefined &&
         answer.identities.find((identity) => identity.userId === userId)?.status !==
-          "needs-sign-in";
+        "needs-sign-in";
       if (!up) {
         toast(
           answer.keychainRetry === true
@@ -1685,6 +1839,8 @@ const useIdentityActions = () => {
             ? { label: "Try again", run: () => void tryAgain() }
             : { label: "Settings", run: () => openExclusiveModal("settings") },
         );
+      } else {
+        onLoaded?.();
       }
       await client.invalidateQueries({ queryKey: browsePrefix });
     },
@@ -1700,7 +1856,8 @@ const useIdentityActions = () => {
     .filter(isLoadVariables)
     .map((variables) => variables.userId);
   return {
-    load: (userId: string, login: string) => mutation.mutate({ userId, login }),
+    load: (userId: string, login: string, onLoaded?: () => void) =>
+      mutation.mutate({ userId, login, onLoaded }),
     loadingUserIds,
     tryAgain,
     keychainBusy: keychain.busy,
@@ -1715,8 +1872,13 @@ const DEGRADED_REASON: Record<string, string> = {
 };
 
 /** One source's status in words: the toggle's tooltip. */
-const sourceNote = (source: BrowseSource, login: string, paused: boolean): string => {
-  const who = `@${login}`;
+const sourceNote = (
+  source: BrowseSource,
+  login: string,
+  paused: boolean,
+  label?: string | null,
+): string => {
+  const who = fullIdentityName(login, label);
   switch (source.status) {
     case "ok":
     case "local-complete": {
@@ -1725,7 +1887,7 @@ const sourceNote = (source: BrowseSource, login: string, paused: boolean): strin
           ? `${who} is up to date`
           : `${who} is up to date (read ${relativeTime(source.readAt)})`;
       return paused
-        ? `${base}. Its GitHub budget is low (${source.remaining} left), so the list's automatic refresh is paused because of it. Focusing the window or refreshing resumes it.`
+        ? `${base}. Its GitHub budget is low (${source.remaining} left), so its automatic refresh is paused until the budget recovers. Other identities keep refreshing.`
         : base;
     }
     case "loading":
@@ -1741,7 +1903,10 @@ const sourceNote = (source: BrowseSource, login: string, paused: boolean): strin
     case "superseded":
       return `${who}: a newer search replaced this one`;
     default: {
-      const why = DEGRADED_REASON[source.status] ?? source.status;
+      const why =
+        (source.status === "error" ? source.message : undefined) ??
+        DEGRADED_REASON[source.status] ??
+        source.status;
       return source.lastGoodAt === undefined
         ? `${who} didn't answer (${why})`
         : `${who} didn't answer (${why}). Showing its rows from ${relativeTime(source.lastGoodAt)}.`;
@@ -1796,6 +1961,7 @@ const SourceToggle = ({
   selected,
   onChange,
   disabled,
+  singleIdentityMode,
   paused,
   offerSignIn,
   actions,
@@ -1807,6 +1973,7 @@ const SourceToggle = ({
   selected: readonly string[] | null;
   onChange: (next: readonly string[] | null) => void;
   disabled: boolean;
+  singleIdentityMode: boolean;
   paused: boolean;
   offerSignIn: boolean;
   actions: IdentityActions;
@@ -1818,16 +1985,21 @@ const SourceToggle = ({
   const notLive = source.status === "not-live";
   const loadingHere = actions.loadingUserIds.includes(userId);
   const toggleSelection = (): void => {
+    if (singleIdentityMode) {
+      if (!pressed) onChange([userId]);
+      return;
+    }
     const base = selected ?? [];
     const next = pressed ? base.filter((id) => id !== userId) : [...base, userId];
     // The last identity switched off selects All again.
     onChange(next.length === 0 ? null : next);
   };
   const glyph = statusGlyph(source, paused);
+  const label = labelOf(userId, identities);
   const pair = notLive || (signedOut && offerSignIn && !disabled);
   return (
     <span className={pairClass}>
-      <Tooltip content={disabled ? null : sourceNote(source, login, paused)}>
+      <Tooltip content={disabled ? null : sourceNote(source, login, paused, label)}>
         <Toggle
           pressed={pressed}
           size="sm"
@@ -1843,7 +2015,7 @@ const SourceToggle = ({
             <GitHubMark size={12} />
           </span>
           <IdentityDot tone={identityToneOf(userId, identities)} />
-          <span className={filterLoginClass}>{login}</span>
+          <span className={filterLoginClass}>{shortIdentityName(login, label)}</span>
           {glyph !== null && <span className={statusMarkClass}>{glyph}</span>}
         </Toggle>
       </Tooltip>
@@ -1854,7 +2026,9 @@ const SourceToggle = ({
           ariaLabel={`Load @${login}`}
           busy={loadingHere}
           disabled={disabled || actions.loadingUserIds.length > 0}
-          onClick={() => actions.load(userId, login)}
+          onClick={() =>
+            actions.load(userId, login, singleIdentityMode ? () => onChange([userId]) : undefined)
+          }
           data-identity-load={userId}
         />
       )}
@@ -1895,19 +2069,31 @@ export const BrowseIdentityFilter = ({
   selected,
   onChange,
   disabled = false,
-  listRemaining,
+  singleIdentityMode = false,
   readsAs,
 }: {
   sources: readonly BrowseSource[];
   selected: readonly string[] | null;
   onChange: (next: readonly string[] | null) => void;
   disabled?: boolean;
+  /** Single-identity mode (`All` filter): disables "All identities" and lets the user pick one identity. */
+  singleIdentityMode?: boolean;
   listRemaining?: number | null;
   readsAs?: string | null;
 }): ReactNode => {
   const auth = useCachedAuth();
   const identities = auth?.identities ?? NO_IDENTITIES;
   const actions = useIdentityActions();
+  const allToggle = (
+    <Toggle
+      pressed={!singleIdentityMode && selected === null}
+      size="sm"
+      disabled={disabled || singleIdentityMode}
+      onPressedChange={() => onChange(null)}
+    >
+      All identities
+    </Toggle>
+  );
   return (
     <Tooltip
       content={
@@ -1922,16 +2108,14 @@ export const BrowseIdentityFilter = ({
         aria-label="Identity"
         data-identity-filter=""
         {...(disabled ? { "aria-disabled": true } : {})}
+        {...(singleIdentityMode ? { "data-single-identity-mode": "" } : {})}
       >
         <span className={filterLabelClass}>Identity</span>
-        <Toggle
-          pressed={selected === null}
-          size="sm"
-          disabled={disabled}
-          onPressedChange={() => onChange(null)}
-        >
-          All identities
-        </Toggle>
+        {singleIdentityMode ? (
+          <Tooltip content="All PRs searches one identity at a time">{allToggle}</Tooltip>
+        ) : (
+          allToggle
+        )}
         {sources.map((source) => (
           <SourceToggle
             key={source.userId}
@@ -1941,10 +2125,10 @@ export const BrowseIdentityFilter = ({
             selected={selected}
             onChange={onChange}
             disabled={disabled}
+            singleIdentityMode={singleIdentityMode}
             paused={
               source.status === "ok" &&
               typeof source.remaining === "number" &&
-              source.remaining === listRemaining &&
               source.remaining < BUDGET_FLOOR
             }
             offerSignIn={sources.length >= 3}
@@ -1954,6 +2138,68 @@ export const BrowseIdentityFilter = ({
         ))}
       </div>
     </Tooltip>
+  );
+};
+
+/**
+ * Compact status bar shown when one or more selected identities are degraded (low API budget,
+ * rate-limited, offline, or error) while other identities stay live: names each affected
+ * identity (using its configured label), why it is paused/out of date, how old its shown rows
+ * are (`lastGoodAt`), and when its budget resets if known.
+ */
+export const BrowseStaleSourcesNotice = ({
+  sources,
+}: {
+  sources: readonly BrowseSource[];
+}): ReactNode => {
+  const identities = useStoredIdentities();
+  const stale = sources.filter((source) => DEGRADED_REMOTE_STATUSES.has(source.status));
+  if (stale.length === 0) return null;
+  return (
+    <Notice role="status" data-stale-sources-notice="">
+      <Stack gap="1">
+        {stale.map((source) => {
+          const login = loginOf(source.userId, identities);
+          const label = labelOf(source.userId, identities);
+          const who = fullIdentityName(login, label);
+          // GitHub's own reason, as the single-identity banner words it; SSO links to its
+          // authorization page there too.
+          const message = source.status === "error" ? source.message : undefined;
+          const reason =
+            source.code === "sso-required" && source.url && message ? (
+              <a href={source.url} target="_blank" rel="noreferrer">
+                {message}
+              </a>
+            ) : (
+              (message ?? staleReasonText(source.status))
+            );
+          const freshness =
+            source.lastGoodAt !== undefined
+              ? `showing results from ${relativeTime(source.lastGoodAt)}`
+              : "no cached rows";
+          const resetHint = formatResetUntil(source.resetAt);
+          return (
+            <div
+              key={source.userId}
+              className={staleNoticeRowClass}
+              data-stale-source={source.userId}
+            >
+              <span className={staleGlyphClass} aria-hidden="true">
+                <TriangleAlert size={12} />
+              </span>
+              <span className={staleNoticeWhoClass}>
+                <IdentityDot tone={identityToneOf(source.userId, identities)} />
+                {who}
+              </span>
+              <span>
+                — {reason}; {freshness}
+                {resetHint ? ` (${resetHint})` : ""}.
+              </span>
+            </div>
+          );
+        })}
+      </Stack>
+    </Notice>
   );
 };
 

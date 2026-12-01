@@ -64,6 +64,7 @@ import { baseChangedSince, type BaseChangeDeps } from "./baseChange.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedSync as ViewedSyncType } from "./viewedSync.ts";
 import { withWriteLease } from "./writeLease.ts";
+import { AccountUnconfirmedError } from "./githubTransport.ts";
 import {
   captureCurrency,
   createPartitionedCache,
@@ -258,6 +259,24 @@ export interface ReviewDeps {
    * would flip by which path read last). Read only through `otherLoginsOf`.
    */
   youLogins: () => readonly string[] | undefined;
+  /**
+   * Whether the PR's identity binding is confirmed for automatic side-effect writes during open
+   * (e.g. legacy local draft migration). When omitted, assumed true (single-identity / unit tests).
+   */
+  canMigrateLocalDrafts?: () => boolean;
+  /**
+   * Whether the identity these deps act as still serves the PR (its binding has not moved to
+   * another identity). An automatic side effect started under them (a Viewed import, a legacy
+   * draft migration) publishes or posts nothing once it answers false, even while that
+   * account's own generation is unchanged. When omitted, assumed true (no binding to check).
+   */
+  stillBound?: () => boolean;
+  /**
+   * GitHub's current head for the session's PR (poller-fresh when possible). A Viewed sync
+   * owed from before a restart is settled on open only once this matches the session's head;
+   * without it, the sync waits for the next refresh.
+   */
+  currentHeadOid?: () => Promise<string>;
 }
 import { syncChanges, viewedImports, type RemoteViewed, type Verdicts } from "./viewedPolicy.ts";
 import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
@@ -1563,12 +1582,15 @@ export type ReadLastReviewResult =
       reviewCommits: string[];
       reviewCommitsBefore: string | null;
       viewerLogin: string;
+      /** Whether the answer is still current (account generation, base, the "you" set). */
+      isCurrent: () => boolean;
     }
   | {
       kind: "none";
       viewerLogin: string;
       reviewCommits: string[];
       reviewCommitsBefore: string | null;
+      isCurrent: () => boolean;
     }
   | {
       kind: "failed";
@@ -1615,8 +1637,21 @@ export const prepareRemoteLastReview = async (
   const gh = effectiveReviewDeps?.github;
   const conn = effectiveReviewDeps?.connectivity ?? connectivity;
   const startGen = session.account?.generation();
+  // The other logins that count as "you" are a dependency of the read: one read with a set that
+  // has since changed answers for a login that no longer counts (or misses one that now does),
+  // so it is not current. The reader's own login is never one of them (a rename of it changes
+  // nothing the read asked), so it leaves both sides once GitHub has named it.
+  const others = otherLoginsOf(session, effectiveReviewDeps);
+  let readerLogin: string | null = null;
+  const sameOthers = (): boolean => {
+    const notReader = (login: string): boolean =>
+      readerLogin === null || !sameLogin(login, readerLogin);
+    const before = others.filter(notReader);
+    const now = otherLoginsOf(session, effectiveReviewDeps).filter(notReader);
+    return before.length === now.length && before.every((a) => now.some((b) => sameLogin(a, b)));
+  };
   const isCurrentAccount = () =>
-    startGen === undefined || session.account?.generation() === startGen;
+    (startGen === undefined || session.account?.generation() === startGen) && sameOthers();
 
   if (!conn.isOnline() || !gh) {
     return { kind: "failed", accountGeneration: startGen, isCurrent: isCurrentAccount };
@@ -1634,11 +1669,7 @@ export const prepareRemoteLastReview = async (
 
   let lookup: ViewerReviewLookup | null = null;
   try {
-    lookup = await gh.viewerLastReview(
-      session.repo,
-      session.pr.number,
-      otherLoginsOf(session, effectiveReviewDeps),
-    );
+    lookup = await gh.viewerLastReview(session.repo, session.pr.number, others);
   } catch (error) {
     if (
       error instanceof AccountChangedError ||
@@ -1653,6 +1684,7 @@ export const prepareRemoteLastReview = async (
   if (!lookup) {
     return { kind: "failed", accountGeneration: startGen, isCurrent: isCurrentAccount };
   }
+  readerLogin = lookup.login;
 
   if (!lookup.review) {
     return {
@@ -1726,6 +1758,7 @@ export const readLastReview = async (
       viewerLogin: prep.viewerLogin,
       reviewCommits: prep.reviewCommits,
       reviewCommitsBefore: prep.reviewCommitsBefore,
+      isCurrent: prep.isCurrent,
     };
   }
   try {
@@ -1739,6 +1772,7 @@ export const readLastReview = async (
       reviewCommits: prep.reviewCommits,
       reviewCommitsBefore: prep.reviewCommitsBefore,
       viewerLogin: prep.viewerLogin,
+      isCurrent: prep.isCurrent,
     };
   } catch (error) {
     if (error instanceof git.RepoMissingError) throw error;
@@ -3190,7 +3224,11 @@ export const commitDiffFor = async (
 export const syncViewed = async (
   session: Session,
   deps?: ReviewDeps,
-  opts?: { waitForConfirmation?: boolean },
+  opts?: {
+    waitForConfirmation?: boolean;
+    /** Checked once the writable lease is held: false sends nothing and answers `skipped`. */
+    stillCurrent?: () => boolean;
+  },
 ): Promise<SyncViewedResult> => {
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
@@ -3199,21 +3237,25 @@ export const syncViewed = async (
   const vs = effectiveDeps?.viewedSync ?? viewedSync;
   const account = deps?.account ? deps.account : session.account;
   const mode = currentWhitespaceMode();
-  const paths = (await headShape(session)).files.map((f) => f.path);
-  const coverage = await scopeCoverage(session, undefined, mode);
+  const key = reviewKey(session);
 
+  // The ledger is read once the lease is held (after any wait for confirmation), so what is
+  // compared is the reading progress at dispatch; a path the per-path queue decides is its.
   const runWithClient = async (client: GitHub): Promise<SyncViewedResult> => {
+    if (opts?.stillCurrent && !opts.stillCurrent()) return { pushed: 0, total: 0, skipped: true };
+    const queueDecides = vs.queueDecides(key);
+    const paths = (await headShape(session)).files.map((f) => f.path);
+    const coverage = await scopeCoverage(session, undefined, mode);
     const remote = await client.viewedStates(session.repo, session.pr.number);
     const { changes, counted } = syncChanges(paths, coverage, remote);
+    let pushed = 0;
     for (const change of changes) {
+      if (queueDecides(change.path)) continue;
       await client.setViewed(session.pr.id, change.path, change.reviewed);
-      vs.recordConfirmed(
-        `${session.repo}#${session.pr.number}`.toLowerCase(),
-        change.path,
-        change.reviewed,
-      );
+      vs.recordConfirmed(key, change.path, change.reviewed);
+      pushed += 1;
     }
-    return { pushed: changes.length, total: counted };
+    return { pushed, total: counted };
   };
 
   if (account) {
@@ -3269,7 +3311,7 @@ const viewedToImport = async (
   const effectiveRemote: RemoteViewed = Object.fromEntries(
     Object.entries(remote).map(([p, status]) => [
       p,
-      vs.hasPendingUnmark(sessionKey, p) ? "UNVIEWED" : status,
+      vs.keepsLocalDecision(sessionKey, p) ? "UNVIEWED" : status,
     ]),
   );
   const keep = new Set(viewedImports(effectiveRemote, shown, hidden, unreviewedInShown));
@@ -3293,10 +3335,16 @@ export const importViewedStates = async (
 ): Promise<void> => {
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
+  const vs = deps?.viewedSync ?? sDeps?.viewedSync ?? viewedSync;
+  // A sync owed from before a restart is known before GitHub's flags are read: its paths keep
+  // their local state (and the PR shows a sync pending) until that sync has happened.
+  vs.loadOwed(reviewKey(session));
   const gh = effectiveDeps?.github;
   const conn = effectiveDeps?.connectivity ?? connectivity;
   if (!conn.isOnline() || !gh) return;
   const mode = currentWhitespaceMode();
+  // The session's own binding fence holds even when the caller passed other deps.
+  const stillBound = effectiveDeps?.stillBound ?? sDeps?.stillBound;
   try {
     const account = deps?.account ? deps.account : session.account;
     const captured = account?.generation();
@@ -3333,13 +3381,43 @@ export const importViewedStates = async (
         mode,
         stillCurrent: () =>
           (captured === undefined || account?.generation() === captured) &&
+          (stillBound?.() ?? true) &&
           (stillCurrent?.() ?? true),
       };
     });
   } catch {
     // Non-blocking and failure-tolerant: errors must never fail session open/refresh.
     return;
+  } finally {
+    settleOwedViewed(
+      session,
+      effectiveDeps,
+      vs,
+      () => (stillBound?.() ?? true) && (stillCurrent?.() ?? true),
+    );
   }
+};
+
+/**
+ * After the import, a Viewed sync this identity still owes the PR is settled by the PR's
+ * ordinary reconciliation at the current head (unawaited: it may wait for the identity's
+ * confirmation). What it sends is decided from the ledger then, not from the record.
+ */
+const settleOwedViewed = (
+  session: Session,
+  deps: ReviewDeps | undefined,
+  vs: Pick<ViewedSyncType, "settleOwed">,
+  stillCurrent: () => boolean,
+): void => {
+  const currentHeadOid = deps?.currentHeadOid;
+  if (!currentHeadOid) return;
+  void vs
+    .settleOwed(reviewKey(session), {
+      sessionHeadOid: session.pr.headRefOid,
+      fetchHeadOid: currentHeadOid,
+      reconcile: () => syncViewed(session, deps, { waitForConfirmation: true, stillCurrent }),
+    })
+    .catch(() => {});
 };
 
 /** A legacy local draft as the pending-review thread it becomes. */
@@ -3349,6 +3427,13 @@ const asThread = (draft: store.LegacyDraft): DraftReviewThreadInput => ({
   side: draft.side === "LEFT" ? "LEFT" : "RIGHT",
   body: draft.body,
 });
+
+/**
+ * The tail of each PR's migration turns, by its ledger (the owner of the persisted drafts):
+ * migrations of one PR run one at a time, whichever session or identity started them.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: per-PR migration serialization
+const draftMigrationTurns = new WeakMap<Ledger, Promise<void>>();
 
 /**
  * Migrates drafts written by a pre-native-reviews purr into a GitHub pending
@@ -3363,17 +3448,31 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
   const gh = effectiveDeps?.github;
   // Drafts can only be cleared by the PR's owner: a read-only view leaves them.
   if (session.ledger.readOnly || !gh) return;
-  const legacy = store.legacyLocalDrafts(session.state);
-  if (!legacy) return;
+  if (!store.legacyLocalDrafts(session.state)) return;
 
   const account = deps?.account ? deps.account : session.account;
   // An unconfirmed credential source posts nothing; the drafts stay local and
   // migrate on the first open after confirmation, without holding this open.
   if (account && !account.confirmed()) return;
+  // A tab with an unanswered routing/re-route notice or an unrouted fallback binding
+  // must not upload local drafts to GitHub during a read-only open.
+  if (effectiveDeps?.canMigrateLocalDrafts && !effectiveDeps.canMigrateLocalDrafts()) return;
+
+  // An identity the PR's binding has moved away from posts nothing more.
+  const stillBound = effectiveDeps?.stillBound ?? sDeps?.stillBound;
+  const requireBound = (): void => {
+    if (stillBound && !stillBound()) throw new AccountChangedError("binding moved");
+  };
 
   const runWithClient = async (pinnedGh: GitHub): Promise<void> => {
+    // Read once this migration holds the PR's turn: an earlier one may have
+    // posted some or all of the drafts already.
+    const legacy = store.legacyLocalDrafts(session.state);
+    if (!legacy) return;
     try {
+      requireBound();
       const existing = await pinnedGh.getPendingReview(session.repo, session.pr.number);
+      requireBound();
       if (!existing) {
         // No pending review yet: body + every draft go up in ONE atomic
         // mutation — a failure posts nothing, so a retry can't duplicate.
@@ -3401,6 +3500,7 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
           }
         }
         for (const draft of legacy.drafts) {
+          requireBound();
           await pinnedGh.addReviewThread(existing.id, { ...asThread(draft), subjectType: "LINE" });
           store.clearLegacyLocalDraft(session.state, draft);
           persist(session);
@@ -3422,10 +3522,37 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
     }
   };
 
-  if (account) {
-    await withWriteLease(account, gh, null, (client) => runWithClient(client));
-  } else {
-    await runWithClient(gh);
+  const migrate = async (): Promise<void> => {
+    // Checked again once this migration has the PR's turn, before waiting on anything: an
+    // earlier turn may have posted the drafts, the binding may have moved, or the account may
+    // now serve an unconfirmed identity. Any of these skips; the drafts stay local and migrate
+    // on a later open, and this open never waits for a confirmation.
+    if (!store.legacyLocalDrafts(session.state)) return;
+    if (stillBound && !stillBound()) return;
+    if (account) {
+      if (!account.confirmed()) return;
+      try {
+        await withWriteLease(account, gh, null, (client) => runWithClient(client), {
+          confirmation: "refuse",
+        });
+      } catch (error) {
+        if (error instanceof AccountUnconfirmedError) return;
+        throw error;
+      }
+    } else {
+      await runWithClient(gh);
+    }
+  };
+  // Waits for the PR's earlier migration (another session's or identity's included), then
+  // runs against whatever drafts that one left.
+  const { ledger } = session;
+  const turn = (draftMigrationTurns.get(ledger) ?? Promise.resolve()).then(migrate);
+  const tail = turn.catch(() => {});
+  draftMigrationTurns.set(ledger, tail);
+  try {
+    await turn;
+  } finally {
+    if (draftMigrationTurns.get(ledger) === tail) draftMigrationTurns.delete(ledger);
   }
 };
 

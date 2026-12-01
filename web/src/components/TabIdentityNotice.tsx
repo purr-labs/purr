@@ -2,19 +2,27 @@
 // "Open as @x" choices (spec §7, §8.2, §12). With one identity signed in these
 // gates read only the acting answer (`useActing` / `useIdentityChoicesSeen`),
 // so the `"multi-identity"` async chunk (`./multiIdentityUi.tsx`) never loads.
-import type { ReactNode } from "react";
-import type { PrRefPayload } from "@purr/api-types";
+import { useContext, type ReactNode } from "react";
+import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
 
 import { failureToast } from "../actions.ts";
 import { ApiError } from "../api.ts";
-import { useActing, useIdentityChoicesSeen } from "../queries/acting.ts";
+import { ActivePrActingContext, useActing, useIdentityChoicesSeen } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 
-const Notice = ({ pr, openAsShown }: { pr: PrRefPayload; openAsShown: boolean }): ReactNode => {
-  const acting = useActing(pr);
-  if (!useIdentityChoicesSeen(acting)) return null;
+const NoticeView = ({
+  pr,
+  acting,
+  openAsShown,
+}: {
+  pr: PrRefPayload;
+  acting: PrActingPayload | undefined;
+  openAsShown: boolean;
+}): ReactNode => {
+  // A refused keychain has its Try again even with no other identity to choose.
+  if (!useIdentityChoicesSeen(acting) && acting?.keychainRefused === undefined) return null;
   const lazyUi = getMultiIdentityLazy();
   return (
     <IdentityUiBoundary lazyId={lazyUi.id}>
@@ -26,6 +34,25 @@ const Notice = ({ pr, openAsShown }: { pr: PrRefPayload; openAsShown: boolean })
       />
     </IdentityUiBoundary>
   );
+};
+
+const NoticeStandalone = ({
+  pr,
+  openAsShown,
+}: {
+  pr: PrRefPayload;
+  openAsShown: boolean;
+}): ReactNode => {
+  const acting = useActing(pr);
+  return <NoticeView pr={pr} acting={acting} openAsShown={openAsShown} />;
+};
+
+const Notice = ({ pr, openAsShown }: { pr: PrRefPayload; openAsShown: boolean }): ReactNode => {
+  const active = useContext(ActivePrActingContext);
+  if (active !== null && (active.ref === pr || active.pr === prKey(pr))) {
+    return <NoticeView pr={pr} acting={active.acting} openAsShown={openAsShown} />;
+  }
+  return <NoticeStandalone pr={pr} openAsShown={openAsShown} />;
 };
 
 /**
@@ -60,8 +87,8 @@ export const offersOpenAs = (error: unknown): boolean =>
  * that needs SAML authorization for the PR's owner gets "Authorize @x" before
  * its "Open as @x"; a pinned identity whose keychain refused
  * (`acting.keychainRefused`) gets its Try again first, in place of
- * `children`. Without choices (one identity), or for another error, it is
- * `children` alone.
+ * `children`. Without choices or a refusal (one identity), or for another
+ * error, it is `children` alone.
  */
 export const OpenAsChoices = ({
   pr,
@@ -77,8 +104,10 @@ export const OpenAsChoices = ({
   children: ReactNode;
 }): ReactNode => {
   const acting = useActing(pr);
-  // `needsAuthorising` is only ever sent beside choices.
-  if (!offer || (acting?.choices.length ?? 0) === 0) return children;
+  // `needsAuthorising` is only ever sent beside choices; a refused keychain needs none.
+  if (!offer || ((acting?.choices.length ?? 0) === 0 && acting?.keychainRefused === undefined)) {
+    return children;
+  }
   const lazyUi = getMultiIdentityLazy();
   return (
     <IdentityUiBoundary lazyId={lazyUi.id} fallback={children} resetKey={prKey(pr)}>

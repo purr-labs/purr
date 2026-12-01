@@ -16,7 +16,7 @@ import {
   permissionAnswer,
   routingAnswer,
 } from "./helpers/multiAccountServer.ts";
-import { createInMemorySettingsStore, type StoredIdentity } from "../src/account/settings.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { createInMemoryIdentityChoices, type IdentityChoices } from "../src/identityChoices.ts";
 import type { IdentityContext, IdentityContexts } from "../src/identityContexts.ts";
 import {
@@ -132,6 +132,22 @@ void test("with one candidate the router reads nothing", async (t) => {
   assert.deepEqual(routingReads(pair.gh), []);
   assert.deepEqual(permissionReads(pair.gh), []);
   assert.equal(pair.opened(), 0);
+});
+
+void test("with the default signed out, the one identity left opens the PR with no read", async (t) => {
+  const s = await setup(t, { others: [hubot], live: [hubot.userId] });
+  s.gh.account.ghLogout("octocat");
+  s.gh.account.advance(TTL);
+  await assert.rejects(s.gh.account.lease());
+  assert.deepEqual(outcomeOf(await s.router().route(ref, {})), {
+    userId: hubot.userId,
+    step: 7,
+    guess: null,
+    notFound: false,
+  });
+  assert.deepEqual(routingReads(s.gh), []);
+  assert.deepEqual(permissionReads(s.gh), []);
+  assert.equal(s.opened(), 0, "the choices file is never opened");
 });
 
 void test("a remembered choice decides with no request", async (t) => {
@@ -616,11 +632,11 @@ const setupReach = async (
   const settings = createInMemorySettingsStore({
     mode: { source: "gh" },
     activeUserId: "U_octocat",
-    identities: [{ login: "octocat", userId: "U_octocat" }, ...others].map((i): StoredIdentity => ({
+    identities: [{ login: "octocat", userId: "U_octocat" }, ...others].map((i) => ({
       userId: i.userId,
       login: i.login,
       ghAccount: i.login,
-      source: "gh",
+      source: "gh" as const,
       confirmed: true,
       addedAt: new Date(0).toISOString(),
       ...(CRED[i.userId] === undefined ? {} : { credentialAt: CRED[i.userId] }),
@@ -999,7 +1015,7 @@ void test("past repo involvement runs only when nobody is involved in the PR, bo
   assert.deepEqual(searches(u.gh).slice(2), ["hubot"]);
 });
 
-void test("a successful routing read clears the owner's recorded SAML authorising and reports it", async (t) => {
+void test("a successful routing read of a private repo clears the owner's recorded SAML authorising and reports it", async (t) => {
   const s = await setupReach(t, {
     seed: (reach) => {
       reach.setRefreshed(
@@ -1009,6 +1025,7 @@ void test("a successful routing read clears the owner's recorded SAML authorisin
       );
     },
   });
+  answerRoutingAs(s.gh, "octocat", { visibility: "PRIVATE" });
 
   await s.router().route(ref, {});
 

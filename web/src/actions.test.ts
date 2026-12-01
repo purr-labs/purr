@@ -140,6 +140,7 @@ const adoptServerSession = (_client: unknown, pr: PrRefPayload, payload: Session
   queryClient.setQueryData(def.queryKey, payload);
 };
 import { queryClient } from "./queryClient.ts";
+import { actingKey, hasPendingWrites, installPrScope } from "./queries/acting.ts";
 import { resetMergeOperationsForTests } from "./lib/mergeOperations.ts";
 import {
   emptyChurn,
@@ -10908,6 +10909,15 @@ describe("a comment drafted on rows from before a push", () => {
   });
 });
 
+const actingAnswerAs = (userId: string, revision: string) => ({
+  userId,
+  login: userId,
+  revision,
+  notice: null,
+  choices: [],
+  previousRevision: null,
+});
+
 describe("uploadAttachment", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -10938,5 +10948,29 @@ describe("uploadAttachment", () => {
         body: { name: "a.png", contentType: "image/png", data: "AQID" },
       },
     ]);
+  });
+
+  it("is bound to the tab's identity at the paste: registered at once, refused once it moves", async () => {
+    const uninstall = installPrScope();
+    const ref = { owner: "octo", repo: "purr", number: 9 };
+    try {
+      const posts = vi.fn(() => Promise.resolve(new Response("{}")));
+      vi.stubGlobal("fetch", posts);
+      queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-a", "rev-a"));
+      const read = Promise.withResolvers<ArrayBuffer>();
+      const file = new File([new Uint8Array([1])], "a.png", { type: "image/png" });
+      vi.spyOn(file, "arrayBuffer").mockReturnValue(read.promise);
+      const upload = uploadAttachment(file, ref);
+      // A pending PR write while the file is still being read: no switch starts meanwhile.
+      expect(hasPendingWrites(ref)).toBe(true);
+      // The tab moves to another identity anyway (a re-route) before the file is read.
+      queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-b", "rev-b"));
+      read.resolve(new Uint8Array([1]).buffer);
+      await expect(upload).rejects.toMatchObject({ code: "account-changed" });
+      expect(posts).not.toHaveBeenCalled();
+    } finally {
+      queryClient.removeQueries({ queryKey: actingKey(ref) });
+      uninstall();
+    }
   });
 });

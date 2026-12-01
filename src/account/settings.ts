@@ -1,5 +1,13 @@
+import {
+  IDENTITY_TONES,
+  isIdentityTone,
+  MAX_IDENTITY_LABEL_LENGTH,
+  type IdentityTone,
+} from "@purr/api-types";
 import type { Source } from "./account.ts";
+import { storageRoot } from "../hostStorage.ts";
 import { createJsonFileStore } from "../jsonFileStore.ts";
+import { join } from "node:path";
 
 export type AccountMode = "auto" | { source: Source } | "signed-out";
 
@@ -16,6 +24,10 @@ export interface StoredIdentity {
   source: Source;
   confirmed: boolean;
   addedAt: string; // ISO
+  /** Stable dot tone from IDENTITY_TONES; assigned on insert and preserved across edits/removals. */
+  color: IdentityTone;
+  /** Optional short user-configured label (trimmed non-empty, <= MAX_IDENTITY_LABEL_LENGTH). */
+  label?: string;
   /**
    * ISO time the stored credential was last replaced, with a random suffix so two
    * replacements never compare equal; absent on older entries.
@@ -23,24 +35,82 @@ export interface StoredIdentity {
   credentialAt?: string;
 }
 
+export type StoredIdentityInput = Omit<StoredIdentity, "color"> & { color?: IdentityTone };
+
 export interface AccountSettingsData {
   mode: AccountMode;
   activeUserId?: string;
   identities?: StoredIdentity[];
 }
 
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes a user-supplied identity label.
+ * Returns `undefined` when cleared (null/empty), or throws if invalid.
+ */
+export function normalizeIdentityLabel(raw: string | null): string | undefined {
+  if (raw === null) return undefined;
+  if (hasControlChar(raw)) {
+    throw new Error("Identity label must not contain control characters");
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.length > MAX_IDENTITY_LABEL_LENGTH) {
+    throw new Error(`Identity label must be at most ${MAX_IDENTITY_LABEL_LENGTH} characters`);
+  }
+  return trimmed;
+}
+
+/** Deterministically picks the first unused tone in IDENTITY_TONES, cycling when all 6 are taken. */
+export function nextIdentityColor(existing: readonly { color?: IdentityTone }[]): IdentityTone {
+  const used = new Set<IdentityTone>();
+  for (const item of existing) {
+    if (item.color !== undefined && isIdentityTone(item.color)) used.add(item.color);
+  }
+  const unused = IDENTITY_TONES.find((tone) => !used.has(tone));
+  return unused ?? IDENTITY_TONES[existing.length % IDENTITY_TONES.length]!;
+}
+
 /** Inserts or replaces by userId. Returns the previous entry when one was replaced. */
 export function upsertIdentity(
   data: AccountSettingsData,
-  identity: StoredIdentity,
+  identity: StoredIdentityInput,
 ): { data: AccountSettingsData; replaced: StoredIdentity | null } {
   const list = data.identities ?? [];
   const index = list.findIndex((i) => i.userId === identity.userId);
-  if (index < 0) return { data: { ...data, identities: [...list, identity] }, replaced: null };
-  const replaced = list[index] ?? null;
-  const next = list.map((i, at) =>
-    at === index ? { ...identity, addedAt: replaced?.addedAt ?? identity.addedAt } : i,
-  );
+  if (index < 0) {
+    const color =
+      identity.color !== undefined && isIdentityTone(identity.color)
+        ? identity.color
+        : nextIdentityColor(list);
+    const created: StoredIdentity = {
+      ...identity,
+      color,
+    };
+    if (created.label === undefined) delete created.label;
+    return { data: { ...data, identities: [...list, created] }, replaced: null };
+  }
+  const replaced = list[index]!;
+  const color =
+    identity.color !== undefined && isIdentityTone(identity.color)
+      ? identity.color
+      : replaced.color;
+  const label = "label" in identity ? identity.label : replaced.label;
+  const updated: StoredIdentity = {
+    ...identity,
+    addedAt: replaced.addedAt ?? identity.addedAt,
+    color,
+    ...(label !== undefined ? { label } : {}),
+  };
+  if (label === undefined) delete updated.label;
+  const next = list.map((i, at) => (at === index ? updated : i));
   return { data: { ...data, identities: next }, replaced };
 }
 
@@ -71,6 +141,10 @@ export function activeIdentity(data: AccountSettingsData): StoredIdentity | null
   return data.identities?.find((i) => i.userId === data.activeUserId) ?? null;
 }
 
+/** Where a host's account settings live; `env` selects the state directory. */
+export const accountSettingsPath = (host: string, env?: NodeJS.ProcessEnv): string =>
+  join(storageRoot("state", host, env), "settings.json");
+
 export interface SettingsStore {
   get(): AccountSettingsData;
   set(data: AccountSettingsData): void;
@@ -88,7 +162,7 @@ function isValidMode(m: unknown): m is AccountMode {
   return false;
 }
 
-function isStoredIdentity(v: unknown): v is StoredIdentity {
+function isRawStoredIdentity(v: unknown): v is StoredIdentityInput {
   if (typeof v !== "object" || v === null) return false;
   const { userId, login, source, confirmed, addedAt } = v as Partial<Record<string, unknown>>;
   const ghAccount = "ghAccount" in v ? v.ghAccount : undefined;
@@ -104,13 +178,54 @@ function isStoredIdentity(v: unknown): v is StoredIdentity {
   );
 }
 
+function hydrateIdentities(raw: readonly StoredIdentityInput[]): StoredIdentity[] {
+  // Collect already-valid colors first so legacy entries without a color avoid colliding with them.
+  const used = new Set<IdentityTone>();
+  for (const item of raw) {
+    if (isIdentityTone(item.color)) used.add(item.color);
+  }
+  const result: StoredIdentity[] = [];
+  for (const item of raw) {
+    let color: IdentityTone;
+    if (isIdentityTone(item.color)) {
+      color = item.color;
+    } else {
+      const unused = IDENTITY_TONES.find((tone) => !used.has(tone));
+      color = unused ?? IDENTITY_TONES[result.length % IDENTITY_TONES.length]!;
+      used.add(color);
+    }
+    let label: string | undefined;
+    if (typeof item.label === "string" && !hasControlChar(item.label)) {
+      const trimmed = item.label.trim();
+      if (trimmed.length > 0 && trimmed.length <= MAX_IDENTITY_LABEL_LENGTH) {
+        label = trimmed;
+      }
+    }
+    const entry: StoredIdentity = {
+      userId: item.userId,
+      login: item.login,
+      ...(item.ghAccount !== undefined ? { ghAccount: item.ghAccount } : {}),
+      source: item.source,
+      confirmed: item.confirmed,
+      addedAt: item.addedAt,
+      color,
+      ...(label !== undefined ? { label } : {}),
+      ...(item.credentialAt !== undefined ? { credentialAt: item.credentialAt } : {}),
+    };
+    result.push(entry);
+  }
+  return result;
+}
+
 export const createInMemorySettingsStore = (
-  initial?: Partial<AccountSettingsData>,
+  initial?: Omit<Partial<AccountSettingsData>, "identities"> & {
+    identities?: StoredIdentityInput[];
+  },
 ): SettingsStore => {
   let data: AccountSettingsData = {
     mode: initial?.mode ?? "auto",
     activeUserId: initial?.activeUserId,
-    ...(initial?.identities ? { identities: initial.identities } : {}),
+    ...(initial?.identities ? { identities: hydrateIdentities(initial.identities) } : {}),
   };
   return {
     get(): AccountSettingsData {
@@ -134,7 +249,7 @@ const settingsFrom = (parsed: unknown): AccountSettingsData => {
       : undefined;
   const identities =
     "identities" in parsed && Array.isArray(parsed.identities)
-      ? parsed.identities.filter(isStoredIdentity)
+      ? hydrateIdentities(parsed.identities.filter(isRawStoredIdentity))
       : undefined;
   return identities ? { mode, activeUserId, identities } : { mode, activeUserId };
 };

@@ -422,10 +422,10 @@ describe("useImageUrlResolver", () => {
       "https://sub.github.com/user-attachments/assets/x",
     );
     expect(resolve("https://github.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx",
+      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
     );
     expect(resolve("https://private-user-images.githubusercontent.com/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx",
+      "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx&pr=octo%2Fpurr%23105",
     );
   });
 
@@ -442,7 +442,7 @@ describe("useImageUrlResolver", () => {
 
     // Tenant attachment on the account's tenant is routed to asset proxy
     expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx",
+      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
     );
     // Attachment on another tenant is not proxied
     expect(resolve("https://other.ghe.com/user-attachments/assets/x")).toBe(
@@ -450,7 +450,7 @@ describe("useImageUrlResolver", () => {
     );
     // github.com attachment is still proxied (anonymously)
     expect(resolve("https://github.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx",
+      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
     );
 
     // Rendered markdown <img> tag uses the proxied URL for the matching tenant
@@ -460,7 +460,7 @@ describe("useImageUrlResolver", () => {
       resolve,
     );
     expect(html).toContain(
-      'src="/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fuuid"',
+      'src="/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fuuid&amp;pr=octo%2Fpurr%23105"',
     );
 
     const { html: otherHtml } = markdown(

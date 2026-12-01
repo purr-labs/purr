@@ -120,9 +120,11 @@ void test("a new tab's first acting read routes to the requested reviewer", asyn
   assert.deepEqual(acting, {
     userId: hubot.userId,
     login: hubot.login,
+    label: null,
+    color: "teal",
     revision: hubotCtx.account.revision(),
     notice: null,
-    choices: [{ userId: octocat.userId, login: octocat.login }],
+    choices: [{ userId: octocat.userId, login: octocat.login, color: "purple", label: null }],
     remembered: null,
   });
   assert.equal(res.headers.get("x-purr-account"), hubotCtx.account.revision());
@@ -492,7 +494,9 @@ void test("a routed winner whose credential is dead is re-decided without new re
   assert.equal(acting.userId, carol.userId, "re-decided to carol after hubot's credential failed");
   assert.equal(acting.login, carol.login);
   assert.equal(acting.notice, null);
-  assert.deepEqual(acting.choices, [{ userId: octocat.userId, login: octocat.login }]);
+  assert.deepEqual(acting.choices, [
+    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
+  ]);
   assert.equal(routingReads(s.gh).length, 1, "no second routing read");
   assert.equal(permissionReads(s.gh).length, 0, "no permission read");
 
@@ -515,7 +519,9 @@ void test("a routed winner whose credential is dead is re-decided without new re
 
   const secondActing = await bodyOf<PrActingPayload>(await getActing(s2.pr));
   assert.equal(secondActing.userId, mona.userId, "second dead winner bound as is");
-  assert.deepEqual(secondActing.choices, [{ userId: octocat.userId, login: octocat.login }]);
+  assert.deepEqual(secondActing.choices, [
+    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
+  ]);
   assert.equal(routingReads(s2.gh).length, 1);
 
   const sessionRes = await fetch(`${s2.pr}/session`, named(mona.userId));

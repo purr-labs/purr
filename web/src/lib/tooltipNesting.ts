@@ -68,5 +68,5 @@ export const useTooltipNesting = (open: boolean, close: CloseFn): readonly Close
     for (const closeAncestor of ancestors) closeAncestor();
   }, [open, ancestors]);
 
-  return useMemo(() => [...ancestors, close], [ancestors, close]);
+  return useMemo(() => (open ? [...ancestors, close] : ancestors), [open, ancestors, close]);
 };

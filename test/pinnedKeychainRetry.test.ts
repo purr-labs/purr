@@ -72,9 +72,20 @@ const startRefused = async (t: Parameters<typeof startWith>[0], prefix: string) 
   const secrets = createInMemorySecretStore();
   const keychain = { refusing: true, hubotReads: 0 };
   const read = secrets.get.bind(secrets);
+  // As the system store: once refused, reads fail without asking the keychain until Try again.
+  let refused = false;
+  secrets.allowAgain = () => {
+    refused = false;
+  };
   secrets.get = async (name) => {
-    if (name === hubotKey) keychain.hubotReads++;
-    if (keychain.refusing && name === hubotKey) throw new SecretStoreError("keychain is locked");
+    if (name === hubotKey) {
+      if (refused) throw new SecretStoreError("keychain access refused");
+      keychain.hubotReads++;
+      if (keychain.refusing) {
+        refused = true;
+        throw new SecretStoreError("keychain is locked");
+      }
+    }
     return read(name);
   };
   const s = await startWith(t, prefix, { secrets, others: [{ ...hubot, source: "app" }] });
@@ -91,7 +102,7 @@ void test("a restored tab (unbound PR, GET acting naming hubot, hubot's keychain
   assert.equal(acting.login, hubot.login);
   assert.equal(acting.keychainRefused, refusalOf("hubot"));
   assert.equal(acting.notice, null);
-  assert.deepEqual(acting.choices, [octocat]);
+  assert.deepEqual(acting.choices, [{ ...octocat, color: "purple", label: null }]);
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
   const hubotCtx = s.identities.liveFor(asHubot);
   assert.ok(hubotCtx);
@@ -123,7 +134,7 @@ void test("two stored, hubot refused and loaded (actingCandidates 1): keychainRe
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr2, hubot.userId));
   assert.equal(acting.userId, hubot.userId);
   assert.equal(acting.keychainRefused, refusalOf("hubot"));
-  assert.deepEqual(acting.choices, [octocat]);
+  assert.deepEqual(acting.choices, [{ ...octocat, color: "purple", label: null }]);
   // The default's own tab names no refusal.
   const pr1 = await bodyOf<PrActingPayload>(await getActing(s.pr));
   assert.equal(pr1.userId, octocat.userId);
@@ -324,6 +335,7 @@ void test("the default's own keychain refusal keeps today's global answers; no t
         source: "app",
         confirmed: true,
         addedAt: new Date(0).toISOString(),
+        color: "teal",
       },
     ],
   });
@@ -361,4 +373,89 @@ void test("the default's own keychain refusal keeps today's global answers; no t
     assert.equal(res.status, 200, `acting as ${userId ?? "nobody"}: ${text}`);
     assert.ok(!text.includes("keychainRefused"), `acting as ${userId ?? "nobody"}: ${text}`);
   }
+});
+
+void test("reviving a refused pinned identity while the default is signed out tells every window to read auth again, as a label change does", async (t) => {
+  const secrets = createInMemorySecretStore();
+  const read = secrets.get.bind(secrets);
+  let refusing = true;
+  let refused = false;
+  secrets.allowAgain = () => {
+    refused = false;
+  };
+  secrets.get = async (name) => {
+    if (name === `github.com:${hubot.userId}`) {
+      if (refused) throw new SecretStoreError("keychain access refused");
+      if (refusing) {
+        refused = true;
+        throw new SecretStoreError("keychain is locked");
+      }
+    }
+    return read(name);
+  };
+  const s = await startWith(
+    t,
+    "purr-acting-set-auth-event-",
+    { secrets, others: [{ ...hubot, source: "app" }] },
+    { reachRefresh: false },
+  );
+  readyPr2(s.root, s.head.oid);
+  const origin = new URL(s.pr).origin;
+  const acting = await fetch(`${s.pr2}/acting`, { headers: { "x-purr-identity": hubot.userId } });
+  assert.equal(acting.status, 200);
+  const lease = await s.gh.account.lease();
+  await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
+  const before = await bodyOf<AuthPayload>(await fetch(`${origin}/api/auth`));
+  assert.equal(before.anyCanAct, false);
+
+  const events = await openEvents(origin);
+  t.after(() => events.close());
+  // A label change moves the identity list (every bound tab re-reads its acting answer) and the
+  // auth answer every window shows.
+  const profile = await fetch(`${origin}/api/auth/identities/profile`, {
+    method: "POST",
+    headers: { "x-purr-account": s.gh.account.revision(), "content-type": "application/json" },
+    body: JSON.stringify({ userId: hubot.userId, label: "Work" }),
+  });
+  assert.equal(profile.status, 200);
+  await eventually(() => events.events.some((e) => e.name === "pr-acting"), "a tab event");
+  await eventually(
+    () => events.events.some((e) => e.name === "auth-changed"),
+    "auth-changed for the new label",
+  );
+  const authEvents = (): number => events.events.filter((e) => e.name === "auth-changed").length;
+  const afterLabel = authEvents();
+
+  refusing = false;
+  const retry = await fetch(`${origin}/api/auth/keychain-retry`, {
+    method: "POST",
+    headers: { "x-purr-account": s.gh.account.revision() },
+  });
+  assert.equal(retry.status, 200);
+  assert.equal((await bodyOf<AuthPayload>(retry)).anyCanAct, true);
+  await eventually(() => authEvents() > afterLabel, "auth-changed once hubot can act");
+});
+
+void test("with the default rejected, a pinned identity the keychain refused is still named in GET /api/auth with keychainRetry, and Try again revives it", async (t) => {
+  const s = await startRefused(t, "purr-pinned-keychain-default-rejected-");
+  const hubotCtx = s.identities.contextFor(asHubot);
+  await hubotCtx.account.ready;
+  const lease = await s.gh.account.lease();
+  await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
+
+  const auth = await bodyOf<AuthPayload>(await fetch(`${s.origin}/api/auth`));
+  assert.equal(auth.state, "signed-out");
+  assert.equal(auth.reason, "rejected");
+  assert.equal(auth.anyCanAct, false);
+  assert.equal(auth.keychainRetry, true);
+  assert.equal(auth.warning, refusalOf("hubot"));
+  assert.equal(
+    auth.identities.find((identity) => identity.userId === hubot.userId)?.status,
+    "needs-sign-in",
+  );
+
+  s.keychain.refusing = false;
+  const retried = await bodyOf<AuthPayload>(await retryKeychain(s.origin, auth.revision));
+  assert.equal(retried.anyCanAct, true);
+  assert.equal(hubotCtx.account.state().kind, "signed-in");
 });

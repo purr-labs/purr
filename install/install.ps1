@@ -7,7 +7,8 @@
 #   powershell -File install.ps1 -Uninstall      ($env:PURR_UNINSTALL = '1' also works with iex)
 #   powershell -File install.ps1 -NoTelemetry    ($env:PURR_NO_TELEMETRY = '1' also works with iex)
 #     -NoTelemetry opts out of usage reporting before purr first runs. purr
-#     otherwise reports your GitHub username once a day; see PRIVACY.md.
+#     otherwise reports the usernames of the github.com accounts you use with
+#     it once a day; see PRIVACY.md.
 # Env: PURR_VERSION (1.2.3 or v1.2.3; default latest), PURR_DOWNLOAD_BASE.
 #      PURR_TEST_ALLOWED_SIGNERS=<file>: TEST ONLY. An allowed_signers file that
 #      replaces the embedded release key below, so a local test can sign with a

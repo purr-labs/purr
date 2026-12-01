@@ -298,6 +298,7 @@ export const rawPr = (
   return {
     data: {
       repository: {
+        ...(typeof input.isPrivate === "boolean" ? { isPrivate: input.isPrivate } : {}),
         pullRequest: pr,
       },
     },

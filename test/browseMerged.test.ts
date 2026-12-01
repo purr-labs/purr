@@ -17,7 +17,9 @@ import {
   createMergedBrowser,
   decodeBrowseCursor,
   encodeBrowseCursor,
+  extractBrowseTarget,
   isCovered,
+  pickAllBrowseIdentity,
   type MergedBrowseRequest,
   type SourceRead,
 } from "../src/browseMerged.ts";
@@ -347,6 +349,30 @@ void test("hubot rate-limited after an ok load: hubot's last good rows stay, its
   assert.equal(sourceOf(again.sources, hubot.userId).status, "rate-limited");
   assert.equal(searchesAs(h.gh, "hubot").length, 2, "held until resetAt");
   assert.equal(searchesAs(h.gh, "octocat").length, 3, "octocat keeps refreshing");
+});
+
+void test("hubot refused by SSO while octocat answers: hubot's source carries the SSO code, message, org and validated authorize URL", async (t) => {
+  const h = await setup(t);
+  answerSearches(h.gh, {
+    octocat: searchPage([{ number: 1, updatedAgo: HOUR }]),
+    hubot: {
+      status: 403,
+      headers: {
+        "X-GitHub-SSO": "required; url=https://github.com/orgs/acme/sso?authorization_request=1",
+      },
+      body: { message: "Resource protected by organization SAML enforcement." },
+    },
+  });
+  const answer = await h.merged(REQUEST);
+  assert.equal(answer.remote.status, "ok");
+  const hubotSource = sourceOf(answer.sources, hubot.userId);
+  assert.equal(hubotSource.status, "error");
+  assert.equal(hubotSource.code, "sso-required");
+  assert.equal(hubotSource.url, "https://github.com/orgs/acme/sso?authorization_request=1");
+  assert.equal(hubotSource.org, "acme");
+  assert.ok(hubotSource.message, "the source names what went wrong");
+  const octocatSource = sourceOf(answer.sources, octocat.userId);
+  assert.ok(!("code" in octocatSource) && !("message" in octocatSource));
 });
 
 void test("every read source degraded: remote is the worst status, as with one identity", async (t) => {
@@ -714,8 +740,10 @@ void test("isCovered: watermark, readAt and margin, exhaustion, status, ranked a
   assert.equal(isCovered(older, exhausted, "updated", true), true);
 });
 
-void test("first-page via: a row past another identity's window has no via; a single-chip row inside every window decides; loading, degraded and unselected identities leave rows open; not-live and signed-out ones are ignored", async (t) => {
-  const h = await setup(t, { others: [hubot, carol], live: [hubot.userId] });
+void test("first-page via: a row past another identity's window has no via; a single-chip row inside every window decides; loading, degraded, unselected and not-live identities leave rows open; signed-out ones are ignored", async (t) => {
+  const h = await setup(t, { others: [hubot, carol], live: [hubot.userId, carol.userId] });
+  h.gh.account.ghLogout(carol.login);
+  h.gh.account.advance(TTL);
   answerSearches(h.gh, {
     // octocat has more pages: its window reaches back to 4 h.
     octocat: searchPage(
@@ -732,7 +760,7 @@ void test("first-page via: a row past another identity's window has no via; a si
     ]),
   });
   const answer = await h.merged(REQUEST);
-  assert.equal(sourceOf(answer.sources, carol.userId).status, "not-live");
+  assert.equal(sourceOf(answer.sources, carol.userId).status, "signed-out");
   // #4 is on hubot's page 1 and older than octocat's watermark: octocat may list it further on.
   assert.deepEqual(rowOf(answer.rows, 4).as, [hubot.userId]);
   assert.equal(rowOf(answer.rows, 4).via, undefined);
@@ -756,12 +784,12 @@ void test("first-page via: a row past another identity's window has no via; a si
   for (const row of degraded.rows) assert.equal(row.via, undefined, `#${row.number} decides`);
 });
 
-void test("first-page via: a not-live source is ignored and a loading one is not", async (t) => {
+void test("first-page via: both not-live and loading sources withhold via", async (t) => {
   const h = await setup(t, { others: [hubot], live: [] });
   answerSearches(h.gh, { octocat: searchPage([{ number: 1, updatedAgo: HOUR }]) });
   const notLive = await h.merged(REQUEST);
   assert.equal(sourceOf(notLive.sources, hubot.userId).status, "not-live");
-  assert.deepEqual(rowOf(notLive.rows, 1).via, [octocat.userId], "not-live is ignored");
+  assert.equal(rowOf(notLive.rows, 1).via, undefined, "not-live withholds via");
 
   const unsettled = await setup(t, {
     others: [hubot],
@@ -1072,17 +1100,257 @@ void test("the route: two live identities answer one merged page with sources an
   assert.equal(searchesAs(s.gh, "hubot").length, 1);
 });
 
-void test("the route: filter=all keeps today's single read and answers no sources", async (t) => {
+void test("the route: filter=all keeps 1 GitHub search, returns sources, omits via, and supports org/repo-aware selection and explicit ?identities=", async (t) => {
   const s = await startWith(t, "purr-browse-merged-all-", { others: [hubot] });
   await s.identities.contextFor(asHubot).account.ready;
   answerSearches(s.gh, routePages);
   const page = await getBrowse(s.pr, "filter=all&scope=repo:octo/smoke");
-  assert.ok(!("sources" in page) && !("totalExact" in page));
   assert.ok(!("as" in page), "no page-level as on the All page (B2)");
-  for (const row of page.rows) assert.ok(!("as" in row) && !("via" in row));
+  assert.deepEqual(
+    page.sources?.map((source) => [source.userId, source.status]),
+    [
+      [octocat.userId, "ok"],
+      [hubot.userId, "unselected"],
+    ],
+  );
+  for (const row of page.rows) {
+    assert.deepEqual(row.as, [octocat.userId]);
+    assert.ok(!("via" in row), "unselected identity withholds via");
+  }
   await s.gh.idle();
   assert.equal(searchesAs(s.gh, "octocat").length, 1);
   assert.equal(searchesAs(s.gh, "hubot").length, 0);
+
+  // Explicit ?identities=U_hubot switches All to hubot with 1 search.
+  const hubotPage = await getBrowse(
+    s.pr,
+    `filter=all&scope=repo:octo/smoke&identities=${hubot.userId}`,
+  );
+  assert.deepEqual(
+    hubotPage.sources?.map((source) => [source.userId, source.status]),
+    [
+      [octocat.userId, "unselected"],
+      [hubot.userId, "ok"],
+    ],
+  );
+  assert.deepEqual(numbersOf(hubotPage.rows), [2, 3]);
+  await s.gh.idle();
+  assert.equal(searchesAs(s.gh, "octocat").length, 1);
+  assert.equal(searchesAs(s.gh, "hubot").length, 1);
+});
+
+void test("extractBrowseTarget parses repo/owner scope and q qualifiers while ignoring quoted phrases", () => {
+  assert.deepEqual(extractBrowseTarget({ kind: "repo", owner: "Acme", repo: "Web" }, undefined), {
+    owner: "acme",
+    repo: "web",
+  });
+  assert.deepEqual(extractBrowseTarget({ kind: "owner", owner: "Acme" }, undefined), {
+    owner: "acme",
+  });
+  assert.deepEqual(extractBrowseTarget({ kind: "global" }, "repo:Acme/Web fix"), {
+    owner: "acme",
+    repo: "web",
+  });
+  assert.deepEqual(extractBrowseTarget({ kind: "global" }, 'org:Acme "repo:other/ignored" bug'), {
+    owner: "acme",
+  });
+  assert.deepEqual(extractBrowseTarget({ kind: "global" }, "repo:acme/web repo:acme/api"), {
+    owner: "acme",
+  });
+  assert.equal(extractBrowseTarget({ kind: "global" }, "repo:acme/web repo:other/api"), null);
+  assert.equal(extractBrowseTarget({ kind: "global" }, "plain text"), null);
+});
+
+void test("pickAllBrowseIdentity prefers explicit identity, then remembered choice, then positive reach, then default", async (t) => {
+  const { createInMemoryIdentityChoices } = await import("../src/identityChoices.ts");
+  const { createInMemoryIdentityReach } = await import("../src/reach.ts");
+  const both = await setup(t, { others: [hubot] });
+  const choices = createInMemoryIdentityChoices();
+  const reach = createInMemoryIdentityReach();
+  const candidates = actingCandidates(both.gh.identities).map((c) => ({
+    ...c,
+    credentialAt: `cred-${c.userId}`,
+  }));
+  const pick = (opts: {
+    requestedIdentities?: readonly string[];
+    target: { owner: string; repo?: string } | null;
+  }) =>
+    pickAllBrowseIdentity({
+      candidates,
+      requestedIdentities: opts.requestedIdentities,
+      target: opts.target,
+      liveFor: (userId) => both.gh.identities.liveFor({ userId }),
+      loaded: (ctx) => both.gh.identities.loaded(ctx),
+      choices: () => choices,
+      reach: () => reach,
+      defaultUserId: octocat.userId,
+      now: both.clock.now,
+    });
+
+  // 1. No target -> default (octocat).
+  assert.equal(pick({ target: null }), octocat.userId);
+
+  // 2. Reach gives hubot private repo access to acme/app -> picks hubot.
+  reach.setRefreshed(
+    hubot.userId,
+    {
+      refreshedAt: new Date(both.clock.now()).toISOString(),
+      credentialAt: `cred-${hubot.userId}`,
+      orgs: ["acme"],
+      repos: ["acme/app"],
+      privateRepos: ["acme/app"],
+      teams: [],
+      needsAuthorising: [],
+      complete: { orgs: true, repos: true, teams: true },
+    },
+    both.clock.now(),
+  );
+  assert.equal(pick({ target: { owner: "acme", repo: "app" } }), hubot.userId);
+  assert.equal(pick({ target: { owner: "acme" } }), hubot.userId);
+
+  // 3. Remembered choice overrides reach!
+  choices.remember("acme", "app", "repo", octocat.userId);
+  assert.equal(pick({ target: { owner: "acme", repo: "app" } }), octocat.userId);
+
+  // 4. Explicit ?identities= overrides remembered choice!
+  assert.equal(
+    pick({ requestedIdentities: [hubot.userId], target: { owner: "acme", repo: "app" } }),
+    hubot.userId,
+  );
+
+  // 5. If hubot has ownerNeedsSso for corp and octocat does not, avoids hubot.
+  reach.noteNeedsAuthorising(hubot.userId, { login: "corp" }, `cred-${hubot.userId}`);
+  assert.equal(pick({ target: { owner: "corp" } }), octocat.userId);
+});
+
+/** A fresh-looking reach snapshot: `acme` and `acme/app` visible, or withheld by SAML. */
+const reachSnapshot = (refreshedAt: number, credentialAt: string, withheld: boolean) => ({
+  refreshedAt: new Date(refreshedAt).toISOString(),
+  credentialAt,
+  orgs: withheld ? [] : ["acme"],
+  repos: withheld ? [] : ["acme/app"],
+  privateRepos: withheld ? [] : ["acme/app"],
+  teams: [],
+  needsAuthorising: withheld ? [{ login: "acme" }] : [],
+  complete: { orgs: true, repos: true, teams: true },
+});
+
+void test("pickAllBrowseIdentity ignores reach that is too old or from a replaced credential, for a repo and an owner", async (t) => {
+  const { createInMemoryIdentityChoices } = await import("../src/identityChoices.ts");
+  const { createInMemoryIdentityReach, INFERRED_REACH_MAX_AGE_MS } =
+    await import("../src/reach.ts");
+  const both = await setup(t, { others: [hubot] });
+  const reach = createInMemoryIdentityReach();
+  const now = both.clock.now();
+  const candidates = actingCandidates(both.gh.identities).map((c) => ({
+    ...c,
+    credentialAt: `cred-${c.userId}`,
+  }));
+  const pick = (target: { owner: string; repo?: string }) =>
+    pickAllBrowseIdentity({
+      candidates,
+      target,
+      liveFor: (userId) => both.gh.identities.liveFor({ userId }),
+      loaded: (ctx) => both.gh.identities.loaded(ctx),
+      choices: createInMemoryIdentityChoices,
+      reach: () => reach,
+      defaultUserId: octocat.userId,
+      now: () => now,
+    });
+
+  // The default's SAML refusal came from a credential it no longer uses; the other identity's
+  // access to the repo was recorded too long ago. Neither decides: the default serves.
+  reach.setRefreshed(octocat.userId, reachSnapshot(now, "previous-credential", true), now);
+  reach.setRefreshed(
+    hubot.userId,
+    reachSnapshot(now - INFERRED_REACH_MAX_AGE_MS - 1, `cred-${hubot.userId}`, false),
+    now,
+  );
+  assert.equal(pick({ owner: "acme", repo: "app" }), octocat.userId);
+  assert.equal(pick({ owner: "acme" }), octocat.userId);
+
+  // The same facts, fresh and under the current credentials, do decide.
+  reach.setRefreshed(octocat.userId, reachSnapshot(now, `cred-${octocat.userId}`, true), now);
+  reach.setRefreshed(hubot.userId, reachSnapshot(now, `cred-${hubot.userId}`, false), now);
+  assert.equal(pick({ owner: "acme", repo: "app" }), hubot.userId);
+  assert.equal(pick({ owner: "acme" }), hubot.userId);
+});
+
+void test("the route: filter=all marks unloaded non-chosen identities as not-live without building them", async (t) => {
+  const s = await startWith(t, "purr-browse-merged-all-notlive-", { others: [hubot] });
+  answerSearches(s.gh, routePages);
+  const page = await getBrowse(s.pr, "filter=all&scope=repo:octo/smoke");
+  assert.deepEqual(
+    page.sources?.map((source) => [source.userId, source.status]),
+    [
+      [octocat.userId, "ok"],
+      [hubot.userId, "not-live"],
+    ],
+  );
+  assert.equal(s.identities.liveFor(asHubot), null, "hubot stays unloaded");
+  assert.equal(searchesAs(s.gh, "octocat").length, 1);
+  assert.equal(searchesAs(s.gh, "hubot").length, 0);
+});
+
+const statusesOf = (page: BrowsePayload): (readonly [string, string])[] | undefined =>
+  page.sources?.map((source) => [source.userId, source.status] as const);
+
+void test("the route: with the default signed out, browse serves through the one identity left (explicit, involvement and All), listing the default as signed out", async (t) => {
+  epoch = Date.now();
+  const s = await startWith(t, "purr-browse-merged-default-out-", { others: [hubot] });
+  await s.identities.contextFor(asHubot).account.ready;
+  answerSearches(s.gh, routePages);
+  s.gh.account.ghLogout(octocat.login);
+  s.gh.account.advance(TTL);
+  await s.gh.account.lease().catch(() => null);
+  assert.equal(s.gh.account.state().kind, "signed-out");
+  const expected = [
+    [octocat.userId, "signed-out"],
+    [hubot.userId, "ok"],
+  ];
+
+  const explicit = await getBrowse(s.pr, `filter=involves&identities=${hubot.userId}`);
+  assert.deepEqual(numbersOf(explicit.rows), [2, 3]);
+  assert.deepEqual(statusesOf(explicit), expected);
+  const all = await getBrowse(s.pr, "filter=all&scope=repo:octo/smoke");
+  assert.deepEqual(numbersOf(all.rows), [2, 3]);
+  assert.deepEqual(statusesOf(all), expected);
+  await s.gh.idle();
+  assert.equal(searchesAs(s.gh, "octocat").length, 0);
+  assert.equal(searchesAs(s.gh, "hubot").length, 2);
+});
+
+void test("the route: with only the default able to act, the answer still lists every stored identity with its state; with nobody able to act, each is signed out", async (t) => {
+  epoch = Date.now();
+  const s = await startWith(t, "purr-browse-merged-one-acts-", { others: [hubot] });
+  const hubotCtx = s.identities.contextFor(asHubot);
+  await hubotCtx.account.ready;
+  answerSearches(s.gh, routePages);
+  s.gh.account.ghLogout(hubot.login);
+  s.gh.account.advance(TTL);
+  await hubotCtx.account.lease().catch(() => null);
+  assert.equal(hubotCtx.account.state().kind, "signed-out");
+
+  const page = await getBrowse(s.pr, `filter=all&scope=repo:octo/smoke&identities=${hubot.userId}`);
+  assert.deepEqual(numbersOf(page.rows), [1, 2]);
+  assert.deepEqual(statusesOf(page), [
+    [octocat.userId, "ok"],
+    [hubot.userId, "signed-out"],
+  ]);
+  await s.gh.idle();
+  assert.equal(searchesAs(s.gh, "octocat").length, 1, "still one search");
+  assert.equal(searchesAs(s.gh, "hubot").length, 0);
+
+  s.gh.account.ghLogout(octocat.login);
+  s.gh.account.advance(TTL);
+  await s.gh.account.lease().catch(() => null);
+  const nobody = await getBrowse(s.pr, "filter=involves");
+  assert.deepEqual(nobody.rows, []);
+  assert.equal(nobody.remote.status, "error");
+  assert.deepEqual(statusesOf(nobody), [
+    [octocat.userId, "signed-out"],
+    [hubot.userId, "signed-out"],
+  ]);
 });
 
 void test("the route: hubot not live answers not-live with no request as hubot and no credential read; Load (with the account revision) builds hubot and the next answer includes its rows; a stale revision is rejected", async (t) => {
@@ -1127,4 +1395,43 @@ void test("the route: hubot not live answers not-live with no request as hubot a
   const after = await getBrowse(s.pr, "filter=involves");
   assert.equal(sourceOf(after.sources ?? [], hubot.userId).status, "ok");
   assert.deepEqual(numbersOf(after.rows), [1, 2, 3]);
+});
+
+void test("when hubot drops below 500 remaining, next refresh refreshes octocat from GitHub, skips hubot with 0 calls, and serves hubot's lastGood rows", async (t) => {
+  const both = await setup(t, { others: [hubot] });
+  answerSearches(both.gh, {
+    octocat: searchPage([{ number: 1, updatedAgo: HOUR }], { remaining: 4800 }),
+    hubot: searchPage([{ number: 2, updatedAgo: HOUR }], { remaining: 450 }),
+  });
+
+  // First load fetches both; hubot's response reports remaining: 450 (< 500 floor).
+  const first = await both.merged(REQUEST);
+  assert.deepEqual(numbersOf(first.rows), [1, 2]);
+  assert.equal(sourceOf(first.sources, hubot.userId).status, "ok");
+  assert.equal(sourceOf(first.sources, hubot.userId).remaining, 450);
+  const octoCallsBefore = both.gh.requestsAs(octocat.login).length;
+  const hubotCallsBefore = both.gh.requestsAs(hubot.login).length;
+
+  // Advance past the 60s first-page TTL and swap octocat's response to verify a fresh fetch.
+  both.clock.advance(61_000);
+  both.gh.respondAlways(
+    "search(query:$q",
+    searchPage([{ number: 3, updatedAgo: HOUR }], { remaining: 4799 }),
+    { as: octocat.login },
+  );
+
+  const second = await both.merged({ ...REQUEST, background: true });
+  assert.equal(both.gh.requestsAs(octocat.login).length, octoCallsBefore + 1, "octocat refreshed");
+  assert.equal(both.gh.requestsAs(hubot.login).length, hubotCallsBefore, "hubot made 0 calls");
+  assert.deepEqual(
+    numbersOf(second.rows),
+    [3, 2],
+    "hubot's lastGood row stays alongside octocat's fresh row",
+  );
+  assert.equal(second.remote.status, "ok");
+  const hubotSrc = sourceOf(second.sources, hubot.userId);
+  assert.equal(hubotSrc.status, "budget");
+  assert.equal(hubotSrc.remaining, 450);
+  assert.ok(hubotSrc.lastGoodAt !== undefined, "hubot reports lastGoodAt");
+  assert.equal(hubotSrc.resetAt, "2099-01-01T00:00:00Z");
 });

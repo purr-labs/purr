@@ -10,8 +10,9 @@
 //
 // It never builds a context and reads no credential of its own (no launch-time credential
 // reads): only `refreshNow` with `allowBuild`, an explicit "Check again" click, may build the
-// named identity's context. With fewer than two identities that can act, every hook returns
-// before the reach store is opened, so one identity does no reach work at all.
+// named identity's context. With fewer than two identities that can act, every automatic hook
+// returns before the reach store is opened; an explicit "Check again" needs two stored. One
+// stored identity does no reach work at all.
 //
 // Custom timers (AGENTS.md §7): the server has no scheduling library; one plain `setTimeout`
 // per live context (unref'd, cleared when the context retires or the controller is disposed)
@@ -19,11 +20,7 @@
 
 import type { StoredIdentity } from "./account/settings.ts";
 import { GitHubTimeoutError } from "./githubErrors.ts";
-import {
-  actingCandidates,
-  type IdentityContext,
-  type IdentityContexts,
-} from "./identityContexts.ts";
+import { identityCensus, type IdentityContext, type IdentityContexts } from "./identityContexts.ts";
 import { REACH_REFRESH_INTERVAL_MS, withheldSsoOrgsOf, type IdentityReachStore } from "./reach.ts";
 import { sameLogin, type ReachDiscoveryRead } from "./routing.ts";
 
@@ -95,7 +92,7 @@ const namedSsoOrgs = (store: IdentityReachStore, stored: StoredIdentity): Set<st
 
 export const createReachController = (deps: {
   contexts: IdentityContexts;
-  store: () => IdentityReachStore; // lazy: never called while actingCandidates < 2
+  store: () => IdentityReachStore; // lazy: automatic work calls it only with `severalActing`
   now?: () => number;
   refreshIntervalMs?: number;
   surpriseCooldownMs?: number;
@@ -104,7 +101,11 @@ export const createReachController = (deps: {
    * named `needsAuthorising`, the only part a tab's acting answer shows (empty when none did),
    * so a SAML org noted at once and kept by the refresh that follows is told once.
    */
-  onUpdated?: (userId: string, ssoOwners: ReadonlySet<string>) => void;
+  /**
+   * A refresh landed: the SAML owners that entered or left needsAuthorising, and whether the
+   * identity's effective team memberships changed (what `teamsOf` answers).
+   */
+  onUpdated?: (userId: string, ssoOwners: ReadonlySet<string>, teamsChanged?: boolean) => void;
 }): ReachController => {
   const { contexts } = deps;
   const now = deps.now ?? Date.now;
@@ -121,8 +122,8 @@ export const createReachController = (deps: {
   const lastSurpriseAt = new Map<string, number>();
   let disposed = false;
 
-  /** At least two stored identities can act: the gate every hook passes before the store. */
-  const multiIdentity = (): boolean => actingCandidates(contexts).length >= 2;
+  /** A real choice between accounts: the gate every hook passes before the store. */
+  const severalActing = (): boolean => identityCensus(contexts).severalActing;
 
   const userIdOf = (ctx: IdentityContext): string | null =>
     ctx.kind === "default" ? (contexts.defaultIdentity()?.userId ?? null) : ctx.kind.pinned;
@@ -189,6 +190,7 @@ export const createReachController = (deps: {
     const nowMs = now();
     const nowIso = new Date(nowMs).toISOString();
     const ssoBefore = namedSsoOrgs(store, stored);
+    const teamsBefore = store.teamsOf(stored.userId, nowMs, stored.credentialAt);
     store.setRefreshed(
       stored.userId,
       {
@@ -212,7 +214,11 @@ export const createReachController = (deps: {
       ...[...ssoBefore].filter((org) => !ssoAfter.has(org)),
       ...[...ssoAfter].filter((org) => !ssoBefore.has(org)),
     ]);
-    deps.onUpdated?.(stored.userId, ssoChanged);
+    const teamsAfter = store.teamsOf(stored.userId, nowMs, stored.credentialAt);
+    const teamsChanged =
+      teamsBefore.size !== teamsAfter.size ||
+      [...teamsAfter].some((team) => !teamsBefore.has(team));
+    deps.onUpdated?.(stored.userId, ssoChanged, teamsChanged);
     return true;
   };
 
@@ -297,7 +303,7 @@ export const createReachController = (deps: {
    */
   const evaluate = (ctx: IdentityContext): void => {
     clearTimer(ctx);
-    if (disposed || !contexts.isLive(ctx) || !multiIdentity()) return;
+    if (disposed || !contexts.isLive(ctx) || !severalActing()) return;
     const userId = userIdOf(ctx);
     const stored = userId === null ? null : storedOf(userId);
     if (stored === null || ctx.account.state().kind !== "signed-in") return;
@@ -342,7 +348,11 @@ export const createReachController = (deps: {
 
   return {
     async refreshNow(userId, options = {}) {
-      if (disposed || !multiIdentity() || storedOf(userId) === null) return false;
+      // An explicit click maintains what is shown, so two stored identities are enough: the
+      // warning it checks is shown then even while only one of them can act.
+      if (disposed || !identityCensus(contexts).severalStored || storedOf(userId) === null) {
+        return false;
+      }
       let ctx: IdentityContext | null;
       try {
         ctx = options.allowBuild ? contexts.contextFor({ userId }) : contexts.liveFor({ userId });
@@ -369,7 +379,7 @@ export const createReachController = (deps: {
     },
 
     surprise(ctx, event) {
-      if (disposed || !contexts.isLive(ctx) || !multiIdentity()) return;
+      if (disposed || !contexts.isLive(ctx) || !severalActing()) return;
       const userId = userIdOf(ctx);
       const stored = userId === null ? null : storedOf(userId);
       if (stored === null) return;

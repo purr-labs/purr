@@ -426,8 +426,24 @@ void test("identities: list, activate and remove round trip", async (t) => {
 
   const listed = await json<AuthPayload>(await fetch(`${base}/api/auth`));
   assert.deepEqual(listed.identities, [
-    { userId: "U_octocat", login: "octocat", source: "gh", status: "active", confirmed: true },
-    { userId: "U_B", login: "B", source: "gh", status: "available", confirmed: true },
+    {
+      userId: "U_octocat",
+      login: "octocat",
+      source: "gh",
+      status: "active",
+      confirmed: true,
+      color: "purple",
+      label: null,
+    },
+    {
+      userId: "U_B",
+      login: "B",
+      source: "gh",
+      status: "available",
+      confirmed: true,
+      color: "purple",
+      label: null,
+    },
   ]);
   assert.equal(listed.confirmed, true);
 
@@ -517,5 +533,69 @@ void test("GET /api/auth reports confirmed while signed out, even with an unconf
   assert.deepEqual(
     body.identities.map((i) => [i.login, i.status]),
     [["B", "needs-sign-in"]],
+  );
+});
+
+void test("POST /api/auth/identities/profile updates label and color without bumping revision and preserves color after removal", async (t) => {
+  const gh = fakeGitHub(t, { others: [{ login: "B", userId: "U_B" }] });
+  const { server, base } = await startTestServer(gh);
+  t.after(() => void server.close());
+
+  const before = await json<AuthPayload>(await fetch(`${base}/api/auth`));
+  assert.deepEqual(
+    before.identities.map((i) => [i.userId, i.color, i.label]),
+    [
+      ["U_octocat", "purple", null],
+      ["U_B", "teal", null],
+    ],
+  );
+
+  // Stale revision is rejected with 409.
+  const stale = await postAuth(base, "identities/profile", "stale.rev", {
+    userId: "U_B",
+    label: "Work",
+    color: "amber",
+  });
+  assert.equal(stale.status, 409);
+
+  // Invalid color or too-long label is rejected with 400.
+  const badColor = await postAuth(base, "identities/profile", before.revision, {
+    userId: "U_B",
+    color: "neon-green",
+  });
+  assert.equal(badColor.status, 400);
+
+  const badLabel = await postAuth(base, "identities/profile", before.revision, {
+    userId: "U_B",
+    label: "x".repeat(25),
+  });
+  assert.equal(badLabel.status, 400);
+
+  // Valid update persists label and color without changing account revision.
+  const updatedRes = await postAuth(base, "identities/profile", before.revision, {
+    userId: "U_B",
+    label: "  Work  ",
+    color: "amber",
+  });
+  assert.equal(updatedRes.status, 200);
+  const updated = await json<AuthPayload>(updatedRes);
+  assert.equal(updated.revision, before.revision, "profile update does not bump generation");
+  assert.deepEqual(
+    updated.identities.map((i) => [i.userId, i.color, i.label]),
+    [
+      ["U_octocat", "purple", null],
+      ["U_B", "amber", "Work"],
+    ],
+  );
+
+  // Removing the first identity keeps U_B's configured color and label stable.
+  const removedRes = await postAuth(base, "identities/remove", updated.revision, {
+    userId: "U_octocat",
+  });
+  assert.equal(removedRes.status, 200);
+  const afterRemove = await json<AuthPayload>(removedRes);
+  assert.deepEqual(
+    afterRemove.identities.map((i) => [i.userId, i.color, i.label]),
+    [["U_B", "amber", "Work"]],
   );
 });

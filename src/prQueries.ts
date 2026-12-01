@@ -244,6 +244,7 @@ export interface RawPullRequest {
 
 export interface RawPullRequestData {
   repository: {
+    isPrivate?: boolean;
     pullRequest: RawPullRequest;
   };
 }
@@ -255,6 +256,7 @@ export interface RawPullRequestData {
 export const PR_QUERY = `
 query PurrPullRequest($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
+    isPrivate
     pullRequest(number: $number) {
       id
       number

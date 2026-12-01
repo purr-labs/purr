@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SignedOutError, type Viewer } from "../src/account/account.ts";
-import type { StoredIdentity } from "../src/account/settings.ts";
+import { createAccount, SignedOutError, type Viewer } from "../src/account/account.ts";
+import { createInMemorySettingsStore, type StoredIdentity } from "../src/account/settings.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createConnectivity } from "../src/connectivity.ts";
 import { createGitHub } from "../src/github.ts";
@@ -10,7 +10,12 @@ import { addEntry, loadOutbox, replayOutbox, type ReplayDeps } from "../src/outb
 import { withWriteLease } from "../src/writeLease.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import type { GhAccountList } from "../src/account/ghSource.ts";
-import { ghIdentity, identityHarness } from "./helpers/accountFakes.ts";
+import {
+  createInMemoryFingerprintStore,
+  createInMemorySecretStore,
+  ghIdentity,
+  identityHarness,
+} from "./helpers/accountFakes.ts";
 import { createFakeGitHubEngine } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -24,6 +29,7 @@ const tokenIdentity = (login: string): StoredIdentity => ({
   source: "token",
   confirmed: true,
   addedAt: new Date(1).toISOString(),
+  color: "teal",
 });
 
 void test("settings with identities load the active identity's credential", async () => {
@@ -138,6 +144,7 @@ void test('a legacy {source:"gh"} file reads gh unpinned once, records an unconf
       source: "gh",
       confirmed: false,
       addedAt: new Date(1_000_000).toISOString(),
+      color: "purple",
     },
   ]);
   assert.equal(h.settings.get().activeUserId, "U_jane");
@@ -398,5 +405,100 @@ void test("a gh account lister that hangs does not hold up boot; gh's spelling i
   assert.deepEqual(
     h.account.identities().map((i) => [i.login, i.ghAccount, i.confirmed]),
     [["jane", "Jane", false]],
+  );
+});
+
+for (const source of ["token", "gh"] as const) {
+  void test(`a legacy ${source} migration that reaches the lock after a sign-out elsewhere writes nothing and leaves the account signed out`, async () => {
+    // Two purr processes over one legacy install: shared settings and keychain.
+    const settings = createInMemorySettingsStore(
+      source === "gh"
+        ? { mode: { source: "gh" } }
+        : { mode: { source: "token" }, activeUserId: "U_jane" },
+    );
+    const secrets = createInMemorySecretStore();
+    if (source === "token") secrets.data.set("github.com:U_jane", "tok_jane");
+    const purr = (fetchViewer: () => Promise<Viewer>, secretStore: typeof secrets) => {
+      const fingerprints = createInMemoryFingerprintStore();
+      return createAccount({
+        host: "github.com",
+        readGhToken: async () => (source === "gh" ? "tok_jane" : null),
+        fetchViewer,
+        fingerprints,
+        settings,
+        secrets: secretStore,
+        now: () => 1_000_000,
+      });
+    };
+    // A's migration asks for the lock; the test decides when it gets in line.
+    const asked = Promise.withResolvers<void>();
+    const admit = Promise.withResolvers<void>();
+    const viewer = Promise.withResolvers<Viewer>();
+    const a = purr(() => viewer.promise, {
+      ...secrets,
+      exclusive: async <T>(fn: () => Promise<T>): Promise<T> => {
+        asked.resolve();
+        await admit.promise;
+        return await secrets.exclusive(fn);
+      },
+    });
+    let aReady = false;
+    void a.ready.then(() => {
+      aReady = true;
+    });
+    const b = purr(async () => viewerOf("jane"), secrets);
+    await b.ready;
+    assert.equal(a.state().kind, "unverified");
+
+    // A verifies jane and decides to record her; its write waits for the lock.
+    viewer.resolve(viewerOf("jane"));
+    await asked.promise;
+    // B signs out before A's write gets the lock.
+    await b.signOut();
+    assert.equal(settings.get().mode, "signed-out");
+    assert.equal(secrets.data.size, 0);
+    assert.equal(aReady, false, "ready waits for the pending legacy write");
+
+    admit.resolve();
+    await a.ready;
+    assert.equal(settings.get().mode, "signed-out", "the stale migration wrote nothing");
+    assert.equal(settings.get().activeUserId, undefined);
+    assert.equal(a.state().kind, "signed-out");
+    await assert.rejects(a.lease(), SignedOutError);
+  });
+}
+
+void test("a legacy entry written while boot and verification both finish takes the lock once, and ready waits for it", async () => {
+  const lock = Promise.withResolvers<void>();
+  let requests = 0;
+  const h = identityHarness({
+    settings: { mode: { source: "token" }, activeUserId: "U_jane" },
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_jane", "tok_jane");
+      f.viewers.set("tok_jane", viewerOf("jane"));
+      const exclusive = f.secrets.exclusive.bind(f.secrets);
+      f.secrets.exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+        requests++;
+        return exclusive(async () => {
+          await lock.promise;
+          return await fn();
+        });
+      };
+    },
+  });
+  let ready = false;
+  void h.account.ready.then(() => {
+    ready = true;
+  });
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.equal(ready, false, "ready waits for the entry");
+
+  lock.resolve();
+  await h.account.ready;
+  assert.equal(requests, 1, "one write for one legacy identity");
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.login, i.source]),
+    [["jane", "token"]],
   );
 });

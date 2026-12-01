@@ -22,7 +22,7 @@ import {
   type BunSecrets,
   type SecretStore,
 } from "./account/secrets.ts";
-import { fileSettingsStore, type SettingsStore } from "./account/settings.ts";
+import { accountSettingsPath, fileSettingsStore, type SettingsStore } from "./account/settings.ts";
 import { storageRoot, userStateDir } from "./hostStorage.ts";
 import { createIdentityContexts, type IdentityContexts } from "./identityContexts.ts";
 import {
@@ -44,6 +44,7 @@ import {
   parseSsoHeader,
   RateLimitedError,
   RepositoryMovedError,
+  ssoOrgFromError,
   ssoUrl,
   SubjectNotFoundError,
   toRateLimitedError,
@@ -266,6 +267,8 @@ export interface PullRequest {
   mergeCommit: GhMergeCommit | null;
   /** Set for CLOSED and MERGED alike (GitHub's own field covers both). */
   closedAt: string | null;
+  /** Repository privacy from `PR_QUERY` when reported by GitHub; undefined when omitted. */
+  isPrivate?: boolean;
 }
 
 /**
@@ -2456,7 +2459,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         }
         if (error instanceof GitHubApiError) {
           if (isSamlForbidden(error) || ssoUrl(error, account.host().host)) {
-            return { kind: "not-visible", needsAuthorising: true };
+            const samlOrg = ssoOrgFromError(error, account.host().host);
+            return {
+              kind: "not-visible",
+              needsAuthorising: true,
+              ...(samlOrg !== null ? { samlOrg } : {}),
+            };
           }
           if (error.errors.some(isRepoForbidden)) {
             return { kind: "not-visible" };
@@ -2647,7 +2655,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       );
       if (teamsOutcome.kind !== "ok") return teamsOutcome;
 
-      const reposOutcome = await pageEndpoint("/user/repos", { sort: "pushed" }, (item) => {
+      const reposOutcome = await pageEndpoint("/user/repos", { sort: "full_name" }, (item) => {
         let fullName: string | null = null;
         if (typeof item.full_name === "string" && item.full_name.includes("/")) {
           fullName = item.full_name.toLowerCase();
@@ -2868,11 +2876,19 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           throw new RepositoryMovedError("repository moved");
         }
         await drainFollowUpPages((query, variables) => graphql(lease, query, variables), retryPr);
-        return normalizePullRequest(mapGhPullRequestFromNode(retryPr));
+        const retryPrivacy =
+          typeof retryRes.data?.repository?.isPrivate === "boolean"
+            ? { isPrivate: retryRes.data.repository.isPrivate }
+            : {};
+        return { ...normalizePullRequest(mapGhPullRequestFromNode(retryPr)), ...retryPrivacy };
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
-      return normalizePullRequest(mapGhPullRequestFromNode(pr));
+      const privacy =
+        typeof res.data?.repository?.isPrivate === "boolean"
+          ? { isPrivate: res.data.repository.isPrivate }
+          : {};
+      return { ...normalizePullRequest(mapGhPullRequestFromNode(pr)), ...privacy };
     };
 
     /**
@@ -6715,8 +6731,7 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
   const scope = options?.scope ? options.scope : createDisposerScope();
   const fingerprintsPath = join(storageRoot("state", host), "fingerprints.json");
   const fingerprints = options?.fingerprints ?? fileFingerprintStore(fingerprintsPath);
-  const settings =
-    options?.settings ?? fileSettingsStore(join(storageRoot("state", host), "settings.json"));
+  const settings = options?.settings ?? fileSettingsStore(accountSettingsPath(host));
   const secrets =
     options?.secrets ??
     createSecretStore({

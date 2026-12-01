@@ -1,46 +1,63 @@
 # Usage data in purr
 
 purr is currently free to use, including at work. To understand who uses it,
-purr reports a few facts about each install once a day, and again when you
-sign in or switch accounts. This page is the complete description of what that
-means.
+purr reports a few facts about each install once a day, and again when you add
+an account or switch GitHub server. This page is the complete description of
+what that means.
 
 **Data controller:** PURR-LABS LTD (company number 517431805), Israel.
 **Privacy contact:** support@purr-labs.com.
 
 ## What is sent
 
-Six fields, and nothing else:
+Five fields, and nothing else:
 
 ```json
 {
   "installId": "8f1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d",
-  "login": "octocat",
-  "host": "github.com",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "os": "darwin",
-  "arch": "arm64"
+  "arch": "arm64",
+  "identities": [
+    { "provider": "github", "host": "github.com", "handle": "octocat", "company": null },
+    { "provider": "github", "host": "github.com", "handle": null, "company": "acme" }
+  ]
 }
 ```
 
-Run `purr telemetry` to see exactly what your copy would send, or open
-Settings → Privacy.
+Run `purr telemetry` to see what your copy would send for the accounts purr has
+on record (an account from the `gh` CLI that purr has not recorded yet appears
+there after purr next starts with it), or open Settings → Privacy.
 
-`login` is the username of the github.com account purr is signed in with,
-whether through the `gh` CLI, purr's own sign-in, or a personal access token.
-It is `null` when purr is signed out or has not yet confirmed the account with
-GitHub, and when you are signed in to a GitHub Enterprise instance rather than
-github.com, because an internal company handle is not something purr will
+`identities` lists the accounts purr has for the GitHub server it runs against,
+at most eight, whether through the `gh` CLI, purr's own sign-in, or a personal
+access token. An account is listed from when it is added to purr until it is
+removed from purr, whether or not purr can currently sign in with it (for
+example after its sign-in expires or the system keychain refuses it). Removing
+the account from purr is how to stop it being reported. When purr has no
+accounts on record, the list has one entry carrying the configured GitHub
+server alone.
+
+`handle` is the github.com username, or `null`. It is `null` for GitHub
+Enterprise servers and for Enterprise Managed Users, whose usernames are issued
+by their company — an internal company handle is not something purr will
 collect.
 
+`company` is the enterprise shortcode of an Enterprise Managed User (the part
+after the underscore in a username such as `jane_acme`), and `null` otherwise.
+
 `host` is the GitHub server purr is configured for, reported whether or not
-you are signed in. Because an Enterprise login is never sent, `host` is what
-shows purr is being used with GitHub Enterprise. It is `"github.com"`;
-`"IP_ADDRESS"` for a numeric address; `"INTERNAL_HOST"` for a single-word
-name, a name whose last part is not a public top-level domain (such as
-`ghe.internal` or `git.corp.local`), or a malformed name; and otherwise the
-hostname as configured, with any port removed, including a personal domain or
-an internationalised name in its `xn--` form.
+you are signed in. On a company server, the host is the company signal —
+because an Enterprise username is never sent, `host` is what shows purr is
+being used with GitHub Enterprise. It is `"github.com"`; `"IP_ADDRESS"` for a
+numeric address; `"INTERNAL_HOST"` for a single-word name, a name whose last
+part is not a public top-level domain (such as `ghe.internal` or
+`git.corp.local`), or a malformed name; and otherwise the hostname as
+configured, with any port removed — including a personal domain or an
+internationalised name in its `xn--` form.
+
+A company signal (a host or an enterprise shortcode) identifies an
+organization, not a person.
 
 `installId` is a random UUID, generated the first time something is actually
 sent, not at install, and not when you first run purr. It is not derived from
@@ -52,8 +69,9 @@ an erasure request has something to key on. It lives in
 ## What is never sent
 
 Repository names. PR numbers, titles or contents. Diffs. File paths. Branch
-names. Commit messages. Your email address. Your GitHub token. Which purr
-commands you run. Nothing about the code you review.
+names. Commit messages. Your email address. Your GitHub token. Your username on
+a GitHub Enterprise server or a managed account. Your GitHub user ID. Which
+purr commands you run. Nothing about the code you review.
 
 ## About your IP address
 
@@ -76,12 +94,13 @@ Framework or standard contractual clauses, as applicable.
 
 ## These usernames are not proof of anything
 
-Anyone can send this endpoint any username. purr does not verify that the
-account named in a report is the account that ran purr, and the data is a
-usage signal only. It is not authentication, and it will not be used on its
-own as evidence or as the basis of any claim against anyone.
+Anyone can send this endpoint any username or company signal, and purr verifies
+neither. A report can name an account that did not run purr, or tie a public
+username to a company without either being true. The data is a usage signal
+only. It is not authentication, and it will not be used on its own as evidence
+or as the basis of any claim against anyone.
 
-## Why a username and host, and what we do with them
+## Why usernames and companies, and what we do with them
 
 A random identifier can say how many installs there are, but not who is
 using purr or at which organizations, which is what we want to understand.
@@ -89,10 +108,10 @@ using purr or at which organizations, which is what we want to understand.
 What we do with it:
 
 - See whether purr is in use, by whom, and at which organizations. This may
-  involve looking at public information about the GitHub account (such as the
-  name, company, and location shown on its public profile) or about the
-  organization behind the host (such as its public website and business
-  listings).
+  involve looking at public information about the GitHub accounts (such as the
+  name, company, and location shown on a public profile) or about the
+  organizations behind the hosts and enterprise shortcodes (such as public
+  websites and business listings).
 - Contact an organization about purr's paid offerings, if and when there are
   any. We do this through individual business contact, not bulk marketing,
   and we send advertising messages to an individual's email address or phone
@@ -112,9 +131,9 @@ and, where required by law, ask for your consent first.
 
 ## How often, and when it starts
 
-Once every 24 hours, and again straight away when you sign in, switch GitHub
-account or switch GitHub server, so the report names who is actually using
-purr. Never before you have agreed to it.
+Once every 24 hours, and again straight away when you add an account or switch
+GitHub server. Removing an account is not reported; the next daily report
+leaves it out. Never before you have agreed to it.
 
 - **In the app** (desktop or browser), a dialog appears the first time.
   Nothing is stored on your machine and nothing is sent until you answer it.
@@ -146,16 +165,19 @@ created either.
 ## Retention and erasure
 
 Each daily record is kept for 24 months and then deleted automatically. An
-install with no records left is deleted entirely, along with its login
-history and host records.
+install with no records left is deleted entirely, along with its account and
+host records.
 
 To erase sooner, email support@purr-labs.com with the install ID from
-`purr telemetry`, or with your GitHub username. It is one command at our
-end ([`usage-endpoint/scripts/forget.ts`](usage-endpoint/scripts/forget.ts)),
-so there is no reason for it to take long. Erasing by install ID removes
-that install completely, including all ping and host records. Erasing by
-username removes your login history and clears your name from any install that
-reported it, and removes the install itself when no other login remains on it.
+`purr telemetry` or Settings → Privacy, or with your github.com username. It
+is one command at our end
+([`usage-endpoint/scripts/forget.ts`](usage-endpoint/scripts/forget.ts)), so
+there is no reason for it to take long. Erasing by install ID removes that
+install completely, including all daily, account and host records. Erasing by
+username removes your username from any install that reported it, and removes
+the install itself when no other username remains on it. A GitHub Enterprise
+or managed account has no username on record, so it is erased by install ID
+(from `purr telemetry` or Settings → Privacy).
 
 **Erasure does not stop collection.** If you keep using purr with telemetry
 on, a new record appears the next day, a fresh one, not the old one restored.

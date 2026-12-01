@@ -2660,8 +2660,14 @@ void test("shared: a caller joins another account's in-flight load while that ac
   assert.equal(own.value, "own");
 
   first.settle("first");
-  assert.equal((await firstCall).value, "first");
-  assert.equal((await joined).value, "first");
+  const firstAns = await firstCall;
+  assert.equal(firstAns.value, "first");
+  assert.equal(firstAns.isCurrent(), false);
+  // `joined` ran under `a` (which did not move after joining), so it must not inherit `b`'s
+  // stale non-current answer: it re-reads and gets the current cached value `"own"`.
+  const joinedAns = await joined;
+  assert.equal(joinedAns.value, "own");
+  assert.equal(joinedAns.isCurrent(), true);
   assert.equal(cache.peek("k")?.value, "own");
   scope.dispose();
 });

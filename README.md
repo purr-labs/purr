@@ -993,12 +993,12 @@ rule against a throwaway git repo.
 
 ## Usage data
 
-purr reports your GitHub username once a day (and when you sign in or switch
-accounts), along with which GitHub server
-you use (github.com or your company's), a random install ID, purr's version,
-and your OS, so we can understand who uses purr; purr is free to use,
-including at work. It never sends repository names,
-diffs, file paths, branch names, or anything about the code you review.
+purr reports the usernames of the github.com accounts you use with it, and for
+GitHub Enterprise accounts only which company they belong to, once a day (and
+when you add an account or switch servers), along with a random install ID,
+purr's version, and your OS, so we can understand who uses purr; purr is free
+to use, including at work. It never sends repository names, diffs, file paths,
+branch names, or anything about the code you review.
 
 In the app a dialog asks you on first run, and nothing is sent or stored
 until you answer. In the terminal purr prints the notice once and sends

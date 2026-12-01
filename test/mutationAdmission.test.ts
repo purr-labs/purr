@@ -28,8 +28,8 @@ void test("mutation admission: switch source to B, advance TTL, POST reaction wi
   const stateA = gh.account.state();
   assert.equal(stateA.kind, "signed-in");
 
-  // Switch source to B and advance past TTL (60s)
-  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
+  // Switch source to B (replacing A so single-identity account switch is exercised) and advance past TTL (60s)
+  await gh.account.replaceUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60_001);
 
   let remoteWriteAttempted = false;
@@ -214,6 +214,14 @@ void test("default-bound responses keep the default revision", async (t) => {
   const opened = await fetch(`${s.pr}/session`);
   assert.equal(opened.status, 200, await opened.text());
   assert.equal(opened.headers.get("x-purr-account"), gh.account.revision());
+
+  // Confirm the default identity for this multi-identity tab before posting a GitHub mutation.
+  const confirmed = await fetch(`${s.pr}/acting`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ userId: gh.account.storedUserId() }),
+  });
+  assert.equal(confirmed.status, 200, await confirmed.text());
 
   gh.respondWhen(
     "addReaction",

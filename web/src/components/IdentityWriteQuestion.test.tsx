@@ -8,7 +8,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PrActingPayload } from "@purr/api-types";
 
-import { DiscardedResponseError, post, resetAccountRevisionForTests } from "../api.ts";
+import { DiscardedResponseError, post, resetAccountRevisionForTests, send } from "../api.ts";
 import { actingKey, ensureActing, installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { settleIdentityAnswer, useUi } from "../store.ts";
@@ -500,6 +500,26 @@ describe("the identity write question", () => {
     expect(useUi.getState().toast?.message).toBe(
       "Couldn't remember @octocat for octo/purr. Only this tab acts as @octocat.",
     );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("PATCH and DELETE writes refused with identity-unanswered prompt once and retry cleanly", async () => {
+    await asGuess();
+    mount();
+    const edit = send("PATCH", `${PR}/review/description`, { body: "updated", base: "old" });
+    const remove = send("DELETE", `${PR}/review/assignees`, { login: "mona" });
+    await waitFor(() => {
+      expect(callsTo(`${PR}/review/description`)).toHaveLength(1);
+      expect(callsTo(`${PR}/review/assignees`)).toHaveLength(1);
+    });
+    const [sheet, ...others] = await screen.findAllByRole("dialog");
+    expect(others).toHaveLength(0);
+    fireEvent.click(within(sheet!).getByRole("button", { name: "Post as @octocat" }));
+
+    await expect(edit).resolves.toEqual({ url: `${PR}/review/description` });
+    await expect(remove).resolves.toEqual({ url: `${PR}/review/assignees` });
+    expect(callsTo(`${PR}/review/description`).map((c) => c.method)).toEqual(["PATCH", "PATCH"]);
+    expect(callsTo(`${PR}/review/assignees`).map((c) => c.method)).toEqual(["DELETE", "DELETE"]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });
