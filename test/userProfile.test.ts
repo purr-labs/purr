@@ -228,3 +228,33 @@ void test("getUserProfile returns null for a login GitHub has no user for", asyn
   gh.respond(JSON.stringify({ data: { user: null } }));
   assert.equal(await gh.github.getUserProfile("no-such-user"), null);
 });
+
+void test("userProfile survives an account change and a sign-out", async (t) => {
+  // Spec §5: a public profile is the same for every viewer.
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  let calls = 0;
+  const provider = makeProfileProvider({
+    account,
+    scope,
+    fetch: async (login) => {
+      calls++;
+      return { login, avatarUrl: "https://x/a.png" };
+    },
+  });
+
+  await provider("octocat");
+  assert.equal(calls, 1);
+
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+  await provider("octocat");
+  assert.equal(calls, 1, "served across the account switch");
+
+  await account.signOut();
+  assert.equal((await provider("octocat"))?.login, "octocat");
+  assert.equal(calls, 1, "served while signed out");
+});

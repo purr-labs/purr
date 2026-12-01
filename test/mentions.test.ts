@@ -433,7 +433,11 @@ void test("the cache is capped, evicting the oldest entries", async () => {
   assert.equal(calls, 221, "the oldest query was evicted by the cap");
 });
 
-void test("mentions: an ok answer under account A is not served under B", async (t) => {
+const hasCandidate = (res: { users: readonly { login: string }[] }) =>
+  res.users.some((u) => u.login === "candidate-1");
+
+void test("mentionRemote survives an account change and a sign-out", async (t) => {
+  // Spec §5: who can be mentioned in a repository does not depend on the viewer.
   const account = fakeAccount({ login: "alice", userId: "U_alice" });
   await account.ready;
   const scope = createDisposerScope();
@@ -451,24 +455,18 @@ void test("mentions: an ok answer under account A is not served under B", async 
     scope,
   });
 
-  const res1 = await provider(ctx(), "cand");
+  assert.equal(hasCandidate(await provider(ctx(), "cand")), true);
   assert.equal(calls, 1);
-  assert.equal(
-    res1.users.some((u) => u.login === "candidate-1"),
-    true,
-  );
 
-  // Switch account to Bob
   account.switchTo("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
+  assert.equal(hasCandidate(await provider(ctx(), "cand")), true);
+  assert.equal(calls, 1, "served across the account switch");
 
-  const res2 = await provider(ctx(), "cand");
-  assert.equal(calls, 2, "must not serve account A's answer under account B");
-  assert.equal(
-    res2.users.some((u) => u.login === "candidate-2"),
-    true,
-  );
+  await account.signOut();
+  assert.equal(hasCandidate(await provider(ctx(), "cand")), true);
+  assert.equal(calls, 1, "served while signed out");
 });
 
 void test("mentions: a signed-out answer is not served after sign-in", async (t) => {

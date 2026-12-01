@@ -126,7 +126,7 @@ export const createMentionableProvider = <TContext>({
   const remoteCache = createCache<string, RemoteOutcome>(
     {
       name: "mentionRemote",
-      invalidation: { on: "generation" },
+      invalidation: { on: "shared" },
       okTtlMs: ttlMs,
       failureTtlMs: 0,
       maxEntries: MAX_CACHE_ENTRIES,

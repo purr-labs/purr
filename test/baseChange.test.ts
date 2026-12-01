@@ -501,3 +501,41 @@ void test("base-change isCurrent follows a later generation switch", async (t) =
   await gh.account.lease();
   assert.equal(answer.isCurrent(), false);
 });
+
+void test("base-change-merged-head survives an account change and a sign-out", async (t) => {
+  // Spec §5: whether a branch was merged, and its head, is the same for every viewer.
+  const s = buildStack(t);
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  let mergedHeadOfCalls = 0;
+  const deps = makeOfflineFetch(t, {
+    account: gh.account,
+    isOnline: () => true,
+    mergedHeadOf: async (_repo: string, ref: string) => {
+      mergedHeadOfCalls++;
+      return ref === "layer1" ? s.l1 : null;
+    },
+  });
+  const run = () =>
+    baseChangedSince(
+      { repo: "o/r", dir: s.root },
+      s.r1,
+      "2026-08-01T00:00:00Z",
+      [{ kind: "retarget", at: "2026-09-02T00:00:00Z", previousRefName: "layer1" }],
+      s.forward,
+      deps,
+    );
+  await run();
+  const first = mergedHeadOfCalls;
+  assert.ok(first >= 1, "the loader ran");
+
+  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  await run();
+  assert.equal(mergedHeadOfCalls, first, "served across the account switch");
+
+  await gh.account.signOut();
+  await run();
+  assert.equal(mergedHeadOfCalls, first, "served while signed out");
+});

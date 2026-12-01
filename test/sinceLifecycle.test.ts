@@ -33,7 +33,6 @@ import {
 } from "./helpers/scratchRemote.ts";
 import { startServer } from "../src/server.ts";
 import { EventBroker } from "../src/events.ts";
-import { CACHE_VERSION } from "../src/sessionCache.ts";
 import {
   defaultConnectivity,
   isOnline,
@@ -114,8 +113,9 @@ const restoredServer = async (
   };
   writeFileSync(
     join(cacheDir, "sessions", `${fixture.owner}__${fixture.repo}__${fixture.number}.json`),
+    // A version-2 (single-file) cache, read through the v2 migration.
     JSON.stringify({
-      version: CACHE_VERSION,
+      version: 2,
       repo: `${fixture.owner}/${fixture.repo}`,
       head: fixture.headOid,
       base: fixture.trueMergeBase,

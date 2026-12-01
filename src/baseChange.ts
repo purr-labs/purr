@@ -60,7 +60,7 @@ export const createBaseChangeDeps = (options: {
     createCache<string, string>(
       {
         name: "base-change-merged-head",
-        invalidation: { on: "generation" },
+        invalidation: { on: "shared" },
         okTtlMs: Infinity,
         failureTtlMs: 0,
         maxEntries: 1_000,

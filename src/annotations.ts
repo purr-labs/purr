@@ -276,13 +276,15 @@ export interface AnnotationsCacheDeps {
  */
 export class AnnotationsCache {
   private readonly cache: Cache<string, CommitAnnotations>;
+  private readonly account: CacheAccount;
   private annotationsPaging: Record<string, AnnotationsPagingEntry> = {};
 
   constructor(deps: AnnotationsCacheDeps) {
+    this.account = deps.account;
     this.cache = createCache<string, CommitAnnotations>(
       {
         name: "annotations",
-        invalidation: { on: "generation" },
+        invalidation: { on: "shared" },
         okTtlMs: Infinity,
         failureTtlMs: deps.failureTtlMs ?? ANNOTATIONS_FAILURE_TTL_MS,
         maxEntries: 200,
@@ -371,8 +373,16 @@ export class AnnotationsCache {
       paging: "loading",
     };
     this.annotationsPaging[commitKey] = entry;
+    // The first page passed the publication gate in this generation; the
+    // drain's `put` stores its rest only while the account stays in it,
+    // whatever the caller's `stillCurrent` says.
+    const startGen = this.account.generation();
     const dropIfAbandoned = (): boolean => {
-      if ((stillCurrent ? stillCurrent() : true) && this.cache.peek(key)?.value === initial) {
+      if (
+        this.account.generation() === startGen &&
+        (stillCurrent ? stillCurrent() : true) &&
+        this.cache.peek(key)?.value === initial
+      ) {
         return false;
       }
       if (this.cache.peek(key)?.value === initial) this.cache.delete(key);

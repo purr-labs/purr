@@ -52,7 +52,7 @@ export const createUserProfileProvider = ({
   const cache = createCache<string, UserProfilePayload | null>(
     {
       name: "userProfile",
-      invalidation: { on: "generation" },
+      invalidation: { on: "shared" },
       okTtlMs: ttlMs,
       failureTtlMs: 0,
       maxEntries: 200,

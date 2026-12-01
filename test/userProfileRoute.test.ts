@@ -106,7 +106,7 @@ void test("GET /api/user/:login rejects malformed percent-encoding with 400, not
   assert.equal(gh.requests().length, 0, "malformed percent-encoding must never reach gh");
 });
 
-void test("userProfile: an ok answer under account A is not served under B", async (t) => {
+void test("userProfile route serves a cached profile across an account change", async (t) => {
   const gh = fakeGitHub(t);
   gh.respondWhen(
     "query($login:String!)",
@@ -131,23 +131,7 @@ void test("userProfile: an ok answer under account A is not served under B", asy
   assert.equal(res1.status, 200);
   const user1 = await json<{ name: string }>(res1);
   assert.equal(user1.name, "User 1");
-
-  // Switch to Bob and queue response for Bob
-  gh.respondWhen(
-    "query($login:String!)",
-    JSON.stringify({
-      data: {
-        user: {
-          login: "testuser",
-          name: "User 2",
-          bio: null,
-          company: null,
-          location: null,
-          avatarUrl: "https://x/u2.png",
-        },
-      },
-    }),
-  );
+  const requestsAfterFirst = gh.requests().length;
 
   gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
@@ -156,7 +140,8 @@ void test("userProfile: an ok answer under account A is not served under B", asy
   const res2 = await fetch(`${base}/api/user/testuser`);
   assert.equal(res2.status, 200);
   const user2 = await json<{ name: string }>(res2);
-  assert.equal(user2.name, "User 2", "userProfile must re-query after account change");
+  assert.equal(user2.name, "User 1", "spec §5: a public profile is served across the switch");
+  assert.equal(gh.requests().length, requestsAfterFirst, "the loader ran once");
 });
 
 void test("userProfile: a signed-out answer is not served after sign-in", async (t) => {

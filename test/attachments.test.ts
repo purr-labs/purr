@@ -1276,3 +1276,27 @@ void test("the asset-proxy route silently handles client hang-up mid-fetch", asy
   assert.equal(upstreamAborted, true);
   assert.equal(responseAttempted, false, "expected server not to write response after hang-up");
 });
+
+void test("repositoryIds survives an account change and a sign-out", async (t) => {
+  // Spec §5: a repository's numeric id is the same for every viewer. The upload
+  // takes a lease first, so only the account switch is observable through it.
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  gh.respond(
+    JSON.stringify({ id: 4242 }),
+    JSON.stringify({ url: "https://example.test/a" }),
+    JSON.stringify({ url: "https://example.test/b" }),
+  );
+  const upload = { repo: "octo/shared", name: "a.png", contentType: "image/png", bytes: PNG };
+  await gh.github.uploadUserAttachmentAsync(upload);
+
+  gh.account.switchTo("token_other", { id: "U_other", login: "other" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  await gh.github.uploadUserAttachmentAsync(upload);
+
+  const lookups = gh
+    .requests()
+    .filter((r) => r.endpoint === "rest" && r.path === "/repos/octo/shared");
+  assert.equal(lookups.length, 1, "the loader ran once");
+});

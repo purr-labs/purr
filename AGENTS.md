@@ -57,7 +57,7 @@ Purr routinely handles PRs with 200+ files and 30,000+ lines (e.g. PR #153). Cod
 
 ### 2.6 Cache Discipline: Derived Data and Account Scope
 
-Derived data kept across requests goes through `createCache` (`src/cache.ts`); it is reset by the account and never stores an answer from an older account generation. Controllers holding account-dependent state register with `registerAccountScoped`. See `docs/superpowers/specs/2026-10-20-cache-discipline-design.md`.
+Derived data kept across requests goes through `createCache` (`src/cache.ts`). Viewer-relative data uses `{ on: "generation" }`: the account resets it, and it never stores an answer from an older account generation. PR and repo content, which does not depend on who is looking, uses `{ on: "shared" }`: it survives account changes, and `get` never stores a loaded answer whose load crossed a generation change. `put` stores unconditionally, so a caller puts only data that settled in the current generation. Controllers holding viewer state register with `registerAccountScoped`. See `docs/superpowers/specs/2026-10-20-cache-discipline-design.md` and `docs/superpowers/specs/2026-11-07-multi-provider-identities-design.md` §5.1.
 
 ### 2.7 Client Cache Discipline: Canonical Query Definitions
 

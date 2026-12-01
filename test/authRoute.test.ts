@@ -371,7 +371,11 @@ void test("server close unregisters every cache and controller registered on acc
     scope,
   });
 
-  assert.equal(entries.size, 2, "root GitHub must register its caches");
+  assert.equal(
+    entries.size,
+    0,
+    "root GitHub registers no account-scoped caches: repositoryIds and cachedRepo are shared caches, which register no reset (spec §5.1, AGENTS.md §2.6)",
+  );
 
   const server = await startServer({
     initial: null,
@@ -390,6 +394,6 @@ void test("server close unregisters every cache and controller registered on acc
   assert.equal(
     entries.size,
     0,
-    "all entries including root caches must be unregistered on server close",
+    "all entries registered while serving must be unregistered on server close",
   );
 });

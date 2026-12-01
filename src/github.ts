@@ -1814,7 +1814,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   const repositoryIdsCache = createCache<string, number>(
     {
       name: "repositoryIds",
-      invalidation: { on: "generation" },
+      invalidation: { on: "shared" },
       okTtlMs: Infinity,
       failureTtlMs: 0,
       maxEntries: 100,
@@ -1826,7 +1826,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   const repoCache = createCache<string, string>(
     {
       name: "cachedRepo",
-      invalidation: { on: "generation" },
+      invalidation: { on: "shared" },
       okTtlMs: Infinity,
       failureTtlMs: 0,
       maxEntries: 1,

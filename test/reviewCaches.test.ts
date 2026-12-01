@@ -12,6 +12,10 @@ import { createScopeDeps } from "../src/scopeResolver.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { setGitLauncherForTests } from "../src/git.ts";
 import { AccountChangedError } from "../src/account/account.ts";
+import { createAppDispatchState } from "../src/appDispatch.ts";
+import { reviewPayload } from "../src/server.ts";
+import { splitReviewPayload } from "../src/prLayers.ts";
+import { refKey } from "../src/processStamps.ts";
 import type { Session } from "../src/review.ts";
 import {
   commitShapes,
@@ -1096,5 +1100,118 @@ void test("shapeFor: product path caches diff change regions and joins in flight
     launches.length,
     count1,
     "subsequent shapeFor served from cache with no new launches",
+  );
+});
+
+// review caches
+const reviewWire = (key: string, nodes: unknown[]): string =>
+  JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: { [key]: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } },
+      },
+    },
+  });
+
+const wireReviewComment = (id: string, state: "SUBMITTED" | "PENDING") => ({
+  id,
+  databaseId: 7,
+  body: `body ${id}`,
+  createdAt: "2026-09-01T00:00:00Z",
+  url: `https://github.com/octo/smoke/pull/1#discussion_${id}`,
+  state,
+  viewerCanUpdate: true,
+  viewerCanDelete: true,
+  author: { login: "octocat", __typename: "User", url: "https://github.com/octocat" },
+  originalCommit: null,
+  commit: null,
+  diffHunk: "@@ -1 +1 @@",
+  reactionGroups: [{ content: "HEART", viewerHasReacted: true, reactors: { totalCount: 1 } }],
+});
+
+void test("principal change keeps the shared review and drops the viewer review", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondAlways(
+    "reviews(states:[PENDING]",
+    JSON.stringify({
+      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+    }),
+  );
+  gh.respondAlways("comments(first:100,after:$endCursor)", reviewWire("comments", []));
+  gh.respondAlways("timelineItems(first:100", reviewWire("timelineItems", []));
+  gh.respondAlways(
+    "reviewThreads(first:50",
+    reviewWire("reviewThreads", [
+      {
+        id: "PRRT_1",
+        isResolved: false,
+        isOutdated: false,
+        path: "f.txt",
+        subjectType: "LINE",
+        line: 1,
+        startLine: null,
+        originalLine: 1,
+        originalStartLine: null,
+        diffSide: "RIGHT",
+        startDiffSide: null,
+        viewerCanResolve: true,
+        viewerCanUnresolve: false,
+        comments: {
+          nodes: [wireReviewComment("PRRC_1", "SUBMITTED"), wireReviewComment("PRRC_2", "PENDING")],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    ]),
+  );
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const dispatch = createAppDispatchState({
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+    scope,
+  });
+  t.after(() => dispatch.stop());
+
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const session: Session = {
+    repo: "octo/smoke",
+    pr: { id: "PR_1", number: 1, commits: [] } as unknown as Session["pr"],
+    base: "0".repeat(40),
+    head: "1".repeat(40),
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
+    dir: "/nonexistent",
+    owner: { scope, account: gh.account },
+    account: gh.account,
+    deps: { github: gh.github, connectivity: gh.connectivity, scope },
+  };
+  const payload = await reviewPayload(session, false, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+    mergeOutbox: false,
+  });
+  assert.equal(payload.threads[0]!.viewerCanResolve, true);
+  assert.equal(payload.threads[0]!.comments[1]!.pending, true);
+
+  const key = refKey({ owner: "octo", repo: "smoke", number: 1 });
+  const { shared, viewer } = splitReviewPayload(payload);
+  dispatch.sharedReviews.put(key, { kind: "ok", value: shared });
+  dispatch.viewerReviews.put(key, { kind: "ok", value: viewer });
+
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  const kept = dispatch.sharedReviews.peek(key)?.value;
+  assert.ok(kept, "the shared review survives the principal change");
+  assert.deepEqual(
+    kept.threads[0]!.comments.map((c) => c.id),
+    ["PRRC_1"],
+    "the shared review holds no pending comment",
+  );
+  assert.equal(
+    dispatch.viewerReviews.peek(key),
+    undefined,
+    "the viewer review is dropped on the principal change",
   );
 });

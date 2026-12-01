@@ -455,12 +455,15 @@ void test("a principal mismatch still behaves exactly as today in this commit", 
   assert.equal(sRes.status, 200);
   await prServer.close();
 
-  const cacheFile = join(prServer.cacheDirectory, "sessions", "octo__smoke__1.json");
-  const fileBefore = readFileSync(cacheFile, "utf8");
+  const viewerFile = join(
+    prServer.cacheDirectory,
+    "sessions",
+    `octo__smoke__1.viewer.${Buffer.from("U_user1").toString("base64url")}.json`,
+  );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const parsedBefore = JSON.parse(fileBefore) as Record<string, unknown>;
+  const viewerBefore = JSON.parse(readFileSync(viewerFile, "utf8")) as Record<string, unknown>;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  assert.equal((parsedBefore.principal as Record<string, unknown> | undefined)?.userId, "U_user1");
+  assert.equal((viewerBefore.principal as Record<string, unknown> | undefined)?.userId, "U_user1");
 
   // Restart under user2 with a real GitHub client carrying user2's account
   const accountUser2 = fakeAccount({ login: "user2", userId: "U_user2" });
@@ -521,6 +524,7 @@ void test("mismatch with missing clone marks gone and preserves old file", async
     renameSync: fs.renameSync,
     unlinkSync: fs.unlinkSync,
     mkdirSync: fs.mkdirSync,
+    readdirSync: fs.readdirSync,
     remoteRepoOf: async () => "o/r",
     hasCommit: async () => true,
     owner: { scope, account: gh.account },

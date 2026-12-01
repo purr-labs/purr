@@ -66,9 +66,9 @@ function createStrongHarness(
     maxEntries: policy.maxEntries ?? 100,
   };
   const cache =
-    p.invalidation.on === "generation"
+    p.invalidation.on === "generation" || p.invalidation.on === "shared"
       ? createCache<string, string>(
-          { ...p, invalidation: { on: "generation" } },
+          { ...p, invalidation: { on: p.invalidation.on } },
           { account: deps.account!, scope: deps.scope, now: deps.now },
           (k) => k,
         )
@@ -91,9 +91,9 @@ function createWeakHarness(
 ): CacheHarness<object> {
   const keyObjects = new Map<string | number, object>();
   const cache =
-    policy.invalidation.on === "generation"
+    policy.invalidation.on === "generation" || policy.invalidation.on === "shared"
       ? createWeakCache<object, string>(
-          { ...policy, invalidation: { on: "generation" } },
+          { ...policy, invalidation: { on: policy.invalidation.on } },
           { account: deps.account!, scope: deps.scope, now: deps.now },
         )
       : createWeakCache<object, string>(
@@ -132,9 +132,9 @@ function createPartitionedHarness(
     maxEntries: policy.maxEntries ?? 100,
   };
   const partCache =
-    p.invalidation.on === "generation"
+    p.invalidation.on === "generation" || p.invalidation.on === "shared"
       ? createPartitionedCache<object, string, string>(
-          { ...p, invalidation: { on: "generation" } },
+          { ...p, invalidation: { on: p.invalidation.on } },
           { account: deps.account!, scope: deps.scope, now: deps.now },
           (k) => k,
         )
@@ -2398,3 +2398,181 @@ void test("peekStale returns an expired ok answer, never a failure answer, and n
 
   scope.dispose();
 });
+
+async function runSharedPublicationTest<K>(harnessFactory: HarnessFactory<K>, namePrefix: string) {
+  let gen = 1;
+  const account: CacheAccount = { generation: () => gen, registerScoped: () => () => {} };
+  const scope = createDisposerScope();
+  const { cache, key } = harnessFactory(
+    {
+      name: `shared-publication-${namePrefix}`,
+      invalidation: { on: "shared" },
+      okTtlMs: 60_000,
+      failureTtlMs: 1_000,
+      maxEntries: 10,
+    },
+    { account, scope },
+  );
+
+  const a = key("a");
+  const b = key("b");
+  let loads = 0;
+  const load = (value: string) => async () => {
+    loads++;
+    return { kind: "ok" as const, value };
+  };
+
+  const first = await cache.get(a, load("A"));
+  assert.equal(first.isCurrent(), true);
+  gen = 2;
+  assert.equal(first.isCurrent(), true);
+  assert.equal(cache.peek(a)?.value, "A");
+  const again = await cache.get(a, load("A2"));
+  assert.equal(again.value, "A");
+  assert.equal(loads, 1);
+
+  let settle!: (x: { kind: "ok"; value: string }) => void;
+  const inFlight = cache.get(
+    b,
+    () =>
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+  );
+  gen = 3;
+  settle({ kind: "ok", value: "B" });
+  const late = await inFlight;
+  assert.equal(late.value, "B");
+  assert.equal(late.isCurrent(), false);
+  assert.equal(cache.peek(b), undefined);
+  const reloaded = await cache.get(b, load("B2"));
+  assert.equal(reloaded.value, "B2");
+  assert.equal(loads, 2);
+  scope.dispose();
+}
+
+void test("shared: publishes only answers that settled in their generation, and keeps them across later changes", () =>
+  runSharedPublicationTest(createStrongHarness, "strong"));
+void test("weak: shared: publishes only answers that settled in their generation, and keeps them across later changes", () =>
+  runSharedPublicationTest(createWeakHarness, "weak"));
+void test("partitioned: shared: publishes only answers that settled in their generation, and keeps them across later changes", () =>
+  runSharedPublicationTest(createPartitionedHarness, "partitioned"));
+
+async function runSharedRequiresAccountTest<K>(
+  harnessFactory: HarnessFactory<K>,
+  namePrefix: string,
+) {
+  const scope = createDisposerScope();
+  const policy = {
+    name: `shared-requires-account-${namePrefix}`,
+    invalidation: { on: "shared" } as const,
+    okTtlMs: 1_000,
+    failureTtlMs: 1_000,
+    maxEntries: 10,
+  };
+  assert.throws(
+    () => harnessFactory(policy, { scope }),
+    /with invalidation \{ on: "shared" \} requires deps\.account/,
+  );
+
+  let registered = 0;
+  const account: CacheAccount = {
+    generation: () => 1,
+    registerScoped: () => {
+      registered++;
+      return () => {};
+    },
+  };
+  harnessFactory(policy, { account, scope });
+  assert.equal(registered, 0);
+  scope.dispose();
+}
+
+void test("shared: requires an account, and registers no account-scoped reset", () =>
+  runSharedRequiresAccountTest(createStrongHarness, "strong"));
+void test("weak: shared: requires an account, and registers no account-scoped reset", () =>
+  runSharedRequiresAccountTest(createWeakHarness, "weak"));
+void test("partitioned: shared: requires an account, and registers no account-scoped reset", () =>
+  runSharedRequiresAccountTest(createPartitionedHarness, "partitioned"));
+
+async function runSharedPeekStaleTest<K>(harnessFactory: HarnessFactory<K>, namePrefix: string) {
+  let clock = 1_000;
+  let gen = 1;
+  const account: CacheAccount = { generation: () => gen, registerScoped: () => () => {} };
+  const scope = createDisposerScope();
+  const { cache, key } = harnessFactory(
+    {
+      name: `shared-peek-stale-${namePrefix}`,
+      invalidation: { on: "shared" },
+      okTtlMs: 100,
+      failureTtlMs: 100,
+      maxEntries: 10,
+    },
+    { account, scope, now: () => clock },
+  );
+  const k = key("k");
+  await cache.get(k, async () => ({ kind: "ok", value: "v1" }));
+  clock = 5_000;
+  gen = 2;
+  assert.equal(cache.peek(k), undefined);
+  const stale = cache.peekStale(k);
+  assert.equal(stale?.value, "v1");
+  assert.equal(stale?.isCurrent(), true);
+
+  // Still gated: an answer that settles after a change is not stored, so peekStale has nothing.
+  const other = key("other");
+  let settle!: (x: { kind: "ok"; value: string }) => void;
+  const inFlight = cache.get(
+    other,
+    () =>
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+  );
+  gen = 3;
+  settle({ kind: "ok", value: "late" });
+  await inFlight;
+  assert.equal(cache.peekStale(other), undefined);
+
+  // A reload of the same key that fails the gate or throws keeps the last good answer.
+  clock = 10_000;
+  const kept = key("kept");
+  await cache.get(kept, async () => ({ kind: "ok", value: "good" }));
+  clock = 20_000;
+  let settleReload!: (x: { kind: "ok"; value: string }) => void;
+  const reload = cache.get(
+    kept,
+    () =>
+      new Promise((resolve) => {
+        settleReload = resolve;
+      }),
+  );
+  assert.equal(cache.peekStale(kept)?.value, "good");
+  gen = 4;
+  assert.equal(cache.peekStale(kept)?.value, "good");
+  settleReload({ kind: "ok", value: "too-late" });
+  assert.equal((await reload).isCurrent(), false);
+  assert.equal(cache.peekStale(kept)?.value, "good");
+
+  clock = 30_000;
+  let rejectReload!: (e: unknown) => void;
+  const failing = cache.get(
+    kept,
+    () =>
+      new Promise((_, reject) => {
+        rejectReload = reject;
+      }),
+  );
+  gen = 5;
+  rejectReload(new AccountChangedError());
+  await assert.rejects(failing);
+  assert.equal(cache.peekStale(kept)?.value, "good");
+  scope.dispose();
+}
+
+void test("shared: peekStale keeps an expired ok answer across a generation change", () =>
+  runSharedPeekStaleTest(createStrongHarness, "strong"));
+void test("weak: shared: peekStale keeps an expired ok answer across a generation change", () =>
+  runSharedPeekStaleTest(createWeakHarness, "weak"));
+void test("partitioned: shared: peekStale keeps an expired ok answer across a generation change", () =>
+  runSharedPeekStaleTest(createPartitionedHarness, "partitioned"));

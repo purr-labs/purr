@@ -144,7 +144,8 @@ import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
 import { storageRoot, importLegacy, isDefaultHost } from "./hostStorage.ts";
 import type { ViewedChange } from "./viewedSync.ts";
-import { getOrCreateAppDispatch } from "./appDispatch.ts";
+import { getOrCreateAppDispatch, type ReviewCaches } from "./appDispatch.ts";
+import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
 import { createScopeDeps } from "./scopeResolver.ts";
 import {
   cacheDir as getCacheDir,
@@ -2058,6 +2059,16 @@ export const outboxStoreFor = (sessionOrHost?: Session | string): string => {
 const outboxFor = (session: Session): outbox.Outbox | null =>
   outbox.loadOutbox(session.repo, session.pr.number, outboxStoreFor(session));
 
+/** The PR's last adopted review, only when both its shared and viewer parts are stored. */
+const storedReview = (session: Session, reviews?: ReviewCaches): ReviewPayload | undefined => {
+  if (!reviews) return undefined;
+  const [owner = "", repo = ""] = session.repo.split("/");
+  const key = refKey({ owner, repo, number: session.pr.number });
+  const shared = reviews.sharedReviews.peek(key)?.value;
+  const viewer = reviews.viewerReviews.peek(key)?.value;
+  return shared && viewer ? composeReviewPayload(shared, viewer) : undefined;
+};
+
 /**
  * The offline review payload: the last-known threads (or nothing) with the
  * PR's outbox merged in as `local` comments, flagged `offline` so the UI can
@@ -2065,12 +2076,10 @@ const outboxFor = (session: Session): outbox.Outbox | null =>
  */
 export const offlineReviewPayload = (
   session: Session,
-  lastReviews?: Cache<string, ReviewPayload>,
+  reviews?: ReviewCaches,
   adopted?: ReviewPayload,
 ): ReviewPayload => {
-  const cached = currentProcessReview(
-    adopted ?? lastReviews?.peek(prKey(session))?.value ?? EMPTY_REVIEW,
-  );
+  const cached = currentProcessReview(adopted ?? storedReview(session, reviews) ?? EMPTY_REVIEW);
   const curState = session.account?.state();
   const currentPrincipal = curState?.kind === "signed-in" ? curState.principal : null;
   return { ...outbox.mergeOutbox(cached, outboxFor(session), currentPrincipal), offline: true };
@@ -2118,7 +2127,7 @@ export const reviewPayload = async (
   deps?: {
     github: GitHub;
     connectivity: Connectivity;
-    lastReviewPayloads?: Cache<string, ReviewPayload>;
+    reviews?: ReviewCaches;
     pendingDiscards?: Map<string, number>;
     mergeOutbox?: boolean;
   },
@@ -2128,12 +2137,12 @@ export const reviewPayload = async (
   const gh = effectiveDeps?.github;
   if (!gh) throw new Error("reviewPayload requires a github client");
   const conn = effectiveDeps?.connectivity ?? defaultConnectivity;
-  const lastReviews = deps?.lastReviewPayloads;
+  const reviews = deps?.reviews;
   const discards = deps?.pendingDiscards ?? fallbackPendingDiscards;
   // Known-offline: answer from the fallback immediately rather than spending
   // three gh timeouts per read — the poller (and any other gh call) is the
   // reconnect probe that flips this back.
-  if (!conn.isOnline()) return offlineReviewPayload(session, lastReviews);
+  if (!conn.isOnline()) return offlineReviewPayload(session, reviews);
   const accountRef = session.account ?? gh.account;
   const genAtStart = accountRef.generation();
   let payload: ReviewPayload;
@@ -2174,7 +2183,7 @@ export const reviewPayload = async (
   } catch (error) {
     // The failed gh call has already reported itself (github.ts's seam), so
     // a network failure has flipped the tracker offline by now.
-    if (isNetworkError(error)) return offlineReviewPayload(session, lastReviews);
+    if (isNetworkError(error)) return offlineReviewPayload(session, reviews);
     throw error;
   }
   if (accountRef.generation() === genAtStart) {
@@ -3835,7 +3844,13 @@ export const startServer = async ({
   });
   const pendingDiscards = dispatch.pendingDiscards;
   const mergesInFlight = dispatch.mergesInFlight;
-  const lastReviewPayloads = dispatch.lastReviewPayloads;
+  const { sharedReviews, viewerReviews } = dispatch;
+  const reviewCaches: ReviewCaches = { sharedReviews, viewerReviews };
+  const rememberReview = (ref: PrRef, payload: ReviewPayload): void => {
+    const { shared, viewer } = splitReviewPayload(payload);
+    sharedReviews.put(refKey(ref), { kind: "ok", value: shared });
+    viewerReviews.put(refKey(ref), { kind: "ok", value: viewer });
+  };
   const viewedSyncInstance = dispatch.viewedSync;
   const baseChangeDeps = dispatch.baseChangeDeps;
   const scopeDeps = createScopeDeps({ connectivity, account, scope: serverDisposerScope });
@@ -3846,12 +3861,12 @@ export const startServer = async ({
     reviewPayload(s, reconcile, {
       github: unadmittedRootGithub,
       connectivity,
-      lastReviewPayloads,
+      reviews: reviewCaches,
       pendingDiscards,
       mergeOutbox: false,
     });
   const getOfflineReviewPayload = (entry: SessionEntry) =>
-    offlineReviewPayload(entry.session, lastReviewPayloads, entry.reviewPayload);
+    offlineReviewPayload(entry.session, reviewCaches, entry.reviewPayload);
   const mergeReviewOutbox = (entry: SessionEntry, payload: ReviewPayload) => {
     const state = (entry.session.account ?? account).state();
     return outbox.mergeOutbox(
@@ -4733,8 +4748,7 @@ export const startServer = async ({
       useSessionCache,
       sessions,
       getReviewPayload,
-      onReviewAdopted: (session, payload) =>
-        lastReviewPayloads.put(prKey(session), { kind: "ok", value: payload }),
+      onReviewAdopted: (_session, payload) => rememberReview(ref, payload),
     });
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again.
@@ -4742,7 +4756,7 @@ export const startServer = async ({
     const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
     const ref: PrRef = { owner, repo, number: ledger.number };
     sessions.drop(ref);
-    lastReviewPayloads.delete(refKey(ref));
+    viewerReviews.delete(refKey(ref));
   });
   const stopOwnerAcquires = owners.onAcquire((ledger) => {
     const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
@@ -6038,7 +6052,7 @@ export const startServer = async ({
     if (!payload.offline) {
       entry.reviewAdoptedSeq = readSeq;
       entry.reviewPayload = payload;
-      lastReviewPayloads.put(prKey(entry.session), { kind: "ok", value: payload });
+      rememberReview(ref, payload);
       if (useSessionCache) {
         const curState = account.state();
         const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
@@ -6242,7 +6256,7 @@ export const startServer = async ({
       entry.reviewPayload = undefined;
       entry.reviewPayloadStale = true;
       entry.viewerStale = true;
-      lastReviewPayloads.delete(refKey(ref));
+      viewerReviews.delete(refKey(ref));
       if (useSessionCache) {
         const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
         sessionCache.invalidateReviewPayload(
@@ -8639,12 +8653,14 @@ export const startServer = async ({
     ): void => {
       if (ref) {
         sessions.markGone(ref);
-        lastReviewPayloads.delete(refKey(ref));
+        sharedReviews.delete(refKey(ref));
+        viewerReviews.delete(refKey(ref));
       } else if (ownerRepo) {
         for (const openRef of sessions.openRefs()) {
           if (openRef.owner === ownerRepo.owner && openRef.repo === ownerRepo.repo) {
             sessions.markGone(openRef);
-            lastReviewPayloads.delete(refKey(openRef));
+            sharedReviews.delete(refKey(openRef));
+            viewerReviews.delete(refKey(openRef));
           }
         }
       }

@@ -26,6 +26,7 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { setGitLauncherForTests, GitError } from "../src/git.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import type { ConnectivityPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
 
@@ -292,4 +293,128 @@ void test("POST refresh failing on git fetch network error flips connectivity of
   assert.equal(defaultConnectivity.isOnline(), false);
   const conn = await json<ConnectivityPayload>(await fetch(`${base}/api/connectivity`));
   assert.equal(conn.online, false);
+});
+
+const wirePage = (key: string, nodes: unknown[]): string =>
+  JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: { [key]: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } },
+      },
+    },
+  });
+
+const wireReviewComment = (id: string, state: "SUBMITTED" | "PENDING") => ({
+  id,
+  databaseId: 7,
+  body: `body ${id}`,
+  createdAt: "2026-09-01T00:00:00Z",
+  url: `https://github.com/octo/smoke/pull/1#discussion_${id}`,
+  state,
+  viewerCanUpdate: true,
+  viewerCanDelete: false,
+  author: { login: "smoke", __typename: "User", url: "https://github.com/smoke" },
+  originalCommit: null,
+  commit: null,
+  diffHunk: "@@ -1 +1 @@",
+  reactionGroups: [
+    { content: "HEART", viewerHasReacted: true, reactors: { totalCount: 2 } },
+    { content: "ROCKET", viewerHasReacted: false, reactors: { totalCount: 1 } },
+  ],
+});
+
+void test("offline review payload is unchanged by the split", async (t) => {
+  const root = tmpDir(t, "purr-offline-review-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
+
+  const gh = fakeGitHub(t);
+  gh.respondAlways("PurrPullRequest", prJson(headOid));
+  gh.respondAlways(
+    "reviews(states:[PENDING]",
+    JSON.stringify({
+      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "wip" }] } } } },
+    }),
+  );
+  gh.respondAlways(
+    "comments(first:100,after:$endCursor)",
+    wirePage("comments", [
+      {
+        id: "IC_1",
+        databaseId: 5,
+        body: "hello",
+        createdAt: "2026-09-01T00:00:00Z",
+        url: "https://github.com/octo/smoke/pull/1#issuecomment-5",
+        viewerCanUpdate: true,
+        viewerCanDelete: true,
+        author: { login: "smoke", __typename: "User", url: "https://github.com/smoke" },
+        reactionGroups: [{ content: "EYES", viewerHasReacted: true, reactors: { totalCount: 3 } }],
+      },
+    ]),
+  );
+  gh.respondAlways("timelineItems(first:100", wirePage("timelineItems", []));
+  gh.respondAlways(
+    "reviewThreads(first:50",
+    wirePage("reviewThreads", [
+      {
+        id: "PRRT_1",
+        isResolved: false,
+        isOutdated: false,
+        path: "file.txt",
+        subjectType: "LINE",
+        line: 1,
+        startLine: null,
+        originalLine: 1,
+        originalStartLine: null,
+        diffSide: "RIGHT",
+        startDiffSide: null,
+        viewerCanResolve: true,
+        viewerCanUnresolve: false,
+        comments: {
+          nodes: [wireReviewComment("PRRC_1", "SUBMITTED"), wireReviewComment("PRRC_2", "PENDING")],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    ]),
+  );
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  // A successful read: the answer every later offline read falls back to.
+  const online = await fetch(`${pr}/review`);
+  assert.equal(online.status, 200);
+  const onlineBody = await json<ReviewPayload>(online);
+  assert.equal(onlineBody.offline, undefined);
+  assert.equal(onlineBody.threads[0]!.comments.length, 2);
+  // A refresh swaps in a new session that holds no review of its own, so the
+  // offline read below is served from the last successful read.
+  assert.equal((await fetch(`${pr}/refresh`, { method: "POST", body: "{}" })).status, 200);
+
+  gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  const offline = await fetch(`${pr}/review`);
+  assert.equal(offline.status, 200);
+  const offlineText = await offline.text();
+  const expected = { ...onlineBody, offline: true };
+  assert.deepEqual(JSON.parse(offlineText), expected);
+  assert.equal(offlineText, JSON.stringify(expected), "same bytes, same key order");
 });

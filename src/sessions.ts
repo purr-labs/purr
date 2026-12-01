@@ -970,6 +970,7 @@ export const createSessionManager = (
   /** Restores `ref`'s session from the disk cache, or builds it, on its acquired ledger. */
   const openOn = async (ref: PrRef, ledger: Ledger): Promise<ManagedEntry> => {
     const initialAccount = reviewDeps?.github?.account;
+    const startGen = initialAccount?.generation();
     const initialAccountState = initialAccount?.state();
     const startPrincipal =
       initialAccountState?.kind === "signed-in" ? initialAccountState.principal : null;
@@ -1063,9 +1064,11 @@ export const createSessionManager = (
     }
     if (cache?.save) {
       try {
+        // The build's start generation: a build that crossed a generation
+        // fails the save's fence and stores nothing (publication gate).
         await cache.save(ref, session, {
           principal: curPrincipal,
-          generation: session.account?.generation() ?? 0,
+          generation: startGen ?? session.account?.generation() ?? 0,
           viewerStale: principalChanged,
         });
       } catch {
@@ -1128,9 +1131,10 @@ export const createSessionManager = (
 
     if (cache?.save) {
       try {
+        // The build's start generation, as in `openOn`.
         await cache.save(ref, session, {
           principal: curPrincipal,
-          generation: curGen ?? 0,
+          generation: startGen ?? curGen ?? 0,
           viewerStale: accountChanged,
         });
       } catch {
@@ -1158,15 +1162,11 @@ export const createSessionManager = (
           (startGen !== undefined && swapGen !== undefined && swapGen !== startGen) ||
           (startPrincipal !== null && !isSamePrincipal(startPrincipal, swapPrincipal));
         if (swapChanged) {
+          // No disk save here: a build that crossed a generation publishes
+          // nothing to the session cache (spec §5.1 publication gate). The
+          // next save in the current generation writes the file.
           review.dropSessionViewerState(session);
           managed.entry.viewerStale = true;
-          if (cache?.save) {
-            void cache.save(ref, session, {
-              principal: swapPrincipal,
-              generation: swapGen ?? 0,
-              viewerStale: true,
-            });
-          }
         }
         entries.set(key, record);
         ledger.replace(session);

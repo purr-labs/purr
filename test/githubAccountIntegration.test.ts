@@ -159,12 +159,32 @@ void test("withLease(l) methods dispatch with generation l.generation and check 
   }, AccountChangedError);
   assert.equal(gh.requests().length, requestsBefore, "stale lease must not dispatch");
 
-  // With a current lease, clientWithLease2 dispatches
+  // With a current lease, clientWithLease2 is served the cached repo: spec §5, the
+  // repository a checkout belongs to is the same for every viewer.
   const clientWithLease2 = gh.github.withLease(lease2);
-  gh.respond(JSON.stringify({ data: { repository: { nameWithOwner: "octo/gen2-repo" } } }));
   const repo2 = await clientWithLease2.currentRepo();
-  assert.equal(repo2, "octo/gen2-repo");
-  assert.equal(gh.requests().length, requestsBefore + 1, "current lease dispatches");
+  assert.equal(repo2, "octo/current-repo");
+  assert.equal(gh.requests().length, requestsBefore, "cached answer survives the switch");
+});
+
+void test("cachedRepo survives an account change", async (t) => {
+  const root = tmpDir(t, "purr-acc-cachedrepo-");
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/octo/r.git"]);
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+
+  const gh = fakeGitHub(t);
+  gh.respond(JSON.stringify({ data: { repository: { nameWithOwner: "octo/r" } } }));
+  assert.equal(await gh.github.currentRepo(), "octo/r");
+  assert.equal(gh.requests().length, 1);
+
+  gh.account.switchTo("token_other", { id: "U_other", login: "other" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  assert.equal(await gh.github.currentRepo(), "octo/r");
+  assert.equal(gh.requests().length, 1, "the loader ran once");
 });
 
 void test("with verification failing (network), a foreground comment request answers 409 account-unverified and engine.requests() (HTTP) shows no mutation, and no outbox entry is written", async (t) => {

@@ -22,6 +22,12 @@ import * as outbox from "../src/outbox.ts";
 import type { ReviewPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
+/** The fake account's signed-in principal, whose viewer file the disk cache reads. */
+const principalOf = (gh: FakeGitHub) => {
+  const state = gh.account.state();
+  return state.kind === "signed-in" ? state.principal : null;
+};
+
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
 
@@ -781,7 +787,7 @@ void test("own write not reverted by older background refresh: latest-started re
       "entry.reviewPayload must retain the post-edit body",
     );
 
-    const diskCached = sessionCache.loadReviewPayload(ref);
+    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh));
     assert.equal(
       diskCached?.threads[0]?.comments[0]?.body,
       "edited comment text",
@@ -937,7 +943,7 @@ void test("a review read started before a write cannot claim its revision", asyn
       "entry.reviewPayload must retain the post-edit body",
     );
 
-    const diskCached = sessionCache.loadReviewPayload(ref);
+    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh));
     assert.equal(
       diskCached?.threads[0]?.comments[0]?.body,
       "edited comment text",
@@ -1312,7 +1318,7 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
       "entry.reviewPayload must not have offline: true baked in",
     );
 
-    const diskCached = sessionCache.loadReviewPayload(ref);
+    const diskCached = sessionCache.loadReviewPayload(ref, principalOf(fakeGh));
     assert.ok(diskCached);
     assert.equal(diskCached.offline, undefined, "disk cache must not have offline: true baked in");
 

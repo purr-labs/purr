@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -20,6 +21,7 @@ import type {
 import type { PullRequest, StatusCheckRollupItem } from "../src/github.ts";
 import type { Session } from "../src/review.ts";
 import { createDisposerScope } from "../src/cache.ts";
+import { splitReviewPayload } from "../src/prLayers.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import type { SessionCacheDeps } from "../src/sessionCache.ts";
 import type { PrRef } from "../src/sessions.ts";
@@ -135,6 +137,8 @@ const makeFakeSession = (
   };
 };
 
+// Both in the producer's key order (src/github.ts), so a composed payload
+// compares byte for byte.
 const makeThread = (id: string, isResolved = false): ReviewThreadPayload => ({
   id,
   path: "src/a.ts",
@@ -152,8 +156,8 @@ const makeThread = (id: string, isResolved = false): ReviewThreadPayload => ({
   isOutdated: false,
   viewerCanResolve: true,
   viewerCanUnresolve: false,
-  commentsTruncated: false,
   comments: [],
+  commentsTruncated: false,
 });
 
 const makeConversationComment = (id: string, body: string): ConversationCommentPayload => ({
@@ -161,9 +165,9 @@ const makeConversationComment = (id: string, body: string): ConversationCommentP
   databaseId: 1,
   body,
   createdAt: "2026-09-01T00:00:00Z",
+  url: null,
   viewerCanUpdate: false,
   viewerCanDelete: false,
-  url: null,
   reactions: [],
 });
 
@@ -178,6 +182,7 @@ void test("sessionCacheFile canonicalizes owner and repo to lowercase", (t) => {
     renameSync,
     unlinkSync,
     mkdirSync,
+    readdirSync,
     remoteRepoOf: () => "octocat/myrepo",
     hasCommit: () => true,
   };
@@ -226,6 +231,7 @@ void test("saveSession and loadSession round-trip session data and review payloa
     renameSync,
     unlinkSync,
     mkdirSync,
+    readdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
     owner: { scope: createDisposerScope(), account: defaultAccount },
@@ -274,6 +280,7 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
     renameSync,
     unlinkSync,
     mkdirSync,
+    readdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
     owner: { scope: createDisposerScope(), account: defaultAccount },
@@ -299,7 +306,7 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
 
   // Simulate a cache file written before `reviewCommitsBefore` existed: the
   // key is simply absent from the JSON, not present-and-null.
-  const file = sessionCache.sessionCacheFile(ref, deps);
+  const file = sessionCache.sessionViewerFile(ref, "github.com", "U_octocat", deps);
   const raw: Record<string, unknown> = JSON.parse(readFileSync(file, "utf8"));
   delete raw.reviewCommitsBefore;
   writeFileSync(file, JSON.stringify(raw));
@@ -326,6 +333,7 @@ void test("loadSession returns unrestorable when clone directory does not exist"
     renameSync,
     unlinkSync,
     mkdirSync,
+    readdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
     owner: { scope: createDisposerScope(), account: defaultAccount },
@@ -362,6 +370,7 @@ void test("loadSession returns unrestorable when local git repository is missing
     renameSync,
     unlinkSync,
     mkdirSync,
+    readdirSync,
     remoteRepoOf: () => "octo/widget",
     // Simulate commit missing locally (e.g. after branch rebase or prune)
     hasCommit: (oid) => oid !== session.head,
@@ -396,6 +405,7 @@ void test("loadSession returns unrestorable for corrupt JSON or mismatched versi
     renameSync,
     unlinkSync,
     mkdirSync,
+    readdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
     owner: { scope: createDisposerScope(), account: defaultAccount },
@@ -432,8 +442,8 @@ void test("loadSession returns unrestorable for corrupt JSON or mismatched versi
   assert.equal(r3.outcome, "unrestorable");
   assert.equal(r3.reason, "malformed");
 
-  // 4. A cache written by the previous format (version 1, old lastReview shape) is discarded
-  assert.equal(sessionCache.CACHE_VERSION, 2);
+  // 4. A cache written by an older format (version 1, old lastReview shape) is discarded
+  assert.equal(sessionCache.CACHE_VERSION, 3);
   writeFileSync(file, JSON.stringify({ version: 1, repo: "octo/widget" }));
   const r4 = await sessionCache.loadSession(
     ref,
@@ -459,6 +469,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     renameSync,
     unlinkSync,
     mkdirSync,
+    readdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
     owner: { scope: createDisposerScope(), account: defaultAccount },
@@ -473,7 +484,10 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     writerDeps(deps, session.account),
     testWriterContext(session),
   );
-  assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
+  assert.equal(
+    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, deps),
+    null,
+  );
 
   // Save review payload
   const review: ReviewPayload = {
@@ -489,7 +503,10 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     writerDeps(deps, session.account),
     testWriterContext(session),
   );
-  assert.deepEqual(sessionCache.loadReviewPayload(ref, deps), review);
+  assert.deepEqual(
+    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, deps),
+    review,
+  );
 
   // Invalidate review payload clears it while keeping session data
   sessionCache.invalidateReviewPayload(
@@ -498,7 +515,10 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     writerDeps(deps, session.account),
     testWriterContext(session),
   );
-  assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
+  assert.equal(
+    sessionCache.loadReviewPayload(ref, testWriterContext(session).principal, deps),
+    null,
+  );
 
   // Session itself still loads
   const restored = await sessionCache.loadSession(
@@ -546,6 +566,7 @@ void test("loadSession restores review state saved before or after disk cache cr
     renameSync,
     unlinkSync,
     mkdirSync,
+    readdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
     owner: { scope: createDisposerScope(), account: defaultAccount },
@@ -580,4 +601,663 @@ void test("loadSession restores review state saved before or after disk cache cr
   if (restored.outcome !== "restored") throw new Error("expected restored");
   assert.deepEqual(restored.session.state, preDiskCacheState);
   assert.deepEqual(restored.session.state.collapsed, ["legacy.ts"]);
+});
+
+/* ------------------------------------------------- Format v3: shared and viewer files */
+
+const layerRef: PrRef = { owner: "octo", repo: "widget", number: 7 };
+const HEAD = "1111111111111111111111111111111111111111";
+
+const layerDeps = (cache: string, cloneDir: string, account: Account): SessionCacheDeps => ({
+  cacheDir: () => cache,
+  existsSync,
+  readFileSync: (p) => readFileSync(p, "utf8"),
+  writeFileSync,
+  renameSync,
+  unlinkSync,
+  mkdirSync,
+  readdirSync,
+  remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+  hasCommit: () => true,
+  owner: { scope: createDisposerScope(), account },
+});
+
+const layerContext = (account: Account, viewerStale = false): sessionCache.SessionWriteContext => {
+  const state = account.state();
+  return {
+    principal: state.kind === "signed-in" ? state.principal : null,
+    generation: account.generation(),
+    viewerStale,
+  };
+};
+
+const lastReviewOf = (anchor: string): LastReviewPayload => ({ ...fakeLastReview, anchor });
+
+/** A payload carrying every kind of viewer fact: pending review, pending
+ * comment, permissions and the viewer's own reactions. */
+const viewerFacingReview = (canEdit: boolean): ReviewPayload => ({
+  stamp: { epoch: 1, revision: 3 },
+  pending: canEdit ? { id: "PRR_pending", body: "draft" } : null,
+  threads: [
+    {
+      ...makeThread("t1"),
+      viewerCanResolve: canEdit,
+      comments: [
+        {
+          id: "c1",
+          databaseId: 11,
+          author: "alice",
+          body: "published",
+          createdAt: "2026-09-01T00:00:00Z",
+          pending: false,
+          viewerCanUpdate: canEdit,
+          viewerCanDelete: canEdit,
+          url: null,
+          reactions: [{ content: "THUMBS_UP", count: 2, viewerHasReacted: canEdit }],
+        },
+        ...(canEdit
+          ? [
+              {
+                id: "c2",
+                databaseId: null,
+                author: "alice",
+                body: "mine, pending",
+                createdAt: "2026-09-02T00:00:00Z",
+                pending: true,
+                viewerCanUpdate: true,
+                viewerCanDelete: true,
+                url: null,
+                reactions: [],
+              },
+            ]
+          : []),
+      ],
+    },
+  ],
+  conversation: [
+    {
+      ...makeConversationComment("ic1", "Hello"),
+      viewerCanUpdate: canEdit,
+      viewerCanDelete: canEdit,
+      reactions: [{ content: "HEART", count: 1, viewerHasReacted: canEdit }],
+    },
+  ],
+  timeline: [
+    {
+      type: "review",
+      id: "PRR_submitted",
+      at: "2026-09-03T00:00:00Z",
+      actor: "alice",
+      state: "COMMENTED",
+      body: "looks fine",
+      url: null,
+      commentCount: 1,
+      viewerCanUpdate: canEdit,
+    },
+    {
+      type: "review",
+      id: "PRR_unasked",
+      at: "2026-09-04T00:00:00Z",
+      actor: "bob",
+      state: "APPROVED",
+      body: "",
+      url: null,
+      commentCount: 0,
+    },
+  ],
+});
+
+const layerChecks: [string, StatusCheckRollupItem[] | null][] = [
+  [HEAD, [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }]],
+];
+
+/** Today's (version 2) single-file format, as an older build wrote it. */
+const v2Fixture = (cloneDir: string, reviewPayload: ReviewPayload) => ({
+  version: 2,
+  cachedAt: "2026-11-01T00:00:00.000Z",
+  snapshotId: "snap-v2",
+  principal: { host: "github.com", userId: "U_alice" },
+  repo: "octo/widget",
+  pr: fakePullRequest("octo/widget", 7),
+  head: HEAD,
+  base: "0000000000000000000000000000000000000000",
+  dir: cloneDir,
+  clone: { managed: true, history: "full" },
+  viewerLogin: "alice",
+  lastReview: lastReviewOf("anchor-v2"),
+  reviewCommits: [HEAD],
+  reviewCommitsBefore: "cursor-v2",
+  commitChecks: layerChecks,
+  reviewPayload,
+});
+
+const writeV2 = (deps: SessionCacheDeps, fixture: object): void => {
+  mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
+  writeFileSync(sessionCache.sessionCacheFile(layerRef, deps), JSON.stringify(fixture, null, 2));
+};
+
+const restoredOrThrow = (result: sessionCache.SessionLoadResult): sessionCache.RestoredOutcome => {
+  if (result.outcome !== "restored") throw new Error(`expected restored, got ${result.outcome}`);
+  return result;
+};
+
+const readJson = (path: string): Record<string, unknown> => JSON.parse(readFileSync(path, "utf8"));
+
+/** The fields a session file persists, for comparing a restore with what was saved. */
+const persistedFields = (s: Session) => ({
+  snapshotId: s.snapshotId,
+  repo: s.repo,
+  pr: s.pr,
+  head: s.head,
+  base: s.base,
+  dir: s.dir,
+  clone: s.clone,
+  viewerLogin: s.viewerLogin,
+  lastReview: s.lastReview,
+  reviewCommits: s.reviewCommits,
+  reviewCommitsBefore: s.reviewCommitsBefore,
+  commitChecks: s.commitChecks,
+});
+
+void test("v3 round-trip keeps shared and viewer parts in separate files", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  // A GitHub node id with `=`: the file name must still be one safe segment.
+  const alice = fakeAccount({ login: "alice", userId: "MDQ6VXNlcjE=" });
+  await alice.ready;
+  const deps = layerDeps(cache, cloneDir, alice);
+  const session = makeFakeSession("octo/widget", 7, cloneDir, {
+    account: alice,
+    owner: { scope: createDisposerScope(), account: alice },
+    viewerLogin: "alice",
+    lastReview: lastReviewOf("anchor-alice"),
+    reviewCommits: [HEAD],
+    reviewCommitsBefore: "cursor-alice",
+    commitChecks: new Map(layerChecks),
+  });
+  const review = viewerFacingReview(true);
+
+  const res = sessionCache.saveSession(
+    layerRef,
+    session,
+    review,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  assert.equal(res.outcome, "written");
+
+  const sharedFile = sessionCache.sessionCacheFile(layerRef, deps);
+  const viewerFile = sessionCache.sessionViewerFile(layerRef, "github.com", "MDQ6VXNlcjE=", deps);
+  assert.equal(
+    viewerFile,
+    join(
+      cache,
+      "sessions",
+      `octo__widget__7.viewer.${Buffer.from("MDQ6VXNlcjE=").toString("base64url")}.json`,
+    ),
+  );
+  assert.ok(!viewerFile.slice(viewerFile.lastIndexOf("/")).includes("="));
+  assert.ok(existsSync(sharedFile), "shared file exists");
+  assert.ok(existsSync(viewerFile), "viewer file exists");
+
+  const sharedJson = JSON.stringify(JSON.parse(readFileSync(sharedFile, "utf8")));
+  for (const needle of [
+    "viewerLogin",
+    "lastReview",
+    "reviewCommits",
+    "principal",
+    "viewerCan",
+    "viewerHasReacted",
+    '"pending":true',
+    "PRR_pending",
+  ]) {
+    assert.ok(!sharedJson.includes(needle), `shared file must not contain ${needle}`);
+  }
+  assert.equal(readJson(sharedFile).version, 3);
+  assert.equal(readJson(viewerFile).version, 3);
+
+  const restored = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(restored.viewerStale, false);
+  assert.deepEqual(persistedFields(restored.session), persistedFields(session));
+  assert.equal(restored.session.principal?.userId, "MDQ6VXNlcjE=");
+  assert.deepEqual(restored.reviewPayload, review);
+  assert.equal(JSON.stringify(restored.reviewPayload), JSON.stringify(review));
+});
+
+void test("v2 file for the same principal migrates fully", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  await alice.ready;
+  const deps = layerDeps(cache, cloneDir, alice);
+  const review = viewerFacingReview(true);
+  writeV2(deps, v2Fixture(cloneDir, review));
+
+  // Load half: a characterization guard (a v2 file restores today too).
+  const restored = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(restored.viewerStale, false);
+  assert.equal(restored.session.snapshotId, "snap-v2");
+  assert.equal(restored.session.viewerLogin, "alice");
+  assert.deepEqual(restored.session.lastReview, lastReviewOf("anchor-v2"));
+  assert.deepEqual(restored.session.reviewCommits, [HEAD]);
+  assert.equal(restored.session.reviewCommitsBefore, "cursor-v2");
+  assert.deepEqual(restored.session.commitChecks, new Map(layerChecks));
+  assert.deepEqual(restored.reviewPayload, review);
+
+  // Save half: the next save writes the v3 shared and viewer files.
+  const res = sessionCache.saveSession(
+    layerRef,
+    restored.session,
+    undefined,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  assert.equal(res.outcome, "written");
+  const shared = readJson(sessionCache.sessionCacheFile(layerRef, deps));
+  assert.equal(shared.version, 3);
+  assert.equal(shared.viewerLogin, undefined);
+  assert.equal(shared.reviewPayload, undefined);
+  const viewerFile = sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps);
+  assert.ok(existsSync(viewerFile), "viewer file written");
+  assert.equal(readJson(viewerFile).viewerLogin, "alice");
+
+  const again = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(again.viewerStale, false);
+  assert.deepEqual(again.session.lastReview, lastReviewOf("anchor-v2"));
+  assert.deepEqual(again.reviewPayload, review);
+});
+
+void test("v2 file for another principal migrates shared part only", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const bob = fakeAccount({ login: "bob", userId: "U_bob" });
+  await bob.ready;
+  const deps = layerDeps(cache, cloneDir, bob);
+  const review = viewerFacingReview(true);
+  writeV2(deps, v2Fixture(cloneDir, review));
+
+  const restored = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), bob, deps),
+  );
+  assert.equal(restored.viewerStale, true);
+  assert.deepEqual(restored.session.pr, fakePullRequest("octo/widget", 7));
+  assert.equal(restored.session.head, HEAD);
+  assert.deepEqual(restored.session.commitChecks, new Map(layerChecks));
+  assert.equal(restored.session.principal, undefined);
+  assert.equal(restored.session.viewerLogin, undefined);
+  assert.equal(restored.session.lastReview, undefined);
+  assert.equal(restored.session.reviewCommits, undefined);
+  assert.equal(restored.reviewPayload, undefined);
+
+  // The shared review travels to the v3 shared file on the next save; no
+  // viewer file is written while viewerStale, and Alice's v2 viewer part is gone.
+  const res = sessionCache.saveSession(
+    layerRef,
+    restored.session,
+    undefined,
+    "github.com",
+    writerDeps(deps, bob),
+    layerContext(bob, true),
+  );
+  assert.equal(res.outcome, "stale-aborted");
+  const shared = readJson(sessionCache.sessionCacheFile(layerRef, deps));
+  assert.equal(shared.version, 3);
+  assert.deepEqual(shared.review, splitReviewPayload(review).shared);
+  assert.deepEqual(shared.commitChecks, layerChecks);
+  for (const userId of ["U_alice", "U_bob"]) {
+    assert.ok(!existsSync(sessionCache.sessionViewerFile(layerRef, "github.com", userId, deps)));
+  }
+  const sharedJson = JSON.stringify(shared);
+  assert.ok(!sharedJson.includes("viewerLogin") && !sharedJson.includes("anchor-v2"));
+});
+
+void test("a viewer file for another user is ignored", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  const bob = fakeAccount({ login: "bob", userId: "U_bob" });
+  await Promise.all([alice.ready, bob.ready]);
+  const deps = layerDeps(cache, cloneDir, alice);
+  const sessionAs = (account: Account, login: string) =>
+    makeFakeSession("octo/widget", 7, cloneDir, {
+      account,
+      owner: { scope: createDisposerScope(), account },
+      viewerLogin: login,
+      lastReview: lastReviewOf(`anchor-${login}`),
+      reviewCommits: [login === "alice" ? HEAD : "b".repeat(40)],
+    });
+  const aliceReview = viewerFacingReview(true);
+  const bobReview = viewerFacingReview(false);
+
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(alice, "alice"),
+    aliceReview,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(bob, "bob"),
+    bobReview,
+    "github.com",
+    writerDeps(deps, bob),
+    layerContext(bob),
+  );
+  assert.ok(existsSync(sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps)));
+  assert.ok(existsSync(sessionCache.sessionViewerFile(layerRef, "github.com", "U_bob", deps)));
+
+  const asBob = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), bob, deps),
+  );
+  assert.equal(asBob.viewerStale, false);
+  assert.equal(asBob.session.principal?.userId, "U_bob");
+  assert.equal(asBob.session.viewerLogin, "bob");
+  assert.deepEqual(asBob.session.lastReview, lastReviewOf("anchor-bob"));
+  assert.deepEqual(asBob.session.reviewCommits, ["b".repeat(40)]);
+  assert.deepEqual(asBob.reviewPayload, bobReview);
+
+  // Alice keeps her own facts, but her review part belongs to a shared review
+  // that Bob's save replaced: the two are never composed across saves.
+  const asAlice = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(asAlice.viewerStale, false);
+  assert.equal(asAlice.session.viewerLogin, "alice");
+  assert.deepEqual(asAlice.session.lastReview, lastReviewOf("anchor-alice"));
+  assert.equal(asAlice.reviewPayload, undefined);
+});
+
+void test("a viewer file whose recorded principal does not match is ignored", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  const bob = fakeAccount({ login: "bob", userId: "U_bob" });
+  await Promise.all([alice.ready, bob.ready]);
+  const deps = layerDeps(cache, cloneDir, alice);
+  sessionCache.saveSession(
+    layerRef,
+    makeFakeSession("octo/widget", 7, cloneDir, {
+      account: alice,
+      owner: { scope: createDisposerScope(), account: alice },
+    }),
+    viewerFacingReview(true),
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  // Alice's viewer file placed under Bob's name.
+  writeFileSync(
+    sessionCache.sessionViewerFile(layerRef, "github.com", "U_bob", deps),
+    readFileSync(sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps), "utf8"),
+  );
+  const asBob = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), bob, deps),
+  );
+  assert.equal(asBob.viewerStale, true);
+  assert.equal(asBob.session.viewerLogin, undefined);
+  assert.equal(asBob.session.lastReview, undefined);
+  assert.equal(asBob.reviewPayload, undefined);
+});
+
+void test("invalidateReviewPayload removes the viewer review only", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  await alice.ready;
+  const deps = layerDeps(cache, cloneDir, alice);
+  const review = viewerFacingReview(true);
+  sessionCache.saveSession(
+    layerRef,
+    makeFakeSession("octo/widget", 7, cloneDir, {
+      account: alice,
+      owner: { scope: createDisposerScope(), account: alice },
+      viewerLogin: "alice",
+    }),
+    review,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  const sharedBefore = readFileSync(sessionCache.sessionCacheFile(layerRef, deps), "utf8");
+
+  const res = sessionCache.invalidateReviewPayload(
+    layerRef,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  assert.equal(res.outcome, "written");
+  assert.equal(readFileSync(sessionCache.sessionCacheFile(layerRef, deps), "utf8"), sharedBefore);
+  const viewer = readJson(sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps));
+  assert.equal(viewer.review, undefined);
+  assert.equal(viewer.viewerLogin, "alice");
+
+  const restored = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(restored.viewerStale, false);
+  assert.equal(restored.session.viewerLogin, "alice");
+  assert.equal(restored.reviewPayload, undefined);
+  assert.equal(sessionCache.loadReviewPayload(layerRef, layerContext(alice).principal, deps), null);
+});
+
+void test("deleteSession removes viewer siblings", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  const bob = fakeAccount({ login: "bob", userId: "U_bob" });
+  await Promise.all([alice.ready, bob.ready]);
+  const deps = layerDeps(cache, cloneDir, alice);
+  for (const account of [alice, bob]) {
+    sessionCache.saveSession(
+      layerRef,
+      makeFakeSession("octo/widget", 7, cloneDir, {
+        account,
+        owner: { scope: createDisposerScope(), account },
+      }),
+      undefined,
+      "github.com",
+      writerDeps(deps, account),
+      layerContext(account),
+    );
+  }
+  // PR 70's files share the prefix up to the number and must survive.
+  const otherRef: PrRef = { owner: "octo", repo: "widget", number: 70 };
+  const otherShared = sessionCache.sessionCacheFile(otherRef, deps);
+  const otherViewer = sessionCache.sessionViewerFile(otherRef, "github.com", "U_alice", deps);
+  writeFileSync(otherShared, "{}");
+  writeFileSync(otherViewer, "{}");
+  // A repo whose name continues this PR's viewer prefix: its viewer files
+  // start with `octo__widget__7.viewer.` too, and must survive.
+  const prefixRef: PrRef = { owner: "octo", repo: "widget__7.viewer.x", number: 2 };
+  const prefixViewer = sessionCache.sessionViewerFile(prefixRef, "github.com", "U_alice", deps);
+  assert.ok(prefixViewer.includes("octo__widget__7.viewer.x__2.viewer."));
+  writeFileSync(prefixViewer, "{}");
+
+  sessionCache.deleteSession(layerRef, deps);
+
+  assert.ok(!existsSync(sessionCache.sessionCacheFile(layerRef, deps)));
+  assert.ok(!existsSync(sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps)));
+  assert.ok(!existsSync(sessionCache.sessionViewerFile(layerRef, "github.com", "U_bob", deps)));
+  assert.ok(existsSync(otherShared));
+  assert.ok(existsSync(otherViewer));
+  assert.ok(existsSync(prefixViewer), "another repo's viewer file must survive");
+});
+
+void test("a viewer file written against another head or base is ignored", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  const bob = fakeAccount({ login: "bob", userId: "U_bob" });
+  await Promise.all([alice.ready, bob.ready]);
+  const deps = layerDeps(cache, cloneDir, alice);
+  const sessionAs = (account: Account, extra: Partial<Session>) =>
+    makeFakeSession("octo/widget", 7, cloneDir, {
+      account,
+      owner: { scope: createDisposerScope(), account },
+      ...extra,
+    });
+
+  // Alice saves at H1/B1.
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(alice, { viewerLogin: "alice", lastReview: lastReviewOf("anchor-h1") }),
+    viewerFacingReview(true),
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+
+  // A later shared write moves the head (Bob's refresh) ...
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(bob, { head: "2".repeat(40), viewerLogin: "bob" }),
+    undefined,
+    "github.com",
+    writerDeps(deps, bob),
+    layerContext(bob),
+  );
+  const movedHead = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(movedHead.session.head, "2".repeat(40));
+  assert.equal(movedHead.viewerStale, true, "Alice's H1-era facts do not stand at H2");
+  assert.equal(movedHead.session.viewerLogin, undefined);
+  assert.equal(movedHead.session.lastReview, undefined);
+  assert.equal(movedHead.reviewPayload, undefined);
+
+  // ... or the base (a viewerStale save after a retarget).
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(alice, { viewerLogin: "alice", lastReview: lastReviewOf("anchor-h1") }),
+    undefined,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(bob, { base: "3".repeat(40), viewerLogin: undefined, lastReview: undefined }),
+    undefined,
+    "github.com",
+    writerDeps(deps, bob),
+    layerContext(bob, true),
+  );
+  const movedBase = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(movedBase.session.base, "3".repeat(40));
+  assert.equal(movedBase.viewerStale, true, "Alice's B1-era facts do not stand at B3");
+  assert.equal(movedBase.session.lastReview, undefined);
+
+  // A shared write at the same head and base keeps Alice's facts.
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(alice, { viewerLogin: "alice", lastReview: lastReviewOf("anchor-h1") }),
+    undefined,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(bob, { viewerLogin: "bob" }),
+    undefined,
+    "github.com",
+    writerDeps(deps, bob),
+    layerContext(bob),
+  );
+  const sameHead = restoredOrThrow(
+    await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+  );
+  assert.equal(sameHead.viewerStale, false);
+  assert.deepEqual(sameHead.session.lastReview, lastReviewOf("anchor-h1"));
+});
+
+void test("loadReviewPayload reads only the principal's viewer file at the shared head and base", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  const bob = fakeAccount({ login: "bob", userId: "U_bob" });
+  await Promise.all([alice.ready, bob.ready]);
+  const deps = layerDeps(cache, cloneDir, alice);
+  const sessionAs = (account: Account, extra: Partial<Session> = {}) =>
+    makeFakeSession("octo/widget", 7, cloneDir, {
+      account,
+      owner: { scope: createDisposerScope(), account },
+      ...extra,
+    });
+  const review = viewerFacingReview(true);
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(alice),
+    review,
+    "github.com",
+    writerDeps(deps, alice),
+    layerContext(alice),
+  );
+  const payloadFor = (account: Account) =>
+    sessionCache.loadReviewPayload(layerRef, layerContext(account).principal, deps);
+
+  assert.equal(JSON.stringify(payloadFor(alice)), JSON.stringify(review));
+  assert.equal(payloadFor(bob), null, "Bob never reads Alice's viewer review");
+  assert.equal(sessionCache.loadReviewPayload(layerRef, null, deps), null);
+
+  // Bob's shared write moves the head; the shared review stays paired with
+  // Alice's viewer file, but her H1-era facts do not stand at H2.
+  sessionCache.saveSession(
+    layerRef,
+    sessionAs(bob, { head: "2".repeat(40) }),
+    undefined,
+    "github.com",
+    writerDeps(deps, bob),
+    layerContext(bob),
+  );
+  assert.equal(payloadFor(alice), null);
+  assert.equal(payloadFor(bob), null);
+});
+
+void test("after a downgrade and upgrade, a v3 viewer file older than the v2 file yields to it", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const alice = fakeAccount({ login: "alice", userId: "U_alice" });
+  await alice.ready;
+  const deps = layerDeps(cache, cloneDir, alice);
+  // The v2 file (cachedAt 2026-11-01) replaced a v3 shared file; Alice's v3
+  // viewer file from before the downgrade is still there.
+  writeV2(deps, v2Fixture(cloneDir, viewerFacingReview(true)));
+  const viewerFile = sessionCache.sessionViewerFile(layerRef, "github.com", "U_alice", deps);
+  const writeViewer = (cachedAt: string, anchor: string) =>
+    writeFileSync(
+      viewerFile,
+      JSON.stringify({
+        version: 3,
+        cachedAt,
+        principal: { host: "github.com", userId: "U_alice" },
+        head: HEAD,
+        base: "0000000000000000000000000000000000000000",
+        viewerLogin: "alice",
+        lastReview: lastReviewOf(anchor),
+      }),
+    );
+  const lastReviewRead = async () =>
+    restoredOrThrow(
+      await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), alice, deps),
+    ).session.lastReview;
+
+  writeViewer("2026-10-01T00:00:00.000Z", "anchor-v3-older");
+  assert.deepEqual(await lastReviewRead(), lastReviewOf("anchor-v2"), "the newer v2 part wins");
+
+  writeViewer("2026-12-01T00:00:00.000Z", "anchor-v3-newer");
+  assert.deepEqual(await lastReviewRead(), lastReviewOf("anchor-v3-newer"));
 });

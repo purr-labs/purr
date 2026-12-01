@@ -4,7 +4,7 @@ import { AccountNotWritableError } from "./githubTransport.ts";
 import { RateLimitedError } from "./github.ts";
 import { isNetworkError } from "./connectivity.ts";
 
-export type Invalidation = { on: "generation" } | { on: "never"; why: string };
+export type Invalidation = { on: "generation" } | { on: "shared" } | { on: "never"; why: string };
 
 export type Classified<V> =
   | { kind: "ok"; value: V }
@@ -28,7 +28,12 @@ export interface Answer<V> {
   retryAt?: number;
   /**
    * Limited guarantee: evaluates currency solely with respect to account generation.
-   * Always returns true for `invalidation: { on: "never" }`.
+   * - `{ on: "generation" }`: true while the account is still in the generation
+   *   the answer settled in; it turns false after a generation change.
+   * - `{ on: "shared" }`: fixed at settlement. A loaded answer is current iff the
+   *   generation did not change during its load (it passed the publication gate);
+   *   an answer read from a stored entry, or given to `put`, is always current.
+   * - `{ on: "never" }`: always true.
    * Does NOT check controller disposal, reset epochs, or session identity;
    * callers needing stronger publication gates must compose this with controller checks (e.g. captureCurrency).
    */
@@ -439,11 +444,11 @@ const computeExpiry = <V>(
 };
 
 const makeIsCurrent = (
-  isAccountBound: boolean,
+  followsGeneration: boolean,
   account: CacheAccount | undefined,
   accountGeneration: number | undefined,
 ): (() => boolean) => {
-  if (!isAccountBound) return () => true;
+  if (!followsGeneration) return () => true;
   return () => account !== undefined && account.generation() === accountGeneration;
 };
 
@@ -459,12 +464,15 @@ function createCacheCore<K, SK, V>(
   storage: CacheStorage<SK, V>,
 ): Cache<K, V> {
   const now = deps.now ?? Date.now;
-  const isAccountBound = policy.invalidation.on === "generation";
+  // "generation" and "shared" both gate publication on the generation at load start;
+  // only "generation" also ties stored entries to it and registers an account-scoped reset.
+  const gatesPublication = policy.invalidation.on !== "never";
+  const followsGeneration = policy.invalidation.on === "generation";
   const account = deps.account;
 
-  if (isAccountBound && !account) {
+  if (gatesPublication && !account) {
     throw new Error(
-      `Cache "${policy.name}" with invalidation { on: "generation" } requires deps.account`,
+      `Cache "${policy.name}" with invalidation { on: "${policy.invalidation.on}" } requires deps.account`,
     );
   }
 
@@ -472,7 +480,7 @@ function createCacheCore<K, SK, V>(
   let unregisterScoped: (() => void) | undefined;
 
   const isGenerationCurrent = (generation: number | undefined): boolean => {
-    if (!isAccountBound) return true;
+    if (!followsGeneration) return true;
     return account !== undefined && generation === account.generation();
   };
 
@@ -487,12 +495,36 @@ function createCacheCore<K, SK, V>(
     return true;
   };
 
+  // A load that is not published leaves no entry, except that a shared cache keeps the
+  // last good answer it carried (still valid across generations) as an expired ok entry.
+  const dropFailedLoad = (sk: SK, entry: CacheEntryInternal<V>): void => {
+    if (policy.invalidation.on !== "shared" || !entry.staleOk) {
+      storage.delete(sk);
+      return;
+    }
+    const kept: CacheEntryInternal<V> = {
+      settled: true,
+      generation: entry.staleOk.generation,
+      value: entry.staleOk.value,
+      kind: "ok",
+      expiresAt: 0,
+      settledAt: 0,
+      promise: Promise.resolve({
+        value: entry.staleOk.value,
+        kind: "ok",
+        isCurrent: () => true,
+      }),
+    };
+    storage.set(sk, kept);
+    storage.onSettled?.(sk, kept);
+  };
+
   const toAnswer = (entry: CacheEntryInternal<V>): Answer<V> => {
     return {
       value: entry.value!,
       kind: entry.kind!,
       retryAt: entry.retryAt,
-      isCurrent: makeIsCurrent(isAccountBound, account, entry.generation),
+      isCurrent: makeIsCurrent(followsGeneration, account, entry.generation),
     };
   };
 
@@ -523,7 +555,7 @@ function createCacheCore<K, SK, V>(
           value: entry.staleOk.value,
           kind: "ok",
           retryAt: undefined,
-          isCurrent: makeIsCurrent(isAccountBound, account, entry.staleOk.generation),
+          isCurrent: makeIsCurrent(followsGeneration, account, entry.staleOk.generation),
         };
       }
       return undefined;
@@ -540,7 +572,7 @@ function createCacheCore<K, SK, V>(
         if (!existing.settled) {
           // Check if in-flight load is from current generation
           if (
-            !isAccountBound ||
+            !gatesPublication ||
             (account !== undefined && account.generation() === existing.generation)
           ) {
             return await existing.promise;
@@ -551,7 +583,7 @@ function createCacheCore<K, SK, V>(
         }
       }
 
-      const startGen = isAccountBound && account !== undefined ? account.generation() : undefined;
+      const startGen = gatesPublication && account !== undefined ? account.generation() : undefined;
       let resolvePromise!: (ans: Answer<V>) => void;
       let rejectPromise!: (err: unknown) => void;
       const promise = new Promise<Answer<V>>((res, rej) => {
@@ -578,7 +610,6 @@ function createCacheCore<K, SK, V>(
         try {
           const classified = await load();
           const settledAt = now();
-          const isCurrent = makeIsCurrent(isAccountBound, account, startGen);
 
           const { expiresAt, retryAt: effectiveRetryAt } = computeExpiry(
             classified,
@@ -586,15 +617,19 @@ function createCacheCore<K, SK, V>(
             policy,
           );
 
+          const curGenStillMatches =
+            !gatesPublication || (account !== undefined && account.generation() === startGen);
+          // "shared" answers are fixed at settlement: they passed the publication gate or they did not.
+          const isCurrent = followsGeneration
+            ? makeIsCurrent(true, account, startGen)
+            : () => curGenStillMatches;
+
           const answer: Answer<V> = {
             value: classified.value,
             kind: classified.kind,
             retryAt: effectiveRetryAt,
             isCurrent,
           };
-
-          const curGenStillMatches =
-            !isAccountBound || (account !== undefined && account.generation() === startGen);
           const isStillOurEntry = storage.get(sk) === newEntry;
 
           if (curGenStillMatches && classified.kind !== "account" && isStillOurEntry) {
@@ -609,13 +644,13 @@ function createCacheCore<K, SK, V>(
             }
             storage.onSettled?.(sk, newEntry);
           } else if (isStillOurEntry) {
-            storage.delete(sk);
+            dropFailedLoad(sk, newEntry);
           }
 
           resolvePromise(answer);
         } catch (error) {
           if (storage.get(sk) === newEntry) {
-            storage.delete(sk);
+            dropFailedLoad(sk, newEntry);
           }
           rejectPromise(error);
         }
@@ -639,8 +674,8 @@ function createCacheCore<K, SK, V>(
       const settledAt = now();
       const { expiresAt, retryAt: effectiveRetryAt } = computeExpiry(value, settledAt, policy);
 
-      const curGen = isAccountBound && account !== undefined ? account.generation() : undefined;
-      const isCurrent = makeIsCurrent(isAccountBound, account, curGen);
+      const curGen = gatesPublication && account !== undefined ? account.generation() : undefined;
+      const isCurrent = makeIsCurrent(followsGeneration, account, curGen);
 
       const answer: Answer<V> = {
         value: value.value,
@@ -679,7 +714,7 @@ function createCacheCore<K, SK, V>(
     },
   };
 
-  if (isAccountBound && account) {
+  if (followsGeneration && account) {
     unregisterScoped = account.registerScoped({
       name: policy.name,
       reset(_gen: number): void {
@@ -707,7 +742,7 @@ function validateMaxEntries(policyName: string, maxEntries: number): void {
 }
 
 export function createCache<K, V>(
-  policy: CachePolicy & { invalidation: { on: "generation" } },
+  policy: CachePolicy & { invalidation: { on: "generation" | "shared" } },
   deps: {
     account: CacheAccount;
     scope: DisposerScope;
@@ -741,7 +776,7 @@ export function createCache<K, V>(
 }
 
 export function createWeakCache<K extends object, V>(
-  policy: WeakCachePolicy & { invalidation: { on: "generation" } },
+  policy: WeakCachePolicy & { invalidation: { on: "generation" | "shared" } },
   deps: { account: CacheAccount; scope: DisposerScope; now?: () => number },
 ): Cache<K, V>;
 export function createWeakCache<K extends object, V>(
@@ -807,7 +842,7 @@ function createPartitionStorage<O extends object, V>(
 }
 
 export function createPartitionedCache<O extends object, K, V>(
-  policy: CachePolicy & { invalidation: { on: "generation" } },
+  policy: CachePolicy & { invalidation: { on: "generation" | "shared" } },
   deps: {
     account: CacheAccount;
     scope: DisposerScope;

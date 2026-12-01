@@ -112,7 +112,7 @@ void test("a fresh build and a Refresh mint different snapshotIds; a restore kee
   // Legacy file gets one persisted by persistSnapshotId and keeps it on reopen, also while viewerStale
   const cacheFile = sessionCache.sessionCacheFile(prServer.ref, "github.com");
   const legacyPayload = {
-    version: sessionCache.CACHE_VERSION,
+    version: 2,
     cachedAt: new Date().toISOString(),
     repo: "octo/smoke",
     pr: { id: "pr_1", number: 1, commits: [{ oid: c2.oid, messageHeadline: "c2" }] },

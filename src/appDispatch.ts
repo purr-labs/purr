@@ -2,21 +2,28 @@ import type { GitHub } from "./github.ts";
 import type { Connectivity } from "./connectivity.ts";
 import { createViewedSync, type ViewedSync } from "./viewedSync.ts";
 import { createBaseChangeDeps, type BaseChangeDeps } from "./baseChange.ts";
-import type { OutboxSyncResult, ReviewPayload } from "@purr/api-types";
+import type { OutboxSyncResult } from "@purr/api-types";
 import { createCache, registerAccountScoped, type Cache, type DisposerScope } from "./cache.ts";
 import type { Account } from "./account/account.ts";
+import type { SharedReview, ViewerReview } from "./prLayers.ts";
 
 export interface AppDispatchState {
   viewedSync: ViewedSync;
   baseChangeDeps: BaseChangeDeps;
   mergedHeadCache?: Cache<string, string>;
-  lastReviewPayloads: Cache<string, ReviewPayload>;
+  /** The viewer-independent part of each PR's last adopted review, keyed by `refKey`. */
+  sharedReviews: Cache<string, SharedReview>;
+  /** The viewer's part of each PR's last adopted review, keyed by `refKey`. */
+  viewerReviews: Cache<string, ViewerReview>;
   pendingDiscards: Map<string, number>;
   mergesInFlight: Set<string>;
   getLastSync: () => OutboxSyncResult | null;
   setLastSync: (result: OutboxSyncResult | null) => void;
   stop: () => void;
 }
+
+/** The two review caches: a stored review is served only when both parts are present. */
+export type ReviewCaches = Pick<AppDispatchState, "sharedReviews" | "viewerReviews">;
 
 export const createAppDispatchState = ({
   github,
@@ -37,9 +44,20 @@ export const createAppDispatchState = ({
   });
   const mergedHeadCache = baseChangeDeps.mergedHeadCache;
   const viewedSync = createViewedSync({ github, account, scope });
-  const lastReviewPayloads = createCache<string, ReviewPayload>(
+  const sharedReviews = createCache<string, SharedReview>(
     {
-      name: "lastReviewPayloads",
+      name: "sharedReviews",
+      invalidation: { on: "shared" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 100,
+    },
+    { account, scope },
+    (k) => k,
+  );
+  const viewerReviews = createCache<string, ViewerReview>(
+    {
+      name: "viewerReviews",
       invalidation: { on: "generation" },
       okTtlMs: Infinity,
       failureTtlMs: 0,
@@ -56,7 +74,7 @@ export const createAppDispatchState = ({
 
   const reset = () => {
     viewedSync.stop();
-    lastReviewPayloads.clear();
+    viewerReviews.clear();
     pendingDiscards.clear();
     mergesInFlight.clear();
   };
@@ -69,7 +87,8 @@ export const createAppDispatchState = ({
   const stop = () => {
     unregisterScoped();
     reset();
-    lastReviewPayloads.dispose();
+    sharedReviews.dispose();
+    viewerReviews.dispose();
     dispatchByGitHub.delete(github);
   };
 
@@ -77,7 +96,8 @@ export const createAppDispatchState = ({
     viewedSync,
     baseChangeDeps,
     mergedHeadCache,
-    lastReviewPayloads,
+    sharedReviews,
+    viewerReviews,
     pendingDiscards,
     mergesInFlight,
     getLastSync: () => lastSync,

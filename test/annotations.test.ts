@@ -1704,7 +1704,8 @@ void test("hasPendingCheckRun: only an unfinished check RUN counts; a never-repo
   assert.equal(hasPendingCheckRun(new Map([["c1", [pendingRun("COMPLETED")]]])), false);
 });
 
-void test("annotations: an ok answer under account A is not served under B", async (t) => {
+void test("annotations survives an account change and a sign-out", async (t) => {
+  // Spec §5: check annotations are the same for every viewer, so they stay cached.
   const account = fakeAccount({ login: "alice", userId: "U_alice" });
   await account.ready;
   const scope = createDisposerScope();
@@ -1713,45 +1714,29 @@ void test("annotations: an ok answer under account A is not served under B", asy
   let fetchCount = 0;
   const cache = createAnnotationsCache({ account, scope });
   const checks = [completedCheck("ci", "2026-09-01T00:00:00Z")];
+  const read = () =>
+    cache.getAnnotations({
+      sessionKey: "s1",
+      commit: "c1",
+      checks,
+      fetcher: async () => {
+        fetchCount++;
+        return { commit: "c1", annotations: [], runs: [], truncated: [] };
+      },
+    });
 
-  await cache.getAnnotations({
-    sessionKey: "s1",
-    commit: "c1",
-    checks,
-    fetcher: async () => {
-      fetchCount++;
-      return { commit: "c1", annotations: [], runs: [], truncated: [] };
-    },
-  });
+  await read();
   assert.equal(fetchCount, 1);
 
-  // Cached under same account
-  await cache.getAnnotations({
-    sessionKey: "s1",
-    commit: "c1",
-    checks,
-    fetcher: async () => {
-      fetchCount++;
-      return { commit: "c1", annotations: [], runs: [], truncated: [] };
-    },
-  });
-  assert.equal(fetchCount, 1);
-
-  // Switch to Bob
   account.switchTo("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
+  await read();
+  assert.equal(fetchCount, 1, "served across the account switch");
 
-  await cache.getAnnotations({
-    sessionKey: "s1",
-    commit: "c1",
-    checks,
-    fetcher: async () => {
-      fetchCount++;
-      return { commit: "c1", annotations: [], runs: [], truncated: [] };
-    },
-  });
-  assert.equal(fetchCount, 2, "annotations must not be served across account switch");
+  await account.signOut();
+  await read();
+  assert.equal(fetchCount, 1, "served while signed out");
 });
 
 void test("annotations: a signed-out answer is not served after sign-in", async (t) => {
@@ -1790,7 +1775,7 @@ void test("annotations: a signed-out answer is not served after sign-in", async 
   assert.equal(fetchCount, 2, "must retry after sign-in");
 });
 
-void test("annotations: old loader completing after reset does not delete current flight", async (t) => {
+void test("annotations: an old-generation load settling after a reset is not stored", async (t) => {
   const account = fakeAccount({ login: "alice", userId: "U_alice" });
   await account.ready;
   const scope = createDisposerScope();
@@ -1829,7 +1814,7 @@ void test("annotations: old loader completing after reset does not delete curren
   account.advance(60_000);
   await account.lease();
 
-  // In generation 2, fetch F0
+  // In generation 2, F0 is served from the shared cache (spec §5)
   await cache.getAnnotations({
     ...common,
     checks: f0,
@@ -1838,22 +1823,67 @@ void test("annotations: old loader completing after reset does not delete curren
       return emptyPayload("A", ["lint"]);
     },
   });
-  assert.equal(f0Fetches, 2);
+  assert.equal(f0Fetches, 1, "F0 survives the account switch");
 
   // Old generation F1 settles now
   f1Promise.resolve(emptyPayload("A", ["lint", "test"]));
   await oldFlight;
 
-  // Next query for F0 in generation 2 MUST be served from cache (not deleted by old F1)
+  // The late F1 answer was read under the old generation: it was not stored,
+  // so asking for F1 again loads it.
+  let f1Fetches = 0;
   await cache.getAnnotations({
     ...common,
-    checks: f0,
+    checks: f1,
     fetcher: async () => {
-      f0Fetches++;
+      f1Fetches++;
+      return emptyPayload("A", ["lint", "test"]);
+    },
+  });
+  assert.equal(f1Fetches, 1, "a late old-generation answer is not stored");
+});
+
+void test("annotations: a drain that crosses a generation stores nothing, without a stillCurrent", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  const cache = createAnnotationsCache({ account, scope });
+  const checks = [completedCheck("lint", "2026-09-23T10:00:00Z")];
+  const common = { sessionKey: "o/r#1", commit: "A", checks };
+  const drained = Promise.withResolvers<CommitAnnotations>();
+  const drainStarted = Promise.withResolvers<void>();
+  const first = await cache.getAnnotations({
+    ...common,
+    fetcher: async () => ({
+      ...emptyPayload("A", ["lint"]),
+      drain: () => {
+        drainStarted.resolve();
+        return drained.promise;
+      },
+    }),
+  });
+  assert.equal(first.loading, true);
+  await drainStarted.promise;
+
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+  drained.resolve(emptyPayload("A", ["lint", "more"]));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  let fetches = 0;
+  const again = await cache.getAnnotations({
+    ...common,
+    fetcher: async () => {
+      fetches++;
       return emptyPayload("A", ["lint"]);
     },
   });
-  assert.equal(f0Fetches, 2, "old loader completing must not delete current F0 cache entry");
+  assert.equal(fetches, 1, "the drained answer was not stored; the next read loads");
+  assert.equal(again.loading, undefined);
 });
 
 interface SseEventRecord {

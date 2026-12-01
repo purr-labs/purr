@@ -1,7 +1,12 @@
 // Disk persistence for PR review sessions and review payloads.
 //
-// In-memory sessions (SessionManager) and review payloads (lastReviewPayloads)
-// are lost when the server process exits (e.g. closing the desktop app).
+// In-memory sessions (SessionManager) and review payloads (sharedReviews and
+// viewerReviews) are lost when the server process exits (e.g. closing the
+// desktop app).
+// Each PR is stored as one shared file (viewer-independent: the PR, head,
+// base, clone, checks and the shared review layer) plus one viewer file per
+// principal (viewer login, last review, review commits and the viewer review
+// layer). A composed payload is never written as if it were shared.
 // Storing snapshots on disk allows reopening the desktop app (or running purr)
 // to hydrate the session instantly from local cache and local git objects with
 // zero network round-trips. Upstream drift is detected by the poller, and
@@ -11,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -27,14 +33,65 @@ import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import type { Ledger } from "./ledger.ts";
+import {
+  composeReviewPayload,
+  splitReviewPayload,
+  type SharedReview,
+  type ViewerReview,
+} from "./prLayers.ts";
 
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 3;
 
-export interface CachedSessionPayload {
+/** The previous single-file format, still read (and split) on load. */
+const V2_CACHE_VERSION = 2;
+
+type CachedPrincipal = { host: string; userId: string };
+
+/** The PR's viewer-independent file: `<owner>__<repo>__<number>.json`. */
+export interface CachedSharedFile {
   version: typeof CACHE_VERSION;
   cachedAt: string;
   snapshotId?: string;
-  principal?: { host: string; userId: string };
+  repo: string;
+  pr: PullRequest;
+  head: string;
+  base: string;
+  dir: string;
+  clone?: SessionClonePayload;
+  commitChecks?: [string, StatusCheckRollupItem[] | null][];
+  review?: SharedReview;
+  /** Pairs `review` with the one viewer `review` split from the same payload. */
+  reviewId?: string;
+}
+
+/** One principal's file: `<owner>__<repo>__<number>.viewer.<base64url userId>.json`. */
+export interface CachedViewerFile {
+  version: typeof CACHE_VERSION;
+  cachedAt: string;
+  principal: CachedPrincipal;
+  /** The shared head and base these facts were computed against (the last
+   * review's status and baseline, the review commits); a shared file at
+   * another head or base leaves them unrestorable. */
+  head: string;
+  base: string;
+  viewerLogin?: string | null;
+  lastReview?: LastReviewPayload | null;
+  reviewCommits?: string[];
+  /** `undefined` (a cache file written before this field existed) reads as
+   * "unknown, may page" — the same meaning `Session.reviewCommitsBefore`
+   * gives it — never as "no more pages". */
+  reviewCommitsBefore?: string | null;
+  review?: ViewerReview;
+  /** The shared file's `reviewId` this `review` was split with. */
+  reviewId?: string;
+}
+
+/** Version 2: one file holding the shared and the viewer data together. */
+interface CachedV2File {
+  version: typeof V2_CACHE_VERSION;
+  cachedAt: string;
+  snapshotId?: string;
+  principal?: CachedPrincipal;
   repo: string;
   pr: PullRequest;
   head: string;
@@ -44,9 +101,6 @@ export interface CachedSessionPayload {
   viewerLogin?: string | null;
   lastReview?: LastReviewPayload | null;
   reviewCommits?: string[];
-  /** `undefined` (a cache file written before this field existed) reads as
-   * "unknown, may page" — the same meaning `Session.reviewCommitsBefore`
-   * gives it — never as "no more pages". */
   reviewCommitsBefore?: string | null;
   commitChecks?: [string, StatusCheckRollupItem[] | null][];
   reviewPayload?: ReviewPayload;
@@ -98,6 +152,7 @@ export interface SessionWriteContext {
 export interface SessionFileOps {
   cacheDir: () => string;
   existsSync: (path: string) => boolean;
+  readdirSync: (path: string) => string[];
   readFileSync: (path: string, encoding: "utf8") => string;
   writeFileSync: (path: string, content: string) => void;
   renameSync: (oldPath: string, newPath: string) => void;
@@ -118,6 +173,7 @@ export interface SessionWriterDeps extends SessionFileOps {
 export const defaultSessionCacheOps: SessionFileOps = {
   cacheDir,
   existsSync,
+  readdirSync: (p) => readdirSync(p),
   readFileSync: (p) => readFileSync(p, "utf8"),
   writeFileSync,
   renameSync,
@@ -136,18 +192,31 @@ const sameRepo = (a: string | null, b: string): boolean =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
-const isCachedSessionPayload = (value: unknown): value is CachedSessionPayload =>
-  isRecord(value) &&
-  value.version === CACHE_VERSION &&
+const isPrincipal = (value: unknown): value is CachedPrincipal =>
+  isRecord(value) && typeof value.host === "string" && typeof value.userId === "string";
+
+const hasSessionFields = (value: Record<string, unknown>): boolean =>
   typeof value.repo === "string" &&
   typeof value.head === "string" &&
   typeof value.base === "string" &&
   typeof value.dir === "string" &&
-  isRecord(value.pr) &&
-  (value.principal === undefined ||
-    (isRecord(value.principal) &&
-      typeof value.principal.host === "string" &&
-      typeof value.principal.userId === "string"));
+  isRecord(value.pr);
+
+const isSharedFile = (value: unknown): value is CachedSharedFile =>
+  isRecord(value) && value.version === CACHE_VERSION && hasSessionFields(value);
+
+const isV2File = (value: unknown): value is CachedV2File =>
+  isRecord(value) &&
+  value.version === V2_CACHE_VERSION &&
+  hasSessionFields(value) &&
+  (value.principal === undefined || isPrincipal(value.principal));
+
+const isViewerFile = (value: unknown): value is CachedViewerFile =>
+  isRecord(value) &&
+  value.version === CACHE_VERSION &&
+  isPrincipal(value.principal) &&
+  typeof value.head === "string" &&
+  typeof value.base === "string";
 
 import { normalizeHost } from "./account/hostProfile.ts";
 
@@ -165,7 +234,7 @@ export const sessionCacheDir = (
   return host === "github.com" ? join(base, "sessions") : join(base, host, "sessions");
 };
 
-/** Filepath for a given PR's session cache: `<cacheDir>/sessions/<owner>__<repo>__<number>.json`. */
+/** Filepath for a given PR's shared session file: `<cacheDir>/sessions/<owner>__<repo>__<number>.json`. */
 export const sessionCacheFile = (
   ref: PrRef,
   hostOrDeps?: string | SessionFileOps,
@@ -182,6 +251,48 @@ export const sessionCacheFile = (
   );
 };
 
+/** The prefix every viewer file of a PR shares: `<owner>__<repo>__<number>.viewer.`. */
+const viewerFilePrefix = (ref: PrRef): string =>
+  `${ref.owner.toLowerCase()}__${ref.repo.toLowerCase()}__${ref.number}.viewer.`;
+
+/**
+ * Filepath for one principal's viewer file:
+ * `<cacheDir>/sessions/<owner>__<repo>__<number>.viewer.<id>.json`, where
+ * `<id>` is the userId as base64url without padding (node ids contain `=`;
+ * the encoding keeps distinct ids distinct and the name one path segment).
+ */
+export const sessionViewerFile = (
+  ref: PrRef,
+  host: string,
+  userId: string,
+  deps: SessionFileOps = defaultFileOps,
+): string =>
+  join(
+    sessionCacheDir(normalizeHost(host), deps),
+    `${viewerFilePrefix(ref)}${Buffer.from(userId, "utf8").toString("base64url")}.json`,
+  );
+
+/** A viewer file name's part after its prefix: a base64url id and `.json`. */
+const VIEWER_FILE_ID = /^[A-Za-z0-9_-]+\.json$/;
+
+/**
+ * Every viewer file stored for a PR, whoever it belongs to. The id must be
+ * base64url, so the files of a repo whose name continues the prefix
+ * (`<repo>__<n>.viewer.x__2.viewer.<id>.json`) are not this PR's.
+ */
+const viewerFilesOf = (ref: PrRef, host: string, deps: SessionFileOps): string[] => {
+  const dir = sessionCacheDir(host, deps);
+  const prefix = viewerFilePrefix(ref);
+  try {
+    return deps
+      .readdirSync(dir)
+      .filter((name) => name.startsWith(prefix) && VIEWER_FILE_ID.test(name.slice(prefix.length)))
+      .map((name) => join(dir, name));
+  } catch {
+    return [];
+  }
+};
+
 const resolveHostAndDeps = (
   hostOrDeps?: string | SessionFileOps,
   explicitDeps?: SessionFileOps,
@@ -195,29 +306,182 @@ const resolveHostAndDeps = (
   return { host: "github.com", deps: explicitDeps ?? defaultFileOps };
 };
 
-const readCacheFileRaw = (
+/** A stored session's shared part, whichever format it was read from. */
+type SharedPart = Omit<CachedSharedFile, "version" | "cachedAt">;
+/** A stored session's part for one principal. */
+type ViewerPart = Omit<CachedViewerFile, "version" | "cachedAt">;
+
+interface StoredSession {
+  shared: SharedPart;
+  /** The reading principal's part; null when none is stored for them. */
+  viewer: ViewerPart | null;
+  /** Read from a version-2 file, which the next write replaces. */
+  v2: boolean;
+}
+
+type StoredRead =
+  | { kind: "none" }
+  | { kind: "malformed"; detail: string }
+  | { kind: "ok"; stored: StoredSession };
+
+type ReadingPrincipal = { host: string; userId: string; login?: string } | null;
+
+const samePrincipal = (a: CachedPrincipal, b: CachedPrincipal): boolean =>
+  a.host === b.host && a.userId === b.userId;
+
+const sharedPartOf = (
+  data: CachedSharedFile | CachedV2File,
+  review: { review: SharedReview; reviewId: string } | null,
+): SharedPart => ({
+  ...(data.snapshotId !== undefined ? { snapshotId: data.snapshotId } : {}),
+  repo: data.repo,
+  pr: data.pr,
+  head: data.head,
+  base: data.base,
+  dir: data.dir,
+  ...(data.clone !== undefined ? { clone: data.clone } : {}),
+  ...(data.commitChecks !== undefined ? { commitChecks: data.commitChecks } : {}),
+  ...review,
+});
+
+const viewerPartOf = (
+  principal: CachedPrincipal,
+  data: CachedViewerFile | CachedV2File,
+  review: { review: ViewerReview; reviewId: string } | null,
+): ViewerPart => ({
+  principal: { host: principal.host, userId: principal.userId },
+  head: data.head,
+  base: data.base,
+  ...(data.viewerLogin !== undefined ? { viewerLogin: data.viewerLogin } : {}),
+  ...(data.lastReview !== undefined ? { lastReview: data.lastReview } : {}),
+  ...(data.reviewCommits !== undefined ? { reviewCommits: data.reviewCommits } : {}),
+  ...(data.reviewCommitsBefore !== undefined
+    ? { reviewCommitsBefore: data.reviewCommitsBefore }
+    : {}),
+  ...review,
+});
+
+/** `review` and `reviewId` together, or nothing: one never travels without the other. */
+const pairedReview = <T>(
+  review: T | undefined,
+  reviewId: string | undefined,
+): { review: T; reviewId: string } | null =>
+  review !== undefined && reviewId !== undefined ? { review, reviewId } : null;
+
+const readJsonFile = (path: string, deps: SessionFileOps): unknown =>
+  JSON.parse(deps.readFileSync(path, "utf8"));
+
+/**
+ * The principal's viewer file, if one is stored, records that principal, and
+ * was written against the shared file's head and base.
+ */
+const readViewerFile = (
   ref: PrRef,
-  hostOrDeps?: string | SessionFileOps,
-  explicitDeps?: SessionFileOps,
-): CachedSessionPayload | null => {
-  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
-  const file = sessionCacheFile(ref, host, deps);
+  host: string,
+  deps: SessionFileOps,
+  principal: CachedPrincipal,
+  shared: { head: string; base: string },
+): { viewer: ViewerPart; cachedAt: string } | null => {
+  const file = sessionViewerFile(ref, host, principal.userId, deps);
   if (!deps.existsSync(file)) return null;
   try {
-    const raw = deps.readFileSync(file, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (isCachedSessionPayload(parsed)) {
-      return parsed;
+    const parsed = readJsonFile(file, deps);
+    if (
+      !isViewerFile(parsed) ||
+      !samePrincipal(parsed.principal, principal) ||
+      parsed.head !== shared.head ||
+      parsed.base !== shared.base
+    ) {
+      return null;
     }
+    return {
+      viewer: viewerPartOf(parsed.principal, parsed, pairedReview(parsed.review, parsed.reviewId)),
+      cachedAt: parsed.cachedAt,
+    };
   } catch {
-    // Corrupted or unparseable JSON falls through to null
+    return null;
   }
-  return null;
 };
 
-const writeCacheFileAtomicWithResult = (
+/**
+ * Splits a version-2 file in memory. Its viewer part is kept only under the
+ * rules that file was written for: a recorded principal must match, and a
+ * file with none (older still) must name the principal's login.
+ */
+const splitV2File = (data: CachedV2File, principal: ReadingPrincipal): StoredSession => {
+  let layers: { shared: SharedReview; viewer: ViewerReview } | null = null;
+  try {
+    layers = data.reviewPayload ? splitReviewPayload(data.reviewPayload) : null;
+  } catch {
+    // A v2 payload was stored unvalidated; one the split cannot read is dropped.
+  }
+  const reviewId = layers ? randomUUID() : undefined;
+  const keepViewer =
+    principal !== null &&
+    (data.principal === undefined
+      ? data.viewerLogin != null &&
+        principal.login !== undefined &&
+        data.viewerLogin.toLowerCase() === principal.login.toLowerCase()
+      : samePrincipal(data.principal, principal));
+  return {
+    shared: sharedPartOf(data, pairedReview(layers?.shared, reviewId)),
+    viewer: keepViewer
+      ? viewerPartOf(principal, data, pairedReview(layers?.viewer, reviewId))
+      : null,
+    v2: true,
+  };
+};
+
+/**
+ * Reads a PR's stored session: the shared file and the reading principal's
+ * viewer file (a v2 file is split in memory, a v3 viewer file preferred).
+ */
+const readStored = (
   ref: PrRef,
-  payload: CachedSessionPayload,
+  host: string,
+  deps: SessionFileOps,
+  principal: ReadingPrincipal,
+): StoredRead => {
+  const file = sessionCacheFile(ref, host, deps);
+  if (!deps.existsSync(file)) return { kind: "none" };
+  let parsed: unknown;
+  try {
+    parsed = readJsonFile(file, deps);
+  } catch (err) {
+    return { kind: "malformed", detail: err instanceof Error ? err.message : String(err) };
+  }
+  if (!isSharedFile(parsed) && !isV2File(parsed)) {
+    return { kind: "malformed", detail: "invalid cached session schema" };
+  }
+  const viewerFile = principal ? readViewerFile(ref, host, deps, principal, parsed) : null;
+  if (isSharedFile(parsed)) {
+    const shared = sharedPartOf(parsed, pairedReview(parsed.review, parsed.reviewId));
+    return { kind: "ok", stored: { shared, viewer: viewerFile?.viewer ?? null, v2: false } };
+  }
+  const stored = splitV2File(parsed, principal);
+  // After a downgrade and an upgrade, a v3 viewer file older than the v2
+  // file that replaced the shared file predates it, and the v2 file's own
+  // viewer part is the newer one.
+  const viewerFileIsCurrent =
+    viewerFile !== null && Date.parse(viewerFile.cachedAt) >= Date.parse(parsed.cachedAt);
+  return {
+    kind: "ok",
+    stored: { ...stored, viewer: viewerFileIsCurrent ? viewerFile.viewer : stored.viewer },
+  };
+};
+
+/** A payload is composed only from two parts split from the same payload. */
+const composeStoredReview = ({ shared, viewer }: StoredSession): ReviewPayload | undefined =>
+  viewer?.review !== undefined &&
+  shared.review !== undefined &&
+  viewer.reviewId !== undefined &&
+  viewer.reviewId === shared.reviewId
+    ? composeReviewPayload(shared.review, viewer.review)
+    : undefined;
+
+const writeFileAtomic = (
+  file: string,
+  payload: CachedSharedFile | CachedViewerFile,
   host: string,
   deps: SessionWriterDeps,
   context: SessionWriteContext,
@@ -225,7 +489,6 @@ const writeCacheFileAtomicWithResult = (
   let temp: string | null = null;
   try {
     deps.mkdirSync(sessionCacheDir(host, deps), { recursive: true });
-    const file = sessionCacheFile(ref, host, deps);
     temp = `${file}.${randomUUID()}.tmp`;
     deps.writeFileSync(temp, JSON.stringify(payload, null, 2));
 
@@ -247,6 +510,60 @@ const writeCacheFileAtomicWithResult = (
     }
     return { outcome: "disk-failed", error };
   }
+};
+
+const writeSharedFile = (
+  ref: PrRef,
+  shared: SharedPart,
+  host: string,
+  deps: SessionWriterDeps,
+  context: SessionWriteContext,
+): SessionWriteResult =>
+  writeFileAtomic(
+    sessionCacheFile(ref, host, deps),
+    { version: CACHE_VERSION, cachedAt: new Date().toISOString(), ...shared },
+    host,
+    deps,
+    context,
+  );
+
+const writeViewerFile = (
+  ref: PrRef,
+  viewer: ViewerPart,
+  host: string,
+  deps: SessionWriterDeps,
+  context: SessionWriteContext,
+): SessionWriteResult =>
+  writeFileAtomic(
+    sessionViewerFile(ref, host, viewer.principal.userId, deps),
+    { version: CACHE_VERSION, cachedAt: new Date().toISOString(), ...viewer },
+    host,
+    deps,
+    context,
+  );
+
+/**
+ * Writes the principal's viewer file, then the shared file. With no viewer
+ * part to write (viewerStale, or no principal) only the shared file is
+ * written — it holds no viewer data — and a refused viewer part reads as
+ * `stale-aborted`.
+ */
+const writeStored = (
+  ref: PrRef,
+  shared: SharedPart,
+  viewer: ViewerPart | "refused" | "none",
+  host: string,
+  deps: SessionWriterDeps,
+  context: SessionWriteContext,
+): SessionWriteResult => {
+  if (typeof viewer === "object") {
+    const viewerResult = writeViewerFile(ref, viewer, host, deps, context);
+    if (viewerResult.outcome !== "written") return viewerResult;
+  }
+  const sharedResult = writeSharedFile(ref, shared, host, deps, context);
+  return viewer === "refused" && sharedResult.outcome === "written"
+    ? { outcome: "stale-aborted" }
+    : sharedResult;
 };
 
 /**
@@ -286,6 +603,8 @@ export const persistSnapshotId = (
  * Loads a cached session from disk if valid and intact.
  * Validates that the local clone directory still exists, origin matches, and
  * both base and head commits are resolvable in the local repository.
+ * Viewer fields come only from the current principal's viewer file; without
+ * one the session restores `viewerStale` with none of them.
  */
 export const loadSession = async (
   ref: PrRef,
@@ -294,33 +613,17 @@ export const loadSession = async (
   deps: SessionCacheDeps,
 ): Promise<SessionLoadResult> => {
   const host = account.host().host;
-  const file = sessionCacheFile(ref, host, deps);
-  if (!deps.existsSync(file)) {
-    return { outcome: "no-file" };
-  }
-
-  let data: CachedSessionPayload;
-  try {
-    const raw = deps.readFileSync(file, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (!isCachedSessionPayload(parsed)) {
-      return {
-        outcome: "unrestorable",
-        reason: "malformed",
-        detail: "invalid cached session schema",
-      };
-    }
-    data = parsed;
-  } catch (err) {
-    return {
-      outcome: "unrestorable",
-      reason: "malformed",
-      detail: err instanceof Error ? err.message : String(err),
-    };
-  }
-
   const curState = account.state();
   const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+
+  const read = readStored(ref, host, deps, curPrincipal);
+  if (read.kind === "none") {
+    return { outcome: "no-file" };
+  }
+  if (read.kind === "malformed") {
+    return { outcome: "unrestorable", reason: "malformed", detail: read.detail };
+  }
+  const { shared: data, viewer } = read.stored;
 
   const { dir, head, base, repo } = data;
   if (!deps.existsSync(dir)) {
@@ -368,25 +671,6 @@ export const loadSession = async (
     ? new Map(data.commitChecks)
     : undefined;
 
-  // Cross-principal restore (structured principal) or legacy restore:
-  // - Cross-principal: If data.principal is present, it must match curPrincipal ({ host, userId }).
-  // - Legacy: If data.principal is absent, data.viewerLogin must match curPrincipal.login.
-  const isLegacy = data.principal === undefined;
-  const keepLegacyViewerFields =
-    isLegacy &&
-    curPrincipal !== null &&
-    data.viewerLogin != null &&
-    data.viewerLogin.toLowerCase() === curPrincipal.login.toLowerCase();
-
-  const matchingStructuredPrincipal =
-    !isLegacy &&
-    curPrincipal !== null &&
-    data.principal !== undefined &&
-    data.principal.host === curPrincipal.host &&
-    data.principal.userId === curPrincipal.userId;
-
-  const dropViewerFields = isLegacy ? !keepLegacyViewerFields : !matchingStructuredPrincipal;
-
   const snapshotId =
     typeof data.snapshotId === "string"
       ? data.snapshotId
@@ -411,16 +695,12 @@ export const loadSession = async (
     clone,
     owner,
     account: owner.account,
-    ...(!dropViewerFields && curPrincipal ? { principal: curPrincipal } : {}),
-    ...(!dropViewerFields && data.viewerLogin !== undefined
-      ? { viewerLogin: data.viewerLogin ?? undefined }
-      : {}),
-    ...(!dropViewerFields && data.lastReview !== undefined ? { lastReview: data.lastReview } : {}),
-    ...(!dropViewerFields && data.reviewCommits !== undefined
-      ? { reviewCommits: data.reviewCommits }
-      : {}),
-    ...(!dropViewerFields && data.reviewCommitsBefore !== undefined
-      ? { reviewCommitsBefore: data.reviewCommitsBefore }
+    ...(viewer && curPrincipal ? { principal: curPrincipal } : {}),
+    ...(viewer?.viewerLogin !== undefined ? { viewerLogin: viewer.viewerLogin ?? undefined } : {}),
+    ...(viewer?.lastReview !== undefined ? { lastReview: viewer.lastReview } : {}),
+    ...(viewer?.reviewCommits !== undefined ? { reviewCommits: viewer.reviewCommits } : {}),
+    ...(viewer?.reviewCommitsBefore !== undefined
+      ? { reviewCommitsBefore: viewer.reviewCommitsBefore }
       : {}),
     ...(commitChecks ? { commitChecks } : {}),
   };
@@ -429,16 +709,19 @@ export const loadSession = async (
     throw new Error("invariant: session.owner.account === session.account");
   }
 
+  const reviewPayload = composeStoredReview(read.stored);
+
   return {
     outcome: "restored",
     session,
-    ...(!dropViewerFields && data.reviewPayload ? { reviewPayload: data.reviewPayload } : {}),
-    viewerStale: dropViewerFields,
+    ...(reviewPayload ? { reviewPayload } : {}),
+    viewerStale: viewer === null,
   };
 };
 /**
  * Writes or updates the session cache on disk, preserving any previously saved
- * review payload if not explicitly replaced.
+ * review payload if not explicitly replaced. The shared file is written even
+ * while `viewerStale` (it holds no viewer data); the viewer file is not.
  */
 export const saveSession = (
   ref: PrRef,
@@ -448,75 +731,80 @@ export const saveSession = (
   deps: SessionWriterDeps,
   context: SessionWriteContext,
 ): SessionWriteResult => {
-  // 1. The Stale-Viewer Invariant
-  if (context.viewerStale) {
-    return { outcome: "stale-aborted" };
-  }
-
   // Pre-write fence on generation
   if (deps.account.generation() !== context.generation) {
     return { outcome: "stale-aborted" };
   }
 
   const normHost = normalizeHost(host);
-  const existing = readCacheFileRaw(ref, normHost, deps);
+  const read = readStored(ref, normHost, deps, context.principal);
+  const existing = read.kind === "ok" ? read.stored : null;
   const commitChecks: [string, StatusCheckRollupItem[] | null][] | undefined = session.commitChecks
     ? [...session.commitChecks.entries()]
-    : existing?.commitChecks;
+    : existing?.shared.commitChecks;
 
-  const principal = context.principal
-    ? { host: context.principal.host, userId: context.principal.userId }
-    : undefined;
+  const layers = reviewPayload ? splitReviewPayload(reviewPayload) : null;
+  const reviewId = layers ? randomUUID() : undefined;
 
-  // Never copy previous file's reviewPayload if existing was for another principal or stale
-  const samePrincipalAsExisting =
-    existing?.principal &&
-    context.principal &&
-    existing.principal.host === context.principal.host &&
-    existing.principal.userId === context.principal.userId;
-
-  const effectiveReviewPayload = reviewPayload
-    ? reviewPayload
-    : samePrincipalAsExisting && existing?.reviewPayload
-      ? existing.reviewPayload
-      : undefined;
-
-  const payload: CachedSessionPayload = {
-    version: CACHE_VERSION,
-    cachedAt: new Date().toISOString(),
+  const shared: SharedPart = {
     snapshotId: session.snapshotId,
-    ...(principal ? { principal } : {}),
     repo: session.repo,
     pr: session.pr,
     head: session.head,
     base: session.base,
     dir: session.dir,
     ...(session.clone ? { clone: session.clone } : {}),
+    ...(commitChecks ? { commitChecks } : {}),
+    ...(layers
+      ? pairedReview(layers.shared, reviewId)
+      : pairedReview(existing?.shared.review, existing?.shared.reviewId)),
+  };
+
+  // The Stale-Viewer Invariant: no viewer data is written while viewerStale.
+  if (context.viewerStale) {
+    return writeStored(ref, shared, "refused", normHost, deps, context);
+  }
+  if (!context.principal) {
+    return writeStored(ref, shared, "none", normHost, deps, context);
+  }
+
+  const viewer: ViewerPart = {
+    principal: { host: context.principal.host, userId: context.principal.userId },
+    head: session.head,
+    base: session.base,
     ...(session.viewerLogin !== undefined ? { viewerLogin: session.viewerLogin } : {}),
     ...(session.lastReview !== undefined ? { lastReview: session.lastReview } : {}),
     ...(session.reviewCommits !== undefined ? { reviewCommits: session.reviewCommits } : {}),
     ...(session.reviewCommitsBefore !== undefined
       ? { reviewCommitsBefore: session.reviewCommitsBefore }
       : {}),
-    ...(commitChecks ? { commitChecks } : {}),
-    ...(effectiveReviewPayload ? { reviewPayload: effectiveReviewPayload } : {}),
+    // The principal's previous review part is kept only while still paired.
+    ...(layers
+      ? pairedReview(layers.viewer, reviewId)
+      : pairedReview(existing?.viewer?.review, existing?.viewer?.reviewId)),
   };
 
-  return writeCacheFileAtomicWithResult(ref, payload, normHost, deps, context);
+  return writeStored(ref, shared, viewer, normHost, deps, context);
 };
 
-/** Loads only the cached review payload from disk, if present. */
+/**
+ * Loads only the cached review payload from disk, if present: the shared
+ * review composed with `principal`'s viewer review split from the same
+ * payload, read under the same rules as `loadSession` (the viewer file must
+ * record that principal and the shared file's head and base).
+ */
 export const loadReviewPayload = (
   ref: PrRef,
+  principal: ReadingPrincipal,
   hostOrDeps?: string | SessionFileOps,
   explicitDeps?: SessionFileOps,
 ): ReviewPayload | null => {
   const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
-  const data = readCacheFileRaw(ref, host, deps);
-  return data?.reviewPayload ?? null;
+  const read = readStored(ref, host, deps, principal);
+  return read.kind === "ok" ? (composeStoredReview(read.stored) ?? null) : null;
 };
 
-/** Updates or records the review payload inside the cached session file. */
+/** Updates or records the review payload: its shared part and the principal's viewer part. */
 export const saveReviewPayload = (
   ref: PrRef,
   reviewPayload: ReviewPayload,
@@ -524,30 +812,37 @@ export const saveReviewPayload = (
   deps: SessionWriterDeps,
   context: SessionWriteContext,
 ): SessionWriteResult => {
-  if (context.viewerStale) {
-    return { outcome: "stale-aborted" };
-  }
   if (deps.account.generation() !== context.generation) {
     return { outcome: "stale-aborted" };
   }
   const normHost = normalizeHost(host);
-  const existing = readCacheFileRaw(ref, normHost, deps);
-  if (!existing) return { outcome: "stale-aborted" };
+  const read = readStored(ref, normHost, deps, context.principal);
+  if (read.kind !== "ok") return { outcome: "stale-aborted" };
+  const { shared, viewer } = read.stored;
 
-  if (existing.principal && context.principal) {
-    if (
-      existing.principal.host !== context.principal.host ||
-      existing.principal.userId !== context.principal.userId
-    ) {
-      return { outcome: "stale-aborted" };
-    }
+  const layers = splitReviewPayload(reviewPayload);
+  const reviewId = randomUUID();
+  const nextShared: SharedPart = { ...shared, review: layers.shared, reviewId };
+
+  // No viewer data while viewerStale, nor into a viewer part never stored
+  // for this principal (the session file belonged to someone else).
+  if (context.viewerStale) {
+    return writeStored(ref, nextShared, "refused", normHost, deps, context);
   }
-
-  existing.reviewPayload = reviewPayload;
-  return writeCacheFileAtomicWithResult(ref, existing, normHost, deps, context);
+  if (!context.principal) {
+    return writeStored(ref, nextShared, "none", normHost, deps, context);
+  }
+  if (!viewer) {
+    return writeStored(ref, nextShared, "refused", normHost, deps, context);
+  }
+  const nextViewer: ViewerPart = { ...viewer, review: layers.viewer, reviewId };
+  return writeStored(ref, nextShared, nextViewer, normHost, deps, context);
 };
 
-/** Clears the cached review payload, forcing the next review read to fetch fresh from GitHub. */
+/**
+ * Clears the principal's cached viewer review, forcing the next review read
+ * to fetch fresh from GitHub; the shared review stays.
+ */
 export const invalidateReviewPayload = (
   ref: PrRef,
   host: string,
@@ -561,35 +856,32 @@ export const invalidateReviewPayload = (
     return { outcome: "stale-aborted" };
   }
   const normHost = normalizeHost(host);
-  const existing = readCacheFileRaw(ref, normHost, deps);
-  if (!existing || existing.reviewPayload === undefined) return { outcome: "written" };
+  const read = readStored(ref, normHost, deps, context.principal);
+  if (read.kind !== "ok") return { outcome: "written" };
+  const { shared, viewer, v2 } = read.stored;
+  if (!viewer || viewer.review === undefined) return { outcome: "written" };
 
-  if (existing.principal && context.principal) {
-    if (
-      existing.principal.host !== context.principal.host ||
-      existing.principal.userId !== context.principal.userId
-    ) {
-      return { outcome: "stale-aborted" };
-    }
-  }
-
-  delete existing.reviewPayload;
-  return writeCacheFileAtomicWithResult(ref, existing, normHost, deps, context);
+  const { review: _review, reviewId: _reviewId, ...rest } = viewer;
+  const viewerResult = writeViewerFile(ref, rest, normHost, deps, context);
+  // A v2 file still holds the payload; replacing it keeps the clear.
+  if (viewerResult.outcome !== "written" || !v2) return viewerResult;
+  return writeSharedFile(ref, shared, normHost, deps, context);
 };
 
-/** Completely removes the session cache file for a PR (e.g. when clone was evicted). */
+/** Removes a PR's shared file and every viewer file (e.g. when clone was evicted). */
 export const deleteSession = (
   ref: PrRef,
   hostOrDeps?: string | SessionFileOps,
   explicitDeps?: SessionFileOps,
 ): void => {
   const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
-  const file = sessionCacheFile(ref, host, deps);
-  try {
-    if (deps.existsSync(file)) {
-      deps.unlinkSync(file);
+  for (const file of [sessionCacheFile(ref, host, deps), ...viewerFilesOf(ref, host, deps)]) {
+    try {
+      if (deps.existsSync(file)) {
+        deps.unlinkSync(file);
+      }
+    } catch {
+      // Ignore deletion errors
     }
-  } catch {
-    // Ignore deletion errors
   }
 };
