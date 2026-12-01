@@ -131,7 +131,12 @@ void test("userProfile route serves a cached profile across an account change", 
   assert.equal(res1.status, 200);
   const user1 = await json<{ name: string }>(res1);
   assert.equal(user1.name, "User 1");
-  const requestsAfterFirst = gh.requests().length;
+  // Profile reads only: with two identities after the switch, the reach refresh of the new
+  // live identity (PR 4c) reads too.
+  const profileReads = (): number =>
+    gh.requests().filter((r) => JSON.stringify(r).includes("query($login:String!)")).length;
+  const requestsAfterFirst = profileReads();
+  assert.equal(requestsAfterFirst, 1, "the first request read the profile");
 
   await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
@@ -141,7 +146,7 @@ void test("userProfile route serves a cached profile across an account change", 
   assert.equal(res2.status, 200);
   const user2 = await json<{ name: string }>(res2);
   assert.equal(user2.name, "User 1", "spec §5: a public profile is served across the switch");
-  assert.equal(gh.requests().length, requestsAfterFirst, "the loader ran once");
+  assert.equal(profileReads(), requestsAfterFirst, "the loader ran once");
 });
 
 void test("userProfile: a signed-out answer is not served after sign-in", async (t) => {

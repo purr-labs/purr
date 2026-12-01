@@ -161,6 +161,123 @@ describe("Error rendering on web error surfaces", () => {
     }
   });
 
+  it("PR error view renders Authorize then a default-variant Open as for a needs-authorizing candidate, with no Check again", async () => {
+    const uninstall = installPrScope();
+    try {
+      renderAppWithError(
+        404,
+        {
+          code: "not-found-or-inaccessible",
+          login: "octocat",
+          message: "doesn't exist, or @octocat can't see it",
+          error: "doesn't exist, or @octocat can't see it",
+        },
+        {
+          userId: "u-octo",
+          login: "octocat",
+          revision: "rev-octo",
+          notice: null,
+          choices: [
+            { userId: "u-hubot", login: "hubot" },
+            { userId: "u-mona", login: "mona" },
+          ],
+          needsAuthorising: [
+            {
+              userId: "u-mona",
+              login: "mona",
+              org: "octo",
+              url: "https://github.com/orgs/octo/sso",
+            },
+          ],
+        },
+      );
+
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-open-as]");
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      // Open as @hubot (primary) · Authorize @mona · Open as @mona · Try again.
+      expect(
+        Array.from(row.children).map((el) => [
+          el.getAttribute("title") ?? el.textContent,
+          el.getAttribute("data-variant") ?? el.tagName.toLowerCase(),
+        ]),
+      ).toEqual([
+        ["Open as @hubot", "primary"],
+        ["Authorize @mona for octo on GitHub", "a"],
+        ["Open as @mona", "default"],
+        ["Try again", "default"],
+      ]);
+      expect(within(row).getByRole("link", { name: "Authorize @mona" }).getAttribute("href")).toBe(
+        "https://github.com/orgs/octo/sso",
+      );
+      expect(screen.queryByRole("button", { name: /Check again/ })).toBeNull();
+      expect(document.querySelector("[data-open-as-needs-authorising]")?.textContent).toBe(
+        " @mona needs single sign-on authorization for octo.",
+      );
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("the SAML error view does not repeat the tab identity's own Authorize; another candidate's stays", async () => {
+    const uninstall = installPrScope();
+    try {
+      renderAppWithError(
+        403,
+        {
+          code: "sso-required",
+          url: "https://github.com/orgs/octo/sso",
+          org: "octo",
+          message: "Authorize purr for octo's single sign-on.",
+          error: "Authorize purr for octo's single sign-on.",
+        },
+        {
+          userId: "u-octo",
+          login: "octocat",
+          revision: "rev-octo",
+          notice: null,
+          choices: [
+            { userId: "u-hubot", login: "hubot" },
+            { userId: "u-mona", login: "mona" },
+          ],
+          needsAuthorising: [
+            {
+              userId: "u-octo",
+              login: "octocat",
+              org: "octo",
+              url: "https://github.com/orgs/octo/sso",
+            },
+            {
+              userId: "u-mona",
+              login: "mona",
+              org: "octo",
+              url: "https://github.com/orgs/octo/sso",
+            },
+          ],
+        },
+      );
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Open as @hubot" })).toBeDefined();
+      });
+      expect(
+        screen.getByRole("link", { name: "Authorize purr for octo's single sign-on." }),
+      ).toBeDefined();
+      expect(screen.queryByRole("link", { name: "Authorize @octocat" })).toBeNull();
+      expect(screen.getByRole("link", { name: "Authorize @mona" })).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: "Open as @mona" }).getAttribute("data-variant"),
+      ).toBe("default");
+      const sentence = document.querySelector("[data-open-as-needs-authorising]")?.textContent;
+      expect(sentence).toBe(" @mona needs single sign-on authorization for octo.");
+      expect(screen.queryByRole("button", { name: /Check again/ })).toBeNull();
+    } finally {
+      uninstall();
+    }
+  });
+
   it("PR open renders not-found-or-inaccessible copy without login when no login is known", async () => {
     renderAppWithError(404, {
       code: "not-found-or-inaccessible",

@@ -29,16 +29,21 @@ import {
 export type GitHubBucket = string;
 
 /**
- * Points to keep in reserve. A gated caller is refused while spending would dip
- * below this, so interactive work (session builds, review mutations, polling)
- * still has room after a search-happy typing session — ~40 session builds'
- * worth of headroom out of 5000.
+ * Points to keep in reserve per bucket. A gated caller is refused while spending
+ * would dip below this, so interactive work (session builds, review mutations,
+ * polling, user searches) still has room:
+ *
+ *  - `graphql: 200` — ~40 session builds' worth of headroom out of 5000;
+ *  - `core: 100` — keeps REST headroom out of 5000 while background reach pages run;
+ *  - `search: 5` — keeps search headroom out of 30/min while routing checks past
+ *    repo involvement.
  *
  * SCOPE OF THE ACCOUNTING, precisely: every purr GraphQL call that goes through
  * the shared helpers reports here — `withRateLimit` in src/github.ts appends the
  * selection to each query document, so session builds, thread and timeline
  * reads, the viewer lookup and PR search all keep `remaining` current, and any
- * of their failures closes the bucket for the others.
+ * of their failures closes the bucket for the others. REST `core` and `search`
+ * calls report via `x-ratelimit-*` headers.
  *
  * The one gap left is deliberate: `rateLimit` is a field on `Query`, so a
  * MUTATION document cannot select it. A review mutation's spend is therefore
@@ -47,13 +52,15 @@ export type GitHubBucket = string;
  * ledger — which is all the gate needs, since GitHub's own number is
  * authoritative and arrives with every query.
  */
-const RESERVE: Record<string, number> = { graphql: 200 };
+const RESERVE: Record<string, number> = { graphql: 200, core: 100, search: 5 };
 
 /** What GitHub reported about a bucket, in-band or via `rate_limit` endpoint. */
 export interface RateLimitReport {
   remaining: number;
   /** ISO 8601 — when the bucket's window resets. */
   resetAt: string;
+  /** Window size (`x-ratelimit-limit`), when known; caps `RESERVE` on low-limit hosts. */
+  limit?: number;
 }
 
 /** A stderr classified as a rate limit rather than a real failure. */
@@ -179,6 +186,7 @@ export interface GitHubBudgetDeps {
 
 interface BucketState {
   remaining: number | null;
+  limit: number | null;
   resetAt: string | null;
   exhaustedUntil: number | null;
 }
@@ -199,10 +207,20 @@ export function createGitHubBudget({
   const getBucket = (bucket: string): BucketState => {
     let state = buckets.get(bucket);
     if (!state) {
-      state = { remaining: null, resetAt: null, exhaustedUntil: null };
+      state = { remaining: null, limit: null, resetAt: null, exhaustedUntil: null };
       buckets.set(bucket, state);
     }
     return state;
+  };
+
+  /**
+   * Effective reserve floor for `bucket`: `min(RESERVE[bucket], floor(limit / 2))` once GitHub
+   * reports a positive `x-ratelimit-limit`, so a low-limit host (`limit <= 100` on `core`) never
+   * refuses every `reserveFor("core")` forever while still keeping half its window for foreground work.
+   */
+  const effectiveReserve = (bucket: string, state: BucketState): number => {
+    const floor = RESERVE[bucket] ?? 0;
+    return state.limit !== null ? Math.min(floor, Math.floor(state.limit / 2)) : floor;
   };
 
   // Seed legacy default bucket
@@ -246,7 +264,10 @@ export function createGitHubBudget({
       const state = getBucket(bucket);
       state.remaining = report.remaining;
       state.resetAt = report.resetAt;
-      const reserve = RESERVE[bucket] ?? 0;
+      if (typeof report.limit === "number" && report.limit > 0) {
+        state.limit = report.limit;
+      }
+      const reserve = effectiveReserve(bucket, state);
       if (report.remaining > reserve) state.exhaustedUntil = null;
     },
 
@@ -278,7 +299,7 @@ export function createGitHubBudget({
         };
       }
 
-      const reserve = RESERVE[bucket] ?? 0;
+      const reserve = effectiveReserve(bucket, state);
       if (state.remaining !== null && state.remaining - points < reserve) {
         return {
           ok: false,
@@ -356,7 +377,15 @@ export function createGitHubBudget({
       const bucketName = resourceHeader || resource || "core";
 
       const remainingHeader = getHeader("x-ratelimit-remaining");
+      const limitHeader = getHeader("x-ratelimit-limit");
       const resetHeader = getHeader("x-ratelimit-reset");
+
+      if (limitHeader !== null) {
+        const limit = Number.parseInt(limitHeader, 10);
+        if (!Number.isNaN(limit) && limit > 0) {
+          getBucket(bucketName).limit = limit;
+        }
+      }
 
       if (remainingHeader !== null) {
         const remaining = Number.parseInt(remainingHeader, 10);
@@ -377,7 +406,7 @@ export function createGitHubBudget({
             state.resetAt = resetAtIso;
           }
 
-          const reserve = RESERVE[bucketName] ?? 0;
+          const reserve = effectiveReserve(bucketName, state);
           if (remaining === 0) {
             state.exhaustedUntil = resetAtMs ?? now() + SECONDARY_BACKOFF_MS;
             if (state.resetAt === null) {

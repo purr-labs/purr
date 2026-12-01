@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useAccountRevision } from "./account.ts";
 import {
   useMutation,
@@ -10,7 +10,7 @@ import {
 import type { AuthPayload, GhAccountsPayload, PrRefPayload } from "@purr/api-types";
 import { api, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
-import { useActing } from "./acting.ts";
+import { rereadActing, useActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { authKey, ghAccountsKey } from "./keys.ts";
 
@@ -95,6 +95,57 @@ export function useAuthMutation<T>(
   });
   return { ...mutation, mutateAsync: () => mutation.mutateAsync(getAccountRevision()) };
 }
+
+/**
+ * "Check again" for an identity's needs-authorising orgs (spec §7): asks the
+ * server to re-read the identity's reach now (`POST
+ * /api/auth/identities/reach-refresh`, the one explicit click that may build
+ * a credential), then reads the auth answer and every acting answer again,
+ * whose `needsAuthorising` follow the same snapshot. Its own lane, not the
+ * auth writes' scope: a check can take up to the server's refresh deadline,
+ * and sign-in, Use and Disconnect must not wait behind it. `refresh`
+ * resolves whether the check landed, after the re-reads, so a view asks the
+ * re-read answers whether an org still needs authorizing; `clearResult`
+ * forgets the last error once a view has reported it. Only used by the
+ * multi-identity chunk: with one identity nothing needs authorizing.
+ */
+export const useRefreshIdentityReach = (): {
+  refresh: (userId: string) => Promise<boolean>;
+  busyUserId: string | null;
+  error: string | null;
+  clearResult: () => void;
+} => {
+  const client = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const mutation = useMutation({
+    mutationKey: ["identity-reach", "refresh"],
+    mutationFn: (userId: string) =>
+      post<AuthPayload>("/api/auth/identities/reach-refresh", { userId }),
+    onSuccess: () =>
+      Promise.all([client.invalidateQueries({ queryKey: authKey() }), rereadActing()]),
+  });
+  const refresh = async (userId: string): Promise<boolean> => {
+    setError(null);
+    try {
+      await mutation.mutateAsync(userId);
+      return true;
+    } catch (err) {
+      // An answer for an account that has since changed: nothing to show.
+      if (!(err instanceof DiscardedResponseError)) {
+        setError(err instanceof Error ? err.message : "Couldn't check again");
+      }
+      return false;
+    }
+  };
+  // Stable, so a view's effect that reports the error runs once per error.
+  const clearResult = useCallback(() => setError(null), []);
+  return {
+    refresh,
+    busyUserId: mutation.isPending ? (mutation.variables ?? null) : null,
+    error,
+    clearResult,
+  };
+};
 
 export function useKeychainRetry(opts?: { onSuccess?: () => void }) {
   const [error, setError] = useState<string | null>(null);

@@ -14,10 +14,27 @@ import {
   answerRoutingAs,
   answerRoutingByDefault,
   permissionAnswer,
+  routingAnswer,
 } from "./helpers/multiAccountServer.ts";
+import { createInMemorySettingsStore, type StoredIdentity } from "../src/account/settings.ts";
 import { createInMemoryIdentityChoices, type IdentityChoices } from "../src/identityChoices.ts";
-import type { IdentityContexts } from "../src/identityContexts.ts";
-import { createRouter, ROUTING_READ_TIMEOUT_MS, type RouteResult } from "../src/routing.ts";
+import type { IdentityContext, IdentityContexts } from "../src/identityContexts.ts";
+import {
+  createInMemoryIdentityReach,
+  type IdentityReachStore,
+  type ReachSnapshot,
+} from "../src/reach.ts";
+import {
+  createReachController,
+  SURPRISE_COOLDOWN_MS,
+  type SurpriseEvent,
+} from "../src/reachController.ts";
+import {
+  createRouter,
+  REPO_INVOLVEMENT_TIMEOUT_MS,
+  ROUTING_READ_TIMEOUT_MS,
+  type RouteResult,
+} from "../src/routing.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 const mona = { login: "mona", userId: "U_mona" };
@@ -533,4 +550,696 @@ void test("excluded identities are not candidates", async (t) => {
     guess: null,
     notFound: false,
   });
+});
+
+// --- PR 4c: reach (teams, past repo involvement, hard-observed vs inferred reach) ---
+
+const HOUR = 60 * 60 * 1_000;
+const DAY = 24 * HOUR;
+const NOW = Date.parse("2026-11-23T12:00:00.000Z");
+const REPO = "octo/smoke";
+const CRED: Readonly<Record<string, string>> = {
+  U_octocat: "2026-11-01T00:00:00.000Z-o",
+  U_hubot: "2026-11-01T00:00:00.000Z-h",
+  U_mona: "2026-11-01T00:00:00.000Z-m",
+};
+
+/** Logins of the repo-involvement searches sent so far, in order. */
+const searches = (gh: FakeGitHub): string[] =>
+  gh
+    .requests()
+    .filter((r) => r.path === "/search/issues")
+    .map((r) => r.login ?? "(unverified)");
+
+const searchAnswer = (count: number): string => JSON.stringify({ total_count: count });
+
+const UNSEARCHABLE = {
+  status: 422,
+  body: { message: "Validation Failed", errors: [{ resource: "Search", code: "invalid" }] },
+};
+
+/** A reach snapshot of `userId`, refreshed `ago` before NOW with its stored credentialAt. */
+const snapshotOf = (
+  userId: string,
+  ago: number,
+  over: Partial<Omit<ReachSnapshot, "refreshedAt">> = {},
+): Omit<ReachSnapshot, "refreshedAt"> & { refreshedAt: string } => ({
+  refreshedAt: new Date(NOW - ago).toISOString(),
+  credentialAt: CRED[userId] ?? null,
+  complete: { orgs: true, repos: true, teams: true },
+  orgs: [],
+  repos: [],
+  privateRepos: [],
+  teams: [],
+  needsAuthorising: [],
+  ...over,
+});
+
+/** The stored user a context serves (octocat is the default). */
+const userOf = (ctx: IdentityContext): string =>
+  ctx.kind === "default" ? "U_octocat" : ctx.kind.pinned;
+
+/**
+ * As `setup`, with every identity stored with its `CRED` credentialAt, a persisted reach store
+ * (`seed` fills it) and a clock at NOW. The router reads that store and reports its surprises
+ * and cleared SAML orgs.
+ */
+const setupReach = async (
+  t: TestContext,
+  options: {
+    others?: { login: string; userId: string }[];
+    live?: string[];
+    seed?: (reach: IdentityReachStore) => void;
+  } = {},
+) => {
+  const others = options.others ?? [hubot];
+  const settings = createInMemorySettingsStore({
+    mode: { source: "gh" },
+    activeUserId: "U_octocat",
+    identities: [{ login: "octocat", userId: "U_octocat" }, ...others].map((i): StoredIdentity => ({
+      userId: i.userId,
+      login: i.login,
+      ghAccount: i.login,
+      source: "gh",
+      confirmed: true,
+      addedAt: new Date(0).toISOString(),
+      ...(CRED[i.userId] === undefined ? {} : { credentialAt: CRED[i.userId] }),
+    })),
+  });
+  const gh = fakeGitHub(t, { others, settings });
+  const s = await setup(t, { gh, live: options.live });
+  const reach = createInMemoryIdentityReach();
+  options.seed?.(reach);
+  const clock = { now: NOW };
+  const surprises: { userId: string; event: SurpriseEvent }[] = [];
+  const cleared: string[] = [];
+  const router = () =>
+    createRouter({
+      contexts: gh.identities,
+      choices: () => s.choices,
+      reach: () => reach,
+      now: () => clock.now,
+      onSurprise: (ctx, event) => surprises.push({ userId: userOf(ctx), event }),
+      onClearedSso: (owner) => cleared.push(owner),
+    });
+  return { ...s, router, reach, clock, surprises, cleared };
+};
+
+void test("a team review request matches through fresh (<7d) reach teams and outranks author", async (t) => {
+  // hubot is not live; its reach (3 days old: too old to infer from, fresh enough for teams)
+  // says it is in octo/core.
+  const s = await setupReach(t, {
+    seed: (reach) => {
+      reach.setRefreshed(
+        hubot.userId,
+        snapshotOf(hubot.userId, 3 * DAY, { orgs: ["octo"], teams: ["octo/core"] }),
+        NOW - 3 * DAY,
+      );
+    },
+  });
+  answerRoutingAs(s.gh, "octocat", { author: "octocat", teamReviewers: ["octo/core"] });
+
+  const result = await s.router().route(ref, {});
+
+  assert.deepEqual(outcomeOf(result), {
+    userId: hubot.userId,
+    step: 4,
+    guess: null,
+    notFound: false,
+  });
+  assert.deepEqual([...(result?.input.teams.get(hubot.userId) ?? [])], ["octo/core"]);
+  assert.deepEqual(routingReads(s.gh), ["octocat"]);
+
+  // Eight days on, the team membership is too old to count: the author wins.
+  s.clock.now = NOW + 5 * DAY;
+  assert.deepEqual(outcomeOf(await s.router().route(ref, {})), {
+    userId: "U_octocat",
+    step: 4,
+    guess: null,
+    notFound: false,
+  });
+});
+
+/**
+ * hubot's fresh, complete reach does not list the repo, and octocat's fresh reach knows it is
+ * private: hubot is inferred unable to see it.
+ */
+const inferHubotNotVisible = (reach: IdentityReachStore): void => {
+  reach.setRefreshed(
+    "U_octocat",
+    snapshotOf("U_octocat", HOUR, { repos: [REPO], privateRepos: [REPO] }),
+    NOW - HOUR,
+  );
+  reach.setRefreshed(hubot.userId, snapshotOf(hubot.userId, HOUR), NOW - HOUR);
+};
+
+void test("a live inferred-not-visible peer is confirmed by one trial read and the winner binds without a guess", async (t) => {
+  const s = await setupReach(t, { live: [hubot.userId], seed: inferHubotNotVisible });
+  answerRoutingAs(s.gh, "octocat", { author: "someone", visibility: "PRIVATE" });
+  answerRoutingAs(s.gh, "hubot", "not-visible");
+
+  const result = await s.router().route(ref, {});
+
+  // octocat first (hubot is inferred out), then one confirming read as hubot.
+  assert.deepEqual(routingReads(s.gh), ["octocat", "hubot"]);
+  assert.deepEqual(outcomeOf(result), {
+    userId: "U_octocat",
+    step: 7,
+    guess: null,
+    notFound: false,
+  });
+  assert.deepEqual([...(result?.input.reach.notVisible ?? [])], [hubot.userId]);
+  assert.deepEqual(searches(s.gh), [], "nothing else is asked");
+  assert.deepEqual(permissionReads(s.gh), []);
+  // The refusal is reported, then recorded.
+  assert.deepEqual(s.surprises, [
+    { userId: "U_octocat", event: { owner: "octo", repo: REPO } },
+    { userId: hubot.userId, event: { owner: "octo", repo: REPO, accessError: true } },
+  ]);
+  assert.equal(s.reach.hasFreshNotVisibleRepo(hubot.userId, REPO, NOW, CRED[hubot.userId]), true);
+});
+
+void test("a live inferred-not-visible peer whose confirming trial finds the PR returns to the pool", async (t) => {
+  const s = await setupReach(t, { live: [hubot.userId], seed: inferHubotNotVisible });
+  answerRoutingAs(s.gh, "octocat", { author: "someone", visibility: "PRIVATE" });
+  // Access was granted since reach was recorded.
+  answerRoutingAs(s.gh, "hubot", { author: "someone", visibility: "PRIVATE", permission: "WRITE" });
+
+  const result = await s.router().route(ref, {});
+
+  assert.deepEqual(routingReads(s.gh), ["octocat", "hubot"]);
+  // Back in the pool: nobody worked in the repo before, and hubot is the only writer.
+  assert.deepEqual(searches(s.gh).toSorted(), ["hubot", "octocat"]);
+  assert.deepEqual(outcomeOf(result), {
+    userId: hubot.userId,
+    step: 6,
+    guess: "write-access",
+    notFound: false,
+  });
+  assert.deepEqual([...(result?.input.reach.inferredNotVisible ?? [])], []);
+  assert.equal(result?.input.reach.visible.has(hubot.userId), true);
+  // The successful read is recorded: hubot's reach now lists the repo.
+  assert.equal(s.reach.get(hubot.userId)?.repos.includes(REPO), true);
+});
+
+void test("a non-live inferred-not-visible peer leaves a reach guess", async (t) => {
+  const s = await setupReach(t, { seed: inferHubotNotVisible });
+  answerRoutingAs(s.gh, "octocat", { author: "someone", visibility: "PRIVATE" });
+
+  const result = await s.router().route(ref, {});
+
+  assert.deepEqual(routingReads(s.gh), ["octocat"]);
+  assert.deepEqual(outcomeOf(result), {
+    userId: "U_octocat",
+    step: 7,
+    guess: "reach",
+    notFound: false,
+  });
+  assert.deepEqual([...(result?.input.reach.notVisible ?? [])], []);
+  assert.deepEqual([...(result?.input.reach.inferredNotVisible ?? [])], [hubot.userId]);
+
+  // A live peer whose confirming read is refused by its budget is unconfirmed: a guess too.
+  const live = await setupReach(t, { live: [hubot.userId], seed: inferHubotNotVisible });
+  answerRoutingAs(live.gh, "octocat", { author: "someone", visibility: "PRIVATE" });
+  live.gh.identities
+    .contextFor(hubot)
+    .github.budget.markExhausted("graphql", "2100-01-01T00:00:00Z");
+  assert.deepEqual(outcomeOf(await live.router().route(ref, {})), {
+    userId: "U_octocat",
+    step: 7,
+    guess: "reach",
+    notFound: false,
+  });
+  assert.deepEqual(routingReads(live.gh), ["octocat"]);
+});
+
+void test("access granted after a recorded not-visible puts an involved candidate back in the pool to win step 4", async (t) => {
+  // hubot was refused an hour ago (persisted, under 24 hours old).
+  const seed = (reach: IdentityReachStore): void => {
+    reach.noteRepoNotVisible(
+      hubot.userId,
+      REPO,
+      new Date(NOW - HOUR).toISOString(),
+      CRED[hubot.userId],
+    );
+  };
+  for (const live of [[], [hubot.userId]]) {
+    const s = await setupReach(t, { live, seed });
+    answerRoutingAs(s.gh, "octocat", { author: "octocat", requestedReviewers: ["hubot"] });
+
+    const result = await s.router().route(ref, {});
+
+    assert.deepEqual(outcomeOf(result), {
+      userId: hubot.userId,
+      step: 4,
+      guess: null,
+      notFound: false,
+    });
+    // No confirming read: involvement already shows hubot can see the PR.
+    assert.deepEqual(routingReads(s.gh), ["octocat"]);
+    assert.deepEqual([...(result?.input.reach.inferredNotVisible ?? [])], [hubot.userId]);
+  }
+});
+
+void test("when every candidate is inferred not-visible (nobody could see yesterday) trials run as if unseeded", async (t) => {
+  const seed = (reach: IdentityReachStore): void => {
+    for (const userId of ["U_octocat", hubot.userId]) {
+      reach.noteRepoNotVisible(userId, REPO, new Date(NOW - 2 * HOUR).toISOString(), CRED[userId]);
+    }
+  };
+  const s = await setupReach(t, { live: [hubot.userId], seed });
+  // The repo's visibility is not told, so the persisted entries are all routing has.
+  answerRoutingAs(s.gh, "octocat", { author: "someone", visibility: null });
+  answerRoutingAs(s.gh, "hubot", { author: "someone", visibility: null });
+
+  const result = await s.router().route(ref, {});
+
+  // Tried in live order, the default first; nobody is excluded, so both compete.
+  assert.deepEqual(routingReads(s.gh), ["octocat"]);
+  assert.deepEqual([...(result?.input.reach.inferredNotVisible ?? [])], []);
+  assert.deepEqual(searches(s.gh).toSorted(), ["hubot", "octocat"]);
+  assert.deepEqual(permissionReads(s.gh), ["hubot"]);
+  assert.deepEqual(outcomeOf(result), {
+    userId: "U_octocat",
+    step: 8,
+    guess: "default",
+    notFound: false,
+  });
+});
+
+void test("an internal repo in routingRead never infers complete-repos peers not-visible", async (t) => {
+  // octocat's reach (stale) lists the repo as private; hubot's complete reach does not list it.
+  // Only a private repo infers hubot out; the read tells its visibility.
+  const hubotOnly = (reach: IdentityReachStore): void => {
+    reach.setRefreshed(hubot.userId, snapshotOf(hubot.userId, HOUR), NOW - HOUR);
+  };
+  for (const [visibility, seed, expected] of [
+    [
+      "INTERNAL",
+      inferHubotNotVisible,
+      { userId: "U_octocat", step: 8, guess: "default", notFound: false },
+    ],
+    [
+      "PRIVATE",
+      inferHubotNotVisible,
+      { userId: "U_octocat", step: 7, guess: "reach", notFound: false },
+    ],
+    // No reach knew the repo was private; the read says so.
+    ["PRIVATE", hubotOnly, { userId: "U_octocat", step: 7, guess: "reach", notFound: false }],
+  ] as const) {
+    const s = await setupReach(t, { seed });
+    answerRoutingAs(s.gh, "octocat", { author: "someone", visibility });
+
+    const result = await s.router().route(ref, {});
+
+    assert.deepEqual(outcomeOf(result), expected, visibility);
+    assert.deepEqual(
+      [...(result?.input.reach.inferredNotVisible ?? [])],
+      visibility === "INTERNAL" ? [] : [hubot.userId],
+    );
+  }
+});
+
+void test("trials prefer live org members of ref.owner first, and run one fallback member read when a non-member sees a null requestedReviewer", async (t) => {
+  // hubot's fresh reach says it is in octo (and octo/core): it is tried before the default.
+  const fresh = await setupReach(t, {
+    live: [hubot.userId],
+    seed: (reach) => {
+      reach.setRefreshed(
+        hubot.userId,
+        snapshotOf(hubot.userId, HOUR, { orgs: ["octo"], teams: ["octo/core"] }),
+        NOW - HOUR,
+      );
+    },
+  });
+  answerRoutingAs(fresh.gh, "hubot", { author: "someone", teamReviewers: ["octo/core"] });
+  assert.deepEqual(outcomeOf(await fresh.router().route(ref, {})), {
+    userId: hubot.userId,
+    step: 4,
+    guess: null,
+    notFound: false,
+  });
+  assert.deepEqual(routingReads(fresh.gh), ["hubot"]);
+
+  // hubot's and mona's reach is 3 days old: their teams in octo still count, but org
+  // membership is past the inference window, so the default is tried first. It is no member:
+  // the team request reads as null to it, and nobody is a requested reviewer.
+  const memberSeed = (reach: IdentityReachStore): void => {
+    for (const user of [hubot, mona]) {
+      reach.setRefreshed(
+        user.userId,
+        snapshotOf(user.userId, 3 * DAY, { orgs: ["octo"], teams: ["octo/core"] }),
+        NOW - 3 * DAY,
+      );
+    }
+  };
+  const s = await setupReach(t, {
+    others: [hubot, mona],
+    live: [hubot.userId, mona.userId],
+    seed: memberSeed,
+  });
+  answerRoutingAs(s.gh, "octocat", { author: "someone", teamReviewers: [null] });
+  answerRoutingAs(s.gh, "hubot", { author: "someone", teamReviewers: ["octo/core"] });
+  answerRoutingAs(s.gh, "mona", { author: "someone", teamReviewers: ["octo/core"] });
+
+  const result = await s.router().route(ref, {});
+
+  // One fallback read, through the first member: it sees octo/core, which hubot and mona are
+  // both in.
+  assert.deepEqual(routingReads(s.gh), ["octocat", "hubot"]);
+  assert.deepEqual(result?.input.facts?.requestedTeams, ["octo/core"]);
+  assert.deepEqual(outcomeOf(result), {
+    userId: hubot.userId,
+    step: 8,
+    guess: "tied",
+    notFound: false,
+  });
+
+  // A readable reviewer list needs no fallback read.
+  const readable = await setupReach(t, {
+    others: [hubot, mona],
+    live: [hubot.userId, mona.userId],
+    seed: memberSeed,
+  });
+  answerRoutingAs(readable.gh, "octocat", { author: "someone", requestedReviewers: ["octocat"] });
+  assert.deepEqual(outcomeOf(await readable.router().route(ref, {})), {
+    userId: "U_octocat",
+    step: 4,
+    guess: null,
+    notFound: false,
+  });
+  assert.deepEqual(routingReads(readable.gh), ["octocat"]);
+});
+
+void test("past repo involvement runs only when nobody is involved in the PR, bounds each search to 2s, outranks write access without asking permissions, and expires 422 unsearchable after 24h", async (t) => {
+  // Somebody involved: no search.
+  const involved = await setupReach(t, { others: [hubot, mona], live: [hubot.userId] });
+  assert.deepEqual(outcomeOf(await involved.router().route(ref, {})), {
+    userId: "U_octocat",
+    step: 4,
+    guess: null,
+    notFound: false,
+  });
+  assert.deepEqual(searches(involved.gh), []);
+
+  // Nobody involved: every live candidate is searched in parallel; mona's search never
+  // answers and is cut off after 2 seconds; hubot is the only one that worked in the repo and
+  // wins before any write-access read (mona and octocat could write).
+  const s = await setupReach(t, { others: [hubot, mona], live: [hubot.userId, mona.userId] });
+  answerRoutingAs(s.gh, "octocat", { author: "someone", permission: "WRITE" });
+  s.gh.respondAlways("/search/issues", searchAnswer(0), { as: "octocat" });
+  s.gh.respondAlways("/search/issues", searchAnswer(3), { as: "hubot" });
+  s.gh.respondWhenGated("GET /search/issues", searchAnswer(5), { as: "mona" });
+  answerPermissionAs(s.gh, "mona", "WRITE");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const routed = s.router().route(ref, {});
+  for (let i = 0; i < 50 && searches(s.gh).length < 3; i++) await turn();
+  assert.deepEqual(new Set(searches(s.gh)), new Set(["octocat", "hubot", "mona"]));
+  t.mock.timers.tick(REPO_INVOLVEMENT_TIMEOUT_MS - 1);
+  assert.equal(await Promise.race([routed.then(() => "settled"), turn()]), undefined);
+  t.mock.timers.tick(1);
+  const result = await routed;
+
+  assert.deepEqual(outcomeOf(result), {
+    userId: hubot.userId,
+    step: 5,
+    guess: "repo-involvement",
+    notFound: false,
+  });
+  assert.deepEqual(permissionReads(s.gh), []);
+  assert.equal(
+    result?.input.pastInvolvement.has(mona.userId),
+    false,
+    "a cut-off search is unknown",
+  );
+  // The answers are cached in reach: the next route searches nobody.
+  assert.deepEqual(
+    Object.fromEntries(
+      s.reach.pastInvolvementOf([{ userId: "U_octocat" }, hubot, mona], REPO, NOW),
+    ),
+    { U_octocat: false, U_hubot: true },
+  );
+
+  // 422: hubot cannot search the repo. octocat worked in it.
+  const u = await setupReach(t, { live: [hubot.userId] });
+  answerRoutingAs(u.gh, "octocat", { author: "someone" });
+  u.gh.respondAlways("/search/issues", searchAnswer(1), { as: "octocat" });
+  u.gh.respondAlways("/search/issues", UNSEARCHABLE, { as: "hubot" });
+  const expected = { userId: "U_octocat", step: 5, guess: "repo-involvement", notFound: false };
+  assert.deepEqual(outcomeOf(await u.router().route(ref, {})), expected);
+  assert.deepEqual(searches(u.gh).toSorted(), ["hubot", "octocat"]);
+  // 23 hours on, both answers are cached.
+  u.clock.now = NOW + 23 * HOUR;
+  assert.deepEqual(outcomeOf(await u.router().route(ref, {})), expected);
+  assert.equal(searches(u.gh).length, 2);
+  // 25 hours on, "unsearchable" has expired although octocat's "involved" (21 days) has not.
+  u.clock.now = NOW + 25 * HOUR;
+  assert.deepEqual(outcomeOf(await u.router().route(ref, {})), expected);
+  assert.deepEqual(searches(u.gh).slice(2), ["hubot"]);
+});
+
+void test("a successful routing read clears the owner's recorded SAML authorising and reports it", async (t) => {
+  const s = await setupReach(t, {
+    seed: (reach) => {
+      reach.setRefreshed(
+        "U_octocat",
+        snapshotOf("U_octocat", HOUR, { needsAuthorising: [{ id: "7", login: "octo" }] }),
+        NOW - HOUR,
+      );
+    },
+  });
+
+  await s.router().route(ref, {});
+
+  assert.deepEqual(s.cleared, ["octo"]);
+  assert.deepEqual(s.reach.get("U_octocat")?.needsAuthorising, []);
+});
+
+void test("a SAML refusal is reported as a surprise before it is recorded as needs-authorising", async (t) => {
+  const s = await setupReach(t, { live: [hubot.userId] });
+  s.gh.respondAlways(
+    "PurrPullRequestRouting",
+    JSON.stringify({
+      data: { repository: null },
+      errors: [
+        {
+          type: "FORBIDDEN",
+          path: ["repository"],
+          message:
+            "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.",
+        },
+      ],
+    }),
+    { as: "octocat" },
+  );
+  answerRoutingAs(s.gh, "hubot", { author: "someone", requestedReviewers: ["hubot"] });
+  const seenAtSurprise: unknown[] = [];
+  const router = createRouter({
+    contexts: s.gh.identities,
+    choices: () => s.choices,
+    reach: () => s.reach,
+    now: () => NOW,
+    onSurprise: (_ctx, event) => {
+      seenAtSurprise.push([event, s.reach.get("U_octocat")?.needsAuthorising ?? []]);
+    },
+  });
+
+  const result = await router.route(ref, {});
+
+  assert.deepEqual(outcomeOf(result), {
+    userId: hubot.userId,
+    step: 7,
+    guess: null,
+    notFound: false,
+  });
+  assert.deepEqual(seenAtSurprise[0], [
+    { owner: "octo", repo: REPO, accessError: true, saml: true },
+    [],
+  ]);
+  assert.deepEqual(s.reach.get("U_octocat")?.needsAuthorising, [{ login: "octo" }]);
+});
+
+void test("a confirming read keeps the team requests it sees", async (t) => {
+  // hubot is in octo/core (fresh reach) but was refused an hour ago: inferred out, tried last.
+  // octocat (no member) finds the PR as its author; the team request reads as null to it.
+  const s = await setupReach(t, {
+    live: [hubot.userId],
+    seed: (reach) => {
+      reach.setRefreshed(
+        hubot.userId,
+        snapshotOf(hubot.userId, HOUR, { orgs: ["octo"], teams: ["octo/core"] }),
+        NOW - HOUR,
+      );
+      reach.noteRepoNotVisible(
+        hubot.userId,
+        REPO,
+        new Date(NOW - HOUR).toISOString(),
+        CRED[hubot.userId],
+      );
+    },
+  });
+  answerRoutingAs(s.gh, "octocat", { author: "octocat", teamReviewers: [null] });
+  answerRoutingAs(s.gh, "hubot", { author: "octocat", teamReviewers: ["octo/core"] });
+
+  const result = await s.router().route(ref, {});
+
+  // The confirming read as hubot finds the PR and sees octo/core requested: hubot outranks the
+  // author.
+  assert.deepEqual(routingReads(s.gh), ["octocat", "hubot"]);
+  assert.deepEqual(result?.input.facts?.requestedTeams, ["octo/core"]);
+  assert.deepEqual(outcomeOf(result), {
+    userId: hubot.userId,
+    step: 4,
+    guess: null,
+    notFound: false,
+  });
+});
+
+void test("confirming reads stop once the pool is no longer one, and never follow a failed read", async (t) => {
+  // hubot and mona are both inferred out; hubot's confirming read finds the PR, so mona's
+  // exclusion no longer narrows the pool to one: mona is not read.
+  const twoPeers = (reach: IdentityReachStore): void => {
+    reach.setRefreshed(
+      "U_octocat",
+      snapshotOf("U_octocat", HOUR, { repos: [REPO], privateRepos: [REPO] }),
+      NOW - HOUR,
+    );
+    for (const user of [hubot, mona]) {
+      reach.setRefreshed(user.userId, snapshotOf(user.userId, HOUR), NOW - HOUR);
+    }
+  };
+  const s = await setupReach(t, {
+    others: [hubot, mona],
+    live: [hubot.userId, mona.userId],
+    seed: twoPeers,
+  });
+  answerRoutingAs(s.gh, "octocat", { author: "someone", visibility: "PRIVATE" });
+  answerRoutingAs(s.gh, "hubot", { author: "someone", visibility: "PRIVATE" });
+  answerRoutingAs(s.gh, "mona", "not-visible");
+
+  await s.router().route(ref, {});
+
+  assert.deepEqual(routingReads(s.gh), ["octocat", "hubot"]);
+
+  // A confirming read that fails (times out) is the last: mona is not read either, and the
+  // narrowing stays a reach guess.
+  const timedOut = await setupReach(t, {
+    others: [hubot, mona],
+    live: [hubot.userId, mona.userId],
+    seed: twoPeers,
+  });
+  answerRoutingAs(timedOut.gh, "octocat", { author: "someone", visibility: "PRIVATE" });
+  timedOut.gh.respondWhen("query PurrPullRequestRouting(", { reject: "timeout" }, { as: "hubot" });
+  answerRoutingAs(timedOut.gh, "mona", "not-visible");
+  assert.deepEqual(outcomeOf(await timedOut.router().route(ref, {})), {
+    userId: "U_octocat",
+    step: 7,
+    guess: "reach",
+    notFound: false,
+  });
+  assert.deepEqual(routingReads(timedOut.gh), ["octocat", "hubot"]);
+
+  // octocat's read fails (it times out): nothing more is waited on, and with nothing checked
+  // the one inference leaves is an unchecked guess.
+  const failed = await setupReach(t, { live: [hubot.userId], seed: inferHubotNotVisible });
+  failed.gh.respondWhen("query PurrPullRequestRouting(", { reject: "timeout" }, { as: "octocat" });
+  answerRoutingAs(failed.gh, "hubot", "not-visible");
+
+  const result = await failed.router().route(ref, {});
+
+  assert.deepEqual(routingReads(failed.gh), ["octocat"]);
+  assert.deepEqual(outcomeOf(result), {
+    userId: "U_octocat",
+    step: 8,
+    guess: "unchecked",
+    notFound: false,
+  });
+});
+
+void test("a found PR under an owner the finder has not seen starts one reach refresh, and a later PR under that owner none", async (t) => {
+  // Behind the router, the real refresh controller: the order router and controller agree on
+  // (report, then record) is what lets the unseen-owner trigger fire for a found PR.
+  const s = await setupReach(t, {
+    seed: (reach) => {
+      for (const user of ["U_octocat", hubot.userId]) {
+        reach.setRefreshed(user, snapshotOf(user, HOUR, { orgs: ["octo"] }), NOW - HOUR);
+      }
+    },
+  });
+  const controller = createReachController({
+    contexts: s.gh.identities,
+    store: () => s.reach,
+    now: () => s.clock.now,
+  });
+  t.after(() => controller.dispose());
+  const router = createRouter({
+    contexts: s.gh.identities,
+    choices: () => s.choices,
+    reach: () => s.reach,
+    now: () => s.clock.now,
+    onSurprise: (ctx, event) => controller.surprise(ctx, event),
+  });
+  const reachRequests = (): string[] =>
+    s.gh
+      .requests()
+      .filter((r) => r.path.startsWith("/user/") || r.path.startsWith("/organizations/"))
+      .map((r) => `${r.login ?? "(unverified)"} ${r.path}`);
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 30; i++) await turn();
+  };
+  await settle();
+  assert.deepEqual(reachRequests(), [], "both snapshots are fresh");
+
+  // octocat (the default, tried first) finds a PR under neworg, an owner its reach never named.
+  await router.route({ owner: "neworg", repo: "app", number: 2 }, {});
+  await settle();
+  assert.deepEqual(reachRequests(), [
+    "octocat /user/orgs",
+    "octocat /user/teams",
+    "octocat /user/repos",
+  ]);
+  // The refresh listed no neworg repo: neworg is seen because the refresh checked it.
+  assert.ok(!s.reach.get("U_octocat")?.repos.includes("neworg/app"));
+  assert.ok(s.reach.hasSeenOwner("U_octocat", "neworg", s.clock.now), "neworg is checked");
+
+  // Past the cooldown, another PR under neworg starts no refresh.
+  s.clock.now += SURPRISE_COOLDOWN_MS + 1;
+  await router.route({ owner: "neworg", repo: "other", number: 3 }, {});
+  await settle();
+  assert.equal(reachRequests().length, 3);
+});
+
+void test("a read through the default after the active identity changed mid-route is not recorded as the identity routing began with", async (t) => {
+  // hubot, a fresh member of octo, is tried first; its read waits. Meanwhile the default moves
+  // from octocat to mona, so the default's read (tried next) runs as mona.
+  const s = await setupReach(t, {
+    others: [hubot, mona],
+    live: [hubot.userId],
+    seed: (reach) => {
+      reach.setRefreshed("U_octocat", snapshotOf("U_octocat", HOUR), NOW - HOUR);
+      reach.setRefreshed(hubot.userId, snapshotOf(hubot.userId, HOUR, { orgs: ["octo"] }), NOW);
+    },
+  });
+  const gate = s.gh.respondWhenGated(
+    "query PurrPullRequestRouting(",
+    routingAnswer("not-visible"),
+    {
+      as: "hubot",
+    },
+  );
+
+  const routed = s.router().route(ref, {});
+  await gate.reached();
+  await s.gh.account.switchUser("token_mona", { id: mona.userId, login: mona.login });
+  gate.release();
+  await routed;
+
+  assert.deepEqual(routingReads(s.gh), ["hubot", "mona"]);
+  assert.ok(
+    !s.reach.get("U_octocat")?.repos.includes(REPO),
+    "mona's answer is never recorded as octocat's",
+  );
+  // hubot's own generation never moved: its refusal is recorded.
+  assert.ok(s.reach.hasFreshNotVisibleRepo(hubot.userId, REPO, NOW, CRED[hubot.userId]));
 });

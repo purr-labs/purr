@@ -23,6 +23,8 @@ import {
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
+import { authQuery } from "../queries/auth.ts";
+import { setAccountRevision } from "../api.ts";
 import { statusKey, symbolsKey, symbolsPrefix } from "../queries/keys.ts";
 import { elsewhere as elsewhereNotice, nextEpochSnapshot } from "../queries/snapshot.ts";
 import { resetRequestedRangeScopesForTests } from "../queries/range.ts";
@@ -868,6 +870,42 @@ describe("handlePrActing", () => {
       expect(handlePrActing("{}")).toBe(false);
     } finally {
       uninstall();
+    }
+  });
+
+  it("an open Settings re-reads the auth answer on pr-acting (reach changes publish only pr-acting)", async () => {
+    const reads: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        reads.push(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        return Promise.resolve(
+          new Response(JSON.stringify({ state: "signed-out", identities: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json", "x-purr-account": "r" },
+          }),
+        );
+      }),
+    );
+    // The auth key names the account revision the answers carry.
+    await setAccountRevision("r");
+    const observer = new QueryObserver(queryClient, authQuery());
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await waitFor(() => expect(reads).toContain("/api/auth"));
+      reads.length = 0;
+      // Settings closed: the auth answer is not asked again.
+      expect(handlePrActing(JSON.stringify(fixtureRef))).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads).not.toContain("/api/auth");
+      useUi.setState({ activeModal: "settings" });
+      expect(handlePrActing(JSON.stringify(fixtureRef))).toBe(true);
+      await waitFor(() => expect(reads).toContain("/api/auth"));
+    } finally {
+      unsubscribe();
+      useUi.setState({ activeModal: null });
     }
   });
 });

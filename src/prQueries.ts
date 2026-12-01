@@ -1197,19 +1197,22 @@ export const mapGhPullRequestListItem = (
 
 /**
  * Who is involved in a PR, for routing (spec §8.1): one small read by one identity. The
- * repository's `viewerPermission` rides along, so a found PR needs no separate permission
- * read, and a missing PR in a visible repo (a null `pullRequest`) is told apart from a repo
- * this identity cannot see (a null `repository`). `comments(last: 30)` keeps the answer
- * small under `ROUTING_READ_TIMEOUT_MS`; mentions in older comments are the lowest rank.
+ * repository's `visibility` and `viewerPermission` ride along, so a found PR needs no separate
+ * permission read, `PRIVATE` repos can participate in reach inference, and a missing PR in a
+ * visible repo (a null `pullRequest`) is told apart from a repo this identity cannot see (a null
+ * `repository`). Team review requests select `organization { login }` and `slug` at zero extra
+ * point cost. `comments(last: 30)` keeps the answer small under `ROUTING_READ_TIMEOUT_MS`;
+ * mentions in older comments are the lowest rank.
  */
 export const PR_ROUTING_QUERY = `
 query PurrPullRequestRouting($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
+    visibility
     viewerPermission
     pullRequest(number: $number) {
       author { login }
       body
-      reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } } } }
+      reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { organization { login } slug } } } }
       assignees(first: 100) { nodes { login } }
       latestReviews(first: 100) { nodes { author { login } } }
       participants(first: 100) { nodes { login } }

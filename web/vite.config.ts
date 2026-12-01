@@ -30,7 +30,7 @@ const pkgVersion: string = (() => {
  * Test files that cannot run inside a VM context and keep the ordinary
  * per-file worker: a real Vite/Rolldown production build.
  */
-const NEEDS_FULL_WORKER = ["src/test/Scratch.test.tsx"];
+const NEEDS_FULL_WORKER = ["src/test/Scratch.test.tsx", "src/multiIdentityChunk.test.ts"];
 
 /**
  * How many workers this run will use, as far as the command line and
@@ -116,6 +116,16 @@ export default defineConfig({
     license: { fileName: ".vite/license.json" },
     rollupOptions: {
       output: {
+        // `multiIdentityUi.tsx` is a dynamic-only entry (`React.lazy` +
+        // prefetch): an async chunk named via `chunkFileNames` keeps
+        // `assets/multi-identity-[hash].js` isolated (~13 kB) with zero static
+        // imports from `index-*.js` or `App-*.js` (Vite 8's Rolldown
+        // `manualChunks` shim sets `includeDependenciesRecursively: true`,
+        // which would capture shared deps and force static imports).
+        chunkFileNames: (chunkInfo) =>
+          chunkInfo.name === "multiIdentityUi"
+            ? "assets/multi-identity-[hash].js"
+            : "assets/[name]-[hash].js",
         // dockview is the largest dep and changes far less often than app code;
         // splitting it into its own chunk keeps the main bundle under the
         // 500kB warning and lets browsers cache it across app deploys.

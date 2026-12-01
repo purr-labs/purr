@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PrActingPayload } from "@purr/api-types";
 
 import { resetAccountRevisionForTests } from "../api.ts";
@@ -9,9 +9,13 @@ import { prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { rememberScopeLabel, toastIfRememberRefused } from "./multiIdentityUi.tsx";
+import * as tabIdentityNoticeExports from "./TabIdentityNotice.tsx";
 import { OpenAsChoices, TabIdentityNotice } from "./TabIdentityNotice.tsx";
 
 const PR = "/api/pr/octo/purr/7";
+
+configure({ asyncUtilTimeout: 5000 });
 
 const movedOneChoice: PrActingPayload = {
   userId: "u-octo",
@@ -51,6 +55,14 @@ const notice = (openAsShown: boolean) => (
   </QueryClientProvider>
 );
 
+/** The notice banner's action row, by accessible name. */
+const actionNames = (status: HTMLElement): string[] =>
+  Array.from(
+    status.querySelectorAll<HTMLElement>(
+      `[data-tab-identity-notice] > div > button, [data-tab-identity-notice] > div > a`,
+    ),
+  ).map((el) => el.getAttribute("aria-label") ?? el.getAttribute("title") ?? el.textContent);
+
 let uninstall: (() => void) | undefined;
 
 beforeEach(() => {
@@ -67,7 +79,23 @@ afterEach(() => {
 });
 
 describe("TabIdentityNotice and OpenAsChoices", () => {
-  it("the re-route notice names the previous identity and offers Switch and Keep", () => {
+  it("keeps multi-identity helpers out of TabIdentityNotice.tsx exports", () => {
+    expect(Object.keys(tabIdentityNoticeExports).toSorted()).toEqual([
+      "OpenAsChoices",
+      "TabIdentityNotice",
+      "offersOpenAs",
+    ]);
+    expect(rememberScopeLabel(fixtureRef, "repo")).toBe("octo/purr");
+    expect(rememberScopeLabel(fixtureRef, "owner")).toBe("everything under octo");
+
+    useUi.setState({ toast: null });
+    toastIfRememberRefused(fixtureRef, { ...movedOneChoice, rememberRefused: true }, "owner");
+    expect(useUi.getState().toast?.message).toBe(
+      "Couldn't remember @octocat for everything under octo. Only this tab acts as @octocat.",
+    );
+  });
+
+  it("the re-route notice names the previous identity and offers Switch and Keep", async () => {
     seedActing(movedOneChoice);
     render(
       <QueryClientProvider client={queryClient}>
@@ -75,7 +103,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       </QueryClientProvider>,
     );
 
-    const status = screen.getByRole("status");
+    const status = await screen.findByRole("status");
     expect(status.hasAttribute("data-tab-identity-notice")).toBe(true);
     expect(status.textContent).toContain("@hubot is no longer signed in to purr.");
     expect(status.textContent).toContain("This tab now acts as @octocat.");
@@ -83,7 +111,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     expect(within(status).getByRole("button", { name: "Switch to @mona" })).toBeTruthy();
   });
 
-  it("a guess notice (from: null) renders This tab acts as @login with Keep, Always use and Switch", () => {
+  it("a guess notice (from: null) renders This tab acts as @login with Keep, Always use and Switch", async () => {
     seedActing({
       ...movedOneChoice,
       notice: { reason: "default", from: null },
@@ -94,7 +122,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       </QueryClientProvider>,
     );
 
-    const status = screen.getByRole("status");
+    const status = await screen.findByRole("status");
     expect(status.hasAttribute("data-tab-identity-notice")).toBe(true);
     expect(status.textContent).toContain("This tab acts as @octocat.");
     expect(status.textContent).not.toContain("no longer signed in");
@@ -127,8 +155,9 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       </QueryClientProvider>,
     );
 
+    const keep = await screen.findByRole("button", { name: "Keep @octocat" });
     expect(document.querySelector("[data-tab-identity-notice]")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Keep @octocat" }));
+    fireEvent.click(keep);
 
     await waitFor(() => {
       expect(putBodies).toEqual([
@@ -142,7 +171,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
   });
 
-  it("the chip hint is not shown while Open as is offered, nor after it", () => {
+  it("the chip hint is not shown while Open as is offered, nor after it", async () => {
     const twoIdentities: PrActingPayload = {
       userId: "u-octo",
       login: "octocat",
@@ -152,6 +181,9 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     };
     seedActing(twoIdentities);
     const { rerender, unmount } = render(notice(true));
+    await act(async () => {
+      await import("./multiIdentityUi.tsx");
+    });
     expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
     // The offer answered (the tab opens as another identity): still no hint.
     rerender(notice(false));
@@ -160,7 +192,9 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
 
     // Without the offer the same tab shows it.
     render(notice(false));
-    expect(document.querySelector('[data-discovery-hint="tab-identity"]')).not.toBeNull();
+    await waitFor(() => {
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).not.toBeNull();
+    });
   });
 
   it("a not-found PR offers to open it as another identity", async () => {
@@ -201,7 +235,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       </QueryClientProvider>,
     );
 
-    const openAs = screen.getByRole("button", { name: "Open as @hubot" });
+    const openAs = await screen.findByRole("button", { name: "Open as @hubot" });
     expect(openAs).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
 
@@ -241,7 +275,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Switch to" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to" }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByRole("menuitem", { name: "@mona" })).toBeTruthy();
     fireEvent.click(within(menu).getByRole("menuitem", { name: "@work-user" }));
@@ -306,7 +340,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     seedActing({ ...movedOneChoice, notice: { reason: "default", from: null }, remembered: null });
     render(notice(false));
 
-    fireEvent.click(screen.getByRole("button", { name: "Always use" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Always use" }));
     const menu = await screen.findByRole("menu");
     const repoItem = within(menu).getByRole("menuitem", { name: "for purr" });
     expect(repoItem.querySelector("[title]")?.getAttribute("title")).toBe("octo/purr");
@@ -363,23 +397,25 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       "hubot",
       "@hubot is no longer signed in to purr. This tab now acts as @octocat, remembered for everything under octo.",
     ],
-  ] as const)("the %s notice (moved from %s) says why", (reason, from, text) => {
+  ] as const)("the %s notice (moved from %s) says why", async (reason, from, text) => {
     seedActing({
       ...movedOneChoice,
       notice: { reason, from: from === null ? null : { userId: `u-${from}`, login: from } },
       remembered: { scope: "owner", userId: "u-octo", login: "octocat" },
     });
     render(notice(false));
-    expect(screen.getByRole("status").firstElementChild?.textContent).toBe(text);
+    const status = await screen.findByRole("status");
+    expect(status.firstElementChild?.textContent).toBe(text);
   });
 
-  it("hides Always use when notice.reason is remembered", () => {
+  it("hides Always use when notice.reason is remembered", async () => {
     seedActing({
       ...movedOneChoice,
       notice: { reason: "remembered", from: { userId: "u-hubot", login: "hubot" } },
       remembered: { scope: "repo", userId: "u-octo", login: "octocat" },
     });
     render(notice(false));
+    await screen.findByRole("status");
     expect(screen.queryByRole("button", { name: /^Always use/ })).toBeNull();
     expect(document.querySelector("[data-identity-always]")).toBeNull();
   });
@@ -391,13 +427,13 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       remembered: { scope: "repo", userId: "u-octo", login: "octocat" },
     });
     render(notice(false));
-    fireEvent.click(screen.getByRole("button", { name: "Always use" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Always use" }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).queryByRole("menuitem", { name: "for purr" })).toBeNull();
     expect(within(menu).getByRole("menuitem", { name: "for everything under octo" })).toBeTruthy();
   });
 
-  it("truncates long logins in button labels at 16ch with full @login in title/aria-label while keeping the sentence full", () => {
+  it("truncates long logins in button labels at 16ch with full @login in title/aria-label while keeping the sentence full", async () => {
     const longLogin = "the-octocat-has-a-remarkably-long-login";
     seedActing({
       ...movedOneChoice,
@@ -407,7 +443,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     });
     render(notice(false));
 
-    const status = screen.getByRole("status");
+    const status = await screen.findByRole("status");
     const sentence = status.firstElementChild!;
     expect(sentence.textContent).toBe(
       `This tab acts as @${longLogin}. None of your signed-in identities is involved in this PR.`,
@@ -420,7 +456,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     expect(keep.querySelector("[data-identity-label-login]")?.textContent).toBe(`@${longLogin}`);
   });
 
-  it("a guess notice names the identity and its reason", () => {
+  it("a guess notice names the identity and its reason", async () => {
     const cases = [
       [
         "default",
@@ -444,7 +480,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       });
       rerender(notice(false));
 
-      const status = screen.getByRole("status");
+      const status = await screen.findByRole("status");
       expect(status.hasAttribute("data-tab-identity-notice")).toBe(true);
       expect(status.firstElementChild?.textContent).toBe(expected);
       expect(status.textContent).not.toContain("no longer signed in");
@@ -452,6 +488,195 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       expect(within(status).getByRole("button", { name: "Always use" })).toBeTruthy();
       expect(within(status).getByRole("button", { name: "Switch to @mona" })).toBeTruthy();
     }
+  });
+
+  describe("needs-authorizing candidates (PR 4c)", () => {
+    const OCTO_SSO = "https://github.com/orgs/octo/sso";
+    /** A guess whose other candidate @mona needs SAML authorization for the PR's owner. */
+    const monaNeeds: PrActingPayload = {
+      ...movedOneChoice,
+      notice: { reason: "default", from: null },
+      remembered: null,
+      needsAuthorising: [{ userId: "u-mona", login: "mona", org: "octo", url: OCTO_SSO }],
+    };
+    const monaCleared: PrActingPayload = { ...monaNeeds, needsAuthorising: [] };
+
+    /** Answers reach-refresh with `refresh` and every acting GET with the next of `answers`. */
+    const stubCheck = (
+      refresh: () => Response,
+      answers: PrActingPayload[],
+    ): Array<{ url: string; method: string; body: unknown }> => {
+      const calls: Array<{ url: string; method: string; body: unknown }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string, init?: RequestInit) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+          calls.push({ url, method, body });
+          if (url === "/api/auth/identities/reach-refresh") return Promise.resolve(refresh());
+          if (url === `${PR}/acting` && method === "GET") {
+            const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
+            return Promise.resolve(json(200, answer, answer.revision));
+          }
+          return Promise.resolve(json(404, { error: "not found" }, null));
+        }),
+      );
+      return calls;
+    };
+
+    it("TabIdentityNotice renders Authorize and Check again when another candidate needs SAML authorization", async () => {
+      seedActing(monaNeeds);
+      render(notice(false));
+
+      const status = await screen.findByRole("status");
+      expect(status.firstElementChild?.textContent).toBe(
+        "This tab acts as @octocat. None of your signed-in identities is involved in this PR. @mona needs single sign-on authorization for octo.",
+      );
+      const authorize = within(status).getByRole("link", { name: "Authorize @mona" });
+      expect(authorize.getAttribute("href")).toBe(OCTO_SSO);
+      expect(authorize.getAttribute("target")).toBe("_blank");
+      expect(authorize.getAttribute("rel")).toBe("noreferrer");
+      // Always use is hidden while a candidate needs authorizing; Authorize and
+      // Check again come last, adjacent.
+      expect(within(status).queryByRole("button", { name: "Always use" })).toBeNull();
+      expect(actionNames(status)).toEqual([
+        "Keep @octocat",
+        "Switch to @mona",
+        "Authorize @mona for octo on GitHub",
+        "Check again",
+      ]);
+
+      // Without the entry the 4b row is back, Always use included.
+      seedActing(monaCleared);
+      await waitFor(() =>
+        expect(within(status).getByRole("button", { name: "Always use" })).toBeTruthy(),
+      );
+      expect(within(status).queryByRole("link", { name: /^Authorize/ })).toBeNull();
+      expect(within(status).queryByRole("button", { name: "Check again" })).toBeNull();
+    });
+
+    it("a URL-less entry offers Check again without an Authorize link; several candidates read Check @x", async () => {
+      seedActing({
+        ...monaNeeds,
+        choices: [
+          { userId: "u-mona", login: "mona" },
+          { userId: "u-work", login: "work-user" },
+        ],
+        needsAuthorising: [
+          { userId: "u-mona", login: "mona", org: "octo", url: null },
+          { userId: "u-work", login: "work-user", org: "octo", url: OCTO_SSO },
+        ],
+      });
+      render(notice(false));
+
+      const status = await screen.findByRole("status");
+      expect(within(status).queryByRole("link", { name: "Authorize @mona" })).toBeNull();
+      expect(within(status).getByRole("link", { name: "Authorize @work-user" })).toBeTruthy();
+      expect(within(status).getByRole("button", { name: "Check @mona" })).toBeTruthy();
+      expect(within(status).getByRole("button", { name: "Check @work-user" })).toBeTruthy();
+      expect(within(status).queryByRole("button", { name: "Check again" })).toBeNull();
+    });
+
+    it("Check again posts reach-refresh, re-reads acting, and a candidate still listed says so in a toast, not in the banner", async () => {
+      useUi.setState({ toast: null });
+      // The refresh's own payload is not adopted: the acting re-read decides.
+      const calls = stubCheck(
+        () => json(200, { state: "signed-in", identities: [] }, null),
+        [monaNeeds],
+      );
+      seedActing(monaNeeds);
+      render(notice(false));
+      const status = await screen.findByRole("status");
+      const before = status.textContent;
+
+      fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+
+      await waitFor(() =>
+        expect(useUi.getState().toast?.message).toBe("@mona still needs authorization for octo."),
+      );
+      expect(
+        calls.filter((call) => call.method === "POST").map(({ url, body }) => ({ url, body })),
+      ).toEqual([{ url: "/api/auth/identities/reach-refresh", body: { userId: "u-mona" } }]);
+      expect(calls.some((call) => call.url === `${PR}/acting` && call.method === "GET")).toBe(true);
+      // No inline caption or error line: the banner keeps its text (and height).
+      expect(status.textContent).toBe(before);
+      expect(within(status).queryByRole("alert")).toBeNull();
+      expect(within(status).getByRole("button", { name: "Check again" })).toBeTruthy();
+    });
+
+    it("a check that clears the entry takes Authorize away and says nothing", async () => {
+      useUi.setState({ toast: null });
+      stubCheck(() => json(200, { state: "signed-in", identities: [] }, null), [monaCleared]);
+      seedActing(monaNeeds);
+      render(notice(false));
+      const status = await screen.findByRole("status");
+
+      fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+
+      await waitFor(() =>
+        expect(within(status).queryByRole("link", { name: "Authorize @mona" })).toBeNull(),
+      );
+      expect(within(status).getByRole("button", { name: "Always use" })).toBeTruthy();
+      expect(status.textContent).not.toContain("needs single sign-on authorization");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(useUi.getState().toast).toBeNull();
+    });
+
+    it("a failed check says so in a toast, not in the banner", async () => {
+      useUi.setState({ toast: null });
+      stubCheck(() => json(500, { error: "GitHub is down" }, null), [monaNeeds]);
+      seedActing(monaNeeds);
+      render(notice(false));
+      const status = await screen.findByRole("status");
+      const before = status.textContent;
+
+      fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+
+      await waitFor(() =>
+        expect(useUi.getState().toast?.message).toMatch(/^Couldn't check again: /),
+      );
+      expect(useUi.getState().toast?.message).toContain("GitHub is down");
+      expect(status.textContent).toBe(before);
+      expect(within(status).queryByRole("alert")).toBeNull();
+    });
+  });
+
+  it("TabIdentityNotice renders repo-involvement", async () => {
+    seedActing({ ...movedOneChoice, notice: { reason: "repo-involvement", from: null } });
+    render(notice(false));
+    const status = await screen.findByRole("status");
+    expect(status.firstElementChild?.textContent).toBe(
+      "This tab acts as @octocat, which has worked in octo/purr before.",
+    );
+    expect(within(status).getByRole("button", { name: "Always use" })).toBeTruthy();
+  });
+
+  it("Open as keeps a login of up to 16 characters as plain text and truncates a longer one", async () => {
+    const sixteen = "abcdefghijklmnop";
+    const seventeen = "abcdefghijklmnopq";
+    seedActing({
+      userId: "u-octo",
+      login: "octocat",
+      revision: "rev-octo",
+      notice: null,
+      choices: [
+        { userId: "u-16", login: sixteen },
+        { userId: "u-17", login: seventeen },
+      ],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <OpenAsChoices pr={fixtureRef} offer={true}>
+          <button type="button">Try again</button>
+        </OpenAsChoices>
+      </QueryClientProvider>,
+    );
+    const plain = await screen.findByRole("button", { name: `Open as @${sixteen}` });
+    expect(plain.getAttribute("title")).toBe(`Open as @${sixteen}`);
+    expect(plain.querySelector("[data-identity-label-login]")).toBeNull();
+    const cut = screen.getByRole("button", { name: `Open as @${seventeen}` });
+    expect(cut.getAttribute("title")).toBe(`Open as @${seventeen}`);
+    expect(cut.querySelector("[data-identity-label-login]")?.textContent).toBe(`@${seventeen}`);
   });
 
   it("Always use for this repo remembers and clears the notice", async () => {
@@ -477,6 +702,7 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
     seedActing({ ...movedOneChoice, notice: { reason: "default", from: null }, remembered: null });
     render(notice(false));
 
+    await screen.findByRole("status");
     expect(document.querySelector("[data-tab-identity-notice]")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Always use" }));
     const menu = await screen.findByRole("menu");

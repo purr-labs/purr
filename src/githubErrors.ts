@@ -1,3 +1,5 @@
+import type { HostProfile } from "./account/hostProfile.ts";
+
 export class GitHubApiError extends Error {
   status: number;
   headers: Headers;
@@ -348,6 +350,129 @@ export const orgRestriction = (e: GitHubApiError): { org: string } | null => {
   if (!match?.[1]) return null;
 
   return { org: match[1] };
+};
+
+export type ParsedSsoHeader =
+  | { kind: "none" }
+  | { kind: "partial-results"; orgIds: string[]; hasInvalidOrgId: boolean }
+  | { kind: "required" }
+  | { kind: "unknown" };
+
+const VALID_GITHUB_ORG_ID = /^\d{1,20}$/;
+const VALID_GITHUB_ORG_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+/**
+ * Parses GitHub's `X-GitHub-SSO` response header:
+ * - `required; url=...` on HTTP 403 SAML challenges → `{ kind: "required" }`;
+ * - `partial-results; organizations=<id>,...` when SAML-protected orgs were withheld from a 200
+ *   response → `{ kind: "partial-results", orgIds, hasInvalidOrgId }`, retaining only `/^\d{1,20}$/`
+ *   numeric org IDs in `orgIds` and flagging any empty or malformed token via `hasInvalidOrgId`;
+ * - absent/blank → `{ kind: "none" }`; any other non-empty directive → `{ kind: "unknown" }`.
+ */
+export const parseSsoHeader = (value: string | null): ParsedSsoHeader => {
+  if (value === null) return { kind: "none" };
+  const trimmed = value.trim();
+  if (trimmed === "") return { kind: "none" };
+
+  const directives = trimmed
+    .split(";")
+    .map((directive) => directive.trim())
+    .filter((directive) => directive.length > 0);
+  if (directives.length === 0) return { kind: "unknown" };
+
+  const head = directives[0]?.toLowerCase();
+  if (head === "required") return { kind: "required" };
+  if (head !== "partial-results") return { kind: "unknown" };
+
+  const orgIds: string[] = [];
+  const seen = new Set<string>();
+  let hasInvalidOrgId = false;
+  let sawOrganizations = false;
+
+  for (let i = 1; i < directives.length; i++) {
+    const directive = directives[i]!;
+    const match = /^organizations=(.*)$/i.exec(directive);
+    if (!match) continue;
+    sawOrganizations = true;
+    let rawValue = (match[1] ?? "").trim();
+    if (rawValue.length >= 2 && rawValue.startsWith('"') && rawValue.endsWith('"')) {
+      rawValue = rawValue.slice(1, -1);
+    }
+    if (rawValue === "") {
+      hasInvalidOrgId = true;
+      continue;
+    }
+    for (const part of rawValue.split(",")) {
+      const token = part.trim();
+      if (VALID_GITHUB_ORG_ID.test(token)) {
+        if (!seen.has(token)) {
+          seen.add(token);
+          orgIds.push(token);
+        }
+      } else {
+        hasInvalidOrgId = true;
+      }
+    }
+  }
+
+  if (!sawOrganizations) {
+    hasInvalidOrgId = true;
+  }
+
+  return { kind: "partial-results", orgIds, hasInvalidOrgId };
+};
+
+/**
+ * True when `error` is a GitHub SAML SSO enforcement refusal: either HTTP 403 with
+ * `X-GitHub-SSO: required`, or a 403 / GraphQL `FORBIDDEN` error whose message names `SAML`
+ * (excluding OAuth App access restrictions). Deliberately ignores `X-GitHub-SSO: partial-results`
+ * on its own: GitHub attaches `partial-results` for unrelated SAML orgs even when a repository
+ * `FORBIDDEN` came from a non-SAML policy such as an IP allow list.
+ */
+export const isSamlForbidden = (error: GitHubApiError): boolean => {
+  const sso = parseSsoHeader(error.headers.get("x-github-sso"));
+  const hasForbiddenError = error.errors.some((err) => err.type === "FORBIDDEN");
+  if (error.status !== 403 && !hasForbiddenError) return false;
+
+  if (error.status === 403 && sso.kind === "required") return true;
+  if (orgRestriction(error) !== null) return false;
+
+  const texts: string[] = [];
+  if (isRecord(error.body) && typeof error.body.message === "string") {
+    texts.push(error.body.message);
+  }
+  for (const err of error.errors) {
+    if (typeof err.message === "string") texts.push(err.message);
+  }
+  if (error.message) texts.push(error.message);
+  const combined = texts.join("\n");
+
+  return /\bsaml\b/i.test(combined);
+};
+
+export const isValidGitHubOrgLogin = (login: unknown): login is string =>
+  typeof login === "string" && VALID_GITHUB_ORG_LOGIN.test(login);
+
+/**
+ * `${profile.web}/orgs/${orgLogin}/sso` when `orgLogin` matches
+ * `/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/`, else `null` (AGENTS.md §6, ruling I3).
+ * Note: enterprise-level SAML (`/enterprises/<slug>/sso` with no per-org `/orgs/<login>/sso`
+ * page) is unverified; in-app "Check again" after browser authentication covers it.
+ */
+export const ssoAuthoriseUrl = (
+  profile: HostProfile,
+  orgLogin: string | null | undefined,
+): string | null => {
+  if (!isValidGitHubOrgLogin(orgLogin)) return null;
+  try {
+    const parsed = new URL(profile.web);
+    if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+      return null;
+    }
+    return `${profile.web.replace(/\/+$/, "")}/orgs/${orgLogin}/sso`;
+  } catch {
+    return null;
+  }
 };
 
 /**

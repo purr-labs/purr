@@ -1,0 +1,1255 @@
+// Multi-identity tab UI and shared helpers (spec §7, §8.2, §12), isolated into
+// one lazy `"multi-identity"` async chunk named via `chunkFileNames` in
+// `web/vite.config.ts`. `IdentityChip.tsx`, `TabIdentityNotice.tsx`, and
+// `IdentityWriteQuestion.tsx` hold only thin synchronous gates (`useActing` /
+// `useIdentityChoicesSeen` / `pendingIdentityQuestion`) and load this module
+// through `multiIdentityLazy.tsx`, so a single-identity session never fetches,
+// parses, or mounts any of these controls.
+//
+// - `IdentityChipMenu`: controlled switcher (`identityMenuOpenFor`, so the
+//   palette's "Switch this tab's identity…" opens it without a DOM query)
+//   calling `useSwitchActing`, plus "Forget @x for …" (`useForgetRemembered`)
+//   when `acting.remembered` is set. Disabled while the PR has a write in
+//   flight: a switch resets the PR's mutations, and a write still posting must
+//   not be forgotten.
+// - `NoticeBanner` / `OpenAsChoicesInner`: renders the guess or re-route
+//   banner under the toolbar (`IdentityConfirmBanner` anatomy; server owns
+//   `notice.reason`), where Keep (`PUT …/acting` with the bound id) clears it,
+//   Always use remembers for the repo or owner, and `SwitchIdentityAction`
+//   (button for one choice, menu for several, shared with the write sheet)
+//   moves the tab; otherwise shows the one-time `"tab-identity"` chip hint.
+//   Offering a notice or `"Open as @x"` (`OpenAsChoicesInner`) suppresses the
+//   hint for that mount so answering never swaps the banner for the tip, and
+//   closing the chip menu leaves an already-shown hint in place until remount
+//   so the diff never shifts under the reader.
+// - `IdentityWriteSheet`: answers a first content write refused with 409
+//   `identity-unanswered` (`awaitIdentityAnswer`, one question per PR shared
+//   by concurrent writes), with optional Remember scope (`toastIfRememberRefused`
+//   when refused): Post as @new keeps the identity and retries once under its
+//   original revision; Switch to … switches the tab and discards the write,
+//   never re-routing it (AGENTS.md §6); Cancel discards the write.
+// - Needs-authorising (PR 4c, spec §7): `IdentityReachActions` (Settings →
+//   Identities, under an identity whose reach lists SAML orgs it has not
+//   authorized) and `NeedsAuthorisingActions` (the notice banner, for the
+//   acting candidates the server names for the PR's owner) pair "Authorize"
+//   (the server-built `/orgs/<org>/sso` link, opened in the browser; never a
+//   URL made here) with "Check again" (`useRefreshIdentityReach`). The PR
+//   error view offers "Authorize @x" before that candidate's "Open as @x",
+//   with no Check again: Open as @x is the check.
+// - Failure reporting (`onFailure`) is injected by the thin wrappers in
+//   `App-*.js` rather than importing `../actions.ts` here, avoiding the
+//   `actions.ts` dependency edge and the ~446 kB shared chunk Rolldown would
+//   otherwise split out.
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
+import type {
+  ActingChoice,
+  ActingNeedsAuthorisingPayload,
+  AuthPayload,
+  IdentityPayload,
+  NeedsAuthorisingOrgPayload,
+  PrActingPayload,
+  PrRefPayload,
+  RememberedPayload,
+  RememberScope,
+  TabNoticePayload,
+} from "@purr/api-types";
+import { ChevronDown, X } from "lucide-react";
+import { css, cx } from "styled-system/css";
+import { button } from "styled-system/recipes";
+
+import {
+  Button,
+  Chip,
+  Flex,
+  IconButton,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuPortal,
+  MenuPositioner,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuRoot,
+  MenuSeparator,
+  MenuTrigger,
+  Segmented,
+  Sheet,
+  SheetHead,
+  Stack,
+  Text,
+  Tooltip,
+  type ButtonSize,
+  type ButtonVariant,
+} from "@/ui";
+import { DISCOVERY_HINTS, shouldShowTabIdentityHint } from "../lib/discovery.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
+import { isMacDesktopShell } from "../lib/shell.ts";
+import { useRefreshIdentityReach } from "../queries/auth.ts";
+import {
+  actingNeedsAuthorisingOf,
+  actingSwitchKey,
+  hasIdentityChoices,
+  pendingWritesFilter,
+  type ActingWithChoices,
+  useActing,
+  useForgetRemembered,
+  useSwitchActing,
+} from "../queries/acting.ts";
+import { authKey, prKey } from "../queries/keys.ts";
+import {
+  dismissDiscoveryHint,
+  type PendingIdentityQuestion,
+  setIdentityMenuOpenFor,
+  settleIdentityAnswer,
+  toast,
+  useUi,
+} from "../store.ts";
+import { GitHubMark } from "./icons/GitHubMark.tsx";
+import {
+  identityBannerActionsClass,
+  identityBannerClass,
+  identityLabelLoginClass,
+  identitySheetClass,
+  identitySheetHeadClass,
+  identitySheetTitleClass,
+} from "./identityNoticeStyles.ts";
+import { ButtonProgress } from "./Spinner.tsx";
+
+/**
+ * The chip's own button: no chrome of its own, the interactive `<Chip>` inside
+ * is the pill. `flex`, not `inline-flex`: a disabled trigger sits in the
+ * tooltip's inline-block wrapper, where an inline box would add a baseline
+ * gap and move the chip by a pixel.
+ */
+const triggerClass = css({
+  display: "flex",
+  alignItems: "center",
+  flex: "none",
+  minWidth: "[0]",
+  paddingBlock: "0",
+  paddingInline: "0",
+  border: "none",
+  borderRadius: "full",
+  background: "transparent",
+  color: "inherit",
+  font: "[inherit]",
+  cursor: "pointer",
+  "&:focus-visible": {
+    outline: "[2px solid {colors.accent}]",
+    outlineOffset: "px",
+  },
+  "&:disabled": {
+    cursor: "default",
+    opacity: "0.55",
+  },
+});
+
+/** The capsule's separator (`capsuleMetaClass`'s divider): the chip is its own control. */
+const sepClass = css({
+  width: "[1px]",
+  height: "[12px]",
+  background: "hairline",
+  flex: "none",
+});
+
+/**
+ * The login, in full ink, truncated with an ellipsis; it shortens with the
+ * capsule's container queries (the same `tb-centre` steps that hide the
+ * author and the repo), down to the mark alone at the narrowest step.
+ */
+const chipLoginClass = css({
+  minWidth: "[0]",
+  // Narrower than the author's 140px: the PR title keeps the room.
+  maxWidth: "[112px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  // Centred in the 18px pill like the state badge beside it, with room
+  // for descenders (the overflow clips the line box).
+  lineHeight: "[14px]",
+  fontWeight: "medium",
+  color: "text",
+  "@container tb-centre (max-width: 760px)": {
+    maxWidth: "[72px]",
+  },
+  "@container tb-centre (max-width: 470px)": {
+    display: "none",
+  },
+});
+
+/** The mark takes the chip's muted ink; the login carries the meaning. */
+const markClass = css({
+  flex: "none",
+  display: "inline-flex",
+  color: "inherit",
+});
+
+const nowrapClass = css({
+  whiteSpace: "nowrap",
+});
+
+const menuLayerClass = css({
+  zIndex: "popoverLayer",
+});
+
+const chipMenuPopupClass = css({
+  minWidth: "[200px]",
+  maxWidth: "[360px]",
+});
+
+const noticeMenuPopupClass = css({
+  minWidth: "[180px]",
+  maxWidth: "[360px]",
+});
+
+const menuLoginClass = css({
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+/** "Forget @x for owner/repo": one line, at most the popup's width; the full text as its title. */
+const forgetLabelClass = css({
+  display: "block",
+  maxWidth: "[320px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const caretClass = css({
+  flex: "none",
+  display: "inline-flex",
+});
+
+const noticeLoginClass = css({
+  overflowWrap: "anywhere",
+});
+
+/** A menu item's label naming a repo or owner: one line, the full name as its title. */
+const menuPlaceClass = css({
+  display: "block",
+  maxWidth: "[320px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+/**
+ * An "Authorize" link: an `<a>` in the button recipe's chrome. The recipe sets
+ * no text decoration, so this only takes away the browser's link underline
+ * (as `ImageLightbox`'s "Open external" does); it overrides nothing.
+ */
+const authoriseLinkClass = css({
+  textDecoration: "none",
+});
+
+/**
+ * Logins longer than this are cut with an ellipsis in "Open as @x", as the
+ * other identity buttons cut theirs (`identityLabelLoginClass`, 16ch). A
+ * shorter login stays plain text: an inline-block login moves the label by a
+ * subpixel, and 4a's "Open as @x" must lay out exactly as before.
+ */
+const OPEN_AS_PLAIN_LOGIN_MAX = 16;
+
+/** How far the answer reaches: this tab only, or remembered for the repo or owner. */
+type AnswerScope = "tab" | RememberScope;
+
+/** A scope's label in the Remember control: one line, the full name as its tooltip. */
+const scopeLabelClass = css({
+  display: "block",
+  maxWidth: "[168px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const rememberRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  columnGap: "3",
+  rowGap: "2",
+});
+
+export type IdentityFailureReporter = (prefix: string, error: unknown) => void;
+
+/** Whether the PR has a write still pending (its switch aside). */
+const usePendingWrites = (pr: PrRefPayload): boolean => useIsMutating(pendingWritesFilter(pr)) > 0;
+
+/** The chip and its switcher, mounted by `IdentityChip` once the tab has had a choice. */
+export const IdentityChipMenu = ({
+  pr,
+  acting,
+  onFailure,
+}: {
+  pr: PrRefPayload;
+  acting: PrActingPayload | undefined;
+  onFailure: IdentityFailureReporter;
+}): ReactNode => {
+  const key = prKey(pr);
+  const switchActing = useSwitchActing(pr);
+  const forgetRemembered = useForgetRemembered(pr);
+  const switching = useIsMutating({ mutationKey: actingSwitchKey(pr) }) > 0;
+  const writing = usePendingWrites(pr);
+  const disabled = writing || switching;
+  const hasChoices = hasIdentityChoices(acting);
+  const openable = !disabled && hasChoices;
+  const requested = useUi((state) => state.identityMenuOpenFor === key);
+  const open = requested && openable;
+
+  useDismissible(open, () => setIdentityMenuOpenFor(null));
+  // Closing the switcher (a choice, Escape, a click away) retires the
+  // one-time chip hint for good. Not opening it: the hint's banner sits above
+  // the diff, and taking it away as the menu opens would move the diff by
+  // its height (the banner itself stays until its tab remounts, see
+  // `TabIdentityNotice`).
+  useEffect(() => {
+    if (!open) return undefined;
+    return () => dismissDiscoveryHint("tab-identity");
+  }, [open]);
+  // A request the chip cannot honour (a write starts, the choices go) is
+  // dropped, not kept to pop the menu open later.
+  useEffect(() => {
+    if (requested && !openable) setIdentityMenuOpenFor(null);
+  }, [requested, openable]);
+  // The menu belongs to this tab's chip: leaving the tab (or the chip
+  // disappearing) must not leave it to reopen when the tab comes back.
+  useEffect(
+    () => () => {
+      if (useUi.getState().identityMenuOpenFor === key) setIdentityMenuOpenFor(null);
+    },
+    [key],
+  );
+
+  if (!hasIdentityChoices(acting)) return null;
+  const { userId, login } = acting;
+  const identities = [{ userId, login }, ...acting.choices];
+  const remembered = acting.remembered ?? null;
+  const forgetLabel =
+    remembered === null
+      ? null
+      : remembered.scope === "repo"
+        ? `Forget @${remembered.login} for ${pr.repo}`
+        : `Forget @${remembered.login} for everything under ${pr.owner}`;
+  const forgetTitle =
+    remembered === null
+      ? undefined
+      : remembered.scope === "repo"
+        ? `${pr.owner}/${pr.repo}`
+        : (forgetLabel ?? undefined);
+  const macNoDrag = isMacDesktopShell() ? { "data-tauri-drag-region": "false" } : {};
+
+  return (
+    <>
+      <MenuRoot
+        open={open}
+        onOpenChange={(next) => {
+          if (next && !openable) return;
+          setIdentityMenuOpenFor(next ? key : null);
+        }}
+      >
+        <Tooltip
+          content={
+            writing ? (
+              "Wait for this PR's writes to finish"
+            ) : (
+              <>
+                This tab acts as <span className={nowrapClass}>@{login}</span>
+              </>
+            )
+          }
+          suppressed={open}
+        >
+          <MenuTrigger
+            className={triggerClass}
+            disabled={disabled}
+            data-identity-chip=""
+            aria-label={`This tab acts as @${login}`}
+            {...macNoDrag}
+          >
+            <Chip interactive>
+              <span className={markClass}>
+                <GitHubMark size={12} />
+              </span>
+              <span data-identity-login="" className={chipLoginClass}>
+                {login}
+              </span>
+            </Chip>
+          </MenuTrigger>
+        </Tooltip>
+        <MenuPortal>
+          <MenuPositioner side="bottom" align="start" sideOffset={6} className={menuLayerClass}>
+            <MenuPopup tone="pop" className={chipMenuPopupClass} data-identity-menu="">
+              <MenuGroup>
+                <MenuGroupLabel>This tab acts as</MenuGroupLabel>
+                <MenuRadioGroup
+                  value={userId}
+                  onValueChange={(value: unknown) => {
+                    if (typeof value !== "string" || value === userId) return;
+                    switchActing.mutate(
+                      { userId: value },
+                      {
+                        onError: (error: unknown) =>
+                          onFailure("Couldn't switch this tab's identity", error),
+                      },
+                    );
+                  }}
+                >
+                  {identities.map((identity) => (
+                    <MenuRadioItem
+                      key={identity.userId}
+                      value={identity.userId}
+                      disabled={disabled}
+                      icon={<GitHubMark size={12} />}
+                      label={<span className={menuLoginClass}>@{identity.login}</span>}
+                    />
+                  ))}
+                </MenuRadioGroup>
+              </MenuGroup>
+              {remembered !== null && forgetLabel !== null && (
+                <>
+                  <MenuSeparator />
+                  <MenuItem
+                    data-identity-forget=""
+                    disabled={disabled}
+                    label={
+                      <span className={forgetLabelClass} title={forgetTitle}>
+                        {forgetLabel}
+                      </span>
+                    }
+                    // The choice as shown, captured now: never one adopted later.
+                    onClick={() =>
+                      forgetRemembered.mutate(remembered, {
+                        onError: (error: unknown) =>
+                          onFailure("Couldn't forget the remembered identity", error),
+                      })
+                    }
+                  />
+                </>
+              )}
+            </MenuPopup>
+          </MenuPositioner>
+        </MenuPortal>
+      </MenuRoot>
+      <span aria-hidden="true" data-identity-sep="" className={sepClass} />
+    </>
+  );
+};
+
+/**
+ * How far a remembered choice reaches, as the notice, the question and the
+ * chip name it: "owner/repo", or "everything under owner". Presentation only:
+ * the server owns the keys and their precedence.
+ */
+export const rememberScopeLabel = (pr: PrRefPayload, scope: RememberScope): string =>
+  scope === "repo" ? `${pr.owner}/${pr.repo}` : `everything under ${pr.owner}`;
+
+/**
+ * Tells the user when a Keep or switch landed but the scope asked for was not
+ * remembered (`rememberRefused`: a newer or unreadable choices file).
+ */
+export const toastIfRememberRefused = (
+  pr: PrRefPayload,
+  answer: PrActingPayload,
+  scope: RememberScope | undefined,
+): void => {
+  if (answer.rememberRefused !== true || scope === undefined || answer.login === null) return;
+  toast(
+    `Couldn't remember @${answer.login} for ${rememberScopeLabel(pr, scope)}. Only this tab acts as @${answer.login}.`,
+  );
+};
+
+/** Why the tab acts as its identity, after "This tab acts as @L" or "This tab now acts as @L". */
+const reasonTail = (
+  pr: PrRefPayload,
+  reason: TabNoticePayload["reason"],
+  remembered: RememberedPayload | null,
+): ReactNode => {
+  switch (reason) {
+    case "repo-involvement":
+      return (
+        <>
+          , which has worked in{" "}
+          <span className={noticeLoginClass}>{rememberScopeLabel(pr, "repo")}</span> before.
+        </>
+      );
+    case "write-access":
+      return (
+        <>
+          , which can write to{" "}
+          <span className={noticeLoginClass}>{rememberScopeLabel(pr, "repo")}</span>.
+        </>
+      );
+    case "remembered":
+      return (
+        <>
+          , remembered for{" "}
+          <span className={noticeLoginClass}>
+            {rememberScopeLabel(pr, remembered?.scope ?? "repo")}
+          </span>
+          .
+        </>
+      );
+    case "involved":
+      return ", which is involved in this PR.";
+    case "reach":
+      return ", the only identity purr could confirm can see this PR.";
+    case "tied":
+      return ". Another of your identities is just as involved in this PR.";
+    case "unchecked":
+      return ". purr couldn't check which identity fits this PR.";
+    case "default":
+    default:
+      return ". None of your signed-in identities is involved in this PR.";
+  }
+};
+
+/**
+ * The notice's sentence, shared by the banner and the first-write question:
+ * who the tab acts as, the identity it was moved from (a re-route), and why.
+ */
+export const IdentityNoticeText = ({
+  pr,
+  acting,
+  notice,
+}: {
+  pr: PrRefPayload;
+  acting: ActingWithChoices;
+  notice: TabNoticePayload;
+}): ReactNode => (
+  <>
+    {notice.from === null ? (
+      <>
+        This tab acts as <span className={noticeLoginClass}>@{acting.login}</span>
+      </>
+    ) : (
+      <>
+        <span className={noticeLoginClass}>
+          {notice.from.login === null ? "This tab's identity" : `@${notice.from.login}`}
+        </span>{" "}
+        is no longer signed in to purr. This tab now acts as{" "}
+        <span className={noticeLoginClass}>@{acting.login}</span>
+      </>
+    )}
+    {reasonTail(pr, notice.reason, acting.remembered ?? null)}
+  </>
+);
+
+/**
+ * "Always use" (with a chevron), opening "for repo" and "for everything under
+ * owner": Keep, remembered at that scope. A scope that already remembers @L
+ * (`remembered`) is not offered again.
+ */
+export const AlwaysUseAction = ({
+  pr,
+  scopes,
+  busy,
+  disabled,
+  onChoose,
+}: {
+  pr: PrRefPayload;
+  scopes: readonly RememberScope[];
+  busy: boolean;
+  disabled: boolean;
+  onChoose: (scope: RememberScope) => void;
+}): ReactNode => (
+  <MenuRoot>
+    <MenuTrigger
+      render={<Button size="sm" variant="ghost" disabled={disabled} />}
+      data-identity-always=""
+    >
+      <ButtonProgress busy={busy} idleLabel="Always use" busyLabel="Remembering…" />
+      <span className={caretClass}>
+        <ChevronDown size={12} aria-hidden="true" />
+      </span>
+    </MenuTrigger>
+    <MenuPortal>
+      <MenuPositioner side="bottom" align="end" sideOffset={4} className={menuLayerClass}>
+        <MenuPopup tone="pop" className={noticeMenuPopupClass} data-identity-always-menu="">
+          {scopes.map((scope) => {
+            const text = scope === "repo" ? `for ${pr.repo}` : `for everything under ${pr.owner}`;
+            const title = scope === "repo" ? `${pr.owner}/${pr.repo}` : text;
+            return (
+              <MenuItem
+                key={scope}
+                label={
+                  <span className={menuPlaceClass} title={title}>
+                    {text}
+                  </span>
+                }
+                onClick={() => onChoose(scope)}
+              />
+            );
+          })}
+        </MenuPopup>
+      </MenuPositioner>
+    </MenuPortal>
+  </MenuRoot>
+);
+
+interface SwitchIdentityActionProps {
+  choices: readonly ActingChoice[];
+  /** The choice being switched to, while its switch runs. */
+  busyUserId: string | null;
+  disabled?: boolean;
+  size?: ButtonSize;
+  variant?: ButtonVariant;
+  onChoose: (userId: string) => void;
+}
+
+/** "Switch to @x" for one choice; "Switch to" (with a chevron) opening a menu of them for several. */
+export const SwitchIdentityAction = ({
+  choices,
+  busyUserId,
+  disabled = false,
+  size = "md",
+  variant = "default",
+  onChoose,
+}: SwitchIdentityActionProps): ReactNode => {
+  const [only] = choices;
+  if (only === undefined) return null;
+  if (choices.length === 1) {
+    const busy = busyUserId === only.userId;
+    const label = `Switch to @${only.login}`;
+    return (
+      <Button
+        size={size}
+        variant={variant}
+        disabled={disabled || busyUserId !== null}
+        title={label}
+        aria-label={busy ? undefined : label}
+        onClick={() => onChoose(only.userId)}
+      >
+        <ButtonProgress
+          busy={busy}
+          idleLabel={
+            <span>
+              Switch to{" "}
+              <span data-identity-label-login="" className={identityLabelLoginClass}>
+                @{only.login}
+              </span>
+            </span>
+          }
+          busyLabel="Switching…"
+        />
+      </Button>
+    );
+  }
+  const busy = busyUserId !== null && choices.some((choice) => choice.userId === busyUserId);
+  return (
+    <MenuRoot>
+      <MenuTrigger
+        render={<Button size={size} variant={variant} disabled={disabled || busyUserId !== null} />}
+        data-identity-switch=""
+      >
+        <ButtonProgress busy={busy} idleLabel="Switch to" busyLabel="Switching…" />
+        <span className={caretClass}>
+          <ChevronDown size={12} aria-hidden="true" />
+        </span>
+      </MenuTrigger>
+      <MenuPortal>
+        <MenuPositioner side="bottom" align="end" sideOffset={4} className={menuLayerClass}>
+          <MenuPopup tone="pop" className={noticeMenuPopupClass}>
+            {choices.map((choice) => (
+              <MenuItem
+                key={choice.userId}
+                icon={<GitHubMark size={12} />}
+                label={`@${choice.login}`}
+                onClick={() => onChoose(choice.userId)}
+              />
+            ))}
+          </MenuPopup>
+        </MenuPositioner>
+      </MenuPortal>
+    </MenuRoot>
+  );
+};
+
+/** Who needs single sign-on authorization for the PR's owner, one sentence per candidate. */
+const NeedsAuthorisingText = ({
+  entries,
+}: {
+  entries: readonly ActingNeedsAuthorisingPayload[];
+}): ReactNode =>
+  entries.map((entry) => (
+    <span key={entry.userId} data-identity-needs-authorising="">
+      {" "}
+      <span className={noticeLoginClass}>@{entry.login}</span> needs single sign-on authorization
+      for <span className={noticeLoginClass}>{entry.org}</span>.
+    </span>
+  ));
+
+/**
+ * "Authorize @x": the org's `/orgs/<org>/sso` page on the fixed host, a link
+ * only the server builds (null when GitHub did not name the org), opened in
+ * the browser.
+ */
+const AuthorizeLink = ({
+  entry,
+  size,
+}: {
+  entry: ActingNeedsAuthorisingPayload;
+  size: ButtonSize;
+}): ReactNode =>
+  entry.url === null ? null : (
+    <a
+      href={entry.url}
+      target="_blank"
+      rel="noreferrer"
+      title={`Authorize @${entry.login} for ${entry.org} on GitHub`}
+      data-identity-authorise=""
+      className={cx(button({ variant: "default", size }), authoriseLinkClass)}
+    >
+      <span>
+        Authorize{" "}
+        <span data-identity-label-login="" className={identityLabelLoginClass}>
+          @{entry.login}
+        </span>
+      </span>
+    </a>
+  );
+
+/**
+ * The notice banner's "Authorize @x" and "Check again" for each candidate that
+ * needs single sign-on authorization for the PR's owner ("Check @x" when there
+ * are several). Check again re-reads that candidate's reach, then the auth and
+ * acting answers; a candidate the server still lists afterwards (GitHub still
+ * withholds the org, or the check ran out of time) says so in a toast, as a
+ * failed check does: a line in the banner would change its height and move
+ * the diff under the reader.
+ */
+const NeedsAuthorisingActions = ({
+  pr,
+  entries,
+}: {
+  pr: PrRefPayload;
+  entries: readonly ActingNeedsAuthorisingPayload[];
+}): ReactNode => {
+  const { refresh, busyUserId, error, clearResult } = useRefreshIdentityReach();
+  useEffect(() => {
+    if (error === null) return;
+    toast(`Couldn't check again: ${error}`);
+    clearResult();
+  }, [error, clearResult]);
+  // Asked of the re-read answer itself once the check lands, not of
+  // `entries`: this component re-renders for its own state before the banner
+  // has the new answer, and a cleared candidate would read as still listed.
+  // A re-read that failed, or joined one already in flight, leaves the older
+  // answer: the toast then says what the banner still shows, and the next
+  // pr-acting re-read corrects both.
+  const check = async (userId: string): Promise<void> => {
+    if (!(await refresh(userId))) return;
+    const still = actingNeedsAuthorisingOf(pr).find((entry) => entry.userId === userId);
+    if (still !== undefined) toast(`@${still.login} still needs authorization for ${still.org}.`);
+  };
+  return (
+    <>
+      {entries.map((entry) => {
+        const busy = busyUserId === entry.userId;
+        const label = entries.length > 1 ? `Check @${entry.login}` : "Check again";
+        return (
+          <Fragment key={entry.userId}>
+            <AuthorizeLink entry={entry} size="sm" />
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busyUserId !== null}
+              title={label}
+              aria-label={busy ? undefined : label}
+              data-identity-check-again=""
+              onClick={() => void check(entry.userId)}
+            >
+              <ButtonProgress
+                busy={busy}
+                idleLabel={
+                  entries.length > 1 ? (
+                    <span>
+                      Check{" "}
+                      <span data-identity-label-login="" className={identityLabelLoginClass}>
+                        @{entry.login}
+                      </span>
+                    </span>
+                  ) : (
+                    "Check again"
+                  )
+                }
+                busyLabel="Checking…"
+              />
+            </Button>
+          </Fragment>
+        );
+      })}
+    </>
+  );
+};
+
+/** One withheld org as Settings names it: by login, or by the id GitHub gave in its place. */
+const withheldOrgCopy = (entry: NeedsAuthorisingOrgPayload): ReactNode =>
+  entry.org !== null ? (
+    <>
+      Needs single sign-on authorization for <span className={noticeLoginClass}>{entry.org}</span>.
+    </>
+  ) : (
+    `Needs single sign-on authorization for an organization whose name GitHub withheld${
+      entry.id !== undefined ? ` (ID ${entry.id})` : ""
+    }.`
+  );
+
+/**
+ * Settings → Identities, under an identity whose reach lists SAML orgs it has
+ * not authorized (`identity.needsAuthorising`, sent only with two or more
+ * identities): a line per org, "Authorize <org>" for each org the server named
+ * a link for, and one "Check again" for the identity. Orgs the server still
+ * lists after a check that landed say so.
+ */
+export const IdentityReachActions = ({ identity }: { identity: IdentityPayload }): ReactNode => {
+  const client = useQueryClient();
+  const { refresh, busyUserId, error } = useRefreshIdentityReach();
+  const [stillListed, setStillListed] = useState(false);
+  const orgs = identity.needsAuthorising ?? [];
+  if (orgs.length === 0) return null;
+  // As the banner does: asked of the re-read auth answer once the check lands,
+  // not of `identity`, which reaches this component a render later, so a
+  // check that cleared every org never flashes "Still needs authorization".
+  const check = async (): Promise<void> => {
+    setStillListed(false);
+    if (!(await refresh(identity.userId))) return;
+    const reread = client
+      .getQueryData<AuthPayload>(authKey())
+      ?.identities.find((entry) => entry.userId === identity.userId);
+    setStillListed((reread?.needsAuthorising ?? []).length > 0);
+  };
+  const busy = busyUserId === identity.userId;
+  const named = orgs.flatMap((entry) => (entry.org === null ? [] : [entry.org]));
+  return (
+    <Stack gap="2" data-identity-reach="">
+      {orgs.map((entry, index) => (
+        <Text key={entry.org ?? entry.id ?? index} as="div" size="caption">
+          {withheldOrgCopy(entry)}
+        </Text>
+      ))}
+      <Flex align="center" wrap="wrap" css={{ gap: "2" }}>
+        {orgs.map((entry, index) =>
+          entry.url === null || entry.org === null ? null : (
+            <a
+              key={entry.org ?? index}
+              href={entry.url}
+              target="_blank"
+              rel="noreferrer"
+              title={`Authorize @${identity.login} for ${entry.org} on GitHub`}
+              data-identity-authorise=""
+              className={cx(button({ variant: "default", size: "sm" }), authoriseLinkClass)}
+            >
+              <span>
+                Authorize <span className={identityLabelLoginClass}>{entry.org}</span>
+              </span>
+            </a>
+          ),
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busyUserId !== null}
+          aria-label={busy ? undefined : `Check again for @${identity.login}`}
+          data-identity-check-again=""
+          onClick={() => void check()}
+        >
+          <ButtonProgress busy={busy} idleLabel="Check again" busyLabel="Checking…" />
+        </Button>
+        {stillListed && !busy && (
+          <Text as="span" size="caption" tone="muted" role="status">
+            {named.length > 0
+              ? `Still needs authorization for ${named.join(", ")}.`
+              : "Still needs authorization."}
+          </Text>
+        )}
+      </Flex>
+      {error !== null && (
+        <Text as="div" size="caption" tone="danger" role="alert">
+          {error}
+        </Text>
+      )}
+    </Stack>
+  );
+};
+
+/** What runs: a switch to (or Keep of) `userId`, remembered at `remember` when set. */
+interface Choosing {
+  userId: string;
+  remember: RememberScope | undefined;
+}
+
+/** Runs the PR's switch to `userId`, naming the target (and its scope) while it runs. */
+const useChoose = (pr: PrRefPayload, failure: string, onFailure: IdentityFailureReporter) => {
+  const switchActing = useSwitchActing(pr);
+  const [choosing, setChoosing] = useState<Choosing | null>(null);
+  const choose = (userId: string, remember?: RememberScope): void => {
+    setChoosing({ userId, remember });
+    switchActing
+      .mutateAsync({ userId, remember })
+      .then((answer) => toastIfRememberRefused(pr, answer, remember))
+      .catch((error: unknown) => onFailure(failure, error))
+      .finally(() => setChoosing(null));
+  };
+  return { busyUserId: choosing?.userId ?? null, choosing, choose };
+};
+
+export const NoticeBanner = ({
+  pr,
+  acting,
+  openAsShown,
+  onFailure,
+}: {
+  pr: PrRefPayload;
+  acting: PrActingPayload | undefined;
+  openAsShown: boolean;
+  onFailure: IdentityFailureReporter;
+}): ReactNode => {
+  const { busyUserId, choosing, choose } = useChoose(
+    pr,
+    "Couldn't change this tab's identity",
+    onFailure,
+  );
+  const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
+  const dismissedHints = useUi((state) => state.dismissedHints);
+  const withChoices = hasIdentityChoices(acting) ? acting : null;
+  // Another identity offered in place (this notice, the error view's "Open
+  // as") holds the chip hint back for the rest of this mount: answering the
+  // offer must not swap its banner, or the error view, for the tip.
+  const offering = withChoices !== null && (withChoices.notice !== null || openAsShown);
+  const [offered, setOffered] = useState(false);
+  if (offering && !offered) setOffered(true);
+  // Once on screen the hint stays until its own dismiss button or the next
+  // mount (another tab, a relaunch), even after the chip menu retires it: the
+  // banner sits above the diff, and collapsing it under the reader would move
+  // the diff by its height.
+  const [hintShown, setHintShown] = useState(false);
+  const hint =
+    withChoices !== null &&
+    !offering &&
+    !offered &&
+    ((hintShown && showDiscoveryHints) ||
+      shouldShowTabIdentityHint({ hasChoices: true, dismissedHints, showDiscoveryHints }));
+  if (hint !== hintShown) setHintShown(hint);
+  if (withChoices === null) return null;
+
+  if (hint) {
+    const tip = DISCOVERY_HINTS["tab-identity"];
+    return (
+      <div role="status" data-discovery-hint="tab-identity" className={identityBannerClass}>
+        <Text as="span" size="caption">
+          <Text as="strong" size="caption" weight="semibold">
+            {tip.title}:
+          </Text>{" "}
+          {tip.body}
+        </Text>
+        <div className={identityBannerActionsClass}>
+          <IconButton
+            variant="ghost"
+            size="xs"
+            aria-label="Dismiss identity chip tip"
+            onClick={() => {
+              setHintShown(false);
+              dismissDiscoveryHint("tab-identity");
+            }}
+            icon={<X size={12} aria-hidden="true" />}
+          />
+        </div>
+      </div>
+    );
+  }
+  if (withChoices.notice === null) return null;
+
+  const { userId, login, notice, choices } = withChoices;
+  // Candidates the server names as needing SAML authorising for the PR's owner.
+  const needsAuthorising = withChoices.needsAuthorising ?? [];
+  const keeping = choosing !== null && choosing.userId === userId;
+  const keepBusy = keeping && choosing.remember === undefined;
+  const keepLabel = `Keep @${login}`;
+  const remembered = withChoices.remembered ?? null;
+  const scopes = (["repo", "owner"] as const).filter(
+    (scope) => remembered === null || remembered.userId !== userId || remembered.scope !== scope,
+  );
+
+  return (
+    <div role="status" data-tab-identity-notice="" className={identityBannerClass}>
+      <Text as="span" size="caption">
+        <IdentityNoticeText pr={pr} acting={withChoices} notice={notice} />
+        <NeedsAuthorisingText entries={needsAuthorising} />
+      </Text>
+      <div className={identityBannerActionsClass}>
+        <Button
+          size="sm"
+          disabled={busyUserId !== null}
+          title={keepLabel}
+          aria-label={keepBusy ? undefined : keepLabel}
+          onClick={() => choose(userId)}
+        >
+          <ButtonProgress
+            busy={keepBusy}
+            idleLabel={
+              <span>
+                Keep{" "}
+                <span data-identity-label-login="" className={identityLabelLoginClass}>
+                  @{login}
+                </span>
+              </span>
+            }
+            busyLabel="Keeping…"
+          />
+        </Button>
+        {/* A candidate that needs authorizing takes Always use's place: the
+            row stays Keep, Switch to, Authorize, Check again. */}
+        {notice.reason !== "remembered" && scopes.length > 0 && needsAuthorising.length === 0 && (
+          <AlwaysUseAction
+            pr={pr}
+            scopes={scopes}
+            busy={keeping && choosing.remember !== undefined}
+            disabled={busyUserId !== null}
+            onChoose={(scope) => choose(userId, scope)}
+          />
+        )}
+        <SwitchIdentityAction
+          choices={choices}
+          busyUserId={keeping ? null : busyUserId}
+          disabled={keeping}
+          size="sm"
+          variant="ghost"
+          onChoose={(choice) => choose(choice)}
+        />
+        {needsAuthorising.length > 0 && (
+          <NeedsAuthorisingActions pr={pr} entries={needsAuthorising} />
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const OpenAsChoicesInner = ({
+  pr,
+  acting,
+  onFailure,
+  ssoRequired,
+  children,
+}: {
+  pr: PrRefPayload;
+  acting: PrActingPayload | undefined;
+  onFailure: IdentityFailureReporter;
+  /**
+   * The error is the tab identity's own SAML refusal, whose message already
+   * links to its authorization: that identity's entry is not offered again.
+   */
+  ssoRequired: boolean;
+  children: ReactNode;
+}): ReactNode => {
+  const { busyUserId, choose } = useChoose(
+    pr,
+    "Couldn't open this PR as another identity",
+    onFailure,
+  );
+  const choices = acting?.choices ?? [];
+  // The server lists `needsAuthorising` only beside choices.
+  if (choices.length === 0) return children;
+  const needsAuthorising = (acting?.needsAuthorising ?? []).filter(
+    (entry) => !(ssoRequired && entry.userId === acting?.userId),
+  );
+  const needing = new Set(needsAuthorising.map((entry) => entry.userId));
+  const openAs = (choice: ActingChoice, variant: ButtonVariant): ReactNode => (
+    <Button
+      key={choice.userId}
+      variant={variant}
+      title={`Open as @${choice.login}`}
+      disabled={busyUserId !== null}
+      onClick={() => choose(choice.userId)}
+    >
+      <ButtonProgress
+        busy={busyUserId === choice.userId}
+        idleLabel={
+          choice.login.length <= OPEN_AS_PLAIN_LOGIN_MAX ? (
+            `Open as @${choice.login}`
+          ) : (
+            <span>
+              Open as{" "}
+              <span data-identity-label-login="" className={identityLabelLoginClass}>
+                @{choice.login}
+              </span>
+            </span>
+          )
+        }
+        busyLabel="Opening…"
+      />
+    </Button>
+  );
+  // A candidate that needs authorizing: Authorize first, then its Open as
+  // (not primary: it opens only once the org is authorized).
+  const actions = (
+    <Flex align="center" justify="center" wrap="wrap" css={{ gap: "4" }} data-open-as="">
+      {choices.filter((choice) => !needing.has(choice.userId)).map((c) => openAs(c, "primary"))}
+      {needsAuthorising.map((entry) => {
+        const choice = choices.find((c) => c.userId === entry.userId);
+        return (
+          <Fragment key={entry.userId}>
+            <AuthorizeLink entry={entry} size="md" />
+            {choice !== undefined && openAs(choice, "default")}
+          </Fragment>
+        );
+      })}
+      {children}
+    </Flex>
+  );
+  if (needsAuthorising.length === 0) return actions;
+  return (
+    <Stack gap="4" align="center">
+      <Text as="p" size="caption" tone="muted" data-open-as-needs-authorising="">
+        <NeedsAuthorisingText entries={needsAuthorising} />
+      </Text>
+      {actions}
+    </Stack>
+  );
+};
+
+/**
+ * Mounted only while a write waits, so each question starts with a clean
+ * error line and its scope at This tab.
+ */
+export const IdentityWriteSheet = ({
+  pending,
+}: {
+  pending: PendingIdentityQuestion;
+}): ReactNode => {
+  const { pr } = pending;
+  const acting = useActing(pr);
+  const switchActing = useSwitchActing(pr);
+  const [error, setError] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const [scope, setScope] = useState<AnswerScope>("tab");
+  const titleId = useId();
+  const postRef = useRef<HTMLButtonElement>(null);
+  const login = acting?.login ?? null;
+  const keepId = acting?.userId ?? null;
+  const notice = acting?.notice ?? null;
+
+  /** Sends the tab's identity choice; `post` is whether the waiting writes go. */
+  const choose = async (userId: string, post: boolean): Promise<void> => {
+    setError(null);
+    setChoosing(userId);
+    const remember = scope === "tab" ? undefined : scope;
+    try {
+      const answer = await switchActing.mutateAsync({ userId, remember });
+      toastIfRememberRefused(pr, answer, remember);
+      settleIdentityAnswer(post, pending);
+    } catch (caught: unknown) {
+      // The writes stay waiting: the user can try again, switch, or cancel.
+      setError(caught instanceof Error ? caught.message : "Couldn't change this tab's identity");
+    } finally {
+      setChoosing(null);
+    }
+  };
+
+  return (
+    <Sheet
+      open
+      onOpenChange={(open) => {
+        if (!open) settleIdentityAnswer(false, pending);
+      }}
+      backdrop
+      trap="manual"
+      variant="settings"
+      aria-labelledby={titleId}
+      aria-modal="true"
+      initialFocus={postRef}
+      className={identitySheetClass}
+    >
+      <SheetHead
+        title={
+          <div
+            id={titleId}
+            role="heading"
+            aria-level={2}
+            title={login === null ? undefined : `Post as @${login}?`}
+            aria-label={login === null ? undefined : `Post as @${login}?`}
+            className={identitySheetTitleClass}
+          >
+            {login === null ? "Who posts this?" : <>Post as @{login}?</>}
+          </div>
+        }
+        onClose={() => settleIdentityAnswer(false, pending)}
+        className={identitySheetHeadClass}
+      />
+      <Stack gap="6" css={{ paddingInline: "6" }}>
+        <Stack gap="4">
+          {notice !== null && hasIdentityChoices(acting) && (
+            <Text as="div">
+              <IdentityNoticeText pr={pr} acting={acting} notice={notice} />
+            </Text>
+          )}
+          <div className={rememberRowClass}>
+            <Text as="span" size="caption" tone="muted" aria-hidden="true">
+              Remember
+            </Text>
+            <Segmented<AnswerScope>
+              aria-label="Remember"
+              value={scope}
+              onValueChange={setScope}
+              options={[
+                { value: "tab", label: "This tab" },
+                {
+                  value: "repo",
+                  label: <span className={scopeLabelClass}>{pr.repo}</span>,
+                  tooltip: `${pr.owner}/${pr.repo}`,
+                },
+                {
+                  value: "owner",
+                  label: <span className={scopeLabelClass}>{`Everything under ${pr.owner}`}</span>,
+                  tooltip: `Everything under ${pr.owner}`,
+                },
+              ]}
+            />
+          </div>
+          {error !== null && (
+            <Text as="div" size="caption" tone="danger" role="alert">
+              {error}
+            </Text>
+          )}
+        </Stack>
+        <Flex align="center" justify="flex-end" wrap="wrap" css={{ gap: "4" }}>
+          <Button variant="ghost" onClick={() => settleIdentityAnswer(false, pending)}>
+            Cancel
+          </Button>
+          <SwitchIdentityAction
+            choices={acting?.choices ?? []}
+            busyUserId={choosing === keepId ? null : choosing}
+            disabled={choosing === keepId && choosing !== null}
+            onChoose={(userId) => void choose(userId, false)}
+          />
+          {keepId !== null && login !== null && (
+            <Button
+              ref={postRef}
+              variant="primary"
+              disabled={choosing !== null}
+              title={`Post as @${login}`}
+              aria-label={choosing === keepId ? undefined : `Post as @${login}`}
+              onClick={() => void choose(keepId, true)}
+            >
+              <ButtonProgress
+                busy={choosing === keepId}
+                idleLabel={
+                  <span>
+                    Post as{" "}
+                    <span data-identity-label-login="" className={identityLabelLoginClass}>
+                      @{login}
+                    </span>
+                  </span>
+                }
+                busyLabel="Posting…"
+              />
+            </Button>
+          )}
+        </Flex>
+      </Stack>
+    </Sheet>
+  );
+};

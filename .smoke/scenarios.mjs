@@ -77,6 +77,9 @@ const LONG_OWNER = "the-octo-organisation-with-a-long-name1";
 const LONG_REPO =
   "a-repository-whose-name-runs-on-and-on-to-reach-the-one-hundred-character-limit-github-allows-xxxxxx";
 const LONG_REPO_NAME = `${LONG_OWNER}/${LONG_REPO}`;
+// PR 4c's SAML org: a repo under `acme`, whose withheld-org entries name it.
+const ACME_REPO = "acme/smoke";
+const ACME_PR = `${ACME_REPO}#42`;
 const NOTICE = "[data-tab-identity-notice]";
 const QUESTION = '[role="dialog"][aria-modal="true"]';
 const remember = (n) =>
@@ -746,6 +749,20 @@ export const scenarios = [
       ["shot", "opened-as-hubot"],
     ],
   },
+  {
+    // 4a's not-found view with the longest login: Open as truncates it.
+    name: "tab-identity-not-found-long",
+    themes: ["github-light", "github-dark"],
+    variants: [variant("purr-light", "light"), variant("purr-light", "light", { width: 960 })],
+    path: "#pr=octo%2Fsmoke%2F77",
+    fixture: {
+      identities: [OCTOCAT, LONG],
+      hiddenFrom: ["octocat"],
+      hiddenPr: 77,
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [["assertOpen", "[data-open-as]"], ["park"], ["shot", "not-found"]],
+  },
   // PR 4b (spec §8.1, §8.2): a new tab's guess for each reason, a re-routed
   // tab's notice for each reason, remembered choices and their Forget, and
   // the longest login, owner and repo.
@@ -1325,6 +1342,510 @@ export const scenarios = [
       ["key", "Escape"],
       ["assertClosed", "[data-identity-menu]"],
     ],
+  },
+  // PR 4c (spec §7): needs-authorising in Settings, the tab notice and the PR
+  // error view (Authorize, Check again), the repo-involvement guess, and the
+  // multi-identity GraphQL SAML refusal. `reach` seeds identity-reach.json
+  // (`.smoke/run.sh`); the PRs live under the SAML org `acme`.
+  {
+    // hubot: a named and an unnamed withheld org; the longest login with the
+    // longest org. Check again re-reads hubot's reach (the fake withholds
+    // nothing now), so its warning clears.
+    name: "reach-settings",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, HUBOT, LONG],
+      dismissedHints: NO_CHIP_HINT,
+      reach: {
+        [HUBOT.userId]: [
+          { id: "1001", login: "acme" },
+          { id: "2002", login: null },
+        ],
+        [LONG.userId]: [{ login: LONG_OWNER }],
+      },
+      // GitHub still withholds the long org from the long login.
+      samlOrgs: { [LONG.login]: [{ id: "3003", login: LONG_OWNER }] },
+    },
+    steps: [
+      ["key", "Ctrl+,"],
+      ["assertOpen", '[role="dialog"][aria-label="Settings"]'],
+      ["assertOpen", "[data-identity-reach]"],
+      [
+        "eval",
+        `document.querySelector("[data-identity-reach]").scrollIntoView({ block: "center" })`,
+      ],
+      ["park"],
+      ["shot", "needs-authorization"],
+      ["click", '[aria-label="Check again for @hubot"]'],
+      ["wait", 1500],
+      ["park"],
+      ["shot", "after-check-again"],
+      ["click", `[aria-label="Check again for @${LONG.login}"]`],
+      ["wait", 1500],
+      ["park"],
+      ["shot", "still-needs-authorization"],
+      ["key", "Escape"],
+    ],
+  },
+  {
+    // acme/smoke#42 restored as hubot, then #77: octocat cannot see the repo,
+    // hubot can (a reach guess); mona needs SAML authorization for acme.
+    name: "reach-notice",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    fixture: {
+      repoName: ACME_REPO,
+      identities: [OCTOCAT, HUBOT, MONA],
+      tabActing: { [ACME_PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      routing: { ...NOBODY, hiddenRepoFrom: ["octocat"] },
+      hiddenPr: 77,
+      reach: { [MONA.userId]: [{ id: "1001", login: "acme" }] },
+      // GitHub still withholds acme from mona: Check again keeps the entry.
+      samlOrgs: { [MONA.login]: [{ id: "1001", login: "acme" }] },
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["eval", `location.hash = "#pr=acme%2Fsmoke%2F77"`],
+      ["wait", 1500],
+      ["assertOpen", NOTICE],
+      ["assertOpen", "[data-identity-authorise]"],
+      ["park"],
+      ["shot", "notice-needs-authorization"],
+      // The result is a toast (the banner keeps its height); shot while it shows.
+      ["clickNoSettle", "[data-identity-check-again]"],
+      [
+        "eval",
+        `new Promise((resolve, reject) => {
+          const started = Date.now();
+          const poll = () => {
+            const text = document.querySelector('body > [role="status"]')?.textContent ?? "";
+            if (text === "@mona still needs authorization for acme.") return resolve(true);
+            if (Date.now() - started > 15000) return reject(new Error("no toast: " + text));
+            setTimeout(poll, 50);
+          };
+          poll();
+        })`,
+      ],
+      ["shotNoSettle", "notice-still-needs-authorization"],
+      ["wait", 3000],
+      ...COMMENT_ON_LINE_2,
+      ["assertOpen", QUESTION],
+      ["park"],
+      ["shot", "question", { settle: false }],
+      ["key", "Escape"],
+      ["assertClosed", QUESTION],
+    ],
+  },
+  {
+    // Two candidates need authorizing, one with the longest login: Check @x.
+    name: "reach-notice-long",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      repoName: ACME_REPO,
+      identities: [OCTOCAT, HUBOT, MONA, LONG],
+      tabActing: { [ACME_PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      routing: { ...NOBODY, hiddenRepoFrom: ["octocat"] },
+      hiddenPr: 77,
+      reach: {
+        [MONA.userId]: [{ id: "1001", login: "acme" }],
+        [LONG.userId]: [{ id: "1001", login: "acme" }],
+      },
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["eval", `location.hash = "#pr=acme%2Fsmoke%2F77"`],
+      ["wait", 1500],
+      ["assertOpen", NOTICE],
+      ["assertOpen", "[data-identity-authorise]"],
+      ["park"],
+      ["shot", "notice-two-candidates"],
+    ],
+  },
+  {
+    // #42 restored as hubot, then #77: nobody is involved and only hubot has
+    // worked in octo/smoke before (past involvement, step 5).
+    name: "reach-repo-involvement",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      routing: NOBODY,
+      hiddenPr: 77,
+      searchIssues: { hubot: { total_count: 3, incomplete_results: false, items: [] } },
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["eval", `location.hash = "#pr=octo%2Fsmoke%2F77"`],
+      ["wait", 1500],
+      ["assertOpen", NOTICE],
+      ["park"],
+      ["shot", "notice"],
+      ...COMMENT_ON_LINE_2,
+      ["assertOpen", QUESTION],
+      ["park"],
+      ["shot", "question", { settle: false }],
+      ["key", "Escape"],
+      ["assertClosed", QUESTION],
+    ],
+  },
+  {
+    // #77 (a deep link): octocat cannot see it; mona needs SAML authorization
+    // for acme. Open as @hubot · Authorize @mona · Open as @mona · Try again.
+    name: "reach-not-found",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    path: "#pr=acme%2Fsmoke%2F77",
+    fixture: {
+      repoName: ACME_REPO,
+      identities: [OCTOCAT, HUBOT, MONA],
+      hiddenFrom: ["octocat"],
+      hiddenPr: 77,
+      dismissedHints: NO_CHIP_HINT,
+      reach: { [MONA.userId]: [{ id: "1001", login: "acme" }] },
+    },
+    steps: [
+      ["assertOpen", "[data-open-as]"],
+      ["assertOpen", "[data-identity-authorise]"],
+      ["park"],
+      ["shot", "not-found-needs-authorization"],
+    ],
+  },
+  {
+    // Two candidates need authorizing, one with the longest login.
+    name: "reach-not-found-long",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    path: "#pr=acme%2Fsmoke%2F77",
+    fixture: {
+      repoName: ACME_REPO,
+      identities: [OCTOCAT, HUBOT, MONA, LONG],
+      hiddenFrom: ["octocat"],
+      hiddenPr: 77,
+      dismissedHints: NO_CHIP_HINT,
+      reach: {
+        [MONA.userId]: [{ id: "1001", login: "acme" }],
+        [LONG.userId]: [{ id: "1001", login: "acme" }],
+      },
+    },
+    steps: [
+      ["assertOpen", "[data-open-as]"],
+      ["assertOpen", "[data-identity-authorise]"],
+      ["park"],
+      ["shot", "not-found-two-candidates"],
+    ],
+  },
+  {
+    // #77: acme's SAML enforcement refuses octocat's PR read (GraphQL 200
+    // FORBIDDEN). With two identities that is 403 sso-required with the org's
+    // link, octocat's reach notes acme, and the view offers Open as @hubot.
+    name: "reach-saml-error",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    path: "#pr=acme%2Fsmoke%2F77",
+    fixture: {
+      repoName: ACME_REPO,
+      identities: [OCTOCAT, HUBOT],
+      hiddenFrom: ["octocat"],
+      hiddenPr: 77,
+      hiddenSaml: true,
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [["assertOpen", "[data-open-as]"], ["wait", 800], ["park"], ["shot", "sso-required"]],
+  },
+  {
+    // Browser proof (PR 4c Task 10): as reach-notice, but GitHub no longer
+    // withholds acme from mona. Check again clears mona's entry: Authorize and
+    // Check again go, Always use comes back, and no "still needs" toast shows.
+    name: "reach-notice-cleared",
+    themes: ["github-light"],
+    variants: [variant("purr-light", "light")],
+    fixture: {
+      repoName: ACME_REPO,
+      identities: [OCTOCAT, HUBOT, MONA],
+      tabActing: { [ACME_PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      routing: { ...NOBODY, hiddenRepoFrom: ["octocat"] },
+      hiddenPr: 77,
+      reach: { [MONA.userId]: [{ id: "1001", login: "acme" }] },
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["eval", `location.hash = "#pr=acme%2Fsmoke%2F77"`],
+      ["wait", 1500],
+      ["assertOpen", NOTICE],
+      ["assertOpen", "[data-identity-authorise]"],
+      [
+        "eval",
+        `(() => {
+          window.__toasts = [];
+          const observer = new MutationObserver(() => {
+            const text = document.querySelector('body > [role="status"]')?.textContent ?? "";
+            if (text !== "" && !window.__toasts.includes(text)) window.__toasts.push(text);
+          });
+          observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        })()`,
+      ],
+      ["clickNoSettle", "[data-identity-check-again]"],
+      ["assertClosed", "[data-identity-authorise]"],
+      ["wait", 1500],
+      [
+        "record",
+        "clearedCheck",
+        `(() => {
+          const notice = document.querySelector("[data-tab-identity-notice]");
+          const result = {
+            toasts: window.__toasts,
+            alwaysUse: Boolean(notice?.querySelector("[data-identity-always]")),
+            checkAgain: Boolean(document.querySelector("[data-identity-check-again]")),
+            sentence: notice?.firstElementChild?.textContent?.trim() ?? null,
+          };
+          if (result.toasts.length > 0) throw new Error("a toast showed: " + JSON.stringify(result));
+          if (!result.alwaysUse || result.checkAgain) throw new Error("banner actions: " + JSON.stringify(result));
+          if (result.sentence?.includes("needs single sign-on")) throw new Error("sentence: " + result.sentence);
+          return result;
+        })()`,
+      ],
+      ["park"],
+      ["shot", "notice-cleared"],
+    ],
+  },
+  {
+    // Browser proof (PR 4c Task 10): #42 opens on a repo-involvement guess
+    // (nobody is involved in the PR; only octocat has worked in octo/smoke
+    // before). Scrolled into a tall file, Keep @octocat answers the notice;
+    // the first visible diff row and its pixel offset hold at 0 px on every
+    // frame, though the banner above the diff goes away.
+    name: "reach-repo-involvement-place",
+    themes: ["github-light"],
+    variants: [variant("purr-light", "light")],
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      dismissedHints: NO_CHIP_HINT,
+      routing: NOBODY,
+      searchIssues: { octocat: { total_count: 3, incomplete_results: false, items: [] } },
+      tallFileLines: 200,
+      files: [
+        { path: "widget.txt", additions: 2, deletions: 1 },
+        { path: "z-scroll-target", additions: 200, deletions: 200 },
+      ],
+    },
+    steps: [
+      ["assertOpen", NOTICE],
+      ["click", "[data-file-name]:text(z-scroll-target)"],
+      ["settle"],
+      [
+        "eval",
+        `(() => {
+          const scroller = document.querySelector("[data-diff-root]");
+          if (scroller.scrollHeight <= scroller.clientHeight + 400) throw new Error("diff is not tall enough to scroll");
+          scroller.scrollTop = 1200;
+        })()`,
+      ],
+      ["park"],
+      ["shot", "before-keep"],
+      [
+        "eval",
+        `(() => {
+          const ROWS = "tr[data-right-key], tr[data-left-key]";
+          const keyOf = (row) => (row.getAttribute("data-left-key") ?? "") + "|" + (row.getAttribute("data-right-key") ?? "");
+          const place = () => {
+            const scroller = document.querySelector("[data-diff-root]");
+            if (!scroller) return null;
+            const top = scroller.getBoundingClientRect().top;
+            const first = [...scroller.querySelectorAll(ROWS)].find((row) => row.getBoundingClientRect().bottom > top + 0.5);
+            if (!first) return null;
+            return { firstRowKey: keyOf(first), firstRowOffsetPx: first.getBoundingClientRect().top - top, viewportTopPx: first.getBoundingClientRect().top };
+          };
+          const noticeText = document.querySelector("[data-tab-identity-notice]")?.firstElementChild?.textContent?.trim() ?? null;
+          const expected = "This tab acts as @octocat, which has worked in octo/smoke before.";
+          if (noticeText !== expected) throw new Error("unexpected notice: " + noticeText);
+          const before = place();
+          if (!before) throw new Error("no visible diff row before Keep");
+          const state = { before, rowKeyChanged: false, maxOffsetDriftPx: 0, maxViewportDriftPx: 0, samples: 0, active: true };
+          const sample = () => {
+            state.samples++;
+            const cur = place();
+            if (!cur) { state.rowKeyChanged = true; state.maxOffsetDriftPx = Infinity; return; }
+            if (cur.firstRowKey !== before.firstRowKey) state.rowKeyChanged = true;
+            state.maxOffsetDriftPx = Math.max(state.maxOffsetDriftPx, Math.abs(cur.firstRowOffsetPx - before.firstRowOffsetPx));
+            state.maxViewportDriftPx = Math.max(state.maxViewportDriftPx, Math.abs(cur.viewportTopPx - before.viewportTopPx));
+          };
+          const observer = new MutationObserver(sample);
+          observer.observe(document.getElementById("root"), { childList: true, subtree: true });
+          const tick = () => { if (!state.active) return; sample(); requestAnimationFrame(tick); };
+          requestAnimationFrame(tick);
+          window.__keepPlace = { state, place, stop: () => { state.active = false; observer.disconnect(); } };
+        })()`,
+      ],
+      ["click", '[aria-label="Keep @octocat"]'],
+      ["assertClosed", NOTICE],
+      ["settle"],
+      [
+        "record",
+        "keepPlace",
+        `(() => {
+          const tracker = window.__keepPlace;
+          tracker.stop();
+          const after = tracker.place();
+          const result = {
+            before: tracker.state.before,
+            after,
+            rowKeyChanged: tracker.state.rowKeyChanged,
+            firstRowOffsetDeltaPx: after ? Math.abs(after.firstRowOffsetPx - tracker.state.before.firstRowOffsetPx) : null,
+            maxOffsetDriftPx: tracker.state.maxOffsetDriftPx,
+            viewportDeltaPx: after ? Math.abs(after.viewportTopPx - tracker.state.before.viewportTopPx) : null,
+            maxViewportDriftPx: tracker.state.maxViewportDriftPx,
+            samples: tracker.state.samples,
+          };
+          if (!after || result.rowKeyChanged || after.firstRowKey !== result.before.firstRowKey) throw new Error("first visible row changed: " + JSON.stringify(result));
+          if (result.firstRowOffsetDeltaPx !== 0 || result.maxOffsetDriftPx !== 0) throw new Error("first row offset drifted: " + JSON.stringify(result));
+          if (result.samples < 10) throw new Error("too few samples: " + JSON.stringify(result));
+          return result;
+        })()`,
+      ],
+      ["park"],
+      ["shot", "after-keep"],
+    ],
+  },
+  {
+    // Browser proof (PR 4c Task 10): #77 under acme, which octocat cannot see.
+    // hubot's reach records acme as needing SAML authorization, and GitHub
+    // still withholds it: the error view offers Authorize @hubot (the org's
+    // /sso page) before a plain Open as @hubot, and no Check again (Open as is
+    // the check). Check again (Settings) keeps the entry while GitHub
+    // withholds acme; once the fake grants it, Check again clears hubot's
+    // entry in Settings and in the error view, Open as @hubot turns primary,
+    // and it opens the PR cleanly. The fake never refuses hubot's PR read on
+    // `samlOrgs` (only its reach withholds the org), so that last open does
+    // not depend on the grant: the proof is the cleared entry before it.
+    name: "reach-saml-proof",
+    themes: ["github-light"],
+    variants: [variant("purr-light", "light")],
+    path: "#pr=acme%2Fsmoke%2F77",
+    fixture: {
+      repoName: ACME_REPO,
+      identities: [OCTOCAT, HUBOT],
+      hiddenFrom: ["octocat"],
+      hiddenPr: 77,
+      dismissedHints: NO_CHIP_HINT,
+      reach: { [HUBOT.userId]: [{ id: "1001", login: "acme" }] },
+      samlOrgs: { [HUBOT.login]: [{ id: "1001", login: "acme" }] },
+    },
+    steps: [
+      ["assertOpen", "[data-open-as]"],
+      ["assertOpen", "[data-identity-authorise]"],
+      [
+        "record",
+        "errorViewBefore",
+        `(() => {
+          const row = document.querySelector("[data-open-as]");
+          const actions = [...row.children].map((el) => ({
+            tag: el.tagName.toLowerCase(),
+            label: el.textContent.trim(),
+            href: el.getAttribute("href"),
+            variant: el.getAttribute("data-variant"),
+          }));
+          const sentence = document.querySelector("[data-open-as-needs-authorising]")?.textContent.trim() ?? null;
+          const expected = JSON.stringify([
+            { tag: "a", label: "Authorize @hubot", href: "https://github.com/orgs/acme/sso", variant: null },
+            { tag: "button", label: "Open as @hubot", href: null, variant: "default" },
+            { tag: "button", label: "Try again", href: null, variant: "default" },
+          ]);
+          if (JSON.stringify(actions) !== expected) throw new Error("error view actions: " + JSON.stringify(actions));
+          if (sentence !== "@hubot needs single sign-on authorization for acme.") throw new Error("sentence: " + sentence);
+          if (document.querySelector("[data-identity-check-again]")) throw new Error("the error view offers Check again");
+          return { actions, sentence };
+        })()`,
+      ],
+      ["park"],
+      ["shot", "error-view-needs-authorization"],
+      // GitHub still withholds acme: Check again keeps the entry.
+      ["key", "Ctrl+,"],
+      ["assertOpen", '[role="dialog"][aria-label="Settings"]'],
+      ["assertOpen", "[data-identity-reach]"],
+      [
+        "eval",
+        `document.querySelector("[data-identity-reach]").scrollIntoView({ block: "center" })`,
+      ],
+      ["click", '[aria-label="Check again for @hubot"]'],
+      [
+        "record",
+        "checkWhileWithheld",
+        `new Promise((resolve, reject) => {
+          const started = Date.now();
+          const poll = () => {
+            const caption = document.querySelector('[data-identity-reach] [role="status"]')?.textContent ?? "";
+            if (caption === "Still needs authorization for acme.") return resolve({ caption });
+            if (Date.now() - started > 15000) return reject(new Error("no still-needs caption: " + caption));
+            setTimeout(poll, 50);
+          };
+          poll();
+        })`,
+      ],
+      ["park"],
+      ["shot", "settings-still-needs-authorization"],
+      // The org authorizes hubot on GitHub; Check again re-reads hubot's reach.
+      ["fakeState", { samlOrgs: {} }],
+      ["click", '[aria-label="Check again for @hubot"]'],
+      ["assertClosed", "[data-identity-reach]"],
+      ["park"],
+      ["shot", "settings-authorized"],
+      ["key", "Escape"],
+      ["assertClosed", '[role="dialog"][aria-label="Settings"]'],
+      [
+        "record",
+        "errorViewAfter",
+        `new Promise((resolve, reject) => {
+          const started = Date.now();
+          const poll = () => {
+            const row = document.querySelector("[data-open-as]");
+            const openAs = row?.querySelector('button[title="Open as @hubot"]');
+            const cleared =
+              !document.querySelector("[data-identity-authorise]") &&
+              !document.querySelector("[data-open-as-needs-authorising]") &&
+              openAs?.getAttribute("data-variant") === "primary";
+            if (cleared) return resolve({ openAsVariant: "primary", authorize: false });
+            if (Date.now() - started > 15000) return reject(new Error("needsAuthorising did not clear: " + (row?.outerHTML ?? "no row")));
+            setTimeout(poll, 50);
+          };
+          poll();
+        })`,
+      ],
+      ["park"],
+      ["shot", "error-view-authorized"],
+      ["click", 'button[title="Open as @hubot"]'],
+      ["assertClosed", "[data-open-as]"],
+      ["assertOpen", "[data-diff-root]"],
+      [
+        "record",
+        "openedAsHubot",
+        `(() => {
+          const login = document.querySelector("[data-identity-chip] [data-identity-login]")?.textContent?.trim() ?? null;
+          if (login !== "hubot") throw new Error("the tab acts as " + login);
+          const alert = [...document.querySelectorAll('[role="alert"]')].find((el) => el.textContent.trim() !== "");
+          if (alert) throw new Error("an error shows: " + alert.textContent);
+          if (!document.querySelector("tr[data-right-key], tr[data-left-key]")) throw new Error("no diff rows");
+          return { login, diffRows: document.querySelectorAll("tr[data-right-key], tr[data-left-key]").length };
+        })()`,
+      ],
+      ["park"],
+      ["shot", "opened-as-hubot"],
+    ],
+  },
+  {
+    // One identity, the same SAML refusal: the error view as before (A/B).
+    name: "sso-required-single",
+    themes: ["github-light", "github-dark"],
+    variants: WIDTH_VARIANTS,
+    path: "#pr=acme%2Fsmoke%2F77",
+    fixture: { repoName: ACME_REPO, hiddenFrom: ["octocat"], hiddenPr: 77, hiddenSaml: true },
+    steps: [["wait", 800], ["park"], ["shot", "sso-required"]],
   },
   {
     name: "toolbar-widths",

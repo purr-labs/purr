@@ -899,6 +899,12 @@ async function runCapture(options) {
               await session.assertReviewed();
             } else if (op === "eval") {
               await session.evaluate(args[0]);
+            } else if (op === "fakeState") {
+              // Changes the fake GitHub's state mid-scenario (run.sh writes it
+              // per run; the fake reads it on every request).
+              const statePath = path.join(rootDir, ".smoke", "run", "state.json");
+              const current = JSON.parse(fs.readFileSync(statePath, "utf8"));
+              fs.writeFileSync(statePath, JSON.stringify({ ...current, ...args[0] }));
             } else if (op === "record") {
               const value = await session.evaluate(args[1]);
               extraRecord = { [args[0]]: value };

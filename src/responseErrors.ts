@@ -31,6 +31,7 @@ import {
   GitHubNetworkError,
   GitHubTimeoutError,
   isNotFoundOrInaccessible,
+  isSamlForbidden,
   orgRestriction,
   RepositoryMovedError,
   ssoUrl,
@@ -121,6 +122,13 @@ export interface ResponseErrorOptions {
   login?: string;
   isPr?: boolean;
   oauthClientId?: string;
+  /**
+   * The PR's owner and its validated `/orgs/<owner>/sso` link (`ssoAuthoriseUrl`), passed only
+   * when two or more identities can act: a SAML refusal with no `X-GitHub-SSO` challenge URL
+   * (GraphQL's 200 `FORBIDDEN`) then answers `sso-required` naming that org. Absent (one
+   * identity) such a refusal answers as it always has.
+   */
+  samlOwner?: { org: string; url: string | null };
 }
 
 export const bodyOf = (resp: ResponseError): Record<string, unknown> => {
@@ -229,6 +237,17 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
         url: sso,
         ...(org ? { org } : {}),
         message,
+      };
+    }
+
+    const samlOwner = options?.samlOwner;
+    if (samlOwner && isSamlForbidden(error)) {
+      return {
+        status: 403,
+        code: "sso-required",
+        ...(samlOwner.url !== null ? { url: samlOwner.url } : {}),
+        org: samlOwner.org,
+        message: `Authorize purr for ${samlOwner.org}'s single sign-on.`,
       };
     }
 

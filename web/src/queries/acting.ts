@@ -17,6 +17,7 @@ import {
 import {
   prApiPath,
   type ActingChoice,
+  type ActingNeedsAuthorisingPayload,
   type PrActingBody,
   type PrActingPayload,
   type PrForgetRememberedBody,
@@ -106,6 +107,17 @@ const actingOf = (ref: PrRefPayload | string): ActingAnswer | undefined =>
 const hasUnansweredNotice = (answer: PrActingPayload | undefined): boolean =>
   answer?.notice != null;
 
+let choicesPrefetcher: (() => void) | null = null;
+
+/**
+ * Registers the one-time prefetcher for the lazy multi-identity UI chunk, kept
+ * inside `App-*.js` so `acting-*.js` adds no second dynamic-import parent edge
+ * in the bundle graph.
+ */
+export const setIdentityChoicesPrefetcher = (fn: () => void): void => {
+  choicesPrefetcher = fn;
+};
+
 /**
  * The single write point for a PR's acting answer (the per-PR
  * `setAccountRevision`): called by the acting query's `queryFn`, whose result
@@ -117,7 +129,8 @@ const hasUnansweredNotice = (answer: PrActingPayload | undefined): boolean =>
  * (guess or re-route) is not recorded (and forgets an earlier entry): a
  * relaunched tab names no identity, so the server routes it again and its
  * first write still asks. Keep, a switch or a remember clears the notice, and
- * that answer records it.
+ * that answer records it. An answer with choices starts the one-time prefetch
+ * of the multi-identity UI chunk.
  */
 export const adoptActing = (ref: PrRefPayload | string, payload: PrActingPayload): ActingAnswer => {
   const previous = actingOf(ref);
@@ -133,6 +146,7 @@ export const adoptActing = (ref: PrRefPayload | string, payload: PrActingPayload
   // views re-key only after it.
   const key = prKey(ref);
   if (moved) void resetPr(key, payload.revision);
+  if (payload.choices.length > 0) choicesPrefetcher?.();
   setTabActing(key, hasUnansweredNotice(payload) ? null : payload.userId);
   clearTabRouteVia(key);
   return { ...payload, previousRevision };
@@ -429,6 +443,11 @@ export const useIdentityChoicesSeen = (acting: PrActingPayload | undefined): boo
 /** Non-reactive: the other identities the PR's tab may switch to; none until its answer is known. */
 export const actingChoicesOf = (ref: PrRefPayload | string): readonly ActingChoice[] =>
   actingOf(ref)?.choices ?? [];
+
+/** Non-reactive: the candidates the server names as needing SAML authorization for the PR's owner. */
+export const actingNeedsAuthorisingOf = (
+  ref: PrRefPayload | string,
+): readonly ActingNeedsAuthorisingPayload[] => actingOf(ref)?.needsAuthorising ?? [];
 
 /** Non-reactive: the revision the PR was served under before its current one. */
 export const previousPrRevisionOf = (ref: PrRefPayload | string): string | null =>

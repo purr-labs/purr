@@ -1490,7 +1490,11 @@ const AppView = (): ReactNode => {
       isSnapshotChangedError(session.error) ? (
         <SnapshotRefreshButton variant="default" size="md" />
       ) : (
-        <OpenAsChoices pr={pr} offer={offersOpenAs(session.error)}>
+        <OpenAsChoices
+          pr={pr}
+          offer={offersOpenAs(session.error)}
+          ssoRequired={session.error instanceof ApiError && session.error.code === "sso-required"}
+        >
           <Button onClick={() => void session.refetch()}>Try again</Button>
         </OpenAsChoices>
       )}

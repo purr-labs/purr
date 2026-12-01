@@ -54,12 +54,15 @@ void test("routingRead maps reviewers, author, assignees, participants and texts
     facts: {
       author: "author",
       requestedReviewers: ["hubot", "Mona"],
+      requestedTeams: [],
+      hasUnreadableReviewer: false,
       assignees: ["octocat"],
       // participants ∪ latest reviewers, each login once (case-insensitively).
       participants: ["author", "Heidi", "reviewer1"],
       texts: ["cc @hubot", "@octocat look", "lgtm"],
     },
     permission: "write",
+    visibility: "public",
   });
   onlyRequest(gh, "PurrPullRequestRouting", { owner: "octo", repo: "smoke", number: 2 });
 });
@@ -70,22 +73,176 @@ void test("routingRead answers a ghost author and an empty body", async (t) => {
 
   assert.deepEqual(await gh.github.routingRead("octo/smoke", 2), {
     kind: "found",
-    facts: { author: null, requestedReviewers: [], assignees: [], participants: [], texts: [] },
+    facts: {
+      author: null,
+      requestedReviewers: [],
+      requestedTeams: [],
+      hasUnreadableReviewer: false,
+      assignees: [],
+      participants: [],
+      texts: [],
+    },
     permission: "read",
+    visibility: "public",
   });
 });
 
-void test("routingRead ignores team review requests", async (t) => {
-  const gh = fakeGitHub(t);
-  gh.respondWhen(
+void test("routingRead maps PRIVATE, INTERNAL and PUBLIC visibility, org/slug team requests, unreadable reviewer nodes and SAML needsAuthorising", async (t) => {
+  // 1. Visibility mapping across PRIVATE, INTERNAL, PUBLIC and absent/unknown, plus lowercased
+  // deduplicated org/slug team requests alongside user reviewers.
+  for (const [wireVisibility, expectedVisibility] of [
+    ["PRIVATE", "private"],
+    ["INTERNAL", "internal"],
+    ["PUBLIC", "public"],
+    [null, "unknown"],
+  ] as const) {
+    const gh = fakeGitHub(t);
+    gh.respondWhen(
+      "PurrPullRequestRouting",
+      json({
+        data: {
+          repository: {
+            ...(wireVisibility === null ? {} : { visibility: wireVisibility }),
+            viewerPermission: "READ",
+            pullRequest: {
+              author: { login: "author" },
+              body: "",
+              reviewRequests: {
+                nodes: [
+                  { requestedReviewer: { __typename: "User", login: "hubot" } },
+                  {
+                    requestedReviewer: {
+                      __typename: "Team",
+                      organization: { login: "Octo" },
+                      slug: "Core-Reviewers",
+                    },
+                  },
+                  {
+                    requestedReviewer: {
+                      __typename: "Team",
+                      organization: { login: "octo" },
+                      slug: "core-reviewers",
+                    },
+                  },
+                  { requestedReviewer: { __typename: "Bot" } },
+                  { requestedReviewer: { __typename: "Mannequin" } },
+                ],
+              },
+              assignees: { nodes: [] },
+              latestReviews: { nodes: [] },
+              participants: { nodes: [] },
+              comments: { nodes: [] },
+            },
+          },
+        },
+      }),
+    );
+
+    assert.deepEqual(await gh.github.routingRead("octo/smoke", 2), {
+      kind: "found",
+      facts: {
+        author: "author",
+        requestedReviewers: ["hubot"],
+        requestedTeams: ["octo/core-reviewers"],
+        hasUnreadableReviewer: false,
+        assignees: [],
+        participants: [],
+        texts: [],
+      },
+      permission: "read",
+      visibility: expectedVisibility,
+    });
+  }
+
+  // 2. Unreadable reviewer shapes (null requestedReviewer for a non-member, or incomplete Team)
+  // flag hasUnreadableReviewer: true without losing readable user/team reviewers on the same PR.
+  for (const unreadableNode of [
+    { requestedReviewer: null },
+    null,
+    { requestedReviewer: { __typename: "Team" } },
+    { requestedReviewer: { __typename: "Team", organization: null, slug: "core" } },
+    { requestedReviewer: { __typename: "Team", organization: { login: "octo" }, slug: "" } },
+  ]) {
+    const gh = fakeGitHub(t);
+    gh.respondWhen(
+      "PurrPullRequestRouting",
+      json({
+        data: {
+          repository: {
+            visibility: "PUBLIC",
+            viewerPermission: "READ",
+            pullRequest: {
+              author: { login: "author" },
+              body: "",
+              reviewRequests: {
+                nodes: [
+                  { requestedReviewer: { __typename: "User", login: "hubot" } },
+                  {
+                    requestedReviewer: {
+                      __typename: "Team",
+                      organization: { login: "octo" },
+                      slug: "visible-team",
+                    },
+                  },
+                  unreadableNode,
+                ],
+              },
+              assignees: { nodes: [] },
+              latestReviews: { nodes: [] },
+              participants: { nodes: [] },
+              comments: { nodes: [] },
+            },
+          },
+        },
+      }),
+    );
+
+    const read = await gh.github.routingRead("octo/smoke", 2);
+    assert.equal(read.kind, "found", JSON.stringify(unreadableNode));
+    assert.ok(read.kind === "found");
+    assert.deepEqual(read.facts.requestedReviewers, ["hubot"]);
+    assert.deepEqual(read.facts.requestedTeams, ["octo/visible-team"]);
+    assert.equal(read.facts.hasUnreadableReviewer, true, JSON.stringify(unreadableNode));
+  }
+
+  // routingAnswer fixture helper produces the same wire shape for teams, unreadable nulls, and visibility.
+  const viaFixture = fakeGitHub(t);
+  viaFixture.respondWhen(
     "PurrPullRequestRouting",
-    routingAnswer({ requestedReviewers: ["hubot"], teamReviewers: ["octo/core"] }),
+    routingAnswer({
+      requestedReviewers: ["hubot"],
+      teamReviewers: ["Octo/Core", null],
+      visibility: "INTERNAL",
+    }),
   );
+  const fixtureRead = await viaFixture.github.routingRead("octo/smoke", 2);
+  assert.equal(fixtureRead.kind, "found");
+  assert.ok(fixtureRead.kind === "found");
+  assert.equal(fixtureRead.visibility, "internal");
+  assert.deepEqual(fixtureRead.facts.requestedReviewers, ["hubot"]);
+  assert.deepEqual(fixtureRead.facts.requestedTeams, ["octo/core"]);
+  assert.equal(fixtureRead.facts.hasUnreadableReviewer, true);
 
-  const read = await gh.github.routingRead("octo/smoke", 2);
-
-  assert.equal(read.kind, "found");
-  assert.deepEqual(read.kind === "found" && read.facts.requestedReviewers, ["hubot"]);
+  // 3. SAML enforcement sets needsAuthorising: true on not-visible; non-SAML stays { kind: "not-visible" }.
+  const samlNoHeader = fakeGitHub(t);
+  samlNoHeader.respondWhen(
+    "PurrPullRequestRouting",
+    json({
+      data: { repository: null },
+      errors: [
+        {
+          type: "FORBIDDEN",
+          path: ["repository"],
+          message:
+            "Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.",
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(await samlNoHeader.github.routingRead("acme/app", 2), {
+    kind: "not-visible",
+    needsAuthorising: true,
+  });
 });
 
 void test("a missing repository is not-visible", async (t) => {
@@ -132,7 +289,30 @@ void test("an org-restricted answer is not-visible", async (t) => {
       ],
     },
   });
-  assert.deepEqual(await samlGraphql.github.routingRead("acme/app", 2), { kind: "not-visible" });
+  assert.deepEqual(await samlGraphql.github.routingRead("acme/app", 2), {
+    kind: "not-visible",
+    needsAuthorising: true,
+  });
+
+  // Non-SAML FORBIDDEN (e.g. IP allow list) carrying an unrelated partial-results SSO header
+  // is not-visible WITHOUT needsAuthorising.
+  const ipAllowList = fakeGitHub(t);
+  ipAllowList.respondWhen("PurrPullRequestRouting", {
+    status: 200,
+    headers: { "x-github-sso": "partial-results; organizations=21667" },
+    body: {
+      data: { repository: null },
+      errors: [
+        {
+          type: "FORBIDDEN",
+          path: ["repository"],
+          message:
+            "Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and 203.0.113.5 is not permitted to access this resource.",
+        },
+      ],
+    },
+  });
+  assert.deepEqual(await ipAllowList.github.routingRead("acme/app", 2), { kind: "not-visible" });
 
   // SAML single sign-on the credential is not authorized for: a 403 naming the org's SSO URL.
   const sso = fakeGitHub(t);
@@ -143,19 +323,25 @@ void test("an org-restricted answer is not-visible", async (t) => {
     },
     body: { message: "Resource protected by organization SAML enforcement." },
   });
-  assert.deepEqual(await sso.github.routingRead("acme/app", 2), { kind: "not-visible" });
+  assert.deepEqual(await sso.github.routingRead("acme/app", 2), {
+    kind: "not-visible",
+    needsAuthorising: true,
+  });
 });
 
-void test("a missing PR in a visible repo is no-such-pr with the repo permission", async (t) => {
+void test("a missing PR in a visible repo is no-such-pr with the repo permission and visibility", async (t) => {
   // A null pullRequest in a repository GitHub answered, with no error at all.
   const nullPr = fakeGitHub(t);
   nullPr.respondWhen(
     "PurrPullRequestRouting",
-    json({ data: { repository: { viewerPermission: "WRITE", pullRequest: null } } }),
+    json({
+      data: { repository: { visibility: "PRIVATE", viewerPermission: "WRITE", pullRequest: null } },
+    }),
   );
   assert.deepEqual(await nullPr.github.routingRead("octo/smoke", 999), {
     kind: "no-such-pr",
     permission: "write",
+    visibility: "private",
   });
 
   // GitHub's own shape: the null pullRequest carries a NOT_FOUND naming its path.
@@ -163,7 +349,9 @@ void test("a missing PR in a visible repo is no-such-pr with the repo permission
   notFound.respondWhen(
     "PurrPullRequestRouting",
     json({
-      data: { repository: { viewerPermission: "TRIAGE", pullRequest: null } },
+      data: {
+        repository: { visibility: "INTERNAL", viewerPermission: "TRIAGE", pullRequest: null },
+      },
       errors: [
         {
           type: "NOT_FOUND",
@@ -176,6 +364,7 @@ void test("a missing PR in a visible repo is no-such-pr with the repo permission
   assert.deepEqual(await notFound.github.routingRead("octo/smoke", 999), {
     kind: "no-such-pr",
     permission: "read",
+    visibility: "internal",
   });
 
   // The NOT_FOUND alone names the PR, not the repository: still no-such-pr.
@@ -196,6 +385,7 @@ void test("a missing PR in a visible repo is no-such-pr with the repo permission
   assert.deepEqual(await pathOnly.github.routingRead("octo/smoke", 999), {
     kind: "no-such-pr",
     permission: "unknown",
+    visibility: "unknown",
   });
 });
 

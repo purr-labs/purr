@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AuthPayload, IdentityPayload, SignInPayload } from "@purr/api-types";
 import { SettingsIdentities } from "./SettingsIdentities.tsx";
 import { authKey } from "../queries.ts";
@@ -40,6 +45,14 @@ const json = (body: unknown, rev: string): Response =>
     headers: { "content-type": "application/json", "x-purr-account": rev },
   });
 
+/** The lazily loaded needs-authorizing block. */
+const findReach = (): Promise<HTMLElement> =>
+  waitFor(() => {
+    const reach = document.querySelector<HTMLElement>("[data-identity-reach]");
+    expect(reach).not.toBeNull();
+    return reach!;
+  });
+
 describe("SettingsIdentities", () => {
   let client: QueryClient;
   let originalFetch: typeof globalThis.fetch;
@@ -64,6 +77,11 @@ describe("SettingsIdentities", () => {
         <SettingsIdentities />
       </QueryClientProvider>,
     );
+  };
+
+  const cleanupSection = (): void => {
+    cleanup();
+    client.clear();
   };
 
   const three = authPayload({
@@ -264,6 +282,206 @@ describe("SettingsIdentities", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
     expect(screen.queryByText(warningText)).toBeNull();
     expect(client.getQueryData<AuthPayload>(authKey())?.warning).toBeUndefined();
+  });
+
+  describe("needs-authorizing orgs (PR 4c)", () => {
+    const ACME_SSO = "https://github.com/orgs/acme/sso";
+    const needing = authPayload({
+      identities: [
+        identity({ userId: "1", login: "octocat", status: "active" }),
+        identity({
+          userId: "2",
+          login: "mona",
+          source: "app",
+          needsAuthorising: [
+            { org: "acme", url: ACME_SSO },
+            { id: "4242", org: null, url: null },
+          ],
+        }),
+      ],
+    });
+    const cleared = authPayload({
+      identities: [
+        identity({ userId: "1", login: "octocat", status: "active" }),
+        identity({ userId: "2", login: "mona", source: "app" }),
+      ],
+    });
+
+    it("SettingsIdentities renders the /orgs/<org>/sso Authorize link and Check again for named orgs, and Check again without a link when org is null", async () => {
+      renderSection(needing);
+      const reach = await findReach();
+      expect(screen.getAllByText("Needs authorization")).toHaveLength(1);
+      expect(reach.textContent).toContain("Needs single sign-on authorization for acme.");
+      expect(reach.textContent).toContain(
+        "Needs single sign-on authorization for an organization whose name GitHub withheld (ID 4242).",
+      );
+      const links = within(reach).getAllByRole("link");
+      expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+        ["Authorize acme", ACME_SSO],
+      ]);
+      expect(links[0]!.getAttribute("target")).toBe("_blank");
+      expect(links[0]!.getAttribute("rel")).toBe("noreferrer");
+      expect(within(reach).getByRole("button", { name: "Check again for @mona" })).toBeDefined();
+
+      // Only unnamed orgs: Check again, no link.
+      cleanupSection();
+      renderSection(
+        authPayload({
+          identities: [
+            identity({ userId: "1", login: "octocat", status: "active" }),
+            identity({
+              userId: "2",
+              login: "mona",
+              source: "app",
+              needsAuthorising: [{ id: "4242", org: null, url: null }],
+            }),
+          ],
+        }),
+      );
+      const unnamed = await findReach();
+      expect(within(unnamed).queryByRole("link")).toBeNull();
+      expect(within(unnamed).getByRole("button", { name: "Check again for @mona" })).toBeDefined();
+
+      // An identity with nothing to authorize shows none of it.
+      cleanupSection();
+      renderSection(cleared);
+      expect(document.querySelector("[data-identity-reach]")).toBeNull();
+      expect(screen.queryByText("Needs authorization")).toBeNull();
+    });
+
+    /** Answers reach-refresh with `refresh`, GET /api/auth with `auth`, and the PR's acting GET. */
+    const stubCheck = (
+      refresh: () => Response,
+      auth: AuthPayload,
+    ): Array<{ url: string; method: string; body: unknown }> => {
+      const calls: Array<{ url: string; method: string; body: unknown }> = [];
+      globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        calls.push({
+          url,
+          method,
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+        });
+        if (url.endsWith("/api/auth/identities/reach-refresh")) return Promise.resolve(refresh());
+        if (url.endsWith("/api/auth")) return Promise.resolve(json(auth, "rev.1"));
+        if (url === "/api/pr/octo/purr/7/acting")
+          return Promise.resolve(
+            json(
+              { userId: "1", login: "octocat", revision: "rev.1", notice: null, choices: [] },
+              "rev.1",
+            ),
+          );
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      });
+      return calls;
+    };
+
+    it("Check again posts to /api/auth/identities/reach-refresh and re-reads auth and acting, adopting no payload", async () => {
+      await setAccountRevision("rev.1");
+      // The refresh's own answer says the org cleared; the re-read auth answer
+      // says it and another org are still withheld. Only the re-read is shown.
+      const reread = authPayload({
+        identities: [
+          identity({ userId: "1", login: "octocat", status: "active" }),
+          identity({
+            userId: "2",
+            login: "mona",
+            source: "app",
+            needsAuthorising: [
+              { org: "acme", url: ACME_SSO },
+              { org: "beta", url: "https://github.com/orgs/beta/sso" },
+            ],
+          }),
+        ],
+      });
+      const calls = stubCheck(() => json(cleared, "rev.1"), reread);
+      const adopted: unknown[] = [];
+      const unsubscribe = client.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "success") {
+          adopted.push(event.action.data);
+        }
+      });
+      const uninstall = installPrScope();
+      try {
+        await ensureActing(fixtureRef);
+        calls.length = 0;
+        renderSection(needing);
+        fireEvent.click(await screen.findByRole("button", { name: "Check again for @mona" }));
+
+        await waitFor(() =>
+          expect(screen.getByRole("status").textContent).toBe(
+            "Still needs authorization for acme, beta.",
+          ),
+        );
+        expect(
+          calls.filter((call) => call.method === "POST").map(({ url, body }) => ({ url, body })),
+        ).toEqual([{ url: "/api/auth/identities/reach-refresh", body: { userId: "2" } }]);
+        const posted = calls.findIndex((call) => call.method === "POST");
+        const after = calls.slice(posted + 1).map((call) => call.url);
+        expect(after).toContain("/api/auth");
+        expect(after).toContain("/api/pr/octo/purr/7/acting");
+        expect(adopted).not.toContainEqual(cleared);
+        expect(document.querySelector("[data-identity-reach]")).not.toBeNull();
+        expect(screen.queryByRole("alert")).toBeNull();
+      } finally {
+        unsubscribe();
+        uninstall();
+        queryClient.clear();
+      }
+    });
+
+    it("a check whose re-read clears the org takes the row's warning away", async () => {
+      await setAccountRevision("rev.1");
+      stubCheck(() => json(cleared, "rev.1"), cleared);
+      renderSection(needing);
+      fireEvent.click(await screen.findByRole("button", { name: "Check again for @mona" }));
+      await waitFor(() => expect(document.querySelector("[data-identity-reach]")).toBeNull());
+      expect(screen.queryByText("Needs authorization")).toBeNull();
+    });
+
+    it("a check whose re-read clears the org never says it still needs authorization, not for one render", async () => {
+      await setAccountRevision("rev.1");
+      stubCheck(() => json(cleared, "rev.1"), cleared);
+      renderSection(needing);
+      // Observers hear the re-read answer only after the check resolves (the
+      // order a browser may run them in), so the row renders for the check's
+      // own state while it still holds the old answer.
+      notifyManager.setScheduler((cb) => setTimeout(cb, 50));
+      const seen: string[] = [];
+      const observer = new MutationObserver(() => {
+        const status = document.querySelector("[data-identity-reach] [role='status']");
+        if (status !== null) seen.push(status.textContent ?? "");
+      });
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+      try {
+        fireEvent.click(await screen.findByRole("button", { name: "Check again for @mona" }));
+        await waitFor(() => expect(document.querySelector("[data-identity-reach]")).toBeNull());
+      } finally {
+        observer.disconnect();
+        notifyManager.setScheduler(defaultScheduler);
+      }
+      expect(seen).toEqual([]);
+    });
+
+    it("a failed check shows its error on the row", async () => {
+      await setAccountRevision("rev.1");
+      stubCheck(
+        () =>
+          new Response(JSON.stringify({ error: "GitHub is down" }), {
+            status: 500,
+            headers: { "content-type": "application/json", "x-purr-account": "rev.1" },
+          }),
+        needing,
+      );
+      renderSection(needing);
+      fireEvent.click(await screen.findByRole("button", { name: "Check again for @mona" }));
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toContain("GitHub is down"),
+      );
+      expect(screen.queryByRole("status")).toBeNull();
+    });
   });
 
   it("notes a credential kept in a file", () => {

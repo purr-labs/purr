@@ -26,6 +26,8 @@ export const identityBannerClass = css({
 export const identityBannerActionsClass = css({
   display: "flex",
   alignItems: "center",
+  justifyContent: "flex-end",
+  flexWrap: "wrap",
   gap: "2",
   flex: "none",
 });

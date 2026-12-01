@@ -1,4 +1,5 @@
 import {
+  authKey,
   isArea,
   keyPr,
   repoMovesPrefix,
@@ -449,14 +450,20 @@ export const handleStatusChanged = (data: string): boolean => {
 
 /**
  * Handles `pr-acting`: the identity a PR's tab acts as changed on the server
- * (a switch from another window, a re-route, a migration). Re-reads that
- * PR's acting answer when this window has one; its views follow the answer.
+ * (a switch from another window, a re-route, a migration, or an identity's
+ * needs-authorising orgs). Re-reads that PR's acting answer when this window
+ * has one; its views follow the answer. An open Settings re-reads the auth
+ * answer too: a reach change publishes only `pr-acting`, and Settings lists
+ * each identity's needs-authorising orgs.
  */
 export const handlePrActing = (data: string): boolean => {
   const event = parseEvent(prActingEventSchema, data);
   if (!event) return false;
   const ref = canonicalPrRef(event);
   if (ref) staleActing(prKey(ref));
+  if (useUi.getState().activeModal === "settings") {
+    void queryClient.invalidateQueries({ queryKey: authKey() });
+  }
   return true;
 };
 

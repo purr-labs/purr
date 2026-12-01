@@ -67,12 +67,15 @@ export const answerReviews = (gh: FakeGitHub): void => {
 /** GitHub's `RepositoryPermission` values, as `viewerPermission` answers them. */
 export type ViewerPermission = "ADMIN" | "MAINTAIN" | "WRITE" | "TRIAGE" | "READ";
 
+/** GitHub's `RepositoryVisibility` values, as `visibility` answers them. */
+export type WireVisibility = "PRIVATE" | "INTERNAL" | "PUBLIC";
+
 /** Who is involved in a PR, as one identity's `PurrPullRequestRouting` read sees it. */
 export interface RoutingFixture {
   author?: string | null;
   requestedReviewers?: readonly string[];
-  /** Team review requests, by name: routing ignores them. */
-  teamReviewers?: readonly string[];
+  /** Team review requests (`"org/slug"`), or `null` for an unreadable reviewer node. */
+  teamReviewers?: readonly (string | null)[];
   assignees?: readonly string[];
   participants?: readonly string[];
   latestReviewers?: readonly string[];
@@ -80,6 +83,8 @@ export interface RoutingFixture {
   comments?: readonly string[];
   /** The repository's `viewerPermission`; null: absent. Default READ. */
   permission?: ViewerPermission | null;
+  /** The repository's `visibility`; null: absent. Default PUBLIC. */
+  visibility?: WireVisibility | null;
 }
 
 /** octocat requested, as every routing read answers unless a test says otherwise. */
@@ -109,7 +114,7 @@ export const routingAnswer = (answer: RoutingFixture | "not-visible" | "no-such-
   }
   if (answer === "no-such-pr") {
     return JSON.stringify({
-      data: { repository: { viewerPermission: "READ", pullRequest: null } },
+      data: { repository: { visibility: "PUBLIC", viewerPermission: "READ", pullRequest: null } },
       errors: [
         {
           type: "NOT_FOUND",
@@ -120,9 +125,11 @@ export const routingAnswer = (answer: RoutingFixture | "not-visible" | "no-such-
     });
   }
   const permission = answer.permission === undefined ? "READ" : answer.permission;
+  const visibility = answer.visibility === undefined ? "PUBLIC" : answer.visibility;
   return JSON.stringify({
     data: {
       repository: {
+        ...(visibility === null ? {} : { visibility }),
         ...(permission === null ? {} : { viewerPermission: permission }),
         pullRequest: {
           author: answer.author == null ? null : { login: answer.author },
@@ -131,9 +138,21 @@ export const routingAnswer = (answer: RoutingFixture | "not-visible" | "no-such-
             ...(answer.requestedReviewers ?? []).map((login) => ({
               requestedReviewer: { __typename: "User", login },
             })),
-            ...(answer.teamReviewers ?? []).map(() => ({
-              requestedReviewer: { __typename: "Team" },
-            })),
+            ...(answer.teamReviewers ?? []).map((team) => {
+              if (team === null) return { requestedReviewer: null };
+              const slash = team.indexOf("/");
+              const org = slash > 0 ? team.slice(0, slash) : "";
+              const slug = slash > 0 ? team.slice(slash + 1) : "";
+              return org && slug
+                ? {
+                    requestedReviewer: {
+                      __typename: "Team",
+                      organization: { login: org },
+                      slug,
+                    },
+                  }
+                : { requestedReviewer: { __typename: "Team" } };
+            }),
           ]),
           assignees: nodesOf(answer.assignees?.map((login) => ({ login }))),
           latestReviews: nodesOf(answer.latestReviewers?.map((login) => ({ author: { login } }))),
@@ -177,6 +196,10 @@ export const answerPermissionAs = (
 export const answerRoutingByDefault = (gh: Pick<FakeGitHub, "respondAlways">): void => {
   gh.respondAlways("PurrPullRequestRouting", routingAnswer(DEFAULT_ROUTING));
   gh.respondAlways("PurrRepoPermission", permissionAnswer("READ"));
+  gh.respondAlways("/user/orgs", "[]");
+  gh.respondAlways("/user/teams", "[]");
+  gh.respondAlways("/user/repos", "[]");
+  gh.respondAlways("/search/issues", JSON.stringify({ total_count: 0 }));
 };
 
 /** PR `number`'s status read at `headOid`, with no checks of its own. */
@@ -303,6 +326,7 @@ export const startWith = async (
   server: {
     deepen?: (gh: FakeGitHub) => Deepener;
     wrapChoices?: (choices: IdentityChoices) => IdentityChoices;
+    reachRefresh?: boolean;
   } = {},
 ) => {
   const root = initRepo(t, prefix);
@@ -317,6 +341,7 @@ export const startWith = async (
     gh,
     ...(server.deepen ? { deepen: server.deepen(gh) } : {}),
     ...(server.wrapChoices ? { wrapChoices: server.wrapChoices } : {}),
+    ...(server.reachRefresh !== undefined ? { reachRefresh: server.reachRefresh } : {}),
   });
   answerReviews(gh);
   answerRoutingByDefault(gh);
@@ -438,7 +463,11 @@ const tokenOf = (lease: Lease): string | null =>
 export const startSingleIdentity = async (
   t: TestContext,
   prefix: string,
-  options: { launch?: boolean; defaultIdentityChoices?: boolean } = {},
+  options: {
+    launch?: boolean;
+    defaultIdentityChoices?: boolean;
+    beforeStart?: (stateDirectory: string) => void;
+  } = {},
 ) => {
   const root = initRepo(t, prefix);
   const base = commitFile(root, "file.txt", "line1\n", "base");
@@ -559,8 +588,10 @@ export const startSingleIdentity = async (
     commits: [{ oid: head.oid, headline: "head" }],
     gh,
     deviceFlow,
+    reachRefresh: true,
     ...(options.launch ? { launch: true } : {}),
     ...(options.defaultIdentityChoices ? { defaultIdentityChoices: true } : {}),
+    ...(options.beforeStart ? { beforeStart: options.beforeStart } : {}),
   });
   answerReviews(gh);
   const identities = identitiesOf(started.server);

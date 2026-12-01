@@ -40,6 +40,8 @@ const mona = (live = true): RoutingCandidate => ({
 const factsOf = (facts: Partial<RoutingFacts> = {}): RoutingFacts => ({
   author: null,
   requestedReviewers: [],
+  requestedTeams: [],
+  hasUnreadableReviewer: false,
   assignees: [],
   participants: [],
   texts: [],
@@ -52,8 +54,12 @@ interface InputOptions {
   via?: string | null;
   visible?: readonly string[];
   notVisible?: readonly string[];
+  inferredNotVisible?: readonly string[];
   noSuchPr?: boolean;
+  teams?: Readonly<Record<string, readonly string[]>>;
   facts?: RoutingFacts | null;
+  pastInvolvement?: Readonly<Record<string, boolean>>;
+  pastInvolvementAsked?: boolean;
   permissions?: Readonly<Record<string, RepoPermission>>;
   permissionsAsked?: boolean;
 }
@@ -65,9 +71,15 @@ const inputOf = (options: InputOptions): RoutingInput => ({
   reach: {
     visible: new Set(options.visible ?? []),
     notVisible: new Set(options.notVisible ?? []),
+    inferredNotVisible: new Set(options.inferredNotVisible ?? []),
     noSuchPr: options.noSuchPr ?? false,
   },
+  teams: new Map(
+    Object.entries(options.teams ?? {}).map(([userId, teams]) => [userId, new Set(teams)]),
+  ),
   facts: options.facts === undefined ? null : options.facts,
+  pastInvolvement: new Map(Object.entries(options.pastInvolvement ?? {})),
+  pastInvolvementAsked: options.pastInvolvementAsked ?? false,
   permissions: new Map(Object.entries(options.permissions ?? {})),
   permissionsAsked: options.permissionsAsked ?? false,
 });
@@ -283,6 +295,7 @@ void test("several writers narrow the tie to the writers", () => {
     visible: [OCTOCAT],
     facts: factsOf(),
     permissions: { [OCTOCAT]: "read", [HUBOT]: "write", [MONA]: "write" },
+    pastInvolvementAsked: true,
     permissionsAsked: true,
   });
   assert.deepEqual(decide(input), decided(HUBOT, 8, "default"));
@@ -308,6 +321,7 @@ void test("nobody involved, only the default live and reading falls to the defau
     candidates: [octocat(), hubot(false)],
     ...foundByDefault,
     facts: factsOf({ author: "someone", participants: ["someone", "Copilot"] }),
+    pastInvolvement: { [OCTOCAT]: false },
   });
   // The default is the only visible member and hubot is not live, but nobody was found unable
   // to see the repo: not a reach guess.
@@ -344,6 +358,7 @@ void test("a tie without the default picks the first in stored order", () => {
         notVisible: [OCTOCAT],
         facts: factsOf(),
         permissions: { [MONA]: "read", [HUBOT]: "read" },
+        pastInvolvementAsked: true,
         permissionsAsked: true,
       }),
     ),
@@ -367,6 +382,7 @@ void test("the only visible identity is a reach guess only after another was fou
     visible: [HUBOT],
     facts: factsOf(),
     permissions: { [HUBOT]: "read" as const },
+    pastInvolvementAsked: true,
   };
   // mona could not see the repo: hubot is the only one shown to see it, octocat is not live.
   assert.deepEqual(
@@ -483,5 +499,129 @@ void test("redecide keeps a missing PR notFound and with nobody left keeps the d
   assert.deepEqual(
     redecide(inputOf({ candidates: [hubot(false)] }), HUBOT),
     decided(HUBOT, 8, "unchecked"),
+  );
+});
+
+void test("a team review request in reach teams makes a requested reviewer and outranks author", () => {
+  const facts = factsOf({ author: "octocat", requestedTeams: ["octo/core"] });
+  assert.equal(involvementOf(facts, "hubot", new Set(["octo/core"])), "requested-reviewer");
+  assert.equal(involvementOf(facts, "hubot", new Set(["octo/other"])), null);
+  assert.equal(involvementOf(facts, "hubot"), null);
+  const input = inputOf({
+    candidates: [octocat(), hubot(false)],
+    ...foundByDefault,
+    facts,
+    teams: { [HUBOT]: ["octo/core"] },
+  });
+  assert.deepEqual(decide(input), decided(HUBOT, 4, null));
+  // Without the team, the author wins.
+  assert.deepEqual(decide({ ...input, teams: new Map() }), decided(OCTOCAT, 4, null));
+});
+
+void test("inference alone narrowing the pool to one is a reach guess; this call's not-visible is not", () => {
+  const facts = factsOf({ author: "someone" });
+  // hubot is inferred unable to see the repo (and not live): octocat is a reach guess.
+  const inferred = inputOf({
+    candidates: [octocat(), hubot(false)],
+    ...foundByDefault,
+    facts,
+    inferredNotVisible: [HUBOT],
+  });
+  assert.deepEqual(decide(inferred), decided(OCTOCAT, 7, "reach"));
+  // hubot was found unable to see it in this call: the last one standing, silently.
+  assert.deepEqual(
+    decide({
+      ...inferred,
+      reach: { ...inferred.reach, notVisible: new Set([HUBOT]) },
+    }),
+    decided(OCTOCAT, 7, null),
+  );
+  // Involved in the PR, hubot can see it after all: back in the pool, it wins step 4.
+  assert.deepEqual(
+    decide({ ...inferred, facts: factsOf({ requestedReviewers: ["hubot"] }) }),
+    decided(HUBOT, 4, null),
+  );
+  // Every candidate inferred out excludes nobody.
+  assert.deepEqual(
+    decide({
+      ...inferred,
+      reach: { ...inferred.reach, inferredNotVisible: new Set([OCTOCAT, HUBOT]) },
+      pastInvolvementAsked: true,
+    }),
+    decided(OCTOCAT, 8, "default"),
+  );
+});
+
+void test("past repo involvement asks live unknown candidates only when nobody is involved, and outranks write access", () => {
+  const input = inputOf({
+    candidates: [octocat(), hubot(), mona(false)],
+    ...foundByDefault,
+    facts: factsOf({ author: "someone" }),
+    pastInvolvement: { [MONA]: false },
+  });
+  assert.deepEqual(decide(input), { kind: "needs-past-involvement", among: [OCTOCAT, HUBOT] });
+  const asked = {
+    ...input,
+    pastInvolvement: new Map([
+      [OCTOCAT, false],
+      [HUBOT, true],
+      [MONA, false],
+    ]),
+    pastInvolvementAsked: true,
+  };
+  // The only identity that worked in the repo wins before any write-access ask.
+  assert.deepEqual(decide(asked), decided(HUBOT, 5, "repo-involvement"));
+  // Two that did narrow the tie; write access settles between them.
+  assert.deepEqual(
+    decide({ ...asked, pastInvolvement: new Map([...asked.pastInvolvement, [MONA, true]]) }),
+    { kind: "needs-permissions", among: [HUBOT] },
+  );
+  // Someone involved in the PR: step 5 never asks.
+  assert.deepEqual(decide({ ...input, facts: factsOf({ assignees: ["octocat", "hubot"] }) }), {
+    kind: "needs-permissions",
+    among: [HUBOT],
+  });
+});
+
+void test("redecide after a dead step-5 or inferred-step-7 winner settles with no new reads", () => {
+  // Step 5: hubot (not live) worked in the repo, as did mona; octocat's answer is unknown.
+  const past = inputOf({
+    candidates: [octocat(), hubot(false), mona()],
+    ...foundByDefault,
+    facts: factsOf({ author: "someone" }),
+    pastInvolvement: { [HUBOT]: true, [MONA]: true },
+  });
+  assert.deepEqual(decide(past), { kind: "needs-past-involvement", among: [OCTOCAT] });
+  assert.deepEqual(
+    redecide({ ...past, pastInvolvementAsked: true }, MONA),
+    decided(HUBOT, 5, "repo-involvement"),
+  );
+  // With hubot dead, mona is the only one left that worked in the repo; nothing is asked.
+  assert.deepEqual(redecide(past, HUBOT), decided(MONA, 5, "repo-involvement"));
+
+  // Step 7 by inference: octocat was found unable to see the repo, mona is inferred unable, so
+  // hubot (not live) is a reach guess.
+  const inferred = inputOf({
+    candidates: [octocat(), hubot(false), mona(false)],
+    notVisible: [OCTOCAT],
+    inferredNotVisible: [MONA],
+  });
+  // Nothing was read, so it is an unchecked guess on the one inference leaves.
+  assert.deepEqual(decide(inferred), decided(HUBOT, 8, "unchecked"));
+  assert.deepEqual(
+    decide({ ...inferred, facts: factsOf({ author: "someone" }) }),
+    decided(HUBOT, 7, "reach"),
+  );
+  // With hubot dead, mona is the last one that might see it: inference excludes nobody then.
+  assert.deepEqual(redecide(inferred, HUBOT), decided(MONA, 7, null));
+});
+
+void test("with no facts, inference alone narrowing the pool to one is an unchecked guess, not reach", () => {
+  const input = inputOf({ candidates: [octocat(), hubot(false)], inferredNotVisible: [HUBOT] });
+  assert.deepEqual(decide(input), decided(OCTOCAT, 8, "unchecked"));
+  // This call's not-visible still binds the last one standing without facts.
+  assert.deepEqual(
+    decide(inputOf({ candidates: [octocat(), hubot(false)], notVisible: [OCTOCAT] })),
+    decided(HUBOT, 7, null),
   );
 });

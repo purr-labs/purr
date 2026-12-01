@@ -9,6 +9,7 @@ import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
 import { rereadActing } from "../queries/acting.ts";
 import { authIdentityKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { SOURCE_NAME } from "../lib/identitySource.ts";
+import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { SignInOptions } from "./SignInOptions.tsx";
 
@@ -58,6 +59,21 @@ const identityCopy = (identity: IdentityPayload): ReactNode => {
   }
 };
 
+/**
+ * The identity's SAML orgs it has not authorized, with Authorize and Check
+ * again. The server sends `needsAuthorising` only with two or more identities,
+ * so with one the multi-identity chunk is never loaded here.
+ */
+const NeedsAuthorising = ({ identity }: { identity: IdentityPayload }): ReactNode => {
+  if ((identity.needsAuthorising?.length ?? 0) === 0) return null;
+  const lazyUi = getMultiIdentityLazy();
+  return (
+    <IdentityUiBoundary lazyId={lazyUi.id}>
+      <lazyUi.IdentityReachActions identity={identity} />
+    </IdentityUiBoundary>
+  );
+};
+
 const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => {
   const activate = useAuthMutation(
     () => post<AuthPayload>("/api/auth/identities/activate", { userId: identity.userId }),
@@ -96,6 +112,9 @@ const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => 
           </Text>
         </Stack>
         <Spacer />
+        {(identity.needsAuthorising?.length ?? 0) > 0 && (
+          <Badge tone="warning">Needs authorization</Badge>
+        )}
         {identity.status === "active" ? (
           <Badge tone="accent">Active</Badge>
         ) : identity.status === "needs-sign-in" ? (
@@ -131,6 +150,7 @@ const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => 
       <Text as="div" size="caption" tone="muted">
         {identityCopy(identity)}
       </Text>
+      <NeedsAuthorising identity={identity} />
       {error && (
         <Text as="div" size="caption" tone="danger" role="alert">
           {error}

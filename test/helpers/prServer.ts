@@ -18,6 +18,11 @@ import {
   IDENTITY_CHOICES_FILE,
   type IdentityChoices,
 } from "../../src/identityChoices.ts";
+import {
+  fileIdentityReach,
+  IDENTITY_REACH_FILE,
+  type IdentityReachStore,
+} from "../../src/reach.ts";
 import type { JsonFileSystem } from "../../src/jsonFileStore.ts";
 import type { Server } from "node:http";
 import { sessionIdentitiesOf, startServer, type PurrServer } from "../../src/server.ts";
@@ -40,6 +45,10 @@ import { rawPrResponse } from "./rawPrFixture.ts";
 /** Whether a file-system call names the remembered-choices file (the `choicesFsCalls` spy). */
 const namesChoices = (...paths: unknown[]): boolean =>
   paths.some((p) => String(p).includes(IDENTITY_CHOICES_FILE));
+
+/** Whether a file-system call names the persisted-reach file (the `reachFsCalls` spy). */
+const namesReach = (...paths: unknown[]): boolean =>
+  paths.some((p) => String(p).includes(IDENTITY_REACH_FILE));
 
 const git = (root: string, ...args: string[]): string =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -190,6 +199,12 @@ export const startPrServer = async (
     defaultIdentityChoices?: boolean;
     /** Wraps the remembered choices the server gets, inside the spy (e.g. a failing write). */
     wrapChoices?: (choices: IdentityChoices) => IdentityChoices;
+    /** Wraps the persisted reach store the server gets, inside the spy. */
+    wrapReach?: (reach: IdentityReachStore) => IdentityReachStore;
+    /** Whether background reach refresh runs when >= 2 identities can act; defaults to `false` in `startPrServer`. */
+    reachRefresh?: boolean;
+    /** Runs after the PR state file is seeded in `stateDirectory`, before `startServer` boots. */
+    beforeStart?: (stateDirectory: string) => void;
   },
 ): Promise<{
   pr: string;
@@ -205,6 +220,10 @@ export const startPrServer = async (
   choicesCalls: string[];
   /** Every fs call naming `IDENTITY_CHOICES_FILE` through the injected `JsonFileSystem`. */
   choicesFsCalls: string[];
+  /** Every use of the persisted identity reach store, in order (`open` and each store method). */
+  reachCalls: string[];
+  /** Every fs call naming `IDENTITY_REACH_FILE` through the injected `JsonFileSystem`. */
+  reachFsCalls: string[];
 }> => {
   // Push the base branch and the PR head ref for real: the session build's
   // `fetchPullRequestFull` fetches both from `origin` before any diff runs.
@@ -344,30 +363,39 @@ export const startPrServer = async (
   // through both a factory spy (`choicesCalls`) and a wiring-independent fs spy (`choicesFsCalls`).
   const choicesCalls: string[] = [];
   const choicesFsCalls: string[] = [];
+  const reachCalls: string[] = [];
+  const reachFsCalls: string[] = [];
   const choicesFile = join(storageRoot("state", host), IDENTITY_CHOICES_FILE);
+  const reachFile = join(storageRoot("state", host), IDENTITY_REACH_FILE);
   const jsonFs: JsonFileSystem = {
     statSync: (path, options) => {
       if (namesChoices(path)) choicesFsCalls.push("stat");
+      if (namesReach(path)) reachFsCalls.push("stat");
       return statSync(path, options);
     },
     readFileSync: (path, encoding) => {
       if (namesChoices(path)) choicesFsCalls.push("read");
+      if (namesReach(path)) reachFsCalls.push("read");
       return readFileSync(path, encoding);
     },
     mkdirSync: (path, options) => {
       if (namesChoices(path)) choicesFsCalls.push("mkdir");
+      if (namesReach(path)) reachFsCalls.push("mkdir");
       return mkdirSync(path, options);
     },
     writeFileSync: (path, data, options) => {
       if (namesChoices(path)) choicesFsCalls.push("write");
+      if (namesReach(path)) reachFsCalls.push("write");
       writeFileSync(path, data, options);
     },
     renameSync: (oldPath, newPath) => {
       if (namesChoices(oldPath, newPath)) choicesFsCalls.push("rename");
+      if (namesReach(oldPath, newPath)) reachFsCalls.push("rename");
       renameSync(oldPath, newPath);
     },
     rmSync: (path, options) => {
       if (namesChoices(path)) choicesFsCalls.push("rm");
+      if (namesReach(path)) reachFsCalls.push("rm");
       rmSync(path, options);
     },
   };
@@ -390,6 +418,66 @@ export const startPrServer = async (
       },
     };
   };
+  const identityReach = (): IdentityReachStore => {
+    reachCalls.push("open");
+    const onDisk = fileIdentityReach(reachFile, { fs: jsonFs });
+    const reach = opts.wrapReach ? opts.wrapReach(onDisk) : onDisk;
+    return {
+      get: (...args) => {
+        reachCalls.push("get");
+        return reach.get(...args);
+      },
+      teamsOf: (...args) => {
+        reachCalls.push("teamsOf");
+        return reach.teamsOf(...args);
+      },
+      repoReach: (...args) => {
+        reachCalls.push("repoReach");
+        return reach.repoReach(...args);
+      },
+      pastInvolvementOf: (...args) => {
+        reachCalls.push("pastInvolvementOf");
+        return reach.pastInvolvementOf(...args);
+      },
+      hasSeenOwner: (...args) => {
+        reachCalls.push("hasSeenOwner");
+        return reach.hasSeenOwner(...args);
+      },
+      hasFreshNotVisibleRepo: (...args) => {
+        reachCalls.push("hasFreshNotVisibleRepo");
+        return reach.hasFreshNotVisibleRepo(...args);
+      },
+      setRefreshed: (...args) => {
+        reachCalls.push("setRefreshed");
+        return reach.setRefreshed(...args);
+      },
+      noteRepoVisible: (...args) => {
+        reachCalls.push("noteRepoVisible");
+        return reach.noteRepoVisible(...args);
+      },
+      noteRepoNotVisible: (...args) => {
+        reachCalls.push("noteRepoNotVisible");
+        return reach.noteRepoNotVisible(...args);
+      },
+      noteNeedsAuthorising: (...args) => {
+        reachCalls.push("noteNeedsAuthorising");
+        return reach.noteNeedsAuthorising(...args);
+      },
+      noteOwnerChecked: (...args) => {
+        reachCalls.push("noteOwnerChecked");
+        return reach.noteOwnerChecked(...args);
+      },
+      setRepoInvolvement: (...args) => {
+        reachCalls.push("setRepoInvolvement");
+        return reach.setRepoInvolvement(...args);
+      },
+      removeIdentity: (...args) => {
+        reachCalls.push("removeIdentity");
+        return reach.removeIdentity(...args);
+      },
+    };
+  };
+  opts.beforeStart?.(stateDirectory);
   // A launch pre-opens PR 1 before the server listens, so its build is answered first.
   if (opts.launch) answerBuild(opts.headOid, opts.commits);
   server = await startServer({
@@ -408,6 +496,8 @@ export const startPrServer = async (
     ...(opts.deviceFlow ? { deviceFlow: opts.deviceFlow } : {}),
     ...(opts.deepen ? { deepen: opts.deepen } : {}),
     ...(opts.defaultIdentityChoices ? {} : { identityChoices }),
+    identityReach,
+    reachRefresh: opts.reachRefresh ?? false,
     jsonFs,
   });
   const address = server.address();
@@ -447,6 +537,8 @@ export const startPrServer = async (
     gh,
     choicesCalls,
     choicesFsCalls,
+    reachCalls,
+    reachFsCalls,
   };
 };
 

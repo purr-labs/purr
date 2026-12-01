@@ -458,6 +458,27 @@ export const createFakeFetch = (dir: string): typeof fetch => {
       ) {
         return jsonResponse({ data: { viewer } });
       }
+      // `hiddenSaml`: the hidden PR's org enforces SAML and the viewer's token is
+      // not authorised for it, so its PR reads are refused as GitHub refuses them
+      // (HTTP 200, a FORBIDDEN error naming SAML). Routing's read still finds no
+      // PR (below), so the tab keeps its identity and the error view shows.
+      if (
+        isHiddenPr(variables.number) &&
+        st.hiddenSaml === true &&
+        /pullRequest\s*\(/.test(query) &&
+        !query.includes("PurrPullRequestRouting")
+      ) {
+        return jsonResponse({
+          data: { repository: null },
+          errors: [
+            {
+              type: "FORBIDDEN",
+              path: ["repository"],
+              message: `Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.`,
+            },
+          ],
+        });
+      }
       if (isHiddenPr(variables.number) && /pullRequest\s*\(/.test(query)) {
         return jsonResponse({
           data: { repository: { pullRequest: null } },
@@ -478,6 +499,8 @@ export const createFakeFetch = (dir: string): typeof fetch => {
       // NOT_FOUND for) and `failing` (logins whose read fails).
       const routing: {
         involved?: string[];
+        teams?: (string | null)[];
+        visibility?: "PRIVATE" | "INTERNAL" | "PUBLIC";
         writers?: string[];
         hiddenRepoFrom?: string[];
         failing?: string[];
@@ -506,17 +529,36 @@ export const createFakeFetch = (dir: string): typeof fetch => {
           });
         }
         const involved = routing.involved ?? ["octocat"];
+        const teamReviewers = Array.isArray(routing.teams) ? routing.teams : [];
         return jsonResponse({
           data: {
             repository: {
+              visibility: routing.visibility ?? "PUBLIC",
               viewerPermission: permissionOf(viewer.login),
               pullRequest: {
                 author: { login: st.routing ? "someone-else" : "octocat" },
                 body: "",
                 reviewRequests: {
-                  nodes: involved.map((login) => ({
-                    requestedReviewer: { __typename: "User", login },
-                  })),
+                  nodes: [
+                    ...involved.map((login) => ({
+                      requestedReviewer: { __typename: "User", login },
+                    })),
+                    ...teamReviewers.map((team) => {
+                      if (team === null) return { requestedReviewer: null };
+                      const slash = team.indexOf("/");
+                      const org = slash > 0 ? team.slice(0, slash) : "";
+                      const slug = slash > 0 ? team.slice(slash + 1) : "";
+                      return org && slug
+                        ? {
+                            requestedReviewer: {
+                              __typename: "Team",
+                              organization: { login: org },
+                              slug,
+                            },
+                          }
+                        : { requestedReviewer: { __typename: "Team" } };
+                    }),
+                  ],
                 },
                 assignees: { nodes: [] },
                 latestReviews: { nodes: [] },
@@ -1077,6 +1119,41 @@ export const createFakeFetch = (dir: string): typeof fetch => {
       return viewer.login === "octocat"
         ? jsonResponse({ id: 583231, login: "octocat", name: "The Octocat" })
         : jsonResponse({ id: 1000, login: viewer.login, name: viewer.login });
+    }
+    // `samlOrgs`: per login, the SAML orgs its token is not authorised for
+    // (`{ id, login }`; `login: null` is one whose name GitHub withholds). The
+    // reach lists then carry `X-GitHub-SSO: partial-results`, and
+    // `/organizations/:id` names only the named ones. Remove a login's entry
+    // (the state file) to grant it, then click Check again.
+    const samlOrgs: { id: string; login: string | null }[] = st.samlOrgs?.[viewer.login] ?? [];
+    const reachList = (data: unknown): Response => {
+      const response = jsonResponse(data);
+      if (samlOrgs.length > 0) {
+        response.headers.set(
+          "x-github-sso",
+          `partial-results; organizations=${samlOrgs.map((org) => org.id).join(",")}`,
+        );
+      }
+      return response;
+    };
+    if (method === "GET" && pathname === "/user/orgs") {
+      return reachList(st.userOrgs?.[viewer.login] ?? []);
+    }
+    if (method === "GET" && pathname === "/user/teams") {
+      return reachList(st.userTeams?.[viewer.login] ?? []);
+    }
+    if (method === "GET" && pathname === "/user/repos") {
+      return reachList(st.userRepos?.[viewer.login] ?? []);
+    }
+    const orgId = method === "GET" ? pathname.match(/^\/organizations\/(\d+)$/)?.[1] : undefined;
+    if (orgId !== undefined) {
+      const named = samlOrgs.find((org) => org.id === orgId && org.login !== null);
+      return named
+        ? jsonResponse({ id: Number(orgId), login: named.login })
+        : jsonResponse({ message: "Not Found" }, 404);
+    }
+    if (method === "GET" && pathname === "/search/issues") {
+      return jsonResponse(st.searchIssues?.[viewer.login] ?? { total_count: 0 });
     }
     const restPr = pathname.match(/\/repos\/[^/]+\/[^/]+\/(?:pulls|issues)\/(\d+)/)?.[1];
     if (restPr !== undefined && isHiddenPr(restPr)) {

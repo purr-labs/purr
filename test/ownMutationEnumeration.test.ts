@@ -96,6 +96,10 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST /api/auth/sign-out", "signs out account; touches no PR state"],
   ["POST /api/auth/identities/activate", "switches the active identity; touches no PR state"],
   ["POST /api/auth/identities/remove", "removes a stored identity; touches no PR state"],
+  [
+    "POST /api/auth/identities/reach-refresh",
+    "re-reads an identity's reach (Check again); touches no PR state",
+  ],
   ["POST /api/auth/confirm", "confirms the active identity's source; touches no PR state"],
 ];
 

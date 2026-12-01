@@ -5,6 +5,7 @@
  */
 
 import type {
+  ActingNeedsAuthorisingPayload,
   PrRefPayload,
   RememberedPayload,
   RememberScope,
@@ -15,9 +16,17 @@ import type { Account } from "./account/account.ts";
 import type { StoredIdentity } from "./account/settings.ts";
 import { DisposedError, type DisposerScope } from "./cache.ts";
 import type { GitHub } from "./github.ts";
+import { ssoAuthoriseUrl } from "./githubErrors.ts";
 import type { IdentityChoices, RememberedChoice } from "./identityChoices.ts";
 import { refKey } from "./processStamps.ts";
-import { redecide, type RouteOutcome, type Router, type RoutingStep } from "./routing.ts";
+import { withheldSsoOrgsOf, type IdentityReachStore } from "./reach.ts";
+import {
+  redecide,
+  sameLogin,
+  type RouteOutcome,
+  type Router,
+  type RoutingStep,
+} from "./routing.ts";
 
 /** A stored user a PR is bound to. */
 export type SessionIdentity = { userId: string };
@@ -386,6 +395,12 @@ export interface ActingAnswer {
    * when none applies, and always null with no `choices` (no choices file is read then).
    */
   remembered: RememberedPayload | null;
+  /**
+   * The acting candidates whose stored reach records the PR's owner as needing SAML authorising
+   * (any snapshot age, not from a replaced credential), each with its validated
+   * `/orgs/<login>/sso` link; always empty with no `choices` (no reach file is read then).
+   */
+  needsAuthorising: ActingNeedsAuthorisingPayload[];
 }
 
 /**
@@ -538,12 +553,13 @@ interface Binding {
  * `deps.router`: routes a new tab's PR (`resolve`'s `route`) and a re-route (spec §7); absent,
  * every binding is 4a's default. `deps.choices`: the host's remembered choices, the same lazily
  * opened store the router reads; read only to check a guess against a choice remembered while
- * routing ran.
+ * routing ran. `deps.reach`: the host's persisted reach, the same lazily opened store; read only
+ * for an acting answer with choices (its SAML needs-authorising orgs for the PR's owner).
  */
 export const createSessionBindings = (
   contexts: IdentityContexts,
   hooks: SessionBindingsHooks,
-  deps?: { router?: Router; choices?: () => IdentityChoices },
+  deps?: { router?: Router; choices?: () => IdentityChoices; reach?: () => IdentityReachStore },
 ): SessionBindings => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each PR's bound user, by ref key
   const bound = new Map<string, Binding>();
@@ -603,6 +619,27 @@ export const createSessionBindings = (
     actingCandidates(contexts)
       .filter((i) => i.userId !== userId)
       .map((i) => ({ userId: i.userId, login: i.login }));
+
+  /** Acting candidates whose stored reach says `ref.owner` withholds itself by SAML. */
+  const needsAuthorisingFor = (ref: PrRefPayload): ActingNeedsAuthorisingPayload[] => {
+    if (!deps?.reach) return [];
+    const reach = deps.reach();
+    const profile = contexts.default.account.host();
+    return actingCandidates(contexts).flatMap((identity) =>
+      withheldSsoOrgsOf(reach, identity).flatMap((org) =>
+        org.login !== null && sameLogin(org.login, ref.owner)
+          ? [
+              {
+                userId: identity.userId,
+                login: identity.login,
+                org: org.login,
+                url: ssoAuthoriseUrl(profile, org.login),
+              },
+            ]
+          : [],
+      ),
+    );
+  };
 
   /** A notice only when there is a choice: another usable identity than the one served. */
   const noticeIfChoice = (
@@ -1011,6 +1048,8 @@ export const createSessionBindings = (
         choices,
         // One memoized stat of the choices file, and none with nothing to choose between.
         remembered: choices.length > 0 ? rememberedFor(ref) : null,
+        // Likewise one memoized stat of the reach file, none with nothing to choose between.
+        needsAuthorising: choices.length > 0 ? needsAuthorisingFor(ref) : [],
       };
     },
     async rebind(ref, identity, from, remember) {

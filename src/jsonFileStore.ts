@@ -1,5 +1,5 @@
 // One JSON file, read again only when its stat signature changes, written atomically.
-// `settings.json` and `identity-choices.json` use it.
+// `settings.json`, `identity-choices.json` and `identity-reach.json` use it.
 import {
   mkdirSync,
   readFileSync,

@@ -153,6 +153,34 @@ if (overrides.rememberedChoices) {
     owners: overrides.rememberedChoices.owners ?? {},
   }, null, 2) + "\n");
 }
+// `reach`: per userId, the SAML orgs a stored identity has not authorised
+// (`[{ id?, login }]`; `login: null` is one GitHub would not name), as a reach
+// refresh records them (identity-reach.json). Refreshed now, so a live
+// identity is not refreshed again at launch; no credentialAt, as the stored
+// identities here have none.
+if (overrides.reach) {
+  const now = new Date().toISOString();
+  const identitiesReach = {};
+  for (const [userId, needsAuthorising] of Object.entries(overrides.reach)) {
+    identitiesReach[userId] = {
+      refreshedAt: now,
+      credentialAt: null,
+      complete: { orgs: false, repos: false, teams: false },
+      orgs: [],
+      repos: [],
+      privateRepos: [],
+      teams: [],
+      needsAuthorising,
+      notVisibleRepos: {},
+      checkedOwners: {},
+      involvement: {},
+    };
+  }
+  fs.writeFileSync(path.join(state, "identity-reach.json"), JSON.stringify({
+    version: 1,
+    identities: identitiesReach,
+  }, null, 2) + "\n");
+}
 // `dismissedHints`: discovery hints already dismissed (the chip hint, for the
 // scenarios whose sheets show the chip without it).
 if (overrides.tabActing || overrides.dismissedHints) {

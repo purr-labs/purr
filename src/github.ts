@@ -34,10 +34,14 @@ import {
 import {
   apiErrorFrom,
   describeGitHubFailure,
+  GitHubAbortError,
   GitHubApiError,
   GitHubNetworkError,
   GitHubTimeoutError,
   isNotFoundOrInaccessible,
+  isSamlForbidden,
+  isValidGitHubOrgLogin,
+  parseSsoHeader,
   RateLimitedError,
   RepositoryMovedError,
   ssoUrl,
@@ -45,8 +49,14 @@ import {
   toRateLimitedError,
   type RateLimitClass,
 } from "./githubErrors.ts";
+import type { RepoVisibility, WithheldSsoOrg } from "./reach.ts";
 import {
+  MAX_REACH_PAGES,
+  MAX_SSO_ORG_LOOKUPS,
+  REPO_INVOLVEMENT_TIMEOUT_MS,
   ROUTING_READ_TIMEOUT_MS,
+  type ReachDiscoveryRead,
+  type RepoInvolvementRead,
   type RepoPermission,
   type RoutingFacts,
   type RoutingRead,
@@ -342,6 +352,19 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const orEmptyArray = <T>(value: T[] | null | undefined): T[] => (Array.isArray(value) ? value : []);
+
+/**
+ * Whether a REST `Link` header names a `rel="next"` page. Read for presence only: purr pages by
+ * its own `page` number on fixed paths and never requests a URL taken from a header (AGENTS.md §6).
+ */
+const hasNextPageLink = (link: string | null): boolean =>
+  link !== null &&
+  link.split(",").some((part) =>
+    /;\s*rel\s*=\s*"?([^";]*)"?/i
+      .exec(part)?.[1]
+      ?.split(/\s+/)
+      .some((rel) => rel.toLowerCase() === "next"),
+  );
 
 /**
  * Same normalization boundary, for the review-state layer's nullable
@@ -779,19 +802,40 @@ const repoPermissionOf = (value: unknown): RepoPermission => {
   }
 };
 
+/** `RepositoryVisibility` as routing reads it: absent or unrecognized is `unknown`. */
+const repoVisibilityOf = (value: unknown): RepoVisibility => {
+  switch (value) {
+    case "PRIVATE":
+      return "private";
+    case "INTERNAL":
+      return "internal";
+    case "PUBLIC":
+      return "public";
+    default:
+      return "unknown";
+  }
+};
+
 interface WireLogin {
   login?: unknown;
+}
+interface WireRequestedReviewer {
+  __typename?: unknown;
+  login?: unknown;
+  organization?: WireLogin | null;
+  slug?: unknown;
 }
 interface WireNodes<T> {
   nodes?: (T | null)[] | null;
 }
 interface WireRoutingRepository {
+  visibility?: unknown;
   viewerPermission?: unknown;
   pullRequest?: {
     author?: WireLogin | null;
     body?: unknown;
     reviewRequests?: WireNodes<{
-      requestedReviewer?: WireLogin | null;
+      requestedReviewer?: WireRequestedReviewer | null;
     }> | null;
     assignees?: WireNodes<WireLogin> | null;
     latestReviews?: WireNodes<{ author?: WireLogin | null }> | null;
@@ -814,13 +858,46 @@ const nodesOf = <T>(connection: WireNodes<T> | null | undefined): T[] =>
 
 const routingFactsOf = (pr: NonNullable<WireRoutingRepository["pullRequest"]>): RoutingFacts => {
   const author = pr.author?.login;
+  const requestedReviewers: string[] = [];
+  const requestedTeams: string[] = [];
+  const seenTeams = new Set<string>();
+  let hasUnreadableReviewer = false;
+
+  for (const node of pr.reviewRequests?.nodes ?? []) {
+    if (node === null || !isRecord(node) || !isRecord(node.requestedReviewer)) {
+      hasUnreadableReviewer = true;
+      continue;
+    }
+    const reviewer = node.requestedReviewer;
+    // oxlint-disable-next-line no-underscore-dangle -- GraphQL union discriminator
+    const typename = reviewer.__typename;
+    if (typename === "Team") {
+      const orgLogin = isRecord(reviewer.organization) ? reviewer.organization.login : undefined;
+      const slug = reviewer.slug;
+      if (
+        typeof orgLogin === "string" &&
+        orgLogin !== "" &&
+        typeof slug === "string" &&
+        slug !== ""
+      ) {
+        const team = `${orgLogin}/${slug}`.toLowerCase();
+        if (!seenTeams.has(team)) {
+          seenTeams.add(team);
+          requestedTeams.push(team);
+        }
+      } else {
+        hasUnreadableReviewer = true;
+      }
+    } else if (typeof reviewer.login === "string" && reviewer.login !== "") {
+      requestedReviewers.push(reviewer.login);
+    }
+  }
+
   return {
     author: typeof author === "string" && author !== "" ? author : null,
-    // Only a User reviewer carries a login in the selection: team requests (and any other
-    // reviewer kind) wait for reach (4c).
-    requestedReviewers: nonEmptyStrings(
-      nodesOf(pr.reviewRequests).map((node) => node.requestedReviewer?.login),
-    ),
+    requestedReviewers,
+    requestedTeams,
+    hasUnreadableReviewer,
     assignees: nonEmptyStrings(nodesOf(pr.assignees).map((node) => node.login)),
     participants: uniqueLogins(
       nonEmptyStrings([
@@ -843,12 +920,18 @@ const isPrNotFound = (error: GitHubApiError["errors"][number]): boolean =>
 const isRepoForbidden = (error: GitHubApiError["errors"][number]): boolean =>
   error.type === "FORBIDDEN" && error.path?.at(-1) === "repository";
 
-/** The repository's `viewerPermission` inside a GraphQL error body, when it answered one. */
-const permissionInBody = (body: unknown): RepoPermission => {
+const repositoryInBody = (body: unknown): Record<string, unknown> | null => {
   const data = isRecord(body) ? body.data : null;
-  const repository = isRecord(data) ? data.repository : null;
-  return repoPermissionOf(isRecord(repository) ? repository.viewerPermission : undefined);
+  return isRecord(data) && isRecord(data.repository) ? data.repository : null;
 };
+
+/** The repository's `viewerPermission` inside a GraphQL error body, when it answered one. */
+const permissionInBody = (body: unknown): RepoPermission =>
+  repoPermissionOf(repositoryInBody(body)?.viewerPermission);
+
+/** The repository's `visibility` inside a GraphQL error body, when it answered one. */
+const visibilityInBody = (body: unknown): RepoVisibility =>
+  repoVisibilityOf(repositoryInBody(body)?.visibility);
 
 const flattenViewedStates = (
   result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
@@ -1995,7 +2078,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   const rest = async <T>(
     lease: Lease,
     request: GitHubRequest,
-    o?: { answers?: "ok" | "all" },
+    o?: { answers?: "ok" | "all"; bucket?: GitHubBucket },
   ): Promise<{ status: number; headers: Headers; json: T }> => {
     const req: GitHubRequest = {
       method: request.method,
@@ -2011,7 +2094,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     };
 
     const res = await trackedHttp(lease, req);
-    const { apiError, rateClass } = await settle(res, lease, "core");
+    const { apiError, rateClass } = await settle(res, lease, o?.bucket ?? "core");
     if (rateClass && o?.answers !== "all") {
       throw toRateLimitedError(apiError, rateClass);
     }
@@ -2318,12 +2401,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * Who is involved in `repo#number`, as this identity sees it (spec §8.1): one small
      * read, gated by this identity's budget and bounded by `ROUTING_READ_TIMEOUT_MS`.
      * Classified, never thrown: a null `pullRequest` in a repository that answered is
-     * `no-such-pr` (with that repository's permission), so the router tries no other
-     * identity for a typo; a repository this identity cannot see (NOT_FOUND on it, OAuth
-     * App restrictions, SAML) is `not-visible`; a refused budget or a signed-out account
-     * (the lease refuses) sends nothing and is `skipped`, as is GitHub's own rate limit;
-     * anything else is `failed`. `signal`: the caller gave up (its deadline passed); once
-     * aborted, a lease that clears late sends nothing (`failed`).
+     * `no-such-pr` (with that repository's permission and visibility), so the router tries
+     * no other identity for a typo; a repository this identity cannot see (`NOT_FOUND` on it,
+     * a repository-level `FORBIDDEN` such as OAuth App restrictions or an IP allow list, or
+     * any SAML `FORBIDDEN` / 403 SAML challenge — which also sets `needsAuthorising: true`) is
+     * `not-visible`; a refused budget or a signed-out account (the lease refuses) sends nothing
+     * and is `skipped`, as is GitHub's own rate limit; anything else is `failed`. `signal`: the
+     * caller gave up (its deadline passed); once aborted, a lease that clears late sends
+     * nothing (`failed`).
      */
     const routingRead = async (
       repo: string,
@@ -2354,9 +2439,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         );
         const repository = data.repository;
         const permission = repoPermissionOf(repository?.viewerPermission);
+        const visibility = repoVisibilityOf(repository?.visibility);
         const pr = repository?.pullRequest;
-        if (!pr) return { kind: "no-such-pr", permission };
-        return { kind: "found", facts: routingFactsOf(pr), permission };
+        if (!pr) return { kind: "no-such-pr", permission, visibility };
+        return { kind: "found", facts: routingFactsOf(pr), permission, visibility };
       } catch (error) {
         // GitHub's own rate limit is this account's alone, like a budget refusal: another
         // identity may still read.
@@ -2364,11 +2450,18 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           return { kind: "skipped" };
         }
         if (error instanceof GitHubApiError) {
-          if (error.errors.some(isRepoForbidden) || ssoUrl(error, account.host().host)) {
+          if (isSamlForbidden(error) || ssoUrl(error, account.host().host)) {
+            return { kind: "not-visible", needsAuthorising: true };
+          }
+          if (error.errors.some(isRepoForbidden)) {
             return { kind: "not-visible" };
           }
           if (error.errors.some(isPrNotFound)) {
-            return { kind: "no-such-pr", permission: permissionInBody(error.body) };
+            return {
+              kind: "no-such-pr",
+              permission: permissionInBody(error.body),
+              visibility: visibilityInBody(error.body),
+            };
           }
           if (isNotFoundOrInaccessible(error)) return { kind: "not-visible" };
         }
@@ -2399,6 +2492,309 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         return repoPermissionOf(data?.repository?.viewerPermission);
       } catch {
         return "unknown";
+      }
+    };
+
+    /**
+     * Bounded REST reach discovery for this identity (spec §7, §11): pages `/user/orgs`,
+     * `/user/teams`, and `/user/repos?sort=pushed` (`per_page=100`, up to `MAX_REACH_PAGES` each),
+     * checking `budget.reserveFor("core", 1)` and taking a fresh lease per call (the account may
+     * refresh or sign out between pages); a list is complete only when it ended on a short page
+     * with no `Link: rel="next"` (presence only, never followed) and no `X-GitHub-SSO:
+     * partial-results`; inspects `X-GitHub-SSO` across every page,
+     * validating `/^\d{1,20}$/` before `GET /organizations/:id` (capped at `MAX_SSO_ORG_LOOKUPS`);
+     * degrades 403/404 on `/user/teams` to empty incomplete teams; and catches all `rest()` errors
+     * (including 3xx `RepositoryMovedError`). A refusal (rate limit, sign-out) during the org-name
+     * lookups keeps the finished lists and leaves the remaining orgs `{ id, login: null }`. Never
+     * throws; `signal` (the caller's deadline) stops it between and during requests.
+     */
+    const reachRead = async (
+      options: {
+        knownOrgNames?: ReadonlyMap<string, string>;
+        signal?: AbortSignal;
+      } = {},
+    ): Promise<ReachDiscoveryRead> => {
+      const REACH_PER_PAGE = 100;
+      const VALID_ORG_ID = /^\d{1,20}$/;
+
+      const orgs: string[] = [];
+      const seenOrgs = new Set<string>();
+      const repos: string[] = [];
+      const seenRepos = new Set<string>();
+      const privateRepos: string[] = [];
+      const seenPrivateRepos = new Set<string>();
+      const teams: string[] = [];
+      const seenTeams = new Set<string>();
+      const withheldOrgIds = new Set<string>();
+
+      const collectSso = (headers: Headers): boolean => {
+        const sso = parseSsoHeader(headers.get("x-github-sso"));
+        if (sso.kind === "partial-results") {
+          for (const orgId of sso.orgIds) {
+            withheldOrgIds.add(orgId);
+          }
+          return true;
+        }
+        return false;
+      };
+
+      const pageEndpoint = async (
+        path: string,
+        extraQuery: Record<string, string | number>,
+        onItem: (item: Record<string, unknown>) => void,
+        onDegradeForbiddenOrNotFound?: () => void,
+      ): Promise<
+        { kind: "ok"; complete: boolean } | { kind: "skipped" } | { kind: "failed"; error: unknown }
+      > => {
+        let exhausted = false;
+        let sawPartialSso = false;
+        for (let page = 1; page <= MAX_REACH_PAGES; page++) {
+          if (options.signal?.aborted) {
+            return {
+              kind: "failed",
+              error: options.signal.reason ?? new GitHubAbortError(),
+            };
+          }
+          if (!budget.reserveFor("core", 1).ok) {
+            return { kind: "skipped" };
+          }
+          try {
+            const lease = await getLease();
+            if (options.signal?.aborted) {
+              return {
+                kind: "failed",
+                error: options.signal.reason ?? new GitHubAbortError(),
+              };
+            }
+            const res = await rest<unknown>(lease, {
+              method: "GET",
+              endpoint: "rest",
+              path,
+              query: { per_page: REACH_PER_PAGE, ...extraQuery, page },
+              write: false,
+              signal: options.signal,
+            });
+            if (collectSso(res.headers)) {
+              sawPartialSso = true;
+            }
+            if (!Array.isArray(res.json)) {
+              return { kind: "failed", error: new Error(`Unexpected response from ${path}`) };
+            }
+            for (const rawItem of res.json) {
+              if (isRecord(rawItem)) {
+                onItem(rawItem);
+              }
+            }
+            if (res.json.length < REACH_PER_PAGE) {
+              // A short page ends the list unless GitHub still links a next page (presence
+              // only: the link is never followed, so the list is kept as incomplete).
+              exhausted = !hasNextPageLink(res.headers.get("link"));
+              break;
+            }
+          } catch (error) {
+            if (error instanceof SignedOutError || error instanceof RateLimitedError) {
+              return { kind: "skipped" };
+            }
+            if (
+              onDegradeForbiddenOrNotFound !== undefined &&
+              error instanceof GitHubApiError &&
+              (error.status === 403 || error.status === 404)
+            ) {
+              collectSso(error.headers);
+              onDegradeForbiddenOrNotFound();
+              return { kind: "ok", complete: false };
+            }
+            return { kind: "failed", error };
+          }
+        }
+        return { kind: "ok", complete: exhausted && !sawPartialSso };
+      };
+
+      const orgsOutcome = await pageEndpoint("/user/orgs", {}, (item) => {
+        if (typeof item.login === "string" && item.login !== "") {
+          const lower = item.login.toLowerCase();
+          if (!seenOrgs.has(lower)) {
+            seenOrgs.add(lower);
+            orgs.push(lower);
+          }
+        }
+      });
+      if (orgsOutcome.kind !== "ok") return orgsOutcome;
+
+      const teamsOutcome = await pageEndpoint(
+        "/user/teams",
+        {},
+        (item) => {
+          const org = isRecord(item.organization) ? item.organization.login : undefined;
+          const slug = item.slug;
+          if (typeof org === "string" && org !== "" && typeof slug === "string" && slug !== "") {
+            const fullTeam = `${org}/${slug}`.toLowerCase();
+            if (!seenTeams.has(fullTeam)) {
+              seenTeams.add(fullTeam);
+              teams.push(fullTeam);
+            }
+          }
+        },
+        () => {
+          teams.length = 0;
+          seenTeams.clear();
+        },
+      );
+      if (teamsOutcome.kind !== "ok") return teamsOutcome;
+
+      const reposOutcome = await pageEndpoint("/user/repos", { sort: "pushed" }, (item) => {
+        let fullName: string | null = null;
+        if (typeof item.full_name === "string" && item.full_name.includes("/")) {
+          fullName = item.full_name.toLowerCase();
+        } else if (
+          isRecord(item.owner) &&
+          typeof item.owner.login === "string" &&
+          item.owner.login !== "" &&
+          typeof item.name === "string" &&
+          item.name !== ""
+        ) {
+          fullName = `${item.owner.login}/${item.name}`.toLowerCase();
+        }
+        if (fullName === null) return;
+        if (!seenRepos.has(fullName)) {
+          seenRepos.add(fullName);
+          repos.push(fullName);
+        }
+        const isStrictlyPrivate =
+          typeof item.visibility === "string"
+            ? item.visibility.toLowerCase() === "private"
+            : item.visibility === undefined && item.private === true;
+        if (isStrictlyPrivate && !seenPrivateRepos.has(fullName)) {
+          seenPrivateRepos.add(fullName);
+          privateRepos.push(fullName);
+        }
+      });
+      if (reposOutcome.kind !== "ok") return reposOutcome;
+
+      const needsAuthorising: WithheldSsoOrg[] = [];
+      let ssoLookups = 0;
+      // Set by the first refusal: a secondary limit can leave the budget granting `core`.
+      let lookupsRefused = false;
+      for (const id of withheldOrgIds) {
+        if (!VALID_ORG_ID.test(id)) continue;
+        const known = options.knownOrgNames?.get(id);
+        if (isValidGitHubOrgLogin(known)) {
+          needsAuthorising.push({ id, login: known.toLowerCase() });
+          continue;
+        }
+        if (lookupsRefused || ssoLookups >= MAX_SSO_ORG_LOOKUPS) {
+          needsAuthorising.push({ id, login: null });
+          continue;
+        }
+        if (options.signal?.aborted) {
+          return {
+            kind: "failed",
+            error: options.signal.reason ?? new GitHubAbortError(),
+          };
+        }
+        if (!budget.reserveFor("core", 1).ok) {
+          needsAuthorising.push({ id, login: null });
+          continue;
+        }
+        ssoLookups++;
+        try {
+          const lease = await getLease();
+          if (options.signal?.aborted) {
+            return {
+              kind: "failed",
+              error: options.signal.reason ?? new GitHubAbortError(),
+            };
+          }
+          const orgRes = await rest<unknown>(lease, {
+            method: "GET",
+            endpoint: "rest",
+            path: `/organizations/${id}`,
+            write: false,
+            signal: options.signal,
+          });
+          const login =
+            isRecord(orgRes.json) && isValidGitHubOrgLogin(orgRes.json.login)
+              ? orgRes.json.login.toLowerCase()
+              : null;
+          needsAuthorising.push({ id, login });
+        } catch (error) {
+          if (error instanceof SignedOutError || error instanceof RateLimitedError) {
+            // The three lists are finished: a late refusal only leaves this org and the rest
+            // unnamed, and no further lookup is sent.
+            lookupsRefused = true;
+            needsAuthorising.push({ id, login: null });
+            continue;
+          }
+          if (options.signal?.aborted || error instanceof GitHubAbortError) {
+            return { kind: "failed", error };
+          }
+          needsAuthorising.push({ id, login: null });
+        }
+      }
+
+      return {
+        kind: "ok",
+        orgs,
+        repos,
+        privateRepos,
+        teams,
+        complete: {
+          orgs: orgsOutcome.complete,
+          repos: reposOutcome.complete,
+          teams: teamsOutcome.complete,
+        },
+        needsAuthorising,
+      };
+    };
+
+    /**
+     * Past PR involvement of `login` in `repo` (spec §8.1 step 5, §11): one REST search count
+     * (`GET /search/issues?q=is:pr repo:owner/name involves:login&per_page=1`), gated by `"search"`
+     * (`RESERVE.search = 5`), settled against `"search"`, and bounded by `REPO_INVOLVEMENT_TIMEOUT_MS`
+     * (`2_000` ms). HTTP 422 maps to `"unsearchable"`; never throws.
+     */
+    const repoInvolvement = async (
+      repo: string,
+      login: string,
+      options: { signal?: AbortSignal } = {},
+    ): Promise<RepoInvolvementRead> => {
+      if (options.signal?.aborted) return "failed";
+      if (!budget.reserveFor("search", 1).ok) return "skipped";
+      try {
+        const { owner, name } = splitRepo(repo);
+        if (/\s/.test(owner) || /\s/.test(name) || !login || /\s/.test(login)) {
+          return "failed";
+        }
+        const lease = await getLease();
+        if (options.signal?.aborted) return "failed";
+        const { json } = await rest<unknown>(
+          lease,
+          {
+            method: "GET",
+            endpoint: "rest",
+            path: "/search/issues",
+            query: {
+              q: `is:pr repo:${owner}/${name} involves:${login}`,
+              per_page: 1,
+            },
+            write: false,
+            signal: options.signal,
+            timeoutMs: REPO_INVOLVEMENT_TIMEOUT_MS,
+          },
+          { bucket: "search" },
+        );
+        if (!isRecord(json) || typeof json.total_count !== "number") {
+          return "failed";
+        }
+        return json.total_count > 0 ? "involved" : "none";
+      } catch (error) {
+        if (error instanceof SignedOutError || error instanceof RateLimitedError) {
+          return "skipped";
+        }
+        if (error instanceof GitHubApiError && error.status === 422) {
+          return "unsearchable";
+        }
+        return "failed";
       }
     };
 
@@ -6165,6 +6561,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       getViewerLogin,
       routingRead,
       repoPermission,
+      reachRead,
+      repoInvolvement,
       pullRequest,
       pullRequestFor,
       drainPullRequestCommits,

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PrActingPayload } from "@purr/api-types";
 
 import {
@@ -22,6 +22,8 @@ import { IdentityWriteQuestion } from "./IdentityWriteQuestion.tsx";
 import { OpenAsChoices, TabIdentityNotice } from "./TabIdentityNotice.tsx";
 
 const PR = "/api/pr/octo/purr/7";
+
+configure({ asyncUtilTimeout: 5000 });
 
 const twoIdentities: PrActingPayload = {
   userId: "u-hubot",
@@ -55,6 +57,7 @@ const renderChip = () =>
   );
 
 const chip = () => screen.getByRole("button", { name: "This tab acts as @hubot" });
+const findChip = () => screen.findByRole("button", { name: "This tab acts as @hubot" });
 
 let uninstall: (() => void) | undefined;
 
@@ -73,11 +76,11 @@ afterEach(() => {
 });
 
 describe("IdentityChip", () => {
-  it("with two identities the chip names the tab's identity", () => {
+  it("with two identities the chip names the tab's identity", async () => {
     seedActing(twoIdentities);
     const { container } = renderChip();
 
-    const trigger = screen.getByRole("button", { name: "This tab acts as @hubot" });
+    const trigger = await findChip();
     expect(trigger.hasAttribute("data-identity-chip")).toBe(true);
     expect(trigger.querySelector("[data-identity-login]")?.textContent).toBe("hubot");
     expect(container.querySelector("[data-identity-sep]")).not.toBeNull();
@@ -123,7 +126,7 @@ describe("IdentityChip", () => {
     seedActing(twoIdentities);
     renderChip();
 
-    const trigger = screen.getByRole("button", { name: "This tab acts as @hubot" });
+    const trigger = await findChip();
     fireEvent.click(trigger);
 
     const menu = await screen.findByRole("menu");
@@ -150,7 +153,7 @@ describe("IdentityChip", () => {
     seedActing(twoIdentities);
     renderChip();
 
-    const trigger = screen.getByRole("button", { name: "This tab acts as @hubot" });
+    const trigger = await findChip();
     expect(trigger.hasAttribute("disabled")).toBe(false);
 
     let finishWrite!: () => void;
@@ -237,7 +240,7 @@ describe("IdentityChip", () => {
       );
       seedActing(twoIdentities);
       renderChip();
-      expect(chip().hasAttribute("disabled")).toBe(false);
+      expect((await findChip()).hasAttribute("disabled")).toBe(false);
 
       const write = start().catch(() => {});
       await waitFor(() => expect(land).toBeDefined());
@@ -281,6 +284,7 @@ describe("IdentityChip", () => {
   it("drops an open menu request when a PR write starts and clears on unmount", async () => {
     seedActing(twoIdentities);
     const { unmount } = renderChip();
+    await findChip();
 
     act(() => setIdentityMenuOpenFor(prKey(fixtureRef)));
     expect(await screen.findByRole("menu")).toBeTruthy();
@@ -315,7 +319,7 @@ describe("IdentityChip", () => {
     seedActing(twoIdentities);
     renderChip();
 
-    fireEvent.click(screen.getByRole("button", { name: "This tab acts as @hubot" }));
+    fireEvent.click(await findChip());
     await screen.findByRole("menu");
     expect(useUi.getState().dismissedHints).not.toContain("tab-identity");
 
@@ -334,7 +338,7 @@ describe("IdentityChip", () => {
     seedActing(twoIdentities);
     renderChip();
 
-    fireEvent.click(screen.getByRole("button", { name: "This tab acts as @hubot" }));
+    fireEvent.click(await findChip());
     const menu = await screen.findByRole("menu");
     expect(useUi.getState().dismissedHints).not.toContain("tab-identity");
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: "@octocat" }));
@@ -352,7 +356,7 @@ describe("IdentityChip", () => {
     seedActing(twoIdentities);
     renderChip();
 
-    fireEvent.click(screen.getByRole("button", { name: "This tab acts as @hubot" }));
+    fireEvent.click(await findChip());
     const menu = await screen.findByRole("menu");
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: "@octocat" }));
 
@@ -379,7 +383,7 @@ describe("IdentityChip", () => {
     seedActing({ ...twoIdentities, remembered });
     renderChip();
 
-    fireEvent.click(chip());
+    fireEvent.click(await findChip());
     const menu = await screen.findByRole("menu");
     const forget = within(menu).getByRole("menuitem", { name: "Forget @hubot for purr" });
     expect(forget.querySelector("[title]")?.getAttribute("title")).toBe("octo/purr");
@@ -406,7 +410,7 @@ describe("IdentityChip", () => {
     seedActing({ ...twoIdentities, remembered });
     renderChip();
 
-    fireEvent.click(chip());
+    fireEvent.click(await findChip());
     const menu = await screen.findByRole("menu");
     const forget = within(menu).getByRole("menuitem", {
       name: "Forget @hubot for everything under octo",
@@ -442,7 +446,7 @@ describe("IdentityChip", () => {
     seedActing({ ...twoIdentities, remembered });
     renderChip();
 
-    fireEvent.click(chip());
+    fireEvent.click(await findChip());
     const menu = await screen.findByRole("menu");
     // Keep Base UI's popup mounted in its close-transition window when `open` flips false.
     let finishAnim!: () => void;
@@ -482,7 +486,7 @@ describe("IdentityChip", () => {
   it("with nothing remembered the chip menu offers no Forget", async () => {
     seedActing({ ...twoIdentities, remembered: null });
     renderChip();
-    fireEvent.click(chip());
+    fireEvent.click(await findChip());
     const menu = await screen.findByRole("menu");
     expect(within(menu).queryByRole("menuitem", { name: /^Forget/ })).toBeNull();
   });
@@ -506,7 +510,7 @@ describe("IdentityChip", () => {
     seedActing({ ...twoIdentities, remembered: null });
     renderChip();
 
-    fireEvent.click(chip());
+    fireEvent.click(await findChip());
     let menu = await screen.findByRole("menu");
     expect(within(menu).getByRole("menuitemradio", { name: "@hubot" })).toBeTruthy();
     expect(within(menu).getByRole("menuitemradio", { name: "@octocat" })).toBeTruthy();

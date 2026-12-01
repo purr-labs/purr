@@ -105,6 +105,13 @@ import {
   IDENTITY_CHOICES_FILE,
   type IdentityChoices,
 } from "./identityChoices.ts";
+import {
+  fileIdentityReach,
+  IDENTITY_REACH_FILE,
+  withheldSsoOrgsOf,
+  type IdentityReachStore,
+} from "./reach.ts";
+import { createReachController, type ReachController } from "./reachController.ts";
 import type { JsonFileSystem } from "./jsonFileStore.ts";
 import { createRouter } from "./routing.ts";
 import {
@@ -123,10 +130,14 @@ import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { SecretStoreError } from "./account/secrets.ts";
 import { AccountNotWritableError, AccountUnconfirmedError } from "./githubTransport.ts";
 import {
+  GitHubApiError,
   GitHubNetworkError,
   isMissingBodyQuirk,
   isNotFoundOrInaccessible,
+  isSamlForbidden,
   isUnauthorized,
+  ssoAuthoriseUrl,
+  ssoUrl,
 } from "./githubErrors.ts";
 import { isNetworkError, type Connectivity } from "./connectivity.ts";
 import {
@@ -2543,10 +2554,24 @@ export interface StartServerOptions {
    */
   identityChoices?: () => IdentityChoices;
   /**
-   * Test hook: the file system the default `fileIdentityChoices` store uses. The single-identity
-   * guard (test/routingSingleIdentity.test.ts) watches choices-file access only through it, so
-   * every choices store the server builds must take it; one that reads the file through
-   * `node:fs` directly would go unseen.
+   * The host's persisted per-identity reach and past repo involvement; defaults to
+   * `fileIdentityReach` at `IDENTITY_REACH_FILE` in the host's state directory. Opened lazily
+   * once, only while two or more stored identities can act (spec §12: never with one).
+   * Routing, acting and auth answers, and the reach refresh controller all read this one store.
+   * Tests pass a spy.
+   */
+  identityReach?: () => IdentityReachStore;
+  /**
+   * Whether the reach refresh controller runs (live contexts' first-load, daily and surprise
+   * refreshes, and "Check again"); it does nothing while fewer than two identities can act.
+   * Defaults to `true`; `startPrServer` passes `false` unless a test opts in.
+   */
+  reachRefresh?: boolean;
+  /**
+   * Test hook: the file system the default `fileIdentityChoices` and `fileIdentityReach` stores
+   * use. The single-identity guards (`test/routingSingleIdentity.test.ts`,
+   * `test/reachSingleIdentity.test.ts`) watch file access through it, so every store the server
+   * builds must take it; one that reads the file through `node:fs` directly would go unseen.
    */
   jsonFs?: JsonFileSystem;
 }
@@ -4070,6 +4095,8 @@ export const startServer = async ({
   identities: explicitIdentities,
   deviceFlow: explicitDeviceFlow,
   identityChoices: explicitIdentityChoices,
+  identityReach: explicitIdentityReach,
+  reachRefresh = true,
   jsonFs,
 }: StartServerOptions): Promise<PurrServer> => {
   const account = explicitAccount ?? unadmittedRootGithub.account;
@@ -4094,7 +4121,27 @@ export const startServer = async ({
       ));
   let openedIdentityChoices: IdentityChoices | undefined;
   const identityChoices = (): IdentityChoices => (openedIdentityChoices ??= openIdentityChoices());
-  const router = createRouter({ contexts: identities, choices: identityChoices });
+  const openIdentityReach =
+    explicitIdentityReach ??
+    (() =>
+      fileIdentityReach(
+        join(storageRoot("state", account.host().host), IDENTITY_REACH_FILE),
+        jsonFs ? { fs: jsonFs } : undefined,
+      ));
+  let openedIdentityReach: IdentityReachStore | undefined;
+  /** The persisted reach, opened once; every caller first checks `multiIdentity()`. */
+  const identityReach = (): IdentityReachStore => (openedIdentityReach ??= openIdentityReach());
+  /** Two or more stored identities can act: the gate before any reach work (spec §12). */
+  const multiIdentity = (): boolean => actingCandidates(identities).length >= 2;
+  // Built once the server is set up (below); null with `reachRefresh: false`.
+  let reachController: ReachController | null = null;
+  const router = createRouter({
+    contexts: identities,
+    choices: identityChoices,
+    reach: identityReach,
+    onSurprise: (ctx, event) => reachController?.surprise(ctx, event),
+    onClearedSso: (owner) => publishPrActingUnder([owner]),
+  });
   let migratingPublished: string[] | null = null;
   let defaultMigration: { generation: number; keys: readonly string[] } | null = null;
   // Both hooks run only once a request or an account change reaches the bindings, after the
@@ -4102,6 +4149,17 @@ export const startServer = async ({
   const publishPrActing = (ref: { owner: string; repo: string; number: number }): void => {
     migratingPublished?.push(refKey(ref));
     eventBroker.publishPrActing({ owner: ref.owner, repo: ref.repo, number: ref.number });
+  };
+  /**
+   * The bound PRs under `owners` (lowercased logins) re-read their acting answer: its
+   * `needsAuthorising` for their owner changed.
+   */
+  const publishPrActingUnder = (owners: Iterable<string>): void => {
+    const lowered = new Set([...owners].map((owner) => owner.toLowerCase()));
+    if (lowered.size === 0) return;
+    for (const ref of bindings.boundRefs()) {
+      if (lowered.has(ref.owner.toLowerCase())) publishPrActing(ref);
+    }
   };
   const bindings = createSessionBindings(
     identities,
@@ -4111,7 +4169,7 @@ export const startServer = async ({
       // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
       shown: (ref) => owners.leased(refKey(ref)),
     },
-    { router, choices: identityChoices },
+    { router, choices: identityChoices, reach: identityReach },
   );
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
@@ -4178,6 +4236,64 @@ export const startServer = async ({
    */
   const requireCurrent = ({ session }: Pick<SessionEntry, "session">, lease: Lease): void => {
     if (!ctxOf(session).account.isCurrent(lease)) throw new AccountChangedError("account changed");
+  };
+  /**
+   * A fresh GitHub read of a PR as `ctx` (begun in `generation`) succeeded: a session build or
+   * rebuild, an adopted review read, a poller status read (routing reads record their own). Never
+   * an answer from memory, disk or an offline fallback (spec §7, I2): the identity can see
+   * `ref`'s repo, so the repo's owner leaves its SAML needs-authorising list and the bound PRs
+   * under that owner re-read their acting answer. Recorded only while that generation of a
+   * live `ctx` still serves, so a read begun as another user never lands as this one. Nothing
+   * with fewer than two identities that can act.
+   */
+  const noteServedRead = (ctx: IdentityContext, generation: number, ref: PrRef): void => {
+    if (!identities.isLive(ctx) || ctx.account.generation() !== generation || !multiIdentity()) {
+      return;
+    }
+    const userId = ctx.account.storedUserId();
+    const stored = account.identities().find((i) => i.userId === userId);
+    if (stored === undefined) return;
+    const { clearedSso } = identityReach().noteRepoVisible(
+      stored.userId,
+      `${ref.owner}/${ref.repo}`,
+      stored.credentialAt === undefined ? {} : { credentialAt: stored.credentialAt },
+    );
+    if (clearedSso) publishPrActingUnder([ref.owner]);
+  };
+  /**
+   * A PR route's SAML refusal, with two or more identities that can act: the reach controller
+   * hears it as a surprise (it notes the org for the identity that read, and the bound PRs under
+   * it re-read their acting answer). One that names no challenge URL (GraphQL's 200
+   * `FORBIDDEN`) answers with the PR's owner and its validated `/orgs/<owner>/sso` link.
+   * Undefined otherwise: one identity answers such a refusal as it always has, and a challenge
+   * URL keeps its own host-validated answer.
+   */
+  const samlOwnerOf = (
+    error: unknown,
+    ref: PrRef,
+    ctx: IdentityContext,
+    generation: number,
+  ): { org: string; url: string | null } | undefined => {
+    if (!(error instanceof GitHubApiError) || !isSamlForbidden(error) || !multiIdentity()) {
+      return undefined;
+    }
+    // Heard only while `ctx` still serves the PR as it did when the request resolved: a binding
+    // that moved between the resolve and the open refused another identity's read.
+    const session = sessions.peekEntry(ref)?.session;
+    if (
+      identities.isLive(ctx) &&
+      ctx.account.generation() === generation &&
+      bindings.servedBy(ref) === ctx &&
+      (session === undefined || session.account === ctx.account)
+    ) {
+      reachController?.surprise(ctx, {
+        owner: ref.owner,
+        repo: `${ref.owner}/${ref.repo}`,
+        saml: true,
+      });
+    }
+    if (ssoUrl(error, ctx.account.host().host) !== null) return undefined;
+    return { org: ref.owner, url: ssoAuthoriseUrl(ctx.account.host(), ref.owner) };
   };
 
   /**
@@ -5082,15 +5198,28 @@ export const startServer = async ({
   let onBackgroundRebuild:
     | ((ref: PrRef, session: Session, stillCurrent: () => boolean, refillChecks?: boolean) => void)
     | undefined;
-  const sessions = createSessionManager(
+  const buildSession =
     explicitOpenFn ??
-      createOpenFn({
-        ...(storage ? { onCloneComplete: (dir: string) => storage.onCloneComplete(dir) } : {}),
-        ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
-        ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
-        scope: serverDisposerScope,
-        connectivity,
-      }),
+    createOpenFn({
+      ...(storage ? { onCloneComplete: (dir: string) => storage.onCloneComplete(dir) } : {}),
+      ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
+      ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
+      scope: serverDisposerScope,
+      connectivity,
+    });
+  const sessions = createSessionManager(
+    // Every open and rebuild that reads GitHub (never a restore from memory or disk): a built
+    // session is a fresh read as its identity, which clears its repo owner's SAML warning. A
+    // commits-drain rebuild hands in the PR it has just paged (`pr`), so its note rests on that
+    // fresh drain read. An open with no `bound` notes nothing; the poller's status read, which
+    // goes as the PR's binding, clears the warning within one poll.
+    async (ref, ledger, previous, options, bound) => {
+      const ctx = bound ? identities.forAccount(bound.account) : undefined;
+      const generation = ctx?.account.generation();
+      const session = await buildSession(ref, ledger, previous, options, bound);
+      if (ctx && generation !== undefined) noteServedRead(ctx, generation, ref);
+      return session;
+    },
     useSessionCache
       ? {
           load: (ref, ledger, acct) => {
@@ -5589,13 +5718,16 @@ export const startServer = async ({
     // Status and queue reads go as the identity each PR is bound to.
     fetchStatus: async (ref) => {
       const session = sessions.peek(ref);
-      const status = await fencedAs(bindings.contextOf(ref), (gh) =>
+      const ctx = bindings.contextOf(ref);
+      const generation = ctx.account.generation();
+      const status = await fencedAs(ctx, (gh) =>
         gh.pullRequestStatusFor(
           `${ref.owner}/${ref.repo}`,
           ref.number,
           session ? { expectedPrId: session.pr.id } : undefined,
         ),
       );
+      noteServedRead(ctx, generation, ref);
       return pollObservationFrom(status);
     },
     onPoll: async (ref, prev, next, stillCurrent) => {
@@ -6695,6 +6827,8 @@ export const startServer = async ({
       if (entry.reviewStaleGen === genAtStart) {
         entry.reviewPayloadStale = false;
       }
+      // A fresh review read as the session's identity (not an offline fallback).
+      noteServedRead(ctxOf(entry.session), accountGenAtStart, ref);
       return { payload: mergeReviewOutbox(entry, payload), outcome: "adopted" };
     }
     return { payload, outcome: "offline-fallback" };
@@ -8930,7 +9064,7 @@ export const startServer = async ({
    * its tab has no way to Try again (`POST /api/auth/keychain-retry` already retries pinned
    * identities too). With one identity there is no pinned context, so it is `authPayload`.
    */
-  const authAnswer = (): AuthPayload => {
+  const authAnswerOfAccounts = (): AuthPayload => {
     const payload = authPayload(account, deviceFlow);
     if (payload.state !== "signed-in" || payload.keychainRetry) return payload;
     const keychainRefused = identities
@@ -8957,6 +9091,37 @@ export const startServer = async ({
       keychainRetry: true,
     };
   };
+
+  /**
+   * With two or more identities that can act, each stored identity's SAML needs-authorising
+   * orgs from its stored reach (no freshness gate), each with its validated `/orgs/<login>/sso`
+   * link (null when GitHub named the org only by id). One identity: unchanged, no reach read.
+   */
+  const withNeedsAuthorising = (payload: AuthPayload): AuthPayload => {
+    if (!multiIdentity()) return payload;
+    const reach = identityReach();
+    const profile = account.host();
+    const stored = account.identities();
+    return {
+      ...payload,
+      identities: payload.identities.map((identity) => {
+        const entry = stored.find((i) => i.userId === identity.userId);
+        const orgs = entry === undefined ? [] : withheldSsoOrgsOf(reach, entry);
+        if (orgs.length === 0) return identity;
+        return {
+          ...identity,
+          needsAuthorising: orgs.map((org) => ({
+            ...(org.id !== undefined ? { id: org.id } : {}),
+            org: org.login,
+            url: ssoAuthoriseUrl(profile, org.login),
+          })),
+        };
+      }),
+    };
+  };
+
+  /** What every auth route answers: the accounts' payload, with reach's SAML warnings. */
+  const authAnswer = (): AuthPayload => withNeedsAuthorising(authAnswerOfAccounts());
 
   /**
    * What identity a browse page's rows belong to (spec §8.1 step 3): the default's `userId`
@@ -9158,14 +9323,50 @@ export const startServer = async ({
     "POST /api/auth/identities/remove": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       const { userId } = asUserIdBody(body);
+      // Reach is only ever written while two or more identities can act (spec §12), so only
+      // then can the removed identity have a record to drop. Judged before the removal, which
+      // may leave one: this one write is the removal's own, and the store is never opened for it
+      // when one identity could act.
+      const hadReach = multiIdentity();
       try {
         await account.removeIdentity(userId);
+        if (hadReach) {
+          try {
+            identityReach().removeIdentity(userId);
+          } catch (error) {
+            // The identity is removed; a record left behind decides nothing (a re-added
+            // identity signs in with a new credentialAt).
+            console.error("purr: could not drop a removed identity's reach:", error);
+          }
+        }
         const p = startPendingResolution();
         if (p) await p;
         return authAnswer();
       } catch (err: unknown) {
         throw authRouteError(err);
       }
+    },
+
+    /**
+     * "Check again" (spec §7): refreshes a stored identity's reach now, past the surprise
+     * cooldown, dropping SAML orgs noted from refusals. An explicit click, like binding a tab,
+     * so it may build that identity's context (reading its credential). The controller tells
+     * the bound PRs whose owner's SAML state changed; nothing with fewer than two identities
+     * that can act.
+     */
+    "POST /api/auth/identities/reach-refresh": async (
+      _url,
+      body,
+      _signal,
+      req,
+    ): Promise<AuthPayload> => {
+      rejectStaleRevision(account, req);
+      const { userId } = asUserIdBody(body);
+      if (!account.identities().some((i) => i.userId === userId)) {
+        throw authRouteError(new AccountChangedError("That identity is no longer stored"));
+      }
+      await reachController?.refreshNow(userId, { allowBuild: true });
+      return authAnswer();
     },
 
     /**
@@ -9526,6 +9727,8 @@ export const startServer = async ({
     // The identity a PR route is served as, resolved once, and recorded as serving the PR.
     // A resolution that fails leaves none: the route answers its error, stamped as the default.
     let servedCtx: IdentityContext | undefined;
+    // The served account's generation when it was resolved: reach is recorded only in it.
+    let servedGeneration = 0;
     let unservedError: unknown = null;
     if (scoped) {
       try {
@@ -9544,6 +9747,7 @@ export const startServer = async ({
           ...(isGetActing && !named ? { route: via === undefined ? {} : { via } } : {}),
         });
         stampAccount = servedCtx.account;
+        servedGeneration = servedCtx.account.generation();
       } catch (error) {
         unservedError = error;
         if (error instanceof IdentityChangedError) stampAccount = error.served.account;
@@ -10475,6 +10679,9 @@ export const startServer = async ({
           ...(remembered === "refused" || remembered === "failed"
             ? { rememberRefused: true as const }
             : {}),
+          ...(acting.needsAuthorising.length > 0
+            ? { needsAuthorising: acting.needsAuthorising }
+            : {}),
         };
         return sendJson(res, 200, payload);
       }
@@ -10673,6 +10880,10 @@ export const startServer = async ({
           : (errorAccount.lastKnownPrincipal()?.login ?? undefined);
       const accountHost = errorAccount.host().host;
       const accountSource = curState.kind === "signed-in" ? curState.source : undefined;
+      const samlOwner =
+        scoped && servedCtx
+          ? samlOwnerOf(error, scoped.ref, servedCtx, servedGeneration)
+          : undefined;
 
       const resp = responseError(error, {
         accountHost,
@@ -10681,6 +10892,7 @@ export const startServer = async ({
         login,
         isPr: isPrRoute,
         oauthClientId: PURR_OAUTH_CLIENT_ID,
+        ...(samlOwner ? { samlOwner } : {}),
       });
       const { message, detail } = resp;
       if (error instanceof SnapshotChangedError) {
@@ -10918,6 +11130,7 @@ export const startServer = async ({
   server.close = (callback?: (err?: Error) => void): Server => {
     eventBroker.close();
     poller.stop();
+    reachController?.dispose();
     deviceFlow.dispose();
     inFlightReviewRefreshes.clear();
     // The PR locks go with the server, released before `callback` runs, so a
@@ -10956,6 +11169,17 @@ export const startServer = async ({
   server.on("close", () => void moveService.terminate());
   server.on("close", () => void highlightService.stop());
   server.on("close", () => mergeOps.stop());
+  if (reachRefresh) {
+    // Last, once every hook it calls exists: it starts refreshing live contexts at once (and
+    // does nothing while fewer than two identities can act).
+    const controller = createReachController({
+      contexts: identities,
+      store: identityReach,
+      onUpdated: (_userId, ssoOwners) => publishPrActingUnder(ssoOwners),
+    });
+    reachController = controller;
+    server.on("close", () => controller.dispose());
+  }
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
   mergeOps.start();
   const serverAddress = server.address();

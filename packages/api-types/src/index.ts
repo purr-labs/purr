@@ -2280,6 +2280,28 @@ export interface DeviceCodeResponsePayload {
   expiresIn: number;
 }
 
+/**
+ * An org whose SAML single sign-on withholds it from an identity's reach (spec §7): GitHub
+ * named it only by numeric id (`org: null`) or purr learned its login from a lookup or a
+ * refusal.
+ */
+export interface NeedsAuthorisingOrgPayload {
+  /** GitHub's numeric org id, when GitHub named the org that way. */
+  id?: string;
+  org: string | null;
+  /** `${HostProfile.web}/orgs/<org>/sso` when `org` is a valid GitHub login; null when unnamed. */
+  url: string | null;
+}
+
+/** An acting candidate whose reach records the PR's owner as needing SAML authorising. */
+export interface ActingNeedsAuthorisingPayload {
+  userId: string;
+  login: string;
+  org: string;
+  /** `${HostProfile.web}/orgs/<org>/sso`, or null if `org` failed GitHub org-login validation. */
+  url: string | null;
+}
+
 /** One stored identity as Settings lists it. */
 export interface IdentityPayload {
   userId: string;
@@ -2287,16 +2309,24 @@ export interface IdentityPayload {
   source: "gh" | "app" | "token";
   status: "active" | "available" | "needs-sign-in";
   confirmed: boolean;
+  /**
+   * Present and non-empty only when >= 2 identities can act and reach recorded withheld SAML
+   * orgs (from the stored snapshot with no freshness gate: shown until a read succeeds or
+   * "Check again").
+   */
+  needsAuthorising?: NeedsAuthorisingOrgPayload[];
 }
 
 /**
- * Why a tab opened as its identity (spec §8.1). The first five name a guess: the only identity
- * with write access, the only one that can see the repo, one of several equally involved
- * identities, the default when none is involved, or the default because nothing could be checked.
+ * Why a tab opened as its identity (spec §8.1). The first six name a guess: the only identity
+ * that has worked in the repo before (past PR involvement, step 5), the only identity with write
+ * access, the only one that can see the repo, one of several equally involved identities, the
+ * default when none is involved, or the default because nothing could be checked.
  * `remembered` and `involved` are never guesses: they are what a re-route's notice says when a
  * remembered choice or involvement in the PR picked the new one.
  */
 export type TabNoticeReason =
+  | "repo-involvement"
   | "write-access"
   | "reach"
   | "tied"
@@ -2369,6 +2399,11 @@ export interface PrActingPayload {
    * again.
    */
   rememberRefused?: true;
+  /**
+   * Acting candidates whose reach records `ref.owner` in `needsAuthorising`; omitted with one
+   * identity or when empty.
+   */
+  needsAuthorising?: ActingNeedsAuthorisingPayload[];
 }
 
 /**

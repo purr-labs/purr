@@ -550,11 +550,10 @@ void test("reconnect replay: offline draft owned by A is held when reconnect dis
   await new Promise((r) => setTimeout(r, 100));
 
   // No mutation dispatched under B, and A's entry remains on disk
+  // REST requests (the reach refresh two identities start, PR 4c) carry no body.
   const addCommentRequests = gh
     .requests()
-    .filter(
-      (x) => String(x.body).includes("addComment") || JSON.stringify(x.body).includes("addComment"),
-    );
+    .filter((x) => x.body !== undefined && JSON.stringify(x.body).includes("addComment"));
   assert.equal(
     addCommentRequests.length,
     0,
