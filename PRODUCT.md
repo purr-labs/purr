@@ -6,7 +6,7 @@
 
 web
 
-The UI is one React app served by purr's local Bun server. It ships three ways: in a browser (`purr`), inside a Tauri v2 desktop shell using the system webview (macOS Apple silicon, Linux x64, Windows x64), and beside a terminal UI (`purr tui`). The desktop shell wraps the same web UI. It is not a separate native design language, but it carries a native-feel commitment (see Brand Commitments).
+The UI is one React app served by purr's local Bun server. It ships two ways: in a browser (`purr`) and inside a Tauri v2 desktop shell using the system webview (macOS Apple silicon, Linux x64, Windows x64). The desktop shell wraps the same web UI. It is not a separate native design language, but it carries a native-feel commitment (see Brand Commitments).
 
 ## Users
 

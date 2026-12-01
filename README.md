@@ -10,7 +10,6 @@ direct review marking via tri-state control or independent line/range marks.
 ```
 purr               # browser UI — no argument needed
 purr 1358          # browser UI, pre-opened on a PR
-purr tui 1358      # terminal UI
 purr status 1358   # what is reviewed at head
 purr sync 1358     # push it to GitHub's native Viewed checkboxes
 purr list          # open PRs, and saved review sessions
@@ -22,8 +21,8 @@ With no argument, `purr` launches from anywhere too: on a PR branch inside a
 clone it pre-opens that PR; otherwise it opens on a landing page listing your
 saved sessions and the current repo's open PRs. Repos you have no local clone
 of are cloned bare into `$XDG_CACHE_HOME/purr/repos/` (default
-`~/.cache/purr/repos/`) automatically. The terminal commands (`tui`, `status`,
-`sync`, `list`) still run from inside a clone. `gh` must be authenticated.
+`~/.cache/purr/repos/`) automatically. The terminal commands (`status`, `sync`,
+`list`) still run from inside a clone. `gh` must be authenticated.
 
 ## Install
 
@@ -201,7 +200,7 @@ download, exactly as `Ctrl-C` does for `purr`; if the app itself dies, the
 server notices its closed stdin and stops too.
 
 The version lives in `package.json` only; the app reads it from there. The window
-itself takes no command-line arguments; the TUI and the other terminal commands
+itself takes no command-line arguments; the terminal commands
 ship beside it as the CLI bundle the install script's `purr` runs. On linux-x64 the
 bundle is about 98 MB unpacked (46 MB as a .deb): 89 MB of it is Bun, 4.7 MB
 the native shell, 3.9 MB the server bundle and the built UI.
@@ -604,21 +603,6 @@ search, `w` whitespace, `x` context, `c` comment, `l` note line, `/` filter,
 Single-key bindings ignore ⌘/Ctrl/⌥ chords (⌘C copies; AltGr-typed characters
 still work).
 
-## Terminal UI
-
-`purr tui` gives the same commit rail and file list full screen, and hands the
-diff to whichever external viewer you prefer:
-
-```
-purr tui --viewer delta      # also: difftastic, diff-so-fancy, bat, builtin
-```
-
-Only installed viewers are offered; `V` cycles them at runtime. difftastic runs
-through `GIT_EXTERNAL_DIFF` so you get its structural diff rather than a patch.
-
-Keys: `j`/`k` move, `tab` switch pane, `enter` open the diff, `r` reviewed,
-`a` mark all, `V` viewer, `s` sync, `q` quit.
-
 ## State
 
 Review progress lives in `$XDG_STATE_HOME/purr/`, defaulting to
@@ -910,7 +894,6 @@ unaffected.
 | `src/storage.ts`                          | cache inventory, eviction plan/apply, `purr gc`'s report, see [Storage lifecycle](#storage-lifecycle)   |
 | `src/mergeBox.ts`                         | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck            |
 | `src/mergeErrors.ts`                      | maps GitHub's merge refusal messages to purr's error codes                                              |
-| `src/tui.ts`, `src/viewers.ts`            | terminal UI and diff-viewer plugins                                                                     |
 | `web/`                                    | the browser UI (React + Vite; `bun install` or `bun run build:web` builds it into `web/dist/`)          |
 | `web/src/lib/mergeBox.ts`                 | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)       |
 | `web/src/lib/mergeCopy.ts`                | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                    |

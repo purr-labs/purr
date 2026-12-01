@@ -16,7 +16,7 @@ import {
   createScopeDeps,
   type ResolvedScope,
 } from "./scopeResolver.ts";
-// The shared review model. Both the web UI and the TUI drive this; neither owns
+// The shared review model. Both the web UI and the CLI drive this; neither owns
 // any state logic of its own.
 
 import * as connectivity from "./connectivity.ts";
@@ -541,7 +541,7 @@ const buildSession = async (
  * The ledger a CLI command reads `repo#number` through: this process's own
  * when the PR is free, or a read-only one over the state file when another
  * process owns it (spec §2.5: `status` and `sync` read without persisting
- * unless they hold the lock; the TUI then writes through the owner).
+ * unless they hold the lock).
  */
 export const ledgerForCli = async (
   owners: PrOwners,
@@ -3216,8 +3216,7 @@ export const commitDiffFor = async (
  * free. Pushes sequentially — gentleness on gh's rate limit beats latency.
  */
 /**
- * Pushes reading progress onto the identity's Viewed flags. An explicit call (TUI, `purr
- * sync`) refuses at once while the identity is unconfirmed; the server's post-refresh
+ * Pushes reading progress onto the identity's Viewed flags. An explicit call (`purr sync`) refuses at once while the identity is unconfirmed; the server's post-refresh
  * reconciliation passes `waitForConfirmation` and waits instead. `skipped`: no writable
  * lease ran (signed out, identity changed), so nothing was compared or sent.
  */

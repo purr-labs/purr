@@ -55,7 +55,6 @@ const walk = (node: unknown, parent: AstNode | undefined, cb: (n: AstNode) => vo
 };
 
 const ALLOWED_CURRENT_WHITESPACE_MODE: Record<string, Set<string>> = {
-  "src/ownerClient.ts": new Set(["method:setReviewed"]),
   "src/review.ts": new Set(["fn:syncViewed", "fn:importViewedStates"]),
   "src/reviewWrites.ts": new Set([
     "fn:prepareReviewWrite",
@@ -70,13 +69,11 @@ const ALLOWED_CURRENT_WHITESPACE_MODE: Record<string, Set<string>> = {
     "route:GET /api/whitespace-mode",
     "route:PUT /api/whitespace-mode",
   ]),
-  "src/tui.ts": new Set(["fn:redrawState", "fn:runTui", "fn:writeReviewed"]),
   "bin/purr.ts": new Set(["fn:printStatus"]),
 };
 
 const ALLOWED_LOAD_WHITESPACE_MODE: Record<string, Set<string>> = {
   "src/server.ts": new Set(["fn:startServer"]),
-  "src/tui.ts": new Set(["fn:redrawState", "fn:runTui", "fn:writeReviewed", "fn:onKey"]),
   "bin/purr.ts": new Set(["fn:main"]),
 };
 
@@ -284,7 +281,7 @@ void test("currentWhitespaceMode is only invoked at explicit entry points and fr
   );
 });
 
-void test("loadWhitespaceMode is only invoked at process entry points (boot, TUI, CLI)", () => {
+void test("loadWhitespaceMode is only invoked at process entry points (boot, CLI)", () => {
   const allFiles = [...getFiles(join(ROOT, "src")), ...getFiles(join(ROOT, "bin"))];
 
   const violations = findViolations(allFiles, "loadWhitespaceMode", ALLOWED_LOAD_WHITESPACE_MODE);

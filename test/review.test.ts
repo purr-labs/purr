@@ -2164,7 +2164,7 @@ void test("syncViewed: account switch between remote read and writes sends no wr
   assert.equal(mutationReqs.length, 0, "must not push Viewed write under account B");
 });
 
-void test("an explicit syncViewed (TUI, purr sync) refuses at once while the identity is unconfirmed", async (t) => {
+void test("an explicit syncViewed (purr sync) refuses at once while the identity is unconfirmed", async (t) => {
   isolateState(t);
   const gh = fakeGitHub(t, {
     settings: createInMemorySettingsStore({

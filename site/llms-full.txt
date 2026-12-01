@@ -47,7 +47,6 @@ irm https://releases.purr-labs.com/install.ps1 | iex
 
 - `purr` — Open the browser/desktop UI (auto-opens the current branch's PR or the PR finder)
 - `purr <number|url|owner/repo#N>` — Open a specific pull request
-- `purr tui <pr>` — Terminal UI
 - `purr status <pr>` — Show reviewed status at head
 - `purr sync <pr>` — Sync reviewed state to GitHub's native Viewed checkboxes
 - `purr list` — List open PRs and saved review sessions

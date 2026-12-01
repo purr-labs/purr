@@ -24,8 +24,8 @@ const UNCONFIRMED_COPY =
  * are re-checked after every wait, in either order. A confirmation wait pins the owner to the
  * identity that was waiting, so another identity confirmed later never inherits the write.
  * A write for another identity than the signed-in one is skipped without waiting.
- * With `confirmation: "refuse"` (an explicit command with no way to confirm, such as the
- * TUI), an unconfirmed identity throws `AccountUnconfirmedError` instead of waiting.
+ * With `confirmation: "refuse"` (an explicit command with no way to confirm, such as
+ * `purr sync`), an unconfirmed identity throws `AccountUnconfirmedError` instead of waiting.
  * A rejected wait (sign-out, identity change) returns `undefined`.
  * If the lease is not writable, has no principal, or its principal does not match the owner,
  * the operation is safely skipped (returns `undefined`).

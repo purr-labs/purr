@@ -1,4 +1,4 @@
-// `review.openSession` is the TUI's (and CLI's) way in. It builds no session
+// `review.openSession` is the CLI's way in. It builds no session
 // through `sessions.ts`, so it must resolve merge commits itself: the commit
 // list reads every merge commit's resolved scope synchronously.
 

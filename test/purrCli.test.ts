@@ -144,36 +144,6 @@ void test("purr sync when signed out exits 1 with exact copy", (t) => {
   assert.equal(stderr, "Not signed in to GitHub. Open purr to sign in, or run `gh auth login`.");
 });
 
-void test("purr tui when signed out exits 1 with exact copy", (t) => {
-  const root = tmpDir(t, "purr-cli-tui-");
-  const fakeBin = installNoTokenGh(root);
-  execFileSync("git", ["init", "-q", root]);
-  execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/octo/smoke.git"]);
-
-  let error: { status?: number; stdout?: Buffer | string; stderr?: Buffer | string } | undefined;
-  try {
-    execFileSync(process.execPath, [BIN_PATH, "tui"], {
-      cwd: root,
-      env: {
-        ...process.env,
-        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-        PURR_STATE_DIR: tmpDir(t, "purr-state-"),
-        PURR_CACHE_DIR: tmpDir(t, "purr-cache-"),
-        GH_HOST: "github.com",
-      },
-      stdio: "pipe",
-      timeout: 10_000,
-    });
-  } catch (err: unknown) {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    error = err as typeof error;
-  }
-  assert.ok(error, "purr tui should exit non-zero when signed out");
-  assert.equal(error.status, 1);
-  const stderr = String(error.stderr ?? "").trim();
-  assert.equal(stderr, "Not signed in to GitHub. Open purr to sign in, or run `gh auth login`.");
-});
-
 void test("signed-out start with target 123 -> after activate, boot/initialPr yields the PR", async (t) => {
   const origGhRepo = process.env.GH_REPO;
   process.env.GH_REPO = "octo/smoke";

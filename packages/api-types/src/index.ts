@@ -2708,8 +2708,6 @@ export interface BootPayload extends Partial<AuthPayload> {
    * with no background downloads wired in at all.
    */
   historyPolicy: HistoryPolicy;
-  /** This server process's id: what a PR's owner file names (review-revision spec §2.5). */
-  bootId?: string;
 }
 
 /**

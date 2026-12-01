@@ -3,24 +3,21 @@
 // under the lock, raises its epoch and persists it before anything is served.
 // A process holds at most `budget` locks: opening past that releases the
 // least recently used PR no window leases, and refuses the open when there is
-// none. Windows (and the TUI) lease the PRs they show through their event
+// none. Windows lease the PRs they show through their event
 // stream; a lease lapses `leaseGraceMs` after the window's last stream drops.
 
 import { hostname } from "node:os";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { BOOT_ID } from "./events.ts";
 import { createLedger, ledgerKey, NotOwnerError, type Ledger } from "./ledger.ts";
 import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
 import { clearTransactions } from "./reviewUndo.ts";
 import * as store from "./state.ts";
 import { storageRoot } from "./hostStorage.ts";
 
-export interface OwnerInfo {
+interface OwnerInfo {
   host: string;
   pid: number;
-  /** The owning process's id (`events.BOOT_ID`): a client confirms it before writing through. */
-  instance?: string;
-  /** The owning server's port; null for a TUI or CLI owner, or one on another host. */
+  /** The owning server's port; null for a CLI owner, or one on another host. */
   port: number | null;
   cwd: string;
 }
@@ -91,11 +88,7 @@ export interface PrOwners {
 }
 
 /** The owner file of a PR, as a process the lock refused reads it. */
-export const readOwner = (
-  repo: string,
-  number: number,
-  host: string = "github.com",
-): OwnerInfo | null => {
+const readOwner = (repo: string, number: number, host: string = "github.com"): OwnerInfo | null => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(store.ownerFileFor(repo, number, host), "utf8"));
@@ -107,17 +100,10 @@ export const readOwner = (
   const pid = "pid" in parsed ? parsed.pid : undefined;
   const port = "port" in parsed ? parsed.port : undefined;
   const cwd = "cwd" in parsed ? parsed.cwd : undefined;
-  const instance = "instance" in parsed ? parsed.instance : undefined;
   if (typeof h !== "string" || typeof pid !== "number" || typeof cwd !== "string") return null;
   // A process on another host is never reachable (spec §2.5, Scope).
   const reachable = h === hostname() && typeof port === "number" ? port : null;
-  return {
-    host: h,
-    pid,
-    port: reachable,
-    cwd,
-    ...(typeof instance === "string" ? { instance } : {}),
-  };
+  return { host: h, pid, port: reachable, cwd };
 };
 
 interface Held {
@@ -173,7 +159,6 @@ export const createPrOwners = ({
     const owner: OwnerInfo = {
       host: hostname(),
       pid: process.pid,
-      instance: BOOT_ID,
       port: port ?? infoPort,
       cwd,
     };

@@ -277,7 +277,6 @@ import {
   type HighlightKnownRevs,
 } from "./highlightSides.ts";
 import {
-  BOOT_ID,
   EventBroker,
   publishCheckAnnotationsUpdated,
   publishFormattingUpdated,
@@ -9576,7 +9575,6 @@ export const startServer = async ({
         // No background downloads wired in ⇒ every clone really is eager, which
         // is what the opening view's copy should say.
         historyPolicy: deepen ? effectiveHistoryPolicy() : "eager",
-        bootId: BOOT_ID,
         ...auth,
       };
     },

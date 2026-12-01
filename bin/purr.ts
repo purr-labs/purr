@@ -20,9 +20,7 @@ import { cacheDir, type PrRef } from "../src/sessions.ts";
 import { resolveLaunchTarget } from "../src/launchTarget.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
-import { runTui } from "../src/tui.ts";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
-import { VIEWERS } from "../src/viewers.ts";
 import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
 import { currentWhitespaceMode, loadWhitespaceMode } from "../src/whitespaceMode.ts";
@@ -54,7 +52,6 @@ const USAGE = `purr — commit-by-commit PR review with blob-keyed reviewed stat
 usage:
   purr [pr]            open the review UI in a browser (default);
                        with no pr, opens the UI even outside a repo
-  purr tui [pr]        full-screen terminal UI
   purr status [pr]     print what is reviewed at head
   purr sync [pr]       push viewed state to GitHub's Viewed checkboxes
   purr list            open PRs in this repo, and saved review sessions
@@ -64,7 +61,6 @@ usage:
   purr telemetry on    start sending it again
 
 options:
-  --viewer <name>   TUI diff viewer: ${Object.keys(VIEWERS).join(", ")}
   --port <n>        port for the web UI (default: random)
   --no-open         do not launch a browser
   --no-merge        refuse to merge from purr (same as PURR_NO_MERGE=1): the
@@ -93,7 +89,6 @@ gc options (report-only unless applied):
 "pr" is a number, URL, or owner/repo#N. Omit it while on a PR branch.`;
 
 const PARSE_OPTIONS = {
-  viewer: { type: "string" },
   port: { type: "string" },
   // parseArgs has no --no-<flag> negation, so each opt-out is its own option.
   "no-open": { type: "boolean", default: false },
@@ -128,7 +123,7 @@ try {
 }
 const { values: options, positionals } = parsedArgs;
 
-const COMMANDS = new Set(["tui", "status", "sync", "list", "gc", "web", "telemetry"]);
+const COMMANDS = new Set(["status", "sync", "list", "gc", "web", "telemetry"]);
 const [first, second] = positionals;
 const isCommand = first !== undefined && COMMANDS.has(first);
 const command = isCommand ? first : "web";
@@ -203,8 +198,7 @@ const main = async () => {
 
   if (options.help) return console.log(USAGE);
 
-  const needsBaseRepo =
-    command === "web" || command === "tui" || command === "status" || command === "sync";
+  const needsBaseRepo = command === "web" || command === "status" || command === "sync";
   if (needsBaseRepo && target === undefined && (await insideRepo())) {
     const foreignHosts: string[] = [];
     await resolveBaseRepo(
@@ -293,8 +287,6 @@ const main = async () => {
     // The terminal commands act as the one signed-in identity: no "you" set.
     const reviewDeps: review.ReviewDeps = { ...context, youLogins: () => undefined };
     switch (command) {
-      case "tui":
-        return await runTui({ target, viewer: options.viewer, context });
       case "status":
         return await withOwners(context.account.host().host, (owners) =>
           review.openSession(target, owners, reviewDeps).then(printStatus),
