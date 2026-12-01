@@ -10,6 +10,7 @@ import {
 import type { AuthPayload, GhAccountsPayload, PrRefPayload } from "@purr/api-types";
 import { api, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
+import { youOf } from "../lib/you.ts";
 import { rereadActing, useActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { authKey, ghAccountsKey } from "./keys.ts";
@@ -32,6 +33,23 @@ export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<type
 export const useAuth = (): UseQueryResult<AuthPayload> => {
   useAccountRevision();
   return useQuery(authQuery());
+};
+
+/**
+ * The logins that count as you, `youOf(auth, viewer)` over the cached auth
+ * answer: the server's set while two or more identities can act, else
+ * `[viewer]`. Read as `useAuth` reads it (its key carries the current account
+ * revision, so the options are built per render under it), but through a
+ * disabled observer that fetches nothing: the auth query is `live`
+ * (`staleTime` 0), so an enabled observer mounting with a surface (the
+ * dashboard, the sessions menu) would ask `GET /api/auth` again each time and
+ * change the request log. Stable across renders while its inputs are, with
+ * no memo of its own: `youOf` returns the same array for the same `auth.you`
+ * (kept by structural sharing) or login.
+ */
+export const useYou = (viewer: string | null): readonly string[] => {
+  useAccountRevision();
+  return youOf(useQuery({ ...authQuery(), enabled: false }).data, viewer);
 };
 
 /**

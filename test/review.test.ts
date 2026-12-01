@@ -78,7 +78,7 @@ const dummySession = (state: ReviewState): Session => {
     dir: "",
     owner: { scope, account },
     account,
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 };
 
@@ -138,7 +138,12 @@ const buildFixture = (t: TestContext) => {
   return { root, base, first, head };
 };
 
-const fakeSession = (root: string, base: string, head: string, deps?: ReviewDeps): Session => {
+const fakeSession = (
+  root: string,
+  base: string,
+  head: string,
+  deps?: Partial<ReviewDeps>,
+): Session => {
   const scope = deps?.scope ?? createDisposerScope();
   const account = deps?.github?.account ?? deps?.account ?? fakeAccount();
   return {
@@ -153,7 +158,7 @@ const fakeSession = (root: string, base: string, head: string, deps?: ReviewDeps
     dir: root,
     owner: { scope, account },
     account,
-    deps: { ...deps, scope },
+    deps: { youLogins: () => undefined, ...deps, scope },
   };
 };
 
@@ -170,7 +175,7 @@ const fakeSessionWithCommits = (
   base: string,
   head: string,
   commits: { oid: string }[],
-  deps?: ReviewDeps,
+  deps?: Partial<ReviewDeps>,
 ): Session => ({
   ...fakeSession(root, base, head, deps),
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double

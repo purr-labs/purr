@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import type { AuthPayload } from "@purr/api-types";
 
 import {
@@ -174,6 +175,28 @@ describe("IdentityConfirmBanner", () => {
     const confirms = callsTo("/api/auth/confirm");
     expect(confirms).toHaveLength(1);
     expect(confirms[0]).toMatchObject({ method: "POST", body: { userId: "1" } });
+  });
+
+  it("a re-render above it leaves its Keep write's observer alone", () => {
+    stubFetch(() => json(404, {}));
+    client.setQueryData(authKey(), auth);
+    const tree = (): ReactNode => (
+      <QueryClientProvider client={client}>
+        <IdentityConfirmBanner />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree());
+    expect(screen.getByRole("status").textContent).toContain(COPY);
+    const announced: string[] = [];
+    const off = client.getMutationCache().subscribe((event) => announced.push(event.type));
+    try {
+      // The app root re-renders on every PR navigation; the banner renders from its own queries.
+      rerender(tree());
+      rerender(tree());
+      expect(announced).toEqual([]);
+    } finally {
+      off();
+    }
   });
 
   it("Choose another opens Settings", () => {

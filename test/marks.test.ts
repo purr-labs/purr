@@ -552,7 +552,7 @@ const dummySession = (state: ReviewState): Session => {
     dir: "",
     owner: { scope, account },
     account,
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 };
 

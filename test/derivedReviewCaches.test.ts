@@ -142,7 +142,7 @@ void test("incarnations: caches Incarnations graph; invalidates on history gener
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 
   const launches = recordLaunches(t);
@@ -187,7 +187,7 @@ void test("changedSinceReview: caches result payload; invalidates on mark or led
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 
   // With no marks/acks, returns NONE immediately and caches it
@@ -281,7 +281,7 @@ void test("movedSinceReview: caches payload; returns identical instance while in
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 
   const initial = await movedSinceReview(session, moveService);
@@ -341,7 +341,7 @@ void test("scopeCoverage: caches coverage map per mode & revision; invalidates o
     dir,
     owner: { scope, account: fakeAccount() },
     account: fakeAccount(),
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 
   const cov1 = await scopeCoverage(session, { kind: "head" }, "shown");

@@ -377,7 +377,10 @@ const SinceReviewEntry = ({
       : "";
   return (
     <Tooltip
-      content={`Your last review (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}${reasonSuffix}`}
+      // `by` names another of your identities whose review is the baseline
+      // (spec §4), as the server sent it: it need not be in today's set (a
+      // removed identity's review persists until the next lookup).
+      content={`Your last review${last.by ? `, as @${last.by},` : ""} (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}${reasonSuffix}`}
     >
       <li
         data-sb-row=""

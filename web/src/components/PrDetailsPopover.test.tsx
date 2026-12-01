@@ -38,6 +38,7 @@ const defaultProps = (): PrDetailsPopoverProps => {
     review: emptyReview,
     checks: undefined,
     viewerLogin: "octouser",
+    you: ["octouser"],
     reviewManagementLocked: false,
     reviewRequiredApplies: true,
     stateChip: { kind: "open", label: "Open" },

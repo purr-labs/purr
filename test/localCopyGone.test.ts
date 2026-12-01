@@ -41,7 +41,7 @@ const fakeSession = (
     dir: "/tmp/fake",
     owner: { scope, account },
     account,
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 };
 
@@ -77,7 +77,7 @@ void test("isGone is checked before any cache hit", async () => {
       },
     },
     testOwners(),
-    { scope: createDisposerScope() },
+    { youLogins: () => undefined, scope: createDisposerScope() },
   );
 
   // 1. Open succeeds and caches in memory
@@ -383,6 +383,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
       },
       testOwners(),
       {
+        youLogins: () => undefined,
         scope: createDisposerScope(),
         warmMergeCommits: () => {
           throw new Error("warming failed");
@@ -419,6 +420,7 @@ void test("restart with a saved session whose head or base is missing, whose fil
       },
       testOwners(),
       {
+        youLogins: () => undefined,
         scope,
         warmMergeCommits: async () => {
           throw err;
@@ -558,7 +560,7 @@ void test("mismatch with missing clone marks gone and preserves old file", async
       },
     },
     testOwners(),
-    { github: gh.github, scope },
+    { youLogins: () => undefined, github: gh.github, scope },
   );
   await assert.rejects(manager.open(ref), LocalCopyGoneError);
   assert.equal(builds, 0);

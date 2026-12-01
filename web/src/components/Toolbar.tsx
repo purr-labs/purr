@@ -5,6 +5,7 @@ import { css, cva, sva } from "styled-system/css";
 
 import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.ts";
 import { deriveCourt } from "../lib/court.ts";
+import { youOf } from "../lib/you.ts";
 import { flushActiveDrafts, resolveDrafts } from "../lib/drafts.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
@@ -800,6 +801,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const stateChip = effectivePrState ? prStatusChip(effectivePrState, effectiveIsDraft) : null;
 
   const viewerLogin = session?.viewerLogin ?? null;
+  // Court counts every identity (spec §4); review management, the pill's
+  // "(you)" and the self-review block stay on `viewerLogin`, the tab's own.
+  const you = youOf(auth, viewerLogin);
   const reviewManagementLocked =
     viewerLogin === null || effectivePrState === "MERGED" || effectivePrState === "CLOSED";
   const reviewRequiredApplies =
@@ -830,9 +834,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       lifecycle: checks?.lifecycle ?? pr.lifecycle,
       threads: review.threads,
       author: pr.author ?? "",
-      viewerLogin,
+      you,
     });
-  }, [checks, pr, review, viewerLogin]);
+  }, [checks, pr, review, you]);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   useEffect(() => {
@@ -1132,6 +1136,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               review={review}
               checks={checks}
               viewerLogin={viewerLogin}
+              you={you}
               reviewManagementLocked={reviewManagementLocked}
               reviewRequiredApplies={reviewRequiredApplies}
               stateChip={stateChip}

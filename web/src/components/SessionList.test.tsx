@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { render as rtlRender, screen, fireEvent } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { queryClient } from "../queryClient.ts";
 import type { PrRefPayload } from "@purr/api-types";
 
-import { resetUi } from "../test/fixtures.tsx";
+import { makeAuth, makeSession, resetUi } from "../test/fixtures.tsx";
+import { activityKey, authKey, sessionKey } from "../queries.ts";
 import { stackGroupKey } from "../lib/tabGroups.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import { useUi } from "../store.ts";
@@ -609,5 +610,43 @@ describe("SessionList", () => {
       "octo/purr#7",
       "octo/purr#8",
     ]);
+  });
+
+  describe("you as every identity (spec §4)", () => {
+    afterEach(() => queryClient.clear());
+
+    it("a background tab's review request to the second identity lights its row as a request", () => {
+      const seen = {
+        seenAt: "2026-09-01T00:00:00Z",
+        updatedAt: "2026-09-01T00:00:00Z",
+        headOid: "a",
+      };
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        lastSeen: { "octo/purr#7": seen, "octo/widgets#42": seen },
+        identities: {
+          "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+          "octo/widgets#42": { title: "Teach widget to purr", asOf: "2026-09-01T00:00:00Z" },
+        },
+      });
+      // The strip's login is octocat's; hubot is another of your identities.
+      queryClient.setQueryData(sessionKey(prA), makeSession({ viewerLogin: "octocat" }));
+      queryClient.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot"] }));
+      queryClient.setQueryData(activityKey([prA, prB]), {
+        "octo/widgets#42": {
+          updatedAt: "2026-09-01T00:00:00Z",
+          headOid: "a",
+          checksOverall: "none",
+          events: [{ type: "review_requested", at: "2026-09-02T00:00:00Z", login: "HUBOT" }],
+        },
+      });
+      const { container } = render(<SessionList />);
+      const row = screen
+        .getByRole("button", { name: /^octo\/widgets#42/ })
+        .closest("[data-session-row]");
+      expect(row?.querySelector("[data-kind]")?.getAttribute("data-kind")).toBe("review-requested");
+      expect(container.querySelector("[data-session-list]")).not.toBeNull();
+    });
   });
 });

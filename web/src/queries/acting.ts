@@ -4,7 +4,7 @@
 // and the api layer names the PR's identity and revision on its requests
 // through the resolver installed here.
 
-import { createContext, useContext, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import {
   useMutation,
   useQueries,
@@ -209,13 +209,14 @@ export const ACTING_RECOVERY_MS = 5_000;
  *
  * Its lifetime is TanStack's own: the client's default `gcTime`, no
  * override. While its tab is open the answer is never collected, because
- * `useKeepOpenTabsActing` holds an observer on it, so a background tab whose
- * views are unmounted keeps its revision and its requests never wait on a
- * re-read; `closeTab` removes it with every other query of the PR. An
- * answer read for a PR with no tab (an inbox action's `ensureActing`) is
- * unobserved and goes after `gcTime`, like any other answer; the next action
- * reads it again. An infinite `gcTime` here would keep those answers until
- * reload and would hide this query from the perf build's short `gcTime`.
+ * `OpenTabRevisionsProvider` holds an observer on it
+ * (`useOpenTabRevisionsValue`), so a background tab whose views are unmounted
+ * keeps its revision and its requests never wait on a re-read; `closeTab`
+ * removes it with every other query of the PR. An answer read for a PR with
+ * no tab (an inbox action's `ensureActing`) is unobserved and goes after
+ * `gcTime`, like any other answer; the next action reads it again. An
+ * infinite `gcTime` here would keep those answers until reload and would
+ * hide this query from the perf build's short `gcTime`.
  */
 export const actingQuery = (
   ref: PrRefPayload,
@@ -275,15 +276,47 @@ const initialActingRequest = (
 };
 
 /**
+ * Marks the acting answers `select` accepts invalidated and re-reads each at
+ * once, observed or not; a re-read in flight is joined, never cancelled
+ * (requests are waiting on it). `invalidateQueries({ refetchType: "all" })`
+ * re-reads the active answers and the unobserved ones, but skips a query
+ * whose only observers are disabled (TanStack's `Query.isDisabled()`): every
+ * background tab's answer, held by `OpenTabRevisionsProvider`'s keep-alive
+ * observers. Those are read with `fetchQuery`, which ignores `enabled` and,
+ * the answer being invalidated, reads it again (or joins the read in flight).
+ * They are found through the open tabs, whose refs (as spelled) the
+ * `queryFn` needs. Only a tab whose answer was read (or refused) is read
+ * again: the keep-alive gives a never-read tab an empty cache entry, and
+ * that tab waits for its first read when it is opened, as TanStack leaves an
+ * unobserved query that never fetched. Only selected answers are read: one
+ * already invalidated by something else is not this re-read's to start.
+ */
+export const rereadActingWhere = (
+  select: (query: Query<any, any, any, any>) => boolean,
+): Promise<void> => {
+  const matches = (query: Query<any, any, any, any>): boolean =>
+    keyArea(query.queryKey) === "acting" && select(query);
+  const cache = queryClient.getQueryCache();
+  const background = useUi.getState().tabs.filter((tab) => {
+    const query = cache.find({ queryKey: actingKey(tab), exact: true });
+    return query !== undefined && query.isFetched() && query.isDisabled() && matches(query);
+  });
+  const reread = queryClient.invalidateQueries(
+    { predicate: matches, refetchType: "all" },
+    { cancelRefetch: false },
+  );
+  return Promise.all([
+    reread,
+    ...background.map((tab) => queryClient.fetchQuery(actingQuery(tab)).catch(() => undefined)),
+  ]).then(() => undefined);
+};
+
+/**
  * Re-reads every PR's acting answer: after a change only the server sees
  * whole (an identity removed), so idle tabs learn it before their next write.
  * A re-read in flight is joined.
  */
-export const rereadActing = (): Promise<void> =>
-  queryClient.invalidateQueries(
-    { predicate: (query) => keyArea(query.queryKey) === "acting", refetchType: "all" },
-    { cancelRefetch: false },
-  );
+export const rereadActing = (): Promise<void> => rereadActingWhere(() => true);
 
 /**
  * Re-reads the acting answers that carry an unanswered notice (a routing guess
@@ -295,15 +328,9 @@ export const rereadActing = (): Promise<void> =>
  * with one identity there is never a notice, so nothing is asked.
  */
 export const rereadUnansweredGuesses = (): Promise<void> =>
-  queryClient.invalidateQueries(
-    {
-      predicate: (query) =>
-        keyArea(query.queryKey) === "acting" &&
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the acting key holds the acting answer
-        hasUnansweredNotice(query.state.data as ActingAnswer | undefined),
-      refetchType: "all",
-    },
-    { cancelRefetch: false },
+  rereadActingWhere((query) =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the acting key holds the acting answer
+    hasUnansweredNotice(query.state.data as ActingAnswer | undefined),
   );
 
 /** A switch of a PR's tab: the identity to act as, and how far to remember it (spec §7). */
@@ -501,10 +528,7 @@ export const hasActingAnswer = (ref: PrRefPayload): boolean => actingOf(ref) !==
  * old revision.
  */
 export const staleActing = (pr: string): void => {
-  void queryClient.invalidateQueries(
-    { queryKey: actingKey(pr), exact: true, refetchType: "all" },
-    { cancelRefetch: false },
-  );
+  void rereadActingWhere((query) => keyPr(query.queryKey) === pr);
 };
 
 /** Scopes every PR request and key to its PR's acting answer; returns the uninstall. */
@@ -670,38 +694,55 @@ export const useActivePrRevision = (ref: PrRefPayload | null): string | null | u
 };
 
 const NO_QUERIES: readonly never[] = [];
-const keepNothing = (): null => null;
+
+/** The open tabs' cached revisions by `prKey`, as `OpenTabRevisionsProvider` observes them. */
+export type OpenTabRevisions = Readonly<Record<string, string>>;
+
+/** Provided by `OpenTabRevisionsProvider`; null outside it. */
+export const OpenTabRevisionsContext = createContext<OpenTabRevisions | null>(null);
 
 /**
- * Holds one observer, fetching nothing, on every open tab's acting answer,
- * so TanStack never garbage-collects the answer of an open tab (see
- * `actingQuery`). Mounted once, for the strip's tabs, by `SessionTelemetry`.
+ * The open tabs' cached revisions, through one observer per open tab that
+ * fetches nothing: `OpenTabRevisionsProvider`'s value for `usePrRevisions`. The
+ * same observers keep every open tab's answer from being garbage-collected
+ * (see `actingQuery`). Only answered tabs are named; empty without PR scoping.
  */
-export const useKeepOpenTabsActing = (tabs: readonly PrRefPayload[]): void => {
+export const useOpenTabRevisionsValue = (tabs: readonly PrRefPayload[]): OpenTabRevisions => {
   const scoped = isPrScoped();
   const queries = useMemo(
     () => (scoped ? tabs.map((ref) => ({ ...actingQuery(ref), enabled: false })) : NO_QUERIES),
     [scoped, tabs],
   );
-  useQueries({ queries, combine: keepNothing });
+  const combine = useCallback(
+    (results: readonly { data?: ActingAnswer | undefined }[]): OpenTabRevisions => {
+      const revisions: Record<string, string> = {};
+      results.forEach((result, index) => {
+        const tab = tabs[index];
+        if (tab !== undefined && result.data !== undefined) {
+          revisions[prKey(tab)] = result.data.revision;
+        }
+      });
+      return revisions;
+    },
+    [tabs],
+  );
+  return useQueries({ queries, combine });
 };
 
-const joinRevisions = (results: readonly { data?: ActingAnswer | undefined }[]): string =>
-  results.map((result) => result.data?.revision ?? "").join(",");
-
 /**
- * Reactive, fetching nothing: the cached revisions of several PRs, joined
- * into one string, for a hook reading several PRs' cached queries (a memo
- * dependency that changes when any of their revisions does). The global
- * revision without PR scoping.
+ * Reactive, observing nothing: the cached revisions of several open tabs,
+ * joined into one string, for a hook reading several PRs' cached queries (a
+ * memo dependency that changes when any of their revisions does), read from
+ * `OpenTabRevisionsProvider`, which observes every open tab's answer once: an
+ * observer per tab at each caller put one on every tab for each of a dozen
+ * callers, re-set on each of their renders. Each ref is an open tab (a tab
+ * with no answer yet reads ""); a missing provider throws while PR scoping is
+ * installed. The global revision without PR scoping.
  */
 export const usePrRevisions = (refs: readonly PrRefPayload[]): string => {
   const global = useAccountRevision();
-  const scoped = isPrScoped();
-  const queries = useMemo(
-    () => (scoped ? refs.map((ref) => ({ ...actingQuery(ref), enabled: false })) : NO_QUERIES),
-    [scoped, refs],
-  );
-  const revisions = useQueries({ queries, combine: joinRevisions });
-  return scoped ? revisions : (global ?? "");
+  const open = useContext(OpenTabRevisionsContext);
+  if (!isPrScoped()) return global ?? "";
+  if (open === null) throw new Error("usePrRevisions rendered outside an OpenTabRevisionsProvider");
+  return refs.map((ref) => open[prKey(ref)] ?? "").join(",");
 };

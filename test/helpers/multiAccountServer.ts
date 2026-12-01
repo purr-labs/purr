@@ -239,15 +239,15 @@ export const statusAnswer = (
     isDraft: false,
   });
 
-/** The session build's PR read of PR `number` at `headOid`. */
-export const prReadAnswer = (number: number, headOid: string): string =>
+/** The session build's PR read of PR `number` at `headOid`, opened by `author`. */
+export const prReadAnswer = (number: number, headOid: string, author = "author"): string =>
   rawPrResponse({
     id: `PR_smoke${number}`,
     number,
     title: `PR ${number}`,
     body: "",
     url: `https://github.com/octo/smoke/pull/${number}`,
-    author: { login: "author" },
+    author: { login: author },
     baseRefName: "main",
     headRefName: `feature-${number}`,
     headRefOid: headOid,
@@ -295,15 +295,16 @@ export const answerBuildReadsAs = (
   gh.respondWhen("PurrPullRequestStatus", statusAnswer(number, headOid), as);
 };
 
-/** Answers one session build of PR `number` at `headOid`, for requests sent as `login`. */
+/** Answers one session build of PR `number` at `headOid` (opened by `author`), for requests sent as `login`. */
 export const answerBuildAs = (
   gh: FakeGitHub,
   number: number,
   headOid: string,
   login: string,
+  author = "author",
 ): void => {
   answerBuildReadsAs(gh, number, headOid, login);
-  gh.respondWhen("query PurrPullRequest(", prReadAnswer(number, headOid), { as: login });
+  gh.respondWhen("query PurrPullRequest(", prReadAnswer(number, headOid, author), { as: login });
 };
 
 /** The server's test hooks, asserted present. */

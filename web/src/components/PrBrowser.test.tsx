@@ -19,6 +19,7 @@ import {
   makeReviewer,
   makeReviewState,
   makeSession,
+  makeAuth,
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
@@ -33,8 +34,17 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { activityQuery } from "../queries/activity.ts";
+import { authKey } from "../queries/keys.ts";
+import { sortRows } from "../lib/prSort.ts";
 import { useUi } from "../store.ts";
 import { PrBrowser, labelChipClass, labelsClusterClass, labelsMoreClass } from "./PrBrowser.tsx";
+import { OpenTabRevisionsProvider } from "./PrRevisionProvider.tsx";
+
+// The court sort, observed so a test can tell whether its memo re-ran.
+vi.mock("../lib/prSort.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/prSort.ts")>();
+  return { ...actual, sortRows: vi.fn(actual.sortRows) };
+});
 
 const source = readFileSync(join(dirname(__filename), "PrBrowser.tsx"), "utf-8");
 
@@ -111,7 +121,9 @@ const renderBrowser = (
   client.setQueryData(recentPrsKey(), { prs: [] });
   const { container } = render(
     <QueryClientProvider client={client}>
-      <PrBrowser />
+      <OpenTabRevisionsProvider>
+        <PrBrowser />
+      </OpenTabRevisionsProvider>
     </QueryClientProvider>,
   );
   return { client, container };
@@ -2605,5 +2617,129 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     resetUi({ pr: null, tabs: [] });
     fireEvent.keyDown(browserRoot, { key: "Enter" });
     expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBe("u-work");
+  });
+});
+
+const titlesInOrder = (container: HTMLElement): string[] =>
+  [...container.querySelectorAll('[data-browse-part="title-text"]')].map(
+    (node) => node.textContent ?? "",
+  );
+const roleCellOf = (title: string): string | undefined =>
+  [...(screen.getByText(title).closest("tr")?.querySelectorAll("td") ?? [])]
+    .map((cell) => cell.textContent ?? "")
+    .find((text) => /^[ARVM]+$/.test(text));
+const courtDotOf = (title: string): Element | null | undefined =>
+  screen.getByText(title).closest("tr")?.querySelector('[data-browse-part="court-dot"]');
+
+describe("PrBrowser: you as every identity (spec §4)", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [] }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("browse row: Waiting on you is on when only the second identity is requested; court sort ranks it with yours; an unrelated re-render hands the sort the same set", async () => {
+    persistGlobal({ browseSortField: "court", browseSortDirection: "desc" });
+    stubBrowseFetch(() =>
+      okPayload([
+        row({
+          number: 1,
+          title: "Asks dave",
+          author: "carol",
+          updatedAt: "2026-08-30T00:00:00Z",
+          reviewRequests: [{ login: "dave", asCodeOwner: false }],
+        }),
+        row({
+          number: 2,
+          title: "Asks hubot",
+          author: "carol",
+          updatedAt: "2026-08-10T00:00:00Z",
+          reviewRequests: [{ login: "hubot", asCodeOwner: false }],
+        }),
+        row({
+          number: 3,
+          title: "Octo's draft",
+          author: "octo",
+          isDraft: true,
+          updatedAt: "2026-08-20T00:00:00Z",
+        }),
+      ]),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(authKey(), makeAuth({ login: "octo", you: ["octo", "hubot"] }));
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <OpenTabRevisionsProvider>
+          <PrBrowser />
+        </OpenTabRevisionsProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("Asks hubot")).toBeDefined());
+
+    // Court sort: both of yours first (newest first among them), then the reviewers' court.
+    expect(titlesInOrder(container)).toEqual(["Octo's draft", "Asks hubot", "Asks dave"]);
+    expect(courtDotOf("Asks hubot")?.hasAttribute("data-yours")).toBe(true);
+    expect(courtDotOf("Asks dave")?.hasAttribute("data-yours")).toBe(false);
+
+    // An unrelated re-render hands the sort the same set: a new auth answer
+    // with the same `you` re-renders the dashboard, and structural sharing
+    // keeps the set's array, so no memo keyed on it re-runs because of it.
+    // (The sort itself still re-runs on any re-render today: its rows input,
+    // `dedupeByKey(...)` and `initialScope(...)` upstream, is rebuilt each
+    // render, which predates the set.)
+    const sorted = vi.mocked(sortRows).mock.calls.length;
+    act(() => {
+      client.setQueryData(
+        authKey(),
+        makeAuth({ login: "octo", warning: "unrelated", you: ["octo", "hubot"] }),
+      );
+    });
+    await waitFor(() => expect(vi.mocked(sortRows).mock.calls.length).toBeGreaterThan(sorted));
+    const sets = new Set(
+      vi
+        .mocked(sortRows)
+        .mock.calls.slice(sorted - 1)
+        .map((call) => call[3]),
+    );
+    expect(sets.size).toBe(1);
+    expect([...sets][0]).toEqual(["octo", "hubot"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Waiting on you" }));
+    await waitFor(() => expect(screen.queryByText("Asks dave")).toBeNull());
+    expect(screen.getByText("Asks hubot")).toBeDefined();
+    expect(screen.getByText("Octo's draft")).toBeDefined();
+  });
+
+  it("role letters: R for a request to either identity; A for either as author", async () => {
+    stubBrowseFetch(() =>
+      okPayload([
+        row({
+          number: 1,
+          title: "Asks hubot",
+          author: "carol",
+          reviewRequests: [{ login: "HUBOT", asCodeOwner: false }],
+        }),
+        row({ number: 2, title: "Hubot's own", author: "hubot" }),
+        row({
+          number: 3,
+          title: "Octo's own, hubot reviewed",
+          author: "octo",
+          latestReviews: [
+            { author: "hubot", state: "APPROVED", submittedAt: "2026-08-01T00:00:00Z" },
+          ],
+        }),
+        row({ number: 4, title: "Carol's", author: "carol" }),
+      ]),
+    );
+    const { client } = renderBrowser("octo");
+    act(() => {
+      client.setQueryData(authKey(), makeAuth({ login: "octo", you: ["octo", "hubot"] }));
+    });
+    await waitFor(() => expect(screen.getByText("Carol's")).toBeDefined());
+    await waitFor(() => expect(roleCellOf("Asks hubot")).toBe("R"));
+    expect(roleCellOf("Hubot's own")).toBe("A");
+    expect(roleCellOf("Octo's own, hubot reviewed")).toBe("AV");
+    expect(roleCellOf("Carol's")).toBeUndefined();
   });
 });

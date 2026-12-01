@@ -77,7 +77,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
     },
     cache,
     owners ?? testOwners(),
-    { scope: createDisposerScope() },
+    { youLogins: () => undefined, scope: createDisposerScope() },
   );
 
 /** Not root: `chmod 555` actually restricts, so the permission-failure tests are meaningful. */
@@ -994,7 +994,9 @@ const fakeSession = (dir: string, gh?: FakeGitHub): Session => {
     dir,
     owner: { scope, account },
     account,
-    ...(gh ? { deps: { github: gh.github, connectivity: gh.connectivity } } : {}),
+    ...(gh
+      ? { deps: { github: gh.github, connectivity: gh.connectivity, youLogins: () => undefined } }
+      : {}),
   };
 };
 

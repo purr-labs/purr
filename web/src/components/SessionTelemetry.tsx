@@ -5,7 +5,6 @@ import type { PrActivityEvent } from "@purr/api-types";
 import { eventLine } from "../lib/activity.ts";
 import { identityAddsNothing, identityFromActivity } from "../lib/tabIdentity.ts";
 import { useFocusGrace } from "../lib/useFocusGrace.ts";
-import { useKeepOpenTabsActing } from "../queries/acting.ts";
 import { identityPrefix, keyPr, prKey } from "../queries/keys.ts";
 import {
   useActivity,
@@ -32,8 +31,6 @@ export const SessionTelemetry = (): ReactNode => {
   const tabs = useUi((state) => state.tabs);
   const pr = useUi((state) => state.pr);
 
-  // Every open tab keeps its acting answer for as long as it is open.
-  useKeepOpenTabsActing(tabs);
   useTabIdentities(tabs);
   useSessionIdentities(tabs);
   const activityQuery = useActivity(tabs);

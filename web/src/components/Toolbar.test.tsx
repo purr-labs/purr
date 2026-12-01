@@ -9,6 +9,7 @@ import type { PrGithubState, PrRefPayload } from "@purr/api-types";
 import {
   emptyReview,
   fixtureRef,
+  makeAuth,
   makeCheckStatus,
   makeChecksPayload,
   makeChecksRollup,
@@ -42,7 +43,7 @@ import { actingKey, installPrScope } from "../queries/acting.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
 import { Toolbar } from "./Toolbar.tsx";
-import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
+import { OpenTabRevisionsProvider, PrRevisionProvider } from "./PrRevisionProvider.tsx";
 import { iconText } from "../test/iconText.ts";
 const acting = vi.hoisted(() => ({
   login: null as string | null,
@@ -800,7 +801,9 @@ describe("Toolbar — court chip held until the review payload loads (F4)", () =
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
-          <Toolbar />
+          <OpenTabRevisionsProvider>
+            <Toolbar />
+          </OpenTabRevisionsProvider>
         </PrRevisionProvider>
       </QueryClientProvider>,
     );
@@ -813,6 +816,39 @@ describe("Toolbar — court chip held until the review payload loads (F4)", () =
     );
 
     await waitFor(() => expect(document.querySelector("[data-court-chip]")).toBeTruthy());
+  });
+});
+
+describe("Toolbar — court counts every identity (spec §4)", () => {
+  beforeEach(() => resetUi());
+
+  it("the header and the details court read the set; the reviewers pill keeps the tab's own login", () => {
+    // The tab acts as octouser; the review is requested from hubot, another of your identities.
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(authKey(), makeAuth({ login: "octouser", you: ["octouser", "hubot"] }));
+    const session = makeSession({
+      viewerLogin: "octouser",
+      pr: {
+        ...makeSession().pr,
+        author: "alice",
+        review: makeReviewState({
+          decision: "requested",
+          awaiting: ["hubot"],
+          reviewers: [makeReviewer({ login: "hubot", state: "REQUESTED" })],
+        }),
+      },
+    });
+    renderWithData(<Toolbar />, { session, client });
+    const capsuleCourt = document.querySelector("[data-capsule-meta] [data-court-chip]");
+    expect(capsuleCourt?.textContent).toBe("your court");
+    expect(capsuleCourt?.getAttribute("data-yours")).toBe("true");
+    const dialog = openDetails();
+    expect(dialog.querySelector("[data-court-chip]")?.textContent).toBe("your court");
+    // One identity cannot answer for another: the pill names hubot, not "you".
+    expect(dialog.textContent).toContain("hubot");
+    expect(dialog.textContent).not.toContain("(you)");
   });
 });
 
@@ -838,7 +874,9 @@ describe("headMoved toast", () => {
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
-          <Toolbar />
+          <OpenTabRevisionsProvider>
+            <Toolbar />
+          </OpenTabRevisionsProvider>
         </PrRevisionProvider>
       </QueryClientProvider>,
     );
@@ -867,7 +905,9 @@ describe("headMoved toast", () => {
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
-          <Toolbar />
+          <OpenTabRevisionsProvider>
+            <Toolbar />
+          </OpenTabRevisionsProvider>
         </PrRevisionProvider>
       </QueryClientProvider>,
     );
@@ -911,7 +951,9 @@ describe("headMoved toast", () => {
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
-          <Toolbar />
+          <OpenTabRevisionsProvider>
+            <Toolbar />
+          </OpenTabRevisionsProvider>
         </PrRevisionProvider>
       </QueryClientProvider>,
     );
@@ -939,7 +981,9 @@ describe("headMoved toast", () => {
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
-          <Toolbar />
+          <OpenTabRevisionsProvider>
+            <Toolbar />
+          </OpenTabRevisionsProvider>
         </PrRevisionProvider>
       </QueryClientProvider>,
     );
@@ -1113,7 +1157,9 @@ describe("Toolbar loading state", () => {
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
-          <Toolbar />
+          <OpenTabRevisionsProvider>
+            <Toolbar />
+          </OpenTabRevisionsProvider>
         </PrRevisionProvider>
       </QueryClientProvider>,
     );
@@ -1340,7 +1386,9 @@ describe("Toolbar in Browse mode", () => {
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
-          <Toolbar />
+          <OpenTabRevisionsProvider>
+            <Toolbar />
+          </OpenTabRevisionsProvider>
         </PrRevisionProvider>
       </QueryClientProvider>,
     );

@@ -181,6 +181,15 @@ describe("presence", () => {
     });
   });
 
+  it("of two tabs with one key, the later one decides the gate as it does the name", () => {
+    const earlier = ref(1, "Octo", "Smoke");
+    const later = ref(1);
+    queryClient.setQueryData(actingKey(earlier), withChoices("U_hubot"));
+    queryClient.setQueryData(actingKey(later), answer("U_octocat"));
+    expect(presenceActingOf([earlier, later], {})).toBeUndefined();
+    expect(presenceActingOf([later, earlier], {})).toEqual({ "octo/smoke#1": "U_hubot" });
+  });
+
   it("a changed acting map resends at once; an unchanged one does not", () => {
     useUi.setState({ tabs: [ref(1), ref(2)], tabActing: { "octo/smoke#2": "U_hubot" } });
     const sent: PresenceBody[] = [];

@@ -174,7 +174,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { github: gh.github, connectivity: gh.connectivity },
+    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
     5,
   );
   assert.equal(session.commitChecksGeneration, gh.account.generation());
@@ -186,7 +186,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { github: gh.github, connectivity: gh.connectivity },
+    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
     5,
   );
   assert.equal(session.commitChecks, prevMap);
@@ -196,7 +196,11 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { github: gh.github, connectivity: { ...gh.connectivity, isOnline: () => false } },
+    {
+      youLogins: () => undefined,
+      github: gh.github,
+      connectivity: { ...gh.connectivity, isOnline: () => false },
+    },
     5,
   );
   assert.equal(session.commitChecks, prevMap);
@@ -212,7 +216,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   await attachCommitChecks(
     session,
     prevMap,
-    { github: gh.github, connectivity: gh.connectivity },
+    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
     5,
   );
   assert.equal(session.commitChecks, prevMap);
@@ -440,7 +444,11 @@ void test("failed fetch does not relabel unknown-generation previous checks", as
   gh.github.commitChecksRollups = async () => {
     throw new Error("offline");
   };
-  await attachCommitChecks(session, old, { github: gh.github, connectivity: gh.connectivity });
+  await attachCommitChecks(session, old, {
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   assert.notEqual(
     session.commitChecksGeneration,
     gh.account.generation(),

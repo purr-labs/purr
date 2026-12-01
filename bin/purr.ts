@@ -290,16 +290,18 @@ const main = async () => {
       throw new Error("run purr from inside a git clone of the repo");
     }
 
+    // The terminal commands act as the one signed-in identity: no "you" set.
+    const reviewDeps: review.ReviewDeps = { ...context, youLogins: () => undefined };
     switch (command) {
       case "tui":
         return await runTui({ target, viewer: options.viewer, context });
       case "status":
         return await withOwners(context.account.host().host, (owners) =>
-          review.openSession(target, owners, context).then(printStatus),
+          review.openSession(target, owners, reviewDeps).then(printStatus),
         );
       case "sync": {
         const result = await withOwners(context.account.host().host, async (owners) =>
-          review.syncViewed(await review.openSession(target, owners, context), context),
+          review.syncViewed(await review.openSession(target, owners, reviewDeps), reviewDeps),
         );
         return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
       }

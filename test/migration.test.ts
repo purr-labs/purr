@@ -59,7 +59,15 @@ const sessionFor = (state: ReviewState, fake?: FakeGitHub): Session => {
     dir: "/nowhere",
     owner: { scope, account },
     account,
-    ...(fake ? { deps: { github: fake.github, connectivity: fake.connectivity } } : {}),
+    ...(fake
+      ? {
+          deps: {
+            github: fake.github,
+            connectivity: fake.connectivity,
+            youLogins: () => undefined,
+          },
+        }
+      : {}),
   };
 };
 

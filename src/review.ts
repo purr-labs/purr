@@ -52,6 +52,7 @@ import { aggregateSuffixes } from "./suffix.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import { createReadOnlyLedger, publishOn, type Ledger } from "./ledger.ts";
+import { sameLogin } from "./routing.ts";
 import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
 import { changedSinceReview } from "./changedSinceReview.ts";
 import { coverageCounts, scopeCoverage, scopeTally, type FileCoverage } from "./coverage.ts";
@@ -250,6 +251,13 @@ export interface ReviewDeps {
   warmMergeCommits?: (session: Session, deps?: ScopeDeps) => Promise<void>;
   account?: Account;
   scope?: DisposerScope;
+  /**
+   * The logins that count as "you" (spec §4): the server's set while two or more stored
+   * identities can act, else undefined. Required, so every place that builds deps passes the
+   * server's one function (a missed one would read only the tab's own review, and the baseline
+   * would flip by which path read last). Read only through `otherLoginsOf`.
+   */
+  youLogins: () => readonly string[] | undefined;
 }
 import { syncChanges, viewedImports, type RemoteViewed, type Verdicts } from "./viewedPolicy.ts";
 import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
@@ -612,6 +620,9 @@ export const openSessionFor = async ({
 }: OpenSessionForOptions): Promise<Session> => {
   const effectiveDeps: ReviewDeps = {
     ...deps,
+    // Opened without deps (an explicit `github` only, as the terminal and tests do): one
+    // identity, so no "you" set. The server's builds always pass deps (`sessions.ts`).
+    youLogins: deps?.youLogins ?? (() => undefined),
     ...(explicitGithub ? { github: explicitGithub } : {}),
     ...(explicitConnectivity ? { connectivity: explicitConnectivity } : {}),
     ...(explicitViewedSync ? { viewedSync: explicitViewedSync } : {}),
@@ -1208,7 +1219,34 @@ export const lastReviewPayloadFor = async (
     baseline: resolved.baseline,
     ...(resolved.reason === undefined ? {} : { baselineReason: resolved.reason }),
     baseChanged,
+    ...(review.by === undefined ? {} : { by: review.by }),
   };
+};
+
+/** The one rebuild of a `ViewerReview` from a stored payload, `by` included. */
+export const viewerReviewOf = (payload: LastReviewPayload): ViewerReview => ({
+  oid: payload.reviewedOid,
+  submittedAt: payload.submittedAt,
+  state: payload.state,
+  ...(payload.by === undefined ? {} : { by: payload.by }),
+});
+
+/**
+ * The user's other logins for `session`'s last-review read (spec §4): the server's "you" set
+ * minus the session's own login (`sameLogin`); [] when the set is absent (fewer than two
+ * identities can act) or there are no deps. The only caller of `ReviewDeps.youLogins`.
+ * `viewerLastReview` filters its query's own `viewer.login` again, the authoritative one when
+ * the session has not learnt its login yet; the two never disagree about a known login.
+ */
+export const otherLoginsOf = (
+  session: Session,
+  deps: ReviewDeps | undefined,
+): readonly string[] => {
+  const you = deps?.youLogins();
+  if (!you) return [];
+  const state = session.account?.state();
+  const own = session.viewerLogin ?? (state?.kind === "signed-in" ? state.principal.login : null);
+  return own === null ? you : you.filter((login) => !sameLogin(login, own));
 };
 
 /** Which review a since entry is anchored on, or null without one. */
@@ -1433,7 +1471,13 @@ export const newerLastReview = (
 ): boolean =>
   b === undefined || b === null || Date.parse(a.submittedAt) > Date.parse(b.submittedAt);
 
-/** Installs a post-swap read without replacing a newer local review. */
+/**
+ * Installs a post-swap read without replacing a newer local review. It reads the same "you" set
+ * as every other path (`otherLoginsOf`). Only a newer review installs, so after an identity is
+ * removed this path keeps that identity's review. So do a same-principal rebuild (no lookup) and
+ * the stored viewer file, across restarts: the baseline stays at a review the same person
+ * submitted, so nothing unreviewed is hidden. Only an own post or a stale-viewer refresh replaces it.
+ */
 export const refreshLastReviewAfterSwap = async (
   session: Session,
   deps: ReviewDeps,
@@ -1590,7 +1634,11 @@ export const prepareRemoteLastReview = async (
 
   let lookup: ViewerReviewLookup | null = null;
   try {
-    lookup = await gh.viewerLastReview(session.repo, session.pr.number);
+    lookup = await gh.viewerLastReview(
+      session.repo,
+      session.pr.number,
+      otherLoginsOf(session, effectiveReviewDeps),
+    );
   } catch (error) {
     if (
       error instanceof AccountChangedError ||
@@ -1781,11 +1829,7 @@ export const attachLastReview = async (
     reviewCommits?: readonly string[],
   ): Promise<LastReviewPayload | null | undefined> =>
     previous
-      ? payloadOrNull(
-          { oid: previous.reviewedOid, submittedAt: previous.submittedAt, state: previous.state },
-          previous.baseChanged,
-          reviewCommits,
-        )
+      ? payloadOrNull(viewerReviewOf(previous), previous.baseChanged, reviewCommits)
       : previous;
 
   let nextViewerLogin: string | undefined;
@@ -1799,10 +1843,10 @@ export const attachLastReview = async (
   let prep: RemoteLastReviewPreparation | null = null;
   if (ask) {
     try {
-      prep = await prepareRemoteLastReview(session, {
-        ...effectiveReviewDeps,
-        scopeDeps: effectiveScopeDeps,
-      });
+      prep = await prepareRemoteLastReview(
+        session,
+        effectiveReviewDeps && { ...effectiveReviewDeps, scopeDeps: effectiveScopeDeps },
+      );
     } catch (error) {
       if (error instanceof git.RepoMissingError) throw error;
       prep = null;

@@ -185,8 +185,6 @@ export const sessionFor = (
     reviewCommits,
     owner: { scope, account },
     account,
-    deps: {
-      scope,
-    },
+    deps: { youLogins: () => undefined, scope },
   };
 };

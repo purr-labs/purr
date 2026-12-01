@@ -34,6 +34,7 @@ const makeSessionDeps = (gh: ReturnType<typeof fakeGitHub>) => {
       account: gh.account,
       scope: gh.scope,
     }),
+    youLogins: () => undefined,
   };
 };
 

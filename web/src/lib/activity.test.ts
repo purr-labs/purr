@@ -5,6 +5,7 @@ import {
   dotKind,
   eventLine,
   hasUnseenActivity,
+  tabActivity,
   tabTooltip,
   unseenEvents,
   type LastSeenMark,
@@ -133,6 +134,22 @@ describe("dotKind priority", () => {
     const events: PrActivityEvent[] = [{ type: "review_requested", at: AT, login: "someone-else" }];
     expect(dotKind(events, "me")).toBe("activity");
     expect(dotKind(events, "someone-else")).toBe("review-requested");
+  });
+
+  const SEEN_BEFORE = { seenAt: "2000-01-01T00:00:00Z", updatedAt: AT, headOid: "aaa" };
+
+  it("activity dot: review_requested for the second identity, compared case-insensitively", () => {
+    const events: PrActivityEvent[] = [{ type: "review_requested", at: AT, login: "HuBot" }];
+    expect(dotKind(events, ["octocat", "hubot"])).toBe("review-requested");
+    expect(dotKind(events, ["octocat"])).toBe("activity");
+    expect(dotKind(events, [])).toBe("activity");
+    // The tab's whole dot reads the set too.
+    expect(
+      tabActivity({ updatedAt: AT, headOid: "aaa", checksOverall: "none", events }, SEEN_BEFORE, [
+        "octocat",
+        "hubot",
+      ]).kind,
+    ).toBe("review-requested");
   });
 
   it("ranks a review_requested above a failing checks run", () => {

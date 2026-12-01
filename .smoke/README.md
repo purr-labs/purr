@@ -4,10 +4,14 @@ Zero-dependency visual regression and behavior driver for purr.
 
 ## Files
 
-- `fakeGitHubFetch.ts`: In-process fake GitHub fetch answering GraphQL and REST calls for testing without external network access.
+- `fakeGitHubFetch.ts`: In-process fake GitHub fetch answering GraphQL and REST calls for testing without external network access. Its PR search answers `repo:octo/smoke is:pr` queries and the default token's `@me` involvement queries (the Browse landing) with #42 plus a fixture's `extraPrs`; `perf:check`'s fixture asks only `repo:` queries.
 - `run.sh`: Boots the purr server with a throwaway git repository and isolated state directory.
 - `shots.mjs`: Driver for headless Chrome over raw Chrome DevTools Protocol (CDP), capturing PNG screenshots, behavior logs, and running ImageMagick `compare`.
 - `scenarios.mjs`: Declarative scenarios specifying steps (nav, key, type, click, hover, park, tabTo, focus, wait, settle, shot, assertOpen, assertClosed, assertActive, record, eval, fakeState). `fakeState` merges an object into the fake GitHub's per-run state (`.smoke/run/state.json`, read on every request), so a scenario can change what GitHub answers mid-run. Its `keychain: "refuse" | "allow"` instead creates or removes `.smoke/run/keychain-refused` (see below).
+
+## Single-identity landing
+
+`landing-single` opens Browse with one identity (the Open sessions band and the browse table, Waiting on you off, on, and off again). Capture it on a base and on a branch and compare: with one identity, lists and court add no pixel. Capture it twice on one build first; the two captures must match.
 
 ## Multi-identity fixtures
 

@@ -67,11 +67,11 @@ describe("sessionRow", () => {
 
   describe("unseenSessionCount", () => {
     it("returns 0 for empty tabs", () => {
-      expect(unseenSessionCount([], undefined, undefined, null)).toBe(0);
+      expect(unseenSessionCount([], undefined, undefined)).toBe(0);
     });
 
     it("returns 0 when activity is undefined or empty", () => {
-      expect(unseenSessionCount([prA, prB], undefined, undefined, null)).toBe(0);
+      expect(unseenSessionCount([prA, prB], undefined, undefined)).toBe(0);
     });
 
     it("counts only sessions where tabActivity yields showDot === true", () => {
@@ -109,7 +109,7 @@ describe("sessionRow", () => {
       // prA has unseen event -> showDot is true
       // prB was seen in the future -> showDot is false
       // prC has no activity -> showDot is false
-      expect(unseenSessionCount([prA, prB, prC], activity, lastSeen, "viewer")).toBe(1);
+      expect(unseenSessionCount([prA, prB, prC], activity, lastSeen)).toBe(1);
     });
   });
 });
@@ -129,9 +129,21 @@ const payload = (events: PrActivityPayload["events"]): PrActivityPayload => ({
 });
 
 describe("sessionSince", () => {
+  it("names a review request to any of your identities", () => {
+    const requested = payload([
+      { type: "review_requested", at: "2026-11-01T01:00:00Z", login: "hubot" },
+    ]);
+    expect(sessionSince(requested, mark, ["octocat", "hubot"])).toEqual({
+      kind: "review-requested",
+      text: "review requested",
+      more: 0,
+    });
+    expect(sessionSince(requested, mark, ["octocat"])?.kind).toBe("activity");
+  });
+
   it("is null when nothing is unseen", () => {
-    expect(sessionSince(payload([]), mark, "me")).toBeNull();
-    expect(sessionSince(undefined, mark, "me")).toBeNull();
+    expect(sessionSince(payload([]), mark, ["me"])).toBeNull();
+    expect(sessionSince(undefined, mark, ["me"])).toBeNull();
   });
 
   it.each([
@@ -143,7 +155,7 @@ describe("sessionSince", () => {
     const since = sessionSince(
       payload([{ type: "checks", at: "2026-11-02T00:00:00Z", from: "success", to }]),
       mark,
-      "me",
+      ["me"],
     );
     expect(since).toEqual({ kind, text, more: 0 });
   });
@@ -156,7 +168,7 @@ describe("sessionSince", () => {
         { type: "commits", at: "2026-11-02T06:00:00Z", from: "aaa", to: "bbb" },
       ]),
       mark,
-      "me",
+      ["me"],
     );
     expect(since).toEqual({ kind: "approved", text: "bob approved", more: 2 });
   });
@@ -168,7 +180,7 @@ describe("sessionSince", () => {
         { type: "commits", at: "2026-11-02T00:00:00Z", from: "aaa", to: "bbb" },
       ]),
       mark,
-      "me",
+      ["me"],
     );
     expect(since).toEqual({ kind: "commits", text: "2 pushes", more: 0 });
   });
@@ -177,14 +189,18 @@ describe("sessionSince", () => {
     const since = sessionSince(
       payload([{ type: "commits", at: "2026-10-30T00:00:00Z", from: "aaa", to: "bbb" }]),
       mark,
-      "me",
+      ["me"],
     );
     expect(since).toBeNull();
   });
 
   it("says only 'updated' when the PR moved but no event was logged", () => {
     const moved = { ...payload([]), updatedAt: "2026-11-02T00:00:00Z" };
-    expect(sessionSince(moved, mark, "me")).toEqual({ kind: "activity", text: "updated", more: 0 });
+    expect(sessionSince(moved, mark, ["me"])).toEqual({
+      kind: "activity",
+      text: "updated",
+      more: 0,
+    });
   });
 
   describe("sessionRowState", () => {

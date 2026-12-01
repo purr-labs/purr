@@ -211,6 +211,35 @@ export const scenarios = [
       ["shot", "closed"],
     ],
   },
+  // One identity on the Browse landing (PR 5): the Open sessions band and the browse
+  // table carry nothing for a second identity, with Waiting on you off and on. The A/B
+  // proof against the base that lists and court add no pixel with one identity.
+  {
+    name: "landing-single",
+    themes: ["github-light", "github-dark"],
+    variants: WIDTH_VARIANTS,
+    fixture: {
+      extraPrs: {
+        101: { title: "Cache the widget purr" },
+        102: { title: "Purr in the background" },
+      },
+    },
+    steps: [
+      ["click", 'button[aria-label="Browse"]'],
+      ["assertOpen", "[data-browse-row]"],
+      ["assertOpen", "[data-session-list]"],
+      ["park"],
+      ["shot", "browse"],
+      ["click", "button:text(Waiting on you)"],
+      ["wait", 300],
+      ["park"],
+      ["shot", "waiting-on-you"],
+      ["click", "button:text(Waiting on you)"],
+      ["wait", 300],
+      ["park"],
+      ["shot", "waiting-off"],
+    ],
+  },
   {
     name: "hovercard-plus-tooltip",
     themes: ["github-light", "github-dark"],

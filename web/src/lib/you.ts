@@ -1,0 +1,37 @@
+// "You" (spec §4): every login that counts as the user's own on this host.
+// The server decides the set (`AuthPayload.you`, present only while two or
+// more stored identities can act); with one identity it is the one login the
+// surface already names, so court, roles, Waiting on you and the activity dot
+// read exactly as before. Pure, so the activity dot (imported by the store)
+// can read it; the hook over the auth answer is `useYou` (`queries/auth.ts`).
+
+import type { AuthPayload } from "@purr/api-types";
+import { sameLogin } from "./author.ts";
+
+/** The empty set: nobody is you (no signed-in viewer). */
+export const NO_ONE: readonly string[] = Object.freeze([]);
+
+/** One array per login, so a one-login set is the same array on every call (memo dependencies hold). */
+const ONE_LOGIN = new Map<string, readonly string[]>();
+
+/**
+ * The server's set when present, else `[viewer]` (or none for null).
+ * Referentially stable: the same `auth.you` array (TanStack structural
+ * sharing keeps it across refetches) returns itself; the one-login fallback is
+ * cached per login, so equal inputs return the same array.
+ */
+export const youOf = (auth: AuthPayload | undefined, viewer: string | null): readonly string[] => {
+  const you = auth?.you;
+  if (you !== undefined && you.length > 0) return you;
+  if (viewer === null) return NO_ONE;
+  let one = ONE_LOGIN.get(viewer);
+  if (one === undefined) {
+    one = Object.freeze([viewer]);
+    ONE_LOGIN.set(viewer, one);
+  }
+  return one;
+};
+
+/** `sameLogin` against any login in the set; false for an empty set or a null login. */
+export const isYou = (login: string | null | undefined, you: readonly string[]): boolean =>
+  you.some((own) => sameLogin(own, login));

@@ -49,18 +49,18 @@ export const sessionAriaLabel = (
     : `${withSize} · new`;
 };
 
+/** How many tabs show a dot. Takes no "you": whether a dot is lit does not depend on who you are, only its colour does. */
 export const unseenSessionCount = (
   tabs: readonly PrRefPayload[],
   activity: Record<string, PrActivityPayload> | undefined | null,
   lastSeen: Record<string, LastSeenMark | undefined> | undefined | null,
-  viewerLogin: string | null | undefined,
 ): number => {
   let count = 0;
   for (const tab of tabs) {
     const key = prTabKey(tab);
     const payload = activity?.[key];
     const mark = lastSeen?.[key];
-    const act = tabActivity(payload, mark, viewerLogin);
+    const act = tabActivity(payload, mark);
     if (act.showDot) {
       count++;
     }
@@ -126,15 +126,16 @@ const eventText = (event: PrActivityEvent, sameKind: number): string => {
 export const sessionSince = (
   payload: PrActivityPayload | undefined,
   mark: LastSeenMark | undefined,
-  viewerLogin: string | null | undefined,
+  /** The logins that count as you (`youOf`), as the tab dot reads them. */
+  you: readonly string[],
 ): SessionSince | null => {
-  const act = tabActivity(payload, mark, viewerLogin ?? null);
+  const act = tabActivity(payload, mark, you);
   if (!act.showDot || act.kind === null || payload === undefined) return null;
   const unseen = unseenEvents(payload, mark);
   // The fallback (dot lit with no logged events, e.g. after a server restart)
   // has nothing more specific to say than that.
   if (unseen.length === 0) return { kind: act.kind, text: "updated", more: 0 };
-  const lead = unseen.find((event) => dotKind([event], viewerLogin ?? null) === act.kind);
+  const lead = unseen.find((event) => dotKind([event], you) === act.kind);
   if (lead === undefined) return { kind: act.kind, text: "updated", more: unseen.length - 1 };
   const sameKind =
     lead.type === "commits" ? unseen.filter((event) => event.type === "commits").length : 1;

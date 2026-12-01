@@ -37,10 +37,7 @@ export const shallowP2 = (
   const session = sessionFor(clone, { base: p2.base, head: p2.change3 }, commits, scope);
   const scopeDeps = createScopeDeps({ account: session.account, scope });
   session.owner = { scope, account: session.account };
-  session.deps = {
-    scope,
-    scopeDeps,
-  };
+  session.deps = { youLogins: () => undefined, scope, scopeDeps };
 
   session.pr = {
     ...session.pr,

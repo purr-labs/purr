@@ -937,6 +937,11 @@ export interface LastReviewPayload {
   baselineReason?: ScopeBaselineReason;
   /** The PR's base was retargeted or force-pushed after the review (design §4 step 5). */
   baseChanged: boolean;
+  /**
+   * The login whose review is the baseline, only when it is not the tab's own identity: another
+   * of the user's stored identities ("you", spec §4) reviewed more recently.
+   */
+  by?: string;
 }
 
 /**
@@ -2458,6 +2463,12 @@ export interface AuthPayload {
   identities: IdentityPayload[];
   /** The active identity's source is confirmed (spec §13); true when signed out. */
   confirmed: boolean;
+  /**
+   * The logins that count as "you" on this host (spec §4): every stored identity's, in stored
+   * order. Present only while two or more stored identities can act; absent otherwise, so the
+   * single-identity payload is unchanged.
+   */
+  you?: string[];
 }
 
 /**

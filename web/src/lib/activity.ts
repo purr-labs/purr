@@ -9,6 +9,7 @@ import type { PrActivityEvent, PrActivityPayload, PrQueueSummary } from "@purr/a
 
 import type { StatusLine } from "./statusMark.ts";
 import { relativeTime } from "./time.ts";
+import { isYou, NO_ONE, youOf } from "./you.ts";
 
 /**
  * The watermark for one PR tab: when it was last looked at, and what the
@@ -86,12 +87,12 @@ const DOT_PRIORITY: readonly DotKind[] = [
 
 /**
  * One event's dot kind. A `review_requested` only earns its own color when
- * it names the viewer (`viewerLogin`) — otherwise, and for a `DISMISSED`
- * review (no dedicated color in the design), it reads as the generic
- * `activity` bucket, still enough to keep the dot lit just at the lowest
- * priority.
+ * it names one of your logins (`you`, compared without case as every login
+ * is) — otherwise, and for a `DISMISSED` review (no dedicated color in the
+ * design), it reads as the generic `activity` bucket, still enough to keep
+ * the dot lit just at the lowest priority.
  */
-const kindOf = (event: PrActivityEvent, viewerLogin: string | null): DotKind => {
+const kindOf = (event: PrActivityEvent, you: readonly string[]): DotKind => {
   switch (event.type) {
     case "state":
       return "state";
@@ -101,7 +102,7 @@ const kindOf = (event: PrActivityEvent, viewerLogin: string | null): DotKind => 
       if (event.state === "COMMENTED") return "commented";
       return "activity"; // DISMISSED
     case "review_requested":
-      return viewerLogin !== null && event.login === viewerLogin ? "review-requested" : "activity";
+      return isYou(event.login, you) ? "review-requested" : "activity";
     case "checks":
       if (event.to === "failure") return "checks-failure";
       if (event.to === "success") return "checks-success";
@@ -124,12 +125,18 @@ const kindOf = (event: PrActivityEvent, viewerLogin: string | null): DotKind => 
  */
 export const dotKind = (
   events: readonly PrActivityEvent[],
-  viewerLogin: string | null = null,
+  /**
+   * The logins that count as you (`youOf`); one login stands for the set of it. The one-login form
+   * stays only for the frozen single-identity guard (`listsSingleIdentity.test.tsx`), which must
+   * pass unchanged; every production caller passes the set.
+   */
+  you: readonly string[] | string | null = NO_ONE,
 ): DotKind | null => {
+  const set = typeof you === "string" || you === null ? youOf(undefined, you) : you;
   let best: DotKind | null = null;
   let bestRank = DOT_PRIORITY.length;
   for (const event of events) {
-    const kind = kindOf(event, viewerLogin);
+    const kind = kindOf(event, set);
     const rank = DOT_PRIORITY.indexOf(kind);
     if (rank < bestRank) {
       bestRank = rank;
@@ -282,7 +289,8 @@ const NO_ACTIVITY: TabActivity = {
 export const tabActivity = (
   payload: PrActivityPayload | undefined,
   mark: LastSeenMark | undefined,
-  viewerLogin: string | null = null,
+  /** The logins that count as you (`youOf`): a review request to any of them colours the dot. */
+  you: readonly string[] = NO_ONE,
   now: number = Date.now(),
   /** How many unseen lines to keep before folding the rest into `more` —
    * defaults to `MAX_TOOLTIP_EVENTS` (the tab dot's own tooltip, absorbed
@@ -297,7 +305,7 @@ export const tabActivity = (
     const shown = unseen.slice(0, maxLines);
     return {
       showDot: true,
-      kind: dotKind(unseen, viewerLogin) ?? "activity",
+      kind: dotKind(unseen, you) ?? "activity",
       tooltipLines: shown.map((event) => eventLine(event, now)),
       tooltipMore: unseen.length - shown.length,
       unseenCount: unseen.length,

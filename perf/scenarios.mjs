@@ -405,7 +405,8 @@ export const SCENARIOS = [
     name: "memory-tabs",
     query: "perfGcMs=1500",
     hash: hashFor({ file: BIG_FILE }),
-    run: async ({ send, evaluate }) => {
+    // `snapshot`, when given (perf/heapSnapshot.mjs), is awaited once after cycle 3's GC.
+    run: async ({ send, evaluate, snapshot }) => {
       const cdpClick = async (selector) => {
         const pos = await evaluate(`(() => {
           const el = document.querySelector('${selector}');
@@ -673,6 +674,7 @@ export const SCENARIOS = [
         await new Promise((r) => setTimeout(r, 100));
         const { usedSize } = await send("Runtime.getHeapUsage");
         cycleHeaps.push(usedSize / 1e6);
+        if (cycle === 2) await snapshot?.({ send });
       }
 
       const heapC1 = cycleHeaps[0];

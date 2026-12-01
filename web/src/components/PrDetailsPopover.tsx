@@ -254,7 +254,10 @@ export interface PrDetailsPopoverProps {
   session?: SessionPayload;
   review?: ReviewPayload;
   checks?: PrChecksPayload;
+  /** The tab's own login: the review pill's "(you)" and its re-request. */
   viewerLogin: string | null;
+  /** The logins that count as you (`youOf`): the court. */
+  you: readonly string[];
   reviewManagementLocked: boolean;
   reviewRequiredApplies: boolean;
   stateChip: { kind: string; label: string } | null;
@@ -320,6 +323,7 @@ export const PrDetailsPopover = ({
   review,
   checks,
   viewerLogin,
+  you,
   reviewManagementLocked,
   reviewRequiredApplies,
   stateChip,
@@ -354,9 +358,9 @@ export const PrDetailsPopover = ({
       lifecycle: checks?.lifecycle ?? pr.lifecycle,
       threads: review.threads,
       author: pr.author ?? "",
-      viewerLogin,
+      you,
     });
-  }, [checks, pr, review, viewerLogin]);
+  }, [checks, pr, review, you]);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);

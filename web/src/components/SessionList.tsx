@@ -8,7 +8,6 @@ import { openPr } from "../actions.ts";
 import { unseenSessionCount } from "../lib/sessionRow.ts";
 import { groupTabs } from "../lib/tabGroups.ts";
 import { useRangeSelection } from "../lib/useRangeSelection.ts";
-import { useStripViewerLogin } from "../queries.ts";
 import { activityQuery } from "../queries/activity.ts";
 import {
   addTabsToGroup,
@@ -104,8 +103,6 @@ export const SessionList = (): ReactNode => {
   const tabGroups = useUi((state) => state.tabGroups);
   const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
   const lastSeen = useUi((state) => state.lastSeen);
-  const pr = useUi((state) => state.pr);
-  const viewerLogin = useStripViewerLogin(tabs, pr ? prTabKey(pr) : null);
   const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
   const activity = useQuery(activityQueryOpts).data;
 
@@ -148,7 +145,7 @@ export const SessionList = (): ReactNode => {
     return null;
   }
 
-  const unseenCount = unseenSessionCount(tabs, activity, lastSeen, viewerLogin);
+  const unseenCount = unseenSessionCount(tabs, activity, lastSeen);
 
   return (
     <Box css={{ paddingBottom: "6" }}>

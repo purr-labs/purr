@@ -813,8 +813,9 @@ const useRefusalAsShown = (refusal: string | undefined): string | null => {
  * (`useKeychainRetry`; "Trying…"), beside the server's copy naming it
  * (`acting.keychainRefused`): the banner's refusal row and the PR error view.
  * Once the retry is answered it forces a re-read of the acting answers
- * (`rereadActing`, `refetchType: "all"`; a `fetchQuery` would answer from the
- * cache, whose `staleTime` is infinite), then asks the re-read answer itself
+ * (`rereadActing`: each read answer is invalidated first, so its infinite
+ * `staleTime` cannot answer from the cache, and background tabs are read
+ * too), awaits it, then asks the re-read answer itself
  * (`actingKeychainRefusedOf`), not its props, which reach it a render later.
  * Still refused says so in a toast with that answer's copy (its again
  * variant), as a retry that could not be posted does with its error: a line

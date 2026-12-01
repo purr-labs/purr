@@ -68,7 +68,12 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
         }
       : cache,
     owners ?? testOwners(),
-    { github: currentGh.github, connectivity: currentGh.connectivity, scope: currentGh.scope },
+    {
+      youLogins: () => undefined,
+      github: currentGh.github,
+      connectivity: currentGh.connectivity,
+      scope: currentGh.scope,
+    },
   );
 
 /**
@@ -572,7 +577,7 @@ const fakeSession = (
     dir: "/tmp/fake",
     owner: { scope, account },
     account,
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 };
 
@@ -1093,6 +1098,7 @@ void test("a restored session with the default transport forbidden still rereads
     },
     testOwners(),
     {
+      youLogins: () => undefined,
       github: fake.github,
       connectivity: fake.connectivity,
       baseChangeDeps: createBaseChangeDeps({
@@ -1162,7 +1168,7 @@ void test("rebuild carries app scopeDeps with injected connectivity across adopt
       }),
     },
     testOwners(),
-    { github: currentGh.github, connectivity: customConnectivity },
+    { youLogins: () => undefined, github: currentGh.github, connectivity: customConnectivity },
   );
 
   await manager.open(ref);
@@ -1212,6 +1218,7 @@ void test("custom-openFn rebuild with session.deps.connectivity.isOnline() === f
   freshBuild.head = p2.change3;
   freshBuild.viewerLogin = "reviewer";
   freshBuild.deps = {
+    youLogins: () => undefined,
     github: currentGh.github,
     connectivity: customOfflineConn,
   };
@@ -1227,7 +1234,7 @@ void test("custom-openFn rebuild with session.deps.connectivity.isOnline() === f
       }),
     },
     testOwners(),
-    { scope: currentGh.scope },
+    { youLogins: () => undefined, scope: currentGh.scope },
   );
 
   await manager.open(ref);
@@ -1340,6 +1347,7 @@ void test("a session restored from the disk cache serves the freshly acquired st
 void test("a session built on another ledger is refused, not served", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
   const manager = createManager((ref) => fakeSession(ref), undefined, createPrOwners({ tryLock }), {
+    youLogins: () => undefined,
     github: currentGh.github,
     connectivity: currentGh.connectivity,
   });
@@ -1430,7 +1438,12 @@ void test("rebuild uses the build's side-read decision", async () => {
     },
     undefined,
     testOwners(),
-    { github: currentGh.github, connectivity: currentGh.connectivity, scope: currentGh.scope },
+    {
+      youLogins: () => undefined,
+      github: currentGh.github,
+      connectivity: currentGh.connectivity,
+      scope: currentGh.scope,
+    },
     () => {
       backgroundCalls++;
     },

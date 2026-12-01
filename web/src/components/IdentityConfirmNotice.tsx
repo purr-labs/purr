@@ -13,7 +13,7 @@
 //   A PR write asks about that PR's tab identity, by login, when another
 //   identity than the active one serves it; the banner stays about the
 //   active identity.
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AuthPayload, PrActingPayload, PrRefPayload } from "@purr/api-types";
 
 import { Button, Flex, Sheet, SheetHead, Stack, Text } from "@/ui";
@@ -96,7 +96,14 @@ const askAboutPr = (pr: PrRefPayload | null): Promise<boolean> =>
 
 const chooseAnother = (): void => openExclusiveModal("settings");
 
-export const IdentityConfirmBanner = (): ReactNode => {
+/**
+ * Memoized, with no props: it renders from its own queries only, and the app
+ * root above it re-renders on every PR navigation. Each re-render handed its
+ * Keep write's observer fresh options, which TanStack announces to every
+ * mutation-cache listener: work run on every navigation for as long as the
+ * banner shows, and heap the app kept for it.
+ */
+export const IdentityConfirmBanner = memo(function IdentityConfirmBanner(): ReactNode {
   const { auth, canKeep, keep } = useKeepSource();
   // Only an explicit `false` asks: a payload without the field (an older server) has
   // nothing to confirm. Read as `unknown`, since the type says the field is always there.
@@ -126,7 +133,7 @@ export const IdentityConfirmBanner = (): ReactNode => {
       </div>
     </div>
   );
-};
+});
 
 /** Mounted only while a write waits, so each refusal starts with a clean error line. */
 const ConfirmSheet = ({ pending }: { pending: PendingConfirmation }): ReactNode => {

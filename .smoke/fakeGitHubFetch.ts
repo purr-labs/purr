@@ -882,13 +882,15 @@ export const createFakeFetch = (dir: string): typeof fetch => {
         });
       }
       // Scenario search fixture: returns smoke PRs (42 and extra PRs 101-108) for
-      // repo:octo/smoke is:pr queries (used by PrBrowser in the memory-tabs perf scenario).
+      // repo:octo/smoke is:pr queries (used by PrBrowser in the memory-tabs perf scenario),
+      // and for the default token's `@me` involvement queries (the Browse landing).
       if (
         query.includes("search(") &&
         query.includes("type:ISSUE") &&
         typeof variables.q === "string" &&
-        variables.q.includes("repo:octo/smoke") &&
-        variables.q.includes("is:pr")
+        variables.q.includes("is:pr") &&
+        (variables.q.includes("repo:octo/smoke") ||
+          (viewer.login === "octocat" && variables.q.includes("@me")))
       ) {
         const prNums = [42, ...Object.keys(st.extraPrs ?? {}).map(Number)];
         const nodes = prNums.map((prNum) => {

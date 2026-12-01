@@ -55,6 +55,7 @@ import {
   MAX_SSO_ORG_LOOKUPS,
   REPO_INVOLVEMENT_TIMEOUT_MS,
   ROUTING_READ_TIMEOUT_MS,
+  sameLogin,
   type ReachDiscoveryRead,
   type RepoInvolvementRead,
   type RepoPermission,
@@ -1380,6 +1381,8 @@ export interface ViewerReview {
   oid: string;
   submittedAt: string;
   state: string;
+  /** The author's login, only when another of the user's logins wrote it (not the viewer). */
+  by?: string;
 }
 
 /** `viewerLastReview`'s full answer: the authenticated login (the query's
@@ -4418,7 +4421,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       baseRef{target{oid}}
       reviews(last:${VIEWER_REVIEWS_PAGE},states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
         pageInfo{hasPreviousPage startCursor}
-        nodes{state submittedAt viewerDidAuthor commit{oid}}
+        nodes{state submittedAt viewerDidAuthor author{login} commit{oid}}
       }
       timelineItems(last:50,itemTypes:[BASE_REF_CHANGED_EVENT,BASE_REF_FORCE_PUSHED_EVENT]){
         nodes{__typename ... on BaseRefChangedEvent{createdAt previousRefName} ... on BaseRefForcePushedEvent{createdAt beforeCommit{oid}}}
@@ -4431,7 +4434,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       reviews(last:10,author:$login,states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
-        nodes{state submittedAt viewerDidAuthor commit{oid}}
+        nodes{state submittedAt viewerDidAuthor author{login} commit{oid}}
       }
     }
   }
@@ -4449,6 +4452,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
                 state: string;
                 submittedAt: string | null;
                 viewerDidAuthor: boolean;
+                /** Absent (older fixtures) or null (a deleted user): not another of your logins. */
+                author?: { login: string } | null;
                 commit: { oid: string } | null;
               }[];
             };
@@ -4472,17 +4477,34 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       data: { repository: { pullRequest: { reviews: { nodes: ViewerReviewNode[] } } } };
     }
 
-    /** The newest of the viewer's reviews that names a commit, or null. */
-    const newestViewerReview = (nodes: readonly ViewerReviewNode[]): ViewerReview | null => {
+    /**
+     * The newest review that names a commit and is the viewer's own, or by one of `others` (the
+     * user's other logins, spec §4), or null. `by` names the author only for an `others` match.
+     */
+    const newestViewerReview = (
+      nodes: readonly ViewerReviewNode[],
+      others: readonly string[],
+    ): ViewerReview | null => {
       let review: ViewerReview | null = null;
       for (const node of nodes) {
+        const author = node.author?.login;
+        const by = node.viewerDidAuthor
+          ? undefined
+          : author !== undefined && others.some((login) => sameLogin(login, author))
+            ? author
+            : null;
         if (
-          node.viewerDidAuthor &&
+          by !== null &&
           node.commit?.oid &&
           node.submittedAt &&
           (!review || Date.parse(node.submittedAt) > Date.parse(review.submittedAt))
         ) {
-          review = { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state };
+          review = {
+            oid: node.commit.oid,
+            submittedAt: node.submittedAt,
+            state: node.state,
+            ...(by === undefined ? {} : { by }),
+          };
         }
       }
       return review;
@@ -4567,8 +4589,16 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * It also omits the PR author's own self-reviews entirely, which the query
      * includes. The newest `submittedAt` wins rather than list position, which
      * survives a review created early and submitted late.
+     *
+     * `others`: the user's other logins (spec §4, "you" means all your identities). Their reviews
+     * count too, read from the same page through each node's `author`; the viewer's own login is
+     * never among them. Empty with one identity, which is today's lookup exactly.
      */
-    const viewerLastReview = async (repo: string, number: number): Promise<ViewerReviewLookup> => {
+    const viewerLastReview = async (
+      repo: string,
+      number: number,
+      requested: readonly string[] = [],
+    ): Promise<ViewerReviewLookup> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const page = await graphql<ViewerReviewsPage["data"]>(lease, VIEWER_REVIEWS_QUERY, {
@@ -4578,22 +4608,37 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       });
       const login = page.data.viewer.login;
       account.observeLogin(lease, { login });
+      const others = requested.filter((other) => !sameLogin(other, login));
       const nodes = page.data.repository.pullRequest.reviews.nodes;
-      let review = newestViewerReview(nodes);
+      let review = newestViewerReview(nodes, others);
       if (!review && nodes.length >= VIEWER_REVIEWS_PAGE) {
-        // Ten, not one: the newest may name no commit, as on the first page.
-        // A failure here keeps the login the first call already has.
-        try {
-          const own = await graphql<ViewerOwnReviewPage["data"]>(lease, VIEWER_OWN_REVIEW_QUERY, {
-            owner,
-            name,
-            number,
-            login,
-          });
-          review = newestViewerReview(own.data.repository.pullRequest.reviews.nodes);
-        } catch {
-          review = null;
-        }
+        // Ten, not one: the newest may name no commit, as on the first page. One query per
+        // login: the viewer's, then each other login's (none with one identity).
+        // The viewer's own page failing keeps the login the first call already has, and no review:
+        // a partial answer could name an older review than the one a failed read would have found.
+        // Another login's page failing only drops that login: an older baseline of the viewer's own
+        // shows more, never hides unreviewed changes, and the next read corrects it.
+        const settled = await Promise.allSettled(
+          [login, ...others].map((author) =>
+            graphql<ViewerOwnReviewPage["data"]>(lease, VIEWER_OWN_REVIEW_QUERY, {
+              owner,
+              name,
+              number,
+              login: author,
+            }),
+          ),
+        );
+        review =
+          settled[0]?.status === "fulfilled"
+            ? newestViewerReview(
+                settled.flatMap((own) =>
+                  own.status === "fulfilled"
+                    ? own.value.data.repository.pullRequest.reviews.nodes
+                    : [],
+                ),
+                others,
+              )
+            : null;
       }
       const reviewCommits = [
         ...new Set(

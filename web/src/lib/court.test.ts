@@ -405,3 +405,74 @@ describe("F6: every login comparison in deriveCourt is case-insensitive", () => 
     expect(verdict.reason).not.toBe("threads_await_author");
   });
 });
+
+describe("deriveCourt — you as every identity (spec §4)", () => {
+  const YOU = ["personal", "work"] as const;
+
+  it("court: Personal authored, Work requested → reviewers side, yours, phrased as reviewer", () => {
+    const review = makeReviewState({
+      awaiting: ["work"],
+      reviewers: [makeReviewer({ login: "work", state: "REQUESTED" })],
+    });
+    const verdict = deriveCourt(baseInput({ review, author: "personal", you: YOU }));
+    expect(verdict).toMatchObject({
+      side: "reviewers",
+      reason: "requested",
+      yours: true,
+      headline: "your court",
+    });
+    // A reviewer has no re-request to make: the author's nudge is not added.
+    expect(verdict.why).not.toContain("Nudge");
+  });
+
+  it("court: changes requested on Personal's PR while Work is a reviewer → author side, your court (M3)", () => {
+    const review = makeReviewState({
+      reviewers: [
+        makeReviewer({ login: "carol", state: "CHANGES_REQUESTED", stale: false }),
+        makeReviewer({ login: "work", state: "COMMENTED" }),
+      ],
+    });
+    const verdict = deriveCourt(baseInput({ review, author: "personal", you: YOU }));
+    expect(verdict).toMatchObject({
+      side: "author",
+      reason: "changes_requested",
+      yours: true,
+      headline: "your court",
+    });
+  });
+
+  it("court: a request to Work with Personal's approval stays yours", () => {
+    const review = makeReviewState({
+      awaiting: ["work"],
+      reviewers: [
+        makeReviewer({ login: "work", state: "REQUESTED" }),
+        makeReviewer({ login: "personal", state: "APPROVED" }),
+      ],
+    });
+    const verdict = deriveCourt(baseInput({ review, author: "carol", you: YOU }));
+    expect(verdict).toMatchObject({
+      side: "reviewers",
+      who: ["work"],
+      yours: true,
+      headline: "your court",
+    });
+    expect(verdict.why).toContain("personal approved");
+  });
+
+  it("a set that names neither side is nobody's court of yours; an empty set is an unknown viewer", () => {
+    const review = makeReviewState({
+      awaiting: ["alice"],
+      reviewers: [makeReviewer({ login: "alice", state: "REQUESTED" })],
+    });
+    expect(deriveCourt(baseInput({ review, you: YOU }))).toMatchObject({
+      yours: false,
+      headline: "alice's court",
+    });
+    expect(deriveCourt(baseInput({ review, you: [] }))).toEqual(
+      deriveCourt(baseInput({ review, viewerLogin: null })),
+    );
+    expect(deriveCourt(baseInput({ review, you: ["octocat"] }))).toEqual(
+      deriveCourt(baseInput({ review, viewerLogin: "octocat" })),
+    );
+  });
+});

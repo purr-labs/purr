@@ -27,15 +27,19 @@ import {
   ensureActing,
   installPrScope,
   prRevisionOf,
+  rereadActing,
+  rereadUnansweredGuesses,
+  staleActing,
   usePrRevision,
+  usePrRevisions,
   useForgetRemembered,
-  useKeepOpenTabsActing,
+  useOpenTabRevisionsValue,
   useSwitchActing,
 } from "./acting.ts";
 import { handleEventsOpen } from "../lib/events.ts";
 import { getClientEpoch } from "./clientEpoch.ts";
 import { highlightBulkQuery } from "./highlight.ts";
-import { highlightKey } from "./keys.ts";
+import { highlightKey, prKey } from "./keys.ts";
 import { reviewKey, sessionKey, statusKey } from "./keys.ts";
 import { enqueue, type WriteOutcome } from "../lib/reviewQueue.ts";
 import { reviewQuery, useReview } from "./review.ts";
@@ -43,7 +47,7 @@ import { useConsumerSession, useSession, useSnapshotId } from "./session.ts";
 import { useStatus } from "./status.ts";
 import { closeTab, useUi } from "../store.ts";
 import { readSession } from "../lib/uiState.ts";
-import { PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
+import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 
 const PR = "/api/pr/octo/purr/7";
 
@@ -93,6 +97,14 @@ const wrapper = ({ children }: { children: ReactNode }) =>
     QueryClientProvider,
     { client: queryClient },
     createElement(PrRevisionProvider, null, children),
+  );
+
+/** The open tabs' revisions only: nothing observes the active PR's acting answer. */
+const openTabsWrapper = ({ children }: { children: ReactNode }) =>
+  createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    createElement(OpenTabRevisionsProvider, null, children),
   );
 
 let uninstall: () => void = () => {};
@@ -306,8 +318,8 @@ describe("the acting query", () => {
 
   it("a tab card reads its tab's identity from the cache and never asks for it", async () => {
     const net = server(() => json({}));
-    render(createElement(TabCard, { tab: fixtureRef, viewerLogin: null, active: false }), {
-      wrapper: clientWrapper,
+    render(createElement(TabCard, { tab: fixtureRef, viewerLogin: null, you: [], active: false }), {
+      wrapper: openTabsWrapper,
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -467,7 +479,7 @@ describe("the acting answer's lifetime", () => {
     try {
       const net = server(() => json(acting(), "rev-work"));
       const { rerender } = renderHook(
-        ({ tabs }: { tabs: readonly (typeof fixtureRef)[] }) => useKeepOpenTabsActing(tabs),
+        ({ tabs }: { tabs: readonly (typeof fixtureRef)[] }) => useOpenTabRevisionsValue(tabs),
         { wrapper: clientWrapper, initialProps: { tabs: [fixtureRef] } },
       );
       // The keeper itself asks for nothing.
@@ -486,6 +498,176 @@ describe("the acting answer's lifetime", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the open tabs' revisions", () => {
+  it("observe every open tab's acting answer once, fetching nothing, however many hooks read them", async () => {
+    resetUi({ pr: null, tabs: [fixtureRef, otherRef] });
+    const net = server(() => json(acting(), "rev-work"));
+    const { result } = renderHook(
+      () =>
+        [
+          usePrRevisions([fixtureRef, otherRef]),
+          usePrRevisions([fixtureRef]),
+          usePrRevisions([otherRef, fixtureRef]),
+        ] as const,
+      { wrapper: openTabsWrapper },
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(net.count("acting")).toBe(0);
+    expect(result.current).toEqual([",", "", ","]);
+    for (const tab of [fixtureRef, otherRef]) {
+      const query = queryClient.getQueryCache().find({ queryKey: actingKey(tab), exact: true });
+      expect(query?.getObserversCount()).toBe(1);
+    }
+  });
+
+  it("re-render their readers when a tab's answer lands or moves", async () => {
+    resetUi({ pr: null, tabs: [fixtureRef, otherRef] });
+    server(() => json({}));
+    const { result } = renderHook(() => usePrRevisions([otherRef, fixtureRef]), {
+      wrapper: openTabsWrapper,
+    });
+    expect(result.current).toBe(",");
+    act(() => {
+      queryClient.setQueryData(actingKey(fixtureRef), { ...acting(), previousRevision: null });
+    });
+    await vi.waitFor(() => expect(result.current).toBe(",rev-work"));
+    act(() => {
+      queryClient.setQueryData(actingKey(otherRef), {
+        ...acting({ revision: "rev-home" }),
+        previousRevision: null,
+      });
+    });
+    await vi.waitFor(() => expect(result.current).toBe("rev-home,rev-work"));
+  });
+
+  it("a reader outside their provider throws while PR scoping is installed", () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() =>
+        renderHook(() => usePrRevisions([fixtureRef]), { wrapper: clientWrapper }),
+      ).toThrow(/usePrRevisions rendered outside an OpenTabRevisionsProvider/);
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+});
+
+describe("a background tab's acting answer, when told to re-read", () => {
+  // Each open tab's answer is held by `OpenTabRevisionsProvider`'s disabled
+  // keep-alive observer, which `invalidateQueries({ refetchType: "all" })`
+  // skips (`Query.isDisabled()`): the re-read must still go out at once.
+  const backgroundTabs = async (
+    answer: (path: string) => PrActingPayload = () => acting(),
+    read: readonly (typeof fixtureRef)[] = [fixtureRef, otherRef],
+  ): Promise<string[]> => {
+    resetUi({ pr: null, tabs: [fixtureRef, otherRef] });
+    const reads: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = urlOf(input).split("?")[0] ?? "";
+        reads.push(path);
+        return Promise.resolve(json(answer(path)));
+      }),
+    );
+    renderHook(() => usePrRevisions([fixtureRef, otherRef]), { wrapper: openTabsWrapper });
+    await act(async () => {
+      for (const tab of read) await ensureActing(tab);
+    });
+    for (const tab of [fixtureRef, otherRef]) {
+      const query = queryClient.getQueryCache().find({ queryKey: actingKey(tab), exact: true });
+      expect(query?.observers.every((observer) => !observer.options.enabled)).toBe(true);
+    }
+    reads.length = 0;
+    return reads;
+  };
+
+  it("staleActing re-reads it at once", async () => {
+    const reads = await backgroundTabs();
+    await act(async () => {
+      staleActing(prKey(otherRef));
+    });
+    await vi.waitFor(() => expect(reads).toEqual([`${OTHER}/acting`]));
+  });
+
+  it("rereadActing re-reads every open tab's answer at once", async () => {
+    const reads = await backgroundTabs();
+    await act(() => rereadActing());
+    expect(reads.toSorted()).toEqual([`${PR}/acting`, `${OTHER}/acting`]);
+  });
+
+  it("rereadUnansweredGuesses re-reads only the guessed tab's answer", async () => {
+    const reads = await backgroundTabs((path) =>
+      path === `${OTHER}/acting` ? acting({ notice: { reason: "default", from: null } }) : acting(),
+    );
+    await act(() => rereadUnansweredGuesses());
+    expect(reads).toEqual([`${OTHER}/acting`]);
+  });
+
+  it("a global account change re-reads the default-served tab's answer at once", async () => {
+    await setAccountRevision("rev-1");
+    const reads = await backgroundTabs((path) =>
+      path === `${PR}/acting`
+        ? acting({ revision: "rev-1" })
+        : acting({ userId: "u-home", revision: "rev-home" }),
+    );
+    await setAccountRevision("rev-2");
+    await act(() => handleAccountRevisionChange());
+    await vi.waitFor(() => expect(reads).toEqual([`${PR}/acting`]));
+  });
+
+  // An open tab that was never read (restored, never activated) has only the
+  // keep-alive's empty cache entry: a re-read leaves it for its first read,
+  // as TanStack leaves an unobserved query that never fetched.
+  it("staleActing does not read another open tab's answer that something else invalidated", async () => {
+    const reads = await backgroundTabs();
+    await queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "none" });
+    await act(async () => {
+      staleActing(prKey(otherRef));
+    });
+    await vi.waitFor(() => expect(reads).toEqual([`${OTHER}/acting`]));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(reads).toEqual([`${OTHER}/acting`]);
+  });
+
+  it("staleActing does not read a never-read open tab", async () => {
+    const reads = await backgroundTabs(undefined, [fixtureRef]);
+    await act(async () => {
+      staleActing(prKey(otherRef));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(reads).toEqual([]);
+  });
+
+  it("rereadActing does not read a never-read open tab", async () => {
+    const reads = await backgroundTabs(undefined, [fixtureRef]);
+    await act(() => rereadActing());
+    expect(reads).toEqual([`${PR}/acting`]);
+  });
+
+  it("rereadUnansweredGuesses does not read a never-read open tab", async () => {
+    const reads = await backgroundTabs(
+      (path) =>
+        path === `${PR}/acting` ? acting({ notice: { reason: "default", from: null } }) : acting(),
+      [fixtureRef],
+    );
+    await act(() => rereadUnansweredGuesses());
+    expect(reads).toEqual([`${PR}/acting`]);
+  });
+
+  it("a global account change does not read a never-read open tab", async () => {
+    await setAccountRevision("rev-1");
+    const reads = await backgroundTabs(() => acting({ revision: "rev-1" }), [fixtureRef]);
+    await setAccountRevision("rev-2");
+    await act(() => handleAccountRevisionChange());
+    await vi.waitFor(() => expect(reads).toContain(`${PR}/acting`));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(reads).toEqual([`${PR}/acting`]);
   });
 });
 

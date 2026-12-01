@@ -94,10 +94,10 @@ const courtRank = (verdict: CourtVerdict): number => (verdict.yours ? 3 : SIDE_R
  * deterministic in both directions.
  */
 const courtComparator =
-  (direction: SortDirection, viewer: string | null): Comparator =>
+  (direction: SortDirection, you: readonly string[]): Comparator =>
   (a, b) => {
-    const rankA = courtRank(deriveCourtForRow(a, viewer));
-    const rankB = courtRank(deriveCourtForRow(b, viewer));
+    const rankA = courtRank(deriveCourtForRow(a, you));
+    const rankB = courtRank(deriveCourtForRow(b, you));
     const diff = direction === "desc" ? rankB - rankA : rankA - rankB;
     return diff !== 0 ? diff : byUpdatedDirectional(direction)(a, b);
   };
@@ -174,9 +174,10 @@ export const sortRows = (
   rows: readonly BrowsePrRow[],
   field: SortField,
   direction: SortDirection,
-  viewer: string | null,
+  /** The logins that count as you (`youOf`): the court sort ranks your court first. */
+  you: readonly string[],
 ): BrowsePrRow[] => {
-  if (field === "court") return rows.toSorted(courtComparator(direction, viewer));
+  if (field === "court") return rows.toSorted(courtComparator(direction, you));
   if (field === "checks") return rows.toSorted(checksComparator(direction));
   if (field === "size") return rows.toSorted(sizeComparator(direction));
   const sorted = rows.toSorted(field === "created" ? byCreated : byUpdated);

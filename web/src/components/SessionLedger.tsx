@@ -79,6 +79,7 @@ import {
 import { relativeTime } from "../lib/time.ts";
 import { useListDrag } from "../lib/useListDrag.ts";
 import { useStripViewerLogin } from "../queries.ts";
+import { useYou } from "../queries/auth.ts";
 import { activityQuery } from "../queries/activity.ts";
 import {
   addTabsToGroup,
@@ -1518,7 +1519,10 @@ interface SessionLedgerRowProps {
   payload: PrActivityPayload | undefined;
   tabChecks: PrChecksPayload | undefined;
   mark: LastSeenMark | undefined;
+  /** The strip's login: the tab card's review pill. */
   viewerLogin: string | null | undefined;
+  /** The strip's set (`useYou`): the dot, the "since" line and the tab card's court. */
+  you: readonly string[];
   identity: PrIdentity | undefined;
   position: number | undefined;
   indented: boolean;
@@ -1553,6 +1557,7 @@ const SessionLedgerRow = memo(
     tabChecks,
     mark,
     viewerLogin,
+    you,
     identity,
     position,
     indented,
@@ -1572,9 +1577,9 @@ const SessionLedgerRow = memo(
     onClose,
   }: SessionLedgerRowProps): ReactNode => {
     const key = prTabKey(tab);
-    const act = tabActivity(payload, mark, viewerLogin);
+    const act = tabActivity(payload, mark, you);
     const { kind } = act;
-    const since = sessionSince(payload, mark, viewerLogin);
+    const since = sessionSince(payload, mark, you);
     const checks = isTrackedActivity(payload) ? payload?.checksOverall : undefined;
     const tabTitle = (isTrackedActivity(payload) ? payload?.title : undefined) ?? identity?.title;
     const state = sessionRowState(identity, payload, tabChecks);
@@ -1699,6 +1704,7 @@ const SessionLedgerRow = memo(
                 activity={payload}
                 mark={mark}
                 viewerLogin={viewerLogin ?? null}
+                you={you}
                 active={active}
               />
             }
@@ -1821,6 +1827,7 @@ export const SessionLedger = ({
   const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
   const lastSeen = useUi((state) => state.lastSeen);
   const viewerLogin = useStripViewerLogin(tabs, pr ? prTabKey(pr) : null);
+  const you = useYou(viewerLogin);
   // Read-only view of the activity poll the window already runs for every open tab.
   const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
   const activity = useQuery(activityQueryOpts).data;
@@ -2173,8 +2180,7 @@ export const SessionLedger = ({
           ? group.tabs.reduce(
               (acc, tab) =>
                 acc +
-                tabActivity(activity?.[prTabKey(tab)], lastSeen[prTabKey(tab)], viewerLogin)
-                  .unseenCount,
+                tabActivity(activity?.[prTabKey(tab)], lastSeen[prTabKey(tab)], you).unseenCount,
               0,
             )
           : 0;
@@ -2367,6 +2373,7 @@ export const SessionLedger = ({
                     tabChecks={checksMap[key]}
                     mark={lastSeen[key]}
                     viewerLogin={viewerLogin}
+                    you={you}
                     identity={identities[key]}
                     position={position}
                     indented={inGroup}

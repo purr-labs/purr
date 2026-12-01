@@ -85,7 +85,7 @@ void test("a fresh build and a Refresh mint different snapshotIds; a restore kee
     dir: repoDir,
     owner: { scope, account },
     account,
-    deps: { account, scope, scopeDeps },
+    deps: { youLogins: () => undefined, account, scope, scopeDeps },
   };
 
   const curState = account.state();
@@ -480,7 +480,7 @@ void test("a mutation response's snapshotId is the producing session's: replace 
     dir: repoDir,
     owner: { scope, account },
     account,
-    deps: { account, scope, scopeDeps },
+    deps: { youLogins: () => undefined, account, scope, scopeDeps },
   };
   ledger.attach(sessionA);
 
@@ -501,7 +501,7 @@ void test("a mutation response's snapshotId is the producing session's: replace 
     dir: repoDir,
     owner: { scope, account },
     account,
-    deps: { account, scope, scopeDeps },
+    deps: { youLogins: () => undefined, account, scope, scopeDeps },
   };
 
   // Replace session on ledger before the write's response is answered

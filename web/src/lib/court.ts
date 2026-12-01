@@ -15,6 +15,7 @@ import type {
 
 import { sameLogin } from "./author.ts";
 import { relativeTime } from "./time.ts";
+import { isYou, youOf } from "./you.ts";
 
 export type CourtSide = "author" | "reviewers" | "nobody";
 
@@ -65,17 +66,34 @@ export interface DeriveCourtInput {
    * (outdated included, per §3.2 — GitHub keeps those open too). */
   threads: ReviewThreadPayload[];
   author: string;
-  viewerLogin: string | null;
+  /**
+   * The logins that count as you (`youOf`: every stored identity's while two
+   * or more can act, else the surface's one login). Empty: nobody is you, as
+   * an unknown viewer was.
+   */
+  you?: readonly string[];
+  /**
+   * One login standing for the set of it (`[viewerLogin]`, none for null); read only when `you` is
+   * absent. Kept beside `you` (optional) only because the frozen single-identity guard
+   * (`listsSingleIdentity.test.tsx`) must pass unchanged and calls it this way.
+   */
+  viewerLogin?: string | null;
 }
 
 type Role = "author" | "reviewer" | "observer" | "unknown";
 
-const roleOf = (input: DeriveCourtInput): Role => {
-  if (input.viewerLogin === null) return "unknown";
-  if (sameLogin(input.viewerLogin, input.author)) return "author";
-  if (input.review.reviewers.some((reviewer) => sameLogin(reviewer.login, input.viewerLogin))) {
-    return "reviewer";
-  }
+/**
+ * How the verdict is phrased for you. Reviewer before author: with two
+ * identities, Personal's PR that Work reviews reads as Work's review (the
+ * re-request nudge is the author's, not a reviewer's). With one identity the
+ * author is never among the reviewers (`reviewState.ts`), so this is the old
+ * order. Whose side is yours does not read the role: each side is checked
+ * against the set (`isYours`).
+ */
+const roleOf = (review: ReviewStatePayload, author: string, you: readonly string[]): Role => {
+  if (you.length === 0) return "unknown";
+  if (review.reviewers.some((reviewer) => isYou(reviewer.login, you))) return "reviewer";
+  if (isYou(author, you)) return "author";
   return "observer";
 };
 
@@ -137,34 +155,27 @@ const authorPossessive = (author: string): string => (author ? `${author}'s` : "
 /** §3.4's chip text — the fuller tooltip-headline embellishments ("(author)",
  * "— and carol's", the "Reviewers' court: …" long form) are a documented
  * simplification `CourtIndicator` doesn't carry (see `CourtVerdict`'s doc). */
-const headlineFor = (
-  side: CourtSide,
-  who: string[],
-  role: Role,
-  viewerLogin: string | null,
-  author: string,
-): string => {
-  if (side === "author")
-    return role === "author" ? "your court" : `${authorPossessive(author)} court`;
+const headlineFor = (side: CourtSide, who: string[], yours: boolean, author: string): string => {
   if (side === "nobody") return "";
-  // side === "reviewers"
-  if (viewerLogin !== null && who.some((login) => sameLogin(login, viewerLogin))) {
-    return "your court";
-  }
+  if (yours) return "your court";
+  if (side === "author") return `${authorPossessive(author)} court`;
   if (who.length === 1) return `${who[0]}'s court`;
   return "reviewers' court";
 };
 
+/**
+ * The author side is yours when the author is in the set; the reviewers side
+ * when any login it waits on is. Each side is checked on its own, so a request
+ * to Work is never answered by Personal's review: `who` stays keyed by login.
+ */
 const isYours = (
   side: CourtSide,
-  role: Role,
   who: string[],
-  viewerLogin: string | null,
+  author: string,
+  you: readonly string[],
 ): boolean => {
-  if (side === "author") return role === "author";
-  if (side === "reviewers") {
-    return viewerLogin !== null && who.some((login) => sameLogin(login, viewerLogin));
-  }
+  if (side === "author") return isYou(author, you);
+  if (side === "reviewers") return who.some((login) => isYou(login, you));
   return false;
 };
 
@@ -184,8 +195,9 @@ const withNudge = (why: string, side: CourtSide, role: Role): string =>
  * reviewer is more urgent than a fresh request).
  */
 export const deriveCourt = (input: DeriveCourtInput): CourtVerdict => {
-  const { review, prState, isDraft, lifecycle, threads, author, viewerLogin } = input;
-  const role = roleOf(input);
+  const { review, prState, isDraft, lifecycle, threads, author } = input;
+  const you = input.you ?? youOf(undefined, input.viewerLogin ?? null);
+  const role = roleOf(review, author, you);
   const changes = review.reviewers.filter((reviewer) => reviewer.state === "CHANGES_REQUESTED");
   const approvals = review.reviewers.filter((reviewer) => reviewer.state === "APPROVED");
   const comments = review.reviewers.filter((reviewer) => reviewer.state === "COMMENTED");
@@ -199,14 +211,17 @@ export const deriveCourt = (input: DeriveCourtInput): CourtVerdict => {
     who: string[],
     reason: CourtReason,
     why: string,
-  ): CourtVerdict => ({
-    side,
-    who,
-    reason,
-    why: withNudge(why, side, role),
-    headline: headlineFor(side, who, role, viewerLogin, author),
-    yours: isYours(side, role, who, viewerLogin),
-  });
+  ): CourtVerdict => {
+    const yours = isYours(side, who, author, you);
+    return {
+      side,
+      who,
+      reason,
+      why: withNudge(why, side, role),
+      headline: headlineFor(side, who, yours, author),
+      yours,
+    };
+  };
 
   // R1 — merged.
   if (prState === "MERGED") {

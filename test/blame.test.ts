@@ -401,9 +401,7 @@ const fakeSession = (
     dir,
     owner: { scope, account },
     account,
-    deps: {
-      scope,
-    },
+    deps: { youLogins: () => undefined, scope },
   };
 };
 

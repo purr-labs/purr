@@ -335,7 +335,7 @@ const fakeSession = (
   dir: "/tmp/fake",
   owner: { scope, account },
   account,
-  deps: { scope },
+  deps: { youLogins: () => undefined, scope },
 });
 
 /**
@@ -357,6 +357,7 @@ const fencedManager = (
   gh.respondAlways("viewerViewedState", "!error");
   const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity);
   const bound: BoundDeps = {
+    youLogins: () => undefined,
     account: gh.account,
     github: gh.github,
     viewedSync: dispatch.viewedSync,
@@ -376,7 +377,7 @@ const fencedManager = (
     },
     save ? { save } : undefined,
     testOwners(),
-    { connectivity: gh.connectivity, scope: gh.scope },
+    { youLogins: () => undefined, connectivity: gh.connectivity, scope: gh.scope },
     undefined,
     { stillBound: (_ref, account) => account === binding.account },
   );

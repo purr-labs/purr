@@ -22,6 +22,9 @@ const RESEND_MS = 30_000;
 const keysOf = (tabs: readonly PrRefPayload[]): string[] =>
   [...new Set(tabs.map((t) => canonicalRefKey(t)))].toSorted();
 
+const answerOf = (tab: PrRefPayload): ActingAnswer | undefined =>
+  queryClient.getQueryData<ActingAnswer>(actingKey(tab));
+
 /**
  * The tab identities this window names, or undefined while the window has
  * no choice of identity (always with one identity). The open tabs' cached
@@ -31,30 +34,44 @@ const keysOf = (tabs: readonly PrRefPayload[]): string[] =>
  * has choices and no unanswered notice, by that answer's userId; each tab
  * with no answer, by its `tabActing` entry. Both are read under the tab's
  * own spelling (`prKey`, where `adoptActing` stores them); the body names
- * each tab by its lowercase key, as `prs` does.
+ * each tab by its lowercase key, as `prs` does, and of two tabs with one key
+ * the later one. The gate is decided before any record is built: with one
+ * identity it stays shut, on every send, and nothing more is done.
  */
 export const presenceActingOf = (
   tabs: readonly PrRefPayload[],
   tabActing: Readonly<Record<string, string>>,
 ): Record<string, string> | undefined => {
+  // The gate, over the tabs the record would name: the later tab of each key.
   let answered = false;
-  let gate = false;
+  let chosen = false;
+  const seen = new Set<string>();
+  for (let index = tabs.length - 1; index >= 0; index--) {
+    const tab = tabs[index]!;
+    const key = canonicalRefKey(tab);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const answer = answerOf(tab);
+    answered ||= answer !== undefined;
+    chosen ||= answer !== undefined && answer.choices.length > 0;
+  }
+  const gate = answered
+    ? chosen
+    : (queryClient.getQueryData<AuthPayload>(authKey())?.identities ?? []).filter(
+        (i) => i.status !== "needs-sign-in",
+      ).length >= 2;
+  if (!gate) return undefined;
   const acting: Record<string, string> = {};
   const byKey = new Map(tabs.map((tab) => [canonicalRefKey(tab), tab] as const));
   for (const [key, tab] of [...byKey].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const answer = queryClient.getQueryData<ActingAnswer>(actingKey(tab));
-    const chosen = answer !== undefined && answer.choices.length > 0;
-    answered ||= answer !== undefined;
-    gate ||= chosen;
+    const answer = answerOf(tab);
     const userId =
-      answer === undefined ? tabActing[prKey(tab)] : chosen && !answer.notice && answer.userId;
+      answer === undefined
+        ? tabActing[prKey(tab)]
+        : answer.choices.length > 0 && !answer.notice && answer.userId;
     if (userId) acting[key] = userId;
   }
-  if (!answered) {
-    const identities = queryClient.getQueryData<AuthPayload>(authKey())?.identities ?? [];
-    gate = identities.filter((i) => i.status !== "needs-sign-in").length >= 2;
-  }
-  return gate ? acting : undefined;
+  return acting;
 };
 
 const defaultSend = async (body: PresenceBody): Promise<void> => {

@@ -37,7 +37,7 @@ import { addReviewer, openPr } from "../actions.ts";
 import { useUi } from "../store.ts";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
 import { Toolbar } from "../components/Toolbar.tsx";
-import { PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
+import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import { App, useSessionErrorEscape } from "../App.tsx";
 import { resetReviewDemandForTests } from "../lib/reviewDemand.ts";
 
@@ -387,7 +387,9 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     render(
       <QueryClientProvider client={client}>
         <PrRevisionProvider>
-          <Toolbar />
+          <OpenTabRevisionsProvider>
+            <Toolbar />
+          </OpenTabRevisionsProvider>
         </PrRevisionProvider>
       </QueryClientProvider>,
     );

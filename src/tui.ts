@@ -277,6 +277,8 @@ export const runTui = async ({
     connectivity,
     scope: tuiScope,
     scopeDeps: tuiScopeDeps,
+    // The terminal UI acts as the one signed-in identity: no "you" set.
+    youLogins: () => undefined,
   };
   const session = await review.openSession(target, owners, reviewDeps);
   const [owner = "", repo = ""] = session.repo.toLowerCase().split("/");

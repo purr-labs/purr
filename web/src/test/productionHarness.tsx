@@ -11,7 +11,7 @@ import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
 import { getAccountRevision } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { closeTab, prKey } from "../queries.ts";
-import { PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
+import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { onTabClose } from "../store.ts";
 
@@ -215,7 +215,9 @@ export const createProductionHarness = (clientOverride?: QueryClient): Productio
 
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
-      <PrRevisionProvider>{children}</PrRevisionProvider>
+      <PrRevisionProvider>
+        <OpenTabRevisionsProvider>{children}</OpenTabRevisionsProvider>
+      </PrRevisionProvider>
     </QueryClientProvider>
   );
 

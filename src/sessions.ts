@@ -549,6 +549,8 @@ export interface BoundDeps {
   viewedSync: ViewedSync;
   baseChangeDeps: BaseChangeDeps;
   scopeDeps: ScopeDeps;
+  /** The server's "you" set (`review.ReviewDeps.youLogins`), the same for every identity. */
+  youLogins: review.ReviewDeps["youLogins"];
 }
 
 /**
@@ -590,6 +592,9 @@ export const createOpenFn =
     const givenScopeDeps = bound?.scopeDeps ?? explicitScopeDeps;
     const reviewDeps: review.ReviewDeps = {
       ...explicitReviewDeps,
+      // A build with neither a bound identity nor explicit deps runs without the server: one
+      // identity, so no "you" set. Every server open names its identity (`refuseUnbound`).
+      youLogins: bound?.youLogins ?? explicitReviewDeps?.youLogins ?? (() => undefined),
       ...(github ? { github } : {}),
       ...(explicitConnectivity ? { connectivity: explicitConnectivity } : {}),
       ...(viewedSync ? { viewedSync } : {}),

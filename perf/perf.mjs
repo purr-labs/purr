@@ -226,7 +226,7 @@ const LOCK = path.join(os.tmpdir(), "purr-perf.lock");
  * other's frames past the budgets. Waits while another live process holds the
  * lock; a lock whose holder is gone is taken over. Released on exit.
  */
-const takeMachineLock = async () => {
+export const takeMachineLock = async () => {
   let announced = false;
   for (;;) {
     try {

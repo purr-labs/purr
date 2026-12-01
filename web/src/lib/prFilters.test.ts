@@ -39,7 +39,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
 
 const NOW = Date.parse("2026-09-02T00:00:00Z");
 const ctx = (overrides: Partial<RefinementContext> = {}): RefinementContext => ({
-  viewer: "octo",
+  you: ["octo"],
   now: NOW,
   staleDays: 7,
   ...overrides,
@@ -87,8 +87,15 @@ describe("matchesRefinements", () => {
         { author: "alice", state: "CHANGES_REQUESTED", submittedAt: "2026-08-01T00:00:00Z" },
       ],
     });
-    expect(matchesRefinements(pr, new Set(["waitingOnYou"]), ctx({ viewer: "octo" }))).toBe(true);
-    expect(matchesRefinements(pr, new Set(["waitingOnYou"]), ctx({ viewer: null }))).toBe(false);
+    expect(matchesRefinements(pr, new Set(["waitingOnYou"]), ctx({ you: ["octo"] }))).toBe(true);
+    expect(matchesRefinements(pr, new Set(["waitingOnYou"]), ctx({ you: [] }))).toBe(false);
+  });
+
+  it("waitingOnYou is on when only the second identity is requested", () => {
+    const pr = row({ author: "carol", reviewRequests: [{ login: "hubot", asCodeOwner: false }] });
+    const waiting = new Set(["waitingOnYou"] as const);
+    expect(matchesRefinements(pr, waiting, ctx({ you: ["octo", "hubot"] }))).toBe(true);
+    expect(matchesRefinements(pr, waiting, ctx({ you: ["octo"] }))).toBe(false);
   });
 
   it("stale compares updatedAt against now - staleDays", () => {

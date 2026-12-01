@@ -50,7 +50,7 @@ import {
 } from "./components/SnapshotChangedNotice.tsx";
 import { JumpBar } from "./components/JumpBar.tsx";
 import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
-import { PrRevisionProvider } from "./components/PrRevisionProvider.tsx";
+import { OpenTabRevisionsProvider, PrRevisionProvider } from "./components/PrRevisionProvider.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { MergeOperationsWithoutSession } from "./components/MergeBox.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
@@ -1297,10 +1297,15 @@ export const SessionLoadingView = ({
   );
 };
 
-/** The app, below the one observer of the active PR's revision its PR hooks read. */
+/**
+ * The app, below the one observer of the active PR's revision its PR hooks
+ * read and the one observation of every open tab's revision.
+ */
 export const App = (): ReactNode => (
   <PrRevisionProvider>
-    <AppView />
+    <OpenTabRevisionsProvider>
+      <AppView />
+    </OpenTabRevisionsProvider>
   </PrRevisionProvider>
 );
 

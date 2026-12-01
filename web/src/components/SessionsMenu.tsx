@@ -19,13 +19,11 @@ import { activateCommitTab, openPr } from "../actions.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { sessionTitle, unseenSessionCount } from "../lib/sessionRow.ts";
-import { useStripViewerLogin } from "../queries.ts";
 import { activityQuery } from "../queries/activity.ts";
 import {
   autoGroupNow,
   closeMergedAndClosed,
   openExclusiveModal,
-  prTabKey,
   setSessionsMenuOpen,
   showLanding,
   sortTabs,
@@ -272,8 +270,6 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const activeCommit = useUi((state) => state.activeCommit);
   const lastSeen = useUi((state) => state.lastSeen);
 
-  const activeKey = pr ? prTabKey(pr) : null;
-  const viewerLogin = useStripViewerLogin(tabs, activeKey);
   const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
   const activity = useQuery(activityQueryOpts).data;
 
@@ -289,7 +285,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
     }
   }, [actionsRef]);
 
-  const unseenCount = unseenSessionCount(tabs, activity, lastSeen, viewerLogin);
+  const unseenCount = unseenSessionCount(tabs, activity, lastSeen);
   const triggerAriaLabel =
     unseenCount > 0
       ? `Open pull requests: ${tabs.length} open, ${unseenCount} with new activity`

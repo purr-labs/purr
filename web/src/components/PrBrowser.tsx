@@ -113,6 +113,8 @@ import {
   type BrowseColumnId,
 } from "../lib/browseColumns.ts";
 import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
+import { isYou } from "../lib/you.ts";
+import { useYou } from "../queries/auth.ts";
 import type { CourtVerdict } from "../lib/court.ts";
 import { isSortDirection, type SortDirection } from "../lib/files.ts";
 import { computeBrowseGroupStatusCounts } from "../lib/groupStatus.ts";
@@ -1541,16 +1543,16 @@ const CourtDot = ({
   );
 };
 
-/** A/R/V glyph cluster — author / requested-reviewer / already-reviewed.
+/** A/R/V glyph cluster — author / requested-reviewer / already-reviewed,
+ * each for any of your logins (`you`).
  * `M` (mentioned) is only ever known while the Mentioned filter is active
  * (accepted gap §5), so it is derived from `filter`, not from a row field. */
-const yourRole = (pr: BrowsePrRow, viewer: string | null, filter: PrInvolvement): string => {
-  if (viewer === null) return "";
-  const login = viewer.toLowerCase();
+const yourRole = (pr: BrowsePrRow, you: readonly string[], filter: PrInvolvement): string => {
+  if (you.length === 0) return "";
   const parts: string[] = [];
-  if (pr.author?.toLowerCase() === login) parts.push("A");
-  if (pr.reviewRequests.some((r) => r.login?.toLowerCase() === login)) parts.push("R");
-  if (pr.latestReviews.some((r) => r.author.toLowerCase() === login)) parts.push("V");
+  if (isYou(pr.author, you)) parts.push("A");
+  if (pr.reviewRequests.some((r) => isYou(r.login, you))) parts.push("R");
+  if (pr.latestReviews.some((r) => isYou(r.author, you))) parts.push("V");
   if (filter === "mentions") parts.push("M");
   return parts.join("");
 };
@@ -1972,7 +1974,7 @@ const Row = ({
   pr,
   index,
   activeIndex,
-  viewer,
+  you,
   filter,
   columns,
   compact,
@@ -1993,7 +1995,8 @@ const Row = ({
   pr: BrowsePrRow;
   index: number;
   activeIndex: number;
-  viewer: string | null;
+  /** The logins that count as you (`useYou`), one stable array for every row. */
+  you: readonly string[];
   filter: PrInvolvement;
   /** The visible column set, in order — the SAME list the `<colgroup>` and
    * the `<thead>` are built from, so a row can never hand a cell to the
@@ -2032,8 +2035,8 @@ const Row = ({
   onSelect: (key: string) => void;
   onToggleSelect: (key: string, shiftKey: boolean) => void;
 }): ReactNode => {
-  const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, viewer);
-  const role = yourRole(pr, viewer, filter);
+  const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, you);
+  const role = yourRole(pr, you, filter);
   const tabGroups = useUi((state) => state.tabGroups);
   const key = keyOf(pr);
   const ref = `${pr.owner}/${pr.repo}#${pr.number}`;
@@ -2045,12 +2048,12 @@ const Row = ({
   const rowState = browseRowState(pr);
   const targetBase = !member && !compact ? nonDefaultBaseOf(pr) : null;
   const act = useMemo(
-    () => (isOpenTab && liveActivity ? tabActivity(liveActivity, mark, viewer) : null),
-    [isOpenTab, liveActivity, mark, viewer],
+    () => (isOpenTab && liveActivity ? tabActivity(liveActivity, mark, you) : null),
+    [isOpenTab, liveActivity, mark, you],
   );
   const rowSince = useMemo(
-    () => (isOpenTab && liveActivity ? sessionSince(liveActivity, mark, viewer) : null),
-    [isOpenTab, liveActivity, mark, viewer],
+    () => (isOpenTab && liveActivity ? sessionSince(liveActivity, mark, you) : null),
+    [isOpenTab, liveActivity, mark, you],
   );
 
   // Everything OUTSIDE the label cluster that changes the width available to
@@ -2392,6 +2395,7 @@ export const PrBrowser = (): ReactNode => {
   const boot = useBoot(true).data;
   const currentRepo = boot?.currentRepo ?? null;
   const viewer = boot?.viewer ?? null;
+  const you = useYou(viewer);
   const recents = useRecentPrs();
   const tabs = useUi((state) => state.tabs);
   const tabGroups = useUi((state) => state.tabGroups);
@@ -2796,7 +2800,7 @@ export const PrBrowser = (): ReactNode => {
     () => rankPrs(searchText, candidateRows, () => 0, { scope }),
     [searchText, candidateRows, scope],
   );
-  const refinementCtx: RefinementContext = { viewer, now: Date.now(), staleDays: prefs.staleDays };
+  const refinementCtx: RefinementContext = { you, now: Date.now(), staleDays: prefs.staleDays };
   // F8: `prefs.refinements` PERSISTS across filter switches and relaunches,
   // but "Unresolved"'s own button is only enabled under the Created
   // filter (`unresolvedAvailable` above) — a stale `unresolved: true` from
@@ -2819,11 +2823,11 @@ export const PrBrowser = (): ReactNode => {
       return prefs.review === "any" ? base : base.filter((row) => matchesReview(row, prefs.review));
     },
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- refinementCtx is a fresh object every render; its own fields are the real deps
-    [textFiltered, activeRefinements, viewer, prefs.staleDays, prefs.review],
+    [textFiltered, activeRefinements, you, prefs.staleDays, prefs.review],
   );
   const sorted = useMemo(
-    () => sortRows(refined, prefs.sortField, prefs.sortDirection, viewer),
-    [refined, prefs.sortField, prefs.sortDirection, viewer],
+    () => sortRows(refined, prefs.sortField, prefs.sortDirection, you),
+    [refined, prefs.sortField, prefs.sortDirection, you],
   );
   // Two levels of grouping, nested: the existing repo grouping (a "bucket"
   // per repo, or one implicit bucket covering `sorted` when it's off) and,
@@ -2935,7 +2939,7 @@ export const PrBrowser = (): ReactNode => {
   // verdict for any row that's ALSO an open tab with a session+review
   // payload already cached — see the hook's own doc for why two DIFFERENT
   // verdicts for the same PR on one screen is the bug this closes.
-  const fullFidelityVerdicts = useOpenTabCourtVerdicts(tabs, viewer);
+  const fullFidelityVerdicts = useOpenTabCourtVerdicts(tabs, you);
 
   const scopeLabelText = scopeLabel(scope);
   const filterLabel = INVOLVEMENT_BUTTONS.find((button) => button.id === prefs.filter)?.label ?? "";
@@ -3110,7 +3114,7 @@ export const PrBrowser = (): ReactNode => {
         pr={pr}
         index={index}
         activeIndex={activeIndex}
-        viewer={viewer}
+        you={you}
         filter={prefs.filter}
         member={member}
         columns={columns}
@@ -3689,7 +3693,7 @@ export const PrBrowser = (): ReactNode => {
 
         {REFINEMENTS.map((refinement) => {
           const disabled =
-            (refinement.id === "waitingOnYou" && viewer === null) ||
+            (refinement.id === "waitingOnYou" && you.length === 0) ||
             (refinement.id === "unresolved" && !unresolvedAvailable);
           const reason =
             refinement.id === "unresolved" && !unresolvedAvailable

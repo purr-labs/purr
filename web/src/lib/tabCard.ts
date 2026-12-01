@@ -87,8 +87,12 @@ export interface TabCardInputs {
   checksAt?: number;
   /** From the active tab's session, else the first cached session that has
    * one, else null — computed strip-wide by the caller (see `PrTabs.tsx`),
-   * never re-derived here. */
+   * never re-derived here. The review pill's "you": it stays on one
+   * identity's login, since one identity cannot answer for another. */
   viewerLogin: string | null;
+  /** The logins that count as you (`youOf` of `viewerLogin`), computed
+   * strip-wide by the caller: the court and the activity dot read the set. */
+  you: readonly string[];
   /** The active tab never shows the staleness footer (§2.4) — its queries
    * are live. */
   active: boolean;
@@ -281,7 +285,7 @@ const courtOf = (
   state: PrGithubState | undefined,
   isDraft: boolean,
   author: string,
-  viewerLogin: string | null,
+  you: readonly string[],
 ): string | undefined => {
   if (!source || !review || state === undefined) return undefined;
   const verdict = deriveCourt({
@@ -291,7 +295,7 @@ const courtOf = (
     lifecycle: source.lifecycle,
     threads: review.threads,
     author,
-    viewerLogin,
+    you,
   });
   return verdict.side === "nobody" ? undefined : verdict.headline;
 };
@@ -429,6 +433,7 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
     checks,
     checksAt,
     viewerLogin,
+    you,
     active,
     now,
   } = inputs;
@@ -478,7 +483,7 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
   const { tooltipLines, tooltipMore } = tabActivity(
     activity,
     mark,
-    viewerLogin,
+    you,
     now,
     CARD_MAX_UNSEEN_LINES,
   );
@@ -504,7 +509,7 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
       : undefined,
     size,
     verdict: verdictOf(reviewSource, viewerLogin),
-    court: courtOf(reviewSource, review, state, isDraft, author ?? "", viewerLogin),
+    court: courtOf(reviewSource, review, state, isDraft, author ?? "", you),
     checks: checksLine(rollup, activity),
     threads: threadsLine(review),
     activity: activityLine(state, reviewSource, activity, pick("updatedAt"), now, identity?.stack),

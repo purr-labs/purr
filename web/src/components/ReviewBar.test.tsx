@@ -9,6 +9,7 @@ import {
   expectMutationCount,
   fixtureRef,
   getSeededReview,
+  makeAuth,
   makeComment,
   makeReview,
   makeSession,
@@ -18,6 +19,7 @@ import {
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
+import { authKey } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
@@ -857,6 +859,25 @@ describe("ReviewBar", () => {
         false,
       );
       expect(screen.getByRole("button", { name: "Comment" }).hasAttribute("disabled")).toBe(false);
+    });
+
+    it("the self-review block still uses the tab's own login only", () => {
+      // Characterization (spec §4: court counts every identity, write guards
+      // do not). The author is another of your identities; the tab acts as
+      // work, so GitHub accepts work's approval and nothing is blocked.
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(authKey(), makeAuth({ login: "octocat", you: ["octocat", "work"] }));
+      const session = makeSession({
+        viewerLogin: "work",
+        pr: { ...makeSession().pr, author: "octocat" },
+      });
+      renderWithData(<ReviewBar />, { session, review: pendingReview(), client });
+      expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(false);
+      expect(screen.getByRole("button", { name: "Request changes" }).hasAttribute("disabled")).toBe(
+        false,
+      );
     });
 
     it("keeps all review events enabled when viewer is null (offline)", () => {

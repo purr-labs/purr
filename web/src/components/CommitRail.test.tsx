@@ -464,6 +464,43 @@ describe("CommitRail since-my-review entry", () => {
     expect(row!.querySelector("[data-commit-badge]")?.textContent).toBe("1/2");
   });
 
+  /** The since row's tooltip, opened by keyboard focus (the row is a focus target). */
+  const sinceTooltip = (container: HTMLElement): string => {
+    fireEvent.focus(sinceRow(container)!);
+    return screen.getByRole("tooltip").textContent ?? "";
+  };
+
+  it("CommitRail: the since tooltip names @octocat when lastReview.by is octocat", () => {
+    const { container } = renderWithData(<CommitRail />, {
+      session: sinceSession(
+        makeLastReview({ reviewedOid: "aaaa11", reviewedShort: "aaaa11", by: "octocat" }),
+        sinceView,
+      ),
+    });
+    expect(sinceTooltip(container)).toMatch(
+      /^Your last review, as @octocat, \(commented\) was submitted /,
+    );
+  });
+
+  it("the since tooltip names a `by` that is no longer one of your identities, as sent", () => {
+    // A removed identity's review persists until the next lookup: no set is
+    // consulted, so it still reads "as @gone".
+    const { container } = renderWithData(<CommitRail />, {
+      session: sinceSession(
+        makeLastReview({ reviewedOid: "aaaa11", reviewedShort: "aaaa11", by: "gone" }),
+        sinceView,
+      ),
+    });
+    expect(sinceTooltip(container)).toMatch(/^Your last review, as @gone, \(/);
+  });
+
+  it("the since tooltip is unchanged when the review is the tab's own", () => {
+    const { container } = renderWithData(<CommitRail />, {
+      session: sinceSession(undefined, sinceView),
+    });
+    expect(sinceTooltip(container)).toMatch(/^Your last review \(commented\) was submitted /);
+  });
+
   it("highlights every commit after the reviewed one while it is the scope", () => {
     resetUi({ scope: "since:aaaa11" });
     const { container } = renderWithData(<CommitRail />, {

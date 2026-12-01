@@ -5,7 +5,7 @@ import { render, type RenderResult } from "@testing-library/react";
 import { LucideProvider } from "lucide-react";
 import { expect, vi } from "vitest";
 import { queryClient } from "../queryClient.ts";
-import { PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
+import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import type {
   AuthPayload,
   CheckAnnotationsPayload,
@@ -1121,9 +1121,11 @@ export const renderWithData = (
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>
       <PrRevisionProvider>
-        <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
-          {children}
-        </LucideProvider>
+        <OpenTabRevisionsProvider>
+          <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
+            {children}
+          </LucideProvider>
+        </OpenTabRevisionsProvider>
       </PrRevisionProvider>
     </QueryClientProvider>
   );

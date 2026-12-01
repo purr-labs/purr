@@ -36,7 +36,7 @@ const olderReviewsSession = (t: import("node:test").TestContext) => {
   session.reviewCommitsBefore = "cursor-1";
 
   const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
-  session.deps = { github: gh.github, connectivity: gh.connectivity };
+  session.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
   gh.respondWhen(
     "reviews(last:100,before:",
     OLDER_REVIEWS_RESPONSE(
@@ -106,7 +106,7 @@ void test("a second request for another missing oid, once paging has already com
   session.reviewCommitsBefore = null;
 
   const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
-  session.deps = { github: gh.github, connectivity: gh.connectivity };
+  session.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
 
   await ensureScopesForRequest(
     session,
@@ -143,7 +143,7 @@ void test("ensureScopesForRequest never pages older reviews while offline", asyn
   session.reviewCommitsBefore = "cursor-1";
 
   const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
-  session.deps = { github: gh.github, connectivity: gh.connectivity };
+  session.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
 
   await ensureScopesForRequest(
     session,
@@ -165,7 +165,7 @@ void test("two concurrent requests missing the same oid share one paging run: on
   session.reviewCommitsBefore = "cursor-1";
 
   const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
-  session.deps = { github: gh.github, connectivity: gh.connectivity };
+  session.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
   gh.respondWhen(
     "reviews(last:100,before:",
     OLDER_REVIEWS_RESPONSE(
@@ -202,7 +202,7 @@ void test("two concurrent requests missing DIFFERENT oids on different older pag
   session.reviewCommitsBefore = "cursor-1";
 
   const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
-  session.deps = { github: gh.github, connectivity: gh.connectivity };
+  session.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
   gh.respondWhen(
     "reviews(last:100,before:",
     OLDER_REVIEWS_RESPONSE([{ submittedAt: "2026-08-01T00:00:00Z", commit: { oid: oidA } }], {

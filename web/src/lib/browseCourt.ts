@@ -229,26 +229,26 @@ const toLifecycle = (pr: CourtInputs): PrLifecyclePayload => ({
   closedAt: pr.closedAt,
 });
 
-const toDeriveCourtInput = (pr: CourtInputs, viewerLogin: string | null): DeriveCourtInput => ({
+const toDeriveCourtInput = (pr: CourtInputs, you: readonly string[]): DeriveCourtInput => ({
   review: toReviewState(pr),
   prState: pr.state,
   isDraft: pr.isDraft,
   lifecycle: toLifecycle(pr),
   threads: [],
   author: pr.author ?? "",
-  viewerLogin,
+  you,
 });
 
 /**
  * `deriveCourt`, fed the best-effort input a dashboard row can support (see
- * the module doc for the three accepted gaps). `viewerLogin: null` (no
- * signed-in viewer) needs no special case: `deriveCourt`'s own `isYours`
- * only ever returns true for a non-null login match, so `verdict.yours` is
- * always false — the court is still shown (whose turn, objectively), it
- * simply never highlights as "yours".
+ * the module doc for the three accepted gaps). `you` is the set of logins
+ * that count as yours (`youOf`). An empty set (no signed-in viewer) needs no
+ * special case: `deriveCourt`'s own `isYours` only ever returns true for a
+ * login in the set, so `verdict.yours` is always false — the court is still
+ * shown (whose turn, objectively), it simply never highlights as "yours".
  */
-export const deriveCourtForRow = (pr: CourtInputs, viewerLogin: string | null): CourtVerdict =>
-  deriveCourt(toDeriveCourtInput(pr, viewerLogin));
+export const deriveCourtForRow = (pr: CourtInputs, you: readonly string[]): CourtVerdict =>
+  deriveCourt(toDeriveCourtInput(pr, you));
 
 /**
  * The four-way "what does GitHub's OWN `reviewDecision` field say" purr's

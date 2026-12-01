@@ -554,6 +554,7 @@ void test("the file is rewritten under the new principal only after refreshViewe
   t.after(() => testScope.dispose());
 
   const outcome = await refreshViewerState(ref, entry, {
+    youLogins: () => undefined,
     account: accountUser2,
     connectivity: defaultConnectivity,
     github: gh.github,
@@ -671,6 +672,7 @@ void test("a viewer refresh whose read began before an own write's re-read does 
   };
 
   const outcome = await refreshViewerState(ref, entry, {
+    youLogins: () => undefined,
     account: accountUser2,
     connectivity: defaultConnectivity,
     github: gh.github,
@@ -731,6 +733,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
     });
 
     const outcome = await refreshViewerState(ref, entry, {
+      youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
       github: gh.github,
@@ -778,6 +781,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       timeline: [],
     };
     const outcome = await refreshViewerState(ref, entry, {
+      youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
       github: gh.github,
@@ -825,6 +829,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       timeline: [],
     };
     const outcome = await refreshViewerState(ref, entry, {
+      youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
       github: gh.github,
@@ -901,6 +906,7 @@ void test("found last review + failing payload read -> outcome 'failed', viewerS
 
   let payloadRead = false;
   const outcome = await refreshViewerState(ref, entry, {
+    youLogins: () => undefined,
     account,
     connectivity: defaultConnectivity,
     github: gh.github,
@@ -997,6 +1003,7 @@ void test("refreshViewerState: a generation change between the reads and the pub
   };
 
   const refreshPromise = refreshViewerState(ref, entry, {
+    youLogins: () => undefined,
     account,
     connectivity: defaultConnectivity,
     github: gh.github,
@@ -1079,6 +1086,7 @@ void test("switch during the viewer read -> 'stale', no unhandled rejection", as
   // Start refresh through triggerViewerRefresh (background flight)
   triggerViewerRefresh(ref, entry, account, (r, e) =>
     refreshViewerState(r, e, {
+      youLogins: () => undefined,
       account,
       connectivity: defaultConnectivity,
       github: gh.github,
@@ -1131,6 +1139,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
     ghControl.github.viewedStates = async () => ({ "file.txt": "VIEWED" });
 
     await review.importViewedStates(sessionControl, {
+      youLogins: () => undefined,
       github: ghControl.github,
       connectivity: defaultConnectivity,
       account,
@@ -1163,6 +1172,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
     };
 
     const importPromise = review.importViewedStates(sessionGuarded, {
+      youLogins: () => undefined,
       github: ghGuarded.github,
       connectivity: defaultConnectivity,
       account,
@@ -1827,7 +1837,10 @@ void test("attachLastReview in flight across a different-user switch publishes n
     undefined,
     undefined,
     undefined,
-    { lookup: true, reviewDeps: { github: gh.github, connectivity: gh.connectivity } },
+    {
+      lookup: true,
+      reviewDeps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    },
   );
 
   // Switch user to bob while lookup is in flight
@@ -1898,6 +1911,7 @@ void test("M1: an open blocked in warmMergeCommits drops viewer state and sets v
     },
     undefined,
     {
+      youLogins: () => undefined,
       github: gh.github,
       connectivity: gh.connectivity,
       warmMergeCommits: async () => {
@@ -2926,7 +2940,7 @@ void test("pageOlderReviews: generation fence discards older commits if account 
 
   const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
   session.account = gh.account;
-  session.deps = { github: gh.github, connectivity: gh.connectivity };
+  session.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
 
   gh.respondWhen(
     "reviews(last:100,before:",
@@ -3163,7 +3177,10 @@ void test("review: last-review publisher rechecks account after ledger gate", as
     undefined,
     undefined,
     undefined,
-    { lookup: true, reviewDeps: { github: gh.github, connectivity: gh.connectivity } },
+    {
+      lookup: true,
+      reviewDeps: { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
+    },
   );
   await waiting.promise;
   await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
@@ -3204,7 +3221,7 @@ void test("Refresh provenance: switch while merge warming is pending drops viewe
       },
     },
     testOwners(),
-    { github: gh.github, connectivity: gh.connectivity },
+    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
   );
   await manager.open(ref);
   building = true;
@@ -3249,7 +3266,7 @@ void test("Refresh provenance: switch while swap waits at ledger gate drops view
       },
     },
     testOwners(),
-    { github: gh.github, connectivity: gh.connectivity },
+    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
   );
 
   const initialEntry = await manager.open(ref);
@@ -3369,7 +3386,7 @@ const crossingHarness = async (t: TestContext) => {
         ),
     },
     testOwners(),
-    { github: gh.github, connectivity: gh.connectivity },
+    { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity },
   );
   const hold = () => {
     held = { entered: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() };

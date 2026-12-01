@@ -3548,7 +3548,7 @@ const reconcileOnce = async (
   if (cached && !refreshed) return moved.length > 0;
   const rebuilt = await review.lastReviewPayloadFor(
     session,
-    { oid: last.reviewedOid, submittedAt: last.submittedAt, state: last.state },
+    review.viewerReviewOf(last),
     last.baseChanged,
     deps,
   );
@@ -3899,6 +3899,8 @@ export interface RefreshViewerStateDeps {
   github: GitHub;
   baseChangeDeps?: BaseChangeDeps;
   scopeDeps?: ScopeDeps;
+  /** The server's "you" set, as every `ReviewDeps` carries it. */
+  youLogins: review.ReviewDeps["youLogins"];
   serverDisposerScope?: DisposerScope;
   useSessionCache?: boolean;
   sessionCacheDeps?: SessionCacheDeps;
@@ -3929,6 +3931,7 @@ export const refreshViewerState = async (
       baseChangeDeps: deps.baseChangeDeps,
       scopeDeps: deps.scopeDeps,
       scope: deps.serverDisposerScope,
+      youLogins: deps.youLogins,
     });
     if (lastReviewResult.kind === "failed") {
       return failureOutcome();
@@ -4018,6 +4021,7 @@ export const refreshViewerState = async (
         scopeDeps: deps.scopeDeps,
         account: deps.account,
         scope: deps.serverDisposerScope,
+        youLogins: deps.youLogins,
       });
     } catch {
       // Best effort
@@ -4158,6 +4162,14 @@ export const startServer = async ({
   const identityReach = (): IdentityReachStore => (openedIdentityReach ??= openIdentityReach());
   /** Two or more stored identities can act: the gate before any reach work (spec §12). */
   const multiIdentity = (): boolean => actingCandidates(identities).length >= 2;
+  /**
+   * `AuthPayload.you`'s value, and every `ReviewDeps`' `youLogins` (spec §4, "you" means all
+   * your identities): every stored identity's login, in stored order, while `multiIdentity()`;
+   * else undefined, so one identity reads and answers exactly as before. Read at each use: a
+   * changed identity set takes effect at a PR's next last-review read.
+   */
+  const youLogins = (): string[] | undefined =>
+    multiIdentity() ? account.identities().map((identity) => identity.login) : undefined;
   /** The login `userId` is stored with; null when it is not stored. */
   const storedLoginOf = (userId: string | null): string | null =>
     account.identities().find((stored) => stored.userId === userId)?.login ?? null;
@@ -4382,6 +4394,7 @@ export const startServer = async ({
       viewedSync: ctxDispatch.viewedSync,
       baseChangeDeps: ctxDispatch.baseChangeDeps,
       scopeDeps: ctxScopeDeps,
+      youLogins,
     };
   };
   const mergesInFlight = dispatch.mergesInFlight;
@@ -5290,7 +5303,7 @@ export const startServer = async ({
     owners,
     // Every open and rebuild names its identity's deps (`boundDepsOf`), resolved once by
     // its caller; these are the parts every identity shares.
-    { connectivity, scope: serverDisposerScope },
+    { connectivity, scope: serverDisposerScope, youLogins },
     (ref, session, stillCurrent, refillChecks) =>
       onBackgroundRebuild?.(ref, session, stillCurrent, refillChecks),
     // A session is installed only while its identity still serves the PR.
@@ -5315,6 +5328,7 @@ export const startServer = async ({
       github: ctx.github,
       baseChangeDeps: ctxDispatch.baseChangeDeps,
       scopeDeps: ctxScopeDeps,
+      youLogins,
       serverDisposerScope,
       useSessionCache,
       sessions,
@@ -5686,6 +5700,7 @@ export const startServer = async ({
           baseChangeDeps: served.baseChangeDeps,
           scopeDeps: servedScopeDeps,
           scope: serverDisposerScope,
+          youLogins,
         },
         stillCurrent,
       );
@@ -8136,6 +8151,8 @@ export const startServer = async ({
       _op,
       req,
       gh,
+      _lease,
+      opts,
     ): Promise<SubmitResult> => {
       const { session } = entry;
       requireOnline();
@@ -8150,8 +8167,14 @@ export const startServer = async ({
       if (blocked !== null) {
         // If session.viewerLogin was carried from an earlier lookup, re-check
         // live viewer login in case of `gh auth switch` before refusing with 400.
+        // As the session's own identity: the default's cached login for the default's
+        // session, a pinned identity's own (`gh` is its GitHub) for a session bound to it,
+        // so the default's login is never written into another identity's session.
         try {
-          const liveViewer = await viewerLogin();
+          const liveViewer =
+            opts?.served === undefined || opts.served.kind === "default"
+              ? await viewerLogin()
+              : await gh!.getViewerLogin();
           if (liveViewer !== null && liveViewer !== viewer) {
             await publishOn(session, () => {
               session.viewerLogin = liveViewer;
@@ -8429,6 +8452,7 @@ export const startServer = async ({
             connectivity,
             viewedSync: served.viewedSync,
             baseChangeDeps: served.baseChangeDeps,
+            youLogins,
           },
           { waitForConfirmation: true },
         ),
@@ -9185,8 +9209,14 @@ export const startServer = async ({
     };
   };
 
-  /** What every auth route answers: the accounts' payload, with reach's SAML warnings. */
-  const authAnswer = (): AuthPayload => withNeedsAuthorising(authAnswerOfAccounts());
+  /** With two or more identities that can act, the "you" set (spec §4); else unchanged. */
+  const withYou = (payload: AuthPayload): AuthPayload => {
+    const you = youLogins();
+    return you === undefined ? payload : { ...payload, you };
+  };
+
+  /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
+  const authAnswer = (): AuthPayload => withYou(withNeedsAuthorising(authAnswerOfAccounts()));
 
   /**
    * What identity a browse page's rows belong to (spec §8.1 step 3): the default's `userId`

@@ -67,9 +67,10 @@ export const isStaleDays = (value: number): value is StaleDays =>
   STALE_DAY_OPTIONS.some((option) => option === value);
 
 export interface RefinementContext {
-  /** Login, or null when `gh` is unauthed/unreachable — `waitingOnYou` (via
-   * `deriveCourtForRow`) then never matches, rather than throwing. */
-  viewer: string | null;
+  /** The logins that count as you (`youOf`); empty when `gh` is
+   * unauthed/unreachable — `waitingOnYou` (via `deriveCourtForRow`) then
+   * never matches, rather than throwing. */
+  you: readonly string[];
   now: number;
   staleDays: StaleDays;
 }
@@ -82,7 +83,7 @@ export interface RefinementContext {
 // degrades to "no actual reviews" via its OWN `latestReviews.length === 0`
 // check regardless of whatever `reviewDecision` says.
 const PREDICATES: Record<RefinementId, (pr: BrowsePrRow, ctx: RefinementContext) => boolean> = {
-  waitingOnYou: (pr, ctx) => deriveCourtForRow(pr, ctx.viewer).yours,
+  waitingOnYou: (pr, ctx) => deriveCourtForRow(pr, ctx.you).yours,
   draft: (pr) => pr.isDraft,
   stale: (pr, ctx) => ctx.now - Date.parse(pr.updatedAt) > ctx.staleDays * 86_400_000,
   readyToMerge: (pr) => pr.readyToMerge === true,

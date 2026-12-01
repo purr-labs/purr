@@ -24,7 +24,7 @@ describe("deriveCourtForRow", () => {
   it("is never 'yours' with no signed-in viewer, regardless of the row", () => {
     const verdict = deriveCourtForRow(
       { ...BASE, reviewRequests: [{ login: "octo", asCodeOwner: false }] },
-      null,
+      [],
     );
     expect(verdict.yours).toBe(false);
   });
@@ -32,7 +32,7 @@ describe("deriveCourtForRow", () => {
   it("maps a merged row to R1 (side: nobody) using the lifecycle fields", () => {
     const verdict = deriveCourtForRow(
       { ...BASE, state: "MERGED", mergedAt: "2026-09-01T00:00:00Z", mergedByLogin: "reviewer1" },
-      "octo",
+      ["octo"],
     );
     expect(verdict.side).toBe("nobody");
     expect(verdict.reason).toBe("merged");
@@ -48,7 +48,7 @@ describe("deriveCourtForRow", () => {
         mergedByLogin: "carol",
         baseRefName: "main",
       },
-      "octo",
+      ["octo"],
     );
     expect(verdict.why).toContain("Merged by carol into main");
     expect(verdict.why).not.toContain("  "); // no double space from an empty `into`
@@ -57,7 +57,7 @@ describe("deriveCourtForRow", () => {
   it("falls back to a named placeholder, never an empty string, when baseRefName is unset", () => {
     const verdict = deriveCourtForRow(
       { ...BASE, state: "MERGED", mergedAt: "2026-09-01T00:00:00Z", baseRefName: "" },
-      "octo",
+      ["octo"],
     );
     expect(verdict.why).toContain("into the base branch");
     expect(verdict.why).not.toContain("into  ");
@@ -68,7 +68,7 @@ describe("deriveCourtForRow", () => {
       ...BASE,
       reviewRequests: [{ team: "core", asCodeOwner: false }],
     };
-    const verdict = deriveCourtForRow(pr, "octo");
+    const verdict = deriveCourtForRow(pr, ["octo"]);
     expect(verdict.reason).toBe("requested");
     expect(verdict.side).toBe("reviewers");
   });
@@ -80,21 +80,21 @@ describe("deriveCourtForRow", () => {
     };
     // Even a viewer literally named "core" (an edge case, not a real team
     // member) must not accidentally match the synthetic "team:core" token.
-    expect(deriveCourtForRow(pr, "core").yours).toBe(false);
-    expect(deriveCourtForRow(pr, "octo").yours).toBe(false);
+    expect(deriveCourtForRow(pr, ["core"]).yours).toBe(false);
+    expect(deriveCourtForRow(pr, ["octo"]).yours).toBe(false);
   });
 
   it("maps a closed (not merged) row to R2", () => {
     const verdict = deriveCourtForRow(
       { ...BASE, state: "CLOSED", closedAt: "2026-09-01T00:00:00Z" },
-      "octo",
+      ["octo"],
     );
     expect(verdict.side).toBe("nobody");
     expect(verdict.reason).toBe("closed");
   });
 
   it("maps a draft to R3, author's court, never yours-as-reviewer", () => {
-    const verdict = deriveCourtForRow({ ...BASE, isDraft: true }, "someone-else");
+    const verdict = deriveCourtForRow({ ...BASE, isDraft: true }, ["someone-else"]);
     expect(verdict.side).toBe("author");
     expect(verdict.reason).toBe("draft");
     expect(verdict.yours).toBe(false);
@@ -108,7 +108,7 @@ describe("deriveCourtForRow", () => {
       ],
       lastCommitAt: null, // no push since — NOT stale
     };
-    const verdict = deriveCourtForRow(pr, "octo");
+    const verdict = deriveCourtForRow(pr, ["octo"]);
     expect(verdict.reason).toBe("changes_requested");
     expect(verdict.side).toBe("author");
     expect(verdict.yours).toBe(true);
@@ -123,7 +123,7 @@ describe("deriveCourtForRow", () => {
       ],
       lastCommitAt: "2026-08-05T00:00:00Z", // pushed AFTER the review — stale
     };
-    const verdict = deriveCourtForRow(pr, "octo");
+    const verdict = deriveCourtForRow(pr, ["octo"]);
     expect(verdict.reason).toBe("rereview_after_push");
     expect(verdict.side).toBe("reviewers");
     expect(verdict.who).toEqual(["alice"]);
@@ -134,11 +134,11 @@ describe("deriveCourtForRow", () => {
       ...BASE,
       reviewRequests: [{ login: "alice", asCodeOwner: false }],
     };
-    const verdict = deriveCourtForRow(pr, "alice");
+    const verdict = deriveCourtForRow(pr, ["alice"]);
     expect(verdict.reason).toBe("requested");
     expect(verdict.side).toBe("reviewers");
     expect(verdict.yours).toBe(true);
-    expect(deriveCourtForRow(pr, "octo").yours).toBe(false);
+    expect(deriveCourtForRow(pr, ["octo"]).yours).toBe(false);
   });
 
   it("a fresh re-request after a prior review still reads as REQUESTED (R7), not the stale review", () => {
@@ -148,7 +148,7 @@ describe("deriveCourtForRow", () => {
       latestReviews: [{ author: "alice", state: "APPROVED", submittedAt: "2026-08-01T00:00:00Z" }],
       lastCommitAt: "2026-08-05T00:00:00Z",
     };
-    const verdict = deriveCourtForRow(pr, "alice");
+    const verdict = deriveCourtForRow(pr, ["alice"]);
     expect(verdict.reason).toBe("requested");
   });
 
@@ -158,7 +158,7 @@ describe("deriveCourtForRow", () => {
       latestReviews: [{ author: "alice", state: "APPROVED", submittedAt: "2026-08-01T00:00:00Z" }],
       lastCommitAt: null,
     };
-    const verdict = deriveCourtForRow(pr, "octo");
+    const verdict = deriveCourtForRow(pr, ["octo"]);
     expect(verdict.reason).toBe("approved");
     expect(verdict.side).toBe("author");
   });
@@ -169,12 +169,12 @@ describe("deriveCourtForRow", () => {
       latestReviews: [{ author: "alice", state: "APPROVED", submittedAt: "2026-08-01T00:00:00Z" }],
       lastCommitAt: "2026-08-05T00:00:00Z",
     };
-    const verdict = deriveCourtForRow(pr, "octo");
+    const verdict = deriveCourtForRow(pr, ["octo"]);
     expect(verdict.reason).toBe("approved_stale");
   });
 
   it("no reviewers requested and none have reviewed is R11", () => {
-    const verdict = deriveCourtForRow(BASE, "octo");
+    const verdict = deriveCourtForRow(BASE, ["octo"]);
     expect(verdict.reason).toBe("no_reviewers");
     expect(verdict.side).toBe("author");
   });
@@ -188,8 +188,8 @@ describe("deriveCourtForRow", () => {
       ...BASE,
       latestReviews: [{ author: "alice", state: "APPROVED", submittedAt: "2026-08-01T00:00:00Z" }],
     };
-    expect(deriveCourtForRow(pr, "octo").reason).not.toBe("threads_await_author");
-    expect(deriveCourtForRow(pr, "octo").reason).not.toBe("threads_await_reviewers");
+    expect(deriveCourtForRow(pr, ["octo"]).reason).not.toBe("threads_await_author");
+    expect(deriveCourtForRow(pr, ["octo"]).reason).not.toBe("threads_await_reviewers");
   });
 
   it("a DISMISSED review never wins the `latest` slot over a live reviewer (F18)", () => {
@@ -205,7 +205,7 @@ describe("deriveCourtForRow", () => {
       ],
       lastCommitAt: "2026-08-05T00:00:00Z", // after alice's review, before bob's dismissal
     };
-    const verdict = deriveCourtForRow(pr, "octo");
+    const verdict = deriveCourtForRow(pr, ["octo"]);
     // R10b ("pushed_after_comments") — alice's COMMENTED review is what
     // `latest` resolves to, and it's stale (the push landed after it). If
     // bob's DISMISSED review had won `latest` instead (it's the NEWER
@@ -222,7 +222,7 @@ describe("deriveCourtForRow", () => {
       ...BASE,
       latestReviews: [{ author: "alice", state: "DISMISSED", submittedAt: "2026-08-01T00:00:00Z" }],
     };
-    const verdict = deriveCourtForRow(pr, "octo");
+    const verdict = deriveCourtForRow(pr, ["octo"]);
     expect(verdict.reason).toBe("dismissed");
   });
 });

@@ -66,7 +66,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners, revie
     owners ?? testOwners(),
     typeof reviewDeps === "function"
       ? (ref) => ({ scope, ...reviewDeps(ref) })
-      : { scope, ...reviewDeps },
+      : { scope, youLogins: () => undefined, ...reviewDeps },
   );
 };
 
@@ -150,7 +150,7 @@ const fakeSession = (
     dir: root,
     owner: { scope, account },
     account,
-    deps: { scope },
+    deps: { youLogins: () => undefined, scope },
   };
 };
 
@@ -163,12 +163,15 @@ const sessionDeps = (gh: FakeGitHub) => ({
     account: gh.account,
     scope: gh.scope,
   }),
+  youLogins: () => undefined,
 });
 
 interface WireReviewNode {
   state: string;
   submittedAt: string | null;
   viewerDidAuthor: boolean;
+  /** Absent on older fixtures; null for a deleted user. */
+  author?: { login: string } | null;
   commit: { oid: string } | null;
 }
 
@@ -644,6 +647,146 @@ void test("a full page holding the viewer's usable review makes no second call",
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([...nodes, reviewNode()]));
   assert.equal((await gh.github.viewerLastReview("octo/purr", 7)).review?.oid, "f".repeat(40));
   assert.equal(gh.requests().filter((r) => r.endpoint === "graphql").length, 1);
+});
+
+/* ------------------------------- "you" means all your identities (spec §4) */
+
+const queriesOf = (gh: FakeGitHub): string[] =>
+  gh
+    .requests()
+    .filter((r) => r.endpoint === "graphql")
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    .map((r) => (r.body as { query?: string }).query ?? "");
+
+const loginVariableOf = (r: { body?: unknown }): unknown =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  (r.body as { variables?: Record<string, unknown> })?.variables?.login;
+
+void test("both review queries name each review's author", async (t) => {
+  const gh = fakeGitHub(t);
+  const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others));
+  gh.respondWhen("author:$login", ownReviews([]));
+  await gh.github.viewerLastReview("octo/purr", 7);
+  const queries = queriesOf(gh);
+  assert.equal(queries.length, 2);
+  for (const query of queries) assert.match(query, /viewerDidAuthor author\{login\} commit\{oid\}/);
+});
+
+void test("another of your logins' newer review is the baseline, naming it as by", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([
+      reviewNode({ commit: { oid: "1".repeat(40) }, submittedAt: "2026-08-01T00:00:00Z" }),
+      reviewNode({
+        viewerDidAuthor: false,
+        author: { login: "Hubot" },
+        commit: { oid: "2".repeat(40) },
+        state: "APPROVED",
+      }),
+    ]),
+  );
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7, ["hubot"]);
+  assert.deepEqual(lookup.review, {
+    oid: "2".repeat(40),
+    submittedAt: "2026-08-31T10:00:00Z",
+    state: "APPROVED",
+    by: "Hubot",
+  });
+  assert.equal(queriesOf(gh).length, 1, "the same page answers for every login");
+});
+
+void test("the viewer's own newer review wins and names no by, even when the set lists the viewer", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([
+      reviewNode({
+        viewerDidAuthor: false,
+        author: { login: "hubot" },
+        commit: { oid: "2".repeat(40) },
+        submittedAt: "2026-08-01T00:00:00Z",
+      }),
+      reviewNode({ author: { login: "octocat" }, commit: { oid: "1".repeat(40) } }),
+    ]),
+  );
+  const { review } = await gh.github.viewerLastReview("octo/purr", 7, ["OCTOCAT", "hubot"]);
+  assert.deepEqual(review, {
+    oid: "1".repeat(40),
+    submittedAt: "2026-08-31T10:00:00Z",
+    state: "COMMENTED",
+  });
+});
+
+void test("a review by a login outside the set, or with no author, is not yours", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([
+      reviewNode({ commit: { oid: "1".repeat(40) }, submittedAt: "2026-08-01T00:00:00Z" }),
+      reviewNode({ viewerDidAuthor: false, author: { login: "ghost" } }),
+      reviewNode({ viewerDidAuthor: false, author: null }),
+      reviewNode({ viewerDidAuthor: false }),
+    ]),
+  );
+  const { review } = await gh.github.viewerLastReview("octo/purr", 7, ["hubot"]);
+  assert.equal(review?.oid, "1".repeat(40));
+  assert.equal(review?.by, undefined);
+});
+
+void test("a full page with none of yours asks by author once per login, the viewer first", async (t) => {
+  const gh = fakeGitHub(t);
+  const others = Array.from({ length: 100 }, () =>
+    reviewNode({ viewerDidAuthor: false, author: { login: "ghost" } }),
+  );
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others));
+  gh.respondAlways("author:$login", (request) =>
+    loginVariableOf(request) === "hubot"
+      ? ownReviews([
+          reviewNode({
+            viewerDidAuthor: false,
+            author: { login: "hubot" },
+            commit: { oid: "5".repeat(40) },
+          }),
+        ])
+      : ownReviews([
+          reviewNode({ commit: { oid: "4".repeat(40) }, submittedAt: "2026-08-01T00:00:00Z" }),
+        ]),
+  );
+  const { review } = await gh.github.viewerLastReview("octo/purr", 7, ["hubot"]);
+  assert.equal(review?.oid, "5".repeat(40));
+  assert.equal(review?.by, "hubot");
+  const asked = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.deepEqual(asked.slice(1).map(loginVariableOf), ["octocat", "hubot"]);
+});
+
+void test("a failed by-author read of another login keeps the pages that did arrive", async (t) => {
+  const gh = fakeGitHub(t);
+  const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others));
+  gh.respondAlways("author:$login", (request) =>
+    loginVariableOf(request) === "hubot"
+      ? "!error"
+      : ownReviews([reviewNode({ commit: { oid: "4".repeat(40) } })]),
+  );
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7, ["hubot"]);
+  assert.equal(lookup.login, "octocat");
+  assert.equal(lookup.review?.oid, "4".repeat(40));
+});
+
+void test("a failed by-author read of the viewer's own keeps no review, whatever another login has", async (t) => {
+  const gh = fakeGitHub(t);
+  const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others));
+  gh.respondAlways("author:$login", (request) =>
+    loginVariableOf(request) === "hubot"
+      ? ownReviews([reviewNode({ commit: { oid: "4".repeat(40) } })])
+      : "!error",
+  );
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7, ["hubot"]);
+  assert.equal(lookup.login, "octocat");
+  assert.equal(lookup.review, null);
 });
 
 void test("viewerLastReview makes no second call when the page is not full", async (t) => {

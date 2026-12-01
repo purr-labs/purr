@@ -14,6 +14,8 @@ import {
   makeThread,
 } from "../test/fixtures.tsx";
 import { reviewPillPartLabel } from "./reviewPill.ts";
+import { sessionSince } from "./sessionRow.ts";
+import { youOf } from "./you.ts";
 import {
   buildTabCard,
   truncateBranchHead,
@@ -42,9 +44,11 @@ const emptyActivity: PrActivityPayload = {
   events: [],
 };
 
+// One identity unless a test says otherwise: the set is the strip login's.
 const baseInputs = (overrides: Partial<TabCardInputs> = {}): TabCardInputs => ({
   ref: fixtureRef,
   viewerLogin: null,
+  you: youOf(undefined, overrides.viewerLogin ?? null),
   active: false,
   now: NOW,
   ...overrides,
@@ -874,5 +878,51 @@ describe("buildTabCard — stack chip", () => {
       baseInputs({ identity: { title: "x", asOf: "2026-09-02T10:00:00Z" } }),
     );
     expect(model.stack).toBeUndefined();
+  });
+});
+
+describe("buildTabCard — you as every identity (spec §4)", () => {
+  it("tab cards and session rows: a background tab bound to hubot is judged against the set; its review pill uses the strip login", () => {
+    // The strip's login is octocat's (the active tab's session); this tab's
+    // review was requested from hubot, another of your identities.
+    const session = makeSession({
+      viewerLogin: "hubot",
+      pr: {
+        ...makeSession().pr,
+        author: "alice",
+        review: makeReviewState({
+          decision: "requested",
+          awaiting: ["hubot"],
+          reviewers: [makeReviewer({ login: "hubot", state: "REQUESTED" })],
+        }),
+      },
+    });
+    const SEEN_BEFORE = {
+      seenAt: "2026-09-02T00:00:00Z",
+      updatedAt: "2026-09-02T10:00:00Z",
+      headOid: "aaa",
+    };
+    const requested = activityPayload({
+      events: [{ type: "review_requested", at: "2026-09-02T11:00:00Z", login: "hubot" }],
+    });
+    const model = buildTabCard(
+      baseInputs({
+        session,
+        sessionAt: NOW - 1000,
+        review: makeReview(),
+        reviewAt: NOW - 1000,
+        viewerLogin: "octocat",
+        you: ["octocat", "hubot"],
+        activity: requested,
+      }),
+    );
+    expect(model.court).toBe("your court");
+    // One identity cannot answer for another: the pill names hubot, not "you".
+    expect(verdictText(model)).toContain("hubot");
+    expect(verdictText(model)).not.toContain("you");
+    // The session row's dot and "since" line read the same set.
+    expect(sessionSince(requested, SEEN_BEFORE, ["octocat", "hubot"])?.kind).toBe(
+      "review-requested",
+    );
   });
 });

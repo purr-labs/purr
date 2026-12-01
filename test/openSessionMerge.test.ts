@@ -90,6 +90,7 @@ void test("openSession resolves merge commits, so a PR that merged its base list
   t.after(() => process.chdir(cwd));
 
   const session = await openSession("1", testOwners(), {
+    youLogins: () => undefined,
     github: gh.github,
     connectivity: gh.connectivity,
   });
@@ -156,6 +157,7 @@ void test("openSession on a GHES host scopes the ledger and state files to the G
   t.after(() => process.chdir(cwd));
 
   const session = await openSession("1", testOwners(), {
+    youLogins: () => undefined,
     github: gh.github,
     connectivity: gh.connectivity,
   });

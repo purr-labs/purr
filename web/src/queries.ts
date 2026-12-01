@@ -2,6 +2,7 @@ import {
   type ActingAnswer,
   holdsViewerAnswer,
   removeResetMutations,
+  rereadActingWhere,
   usePrRevisions,
 } from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
@@ -626,13 +627,7 @@ export const handleAccountRevisionChange = async (): Promise<void> => {
   // PR whose answer could not be read (a signed-out default answers 401).
   // Before any wait, so a second quick change cannot skip it; a re-read in
   // flight is joined, never cancelled (requests are waiting on it).
-  void queryClient.invalidateQueries(
-    {
-      predicate: (query) => keyArea(query.queryKey) === "acting" && ownsKey(query.queryKey),
-      refetchType: "all",
-    },
-    { cancelRefetch: false },
-  );
+  void rereadActingWhere((query) => ownsKey(query.queryKey));
   await queryClient.cancelQueries({ predicate: (query) => obsoleteHashes.has(query.queryHash) });
   if (getAccountRevision() !== revision) return;
   queryClient.removeQueries({ predicate: (query) => obsoleteHashes.has(query.queryHash) });
@@ -805,7 +800,8 @@ export const useStripViewerLogin = (
  */
 export const useOpenTabCourtVerdicts = (
   refs: readonly PrRefPayload[],
-  viewerLogin: string | null,
+  /** The logins that count as you (`useYou`): the same stable array across renders. */
+  you: readonly string[],
 ): ReadonlyMap<string, CourtVerdict> => {
   const account = usePrRevisions(refs);
   const sessionQueries = useMemo(
@@ -833,7 +829,7 @@ export const useOpenTabCourtVerdicts = (
           lifecycle: session.pr.lifecycle,
           threads: review.threads,
           author: session.pr.author ?? "",
-          viewerLogin,
+          you,
         }),
       );
     });
@@ -841,5 +837,5 @@ export const useOpenTabCourtVerdicts = (
     // `sessions`/`reviews` are fresh arrays every render; their own data is
     // what matters, same convention as `useLineMaps` above.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [refs, viewerLogin, dataSignature(sessions), dataSignature(reviews)]);
+  }, [refs, you, dataSignature(sessions), dataSignature(reviews)]);
 };

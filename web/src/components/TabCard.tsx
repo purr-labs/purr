@@ -145,7 +145,10 @@ export interface TabCardProps {
   tab: PrRefPayload;
   activity?: PrActivityPayload;
   mark?: LastSeenMark;
+  /** The strip's login (`useStripViewerLogin`): the review pill's "you". */
   viewerLogin: string | null;
+  /** The strip's set (`useYou` of `viewerLogin`): the court and the activity dot. */
+  you: readonly string[];
   active: boolean;
 }
 
@@ -158,7 +161,14 @@ export interface TabCardProps {
  * component only does the (cache-only) reads and renders its lines,
  * dropping any slot the model left `undefined`.
  */
-export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardProps): ReactNode => {
+export const TabCard = ({
+  tab,
+  activity,
+  mark,
+  viewerLogin,
+  you,
+  active,
+}: TabCardProps): ReactNode => {
   const progressMode = useUi((state) => state.progressMode);
   // The tab's persisted identity snapshot — the one source that exists for a
   // RESTORED tab with no session and no live activity, and the reason this card
@@ -200,6 +210,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
     checks,
     checksAt: checksRead.dataUpdatedAt,
     viewerLogin,
+    you,
     active,
     now: Date.now(),
   });

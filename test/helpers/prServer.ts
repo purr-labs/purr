@@ -145,11 +145,7 @@ export const sessionFor = (root: string, oids: string[], state: ReviewState): Se
     dir: root,
     owner: { scope, account },
     account,
-    deps: {
-      account,
-      scope,
-      scopeDeps,
-    },
+    deps: { youLogins: () => undefined, account, scope, scopeDeps },
   };
   session.ledger.replace(session);
   return session;

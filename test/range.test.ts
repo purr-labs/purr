@@ -98,9 +98,7 @@ const fakeSession = (
     dir: root,
     owner: { scope, account },
     account,
-    deps: {
-      scope,
-    },
+    deps: { youLogins: () => undefined, scope },
   };
 };
 
