@@ -1,0 +1,12 @@
+/
+  Link: </llms.txt>; rel="alternate"; type="text/markdown", </llms-full.txt>; rel="describedby"; type="text/markdown"
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/llms.txt
+  Content-Type: text/markdown; charset=utf-8
+
+/llms-full.txt
+  Content-Type: text/markdown; charset=utf-8

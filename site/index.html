@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>purr · Code review, the way it should be</title>
+    <meta
+      name="description"
+      content="A desktop client built for fast pull request review. Commit-by-commit diffs, move detection, symbol-aware navigation, dependency insights, and a unified review inbox."
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://purr-labs.com/" />
+    <link rel="alternate" type="text/markdown" href="/llms.txt" title="LLM summary" />
+    <link
+      rel="describedby"
+      type="text/markdown"
+      href="/llms-full.txt"
+      title="Complete machine-readable reference"
+    />
+    <meta name="theme-color" content="#131720" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="purr" />
+    <meta property="og:title" content="purr · Code review, the way it should be" />
+    <meta
+      property="og:description"
+      content="A desktop client built for fast pull request review. Commit-by-commit review, move detection, symbol navigation, a unified review inbox, review state that holds across pushes and more."
+    />
+    <meta property="og:url" content="https://purr-labs.com/" />
+    <meta property="og:image" content="https://purr-labs.com/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="purr desktop code review client built for fast pull request review"
+    />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="purr · Code review, the way it should be" />
+    <meta
+      name="twitter:description"
+      content="A desktop client built for fast pull request review. Commit-by-commit review, move detection, symbol navigation, a unified review inbox, review state that holds across pushes and more."
+    />
+    <meta name="twitter:image" content="https://purr-labs.com/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="purr desktop code review client built for fast pull request review"
+    />
+
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "purr",
+            "url": "https://purr-labs.com/",
+            "description": "Fast desktop code review client for pull requests on macOS, Linux, and Windows."
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "purr",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "macOS, Linux, Windows",
+            "softwareVersion": "0.2.1",
+            "url": "https://purr-labs.com/",
+            "image": "https://purr-labs.com/icon.png",
+            "downloadUrl": "https://releases.purr-labs.com/install.sh",
+            "description": "A fast desktop code review client for pull requests built for review speed, with 60/120fps diffs, commit-by-commit review, blob-keyed reviewed state, moved-code detection, and symbol navigation.",
+            "featureList": [
+              "60/120fps rendering on 200-file, 30,000-line diffs",
+              "Blob-keyed reviewed state that holds across pushes and rebases",
+              "Commit-by-commit and full-PR split or unified diff views",
+              "Move detection with side-by-side inline diffs and formatting-only hunk flags",
+              "Symbol-aware diffs with jump to definition, find uses, value flow tracing, and symbol expansion",
+              "Unified review inbox for unresolved threads and persistent drafts",
+              "Dependency and lockfile insights with package changes and publish dates",
+              "Multiple accounts, multi-PR tabs, stacked PRs, rendered Markdown/SVG/image diffs, and direct GitHub sync"
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Does my team need to switch to purr?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. purr runs locally on your machine against your repositories. It syncs comments, pending reviews, and Viewed checkboxes directly back to GitHub."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How does Since my review handle rebases?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Reviewed state is keyed by git blob, not commit SHA. purr replays your last reviewed state onto the current base so rebases and base merges do not re-flag untouched files."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What does the install command put on my machine?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "It installs the desktop app and the purr CLI (including purr tui, status, and sync) without admin rights. Releases are ed25519-signed and verified before installation."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do I sign in?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Sign in through your browser or reuse an authenticated gh CLI session."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("purr-site-theme");
+          if (saved === "light" || saved === "dark") {
+            document.documentElement.setAttribute("data-theme", saved);
+          } else {
+            var isLight =
+              window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+            document.documentElement.setAttribute("data-theme", isLight ? "light" : "dark");
+          }
+        } catch {}
+      })();
+    </script>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#top" aria-label="purr home">
+          <img class="brand-icon" src="/icon.png" alt="" width="24" height="24" />
+          <span>purr</span>
+          <span class="brand-version tabular" id="brand-version">v0.2.1</span>
+        </a>
+        <nav class="nav" aria-label="Primary">
+          <a class="nav-link hide-sm" href="#how">How it works</a>
+          <a class="nav-link hide-sm" href="#faq">FAQ</a>
+          <a class="nav-link" href="#install">Install</a>
+          <a
+            class="nav-link"
+            href="https://github.com/purr-labs/purr"
+            target="_blank"
+            rel="noopener noreferrer"
+            >GitHub</a
+          >
+          <button
+            type="button"
+            class="theme-btn"
+            id="theme-toggle"
+            aria-label="Switch color theme"
+            title="Switch color theme"
+          >
+            <svg
+              class="icon-sun"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4"></circle>
+              <path
+                d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"
+              ></path>
+            </svg>
+            <svg
+              class="icon-moon"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="container hero" id="top">
+        <div class="hero-mark">
+          <img src="/icon.png" alt="purr app icon" width="64" height="64" />
+        </div>
+        <h1>Code review, the way it should be.</h1>
+        <p class="hero-sub">
+          A desktop client built for fast pull request review. Commit-by-commit review, move
+          detection, symbol navigation, a unified review inbox, review state that holds across
+          pushes and more.
+        </p>
+
+        <div class="dock" id="install">
+          <div class="dock-head">
+            <div class="segmented" role="group" aria-label="Operating system">
+              <button
+                type="button"
+                class="seg-btn"
+                id="tab-unix"
+                aria-pressed="true"
+                data-os="unix"
+              >
+                macOS &amp; Linux
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                id="tab-windows"
+                aria-pressed="false"
+                data-os="windows"
+              >
+                Windows (PowerShell)
+              </button>
+            </div>
+            <span class="platform-pill">Desktop app &amp; CLI · ed25519 signed</span>
+          </div>
+
+          <div class="cmd-row">
+            <div class="cmd-wrap">
+              <pre
+                class="cmd-code"
+              ><span class="cmd-prompt" id="cmd-prompt">$</span><code id="install-command">curl -fsSL https://releases.purr-labs.com/install.sh | sh</code></pre>
+            </div>
+            <button type="button" class="copy-btn" id="copy-btn">
+              <svg
+                class="icon-copy"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <svg
+                class="icon-check"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="20 6 9 17 4 12"></polyline>
+              </svg>
+              <span id="copy-label">Copy command</span>
+            </button>
+          </div>
+
+          <div class="dock-foot">
+            <div class="dock-meta" id="dock-meta">
+              <span>Works with GitHub</span>
+              <span>No team migration</span>
+              <span>Uses <code>gh</code> or browser sign-in</span>
+            </div>
+            <span
+              class="copy-status tabular"
+              id="copy-status"
+              role="status"
+              aria-live="polite"
+            ></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="container proof-section" aria-label="Interactive diff preview">
+        <div class="proof-frame" id="proof-frame" data-os="unix">
+          <div class="proof-toolbar">
+            <div class="proof-left">
+              <div class="window-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <div class="proof-pr">
+                <span class="pr-state">Open</span>
+                <span class="pr-repo tabular">faux-org/demo#1358</span>
+                <span class="pr-title">Refactor scope resolution</span>
+              </div>
+            </div>
+            <div class="proof-right">
+              <span class="progress-pill tabular" id="demo-progress">22 / 24 reviewed</span>
+              <span class="proof-hint">Click a scope or commit</span>
+              <div class="window-controls-win" aria-hidden="true">
+                <svg
+                  width="10"
+                  height="10"
+                  viewBox="0 0 10 10"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.1"
+                >
+                  <line x1="1" y1="5.5" x2="9" y2="5.5"></line>
+                </svg>
+                <svg
+                  width="10"
+                  height="10"
+                  viewBox="0 0 10 10"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.1"
+                >
+                  <rect x="1.5" y="1.5" width="7" height="7" rx="0.5"></rect>
+                </svg>
+                <svg
+                  width="10"
+                  height="10"
+                  viewBox="0 0 10 10"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.1"
+                >
+                  <line x1="1.8" y1="1.8" x2="8.2" y2="8.2"></line>
+                  <line x1="8.2" y1="1.8" x2="1.8" y2="8.2"></line>
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <div class="workbench">
+            <aside class="rail" aria-label="Scopes and commits">
+              <div>
+                <div class="rail-group-title">Scopes</div>
+                <div class="rail-list" id="scope-list">
+                  <button type="button" class="rail-item" aria-current="true">
+                    <span class="rail-item-main"
+                      ><span class="rail-label">Since my review</span></span
+                    >
+                    <span class="rail-count tabular">2 left</span>
+                  </button>
+                  <button type="button" class="rail-item" aria-current="false">
+                    <span class="rail-item-main"><span class="rail-label">Moved blocks</span></span>
+                    <span class="rail-count tabular done">2 matched</span>
+                  </button>
+                  <button type="button" class="rail-item" aria-current="false">
+                    <span class="rail-item-main"><span class="rail-label">All changes</span></span>
+                    <span class="rail-count tabular">22/24</span>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div class="rail-group-title">Commits</div>
+                <div class="rail-list" id="commit-list">
+                  <button type="button" class="rail-item" aria-current="false">
+                    <span class="rail-item-main"
+                      ><span class="rail-sha">8f2a1c0</span
+                      ><span class="rail-label">feat: blob cache</span></span
+                    >
+                    <span class="rail-count tabular done">reviewed</span>
+                  </button>
+                  <button type="button" class="rail-item" aria-current="false">
+                    <span class="rail-item-main"
+                      ><span class="rail-sha">3d9e4b1</span
+                      ><span class="rail-label">fix: rebase replay</span></span
+                    >
+                    <span class="rail-count tabular done">reviewed</span>
+                  </button>
+                  <button type="button" class="rail-item" aria-current="false">
+                    <span class="rail-item-main"
+                      ><span class="rail-sha">a10c9e2</span
+                      ><span class="rail-label">fix: pin scope rev</span></span
+                    >
+                    <span class="rail-count tabular">2 left</span>
+                  </button>
+                </div>
+              </div>
+            </aside>
+
+            <div class="diff-pane">
+              <div class="file-header">
+                <span class="file-path" id="demo-file">src/scope.ts</span>
+                <button
+                  type="button"
+                  class="reviewed-btn"
+                  id="demo-reviewed"
+                  data-reviewed="false"
+                  aria-pressed="false"
+                >
+                  <span class="check-box" aria-hidden="true">
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <polyline points="2 6.5 4.8 9.2 10 3"></polyline>
+                    </svg>
+                  </span>
+                  <span id="demo-reviewed-label">Mark reviewed</span>
+                </button>
+              </div>
+              <div class="hunk-header" id="demo-hunk">
+                @@ -12,6 +12,8 @@ export function resolveScope(id: string, head: Oid)
+              </div>
+              <div class="diff-lines" id="demo-lines">
+                <div class="diff-row">
+                  <span class="ln tabular">12</span><span class="ln tabular">12</span
+                  ><span class="code-cell"
+                    ><span class="hl-kw">export function</span>
+                    <span class="hl-fn">resolveScope</span>(id: <span class="hl-type">string</span>,
+                    head: <span class="hl-type">Oid</span>) {</span
+                  >
+                </div>
+                <div class="diff-row">
+                  <span class="ln tabular">13</span><span class="ln tabular">13</span
+                  ><span class="code-cell">
+                    <span class="hl-kw">const</span> parsed =
+                    <span class="hl-fn">parseScope</span>(id);</span
+                  >
+                </div>
+                <div class="diff-row del">
+                  <span class="ln tabular">14</span><span class="ln tabular"></span
+                  ><span class="code-cell"
+                    >- <span class="hl-kw">return</span> { id, rev:
+                    <mark class="emph-del">parsed.ref</mark> };</span
+                  >
+                </div>
+                <div class="diff-row add">
+                  <span class="ln tabular"></span><span class="ln tabular">14</span
+                  ><span class="code-cell"
+                    >+ <span class="hl-kw">const</span> pinned =
+                    <span class="hl-fn">pinRevision</span>(parsed, head);</span
+                  >
+                </div>
+                <div class="diff-row add">
+                  <span class="ln tabular"></span><span class="ln tabular">15</span
+                  ><span class="code-cell"
+                    >+ <span class="hl-kw">return</span> { id, rev:
+                    <mark class="emph-add">pinned</mark>, blob:
+                    <span class="hl-fn">blobAt</span>(pinned) };</span
+                  >
+                </div>
+                <div class="diff-row">
+                  <span class="ln tabular">15</span><span class="ln tabular">16</span
+                  ><span class="code-cell">}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="proof-caption">
+            <span id="demo-explanation"
+              >After a new push, 22 untouched files stay reviewed and only 2 reopen. Click "Mark
+              reviewed" to try it.</span
+            >
+            <span class="caption-meta tabular">60/120fps on 30,000-line diffs</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="container section" id="how">
+        <div class="section-head">
+          <h2>How purr speeds up code review.</h2>
+          <p>
+            Everything that drags down pull request review in the browser, engineered out of your
+            way.
+          </p>
+        </div>
+
+        <ul class="how-list">
+          <li class="how-item">
+            <span class="how-dot" aria-hidden="true"></span>
+            <div class="how-body">
+              <h3>60/120fps on 200-file diffs</h3>
+              <p>
+                Local bare-clone caching and windowed rendering keep 30,000-line PRs as responsive
+                as your editor.
+              </p>
+            </div>
+          </li>
+          <li class="how-item">
+            <span class="how-dot" aria-hidden="true"></span>
+            <div class="how-body">
+              <h3>Robust review state across pushes</h3>
+              <p>
+                Mark files, hunks, or individual lines reviewed. Untouched blobs stay checked across
+                pushes and rebases, and <strong>Since my review</strong> isolates only what changed.
+              </p>
+            </div>
+          </li>
+          <li class="how-item">
+            <span class="how-dot" aria-hidden="true"></span>
+            <div class="how-body">
+              <h3>Commit-by-commit or full PR</h3>
+              <p>
+                Walk a multi-commit branch one commit at a time or read all changes in split or
+                unified view with zero scroll drift.
+              </p>
+            </div>
+          </li>
+          <li class="how-item">
+            <span class="how-dot" aria-hidden="true"></span>
+            <div class="how-body">
+              <h3>Move detection &amp; formatting noise</h3>
+              <p>
+                Relocated blocks and whole symbols pair side by side with inline diffs, and
+                formatting-only hunks are flagged automatically.
+              </p>
+            </div>
+          </li>
+          <li class="how-item">
+            <span class="how-dot" aria-hidden="true"></span>
+            <div class="how-body">
+              <h3>Symbol-aware diffs</h3>
+              <p>
+                Jump to definition, find uses, trace value flow, expand any hunk to its full symbol,
+                and view local git blame without leaving the diff.
+              </p>
+            </div>
+          </li>
+          <li class="how-item">
+            <span class="how-dot" aria-hidden="true"></span>
+            <div class="how-body">
+              <h3>Unified review inbox</h3>
+              <p>
+                Work through unresolved threads and unsent drafts as a fast keyboard queue
+                (<kbd>i</kbd>, <kbd>n</kbd>/<kbd>p</kbd>, <kbd>⌘↵</kbd>), with changes-since context
+                on force-pushed threads.
+              </p>
+            </div>
+          </li>
+          <li class="how-item">
+            <span class="how-dot" aria-hidden="true"></span>
+            <div class="how-body">
+              <h3>Dependency &amp; lockfile insights</h3>
+              <p>
+                Surfaces package upgrades, additions, and publish dates so you do not have to review
+                raw lockfiles by hand.
+              </p>
+            </div>
+          </li>
+          <li class="how-item">
+            <span class="how-dot" aria-hidden="true"></span>
+            <div class="how-body">
+              <h3>Built like a real desktop app</h3>
+              <p>
+                Multiple accounts, multi-PR tabs, stacked PRs, rendered Markdown/SVG/image diffs,
+                Command Palette (<kbd>⌘K</kbd>), and direct GitHub sync.
+              </p>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="container section" id="faq">
+        <div class="section-head">
+          <h2>Common questions.</h2>
+        </div>
+
+        <dl class="faq-grid">
+          <div class="faq-item">
+            <dt>Does my team need to switch to purr?</dt>
+            <dd>
+              No. purr runs locally on your machine against your repositories. It syncs comments,
+              pending reviews, and Viewed checkboxes directly back to GitHub.
+            </dd>
+          </div>
+          <div class="faq-item">
+            <dt>How does "Since my review" handle rebases?</dt>
+            <dd>
+              Reviewed state is keyed by git blob, not commit SHA. purr replays your last reviewed
+              state onto the current base so rebases and base merges do not re-flag untouched files.
+            </dd>
+          </div>
+          <div class="faq-item">
+            <dt>What does the install command put on my machine?</dt>
+            <dd>
+              It installs the desktop app and the <code>purr</code> CLI (including
+              <code>purr tui</code>, <code>status</code>, and <code>sync</code>) without admin
+              rights. Releases are ed25519-signed and verified before installation.
+            </dd>
+          </div>
+          <div class="faq-item">
+            <dt>How do I sign in?</dt>
+            <dd>
+              Sign in through your browser or reuse an authenticated <code>gh</code> CLI session.
+            </dd>
+          </div>
+        </dl>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span class="footer-brand">
+          <img class="footer-icon" src="/icon.png" alt="" width="18" height="18" />
+          <span>code review go purr</span>
+        </span>
+        <div class="footer-links">
+          <a href="https://github.com/purr-labs/purr" target="_blank" rel="noopener noreferrer"
+            >GitHub</a
+          >
+          <a
+            href="https://github.com/purr-labs/purr/blob/main/PRIVACY.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Privacy</a
+          >
+          <a
+            href="https://github.com/purr-labs/purr/blob/main/EULA.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Terms</a
+          >
+          <a
+            href="https://github.com/purr-labs/purr/blob/main/README.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Documentation</a
+          >
+        </div>
+      </div>
+    </footer>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

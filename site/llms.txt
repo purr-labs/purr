@@ -1,0 +1,31 @@
+# purr
+
+> purr is a fast desktop code review client and CLI for pull requests, built for macOS, Linux, and Windows. Free to use (including at work) and source-available, it renders 200-file, 30,000-line diffs at 60/120fps, keeps blob-keyed reviewed state across pushes and rebases, detects moved code side by side, and syncs directly with GitHub.
+
+## Install
+
+- macOS & Linux: `curl -fsSL https://releases.purr-labs.com/install.sh | sh`
+- Windows (PowerShell): `irm https://releases.purr-labs.com/install.ps1 | iex`
+
+No admin rights required. Releases are signed with ed25519 (`SHA256SUMS.sig`) and verified before installation.
+
+## Core Capabilities
+
+- **60/120fps on 200-file diffs:** Local bare-clone caching and windowed rendering keep 30,000-line pull requests responsive.
+- **Robust review state across pushes:** File, hunk, and line-level reviewed state keyed by git blob OID. Untouched blobs stay checked across pushes and rebases; *Since my review* replays your last reviewed state onto the current base.
+- **Commit-by-commit or full PR:** Walk a multi-commit branch one commit at a time or read the full diff in split or unified view with zero scroll drift.
+- **Move detection & formatting noise:** Relocated blocks and whole symbols pair side by side with inline diffs; formatting-only hunks are flagged automatically.
+- **Symbol-aware diffs:** Jump to definition, find uses, trace value flow, expand any hunk to its full symbol, and view local git blame without leaving the diff.
+- **Unified review inbox:** Work through unresolved threads and persistent drafts as a keyboard queue (`i`, `n`/`p`, `⌘↵`), with changes-since context on force-pushed threads.
+- **Dependency & lockfile insights:** Surfaces package upgrades, additions, and publish dates instead of raw lockfile noise.
+- **Built like a real desktop app:** Multiple accounts (merged PR dashboard and automatic per-tab identity routing), multi-PR tabs, stacked PRs, rendered Markdown/SVG/image diffs, Command Palette (`⌘K`), and direct GitHub sync.
+
+## Resources
+
+- [Homepage](https://purr-labs.com/)
+- [Full Machine-Readable Reference](https://purr-labs.com/llms-full.txt)
+- [Documentation (README)](https://github.com/purr-labs/purr/blob/main/README.md)
+- [Terms (EULA)](https://github.com/purr-labs/purr/blob/main/EULA.md)
+- [Source License](https://github.com/purr-labs/purr/blob/main/LICENSE.md)
+- [Privacy Policy](https://github.com/purr-labs/purr/blob/main/PRIVACY.md)
+- [Source & Releases](https://github.com/purr-labs/purr)

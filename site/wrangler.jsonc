@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "purr-site",
+  "compatibility_date": "2026-11-21",
+  "routes": [
+    {
+      "pattern": "purr-labs.com",
+      "custom_domain": true,
+    },
+  ],
+  "assets": {
+    "directory": ".",
+  },
+}

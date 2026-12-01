@@ -1,0 +1,64 @@
+# purr · Complete Reference
+
+Last updated: 2026-12-01
+Website: https://purr-labs.com/
+Version: 0.2.1
+Platforms: macOS (Apple silicon), Linux (x64), Windows (x64)
+Supported git hosts: GitHub
+Licensing: Official distributions are free to use (including at work) under the EULA (PURR-LABS LTD). Source code is source-available (not open source) under PolyForm Strict License 1.0.0.
+
+## Overview
+
+purr is a fast desktop code review client and CLI built for code review speed. It runs locally on your machine against your repositories so you can review large pull requests at editor speed without changing how your team works.
+
+## How purr Speeds Up Code Review
+
+1. **60/120fps on 200-file diffs:** Repos are cached locally as bare clones under `$XDG_CACHE_HOME/purr/repos/` (`~/.cache/purr/repos/`). Windowed rendering and CSS containment keep 30,000-line diffs smooth.
+2. **Robust review state across pushes:** Mark files, directories, hunks, or individual lines as reviewed. State is keyed by git blob OID, so untouched blobs remain reviewed after later pushes, renames, or rebases. "Since my review" replays your last reviewed state onto the current base so base merges do not re-flag untouched code.
+3. **Commit-by-commit or full PR:** Walk a multi-commit pull request one commit at a time or inspect all changes in split or unified view with zero scroll drift across context, wrap, and whitespace toggles.
+4. **Move detection & formatting noise:** Move detection pairs relocated blocks and whole symbols side by side with inline diffs so refactors do not look like hundreds of deleted and added lines. Hunks that only reformat code are flagged automatically.
+5. **Symbol-aware diffs:** Tree-sitter powered jump to definition, find uses, diff-native value flow tracing, expand any hunk to its full symbol, changed-symbol breadcrumbs, and instant offline local git blame and line history.
+6. **Unified review inbox:** Work through unresolved threads and persistent unsent drafts as a fast keyboard queue (`i`, `n`/`p`, `⌘↵`), with "Changes since" context on force-pushed outdated threads and a two-step gated merge box (`m`).
+7. **Dependency & lockfile insights:** Surfaces package upgrades, additions, and publish dates so you do not have to inspect raw lockfiles by hand.
+8. **Built like a real desktop app:** Multiple accounts (personal + work with merged PR dashboard and automatic per-tab identity routing), multi-PR tabs, stacked PRs (`StackMap` and stacked merge), rendered Markdown, SVG, and image diffs, inline color swatches, Command Palette (`⌘K` / `⇧⌘P`), universal Undo (`u`), and direct GitHub sync.
+
+## Installation
+
+### macOS & Linux
+```sh
+curl -fsSL https://releases.purr-labs.com/install.sh | sh
+```
+- macOS (Apple silicon): installs `~/Applications/purr.app` and `~/.local/bin/purr`
+- Linux (x64): installs `~/.local/share/purr/purr.AppImage` (requires `fuse3`) and `~/.local/bin/purr`
+
+### Windows (PowerShell)
+```powershell
+irm https://releases.purr-labs.com/install.ps1 | iex
+```
+- Windows (x64): per-user NSIS installer under `%LOCALAPPDATA%\purr` and `bin\purr.cmd` added to user `PATH`
+
+### Verification & Security
+- No admin rights required on any OS.
+- Every release on `https://releases.purr-labs.com` signs `SHA256SUMS` with ed25519 (`SHA256SUMS.sig`).
+- The install script verifies the signature using `ssh-keygen` (OpenSSH 8.1+) against the public key embedded in the installer before installing anything.
+- Pin a specific version with `PURR_VERSION=0.2.1`.
+
+## CLI Commands
+
+- `purr` — Open the browser/desktop UI (auto-opens the current branch's PR or the PR finder)
+- `purr <number|url|owner/repo#N>` — Open a specific pull request
+- `purr tui <pr>` — Terminal UI
+- `purr status <pr>` — Show reviewed status at head
+- `purr sync <pr>` — Sync reviewed state to GitHub's native Viewed checkboxes
+- `purr list` — List open PRs and saved review sessions
+- `purr gc` — Reclaim idle auto-clones from the local cache
+
+## Authentication, Licensing & Privacy
+
+- Sign in with one or more GitHub accounts through your browser, reuse an authenticated `gh` CLI session, or use a personal access token.
+- Tokens stay on your local machine and are strictly confined to configured host profiles.
+- Daily 5-field usage report (`installId`, `version`, `os`, `arch`, and `identities` list) can be inspected with `purr telemetry` and disabled via `purr telemetry off`, `--no-telemetry`, `PURR_TELEMETRY=0`, `DO_NOT_TRACK=1`, or Settings -> Privacy.
+- Terms (EULA): https://github.com/purr-labs/purr/blob/main/EULA.md
+- Source license: https://github.com/purr-labs/purr/blob/main/LICENSE.md
+- Privacy policy: https://github.com/purr-labs/purr/blob/main/PRIVACY.md
+- Contact: support@purr-labs.com
