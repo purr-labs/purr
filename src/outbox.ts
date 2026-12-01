@@ -26,6 +26,7 @@ import { storageRoot, stateDir } from "./hostStorage.ts";
 import { isNetworkError } from "./connectivity.ts";
 import type { PrTarget } from "./github.ts";
 import { isSamePrincipal, type Principal } from "./account/account.ts";
+import type { SignedInSet } from "./identityContexts.ts";
 import type {
   CommentMode,
   ConversationCommentPayload,
@@ -183,21 +184,41 @@ export const listOutboxes = (store: string = stateDir()): Outbox[] => {
     );
 };
 
-/** Queued entries the current principal can send, across every PR, for the
- * connectivity payload. Held (foreign or ownership-unknown) entries never count. */
-export const outboxCount = (store: string, currentPrincipal: Principal | null): number => {
-  if (currentPrincipal === null) return 0;
-  return listOutboxes(store).reduce(
-    (count, outbox) =>
-      count +
-      outbox.entries.filter(
-        (entry) =>
-          entry.importedTo === undefined &&
-          entry.owner !== undefined &&
-          isSamePrincipal(entry.owner, currentPrincipal),
-      ).length,
+/** An entry its owner can send: owned, not an imported copy, and its owner signed in. */
+const isQueued = (
+  entry: OutboxEntry,
+  signedIn: SignedInSet,
+): entry is OutboxEntry & { owner: NonNullable<OutboxEntry["owner"]> } =>
+  entry.importedTo === undefined && entry.owner !== undefined && signedIn.has(entry.owner);
+
+/** An entry `principal` sends itself: owned by it and not an imported copy. */
+const isOwnedBy = (entry: OutboxEntry, principal: Principal | null): boolean =>
+  principal !== null &&
+  entry.importedTo === undefined &&
+  entry.owner !== undefined &&
+  isSamePrincipal(entry.owner, principal);
+
+/** Queued entries across every PR, for the connectivity payload. Held entries never count. */
+export const outboxCount = (store: string, signedIn: SignedInSet): number =>
+  listOutboxes(store).reduce(
+    (count, outbox) => count + outbox.entries.filter((entry) => isQueued(entry, signedIn)).length,
     0,
   );
+
+/**
+ * The signed-in owners with at least one queued entry across every PR, once each: the
+ * identities a replay runs for besides the live ones (spec §8.3).
+ */
+export const queuedOwners = (store: string, signedIn: SignedInSet): Principal[] => {
+  const owners = new Map<string, Principal>();
+  for (const outbox of listOutboxes(store)) {
+    for (const entry of outbox.entries) {
+      if (!isQueued(entry, signedIn)) continue;
+      const key = `${entry.owner.host}:${entry.owner.userId}`;
+      if (!owners.has(key)) owners.set(key, entry.owner);
+    }
+  }
+  return [...owners.values()];
 };
 
 /**
@@ -282,10 +303,15 @@ export const updateEntryBody = (
 
 /* ---------------------------------------------------- merge into payload */
 
+/**
+ * `ownerLogin` is set for an entry another signed-in identity than the reader owns: the row
+ * names who it posts as. Unset for the reader's own entries, as before.
+ */
 const syntheticComment = (
   entry: OutboxEntry,
   body: string,
   pending: boolean,
+  ownerLogin?: string,
 ): ReviewCommentPayload => ({
   id: toLocalId(entry.id),
   databaseId: null,
@@ -298,13 +324,18 @@ const syntheticComment = (
   reactions: [],
   local: true,
   ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
+  ...(ownerLogin === undefined ? {} : { ownerLogin }),
 });
 
-const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThreadPayload => {
+const syntheticThread = (
+  entry: OutboxEntry & { kind: "comment" },
+  ownerLogin?: string,
+): ReviewThreadPayload => {
   const comment = entry.comment;
   // A single comment never joins a pending review, on replay or otherwise —
   // only the (default) "review" mode's synthetic comment counts as pending.
-  const pending = comment.mode !== "single";
+  // Another identity's comment joins ITS pending review, never the reader's.
+  const pending = comment.mode !== "single" && ownerLogin === undefined;
   if (comment.subjectType === "FILE") {
     return {
       id: toLocalId(entry.id),
@@ -324,7 +355,7 @@ const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThread
       // Nothing exists on GitHub to resolve yet.
       viewerCanResolve: false,
       viewerCanUnresolve: false,
-      comments: [syntheticComment(entry, comment.body, pending)],
+      comments: [syntheticComment(entry, comment.body, pending, ownerLogin)],
       commentsTruncated: false,
     };
   }
@@ -349,13 +380,14 @@ const syntheticThread = (entry: OutboxEntry & { kind: "comment" }): ReviewThread
     // Nothing exists on GitHub to resolve yet.
     viewerCanResolve: false,
     viewerCanUnresolve: false,
-    comments: [syntheticComment(entry, comment.body, pending)],
+    comments: [syntheticComment(entry, comment.body, pending, ownerLogin)],
     commentsTruncated: false,
   };
 };
 
 const syntheticConversation = (
   entry: OutboxEntry & { kind: "conversation" },
+  ownerLogin?: string,
 ): ConversationCommentPayload => ({
   id: toLocalId(entry.id),
   databaseId: null,
@@ -367,15 +399,18 @@ const syntheticConversation = (
   reactions: [],
   local: true,
   ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
+  ...(ownerLogin === undefined ? {} : { ownerLogin }),
 });
 
 /**
- * Groups outbox entries held for other users (or ownership-unknown legacy entries)
- * for the review payload. Entries marked `importedTo` are ignored (§4.7).
+ * Groups the entries held for the review payload: legacy entries with no owner, and entries
+ * whose owner is not signed in (spec §8.3). The current principal's entries and every other
+ * signed-in identity's are queued, not held. Entries marked `importedTo` are ignored (§4.7).
  */
 export const computeHeldOutbox = (
   outbox: Outbox | null,
   currentPrincipal: Principal | null,
+  signedIn: SignedInSet,
 ): HeldOutboxGroup[] => {
   if (!outbox || outbox.entries.length === 0) return [];
   const groups: HeldOutboxGroup[] = [];
@@ -384,11 +419,7 @@ export const computeHeldOutbox = (
 
   for (const entry of outbox.entries) {
     if (entry.importedTo !== undefined) continue;
-    const isOwn =
-      currentPrincipal !== null &&
-      entry.owner !== undefined &&
-      isSamePrincipal(entry.owner, currentPrincipal);
-    if (isOwn) continue;
+    if (isOwnedBy(entry, currentPrincipal) || isQueued(entry, signedIn)) continue;
 
     if (!entry.owner) {
       if (!unknownGroup) {
@@ -427,35 +458,31 @@ export const mergeOutbox = (
   payload: ReviewPayload,
   outbox: Outbox | null,
   currentPrincipal: Principal | null,
+  signedIn: SignedInSet,
 ): ReviewPayload => {
-  const heldOutbox = computeHeldOutbox(outbox, currentPrincipal);
+  const heldOutbox = computeHeldOutbox(outbox, currentPrincipal, signedIn);
   if (!outbox || outbox.entries.length === 0) {
     return { ...payload, heldOutbox: [] };
   }
   const threads = payload.threads.map((thread) => ({ ...thread, comments: [...thread.comments] }));
   const conversation = [...payload.conversation];
 
-  // When a principal is known (currentPrincipal !== null), merge only entries owned by currentPrincipal.
-  // Legacy entries and foreign entries appear ONLY in the held prompt.
-  // When currentPrincipal is null (signed out), no entries merge into threads/conversation.
-  const entriesToMerge =
-    currentPrincipal === null
-      ? []
-      : outbox.entries.filter(
-          (entry) =>
-            entry.importedTo === undefined &&
-            entry.owner !== undefined &&
-            isSamePrincipal(entry.owner, currentPrincipal),
-        );
+  // The current principal's entries merge as its own. Another signed-in identity's merge as
+  // queued rows naming their owner (spec §8.3). Legacy entries and entries of identities that
+  // are not signed in appear ONLY in the held prompt.
+  const entriesToMerge = outbox.entries.filter(
+    (entry) => isOwnedBy(entry, currentPrincipal) || isQueued(entry, signedIn),
+  );
 
   for (const entry of entriesToMerge) {
+    const ownerLogin = isOwnedBy(entry, currentPrincipal) ? undefined : entry.owner?.login;
     if (entry.kind === "comment") {
-      threads.push(syntheticThread(entry));
+      threads.push(syntheticThread(entry, ownerLogin));
     } else if (entry.kind === "conversation") {
-      conversation.push(syntheticConversation(entry));
+      conversation.push(syntheticConversation(entry, ownerLogin));
     } else {
       const target = threads.find((thread) => thread.id === entry.threadId);
-      const comment = syntheticComment(entry, entry.body, false);
+      const comment = syntheticComment(entry, entry.body, false, ownerLogin);
       if (target) target.comments.push(comment);
       else {
         threads.push({
@@ -615,16 +642,9 @@ export const replayOutbox = async (
 ): Promise<ReplayOutcome> => {
   const outcome: ReplayOutcome = { synced: 0, failed: 0, aborted: false };
   // Replay runs only for entries owned by the current principal while writable.
-  // Foreign entries are kept; legacy (no owner) entries are never auto-replayed.
-  const entriesToReplay =
-    currentPrincipal === null
-      ? []
-      : outbox.entries.filter(
-          (entry) =>
-            entry.importedTo === undefined &&
-            entry.owner !== undefined &&
-            isSamePrincipal(entry.owner, currentPrincipal),
-        );
+  // Other owners' entries are kept for their own runs; legacy (no owner) entries are never
+  // auto-replayed.
+  const entriesToReplay = outbox.entries.filter((entry) => isOwnedBy(entry, currentPrincipal));
 
   // `removeEntry`/`saveOutbox` below work on fresh disk loads, never on this
   // array — iterating it directly is safe.
@@ -694,7 +714,7 @@ const principalKey = (principal: Principal | null): string =>
  * principal: the reconnect transition, the startup sweep, and any overlapping trigger for
  * the same principal share one run — a comment must never be dispatched twice because two
  * triggers raced. Another principal's run on the same store waits for the running one.
- * Records the combined outcome (unless nothing was queued) for `GET /api/connectivity`.
+ * Records the combined outcome (unless the principal owned nothing) for `GET /api/connectivity`.
  */
 export const replayAllOutboxes = async (
   deps: ReplayDeps,
@@ -728,7 +748,12 @@ const replayStore = async (
   canonical: string,
 ): Promise<void> => {
   const outboxes = listOutboxes(canonical);
-  if (outboxes.length === 0) return;
+  // A run that owns nothing has nothing to report: it must not overwrite the result of the
+  // run that did (another identity's, on the same store).
+  const owned = outboxes.some((outbox) =>
+    outbox.entries.some((entry) => isOwnedBy(entry, options.currentPrincipal)),
+  );
+  if (!owned) return;
   let synced = 0;
   let failed = 0;
   let aborted = false;

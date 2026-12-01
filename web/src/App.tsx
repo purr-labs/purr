@@ -50,6 +50,7 @@ import {
 } from "./components/SnapshotChangedNotice.tsx";
 import { JumpBar } from "./components/JumpBar.tsx";
 import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
+import { PrRevisionProvider } from "./components/PrRevisionProvider.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { MergeOperationsWithoutSession } from "./components/MergeBox.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
@@ -69,6 +70,8 @@ import {
   IdentityConfirmBanner,
   IdentityConfirmDialog,
 } from "./components/IdentityConfirmNotice.tsx";
+import { RerouteWriteQuestion } from "./components/RerouteWriteQuestion.tsx";
+import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 import { BusyAnnouncer } from "./components/Spinner.tsx";
 import { CommitViewer } from "./components/CommitViewer.tsx";
@@ -1291,7 +1294,14 @@ export const SessionLoadingView = ({
   );
 };
 
-export const App = (): ReactNode => {
+/** The app, below the one observer of the active PR's revision its PR hooks read. */
+export const App = (): ReactNode => (
+  <PrRevisionProvider>
+    <AppView />
+  </PrRevisionProvider>
+);
+
+const AppView = (): ReactNode => {
   useEffect(() => {
     const offAccount = onAccountRevisionChange(() => handleAccountRevisionChange());
     const offTabClose = onTabClose((closedPr) => closeTabCache(prKey(closedPr)));
@@ -1395,6 +1405,16 @@ export const App = (): ReactNode => {
   if (pr === null && !settled) return <KrakenSplash />;
 
   const panelId = "active-pr-panel";
+  // The PR error view below: the open failed (a discarded answer is read again, not shown).
+  const errorView =
+    !isSignedOut &&
+    activeCommit === null &&
+    pr !== null &&
+    session.data === undefined &&
+    session.isError &&
+    !(session.error instanceof DiscardedResponseError);
+  // It is offering "Open as @x" (which holds the chip hint back).
+  const openAsShown = errorView && offersOpenAs(session.error);
 
   const content: ReactNode = isSignedOut ? (
     <SignIn />
@@ -1405,9 +1425,7 @@ export const App = (): ReactNode => {
     />
   ) : pr === null ? (
     <Landing />
-  ) : session.data === undefined &&
-    session.isError &&
-    !(session.error instanceof DiscardedResponseError) ? (
+  ) : errorView ? (
     <main
       data-pr-loading=""
       className={prLoadingClass}
@@ -1472,7 +1490,9 @@ export const App = (): ReactNode => {
       isSnapshotChangedError(session.error) ? (
         <SnapshotRefreshButton variant="default" size="md" />
       ) : (
-        <Button onClick={() => void session.refetch()}>Try again</Button>
+        <OpenAsChoices pr={pr} offer={offersOpenAs(session.error)}>
+          <Button onClick={() => void session.refetch()}>Try again</Button>
+        </OpenAsChoices>
       )}
       <MergeOperationsWithoutSession />
     </main>
@@ -1548,6 +1568,7 @@ export const App = (): ReactNode => {
     <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
       <Toolbar />
       <IdentityConfirmBanner />
+      <TabIdentityNotice openAsShown={openAsShown} />
       <SessionTelemetry />
       {content}
       <Keybar />
@@ -1564,6 +1585,7 @@ export const App = (): ReactNode => {
       <SettingsModal />
       <UsageNoticeDialog />
       <IdentityConfirmDialog />
+      <RerouteWriteQuestion />
       {selectorOpen && <PrSelector variant="dialog" />}
       <ImageLightbox />
     </LucideProvider>

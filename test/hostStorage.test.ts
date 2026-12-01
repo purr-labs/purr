@@ -8,6 +8,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { storageRoot, importLegacy, hasLegacyData } from "../src/hostStorage.ts";
 import { save as saveState, load as loadState, lockFileFor, ownerFileFor } from "../src/state.ts";
 import { saveOutbox, loadOutbox, addEntry, computeHeldOutbox } from "../src/outbox.ts";
+import { onlySignedIn } from "./helpers/accountFakes.ts";
 import { cloneCachePath } from "../src/sessions.ts";
 import { sessionCacheFile } from "../src/sessionCache.ts";
 import { scanCache, assertEvictable, applyPlan, planEvictionAll } from "../src/storage.ts";
@@ -281,11 +282,8 @@ void test("imported legacy outbox entries get importedTo and github.com's heldOu
 
   // Before import: github.com heldOutbox sees it as ownership-unknown
   const preImportOutbox = loadOutbox("owner/repo", 1);
-  const preGroups = computeHeldOutbox(preImportOutbox, {
-    host: "github.com",
-    userId: "u1",
-    login: "octo",
-  });
+  const octo = { host: "github.com", userId: "u1", login: "octo" };
+  const preGroups = computeHeldOutbox(preImportOutbox, octo, onlySignedIn(octo));
   assert.equal(preGroups.length, 1);
   assert.equal(preGroups[0]?.owner, null);
 
@@ -296,22 +294,15 @@ void test("imported legacy outbox entries get importedTo and github.com's heldOu
   assert.equal(postImportUnqualified?.entries[0]?.importedTo, targetHost);
 
   // github.com heldOutbox ignores entries with importedTo
-  const ghGroups = computeHeldOutbox(postImportUnqualified, {
-    host: "github.com",
-    userId: "u1",
-    login: "octo",
-  });
+  const ghGroups = computeHeldOutbox(postImportUnqualified, octo, onlySignedIn(octo));
   assert.equal(ghGroups.length, 0);
 
   // But on the target host, it arrives without importedTo and ownership-unknown
   const ghesOutbox = loadOutbox("owner/repo", 1, storageRoot("state", targetHost));
   assert.ok(ghesOutbox);
   assert.equal(ghesOutbox.entries[0]?.importedTo, undefined);
-  const ghesGroups = computeHeldOutbox(ghesOutbox, {
-    host: targetHost,
-    userId: "u2",
-    login: "corp",
-  });
+  const corp = { host: targetHost, userId: "u2", login: "corp" };
+  const ghesGroups = computeHeldOutbox(ghesOutbox, corp, onlySignedIn(corp));
   assert.equal(ghesGroups.length, 1);
   assert.equal(ghesGroups[0]?.owner, null);
 });

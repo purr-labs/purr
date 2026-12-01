@@ -134,10 +134,11 @@ const dispatchOf = (gh: FakeGitHub, github: GitHub) =>
 
 const viewerReviewsOf = (gh: FakeGitHub, github: GitHub) => dispatchOf(gh, github).viewerReviews;
 
-void test("a default-bound session sends every request as the default identity", async (t) => {
+void test("a session bound to the default identity sends every request as it", async (t) => {
   const { pr, gh, ref, hook } = await start(t, "purr-multi-default-");
-  assert.equal(hook.identityOf(ref), "default");
+  assert.equal(hook.identityOf(ref), undefined, "unbound until its first request");
   assert.equal((await fetch(`${pr}/session`)).status, 200);
+  assert.deepEqual(hook.identityOf(ref), { userId: "U_octocat" });
   assert.ok(gh.requests().some(isPrRead), "the session build read the PR");
   assert.deepEqual(gh.requestsAs(hubot.login), []);
   assert.deepEqual(

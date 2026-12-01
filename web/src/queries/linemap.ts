@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { useCallback, useMemo } from "react";
 import {
@@ -7,7 +8,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { LineMapPayload, PrRefPayload } from "@purr/api-types";
-import { prPath } from "../lib/prRef.ts";
 import type { BlobRef } from "../lib/threadPlacement.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -38,7 +38,7 @@ export const lineMapQuery = (
         to: to.rev,
         toPath: to.path,
       });
-      return snapshotApi<LineMapPayload>(pr, `${prPath(pr)}/linemap?${params}`, snapshotId);
+      return snapshotApi<LineMapPayload>(pr, `${prApiPath(pr)}/linemap?${params}`, snapshotId);
     },
   });
 

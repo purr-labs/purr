@@ -1,8 +1,7 @@
 // An account change touches only its identity's sessions (multi-account core, spec §5, §5.1):
 // a principal change, a generation change or a removal of one identity resets that identity's
 // viewer slices and per-PR controllers, and leaves the other identity's alone. PR 1 is bound
-// to the default identity and PR 2 to hubot, through the test hook (production binds every PR
-// to "default").
+// to the default identity (octocat) and PR 2 to hubot, through the test hook.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -52,7 +51,7 @@ const checkRun = (status: string, conclusion?: string): StatusCheckRollupItem =>
   completedAt: null,
 });
 
-void test("a principal change on the default identity leaves a hubot-bound session's viewer slice", async (t) => {
+void test("a principal change on the default identity migrates its PR and leaves a hubot-bound session's viewer slice", async (t) => {
   const s = await start(t, "purr-iso-principal-");
   const { gh, sessions, hubotCtx, ref1 } = s;
   const entry1 = sessions.peekEntry(ref1);
@@ -68,14 +67,16 @@ void test("a principal change on the default identity leaves a hubot-bound sessi
     viewerReviewsOf(gh, hubotCtx.github).peek(refKey(ref2)),
     "hubot's viewer reviews still hold PR 2",
   );
-  assert.equal(entry1.reviewPayload, undefined, "PR 1's review is dropped");
-  assert.equal(entry1.viewerStale, true, "PR 1's viewer slice is stale");
+  // PR 1 stays octocat's: it leaves the default, which now serves hubot.
+  assert.equal(sessions.peekEntry(ref1), undefined, "PR 1's session left memory");
+  assert.equal(s.hook.servedBy(ref1), null, "PR 1's record was cleared");
+  assert.deepEqual(s.hook.identityOf(ref1), { userId: "U_octocat" }, "PR 1 keeps its identity");
   assert.equal(viewerReviewsOf(gh, gh.github).peek(refKey(ref1)), undefined);
 });
 
 void test("removing the pinned identity resets only its sessions", async (t) => {
   const s = await start(t, "purr-iso-removed-");
-  const { gh, sessions, hubotCtx, ref1, pr2 } = s;
+  const { gh, sessions, hubotCtx, ref1, pr2, head } = s;
   const entry1 = sessions.peekEntry(ref1);
   assert.ok(entry1?.reviewPayload);
   const hubotDispatch = getOrCreateAppDispatch(hubotCtx.github, gh.connectivity);
@@ -89,9 +90,12 @@ void test("removing the pinned identity resets only its sessions", async (t) => 
     hubotDispatch,
     "hubot's dispatch was stopped with its context",
   );
+  // PR 2 is re-routed to the default identity, the one identity left: no notice.
+  answerBuildAs(gh, 2, head.oid, "octocat");
   const res = await fetch(`${pr2}/review`);
-  assert.equal(res.status, 409, await res.clone().text());
-  assert.equal((await jsonOf<{ code?: string }>(res)).code, "account-changed");
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(s.hook.identityOf(ref2), { userId: "U_octocat" });
+  assert.equal(s.hook.notice(ref2), null);
   assert.equal(sessions.peekEntry(ref1), entry1, "PR 1's session stays");
   assert.ok(entry1.reviewPayload, "PR 1 keeps its review");
   assert.ok(!entry1.viewerStale, "PR 1's viewer slice is not stale");

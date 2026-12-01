@@ -7,7 +7,6 @@ import {
   type CurrencyController,
 } from "../cache.ts";
 import { RateLimitedError, type DetailedIdentitiesResult } from "../github.ts";
-import type { GitHubBudget } from "../githubBudget.ts";
 import type { Connectivity } from "../connectivity.ts";
 import { refKey, type PrRef } from "../sessions.ts";
 import { diffSharedFields } from "./events.ts";
@@ -21,6 +20,7 @@ import {
   type MergeClassification,
   type ObservationHandle,
   type OwnMergeState,
+  type PollerBudget,
   type PrStatus,
   type TierAttemptRecord,
 } from "./types.ts";
@@ -30,12 +30,19 @@ export interface IdentityTierDeps {
   account?: Account;
   now: () => number;
   identityIntervalMs: number;
-  budget?: Pick<GitHubBudget, "reserveFor" | "markExhausted" | "snapshot">;
+  /** The account serving `ref` (undefined: no account at all), whose PRs are read in one group. */
+  accountOf: (ref: PrRef) => Account | null | undefined;
+  /** The budget of the identity serving `ref`. */
+  budgetOf: (ref: PrRef) => PollerBudget | undefined;
   connectivity?: Pick<Connectivity, "isOnline">;
-  fetchIdentitiesDetailed?: (refs: readonly PrRef[]) => Promise<DetailedIdentitiesResult>;
+  fetchIdentitiesDetailed?: (
+    refs: readonly PrRef[],
+    account?: Account | null,
+  ) => Promise<DetailedIdentitiesResult>;
   open: () => PrRef[];
   openEntries: Map<string, { ref: PrRef; lastListedAt: number; firstListedAt: number }>;
-  isSignedOut: () => boolean;
+  /** `ref` is skipped this tick: no account serves it, or that account is signed out. */
+  skips: (ref: PrRef) => boolean;
   store: ObservationStore;
   log: (message: string) => void;
   classifyMerge?: (
@@ -50,7 +57,8 @@ export interface IdentityTierDeps {
 export interface IdentityTierManager {
   tier: IdentityTier;
   rearmSchedule: () => void;
-  clearAccountState: (err: Error) => void;
+  /** Forgets the attempts and flights of the PRs `owns` selects (by ref key); absent, all. */
+  clearAccountState: (err: Error, owns?: (key: string) => boolean) => void;
   identityDueAt: (ref: PrRef, current: number) => number;
 }
 
@@ -108,11 +116,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   };
 
   const rearmSchedule = (): void => {
-    if (
-      deps.pollerController.isDisposed?.() ||
-      deps.isSignedOut() ||
-      !deps.fetchIdentitiesDetailed
-    ) {
+    if (deps.pollerController.isDisposed?.() || !deps.fetchIdentitiesDetailed) {
       if (identityScheduleTimer !== null) {
         clearTimeout(identityScheduleTimer);
         identityScheduleTimer = null;
@@ -120,7 +124,8 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       return;
     }
 
-    const openRefs = deps.open();
+    const allOpen = deps.open();
+    const openRefs = allOpen.filter((ref) => !deps.skips(ref));
     if (openRefs.length === 0) {
       if (identityScheduleTimer !== null) {
         clearTimeout(identityScheduleTimer);
@@ -138,6 +143,8 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
         minDue = dueAt;
       }
     }
+    // A PR skipped now (its own identity signed out) is looked at again within an interval.
+    if (openRefs.length < allOpen.length) minDue = Math.min(minDue, current + identityIntervalMs);
 
     if (!Number.isFinite(minDue)) {
       if (identityScheduleTimer !== null) {
@@ -234,33 +241,22 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
     const currency = captureCurrency(deps.pollerController, acct);
 
-    if (deps.isSignedOut()) {
-      for (const ref of dueRefs) {
-        const key = refKey(ref);
-        tierAttempts.set(key, { consecutiveErrors: 0, nextAttemptAt: null, lastAttempt: null });
+    // A PR whose own identity is signed out (or that no account serves) is skipped: its
+    // attempts are forgotten. Another identity's state never skips it.
+    const readable: PrRef[] = [];
+    for (const ref of dueRefs) {
+      if (!deps.skips(ref)) {
+        readable.push(ref);
+        continue;
       }
-      rearmSchedule();
-      await Promise.all(joinedPromises);
-      return;
+      tierAttempts.set(refKey(ref), {
+        consecutiveErrors: 0,
+        nextAttemptAt: null,
+        lastAttempt: null,
+      });
     }
-
-    if (deps.connectivity && !deps.connectivity.isOnline()) {
-      const attemptRemaining = deps.budget?.snapshot("graphql").remaining ?? null;
-      const preflightAttemptAt = Math.max(now(), lastAttemptClock + 1);
-      lastAttemptClock = preflightAttemptAt;
-      for (const ref of dueRefs) {
-        recordAttempt(currency, ref, {
-          kind: "offline",
-          remaining: attemptRemaining,
-          at: preflightAttemptAt,
-        });
-      }
+    if (readable.length === 0 && dueRefs.length > 0) {
       rearmSchedule();
-      await Promise.all(joinedPromises);
-      return;
-    }
-
-    if (!deps.fetchIdentitiesDetailed || dueRefs.length === 0) {
       await Promise.all([...joinedPromises, ...staleJoinedPromises]);
       if (recheckAfterJoin.length > 0 && !deps.pollerController.isDisposed?.()) {
         await ensure(recheckAfterJoin, "refresh");
@@ -268,19 +264,56 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       return;
     }
 
+    if (deps.connectivity && !deps.connectivity.isOnline()) {
+      const preflightAttemptAt = Math.max(now(), lastAttemptClock + 1);
+      lastAttemptClock = preflightAttemptAt;
+      for (const ref of readable) {
+        recordAttempt(currency, ref, {
+          kind: "offline",
+          remaining: deps.budgetOf(ref)?.snapshot("graphql").remaining ?? null,
+          at: preflightAttemptAt,
+        });
+      }
+      rearmSchedule();
+      await Promise.all([...joinedPromises, ...staleJoinedPromises]);
+      return;
+    }
+
+    if (!deps.fetchIdentitiesDetailed || readable.length === 0) {
+      await Promise.all([...joinedPromises, ...staleJoinedPromises]);
+      if (recheckAfterJoin.length > 0 && !deps.pollerController.isDisposed?.()) {
+        await ensure(recheckAfterJoin, "refresh");
+      }
+      return;
+    }
+
+    // One group per serving account, each read in its own batches as that account.
+    const groups = new Map<Account | null | undefined, PrRef[]>();
+    for (const ref of readable) {
+      const account = deps.accountOf(ref);
+      const group = groups.get(account);
+      if (group) group.push(ref);
+      else groups.set(account, [ref]);
+    }
     const BATCH_SIZE = 50;
-    const batchCount = Math.ceil(dueRefs.length / BATCH_SIZE);
+    // A scheduled group of several batches spreads them over the interval, as each identity
+    // spends its own budget.
+    const batches = [...groups].flatMap(([account, group]) => {
+      const count = Math.ceil(group.length / BATCH_SIZE);
+      return Array.from({ length: count }, (_, i) => ({
+        account,
+        planned: group.slice(i * BATCH_SIZE, (i + 1) * BATCH_SIZE),
+        delayMs:
+          reason === "scheduled" && count > 1 ? Math.floor((i * identityIntervalMs) / count) : 0,
+      }));
+    });
     const batchPromises: Promise<void>[] = [];
 
-    for (let i = 0; i < batchCount; i++) {
-      const batch = dueRefs.slice(i * BATCH_SIZE, (i + 1) * BATCH_SIZE);
-      const delayMs =
-        reason === "scheduled" && batchCount > 1
-          ? Math.floor((i * identityIntervalMs) / batchCount)
-          : 0;
+    for (const { account, planned, delayMs } of batches) {
+      const budget = deps.budgetOf(planned[0]!);
 
       const flightInvalidationSeq = invalidationSeq;
-      const batchKey = batch.map(refKey).join(",");
+      const batchKey = planned.map(refKey).join(",");
       const batchPromise = startFlight(
         identityFlights,
         batchKey,
@@ -299,9 +332,12 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
               if (!flightCurrency.check()) return;
             }
 
-            if (deps.isSignedOut()) return;
+            // A PR whose serving account changed since the batch was planned (a rebind) is
+            // left to the next tick: it must not be read as this group's identity.
+            const batch = planned.filter((ref) => deps.accountOf(ref) === account);
+            if (batch.length === 0 || deps.skips(batch[0]!)) return;
 
-            let attemptRemaining = deps.budget?.snapshot("graphql").remaining ?? null;
+            let attemptRemaining = budget?.snapshot("graphql").remaining ?? null;
 
             if (deps.connectivity && !deps.connectivity.isOnline()) {
               const batchAttemptAt = Math.max(now(), lastAttemptClock + 1);
@@ -316,9 +352,9 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
               return;
             }
 
-            if (deps.budget) {
-              attemptRemaining = deps.budget.snapshot("graphql").remaining ?? null;
-              const reservation = deps.budget.reserveFor("graphql", 1);
+            if (budget) {
+              attemptRemaining = budget.snapshot("graphql").remaining ?? null;
+              const reservation = budget.reserveFor("graphql", 1);
               if (!reservation.ok) {
                 const kind = reservation.reason === "rate-limited" ? "rate-limited" : "budget";
                 const resetAtMs = reservation.resetAt ? Date.parse(reservation.resetAt) : NaN;
@@ -346,17 +382,20 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
             let result: DetailedIdentitiesResult;
             try {
-              result = await deps.fetchIdentitiesDetailed!(batch);
+              result = await deps.fetchIdentitiesDetailed!(batch, account);
             } catch (error) {
+              // The serving identity changed mid-read (its fence): dropped, as the poller's
+              // own currency drops the default's, never counted as a failed attempt.
+              if (error instanceof AccountChangedError) return;
               const batchAttemptAt = Math.max(now(), lastAttemptClock + 1);
               lastAttemptClock = batchAttemptAt;
               if (error instanceof RateLimitedError) {
                 const resetAtMs = error.resetAt ? Date.parse(error.resetAt) : NaN;
                 const nextAttemptAt =
                   Number.isFinite(resetAtMs) && resetAtMs > now() ? resetAtMs : now() + 60 * 1000;
-                const rateLimitRemaining = deps.budget?.snapshot("graphql").remaining ?? null;
+                const rateLimitRemaining = budget?.snapshot("graphql").remaining ?? null;
                 const rateLimitResetAt =
-                  error.resetAt ?? deps.budget?.snapshot("graphql").resetAt ?? undefined;
+                  error.resetAt ?? budget?.snapshot("graphql").resetAt ?? undefined;
                 for (const ref of batch) {
                   const handle = handles.get(refKey(ref))!;
                   ingestAttempt(handle, {
@@ -368,7 +407,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                   });
                 }
               } else if (deps.connectivity && !deps.connectivity.isOnline()) {
-                const offlineRemaining = deps.budget?.snapshot("graphql").remaining ?? null;
+                const offlineRemaining = budget?.snapshot("graphql").remaining ?? null;
                 for (const ref of batch) {
                   const handle = handles.get(refKey(ref))!;
                   ingestAttempt(handle, {
@@ -379,7 +418,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                 }
               } else {
                 const message = error instanceof Error ? error.message : String(error);
-                const errorRemaining = deps.budget?.snapshot("graphql").remaining ?? null;
+                const errorRemaining = budget?.snapshot("graphql").remaining ?? null;
                 for (const ref of batch) {
                   const handle = handles.get(refKey(ref))!;
                   ingestAttempt(handle, {
@@ -395,9 +434,9 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
             if (!flightCurrency.check()) return;
 
-            attemptRemaining = deps.budget?.snapshot("graphql").remaining ?? null;
+            attemptRemaining = budget?.snapshot("graphql").remaining ?? null;
             const postCallRemaining =
-              result.remaining ?? deps.budget?.snapshot("graphql").remaining ?? attemptRemaining;
+              result.remaining ?? budget?.snapshot("graphql").remaining ?? attemptRemaining;
             const postCallResetAt = result.resetAt;
             const batchAttemptAt = Math.max(now(), lastAttemptClock + 1);
             lastAttemptClock = batchAttemptAt;
@@ -497,7 +536,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
       flightInvalidationSeqs.set(batchPromise, flightInvalidationSeq);
       // Store flight per individual ref so concurrent ensure([ref]) joins it
-      for (const ref of batch) {
+      for (const ref of planned) {
         const existing = identityFlights.get(refKey(ref));
         if (!existing) {
           identityFlights.set(refKey(ref), {
@@ -509,7 +548,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       }
       void batchPromise
         .finally(() => {
-          for (const ref of batch) {
+          for (const ref of planned) {
             if (identityFlights.get(refKey(ref))?.promise === batchPromise) {
               identityFlights.delete(refKey(ref));
             }
@@ -540,7 +579,18 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   return {
     tier: identityTier,
     rearmSchedule,
-    clearAccountState: (err: Error) => {
+    clearAccountState: (err: Error, owns?: (key: string) => boolean) => {
+      if (owns !== undefined) {
+        for (const key of tierAttempts.keys()) if (owns(key)) tierAttempts.delete(key);
+        for (const key of invalidatedAt.keys()) if (owns(key)) invalidatedAt.delete(key);
+        // A batch's flight is keyed by its refs joined, and each ref's entry joins it.
+        for (const [key, flight] of identityFlights) {
+          if (!key.split(",").some(owns)) continue;
+          flight.cancel(err);
+          identityFlights.delete(key);
+        }
+        return;
+      }
       tierAttempts.clear();
       invalidatedAt.clear();
       for (const flight of identityFlights.values()) flight.cancel(err);

@@ -1,4 +1,6 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { prApiPath } from "@purr/api-types";
+import { previousGithubData } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -8,7 +10,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { CommitChecksPayload, PrRefPayload } from "@purr/api-types";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { commitChecksDisabledKey, commitChecksKey } from "./keys.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
@@ -25,7 +26,7 @@ export const commitChecksQuery = (
     snapshotId,
     queryKey: commitChecksKey(ref, snapshotId),
     queryFn: (): Promise<CommitChecksPayload> =>
-      snapshotApi<CommitChecksPayload>(ref, `${prPath(ref)}/commit-checks`, snapshotId),
+      snapshotApi<CommitChecksPayload>(ref, `${prApiPath(ref)}/commit-checks`, snapshotId),
   });
 
 const commitChecksDisabledQueryOptions = {
@@ -46,14 +47,14 @@ export const useCommitChecks = (options?: {
   const hasIdentity = pr !== null && snapshotId !== undefined;
 
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const queryOptions = useMemo(() => {
     if (!hasIdentity) return commitChecksDisabledQueryOptions;
     const query = commitChecksQuery(pr, snapshotId);
     return {
       ...query,
       placeholderData: () => previousGithubData<CommitChecksPayload>(client, query.queryKey),
-      enabled: hasIdentity,
+      enabled: account !== undefined,
     };
   }, [hasIdentity, pr, snapshotId, client, account]);
 

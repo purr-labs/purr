@@ -56,6 +56,7 @@ import {
 } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { PrDetailsPopover } from "./PrDetailsPopover.tsx";
+import { IdentityChip } from "./IdentityChip.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
@@ -204,6 +205,17 @@ const capsuleRecipe = cva({
     "@container tb-centre (max-width: 760px)": {
       gap: "3",
       paddingInline: "4",
+    },
+    // With an identity chip (two identities), the narrowest capsule drops the
+    // progress bar (the count stays) and lets the title give way further, so
+    // the metadata is never clipped. One identity has no chip: unchanged.
+    "@container tb-centre (max-width: 470px)": {
+      "&:has([data-identity-chip]) [data-progress-bar]": {
+        display: "none",
+      },
+      "&:has([data-identity-chip]) [data-pr-title]": {
+        minWidth: "[56px]",
+      },
     },
   },
   variants: {
@@ -763,7 +775,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
 
   const boot = useBoot(false).data;
   const auth = useAuth().data;
-  const actingLogin = useActingLogin();
+  const actingLogin = useActingLogin(activeRef);
   const host =
     (activeRef && "host" in activeRef && typeof activeRef.host === "string"
       ? activeRef.host
@@ -1108,6 +1120,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       {/* Centre Activity Capsule */}
       <div data-centre="" className={centreClass}>
         <div data-capsule="" className={capsuleRecipe()}>
+          {activeRef && <IdentityChip key={prTabKey(activeRef)} pr={activeRef} />}
           {pr && (
             <PrDetailsPopover
               open={detailsOpen}

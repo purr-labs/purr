@@ -6,6 +6,7 @@ import { Badge, Button, HStack, ListRow, Spacer, Stack, Text } from "@/ui";
 import { post } from "../api.ts";
 import { useAuth } from "../queries.ts";
 import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
+import { rereadActing } from "../queries/acting.ts";
 import { authIdentityKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { SOURCE_NAME } from "../lib/identitySource.ts";
 import { ButtonProgress } from "./Spinner.tsx";
@@ -114,7 +115,15 @@ const IdentityRow = ({ identity }: { identity: IdentityPayload }): ReactNode => 
           variant="ghost"
           aria-label={`Disconnect @${identity.login}`}
           aria-busy={removeBusy || undefined}
-          onClick={() => void run(removeKey, () => remove.mutateAsync(), "Failed to disconnect")}
+          onClick={() =>
+            void run(
+              removeKey,
+              // Tabs the removed identity served are re-routed on the server:
+              // idle ones learn it now, not at their next write.
+              () => remove.mutateAsync().then(rereadActing),
+              "Failed to disconnect",
+            )
+          }
         >
           <ButtonProgress busy={removeBusy} idleLabel="Disconnect" busyLabel="Disconnecting…" />
         </Button>

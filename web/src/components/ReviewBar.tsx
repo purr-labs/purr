@@ -580,7 +580,7 @@ export const ReviewBar = (): ReactNode => {
   const query = useReview();
   const review = query.data;
   const session = useSession().data;
-  const actingLogin = useActingLogin();
+  const actingLogin = useActingLogin(pr);
 
   useLayoutEffect(() => {
     if (open) flushActiveDrafts();

@@ -22,12 +22,16 @@ import {
   shouldShowGuidePill,
   shouldShowInboxQueueHint,
   shouldShowRebaseCarryOverHint,
+  shouldShowTabIdentityHint,
   unseenReleases,
   visibleReleases,
   type ReleaseHighlight,
 } from "./discovery.ts";
 import { SHORTCUTS, type ShortcutGateSnapshot } from "./shortcuts.ts";
 import { loadUiState, readGlobal, resetUiState } from "./uiState.ts";
+import { actingKey } from "../queries/acting.ts";
+import { prKey } from "../queries/keys.ts";
+import { queryClient } from "../queryClient.ts";
 import {
   bootstrapDiscoveryState,
   buildShortcutGateSnapshot,
@@ -216,6 +220,76 @@ describe("command palette registry", () => {
     expect(useUi.getState().hideReviewed).toBe(true);
     expect(useUi.getState().activeModal).toBeNull();
   });
+
+  it("the switch command opens the chip menu and is listed only with two identities", async () => {
+    expect(() => verifyCommandRegistry()).not.toThrow();
+
+    queryClient.clear();
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], identityMenuOpenFor: null });
+
+    // No acting answer yet: unlisted
+    expect(
+      filterPaletteCommands("> switch", diffGate).find((c) => c.id === "pr.switchIdentity"),
+    ).toBeUndefined();
+
+    // One identity (choices empty): unlisted
+    queryClient.setQueryData(actingKey(fixtureRef), {
+      userId: "u-octo",
+      login: "octocat",
+      revision: "rev-octo",
+      previousRevision: null,
+      notice: null,
+      choices: [],
+    });
+    expect(
+      filterPaletteCommands("> switch", diffGate).find((c) => c.id === "pr.switchIdentity"),
+    ).toBeUndefined();
+
+    // Two identities: listed, available, and running it opens the chip menu
+    queryClient.setQueryData(actingKey(fixtureRef), {
+      userId: "u-octo",
+      login: "octocat",
+      revision: "rev-octo",
+      previousRevision: null,
+      notice: null,
+      choices: [{ userId: "u-hubot", login: "hubot" }],
+    });
+    const switchCmd = filterPaletteCommands("> switch", diffGate).find(
+      (c) => c.id === "pr.switchIdentity",
+    );
+    expect(switchCmd).toBeDefined();
+    expect(switchCmd?.available(diffGate)).toBe(true);
+    expect(switchCmd?.chordsText()).toEqual([]);
+
+    openCommandPalette();
+    await switchCmd?.run();
+    expect(useUi.getState().activeModal).toBeNull();
+    expect(useUi.getState().identityMenuOpenFor).toBe(prKey(fixtureRef));
+
+    // Pending write on this PR: still listed, unavailable with the writes-in-flight hint
+    let finishWrite: (() => void) | undefined;
+    const pendingMutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: ["pr", prKey(fixtureRef), "comment"],
+      mutationFn: () =>
+        new Promise<void>((resolve) => {
+          finishWrite = resolve;
+        }),
+    });
+    const run = pendingMutation.execute(undefined);
+    await Promise.resolve();
+    try {
+      const busyCmd = filterPaletteCommands("> switch", diffGate).find(
+        (c) => c.id === "pr.switchIdentity",
+      );
+      expect(busyCmd).toBeDefined();
+      expect(busyCmd?.available(diffGate)).toBe(false);
+      expect(busyCmd?.unavailableHint).toBe("Wait for this PR's writes to finish");
+    } finally {
+      finishWrite?.();
+      await run;
+      queryClient.clear();
+    }
+  });
 });
 
 describe("discovery hints, guide cards, and release highlights", () => {
@@ -223,6 +297,7 @@ describe("discovery hints, guide cards, and release highlights", () => {
     expect(isDiscoveryHintId("commit-stepping")).toBe(true);
     expect(isDiscoveryHintId("inbox-queue")).toBe(true);
     expect(isDiscoveryHintId("rebase-carryover")).toBe(true);
+    expect(isDiscoveryHintId("tab-identity")).toBe(true);
     expect(isDiscoveryHintId("unknown")).toBe(false);
 
     expect(isHelpTab("guide")).toBe(true);
@@ -361,6 +436,18 @@ describe("discovery hints, guide cards, and release highlights", () => {
       shouldShowRebaseCarryOverHint({
         scope: "head",
         summary: { carryOver: baseCarryOver, reviewed: 1 },
+        dismissedHints: [],
+        showDiscoveryHints: false,
+      }),
+    ).toBe(false);
+    expect(shouldShowTabIdentityHint({ hasChoices: true, dismissedHints: [] })).toBe(true);
+    expect(shouldShowTabIdentityHint({ hasChoices: false, dismissedHints: [] })).toBe(false);
+    expect(shouldShowTabIdentityHint({ hasChoices: true, dismissedHints: ["tab-identity"] })).toBe(
+      false,
+    );
+    expect(
+      shouldShowTabIdentityHint({
+        hasChoices: true,
         dismissedHints: [],
         showDiscoveryHints: false,
       }),

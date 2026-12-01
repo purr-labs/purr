@@ -10,85 +10,89 @@
 //   answer lives on the server;
 // - the dialog, opened by `api()` when a write is refused (see
 //   `awaitIdentityConfirmation` in store.ts), which then retries that write.
+//   A PR write asks about that PR's tab identity, by login, when another
+//   identity than the active one serves it; the banner stays about the
+//   active identity.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { AuthPayload } from "@purr/api-types";
-import { css } from "styled-system/css";
+import type { AuthPayload, PrActingPayload, PrRefPayload } from "@purr/api-types";
 
 import { Button, Flex, Sheet, SheetHead, Stack, Text } from "@/ui";
-import { post, setUnconfirmedWriteHandler, subscribeAccountRevision } from "../api.ts";
+import {
+  getAccountRevision,
+  post,
+  setUnconfirmedWriteHandler,
+  subscribeAccountRevision,
+} from "../api.ts";
 import { failureToast } from "../actions.ts";
 import { useAuth } from "../queries.ts";
 import { useAuthMutation } from "../queries/auth.ts";
+import { actingKey } from "../queries/acting.ts";
+import { queryClient } from "../queryClient.ts";
 import {
   awaitIdentityConfirmation,
+  type ConfirmIdentity,
   openExclusiveModal,
+  type PendingConfirmation,
   settleIdentityConfirmation,
   useUi,
 } from "../store.ts";
 import { SOURCE_NAME } from "../lib/identitySource.ts";
+import {
+  identityBannerActionsClass,
+  identityBannerClass,
+  identitySheetClass,
+  identitySheetHeadClass,
+  identitySheetTitleClass,
+} from "./identityNoticeStyles.ts";
 import { ButtonProgress } from "./Spinner.tsx";
 
-const bannerClass = css({
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  flexWrap: "wrap",
-  gap: "4",
-  paddingBlock: "4",
-  paddingInline: "4.5",
-  background: "[color-mix(in srgb, {colors.accent} 9%, {colors.bg.sunken})]",
-  borderBottomWidth: "1px",
-  borderBottomStyle: "solid",
-  borderBottomColor: "hairline",
-  fontSize: "caption",
-  lineHeight: "[1.4]",
-  color: "text",
-  flex: "none",
-});
-
-const actionsGroupClass = css({
-  display: "flex",
-  alignItems: "center",
-  gap: "2",
-  flex: "none",
-});
-
-const sheetClass = css({
-  "&[data-surface='sheet']": {
-    paddingInline: "0",
-  },
-});
-
-const sheetHeadClass = css({
-  "[data-surface='sheet'] > &": {
-    paddingInline: "6",
-  },
-});
-
-const dialogTitleClass = css({
-  fontSize: "body",
-  fontWeight: "semibold",
-});
-
-/** Names the active identity and the source it is signed in through. */
-const sourceLine = (auth: AuthPayload): string => {
-  const source =
-    auth.identities.find((identity) => identity.status === "active")?.source ?? auth.source;
+/**
+ * Names the identity asked about (the active one unless a PR tab's other
+ * identity is named) and the source it is signed in through.
+ */
+const sourceLine = (auth: AuthPayload, identity: ConfirmIdentity | null = null): string => {
+  const asked =
+    identity === null
+      ? auth.identities.find((entry) => entry.status === "active")
+      : auth.identities.find((entry) => entry.userId === identity.userId);
+  const source = asked?.source ?? (identity === null ? auth.source : null);
   const via = source === null ? "" : `, signed in via ${SOURCE_NAME[source]}`;
-  return `purr is using @${auth.login ?? ""} for ${auth.host}${via}.`;
+  const login = identity === null ? (auth.login ?? "") : identity.login;
+  return `purr is using @${login} for ${auth.host}${via}.`;
 };
 
-/** The auth payload, and Keep: confirms the active identity's source on the server. */
-const useKeepSource = () => {
+/**
+ * The auth payload, and Keep: confirms the source of `identity` (the active
+ * identity when null) on the server. `POST /api/auth/confirm` is a global
+ * write: it carries the global revision, never a PR's.
+ */
+const useKeepSource = (identity: ConfirmIdentity | null = null) => {
   const auth = useAuth().data;
   const identities = auth?.identities ?? [];
-  const userId = identities.find((identity) => identity.status === "active")?.userId;
+  const userId = identity?.userId ?? identities.find((entry) => entry.status === "active")?.userId;
   const keep = useAuthMutation(
     () => post<AuthPayload>("/api/auth/confirm", { userId }),
     (_previous, data) => data,
   );
   return { auth, canKeep: userId !== undefined && !keep.isPending, keep };
 };
+
+/**
+ * Whom a write refused for an unconfirmed source asks about: the PR's tab
+ * identity when another identity than the default serves the PR (its acting
+ * revision is not the global one), else the active identity (null), so one
+ * identity asks exactly as before tabs had identities.
+ */
+const confirmIdentityOf = (pr: PrRefPayload | null): ConfirmIdentity | null => {
+  if (pr === null) return null;
+  const acting = queryClient.getQueryData<PrActingPayload>(actingKey(pr));
+  if (!acting || acting.userId === null || acting.login === null) return null;
+  if (acting.revision === getAccountRevision()) return null;
+  return { userId: acting.userId, login: acting.login };
+};
+
+const askAboutPr = (pr: PrRefPayload | null): Promise<boolean> =>
+  awaitIdentityConfirmation(confirmIdentityOf(pr));
 
 const chooseAnother = (): void => openExclusiveModal("settings");
 
@@ -100,11 +104,11 @@ export const IdentityConfirmBanner = (): ReactNode => {
   if (auth?.state !== "signed-in" || confirmed !== false) return null;
 
   return (
-    <div role="status" className={bannerClass}>
+    <div role="status" className={identityBannerClass}>
       <Text as="span" size="caption">
         {sourceLine(auth)}
       </Text>
-      <div className={actionsGroupClass}>
+      <div className={identityBannerActionsClass}>
         <Button
           size="sm"
           disabled={!canKeep}
@@ -125,8 +129,9 @@ export const IdentityConfirmBanner = (): ReactNode => {
 };
 
 /** Mounted only while a write waits, so each refusal starts with a clean error line. */
-const ConfirmSheet = (): ReactNode => {
-  const { auth, canKeep, keep } = useKeepSource();
+const ConfirmSheet = ({ pending }: { pending: PendingConfirmation }): ReactNode => {
+  const { identity } = pending;
+  const { auth, canKeep, keep } = useKeepSource(identity);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
   const keepRef = useRef<HTMLButtonElement>(null);
@@ -135,7 +140,7 @@ const ConfirmSheet = (): ReactNode => {
     setError(null);
     try {
       await keep.mutateAsync();
-      settleIdentityConfirmation(true);
+      settleIdentityConfirmation(true, pending);
     } catch (caught: unknown) {
       // The write stays pending: the user can try again, choose another, or close.
       setError(caught instanceof Error ? caught.message : "Couldn't keep this account");
@@ -146,7 +151,7 @@ const ConfirmSheet = (): ReactNode => {
     <Sheet
       open
       onOpenChange={(open) => {
-        if (!open) settleIdentityConfirmation(false);
+        if (!open) settleIdentityConfirmation(false, pending);
       }}
       backdrop
       trap="manual"
@@ -154,20 +159,20 @@ const ConfirmSheet = (): ReactNode => {
       aria-labelledby={titleId}
       aria-modal="true"
       initialFocus={keepRef}
-      className={sheetClass}
+      className={identitySheetClass}
     >
       <SheetHead
         title={
-          <div id={titleId} role="heading" aria-level={2} className={dialogTitleClass}>
+          <div id={titleId} role="heading" aria-level={2} className={identitySheetTitleClass}>
             Confirm your GitHub account
           </div>
         }
-        onClose={() => settleIdentityConfirmation(false)}
-        className={sheetHeadClass}
+        onClose={() => settleIdentityConfirmation(false, pending)}
+        className={identitySheetHeadClass}
       />
       <Stack gap="6" css={{ paddingInline: "6" }}>
         <Stack gap="4">
-          <Text as="div">{auth ? sourceLine(auth) : null}</Text>
+          <Text as="div">{auth ? sourceLine(auth, identity) : null}</Text>
           {error !== null && (
             <Text as="div" size="caption" tone="danger" role="alert">
               {error}
@@ -177,7 +182,7 @@ const ConfirmSheet = (): ReactNode => {
         <Flex align="center" justify="flex-end" wrap="wrap" css={{ gap: "4" }}>
           <Button
             onClick={() => {
-              settleIdentityConfirmation(false);
+              settleIdentityConfirmation(false, pending);
               chooseAnother();
             }}
           >
@@ -193,19 +198,25 @@ const ConfirmSheet = (): ReactNode => {
 };
 
 export const IdentityConfirmDialog = (): ReactNode => {
-  const open = useUi((state) => state.pendingConfirmation !== null);
+  const pending = useUi((state) => state.pendingConfirmation);
   // While mounted, this dialog is what answers a write refused for an
   // unconfirmed source. A pending answer belongs to the account that was
-  // refused: any account change closes it and discards its writes
-  // (AGENTS.md §6.1), and so does unmounting, which leaves nothing to ask.
+  // refused: a global account change closes a question about the active
+  // identity and discards its writes (AGENTS.md §6.1); a PR tab's other
+  // identity is not the global account, and its write is discarded anyway if
+  // its PR's revision moves (`retryAfterConfirmation`). Unmounting leaves
+  // nothing to ask.
   useEffect(() => {
-    const unregister = setUnconfirmedWriteHandler(awaitIdentityConfirmation);
-    const unsubscribe = subscribeAccountRevision(() => settleIdentityConfirmation(false));
+    const unregister = setUnconfirmedWriteHandler(askAboutPr);
+    const unsubscribe = subscribeAccountRevision(() => {
+      const current = useUi.getState().pendingConfirmation;
+      if (current?.identity === null) settleIdentityConfirmation(false, current);
+    });
     return () => {
       unregister();
       unsubscribe();
       settleIdentityConfirmation(false);
     };
   }, []);
-  return open ? <ConfirmSheet /> : null;
+  return pending ? <ConfirmSheet key={pending.identity?.userId ?? ""} pending={pending} /> : null;
 };

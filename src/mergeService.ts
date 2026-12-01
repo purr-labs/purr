@@ -49,12 +49,14 @@ import {
   classifyGraphqlMergeError,
   classifyMergeError,
 } from "./mergeErrors.ts";
+import type { MergeHold } from "./appDispatch.ts";
 import type { MergeOpReconciler } from "./mergeOpReconciler.ts";
 import {
   isBlockingForAdmission,
   MergeOpStoreError,
   prKeyOf,
   type MergeOpStore,
+  type MergeStarter,
   type MergeOpSubmitted,
 } from "./mergeOps.ts";
 import type { OwnMergeState, Poller } from "./poller.ts";
@@ -430,7 +432,7 @@ export interface MergeServiceDeps {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   mergeDisabled: () => boolean;
-  mergesInFlight: Set<string>;
+  mergesInFlight: Map<string, MergeHold>;
   timeouts?: MergeServiceTimeouts;
 }
 
@@ -591,6 +593,13 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       return { dequeued: true };
     },
   },
+};
+
+/** The identity a merge posts as: the account of the client it is submitted through. */
+const startedByOf = (gh: GitHub): { startedBy?: MergeStarter } => {
+  const state = gh.account.state();
+  const userId = state.kind === "signed-in" ? state.principal.userId : gh.account.storedUserId();
+  return userId === null ? {} : { startedBy: { host: gh.account.host().host, userId } };
 };
 
 export const createMergeService = (deps: MergeServiceDeps): MergeService => {
@@ -765,6 +774,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         ...text,
         deleteBranch: input.deleteBranch,
       },
+      ...startedByOf(gh),
     });
     await deps.mergeOps.publishChanged(opsKey);
 
@@ -921,6 +931,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
    */
   const withMergeLock = async <T>(
     refs: PrRef | readonly PrRef[],
+    writer: GitHub,
     inFlightMessage: string,
     run: () => Promise<T>,
   ): Promise<T> => {
@@ -929,8 +940,11 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     for (const key of keys) {
       if (mergesInFlight.has(key)) throw new MergeRefused("in_flight", inFlightMessage);
     }
+    // This run's hold: an account change of its writer may free the keys and let a later
+    // run take them, which this run's end must then leave alone.
+    const hold: MergeHold = { writer: writer.account };
     for (const key of keys) {
-      mergesInFlight.add(key);
+      mergesInFlight.set(key, hold);
     }
     try {
       for (const r of refList) {
@@ -939,7 +953,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       return await run();
     } finally {
       for (const key of keys) {
-        mergesInFlight.delete(key);
+        if (mergesInFlight.get(key) === hold) mergesInFlight.delete(key);
       }
     }
   };
@@ -956,10 +970,15 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
   ): Promise<T> => {
     if (deps.mergeDisabled()) throw new MergeDisabledError();
     deps.requireOnline();
-    return await withMergeLock(ref, "a merge of this pull request is already running", async () => {
-      const gate = await readStartGate(session, ref, input, gh);
-      return await mutate(gate, input);
-    });
+    return await withMergeLock(
+      ref,
+      gh,
+      "a merge of this pull request is already running",
+      async () => {
+        const gate = await readStartGate(session, ref, input, gh);
+        return await mutate(gate, input);
+      },
+    );
   };
 
   /** One `updatePullRequestBranch` on one PR's branch, then the wait for its new head. */
@@ -1172,6 +1191,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
 
       return await withMergeLock(
         ref,
+        options.gh,
         "an update or merge of this pull request is already running",
         async () => {
           const { gh } = options;
@@ -1265,6 +1285,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
 
       return await withMergeLock(
         lockRefs,
+        gh,
         "a rebase or merge of this pull request is already running",
         async () => {
           const box = deriveMergeBox(wire, deps.poller.checks(ref), {

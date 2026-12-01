@@ -1189,6 +1189,7 @@ void test("principal change keeps the shared review and drops the viewer review"
     github: gh.github,
     connectivity: gh.connectivity,
     mergeOutbox: false,
+    signedIn: gh.identities.signedIn,
   });
   assert.equal(payload.threads[0]!.viewerCanResolve, true);
   assert.equal(payload.threads[0]!.comments[1]!.pending, true);

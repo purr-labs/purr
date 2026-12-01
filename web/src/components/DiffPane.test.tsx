@@ -3313,6 +3313,20 @@ describe("DiffPane offline local comments", () => {
     expect(document.querySelector("[data-pending-chip]")).toBeNull();
   });
 
+  it("names the identity a queued comment another identity owns posts as", () => {
+    const thread = localThread();
+    thread.comments = [{ ...thread.comments[0]!, ownerLogin: "home" }];
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [thread] }));
+    const owner = document.querySelector<HTMLElement>("[data-owner-login]")!;
+    expect(owner.textContent).toBe("as @home");
+    expect(owner.getAttribute("title")).toBe("@home");
+  });
+
+  it("names no owner on the tab's own queued comment", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [localThread()] }));
+    expect(document.querySelector("[data-owner-login]")).toBeNull();
+  });
+
   it("shows a sync-failed chip carrying the replay error", () => {
     const thread = localThread();
     thread.comments = [{ ...thread.comments[0]!, syncError: "GraphQL: kaboom" }];

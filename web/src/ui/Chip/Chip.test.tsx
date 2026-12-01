@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { Chip, Pill } from "./Chip.tsx";
+import { Chip, chipRecipe, Pill } from "./Chip.tsx";
 
 describe("Chip & Pill primitives", () => {
   it("renders Chip with text and default data-tone", () => {
@@ -75,5 +75,46 @@ describe("Chip & Pill primitives", () => {
     expect(pill.hasAttribute("data-pill")).toBe(true);
     expect(pill.textContent).toBe("5");
     expect(pill.className.length).toBeGreaterThan(0);
+  });
+
+  it("interactive variant defines hover, open ([data-popup-open]), and disabled trigger rules", () => {
+    const base = chipRecipe.raw({ interactive: false });
+    const interactive = chipRecipe.raw({ interactive: true });
+
+    expect(base.cursor).toBeUndefined();
+    expect(interactive.cursor).toBe("pointer");
+    expect(interactive["*:not(:disabled) > &:hover, [data-popup-open] > &"]).toEqual({
+      background: "control.hover",
+      color: "text",
+    });
+    expect(interactive[":disabled > &"]).toEqual({ cursor: "default" });
+
+    const { rerender } = render(
+      <button type="button">
+        <Chip data-testid="chip">octocat</Chip>
+      </button>,
+    );
+    const plainClass = screen.getByTestId("chip").className;
+
+    rerender(
+      <button type="button">
+        <Chip interactive data-testid="chip">
+          octocat
+        </Chip>
+      </button>,
+    );
+    const interactiveEl = screen.getByTestId("chip");
+    expect(interactiveEl.className).not.toBe(plainClass);
+
+    rerender(
+      <button type="button" data-popup-open="">
+        <Chip interactive data-testid="chip">
+          octocat
+        </Chip>
+      </button>,
+    );
+    const openEl = screen.getByTestId("chip");
+    expect(openEl.parentElement?.hasAttribute("data-popup-open")).toBe(true);
+    expect(openEl.className).toBe(interactiveEl.className);
   });
 });

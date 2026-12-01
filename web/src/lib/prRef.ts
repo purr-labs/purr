@@ -12,12 +12,7 @@
 // the spelling a PR is tabbed and persisted under.
 
 import type { PrRefPayload } from "@purr/api-types";
-import { isValidRepoSegment, parsePrRef } from "@purr/github-refs";
-
-const makeRef = (owner: string, repo: string, number: number): PrRefPayload | null =>
-  isValidRepoSegment(owner) && isValidRepoSegment(repo)
-    ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
-    : null;
+import { canonicalPrRef, parsePrRef } from "@purr/github-refs";
 
 /**
  * Parses free text as a fully-qualified PR ref, or null when it isn't one
@@ -40,8 +35,5 @@ export const prRefKey = ({ owner, repo, number }: PrRefPayload): string =>
 export const parsePrRefKey = (key: string): PrRefPayload | null => {
   const match = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(key);
   if (!match?.[1] || !match[2] || !match[3]) return null;
-  return makeRef(match[1], match[2], Number(match[3]));
+  return canonicalPrRef({ owner: match[1], repo: match[2], number: Number(match[3]) });
 };
-
-export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
-  `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`;

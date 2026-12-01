@@ -8,7 +8,6 @@ import { createConnectivity } from "../src/connectivity.ts";
 import { createGitHubContext } from "../src/github.ts";
 import {
   createIdentityContexts,
-  sameIdentity,
   UnknownIdentityError,
   type IdentityContext,
 } from "../src/identityContexts.ts";
@@ -31,29 +30,21 @@ const withHubot = async (t: TestContext) => {
   return gh;
 };
 
-void test("sameIdentity compares the default and user ids", () => {
-  assert.equal(sameIdentity("default", "default"), true);
-  assert.equal(sameIdentity({ userId: "U_a" }, { userId: "U_a" }), true);
-  assert.equal(sameIdentity({ userId: "U_a" }, { userId: "U_b" }), false);
-  assert.equal(sameIdentity("default", { userId: "U_a" }), false);
-  assert.equal(sameIdentity({ userId: "U_a" }, "default"), false);
-});
-
-void test("contextFor default is the default context, and one user maps to one context", async (t) => {
+void test("contextFor the default's stored user is the default context, and one user maps to one context", async (t) => {
   const gh = await withHubot(t);
   const ids = gh.identities;
   const created: IdentityContext[] = [];
   ids.onCreated((ctx) => created.push(ctx));
 
-  assert.equal(ids.contextFor("default"), ids.default);
-  assert.equal(ids.default.identity, "default");
+  assert.equal(ids.contextFor({ userId: "U_octocat" }), ids.default);
+  assert.equal(ids.default.kind, "default");
   assert.equal(ids.default.account, gh.account);
   assert.equal(ids.default.github, gh.github);
   assert.deepEqual(ids.live(), [ids.default]);
 
   const ctx = ids.contextFor(asHubot);
   assert.notEqual(ctx, ids.default);
-  assert.deepEqual(ctx.identity, asHubot);
+  assert.deepEqual(ctx.kind, { pinned: "U_hubot" });
   assert.equal(ids.contextFor({ userId: "U_hubot" }), ctx);
   assert.deepEqual(created, [ctx]);
   assert.deepEqual(ids.live(), [ids.default, ctx]);
@@ -159,8 +150,11 @@ void test("a removed user's context is retired and contextFor throws", async (t)
   assert.throws(() => ids.contextFor(asHubot), UnknownIdentityError);
   assert.equal(retired.length, 1);
 
-  // Stored again: a fresh context.
+  // Stored again, as the active identity: the default serves it, never a pinned context.
   await gh.account.useGh("hubot");
+  assert.equal(ids.contextFor(asHubot), ids.default);
+  // No longer the active one: a fresh context.
+  await gh.account.activateIdentity("U_octocat");
   const again = ids.contextFor(asHubot);
   assert.notEqual(again, ctx);
   await again.account.ready;
@@ -490,5 +484,5 @@ void test("contextFor refuses to build a pinned context once the default scope i
   assert.throws(() => gh.identities.contextFor(asHubot), DisposedError);
   assert.deepEqual(created, []);
   assert.deepEqual(gh.identities.live(), [gh.identities.default]);
-  assert.equal(gh.identities.contextFor("default"), gh.identities.default);
+  assert.equal(gh.identities.contextFor({ userId: "U_octocat" }), gh.identities.default);
 });

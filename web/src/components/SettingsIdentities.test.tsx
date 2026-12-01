@@ -6,6 +6,9 @@ import { SettingsIdentities } from "./SettingsIdentities.tsx";
 import { authKey } from "../queries.ts";
 import { getAccountRevision, setAccountRevision } from "../api.ts";
 import { useUi } from "../store.ts";
+import { ensureActing, installPrScope } from "../queries/acting.ts";
+import { queryClient } from "../queryClient.ts";
+import { fixtureRef } from "../test/fixtures.tsx";
 
 const identity = (
   over: Partial<IdentityPayload> & Pick<IdentityPayload, "userId" | "login">,
@@ -38,11 +41,11 @@ const json = (body: unknown, rev: string): Response =>
   });
 
 describe("SettingsIdentities", () => {
-  let queryClient: QueryClient;
+  let client: QueryClient;
   let originalFetch: typeof globalThis.fetch;
 
   beforeEach(() => {
-    queryClient = new QueryClient({
+    client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
     originalFetch = globalThis.fetch;
@@ -51,13 +54,13 @@ describe("SettingsIdentities", () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    queryClient.clear();
+    client.clear();
   });
 
   const renderSection = (data: AuthPayload) => {
-    queryClient.setQueryData(authKey(), data);
+    client.setQueryData(authKey(), data);
     return render(
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={client}>
         <SettingsIdentities />
       </QueryClientProvider>,
     );
@@ -152,9 +155,7 @@ describe("SettingsIdentities", () => {
     expect(JSON.parse(body)).toEqual({ userId: "2" });
     // Adopted, not discarded: a discard would surface as an error on the row.
     expect(screen.queryByRole("alert")).toBeNull();
-    await waitFor(() =>
-      expect(queryClient.getQueryData<AuthPayload>(authKey())?.login).toBe("mona"),
-    );
+    await waitFor(() => expect(client.getQueryData<AuthPayload>(authKey())?.login).toBe("mona"));
   });
 
   it("Disconnect posts remove for that identity", async () => {
@@ -176,6 +177,36 @@ describe("SettingsIdentities", () => {
     renderSection(authPayload());
     fireEvent.click(screen.getByRole("button", { name: "Disconnect @octocat" }));
     await waitFor(() => expect(JSON.parse(body)).toEqual({ userId: "1" }));
+  });
+
+  it("Disconnect re-reads every tab's identity, so idle tabs learn the removal", async () => {
+    await setAccountRevision("rev.1");
+    const reads: string[] = [];
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      reads.push(url);
+      if (url.endsWith("/api/auth/identities/remove"))
+        return Promise.resolve(json(authPayload(), "rev.1"));
+      if (url === "/api/pr/octo/purr/7/acting")
+        return Promise.resolve(
+          json(
+            { userId: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
+            "rev.m",
+          ),
+        );
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+    const uninstall = installPrScope();
+    try {
+      await ensureActing(fixtureRef);
+      reads.length = 0;
+      renderSection(authPayload());
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect @octocat" }));
+      await waitFor(() => expect(reads).toContain("/api/pr/octo/purr/7/acting"));
+    } finally {
+      uninstall();
+      queryClient.clear();
+    }
   });
 
   it("shows the replaced toast after a sign-in that took another source's place", async () => {
@@ -232,7 +263,7 @@ describe("SettingsIdentities", () => {
     });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
     expect(screen.queryByText(warningText)).toBeNull();
-    expect(queryClient.getQueryData<AuthPayload>(authKey())?.warning).toBeUndefined();
+    expect(client.getQueryData<AuthPayload>(authKey())?.warning).toBeUndefined();
   });
 
   it("notes a credential kept in a file", () => {

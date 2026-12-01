@@ -39,7 +39,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assetProxyEntry, isPlainHttps } from "@purr/github-refs";
+import { assetProxyEntry, canonicalPrRef, isPlainHttps } from "@purr/github-refs";
 
 import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
@@ -89,9 +89,13 @@ import {
   createIdentityContexts,
   createSessionBindings,
   type IdentityContext,
-  sameIdentity,
   type IdentityContexts,
+  IdentityChangedError,
+  IdentityReroutedError,
+  IdentitySignedOutError,
   type SessionIdentity,
+  type SignedInSet,
+  type TabNotice,
   UnknownIdentityError,
 } from "./identityContexts.ts";
 import {
@@ -115,7 +119,7 @@ import {
   isNotFoundOrInaccessible,
   isUnauthorized,
 } from "./githubErrors.ts";
-import { defaultConnectivity, isNetworkError, type Connectivity } from "./connectivity.ts";
+import { isNetworkError, type Connectivity } from "./connectivity.ts";
 import {
   createCache,
   createDisposerScope,
@@ -154,7 +158,7 @@ import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
 import { storageRoot, importLegacy, isDefaultHost } from "./hostStorage.ts";
 import type { ViewedChange } from "./viewedSync.ts";
-import { getOrCreateAppDispatch, type ReviewCaches } from "./appDispatch.ts";
+import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
 import { createScopeDeps } from "./scopeResolver.ts";
 import {
@@ -212,7 +216,12 @@ import {
 } from "./rabbitHole.ts";
 import { createPoller, defaultIntervalMs, type PrStatus, type QueueObservation } from "./poller.ts";
 import type { ObservationHandle } from "./poller/types.ts";
-import { createMergeOpStore, refOfPrKey, type MergeOpStoreOptions } from "./mergeOps.ts";
+import {
+  createMergeOpStore,
+  refOfPrKey,
+  type MergeOpStoreOptions,
+  type MergeStarter,
+} from "./mergeOps.ts";
 import { createMergeOpReconciler, type MergeOpReconciler } from "./mergeOpReconciler.ts";
 import type { StorageJanitor, GcOptions } from "./storage.ts";
 import {
@@ -356,6 +365,8 @@ import type {
   RabbitHoleDirection,
   RabbitHolePayload,
   RabbitHoleReturnContext,
+  PrActingBody,
+  PrActingPayload,
 } from "@purr/api-types";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
@@ -384,6 +395,7 @@ import {
   SNAPSHOT_SPECIAL_ROUTES,
   commentModes,
   isThemePref,
+  parsePrApiPath,
   type ThemePref,
 } from "@purr/api-types";
 
@@ -2086,17 +2098,22 @@ const storedReview = (session: Session, reviews?: ReviewCaches): ReviewPayload |
 /**
  * The offline review payload: the last-known threads (or nothing) with the
  * PR's outbox merged in as `local` comments, flagged `offline` so the UI can
- * say so instead of presenting stale data as fresh.
+ * say so instead of presenting stale data as fresh. `signedIn` is the server's
+ * set of signed-in owners (`IdentityContexts.signedIn`).
  */
 export const offlineReviewPayload = (
   session: Session,
+  signedIn: SignedInSet,
   reviews?: ReviewCaches,
   adopted?: ReviewPayload,
 ): ReviewPayload => {
   const cached = currentProcessReview(adopted ?? storedReview(session, reviews) ?? EMPTY_REVIEW);
   const curState = session.account?.state();
   const currentPrincipal = curState?.kind === "signed-in" ? curState.principal : null;
-  return { ...outbox.mergeOutbox(cached, outboxFor(session), currentPrincipal), offline: true };
+  return {
+    ...outbox.mergeOutbox(cached, outboxFor(session), currentPrincipal, signedIn),
+    offline: true,
+  };
 };
 
 const THREAD_COMMIT_OID = /^[0-9a-f]{40}$/;
@@ -2138,25 +2155,24 @@ const mergeThreadOriginalCommits = async (
 export const reviewPayload = async (
   session: Session,
   reconcile = false,
-  deps?: {
+  deps: {
     github: GitHub;
     connectivity: Connectivity;
     reviews?: ReviewCaches;
     pendingDiscards?: Map<string, number>;
     mergeOutbox?: boolean;
+    /** The server's signed-in owners (see `offlineReviewPayload`). */
+    signedIn: SignedInSet;
   },
 ): Promise<ReviewPayload> => {
-  const sDeps = session.deps;
-  const effectiveDeps = deps ?? sDeps;
-  const gh = effectiveDeps?.github;
-  if (!gh) throw new Error("reviewPayload requires a github client");
-  const conn = effectiveDeps?.connectivity ?? defaultConnectivity;
-  const reviews = deps?.reviews;
-  const discards = deps?.pendingDiscards ?? fallbackPendingDiscards;
+  const gh = deps.github;
+  const conn = deps.connectivity;
+  const reviews = deps.reviews;
+  const discards = deps.pendingDiscards ?? fallbackPendingDiscards;
   // Known-offline: answer from the fallback immediately rather than spending
   // three gh timeouts per read — the poller (and any other gh call) is the
   // reconnect probe that flips this back.
-  if (!conn.isOnline()) return offlineReviewPayload(session, reviews);
+  if (!conn.isOnline()) return offlineReviewPayload(session, deps.signedIn, reviews);
   const accountRef = session.account ?? gh.account;
   const genAtStart = accountRef.generation();
   let payload: ReviewPayload;
@@ -2197,7 +2213,7 @@ export const reviewPayload = async (
   } catch (error) {
     // The failed gh call has already reported itself (github.ts's seam), so
     // a network failure has flipped the tracker offline by now.
-    if (isNetworkError(error)) return offlineReviewPayload(session, reviews);
+    if (isNetworkError(error)) return offlineReviewPayload(session, deps.signedIn, reviews);
     throw error;
   }
   if (accountRef.generation() === genAtStart) {
@@ -2210,9 +2226,9 @@ export const reviewPayload = async (
   // syncError) stay visible as local comments even in a fresh online read.
   const curState = accountRef.state();
   const currentPrincipal = curState.kind === "signed-in" ? curState.principal : null;
-  return deps?.mergeOutbox === false
+  return deps.mergeOutbox === false
     ? reconciled
-    : outbox.mergeOutbox(reconciled, outboxFor(session), currentPrincipal);
+    : outbox.mergeOutbox(reconciled, outboxFor(session), currentPrincipal, deps.signedIn);
 };
 
 /**
@@ -2261,7 +2277,7 @@ const mentionableFrom = (
 
 export const mentionParticipants = async (
   session: Session,
-  fetchReviewPayload: (session: Session) => Promise<ReviewPayload> = reviewPayload,
+  fetchReviewPayload: (session: Session) => Promise<ReviewPayload>,
 ): Promise<Classified<MentionableUser[]>> => {
   // `is_bot`/`url` come from `gh pr view --json author` (normalized in
   // `github.ts#normalizeGhAuthor`) — the same real-actor-type source every
@@ -2314,9 +2330,6 @@ export const mentionParticipants = async (
 /** `/api/user/:login` — the hovercard route shape, not PR-scoped. */
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
 
-/** `/api/pr/:owner/:repo/:number/<tail>` — the PR-scoped route shape. */
-const PR_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
-
 /** The most distinct keys ONE strip-wide `?prs=` request will serve —
  * `GET /api/activity` and `GET /api/prs/identity` share it, since they share
  * the parser and the same "the strip is user-driven, but nothing stops a
@@ -2355,7 +2368,7 @@ export const parsePrKeys = (raw: string | null): { key: string; ref: PrRef }[] =
 
 /**
  * `PUT /api/ui-state/pr/:owner/:repo/:number` — durable UI state for one PR.
- * Matched on its own rather than through `PR_PATH`/`parsePrPath`, because
+ * Matched on its own rather than through `parsePrPath`, because
  * every PR-SCOPED route opens a session first (a cold auto-clone: gh + a git
  * fetch, tens of seconds, and impossible offline). Persisting where the user
  * is must be instant and must work with GitHub unreachable, so this route
@@ -2372,16 +2385,12 @@ export interface PrPathMatch {
 }
 
 export const parsePrPath = (pathname: string): PrPathMatch | null => {
-  const match = PR_PATH.exec(pathname);
-  if (!match?.[1] || !match[2] || !match[3] || !match[4]) return null;
-  // `..` and leading-`-` segments must never reach path joins or gh argv.
-  if (!isValidRepoSegment(match[1]) || !isValidRepoSegment(match[2])) return null;
-  return {
-    // GitHub names are case-insensitive; canonicalize so case-variant URLs
-    // hit the same session and the same state file.
-    ref: { owner: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: Number(match[3]) },
-    tail: match[4],
-  };
+  const parsed = parsePrApiPath(pathname);
+  // `..` and leading-`-` segments must never reach path joins or gh argv, and
+  // case-variant URLs must hit the same session and state file: the one
+  // canonical form, shared with the web client's request scoping.
+  const ref = parsed && canonicalPrRef(parsed.ref);
+  return parsed && ref ? { ref, tail: parsed.tail } : null;
 };
 
 export interface StartServerOptions {
@@ -2538,7 +2547,12 @@ type PrRouteHandler = (
   req: IncomingMessage,
   gh?: GitHub,
   lease?: Lease,
-  opts?: { rebuilt?: boolean; signal?: AbortSignal },
+  opts?: {
+    rebuilt?: boolean;
+    signal?: AbortSignal;
+    /** The identity the request resolved, once, at its entry. */
+    served?: IdentityContext;
+  },
 ) => unknown;
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: mutation routes set
@@ -2575,6 +2589,22 @@ const MUTATION_ROUTES = new Set([
 ]);
 
 /**
+ * The writes that create content under the identity's name (spec §8.2): comments, replies,
+ * reviews, conversation comments and merges. A re-routed tab asks before these; Viewed
+ * pushes, marks, notes and edits of existing content are not held.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: content-creating write routes
+const CONTENT_ROUTES = new Set([
+  "POST review/comments",
+  "POST review/replies",
+  "POST review/body",
+  "POST review/submit",
+  "POST review/conversation",
+  "POST merge",
+  "POST merge/enable-auto",
+]);
+
+/**
  * PR-scoped routes bound to a specific session snapshot (matrix §2).
  * Only bound when the request carries `snapshot=<id>`.
  */
@@ -2600,6 +2630,12 @@ export const asPresenceBody = (body: unknown): PresenceBody => {
     throw new BadRequest("prs must be at most 200 strings");
   }
   return { window, seq, prs };
+};
+
+/** `PUT …/acting`'s body: the identity the tab chose. */
+const asActingBody = (body: unknown): PrActingBody => {
+  if (!isRecord(body)) throw new BadRequest("expected { userId }");
+  return { userId: requireString(body.userId, "userId") };
 };
 
 const asOpenBody = (body: unknown): OpenBody => {
@@ -2736,25 +2772,13 @@ const LINE_BEFORE_MS = 10_000;
 const REPOS_PATH = /^\/api\/repos\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
 
 /**
- * Validates a POST /api/attachments body. The repo is validated with the same
- * segment rules PR paths use — it reaches gh argv, so `..` and leading-`-`
- * segments must never get through. Exported for direct unit-testing.
+ * Validates a `POST …/attachments` body of a PR: the file alone, its repo being the PR's (the
+ * path's segments are validated with every PR path's rules, since the repo reaches gh argv).
+ * Exported for direct unit-testing.
  */
-export const asAttachmentBody = (body: unknown): AttachmentRequest => {
+export const asAttachmentFileBody = (body: unknown): AttachmentRequest => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
-  const repo = requireString(body.repo, "repo");
-  const [owner, name, ...rest] = repo.split("/");
-  if (
-    !owner ||
-    !name ||
-    rest.length > 0 ||
-    !isValidRepoSegment(owner) ||
-    !isValidRepoSegment(name)
-  ) {
-    throw new BadRequest("repo must be owner/name");
-  }
   return {
-    repo,
     name: requireString(body.name, "name"),
     contentType: requireString(body.contentType, "contentType"),
     data: requireString(body.data, "data"),
@@ -3499,7 +3523,7 @@ export const sessionsOf = (server: Server): import("./sessions.ts").SessionManag
 export type PurrServer = Server & {
   mergeOps: MergeOpReconciler;
   mergeService: MergeService;
-  mergesInFlight: Set<string>;
+  mergesInFlight: Map<string, MergeHold>;
 };
 
 /** Returns the Poller instance for a running server (for test use only). */
@@ -3512,15 +3536,23 @@ export const identitiesOf = (server: Server): IdentityContexts | undefined =>
 
 /** A running server's session bindings, as tests drive them. */
 export interface SessionIdentitiesHook {
-  identityOf(ref: PrRef): SessionIdentity;
-  /** The binding alone (no viewer drop, no session drop): reproduces a race's outcome. */
+  identityOf(ref: PrRef): SessionIdentity | undefined;
+  /** The binding and its record alone (no per-PR reset): reproduces a race's outcome. */
   bind(ref: PrRef, identity: SessionIdentity): void;
+  /** `PUT …/acting`'s switch: single-flight with resolution; refused when not usable. */
   rebind(ref: PrRef, identity: SessionIdentity): Promise<void>;
+  notice(ref: PrRef): TabNotice | null;
+  servedBy(ref: PrRef): IdentityContext | null;
+  /**
+   * The deps an open of `ref` builds with: its recorded context's. A PR no request has
+   * resolved yet is recorded first, as a header-less request would record it.
+   */
+  boundDepsOf(ref: PrRef): BoundDeps;
 }
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: server session bindings test inspection registry
 const serverSessionIdentities = new WeakMap<Server, SessionIdentitiesHook>();
 
-/** Returns a running server's session bindings (for test use only; production binds "default"). */
+/** Returns a running server's session bindings (for test use only). */
 export const sessionIdentitiesOf = (server: Server): SessionIdentitiesHook | undefined =>
   serverSessionIdentities.get(server);
 
@@ -3568,6 +3600,17 @@ const revisionOf = (req: IncomingMessage): string | undefined => {
   const revision = (Array.isArray(header) ? header[0] : header)?.trim();
   return revision || undefined;
 };
+
+/** The identity a PR request names (`X-Purr-Identity`: the tab's), if any. */
+const namedIdentityOf = (req: IncomingMessage): SessionIdentity | undefined => {
+  const header = req.headers["x-purr-identity"];
+  const userId = (Array.isArray(header) ? header[0] : header)?.trim();
+  return userId ? { userId } : undefined;
+};
+
+/** The user an account serves while not signed out; null while it is signed out. */
+const servingOf = (acct: Account): string | null =>
+  acct.state().kind === "signed-out" ? null : acct.storedUserId();
 
 const checkRevision = (acct: Account, revision: string | undefined): void => {
   if (revision !== acct.revision()) {
@@ -3723,12 +3766,8 @@ const authRouteError = (err: unknown): unknown => {
 };
 
 /** A sign-in route's answer: the auth payload plus the source of the identity it replaced. */
-const signInPayload = (
-  acct: Account,
-  df: DeviceFlowManager | undefined,
-  replaced: StoredIdentity | null,
-): SignInPayload => ({
-  ...authPayload(acct, df),
+const signInPayload = (auth: AuthPayload, replaced: StoredIdentity | null): SignInPayload => ({
+  ...auth,
   replaced: replaced === null ? null : { source: replaced.source },
 });
 
@@ -3983,19 +4022,13 @@ export const startServer = async ({
     createIdentityContexts({
       default: { account, github: unadmittedRootGithub, scope: serverDisposerScope },
     });
-  const bindings = createSessionBindings(identities);
-  /**
-   * `ref`'s context, or null when its identity was removed: the one place a removed
-   * identity is recognised. Each caller says what a removed identity means for it.
-   */
-  const contextOrNull = (ref: PrRef): IdentityContext | null => {
-    try {
-      return bindings.contextOf(ref);
-    } catch (error) {
-      if (error instanceof UnknownIdentityError) return null;
-      throw error;
-    }
-  };
+  // Both hooks run only once a request or an account change reaches the bindings, after the
+  // server below has defined what they call.
+  const bindings = createSessionBindings(identities, {
+    leave: (ref, from) => leavePr(ref, from),
+    changed: (ref) =>
+      eventBroker.publishPrActing({ owner: ref.owner, repo: ref.repo, number: ref.number }),
+  });
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
   let mergeService: MergeService;
@@ -4094,9 +4127,6 @@ export const startServer = async ({
       const entry = sessions.peekEntry(ref);
       return entry && ctxOf(entry.session) !== ctx ? [entry.session] : [];
     });
-  /** The identity a per-PR controller key belongs to: its PR's binding. */
-  const identityOfKey = (key: string): SessionIdentity =>
-    bindings.identityOf(refOfControllerKey(key));
   /** The scope deps a session's since/commit scopes resolve with: its identity's. */
   const scopeDepsOf = (session: Session): ScopeDeps => servedAs(session).scopeDeps;
   /** What a context supplies to a session bound to it. */
@@ -4135,16 +4165,23 @@ export const startServer = async ({
       reviews: served,
       pendingDiscards: served.pendingDiscards,
       mergeOutbox: false,
+      signedIn: identities.signedIn,
     });
   };
   const getOfflineReviewPayload = (entry: SessionEntry) =>
-    offlineReviewPayload(entry.session, servedAs(entry.session).dispatch, entry.reviewPayload);
+    offlineReviewPayload(
+      entry.session,
+      identities.signedIn,
+      servedAs(entry.session).dispatch,
+      entry.reviewPayload,
+    );
   const mergeReviewOutbox = (entry: SessionEntry, payload: ReviewPayload) => {
     const state = (entry.session.account ?? account).state();
     return outbox.mergeOutbox(
       payload,
       outboxFor(entry.session),
       state.kind === "signed-in" ? state.principal : null,
+      identities.signedIn,
     );
   };
   const hostStateDir = (sessionOrHost?: Session | string): string =>
@@ -4969,15 +5006,15 @@ export const startServer = async ({
         ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
         scope: serverDisposerScope,
         connectivity,
-        boundTo: (ref) => boundDepsOf(bindings.contextOf(ref)),
       }),
     useSessionCache
       ? {
           load: (ref, ledger, acct) => {
-            const effectiveAccount = acct ?? bindings.contextOf(ref).account;
-            return sessionCache.loadSession(ref, ledger, effectiveAccount, {
+            // Every open names its identity, so the restore is always handed its account.
+            if (!acct) throw new Error(`a restore of ${refKey(ref)} must name its account`);
+            return sessionCache.loadSession(ref, ledger, acct, {
               ...sessionCache.defaultSessionCacheDeps,
-              owner: { scope: serverDisposerScope, account: effectiveAccount },
+              owner: { scope: serverDisposerScope, account: acct },
             });
           },
           save: (ref, s, ctx) =>
@@ -4994,13 +5031,24 @@ export const startServer = async ({
         }
       : undefined,
     owners,
-    (ref) => ({
-      ...boundDepsOf(bindings.contextOf(ref)),
-      connectivity,
-      scope: serverDisposerScope,
-    }),
+    // Every open and rebuild names its identity's deps (`boundDepsOf`), resolved once by
+    // its caller; these are the parts every identity shares.
+    { connectivity, scope: serverDisposerScope },
     (ref, session, stillCurrent, refillChecks) =>
       onBackgroundRebuild?.(ref, session, stillCurrent, refillChecks),
+    // A session is installed only while its identity still serves the PR.
+    {
+      // Ownership by record: the context the PR's last resolution recorded, while it serves.
+      stillBound: (ref, acct) => {
+        const served = bindings.servedBy(ref);
+        return served !== null && served.account === acct && identities.isLive(served);
+      },
+      onSuperseded: (ref, session) => {
+        resetPrControllers(ref);
+        const ctx = ctxOf(session);
+        if (identities.isLive(ctx)) forgetViewerSlice(ctx, ref);
+      },
+    },
   );
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) => {
     const { ctx, dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = servedAs(entry.session);
@@ -5411,18 +5459,43 @@ export const startServer = async ({
     },
   });
 
+  /**
+   * The default changed users: the PRs it served as its previous user move off it
+   * (`migrateDefault`), each with its full per-PR reset (`leavePr`, its poller records
+   * included), before any later reset of the change selects the default's PRs by record.
+   * Registered before the poller's and the controllers' resets, so each of those reads
+   * ownership after the move. (No PR is recorded before the first request resolves one, so
+   * a change before the poller exists moves nothing.)
+   */
+  let defaultServing = servingOf(account);
+  registerAccountScoped(account, serverDisposerScope, {
+    name: "default-migration",
+    reset(): void {
+      const wasServing = defaultServing;
+      defaultServing = servingOf(account);
+      bindings.migrateDefault(wasServing);
+    },
+  });
   const poller = createPoller({
     account,
-    budget: unadmittedRootGithub.budget,
+    // Each PR's gates, budget and reads are its serving identity's (spec §5): another
+    // identity's sign-out or spent budget never stops it.
+    accountOf: (ref) => bindings.contextOf(ref).account,
+    budgetOf: (ref) => bindings.contextOf(ref).github.budget,
+    // The default's change resets only the records of the PRs it served at the change.
+    ownedAtReset: () => ownedBy(identities.default),
     connectivity,
     mergesInFlight,
-    fetchIdentitiesDetailed: (refs) => unadmittedRootGithub.pullRequestIdentitiesDetailed(refs),
+    // One batch per serving account (the poller groups by `accountOf`), read as it.
+    fetchIdentitiesDetailed: (refs, served) =>
+      fencedAs((served && identities.forAccount(served)) || identities.default, (gh) =>
+        gh.pullRequestIdentitiesDetailed(refs),
+      ),
     // purr's own merge of a PR, from every process's records (async-merge spec
     // §3.9): a running one holds the PR's MERGED transition; one that merged
     // recently with the same commit makes the transition the user's own.
     ownMergeState: (ref) => mergeService.ownMergeState(ref),
-    // Status and queue reads go as the identity each PR is bound to; the identity tier
-    // above stays on the default (a global consumer).
+    // Status and queue reads go as the identity each PR is bound to.
     fetchStatus: async (ref) => {
       const session = sessions.peek(ref);
       const status = await fencedAs(bindings.contextOf(ref), (gh) =>
@@ -5489,26 +5562,17 @@ export const startServer = async ({
     fetchQueueStatus: async (refs, signal) => {
       const options = signal === undefined ? {} : { signal };
       const groups = new Map<IdentityContext, PrRef[]>();
-      let unbound: { error: unknown } | undefined;
       for (const ref of refs) {
-        let ctx: IdentityContext;
-        try {
-          ctx = bindings.contextOf(ref);
-        } catch (error) {
-          // A removed identity's PR: unread, as a failed batch's PRs are.
-          unbound ??= { error };
-          continue;
-        }
+        const ctx = bindings.contextOf(ref);
         const group = groups.get(ctx);
         if (group) group.push(ref);
         else groups.set(ctx, [ref]);
       }
-      const settled = await Promise.allSettled([
-        ...[...groups].map(([ctx, group]) =>
+      const settled = await Promise.allSettled(
+        [...groups].map(([ctx, group]) =>
           fencedAs(ctx, (gh) => gh.mergeQueueStatusFor(group, options)),
         ),
-        ...(unbound ? [Promise.reject(unbound.error)] : []),
-      ]);
+      );
       const answers = new Map<string, QueueObservation>();
       for (const result of settled) {
         if (result.status === "fulfilled") {
@@ -5564,19 +5628,44 @@ export const startServer = async ({
   });
 
   const mergeOpStore = createMergeOpStore(join(store.stateDir(), "merge-ops"), mergeOpStoreOptions);
+  /**
+   * Who reads a merge's observations: its starter while its context is live and signed in
+   * (none is built for it: no background keychain read), else the PR's binding. Read so
+   * while the starter is still stored, a not-found only says the binding cannot see the
+   * merge (`notByStarter`). A merge from an older build names no starter.
+   */
+  const mergeReaderOf = (
+    observed: string,
+    startedBy?: MergeStarter,
+  ): { ctx: IdentityContext; notByStarter: boolean } => {
+    const ctx = bindings.contextOf(refOfPrKey(observed));
+    if (startedBy === undefined || startedBy.host !== account.host().host) {
+      return { ctx, notByStarter: false };
+    }
+    const { userId } = startedBy;
+    const starter = identities.liveFor({ userId });
+    if (starter?.account.state().kind === "signed-in") return { ctx: starter, notByStarter: false };
+    // Read by the starter's own context after all (e.g. unverified): its not-found counts.
+    const stored = account.identities().some((i) => i.userId === userId);
+    return { ctx, notByStarter: ctx !== starter && stored };
+  };
   // Merge-operation records (async-merge spec §3.6): this process's reconciler
   // watches the ops of the PRs it shows and publishes through THIS server's broker.
   const mergeOps = createMergeOpReconciler({
     store: mergeOpStore,
     watched: () => poller.watched(),
-    // An observation reads as the PR's current binding (not necessarily the identity that
-    // started the merge); the records themselves are shared files, fenced on the default.
-    getResult: async (observed, target, uuid, timeoutMs) =>
-      await fencedAs(bindings.contextOf(refOfPrKey(observed)), (gh) =>
+    // An observation reads as the identity that started the merge while it is stored, else
+    // as the PR's current binding; the records themselves are shared files, fenced on the
+    // default.
+    getResult: async (observed, target, uuid, timeoutMs, startedBy) => {
+      const reader = mergeReaderOf(observed, startedBy);
+      const response = await fencedAs(reader.ctx, (gh) =>
         gh.mergeAsyncResult(target, uuid, { timeoutMs }),
-      ),
-    refreshLayers: async (observed, nodeIds, timeoutMs) =>
-      await fencedAs(bindings.contextOf(refOfPrKey(observed)), (gh) =>
+      );
+      return reader.notByStarter ? { ...response, notByStarter: true } : response;
+    },
+    refreshLayers: async (observed, nodeIds, timeoutMs, startedBy) =>
+      await fencedAs(mergeReaderOf(observed, startedBy).ctx, (gh) =>
         gh.mergeLayersFor(nodeIds, { timeoutMs }),
       ),
     publish: (view) => {
@@ -5685,11 +5774,13 @@ export const startServer = async ({
     const handle = poller.beginObservation(ref);
     try {
       const session = sessions.peek(ref);
-      const reads = bindings.contextOf(ref).github;
-      const status = await reads.pullRequestStatusFor(
-        `${ref.owner}/${ref.repo}`,
-        ref.number,
-        session ? { expectedPrId: session.pr.id } : undefined,
+      // Fenced: a read its identity changed under is dropped, as the poller's own are.
+      const status = await fencedAs(bindings.contextOf(ref), (gh) =>
+        gh.pullRequestStatusFor(
+          `${ref.owner}/${ref.repo}`,
+          ref.number,
+          session ? { expectedPrId: session.pr.id } : undefined,
+        ),
       );
       await commitAcknowledgeObservation(handle, status, options);
     } catch {
@@ -5710,9 +5801,8 @@ export const startServer = async ({
   const boundedAckTokens = new Map<string, string>();
   const acknowledgeOwnUpdateBounded = async (ref: PrRef): Promise<void> => {
     const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
-    // A removed identity has nothing to acknowledge: the sequence alone keeps the token unique.
-    const ackAccount = contextOrNull(ref)?.account;
-    const tag = ackAccount ? `${ackAccount.key()}:${ackAccount.generation()}` : "";
+    const ackAccount = bindings.contextOf(ref).account;
+    const tag = `${ackAccount.key()}:${ackAccount.generation()}`;
     const token = `${tag}:${++nextAckSeq}`;
     boundedAckTokens.set(key, token);
     let timedOut = false;
@@ -5738,7 +5828,7 @@ export const startServer = async ({
     const handle = poller.beginObservation(ref);
     try {
       const session = sessions.peek(ref);
-      const reads = bindings.contextOf(ref).github;
+      const readsAs = bindings.contextOf(ref);
       const target = `${ref.owner}/${ref.repo}`;
       const prOpts = session ? { expectedPrId: session.pr.id } : undefined;
       const started = now();
@@ -5748,7 +5838,9 @@ export const startServer = async ({
           : started + mergeAckTimeoutMs;
       let lastStatus: PullRequestStatus | null = null;
       while (true) {
-        lastStatus = await reads.pullRequestStatusFor(target, ref.number, prOpts);
+        lastStatus = await fencedAs(readsAs, (gh) =>
+          gh.pullRequestStatusFor(target, ref.number, prOpts),
+        );
         if (lastStatus.headRefOid !== fromOid) break;
         if (now() >= timeoutDeadline) break;
         await sleep(1000);
@@ -6013,22 +6105,100 @@ export const startServer = async ({
     accountOf: (session) => ctxOf(session).account,
     scope: serverDisposerScope,
   });
+  // Per-PR state and the per-PR reset, defined before the first open: the bindings' `leave`
+  // hook and the session manager's `onSuperseded` (created earlier) call into these.
+  /**
+   * Serializes, per PR, everything that looks up and may CREATE the viewer's
+   * pending review, so two concurrent writers never both see "none" and race
+   * to create one (GitHub 422s the loser). Only `getOrCreatePendingReview`
+   * takes it.
+   */
+  interface ParkedLockWaiter {
+    reject: (err: unknown) => void;
+  }
+  const pendingReviewWaiters = new Map<string, Set<ParkedLockWaiter>>();
+  const pendingReviewLocks = new Map<string, Promise<unknown>>();
+  /** Per account (`Account.key()`): bumped by its reset, so a write parked across it is refused. */
+  const reviewLockEpochs = new Map<string, number>();
+
+  const inFlightReviewRefreshes = new Map<string, Promise<void>>();
+
+  /**
+   * A PR's full per-PR controller reset: parked pending-review waiters rejected, its lock
+   * cleared, and every per-PR key deleted, whether or not the PR is open.
+   */
+  const resetPrControllers = (ref: PrRef): void => {
+    const ofRef = (key: string): boolean => refKey(refOfControllerKey(key)) === refKey(ref);
+    for (const [key, waiters] of pendingReviewWaiters) {
+      if (!ofRef(key)) continue;
+      for (const w of waiters) {
+        w.reject(new AccountChangedError("Identity changed while parked on pending review lock"));
+      }
+    }
+    deleteKeys(pendingReviewWaiters, ofRef);
+    deleteKeys(pendingReviewLocks, ofRef);
+    deleteKeys(inFlightReviewRefreshes, ofRef);
+    deleteKeys(reviewRefreshFailing, ofRef);
+    deleteKeys(rollupRefreshFailing, ofRef);
+    deleteKeys(boundedAckTokens, ofRef);
+    deleteKeys(lastCompletedFingerprints, ofRef);
+  };
+
+  /** Drops one PR's viewer slice from `ctx`: its viewer review, pending discards and Viewed pushes. */
+  const forgetViewerSlice = (ctx: IdentityContext, ref: PrRef): void => {
+    const { dispatch: viewer } = perIdentity(ctx);
+    viewer.viewerReviews.delete(refKey(ref));
+    viewer.pendingDiscards.delete(refKey(ref));
+    viewer.viewedSync.forget(refKey(ref));
+  };
+
+  /**
+   * Drops a PR's viewer slice from `from` and from the context of the session that serves it
+   * (a retired context's went with it): its viewer review, pending discards, Viewed pushes.
+   */
+  const forgetPrViewerSlices = (ref: PrRef, from: IdentityContext | null): void => {
+    const entry = sessions.peekEntry(ref);
+    const holders = new Set([from, entry ? ctxOf(entry.session) : null]);
+    for (const ctx of holders) {
+      if (ctx && identities.isLive(ctx)) forgetViewerSlice(ctx, ref);
+    }
+  };
+
+  /**
+   * A PR leaves the context recorded as serving it (a migration, a provisional binding
+   * moved, a rebind, a re-route off a retired context): its full per-PR controller reset,
+   * its poller records (status, identity and queue observations, event baseline, reads in
+   * flight: the next poll as the new identity never diffs against the old one's), its
+   * viewer slice there, and its session leaves memory. The next open restores it from
+   * disk as its new identity (with that identity's viewer file) or builds it. Nothing is
+   * pushed into the new identity's Viewed flags (spec §5).
+   */
+  const leavePr = (ref: PrRef, from: IdentityContext | null): void => {
+    resetPrControllers(ref);
+    poller.forgetAccountState([ref]);
+    forgetPrViewerSlices(ref, from);
+    // Memory only: the disk session cache and every identity's viewer file stay.
+    sessions.drop(ref);
+  };
+
   // Pre-opening before listen keeps today's behavior: a broken PR ref fails
   // the launch rather than a later request. A PR another window owns (or no
   // room for it) is not broken: the launch goes on, and the tab says why.
   const refused: { message?: string } = {};
   const initialEntry = initial
-    ? await sessions.open(initial).catch((error: unknown) => {
-        if (
-          error instanceof OwnedElsewhereError ||
-          error instanceof OwnerBudgetError ||
-          error instanceof LocalCopyGoneError
-        ) {
-          refused.message = error.message;
-          return null;
-        }
-        throw error;
-      })
+    ? await sessions
+        .open(initial, boundDepsOf(await bindings.resolve(initial)))
+        .catch((error: unknown) => {
+          if (
+            error instanceof OwnedElsewhereError ||
+            error instanceof OwnerBudgetError ||
+            error instanceof LocalCopyGoneError
+          ) {
+            refused.message = error.message;
+            return null;
+          }
+          throw error;
+        })
     : null;
   if (initial && initialEntry) {
     seedFingerprints(initial, initialEntry.session);
@@ -6101,25 +6271,18 @@ export const startServer = async ({
     void startPendingResolution();
   }
 
-  /**
-   * Serializes, per PR, everything that looks up and may CREATE the viewer's
-   * pending review, so two concurrent writers never both see "none" and race
-   * to create one (GitHub 422s the loser). Only `getOrCreatePendingReview`
-   * takes it.
-   */
-  interface ParkedLockWaiter {
-    reject: (err: unknown) => void;
-  }
-  const pendingReviewWaiters = new Map<string, Set<ParkedLockWaiter>>();
-  const pendingReviewLocks = new Map<string, Promise<unknown>>();
-  /** Per account (`Account.key()`): bumped by its reset, so a write parked across it is refused. */
-  const reviewLockEpochs = new Map<string, number>();
-
-  const withPendingReviewLock = <T>(key: string, run: () => Promise<T>): Promise<T> => {
+  /** One pending-review write of the PR at a time; `writer` is the account it posts as. */
+  const withPendingReviewLock = <T>(
+    key: string,
+    writer: Account,
+    run: () => Promise<T>,
+  ): Promise<T> => {
     // A removed identity's write is refused: there is no account left to write as.
-    const lockCtx = contextOrNull(refOfPrKey(key));
-    if (!lockCtx) return Promise.reject(new UnknownIdentityError());
-    const epochKey = lockCtx.account.key();
+    const writerCtx = identities.forAccount(writer);
+    if (writerCtx !== undefined && !identities.isLive(writerCtx)) {
+      return Promise.reject(new UnknownIdentityError());
+    }
+    const epochKey = writer.key();
     const epochOf = (): number => reviewLockEpochs.get(epochKey) ?? 0;
     const epochAtStart = epochOf();
     const previous = pendingReviewLocks.get(key) ?? Promise.resolve();
@@ -6178,7 +6341,7 @@ export const startServer = async ({
     create: (() => Promise<string>) | null,
     gh: GitHub,
   ): Promise<{ id: string | null; body: string; created: boolean }> =>
-    withPendingReviewLock(`${repo}#${number}`, async () => {
+    withPendingReviewLock(`${repo}#${number}`, gh.account, async () => {
       const pending = await gh.getPendingReview(repo, number);
       if (pending) return { ...pending, created: false };
       if (!create) return { id: null, body: "", created: false };
@@ -6366,11 +6529,35 @@ export const startServer = async ({
   const ensureHistoryOnDemand = (session: Session): void => {
     if (!deepen || !session.clone?.managed || session.clone.history !== "shallow") return;
     if (effectiveHistoryPolicy() !== "on-demand") return;
-    deepen.ensure(session.dir, session.repo).catch((error: unknown) => {
-      console.error(
-        `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
+    // Fetched as the session's identity (spec §8.3).
+    deepen
+      .ensure(session.dir, session.repo, { github: ctxOf(session).github })
+      .catch((error: unknown) => {
+        console.error(
+          `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+  };
+
+  /**
+   * The client a deepen of `owner/repo`'s clone fetches through when no one session asked for
+   * it: an identity that reads that repo, which is one serving an open session of it, then a
+   * live pinned one serving any PR of it (never built here: no credential read). One that can
+   * write now is preferred, so the job does not wait; else the first; else the default's.
+   */
+  const deepenClientOf = (owner: string, repo: string): GitHub => {
+    const wanted = `${owner}/${repo}`.toLowerCase();
+    const ofRepo = (ref: PrRef): boolean => `${ref.owner}/${ref.repo}`.toLowerCase() === wanted;
+    const readers: IdentityContext[] = [];
+    for (const ref of sessions.openRefs()) {
+      const session = ofRepo(ref) ? sessions.peek(ref) : undefined;
+      if (session) readers.push(ctxOf(session));
+    }
+    for (const ctx of identities.live()) {
+      if (ctx !== identities.default && bindings.servedRefs(ctx).some(ofRepo)) readers.push(ctx);
+    }
+    return (readers.find((ctx) => ctx.account.canWrite()) ?? readers[0] ?? identities.default)
+      .github;
   };
 
   const readAndAdoptReviewPayload = async (
@@ -6457,8 +6644,6 @@ export const startServer = async ({
     }
   };
 
-  const inFlightReviewRefreshes = new Map<string, Promise<void>>();
-
   triggerBackgroundReviewRefresh = (entry: SessionEntry, ref: PrRef): void => {
     if (!connectivity.isOnline()) return;
     const key = refKey(ref);
@@ -6525,11 +6710,28 @@ export const startServer = async ({
   };
 
   /**
-   * An account change resets its identity's per-PR controllers, selected by binding so a PR
-   * no longer open is cleared too, and its open sessions' commit checks and older reviews.
+   * The PRs `ctx` owns now, by controller key: those recorded as served by it. A PR with no
+   * record (no request resolved it since a migration, or ever: a merge reconciled from disk, a
+   * background acknowledgement) is held by the context its binding resolves to; unbound, the
+   * default's. Read by each reset when it runs: the default's migration runs first, and the PRs
+   * it moves have had their own full reset.
+   */
+  const ownedBy = (ctx: IdentityContext): ((key: string) => boolean) => {
+    const owned = new Set(bindings.servedRefs(ctx).map(refKey));
+    return (key) => {
+      const ref = refOfControllerKey(key);
+      if (owned.has(refKey(ref))) return true;
+      return bindings.servedBy(ref) === null && bindings.heldBy(ref) === ctx;
+    };
+  };
+
+  /**
+   * An account change resets its identity's per-PR controllers, selected by record (`ownedBy`)
+   * so a PR no longer open is cleared too, and its open sessions' commit checks and older
+   * reviews.
    */
   const resetControllers = (ctx: IdentityContext): void => {
-    const owns = (key: string): boolean => sameIdentity(identityOfKey(key), ctx.identity);
+    const owns = ownedBy(ctx);
     const epochKey = ctx.account.key();
     reviewLockEpochs.set(epochKey, (reviewLockEpochs.get(epochKey) ?? 0) + 1);
     for (const [key, waiters] of pendingReviewWaiters) {
@@ -6579,6 +6781,26 @@ export const startServer = async ({
       reset: () => resetControllers(ctx),
     }),
   );
+  /**
+   * `mergesInFlight` is one shared map, the double-submit guard (mergeService). An account
+   * change frees only the keys its own writes hold (a stack merge holds every layer's), so a
+   * default change never admits a second merge another identity is running.
+   */
+  const resetMergesInFlight = (ctx: IdentityContext): void => {
+    for (const [key, hold] of mergesInFlight) {
+      if (hold.writer === ctx.account) mergesInFlight.delete(key);
+    }
+  };
+  registerAccountScoped(account, serverDisposerScope, {
+    name: "mergesInFlight",
+    reset: () => resetMergesInFlight(identities.default),
+  });
+  eachPinnedContext((ctx) =>
+    registerAccountScoped(ctx.account, serverDisposerScope, {
+      name: "mergesInFlight",
+      reset: () => resetMergesInFlight(ctx),
+    }),
+  );
 
   let triggerReplay: ((ctx: IdentityContext) => void) | undefined;
 
@@ -6600,14 +6822,6 @@ export const startServer = async ({
     // 5. Clear pending discards and cancel active viewed sync
     viewer.pendingDiscards.clear();
     viewer.viewedSync.stop();
-  };
-
-  /** Drops one PR's viewer slice from `ctx`: its viewer review, pending discards and Viewed pushes. */
-  const forgetViewerSlice = (ctx: IdentityContext, ref: PrRef): void => {
-    const { dispatch: viewer } = perIdentity(ctx);
-    viewer.viewerReviews.delete(refKey(ref));
-    viewer.pendingDiscards.delete(refKey(ref));
-    viewer.viewedSync.forget(refKey(ref));
   };
 
   /** Follows `ctx`'s principal: a change to another user, or a sign-out, drops its viewer slices. */
@@ -6649,6 +6863,20 @@ export const startServer = async ({
   };
   const stopAccountChanges = watchPrincipal(identities.default);
   eachPinnedContext(watchPrincipal);
+  // A pinned identity's account revision moves independently of the default's (keychain retry,
+  // sign-in, generation bump); tell every PR tab currently served by it to re-read its acting
+  // answer. With one identity there are no pinned contexts.
+  eachPinnedContext((ctx) => {
+    let lastRevision = ctx.account.revision();
+    return ctx.account.onChange(() => {
+      const nextRevision = ctx.account.revision();
+      if (nextRevision === lastRevision) return;
+      lastRevision = nextRevision;
+      for (const ref of bindings.servedRefs(ctx)) {
+        eventBroker.publishPrActing({ owner: ref.owner, repo: ref.repo, number: ref.number });
+      }
+    });
+  });
 
   // A removed user's context retires: its sessions lose their viewer slices and leave memory,
   // so their next request answers 409 account-changed.
@@ -6659,30 +6887,13 @@ export const startServer = async ({
       // generation move to reset them.
       resetControllers(ctx);
       for (const { ref } of openEntriesOf(ctx)) sessions.drop(ref);
+      // A history download running as it would wait forever for its account to be writable.
+      deepen?.release(ctx.github);
+      // What listens to its account goes now rather than with the server.
+      poller.unwatchAccount(ctx.account);
+      annotationsCache.forgetAccount(ctx.account);
     }),
   );
-
-  /**
-   * Binds `ref` to `identity`. An open session leaves memory after its viewer slice leaves
-   * its old context; the next open restores it from disk as the new identity (with that
-   * identity's viewer file) or builds it. Nothing is pushed into the new identity's Viewed
-   * flags (spec §5).
-   */
-  const rebind = async (ref: PrRef, identity: SessionIdentity): Promise<void> => {
-    await identities.contextFor(identity).account.ready;
-    // The PR's per-PR controllers belong to its old identity: they are not carried over.
-    const ofRef = (key: string): boolean => refKey(refOfControllerKey(key)) === refKey(ref);
-    deleteKeys(inFlightReviewRefreshes, ofRef);
-    deleteKeys(reviewRefreshFailing, ofRef);
-    deleteKeys(rollupRefreshFailing, ofRef);
-    deleteKeys(boundedAckTokens, ofRef);
-    deleteKeys(lastCompletedFingerprints, ofRef);
-    bindings.bind(ref, identity);
-    const entry = sessions.peekEntry(ref);
-    if (entry) forgetViewerSlice(ctxOf(entry.session), ref);
-    // Memory only: the disk session cache and every identity's viewer file stay.
-    sessions.drop(ref);
-  };
 
   /**
    * Runs one review write through the single write path, then the shared
@@ -6719,10 +6930,11 @@ export const startServer = async ({
       mode: batch.mode,
     });
 
-  const rebuildForRefresh = async (ref: PrRef): Promise<SessionEntry> => {
+  /** Rebuilds `ref`'s session as `ctx`, the identity its request resolved. */
+  const rebuildForRefresh = async (ref: PrRef, ctx: IdentityContext): Promise<SessionEntry> => {
     requireOnline();
     try {
-      return await sessions.rebuild(ref);
+      return await sessions.rebuild(ref, { bound: boundDepsOf(ctx) });
     } catch (error) {
       if (error instanceof git.GitError && git.isGitNetworkErrorText(error.stderr)) {
         connectivity.reportGitHubFailure(new GitHubNetworkError(error.message, { cause: error }));
@@ -7319,10 +7531,8 @@ export const startServer = async ({
           undefined,
           servedAs(entry.session).dispatch.pendingDiscards,
         );
-        const curState = (entry.session.account ?? account).state();
-        const currentPrincipal = curState.kind === "signed-in" ? curState.principal : null;
         return {
-          ...outbox.mergeOutbox(reconciled, outboxFor(entry.session), currentPrincipal),
+          ...mergeReviewOutbox(entry, reconciled),
           ...(connectivity.isOnline() ? {} : { offline: true }),
         };
       }
@@ -7841,7 +8051,8 @@ export const startServer = async ({
 
     "POST refresh": async (entry, ref, _url, _body, _scopes, _op, _req, _gh, _lease, opts) => {
       const mode = currentWhitespaceMode();
-      const refreshed = opts?.rebuilt ? entry : await rebuildForRefresh(ref);
+      if (!opts?.served) throw new AccountChangedError("account changed");
+      const refreshed = opts.rebuilt ? entry : await rebuildForRefresh(ref, opts.served);
       eventBroker.publishSnapshotChanged({
         owner: ref.owner,
         repo: ref.repo,
@@ -8583,13 +8794,47 @@ export const startServer = async ({
     };
   };
 
+  /**
+   * The auth payload, naming a pinned identity the keychain refused: with a signed-in default
+   * that has nothing of its own to retry, such a refusal otherwise has no place to show, and
+   * its tab has no way to Try again (`POST /api/auth/keychain-retry` already retries pinned
+   * identities too). With one identity there is no pinned context, so it is `authPayload`.
+   */
+  const authAnswer = (): AuthPayload => {
+    const payload = authPayload(account, deviceFlow);
+    if (payload.state !== "signed-in" || payload.keychainRetry) return payload;
+    const keychainRefused = identities
+      .live()
+      .filter((ctx) => {
+        if (ctx === identities.default) return false;
+        const state = ctx.account.state();
+        return "keychainRetry" in state && state.keychainRetry === true;
+      })
+      .map((ctx) => {
+        const userId = ctx.account.storedUserId();
+        return account.identities().find((stored) => stored.userId === userId)?.login ?? null;
+      })
+      .filter((login): login is string => login !== null);
+    if (keychainRefused.length === 0) return payload;
+    const logins = keychainRefused.map((login) => `@${login}`).join(", ");
+    const warning =
+      process.platform === "darwin"
+        ? `macOS didn't let purr open the saved GitHub sign-in for ${logins}. Choose Try again and pick Always Allow when your Mac asks.`
+        : `The system keychain didn't let purr open the saved GitHub sign-in for ${logins}. Unlock it and choose Try again.`;
+    return {
+      ...payload,
+      warning: payload.warning ? `${payload.warning} ${warning}` : warning,
+      keychainRetry: true,
+    };
+  };
+
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": async (): Promise<BootPayload> => {
       const p = startPendingResolution();
       if (p) await p;
       const currentRepo = await unadmittedRootGithub.currentRepoOrNull();
       const viewer = await viewerLogin();
-      const auth = authPayload(account, deviceFlow);
+      const auth = authAnswer();
       const deliveredError = launchError;
       launchError = null;
       return {
@@ -8606,16 +8851,24 @@ export const startServer = async ({
     },
 
     "GET /api/auth": async (): Promise<AuthPayload> => {
-      return authPayload(account, deviceFlow);
+      return authAnswer();
     },
 
     "POST /api/auth/keychain-retry": async (_url, _body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       try {
         await account.retryKeychain();
+        // Then every pinned identity the keychain refused (a read, or saving a rotated
+        // credential), one prompt at a time: the user's "Try again" is for the keychain, not
+        // for one identity.
+        for (const ctx of identities.live()) {
+          if (ctx === identities.default) continue;
+          const state = ctx.account.state();
+          if ("keychainRetry" in state && state.keychainRetry) await ctx.account.retryKeychain();
+        }
         const p = startPendingResolution();
         if (p) await p;
-        return authPayload(account, deviceFlow);
+        return authAnswer();
       } catch (err: unknown) {
         throw authRouteError(err);
       }
@@ -8678,7 +8931,7 @@ export const startServer = async ({
         const { replaced } = await account.useGh(pinned);
         const p = startPendingResolution();
         if (p) await p;
-        return signInPayload(account, deviceFlow, replaced);
+        return signInPayload(authAnswer(), replaced);
       } catch (err: unknown) {
         if (err instanceof SignedOutError) {
           throw new BadRequest(err.message, "gh-unavailable");
@@ -8700,7 +8953,7 @@ export const startServer = async ({
         const { replaced } = await account.activate("token", token);
         const p = startPendingResolution();
         if (p) await p;
-        return signInPayload(account, deviceFlow, replaced);
+        return signInPayload(authAnswer(), replaced);
       } catch (err: unknown) {
         if (err instanceof SecretStoreError) {
           throw new BadRequest(
@@ -8728,7 +8981,7 @@ export const startServer = async ({
         await account.activateIdentity(userId);
         const p = startPendingResolution();
         if (p) await p;
-        return authPayload(account, deviceFlow);
+        return authAnswer();
       } catch (err: unknown) {
         if (err instanceof SecretStoreError) {
           throw new BadRequest(
@@ -8760,19 +9013,27 @@ export const startServer = async ({
         await account.removeIdentity(userId);
         const p = startPendingResolution();
         if (p) await p;
-        return authPayload(account, deviceFlow);
+        return authAnswer();
       } catch (err: unknown) {
         throw authRouteError(err);
       }
     },
 
-    /** "Keep" on the source notice (spec §13): the active identity only, no new generation. */
+    /**
+     * "Keep" on the source notice (spec §13): any stored identity, no new generation. A
+     * non-active identity's pinned account reads the flag from settings; `confirmed()` is how
+     * an account sees a confirmation made elsewhere, so its waiting writes (an outbox replay)
+     * go now rather than at its next lease.
+     */
     "POST /api/auth/confirm": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       const { userId } = asUserIdBody(body);
       try {
         await account.confirm(userId);
-        return authPayload(account, deviceFlow);
+        for (const ctx of identities.live()) {
+          if (ctx.kind !== "default" && ctx.kind.pinned === userId) ctx.account.confirmed();
+        }
+        return authAnswer();
       } catch (err: unknown) {
         throw authRouteError(err);
       }
@@ -8783,18 +9044,16 @@ export const startServer = async ({
       rejectStaleRevision(account, req);
       try {
         await account.signOut();
-        return authPayload(account, deviceFlow);
+        return authAnswer();
       } catch (err: unknown) {
         throw authRouteError(err);
       }
     },
 
     "GET /api/connectivity": (): ConnectivityPayload => {
-      const cur = account.state();
-      const currentPrincipal = cur.kind === "signed-in" ? cur.principal : null;
       return {
         ...connectivity.snapshot(),
-        outboxCount: outbox.outboxCount(hostStateDir(), currentPrincipal),
+        outboxCount: outbox.outboxCount(hostStateDir(), identities.signedIn),
         lastSync: dispatch.getLastSync(),
       };
     },
@@ -8985,7 +9244,7 @@ export const startServer = async ({
      * way to learn its own title short of building its session, which is
      * three `gh` subprocesses and (cold) a bare clone.
      *
-     * Deliberately NOT a PR-scoped route (`PR_PATH`), so it never reaches
+     * Deliberately NOT a PR-scoped route (`parsePrPath`), so it never reaches
      * `openTracked`: no session, no clone, no `poller.touch`. Same `?prs=`
      * parser, dedupe and cap as `GET /api/activity` above. Never throws for a
      * remote failure — the strip must paint whatever purr already has, so an
@@ -8996,34 +9255,6 @@ export const startServer = async ({
       const prs = parsePrKeys(url.searchParams.get("prs"));
       poller.noteOpen(prs.map(({ ref }) => ref));
       return prIdentities(prs.map(({ ref }) => ref));
-    },
-
-    /**
-     * Uploads one pasted/dropped attachment and returns its hosted URL for
-     * the composer to link. Not outboxable while offline (see
-     * src/attachments.ts) — `requireOnline` fails it fast with the standard
-     * 503 instead of pretending to queue a blob.
-     */
-    "POST /api/attachments": async (_url, body, _signal, req): Promise<AttachmentPayload> => {
-      const { lease: _lease, github: gh } = await admitMutation(account, unadmittedRootGithub, req);
-      const request = asAttachmentBody(body);
-      // ALL validation before the offline guard: a 10MB-over-cap or wrong-type
-      // file is a 400 whether or not the network is up, and reporting "you're
-      // offline" for it sends the user chasing the wrong problem. Same
-      // 400-before-503 ordering the error mapping below establishes.
-      if (
-        !isKnownAttachmentRepo(
-          request.repo,
-          sessions.openRefs(),
-          store.listSessions(account.host().host),
-        )
-      ) {
-        throw new BadRequest(`repo is not one of the reviewed pull requests: ${request.repo}`);
-      }
-      const validated = attachments.validateAttachment(request);
-      requireOnline();
-      const url = await gh.uploadUserAttachmentAsync({ repo: request.repo, ...validated });
-      return { url };
     },
 
     /**
@@ -9133,16 +9364,21 @@ export const startServer = async ({
       if (!res.writableEnded) abandoned.abort();
     });
     const scoped = parsePrPath(url.pathname);
-    // The identity a PR route is served as, resolved once. A ref bound to a removed user
-    // has none: the route answers account-changed, stamped as the default.
+    // The identity a PR route is served as, resolved once, and recorded as serving the PR.
+    // A resolution that fails leaves none: the route answers its error, stamped as the default.
     let servedCtx: IdentityContext | undefined;
     let unservedError: unknown = null;
     if (scoped) {
       try {
-        servedCtx = bindings.contextOf(scoped.ref);
+        // A request naming another identity than its PR's binding is refused here, before
+        // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3).
+        servedCtx = await bindings.resolve(scoped.ref, namedIdentityOf(req), {
+          exact: !(req.method === "GET" && scoped.tail === "acting"),
+        });
         stampAccount = servedCtx.account;
       } catch (error) {
         unservedError = error;
+        if (error instanceof IdentityChangedError) stampAccount = error.served.account;
       }
     }
     /**
@@ -9408,7 +9644,10 @@ export const startServer = async ({
           res,
           200,
           action === "deepen"
-            ? await deepen.ensure(dir, repo, { consented: true })
+            ? await deepen.ensure(dir, repo, {
+                consented: true,
+                github: deepenClientOf(ref.owner, ref.repo),
+              })
             : await deepen.state(dir, repo),
         );
       }
@@ -9463,7 +9702,10 @@ export const startServer = async ({
           if (existsSync(cacheDir)) {
             dir = cacheDir;
           } else if (matchingRefs[0]) {
-            const entry = await sessions.open(matchingRefs[0]);
+            const entry = await sessions.open(
+              matchingRefs[0],
+              boundDepsOf(await bindings.resolve(matchingRefs[0])),
+            );
             dir = entry.session.dir;
           } else {
             const cwd = process.cwd();
@@ -9499,11 +9741,13 @@ export const startServer = async ({
             tail === "line-before") &&
           (await git.cloneHistoryOf(dir)) === "shallow"
         ) {
-          deepen.ensure(dir, `${owner}/${repo}`).catch((error: unknown) => {
-            console.error(
-              `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          });
+          deepen
+            .ensure(dir, `${owner}/${repo}`, { github: deepenClientOf(owner, repo) })
+            .catch((error: unknown) => {
+              console.error(
+                `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            });
         }
 
         if (req.method === "POST") {
@@ -9887,6 +10131,11 @@ export const startServer = async ({
 
         return sendJson(res, 404, { error: `unknown route: ${tail}` });
       }
+      /** The identity this PR request resolved; a route with none never gets here (`unservedError`). */
+      const servedOrRefused = (): IdentityContext => {
+        if (!servedCtx) throw new AccountChangedError("account changed");
+        return servedCtx;
+      };
       // Every PR-scoped request opens (or reuses) its session, then reports
       // that access to the poller via `touch` — marking the PR hot and
       // seeding its tracked baseline on a genuinely fresh (never-before-
@@ -9904,7 +10153,7 @@ export const startServer = async ({
       // route whose params DON'T depend on the session still validates first,
       // inside the route.
       const openTracked = async (ref: PrRef): Promise<SessionEntry> => {
-        const entry = await sessions.open(ref);
+        const entry = await sessions.open(ref, boundDepsOf(servedOrRefused()));
         // The request is admitted for the PR until its response is done
         // (streams included): a release waits for it, and one that already
         // began answers owner_changed here (spec §2.5).
@@ -9998,6 +10247,69 @@ export const startServer = async ({
           throw error;
         }
       }
+      // The tab's identity: no session, no clone, no GitHub request beyond loading a newly
+      // pinned account's credential (spec §8.2).
+      if (scoped && scoped.tail === "acting" && (req.method === "GET" || req.method === "PUT")) {
+        if (req.method === "PUT") {
+          const { userId } = asActingBody(body);
+          await bindings.rebind(scoped.ref, { userId }, namedIdentityOf(req));
+        }
+        const acting = bindings.acting(scoped.ref);
+        if (acting === null) {
+          // Unbound: no identity is known yet. Signed out, the default answers signed-out as
+          // every PR route does; otherwise (a legacy install offline, a sign-in not yet
+          // recorded) the default serves the PR unbound and the tab names no identity.
+          const { account: defaultAccount } = identities.default;
+          if (defaultAccount.state().kind === "signed-out") throw new SignedOutError("signed out");
+          stampAccount = defaultAccount;
+          const unbound: PrActingPayload = {
+            userId: null,
+            login: null,
+            revision: defaultAccount.revision(),
+            notice: null,
+            choices: [],
+          };
+          return sendJson(res, 200, unbound);
+        }
+        stampAccount = acting.ctx.account;
+        const payload: PrActingPayload = {
+          userId: acting.identity.userId,
+          login: acting.login,
+          revision: acting.ctx.account.revision(),
+          notice: acting.notice,
+          choices: acting.choices,
+        };
+        return sendJson(res, 200, payload);
+      }
+      // An attachment is a PR write (spec §8.3): admitted as the PR's identity, at its
+      // revision, and uploaded through its client. It needs no session, only the PR's repo.
+      // Not held by a re-route notice: the asset shows only once a comment embedding it posts
+      // (and that write asks), the identities are one person, and an upload needs only access
+      // to the repo.
+      if (scoped && req.method === "POST" && scoped.tail === "attachments") {
+        const ctx = servedOrRefused();
+        const { github: gh } = await admitMutation(ctx.account, ctx.github, req);
+        const file = asAttachmentFileBody(body);
+        const repo = `${scoped.ref.owner}/${scoped.ref.repo}`;
+        if (
+          !isKnownAttachmentRepo(
+            repo,
+            sessions.openRefs(),
+            store.listSessions(ctx.account.host().host),
+          )
+        ) {
+          throw new BadRequest(`repo is not one of the reviewed pull requests: ${repo}`);
+        }
+        // ALL validation before the offline guard: a 10MB-over-cap or wrong-type file is a 400
+        // whether or not the network is up, and reporting "you're offline" for it sends the
+        // user chasing the wrong problem.
+        const validated = attachments.validateAttachment(file);
+        requireOnline();
+        const uploaded: AttachmentPayload = {
+          url: await gh.uploadUserAttachmentAsync({ repo, ...validated }),
+        };
+        return sendJson(res, 200, uploaded);
+      }
       // The merge read and its acknowledgement need no session or clone: a
       // persisted merge must reach the box even when GitHub (and so a session
       // open) is unavailable (async-merge spec §3.6).
@@ -10026,6 +10338,10 @@ export const startServer = async ({
         if (MUTATION_ROUTES.has(routeKey)) {
           // Fails closed: a write with no identity to serve it is never admitted.
           if (!servedCtx) throw new AccountChangedError("account changed");
+          // A re-routed tab asks once who posts before its first content write (spec §8.2).
+          if (CONTENT_ROUTES.has(routeKey) && bindings.notice(scoped.ref) !== null) {
+            throw new IdentityReroutedError();
+          }
           writeCtx = servedCtx;
         }
         const admission = writeCtx
@@ -10037,7 +10353,7 @@ export const startServer = async ({
           entry = await openTracked(scoped.ref);
         } catch (error) {
           if (routeKey === "POST refresh" && error instanceof LocalCopyGoneError) {
-            entry = await rebuildForRefresh(scoped.ref);
+            entry = await rebuildForRefresh(scoped.ref, servedOrRefused());
             const end = entry.session.ledger.admit();
             if (res.closed || res.destroyed) end();
             else res.on("close", end);
@@ -10075,7 +10391,7 @@ export const startServer = async ({
               !rebuiltEntry &&
               error instanceof LocalCopyGoneError
             ) {
-              entry = await rebuildForRefresh(scoped.ref);
+              entry = await rebuildForRefresh(scoped.ref, servedOrRefused());
               const end = entry.session.ledger.admit();
               if (res.closed || res.destroyed) end();
               else res.on("close", end);
@@ -10095,7 +10411,11 @@ export const startServer = async ({
             req,
             admission?.github,
             admission?.lease,
-            { ...(rebuiltEntry ? { rebuilt: true } : {}), signal: requestSignal(res) },
+            {
+              ...(rebuiltEntry ? { rebuilt: true } : {}),
+              signal: requestSignal(res),
+              served: servedOrRefused(),
+            },
           )) ?? {
             ok: true,
           };
@@ -10121,7 +10441,17 @@ export const startServer = async ({
         }
       }
       return await serveStatic(res, url.pathname, shell, shellPlatform);
-    } catch (error) {
+    } catch (caught) {
+      // A PR bound to a stored identity other than the default's, signed out: not the global
+      // sign-in screen while the active identity is signed in (the default's stays 401).
+      const error =
+        caught instanceof SignedOutError &&
+        servedCtx !== undefined &&
+        servedCtx.kind !== "default" &&
+        servedCtx.kind.pinned !== identities.default.account.storedUserId() &&
+        servedCtx.account.state().kind === "signed-out"
+          ? new IdentitySignedOutError()
+          : caught;
       if (writeOpContext) {
         writeOpContext.ops.refuse(writeOpContext.id);
         if (error instanceof NotOwnerError) {
@@ -10339,8 +10669,35 @@ export const startServer = async ({
       });
     });
   };
+  /**
+   * Every live context replays, and so does every signed-in identity owning a queued entry on
+   * this host (spec §8.3). Such an identity's context is built here, so its credential is
+   * read only because it has work. It is awaited ready first: a new account reads as signed
+   * out until its load settles, and the write lease's waits (unverified, unconfirmed) decide
+   * from the state they see before asking for the lease.
+   */
   const runReplay = async () => {
-    await Promise.all(identities.live().map(runReplayFor));
+    const live = identities.live();
+    const onDemand: IdentityContext[] = [];
+    for (const owner of outbox.queuedOwners(hostStateDir(), identities.signedIn)) {
+      let ctx: IdentityContext;
+      try {
+        ctx = identities.contextFor({ userId: owner.userId });
+      } catch (error) {
+        // Removed since the queue was read (its entries are held now), or the server is
+        // closing.
+        if (error instanceof UnknownIdentityError || error instanceof DisposedError) continue;
+        throw error;
+      }
+      if (!live.includes(ctx) && !onDemand.includes(ctx)) onDemand.push(ctx);
+    }
+    await Promise.all([
+      ...live.map(runReplayFor),
+      ...onDemand.map(async (ctx) => {
+        await ctx.account.ready;
+        await runReplayFor(ctx);
+      }),
+    ]);
   };
 
   triggerReplay = (ctx) => {
@@ -10353,9 +10710,7 @@ export const startServer = async ({
   // Entries left over from a previous run (the server was killed while
   // offline) replay on startup too — if GitHub is still unreachable, the
   // first dispatch fails, flips the tracker offline, and aborts cleanly.
-  const startupState = account.state();
-  const startupPrincipal = startupState.kind === "signed-in" ? startupState.principal : undefined;
-  if (startupPrincipal && outbox.outboxCount(hostStateDir(), startupPrincipal) > 0) {
+  if (outbox.outboxCount(hostStateDir(), identities.signedIn) > 0) {
     void runReplay();
   }
 
@@ -10442,7 +10797,18 @@ export const startServer = async ({
   serverSessionIdentities.set(server, {
     identityOf: (ref) => bindings.identityOf(ref),
     bind: (ref, identity) => bindings.bind(ref, identity),
-    rebind,
+    rebind: async (ref, identity) => {
+      await bindings.rebind(ref, identity);
+    },
+    notice: (ref) => bindings.notice(ref),
+    servedBy: (ref) => bindings.servedBy(ref),
+    boundDepsOf: (ref) => {
+      const served = bindings.servedBy(ref);
+      if (served) return boundDepsOf(served);
+      const identity = bindings.identityOf(ref) ?? identities.defaultIdentity();
+      if (identity) bindings.bind(ref, identity);
+      return boundDepsOf(bindings.servedBy(ref) ?? identities.default);
+    },
   });
   // The merge-operation reconciler, service, and in-flight set ride along so tests can drive them.
   return Object.assign(server, { mergeOps, mergeService, mergesInFlight });

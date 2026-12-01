@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { useContext, useMemo } from "react";
 import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
@@ -10,7 +11,6 @@ import type {
 } from "@purr/api-types";
 import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
-import { prPath } from "../lib/prRef.ts";
 import { formatScope, parseScope } from "../lib/scope.ts";
 import { nextMovesRequestSeq, tagMovesResponse } from "../lib/moveContext.ts";
 import { SupersededAnswer } from "../lib/adoption.ts";
@@ -73,7 +73,7 @@ export const movesQuery = (
       const seq = nextMovesRequestSeq(`${scopeKey}\0${mode}`);
       const res = await snapshotApi<MovesResponse>(
         ref,
-        `${prPath(ref)}/moves${query ? `?${query}` : ""}`,
+        `${prApiPath(ref)}/moves${query ? `?${query}` : ""}`,
         snapshotId,
       );
       return tagMovesResponse(res, seq);
@@ -106,7 +106,7 @@ export const moveComparisonQuery = (
       if (mode === "hidden") params.set("ws", "hide");
       return snapshotApi<MoveComparisonResponse>(
         ref,
-        `${prPath(ref)}/moves/compare?${params}`,
+        `${prApiPath(ref)}/moves/compare?${params}`,
         snapshotId,
       );
     },
@@ -125,7 +125,7 @@ export const movedSinceReviewQuery = (
     queryKey: movedSinceReviewKey(ref, snapshotId),
     retry: movesRetry,
     queryFn: (): Promise<MovedSinceReviewPayload> =>
-      snapshotApi<MovedSinceReviewPayload>(ref, `${prPath(ref)}/moves/since-review`, snapshotId),
+      snapshotApi<MovedSinceReviewPayload>(ref, `${prApiPath(ref)}/moves/since-review`, snapshotId),
   });
 
 export const movedSinceReviewComparisonQuery = (
@@ -148,7 +148,7 @@ export const movedSinceReviewComparisonQuery = (
     queryFn: (): Promise<MoveComparisonResponse> =>
       snapshotApi<MoveComparisonResponse>(
         ref,
-        `${prPath(ref)}/moves/since-review/compare?${new URLSearchParams({ id })}`,
+        `${prApiPath(ref)}/moves/since-review/compare?${new URLSearchParams({ id })}`,
         snapshotId,
       ),
   });

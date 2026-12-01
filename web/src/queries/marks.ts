@@ -1,9 +1,9 @@
+import { prApiPath } from "@purr/api-types";
 import { useQuery, type DefaultError, type NotifyOnChangeProps } from "@tanstack/react-query";
 import { useContext, useMemo, useRef } from "react";
 import type { MarksPayload, PrRefPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
 import type { PendingReview } from "../lib/pendingReview.ts";
 import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { SupersededAnswer, adopts } from "../lib/adoption.ts";
 import { adoptMode, modeGen } from "../lib/whitespaceMode.ts";
 import { queryClient } from "../queryClient.ts";
@@ -63,7 +63,7 @@ export const marksQuery = (
       const modeAtStart = modeGen();
       const fresh = await snapshotApi<MarksPayload>(
         ref,
-        `${prPath(ref)}/marks${normalizedScope !== "head" ? `?scope=${encodeURIComponent(normalizedScope)}` : ""}`,
+        `${prApiPath(ref)}/marks${normalizedScope !== "head" ? `?scope=${encodeURIComponent(normalizedScope)}` : ""}`,
         snapshotId,
       );
       adoptMode(fresh.mode, modeAtStart);

@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { createContext, useContext, useMemo } from "react";
 import {
   useQuery,
@@ -7,11 +8,10 @@ import {
 } from "@tanstack/react-query";
 import type { PrRefPayload, ReviewPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { reviewDisabledKey, reviewKey } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
-import { useAccountRevision } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { useReviewProjection } from "./reviewMutations.ts";
 
 export const ReviewContext = createContext<ReviewPayload | undefined>(undefined);
@@ -44,15 +44,16 @@ const reviewSuccessQuery = (review: ReviewPayload): UseQueryResult<ReviewPayload
 // This answer uses opaque process stamps for mutation retirement.
 export const reviewQuery = (
   ref: PrRefPayload,
+  revision?: string | null,
 ): QueryDef<ReviewPayload, DefaultError, ReturnType<typeof reviewKey>> =>
   defineQuery({
     class: "on-demand",
     account: "viewer",
     recoverOnReconnect: true,
     route: "GET review",
-    queryKey: reviewKey(ref),
+    queryKey: reviewKey(ref, revision),
     queryFn: ({ signal }): Promise<ReviewPayload> =>
-      api<ReviewPayload>(`${prPath(ref)}/review`, { signal }),
+      api<ReviewPayload>(`${prApiPath(ref)}/review`, { signal }),
   });
 
 const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
@@ -67,15 +68,15 @@ const DISABLED_REVIEW_QUERY_OPTIONS = {
 /* oxlint-disable @tanstack/query/no-rest-destructuring */
 export const useReview = (): UseQueryResult<ReviewPayload> => {
   const reviewFromContext = useContext(ReviewContext);
-  const account = useAccountRevision();
   const pr = useRoutedPr();
+  const account = useActivePrRevision(pr);
   const isEnabled = pr !== null && reviewFromContext === undefined;
   const queryOptions = useMemo(
     () =>
       isEnabled && pr
         ? {
-            ...reviewQuery(pr),
-            enabled: true,
+            ...reviewQuery(pr, account),
+            enabled: account !== undefined,
           }
         : DISABLED_REVIEW_QUERY_OPTIONS,
     [isEnabled, pr?.owner, pr?.repo, pr?.number, account],

@@ -10,7 +10,7 @@
 // PRs it has ever opened.
 
 import type { PrActivityEvent, PrIdentity } from "@purr/api-types";
-import { AccountChangedError } from "./account/account.ts";
+import { AccountChangedError, type Account } from "./account/account.ts";
 import { captureCurrency, DisposedError, type CurrencyController } from "./cache.ts";
 import { comparableCommit, diffSharedFields, isOwnMerge, toStackSummary } from "./poller/events.ts";
 import { startFlight, type Flight } from "./poller/flights.ts";
@@ -61,7 +61,31 @@ export {
 
 export const createPoller = (deps: PollerDeps): Poller => {
   const acct = deps.account;
-  const isSignedOut = (): boolean => acct?.state().kind === "signed-out";
+  // Each PR's gates are its own serving account's (spec §5): signed out skips it this tick.
+  const accountOf = deps.accountOf ?? ((): Account | undefined => acct);
+  const budgetOf = deps.budgetOf ?? (() => deps.budget);
+  /**
+   * Accounts besides the default whose change re-arms the identity schedule. Met lazily, when
+   * one of their PRs is skipped: a schedule whose every PR is skipped stops, and only that
+   * account coming back can restart it. The default re-arms through its own onChange below,
+   * so one identity keeps no listener of its own.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: accounts whose change re-arms the identity schedule, with their listener's release
+  const watchedAccounts = new Map<Account, () => void>();
+  const watchAccount = (account: Account): void => {
+    if (account === acct || watchedAccounts.has(account) || stopped) return;
+    const rearm = (): void => identityTierMgr.rearmSchedule();
+    watchedAccounts.set(account, account.onChange(rearm));
+    // A first load (a slow keychain read at boot) settling is no change of its own.
+    void account.ready.then(rearm, rearm);
+  };
+  const skips = (ref: PrRef): boolean => {
+    const account = accountOf(ref);
+    if (account === null) return true;
+    if (account?.state().kind !== "signed-out") return false;
+    watchAccount(account);
+    return true;
+  };
   const now = deps.now ?? (() => Date.now());
   const intervalMs = deps.intervalMs ?? defaultIntervalMs();
   const idleMs = deps.idleMs ?? DEFAULT_IDLE_MS;
@@ -108,6 +132,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   const store = createObservationStore({
     pollerController,
     account: acct,
+    principalAccountOf: accountOf,
     now,
     isMutating: (key) => (tracked.get(key)?.mutating ?? 0) > 0,
     getBaseline: (key) => tracked.get(key)?.baseline,
@@ -267,12 +292,13 @@ export const createPoller = (deps: PollerDeps): Poller => {
     account: acct,
     now,
     identityIntervalMs,
-    budget: deps.budget,
+    accountOf,
+    budgetOf,
     connectivity: deps.connectivity,
     fetchIdentitiesDetailed: deps.fetchIdentitiesDetailed,
     open,
     openEntries,
-    isSignedOut,
+    skips,
     store,
     log,
     classifyMerge,
@@ -287,22 +313,34 @@ export const createPoller = (deps: PollerDeps): Poller => {
     pollerController,
     account: acct,
     now,
-    isSignedOut,
+    skips,
     watchedStates,
     store,
     getTracked: (key) => tracked.get(key),
   });
 
-  const cleanupAccountState = (err: Error): void => {
-    store.clearAccountState();
-    identityTierMgr.clearAccountState(err);
-    for (const flight of statusFlights.values()) flight.cancel(err);
-    statusFlights.clear();
-    for (const flight of headFlights.values()) flight.cancel(err);
-    headFlights.clear();
-    hooks.clear();
+  /**
+   * Forgets the account-scoped records of the PRs `owns` selects (by ref key); absent, of
+   * every PR. Another PR's records stay: its next poll compares with what it last saw, so a
+   * change already told is not told again. Its in-flight reads still drop by the currency.
+   */
+  const cleanupAccountState = (err: Error, owns?: (key: string) => boolean): void => {
+    const selected = owns ?? (() => true);
+    store.clearAccountState(owns);
+    identityTierMgr.clearAccountState(err, owns);
+    const cancelSelected = <T>(flights: Map<string, Flight<T>>): void => {
+      for (const [key, flight] of flights) {
+        if (!selected(key)) continue;
+        flight.cancel(err);
+        flights.delete(key);
+      }
+    };
+    cancelSelected(statusFlights);
+    cancelSelected(headFlights);
+    hooks.clear(owns);
     queueObserver.reset();
-    for (const state of tracked.values()) {
+    for (const [key, state] of tracked) {
+      if (!selected(key)) continue;
       state.queue = null;
       state.queueTarget = null;
       state.queueTargetFor = null;
@@ -312,19 +350,15 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
   const unregisterScoped = acct?.registerScoped({
     name: "poller-records",
-    reset: (_gen) => {
+    reset: () => {
       resetEpoch++;
-      cleanupAccountState(new AccountChangedError("account changed"));
-      if (!isSignedOut()) {
-        identityTierMgr.rearmSchedule();
-      }
+      cleanupAccountState(new AccountChangedError("account changed"), deps.ownedAtReset?.());
+      identityTierMgr.rearmSchedule();
     },
   });
 
   const unbindAccountChange = acct?.onChange(() => {
-    if (!isSignedOut()) {
-      identityTierMgr.rearmSchedule();
-    }
+    identityTierMgr.rearmSchedule();
   });
 
   const pollOnce = async (
@@ -333,7 +367,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     force = false,
     awaitOnPoll = true,
   ): Promise<void> => {
-    if (isSignedOut()) return;
+    if (skips(ref)) return;
     const state = tracked.get(key);
     if (!state) return;
     if (!force && !isHot(ref)) return;
@@ -422,7 +456,9 @@ export const createPoller = (deps: PollerDeps): Poller => {
           if (stillCurrent()) {
             state.checkedAt = now();
             state.markFetched();
-            if (!state.errored) {
+            // The serving identity changed mid-read (its fence): dropped, as the poller's own
+            // currency drops the default's, never logged as a failure.
+            if (!state.errored && !(error instanceof AccountChangedError)) {
               state.errored = true;
               const detail = error instanceof Error ? error.message : String(error);
               log(`purr: poll failed for ${key}: ${detail}`);
@@ -517,8 +553,18 @@ export const createPoller = (deps: PollerDeps): Poller => {
       queueObserver.triggerPromptQueue();
     },
 
+    unwatchAccount: (account) => {
+      watchedAccounts.get(account)?.();
+      watchedAccounts.delete(account);
+    },
+
+    forgetAccountState: (refs) => {
+      const keys = new Set(refs.map(refKey));
+      cleanupAccountState(new AccountChangedError("account changed"), (key) => keys.has(key));
+    },
+
     settled: (ref) => {
-      if (isSignedOut()) return Promise.resolve();
+      if (skips(ref)) return Promise.resolve();
       const key = refKey(ref);
       const state = tracked.get(key);
       if (!state) return Promise.resolve();
@@ -637,7 +683,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const key = refKey(ref);
       const state = tracked.get(key);
       const currentRec = store.statusRecord(ref);
-      if (isSignedOut()) return currentRec?.value.headOid ?? state?.baseline.headOid ?? "";
+      if (skips(ref)) return currentRec?.value.headOid ?? state?.baseline.headOid ?? "";
       if (currentRec && now() - currentRec.observedAt < intervalMs) {
         return currentRec.value.headOid;
       }
@@ -742,6 +788,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
       stopped = true;
       unregisterScoped?.();
       unbindAccountChange?.();
+      for (const unwatch of watchedAccounts.values()) unwatch();
+      watchedAccounts.clear();
       cleanupAccountState(new DisposedError("poller disposed"));
       queueObserver.stop();
       for (const state of tracked.values()) {

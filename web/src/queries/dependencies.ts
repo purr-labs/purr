@@ -1,4 +1,6 @@
+import { prApiPath } from "@purr/api-types";
 import { previousGithubData, useAccountRevision } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { useCallback, useMemo } from "react";
 import {
@@ -19,7 +21,6 @@ import type {
 } from "@purr/api-types";
 import { api } from "../api.ts";
 import type { ScreenState } from "../lib/fileAnnotations.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -38,7 +39,7 @@ export const fetchDependencyChanges = (
   scope?: string,
 ): Promise<DependencyChangesPayload> =>
   api<DependencyChangesPayload>(
-    `${prPath(ref)}/dependencies?scope=${encodeURIComponent(scope || "head")}`,
+    `${prApiPath(ref)}/dependencies?scope=${encodeURIComponent(scope || "head")}`,
   );
 
 export const dependencyChangesQuery = (
@@ -60,7 +61,7 @@ export const dependencyChangesQuery = (
     queryFn: () =>
       snapshotApi<DependencyChangesPayload>(
         ref,
-        `${prPath(ref)}/dependencies?scope=${encodeURIComponent(scopeKey)}`,
+        `${prApiPath(ref)}/dependencies?scope=${encodeURIComponent(scopeKey)}`,
         snapshotId,
       ),
   });
@@ -91,14 +92,14 @@ export const useDependencyChanges = (
   const hasIdentity = pr !== null && snapshotId !== undefined && session !== undefined;
 
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const queryOptions = useMemo(() => {
     if (!hasIdentity) return dependencyChangesDisabledQueryOptions;
     const query = dependencyChangesQuery(pr, snapshotId, targetScope, base, head);
     return {
       ...query,
       placeholderData: () => previousGithubData<DependencyChangesPayload>(client, query.queryKey),
-      enabled: hasIdentity && show,
+      enabled: show && account !== undefined,
     };
   }, [hasIdentity, pr, snapshotId, targetScope, base, head, show, client, account]);
 
@@ -128,7 +129,7 @@ export const fetchDependencyInsight = (
     params.set("previousRange", previousLookup.range);
   }
   if (fresh) params.set("fresh", "1");
-  return api<DependencyInsightPayload>(`${prPath(ref)}/dependency-insight?${params.toString()}`);
+  return api<DependencyInsightPayload>(`${prApiPath(ref)}/dependency-insight?${params.toString()}`);
 };
 
 export const dependencyInsightQuery = (
@@ -218,7 +219,7 @@ export const fetchDependencyScreenBatch = (
   ref: PrRefPayload,
   items: readonly DependencyScreenRequestItem[],
 ): Promise<DependencyScreenPayload> =>
-  api<DependencyScreenPayload>(`${prPath(ref)}/dependency-screen`, {
+  api<DependencyScreenPayload>(`${prApiPath(ref)}/dependency-screen`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ items }),
@@ -252,9 +253,9 @@ export const useDependencyScreens = (
 ): DependencyScreensResult => {
   const pr = useRoutedPr();
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const show = useUi((state) => state.showDependencyInsights);
-  const enabled = pr !== null && show;
+  const enabled = pr !== null && show && account !== undefined;
 
   const batches = useMemo(() => (items ? chunkDependencyScreenItems(items) : []), [items]);
 

@@ -56,15 +56,25 @@ const start = async (): Promise<void> => {
   root.render(<KrakenSplash />);
   await loadUiState();
   installUiStateFlush();
-  const [{ App }, { initTheme }, { initColorVision }, { initIntralineStyle }, { toast }] =
-    await Promise.all([
-      import("./App.tsx"),
-      import("./theme.ts"),
-      import("./colorVision.ts"),
-      import("./intralineStyle.ts"),
-      import("./store.ts"),
-    ]);
+  const [
+    { App },
+    { initTheme },
+    { initColorVision },
+    { initIntralineStyle },
+    { toast },
+    { installPrScope },
+  ] = await Promise.all([
+    import("./App.tsx"),
+    import("./theme.ts"),
+    import("./colorVision.ts"),
+    import("./intralineStyle.ts"),
+    import("./store.ts"),
+    import("./queries/acting.ts"),
+  ]);
   const client = queryClient;
+  // Each PR tab acts as its own identity: before anything renders, every PR
+  // request and PR-scoped key is scoped to its PR's acting answer.
+  installPrScope();
   // A patch the server REJECTS (a value over its size cap, say) would otherwise
   // fail silently forever, and the user would only discover their layout was
   // never saved on the next launch. Reported once per session — see

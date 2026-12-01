@@ -57,6 +57,16 @@ export const isValidRepoSegment = (segment: string): boolean =>
   !segment.startsWith("-");
 
 /**
+ * A PR ref in canonical form: both segments safe (`isValidRepoSegment`) and
+ * lowercased, since GitHub names are case-insensitive and every key, cache
+ * path and session must agree on one spelling. Null for a ref purr refuses.
+ */
+export const canonicalPrRef = ({ owner, repo, number }: PrRef): PrRef | null =>
+  isValidRepoSegment(owner) && isValidRepoSegment(repo)
+    ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
+    : null;
+
+/**
  * Splits a `owner/name` pair into canonical (lowercase) halves, or null when it
  * isn't one — too many segments, or a segment purr must refuse. GitHub names
  * are case-insensitive, so lowercasing here is what makes every ref key,

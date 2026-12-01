@@ -1,4 +1,9 @@
-import { useAccountRevision } from "./queries/account.ts";
+import {
+  type ActingAnswer,
+  holdsViewerAnswer,
+  removeResetMutations,
+  usePrRevisions,
+} from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
 import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
 import type {
@@ -9,6 +14,7 @@ import type {
   RangeViewPayload,
   SessionPayload,
 } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
 
 import { useCallback, useEffect, useMemo } from "react";
 
@@ -26,7 +32,7 @@ import { closeTabReviewOwners } from "./lib/reviewOwners.ts";
 import { dropViewReactionTab } from "./lib/viewReaction.ts";
 import { queryClient } from "./queryClient.ts";
 import { bumpClientEpoch, bumpEpoch, getClientEpoch, getEpoch } from "./queries/clientEpoch.ts";
-import { getAccountRevision } from "./api.ts";
+import { getAccountRevision, getPreviousAccountRevision } from "./api.ts";
 import { advanceReviewDemandOnAccountChange, closeTabReviewDemand } from "./lib/reviewDemand.ts";
 import { dropQueuedIntents } from "./lib/reviewQueue.ts";
 import { upsertTabIdentity, useUi } from "./store.ts";
@@ -310,12 +316,8 @@ export * from "./queries/recentPrs.ts";
 export * from "./queries/prSearch.ts";
 export * from "./queries/browsePrs.ts";
 
-/** The path prefix every PR-scoped API route lives under. */
-export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
-  `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`;
-
 export const fetchCommitChecks = (ref: PrRefPayload): Promise<CommitChecksPayload> =>
-  api<CommitChecksPayload>(`${prPath(ref)}/commit-checks`);
+  api<CommitChecksPayload>(`${prApiPath(ref)}/commit-checks`);
 
 /** One side's blob, as the diff names it, and where the server finds it. */
 export interface HighlightSide {
@@ -515,14 +517,58 @@ export const useMentionUrlResolver = (): ((login: string) => string) => {
   );
 };
 
-export const nextEpoch = (): void => {
+/**
+ * The epoch and mutation part of an account reset: the non-PR epoch and
+ * mutations (but auth writes), and those of the PRs `owns` accepts (every PR
+ * by default) with their snapshot notices. A PR's acting query and switch
+ * are never touched (`isActingKey`).
+ */
+export const nextEpoch = (owns: (pr: string) => boolean = () => true): void => {
   bumpClientEpoch();
-  for (const mutation of queryClient.getMutationCache().getAll()) {
-    if (mutation.options.mutationKey?.[0] !== "auth") {
-      queryClient.getMutationCache().remove(mutation);
-    }
+  const prs = new Set<string>();
+  for (const query of queryClient.getQueryCache().getAll()) {
+    const pr = keyPr(query.queryKey);
+    if (pr !== null) prs.add(pr);
   }
-  nextEpochSnapshot();
+  for (const mutation of queryClient.getMutationCache().getAll()) {
+    const pr = mutation.options.mutationKey ? keyPr(mutation.options.mutationKey) : null;
+    if (pr !== null) prs.add(pr);
+  }
+  for (const pr of prs) if (owns(pr)) bumpClientEpoch(pr);
+  removeResetMutations(true, owns);
+  nextEpochSnapshot(owns);
+};
+
+/**
+ * The PRs the default account serves as a global change starts: every PR but
+ * those whose acting answer names another revision than the previous global
+ * one. A PR with no answer (none read yet, it could not be read, or PR
+ * scoping is not installed) follows the default. Taken once, before any
+ * re-read moves an answer.
+ *
+ * A second change (B to C) while the first one's (A to B) re-reads are in
+ * flight finds those PRs still answering A, so it leaves them out; the first
+ * change already reset them. Nothing of C's is missed: each re-read is
+ * joined, not cancelled, and `adoptActing` runs that PR's own `resetPr`
+ * when it lands on another revision. One that still answers B is corrected
+ * by its first response stamped with C, whose mismatch re-reads the answer.
+ */
+const servedByDefault = (previousRevision: string | null): ((pr: string) => boolean) => {
+  const elsewhere = new Set<string>();
+  for (const query of queryClient.getQueryCache().getAll()) {
+    if (keyArea(query.queryKey) !== "acting") continue;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the acting key holds the acting answer
+    const answer = query.state.data as ActingAnswer | undefined;
+    const pr = keyPr(query.queryKey);
+    if (
+      pr !== null &&
+      answer !== undefined &&
+      query.state.status !== "error" &&
+      answer.revision !== previousRevision
+    )
+      elsewhere.add(pr);
+  }
+  return (pr) => !elsewhere.has(pr);
 };
 
 export const closeTab = (pr: string): void => {
@@ -541,40 +587,62 @@ export const closeTab = (pr: string): void => {
   dropViewReactionTab(pr);
 };
 
+/**
+ * A global account change: resets global state, and the PRs the default
+ * account served (`servedByDefault`). A PR served by another identity keeps
+ * its queries, mutations, intents, review demand and epoch; its own reset is
+ * `resetPr`, which `adoptActing` starts when a re-read moves its revision.
+ */
 export const handleAccountRevisionChange = async (): Promise<void> => {
   const hadBoot = queryClient
     .getQueryCache()
     .findAll({ queryKey: ["global", "boot"] })
     .some((q) => q.state.data !== undefined);
-  advanceReviewDemandOnAccountChange();
-  // Advance the client epoch and release claims before account reset hooks.
-  nextEpoch();
-  // Phase 3: clean up account-specific queries
   const revision = getAccountRevision();
+  const previousRevision = getPreviousAccountRevision();
+  const owns = servedByDefault(previousRevision);
+  const ownsKey = (key: readonly unknown[]): boolean => {
+    const pr = keyPr(key);
+    return pr === null || owns(pr);
+  };
+  advanceReviewDemandOnAccountChange(owns);
+  // Advance the client epoch and release claims before account reset hooks.
+  nextEpoch(owns);
+  // Phase 3: clean up account-specific queries
   const obsoleteHashes = new Set(
     queryClient
       .getQueryCache()
       .findAll({
         predicate: (query) => {
-          const area = keyArea(query.queryKey);
-          const viewer =
-            query.meta?.account === "viewer" ||
-            (query.meta?.account === undefined &&
-              (area === "review" || area === "merge" || area === "boot" || area === "auth"));
+          if (!ownsKey(query.queryKey) || !holdsViewerAnswer(query)) return false;
           const account = accountOfKey(query.queryKey);
-          return viewer && (account === undefined || account !== revision);
+          return account === undefined || account !== revision;
         },
       })
       .map((query) => query.queryHash),
+  );
+  // The PRs the default account served follow it: their acting answers are
+  // read again, and their keys move to the revision they answer. So does a
+  // PR whose answer could not be read (a signed-out default answers 401).
+  // Before any wait, so a second quick change cannot skip it; a re-read in
+  // flight is joined, never cancelled (requests are waiting on it).
+  void queryClient.invalidateQueries(
+    {
+      predicate: (query) => keyArea(query.queryKey) === "acting" && ownsKey(query.queryKey),
+      refetchType: "all",
+    },
+    { cancelRefetch: false },
   );
   await queryClient.cancelQueries({ predicate: (query) => obsoleteHashes.has(query.queryHash) });
   if (getAccountRevision() !== revision) return;
   queryClient.removeQueries({ predicate: (query) => obsoleteHashes.has(query.queryHash) });
   void queryClient.invalidateQueries({
     predicate: (query) =>
-      query.meta?.account === "github" && accountOfKey(query.queryKey) === revision,
+      ownsKey(query.queryKey) &&
+      query.meta?.account === "github" &&
+      accountOfKey(query.queryKey) === revision,
   });
-  dropQueuedIntents();
+  dropQueuedIntents(owns);
   if (hadBoot) {
     void queryClient.fetchQuery({ ...bootQuery(), staleTime: 0 }).catch(() => {});
   }
@@ -611,7 +679,7 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
       const cleanPath = url.replace(/^\.?\//, "");
       const snapshotParam =
         snapshotId && snapshotId !== "unbound" ? `&snapshot=${encodeURIComponent(snapshotId)}` : "";
-      return `/api/pr/${pr.owner}/${pr.repo}/${String(pr.number)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head${snapshotParam}`;
+      return `${prApiPath(pr)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head${snapshotParam}`;
     },
     [pr, accountHost, snapshotId],
   );
@@ -651,7 +719,7 @@ const dataSignature = (results: readonly { dataUpdatedAt: number }[]): string =>
  * tab whose snapshot already says the same thing costs nothing.
  */
 export const useSessionIdentities = (tabs: readonly PrRefPayload[]): void => {
-  const account = useAccountRevision();
+  const account = usePrRevisions(tabs);
   const sessionQueries = useMemo(
     () => tabs.map((tab) => ({ ...sessionQuery(tab), enabled: false })),
     [tabs, account],
@@ -686,7 +754,7 @@ export const useStripViewerLogin = (
   tabs: readonly PrRefPayload[],
   activeKey: string | null,
 ): string | null => {
-  const account = useAccountRevision();
+  const account = usePrRevisions(tabs);
   const sessionQueries = useMemo(
     () => tabs.map((tab) => ({ ...sessionQuery(tab), enabled: false })),
     [tabs, account],
@@ -739,7 +807,7 @@ export const useOpenTabCourtVerdicts = (
   refs: readonly PrRefPayload[],
   viewerLogin: string | null,
 ): ReadonlyMap<string, CourtVerdict> => {
-  const account = useAccountRevision();
+  const account = usePrRevisions(refs);
   const sessionQueries = useMemo(
     () => refs.map((ref) => ({ ...sessionQuery(ref), enabled: false })),
     [refs, account],

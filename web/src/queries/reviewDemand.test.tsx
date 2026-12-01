@@ -15,9 +15,11 @@ import { prKey } from "./keys.ts";
 import { closeTab, openTab, useUi } from "../store.ts";
 
 let h: ProductionHarness;
-beforeEach(() => {
+beforeEach(async () => {
   h = createProductionHarness();
   resetUi({ pr: fixtureRef, tabs: [fixtureRef], scope: "head", routeSettled: true });
+  // The tab's identity is known before its views mount, as when a tab opens.
+  await h.readActing(fixtureRef);
   seeEpoch(fixtureRef, 1);
   h.client.setQueryData(
     sessionQuery(fixtureRef).queryKey,

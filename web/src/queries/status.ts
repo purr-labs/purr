@@ -1,4 +1,6 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { prApiPath } from "@purr/api-types";
+import { previousGithubData } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -9,7 +11,6 @@ import {
 } from "@tanstack/react-query";
 import type { PrRefPayload, PrStatusPayload } from "@purr/api-types";
 import { api, ApiError } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import { statusDisabledKey, statusKey } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
@@ -33,10 +34,10 @@ export const statusQuery = (
       }
       return isTerminalError(error);
     },
-    queryFn: () => api<PrStatusPayload>(`${prPath(ref)}/status`),
+    queryFn: () => api<PrStatusPayload>(`${prApiPath(ref)}/status`),
   });
 
-const statusDisabledQueryOptions = {
+export const statusDisabledQueryOptions = {
   queryKey: statusDisabledKey(),
   enabled: false,
   staleTime: 0,
@@ -46,14 +47,14 @@ const statusDisabledQueryOptions = {
 export const useStatus = (): UseQueryResult<PrStatusPayload> => {
   const pr = useRoutedPr();
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const options = useMemo(() => {
     if (!pr) return statusDisabledQueryOptions;
     const query = statusQuery(pr);
     return {
       ...query,
       placeholderData: () => previousGithubData<PrStatusPayload>(client, query.queryKey),
-      enabled: pr !== null,
+      enabled: account !== undefined,
     };
   }, [pr, client, account]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion

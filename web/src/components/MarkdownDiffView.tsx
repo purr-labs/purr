@@ -15,7 +15,14 @@ import {
 import { Circle, Square } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
 import { escapeHtml, escapeHtmlWithSwatches } from "@purr/highlight";
-import type { DiffFile, DiffResponse, MarksPayload, NotePayload, Side } from "@purr/api-types";
+import {
+  prApiPath,
+  type DiffFile,
+  type DiffResponse,
+  type MarksPayload,
+  type NotePayload,
+  type Side,
+} from "@purr/api-types";
 import { chunkId } from "../lib/blockHeights.ts";
 import { effectiveView, whitespaceMarks } from "../lib/diff.ts";
 import { findSegments } from "../lib/find.ts";
@@ -1973,7 +1980,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       resolveImageUrl: (p: string): string => {
         if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
         return prNumber > 0
-          ? `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${String(prNumber)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
+          ? `${prApiPath({ owner, repo, number: prNumber })}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
           : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
       resolveLinkUrl: (p: string, hash: string): string =>
@@ -1991,7 +1998,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       resolveImageUrl: (p: string): string => {
         if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
         return prNumber > 0
-          ? `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${String(prNumber)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
+          ? `${prApiPath({ owner, repo, number: prNumber })}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
           : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
       resolveLinkUrl: (p: string, hash: string): string =>

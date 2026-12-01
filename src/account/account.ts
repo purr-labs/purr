@@ -167,13 +167,25 @@ export interface Account {
   ): () => void;
   registerScoped(entry: AccountScoped): () => void;
   identities(): StoredIdentity[];
+  /**
+   * The user id of the stored identity this account serves: in active mode the stored
+   * active identity, whether signed in, unverified or signed out with its entry kept; in
+   * pinned mode its own user while stored. Null when none is stored, and for a legacy gh
+   * install whose user is not known yet. From the last settings snapshot this account
+   * read: no new settings, keychain or gh read.
+   */
+  storedUserId(): string | null;
   /** Status for Settings: the active identity is "needs-sign-in" whenever the account is signed out (any reason, including none). */
   identityStatus(userId: string): IdentityStatus;
   /** false while the active identity is unconfirmed, and from boot while settings are in a legacy gh mode not yet migrated */
   confirmed(): boolean;
   /** resolves when the active identity becomes confirmed; rejects SignedOutError on sign-out, AccountChangedError on a principal change */
   whenConfirmed(): Promise<void>;
-  /** refuses (AccountChangedError) unless userId is active; no generation bump */
+  /**
+   * Confirms a stored identity's source, active or not; refuses (AccountChangedError) one that
+   * is not stored. No generation bump: a non-active identity's pinned account reads the flag on
+   * its next lease or `confirmed()`.
+   */
   confirm(userId: string): Promise<void>;
   /** verifies the stored credential first; transitions only on success, otherwise stays and throws */
   activateIdentity(userId: string): Promise<Principal>;
@@ -298,7 +310,22 @@ export const createAccount = (deps: {
   const copy = keychainRefusalCopy(platform);
   const refusedAgainCopy = keychainRefusalCopy(platform, { again: true });
 
-  const settingsStore = deps.settings ?? createInMemorySettingsStore({ mode: "auto" });
+  const settings = deps.settings ?? createInMemorySettingsStore({ mode: "auto" });
+  // The stored user in the settings this account last read or wrote, taken at read time so
+  // no caller's later change to those settings moves it: `storedUserId()` answers from it,
+  // so routing a request reads nothing. Every read and write here goes through this store.
+  let storedUser: string | null = null;
+  const settingsStore: SettingsStore = {
+    get(): AccountSettingsData {
+      const saved = settings.get();
+      storedUser = storedUserIn(saved);
+      return saved;
+    },
+    set(data: AccountSettingsData): void {
+      settings.set(data);
+      storedUser = storedUserIn(data);
+    },
+  };
   const hasPriorState = deps.hasPriorState ?? (() => false);
   let inMemoryChain: Promise<void> = Promise.resolve();
   const inMemorySecrets: SecretStore = {
@@ -422,6 +449,14 @@ export const createAccount = (deps: {
 
   function activeEntry(): StoredIdentity | null {
     return served(settingsStore.get()).entry;
+  }
+
+  /**
+   * The stored identity's user in `saved`. Not `servedUserId`, which is null while signed
+   * out: a signed-out identity whose entry is kept is still the one this account serves.
+   */
+  function storedUserIn(saved: AccountSettingsData): string | null {
+    return (serve === "active" ? activeIn(saved) : served(saved).entry)?.userId ?? null;
   }
 
   /** The stored fields a pinned account loaded its credential from; a change means reload. */
@@ -2109,10 +2144,8 @@ export const createAccount = (deps: {
     await enqueueStep(async () => {
       await secretStore.exclusive(async () => {
         const saved = settingsStore.get();
-        const entry = activeIn(saved);
-        if (!entry || entry.userId !== userId) {
-          throw new AccountChangedError("That identity is no longer active");
-        }
+        const entry = saved.identities?.find((identity) => identity.userId === userId);
+        if (!entry) throw new AccountChangedError("That identity is no longer stored");
         if (entry.confirmed) return;
         settingsStore.set(upsertIdentity(saved, { ...entry, confirmed: true }).data);
       });
@@ -2258,6 +2291,9 @@ export const createAccount = (deps: {
     },
     identities(): StoredIdentity[] {
       return settingsStore.get().identities ?? [];
+    },
+    storedUserId(): string | null {
+      return storedUser;
     },
     identityStatus(userId: string): IdentityStatus {
       const saved = settingsStore.get();

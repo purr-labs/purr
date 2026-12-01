@@ -22,6 +22,7 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
+import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { statusKey, symbolsKey, symbolsPrefix } from "../queries/keys.ts";
 import { elsewhere as elsewhereNotice, nextEpochSnapshot } from "../queries/snapshot.ts";
 import { resetRequestedRangeScopesForTests } from "../queries/range.ts";
@@ -48,6 +49,7 @@ import {
   handleLastReviewChanged,
   handleReviewChanged,
   handleStatusChanged,
+  handlePrActing,
   handleReviewPublished,
   handleReviewRecordsUpdated,
   handleScopeBaselineChanged,
@@ -834,6 +836,39 @@ describe("handleStatusChanged", () => {
     newClient();
     expect(handleStatusChanged("invalid json")).toBe(false);
     expect(handleStatusChanged("{}")).toBe(false);
+  });
+});
+
+describe("handlePrActing", () => {
+  it("a pr-acting event re-reads that PR's identity", async () => {
+    const reads: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        reads.push(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ userId: "u", login: "u", revision: "r", notice: null, choices: [] }),
+            { status: 200, headers: { "content-type": "application/json", "x-purr-account": "r" } },
+          ),
+        );
+      }),
+    );
+    const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+    const uninstall = installPrScope();
+    await ensureActing(fixtureRef);
+    await ensureActing(other);
+    reads.length = 0;
+    try {
+      expect(handlePrActing(JSON.stringify(fixtureRef))).toBe(true);
+      await waitFor(() => expect(reads).toContain(`/api/pr/octo/purr/${fixtureRef.number}/acting`));
+      expect(reads).not.toContain(`/api/pr/octo/purr/${other.number}/acting`);
+      expect(handlePrActing("{}")).toBe(false);
+    } finally {
+      uninstall();
+    }
   });
 });
 

@@ -211,16 +211,34 @@ export interface PollerDeps {
    * known; called before committing any `MERGED` transition.
    */
   ownMergeState?: (ref: PrRef) => OwnMergeState | null | Promise<OwnMergeState | null>;
-  /** Legacy fallback: synchronous set of PRs whose own merge is currently in flight. */
-  mergesInFlight?: Set<string>;
+  /** Legacy fallback: the PRs (by ref key) whose own merge is currently in flight. */
+  mergesInFlight?: { has(key: string): boolean };
   /** How often a hot PR is polled, in milliseconds. Defaults to 60s. */
   intervalMs?: number;
   /** Untouched PRs go idle after this long, in milliseconds. Defaults to 5m. */
   idleMs?: number;
   /** Test log sink. Defaults to console.error. */
   log?: (message: string) => void;
-  /** The account context for token authorization and generation currency. */
+  /**
+   * The default account: the poller's generation currency and its account-scoped reset. Also
+   * every PR's gate when `accountOf` is absent.
+   */
   account?: Account;
+  /**
+   * The account serving `ref` now (spec §5): a PR is skipped for a tick while it is signed
+   * out, and null skips it; another identity's state never does. Absent: `account`.
+   */
+  accountOf?: (ref: PrRef) => Account | null;
+  /**
+   * The budget of the identity serving `ref`: its identity reads stop while it is low. Absent:
+   * `budget`.
+   */
+  budgetOf?: (ref: PrRef) => PollerBudget | undefined;
+  /**
+   * The PRs (by ref key) the default account's change resets the records of, read when its
+   * reset runs. Absent: every PR's, as one account's change always did.
+   */
+  ownedAtReset?: () => (key: string) => boolean;
   /**
    * Reads merge-queue status for `refs` in one batch (async-merge spec §3.10).
    * Optional: when omitted, queue polling is skipped entirely.
@@ -256,10 +274,20 @@ export interface PollerDeps {
   activationThrottleMs?: number;
   /** Identity batch spreading interval. Defaults to 5 minutes (C5). */
   identityIntervalMs?: number;
-  budget?: Pick<GitHubBudget, "reserveFor" | "markExhausted" | "snapshot">;
+  budget?: PollerBudget;
   connectivity?: Pick<Connectivity, "isOnline">;
-  fetchIdentitiesDetailed?: (refs: readonly PrRef[]) => Promise<DetailedIdentitiesResult>;
+  /**
+   * One batched identity read, as `account`: called once per group of PRs that account serves
+   * (`accountOf`; undefined when no account is configured).
+   */
+  fetchIdentitiesDetailed?: (
+    refs: readonly PrRef[],
+    account?: Account | null,
+  ) => Promise<DetailedIdentitiesResult>;
 }
+
+/** What the identity tier spends from a GitHub budget. */
+export type PollerBudget = Pick<GitHubBudget, "reserveFor" | "markExhausted" | "snapshot">;
 
 /**
  * One PR's answer from the poller's queue batch (async-merge spec §3.10):
@@ -347,6 +375,15 @@ export interface Poller {
    * not the restored snapshot's.
    */
   settled: (ref: PrRef) => Promise<void>;
+  /**
+   * Forgets the account-scoped records of `refs`, as an account change forgets its own PRs':
+   * for PRs that leave the identity serving them (`leavePr`: a switch, a re-route, the
+   * default's migration within its change, before the reset that selects by record no
+   * longer counts them).
+   */
+  forgetAccountState: (refs: readonly PrRef[]) => void;
+  /** `account` serves no more (a removed identity's): its change no longer re-arms anything. */
+  unwatchAccount: (account: Account) => void;
   /**
    * Forces an immediate poll tick for `ref` on demand (explicit tick seam for tests).
    */

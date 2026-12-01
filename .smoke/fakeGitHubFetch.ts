@@ -351,6 +351,26 @@ function buildMergeBox(
   };
 }
 
+/**
+ * Who a bearer token belongs to: octocat's own token, or (multi-identity
+ * scenarios) `smoke_token_<login>` of a fixture identity gh holds a token for.
+ */
+const viewerOf = (
+  st: Record<string, any>,
+  auth: string | null,
+): { id: string; login: string } | null => {
+  if (auth === "Bearer smoke_token_octocat") return { id: "U_octocat", login: "octocat" };
+  const identities: { login: string; userId: string; signedIn?: boolean }[] = Array.isArray(
+    st.identities,
+  )
+    ? st.identities
+    : [];
+  const match = identities.find(
+    (identity) => identity.signedIn !== false && auth === `Bearer smoke_token_${identity.login}`,
+  );
+  return match ? { id: match.userId, login: match.login } : null;
+};
+
 export const createFakeFetch = (dir: string): typeof fetch => {
   const statePath = path.join(dir, "state.json");
   const logPath = path.join(dir, "gh.log");
@@ -406,12 +426,19 @@ export const createFakeFetch = (dir: string): typeof fetch => {
     if (url.origin !== "https://api.github.com" && url.origin !== "https://uploads.github.com") {
       return new Response(`unauthorized origin: ${url.origin}`, { status: 599 });
     }
-    if (auth !== "Bearer smoke_token_octocat") {
+    const st = readState();
+    // The viewer is whoever the token belongs to: octocat, or (multi-identity
+    // scenarios) one of the fixture's signed-in `identities`.
+    const viewer = viewerOf(st, auth);
+    if (viewer === null) {
       return new Response(`unauthorized token: ${auth ?? ""}`, { status: 599 });
     }
-
-    const st = readState();
     const HEAD = st.headOid ?? "0000000000000000000000000000000000000000";
+    // PR `hiddenPr` is one this viewer cannot see (`hiddenFrom`): GitHub
+    // answers NOT_FOUND for it.
+    const hiddenFromViewer = Array.isArray(st.hiddenFrom) && st.hiddenFrom.includes(viewer.login);
+    const isHiddenPr = (number: unknown): boolean =>
+      hiddenFromViewer && Number(number) === Number(st.hiddenPr);
 
     // --- GraphQL Router ---
     if (url.pathname === "/graphql") {
@@ -429,14 +456,26 @@ export const createFakeFetch = (dir: string): typeof fetch => {
         query.includes("query Viewer") ||
         query.includes("viewer{id login")
       ) {
-        return jsonResponse({ data: { viewer: { id: "U_octocat", login: "octocat" } } });
+        return jsonResponse({ data: { viewer } });
+      }
+      if (isHiddenPr(variables.number) && /pullRequest\s*\(/.test(query)) {
+        return jsonResponse({
+          data: { repository: { pullRequest: null } },
+          errors: [
+            {
+              type: "NOT_FOUND",
+              path: ["repository", "pullRequest"],
+              message: `Could not resolve to a PullRequest with the number of ${variables.number ?? 42}.`,
+            },
+          ],
+        });
       }
       if (query.includes("viewer{login") || query.includes("viewer { login }")) {
         const pendingReview = st.pendingReview;
         const nodes = pendingReview ? [pendingReview] : [];
         return jsonResponse({
           data: {
-            viewer: { id: "U_octocat", login: "octocat" },
+            viewer,
             repository: {
               pullRequest: {
                 reviews: { nodes },
@@ -967,7 +1006,13 @@ export const createFakeFetch = (dir: string): typeof fetch => {
     }
 
     if (pathname === "/user") {
-      return jsonResponse({ id: 583231, login: "octocat", name: "The Octocat" });
+      return viewer.login === "octocat"
+        ? jsonResponse({ id: 583231, login: "octocat", name: "The Octocat" })
+        : jsonResponse({ id: 1000, login: viewer.login, name: viewer.login });
+    }
+    const restPr = pathname.match(/\/repos\/[^/]+\/[^/]+\/(?:pulls|issues)\/(\d+)/)?.[1];
+    if (restPr !== undefined && isHiddenPr(restPr)) {
+      return jsonResponse({ message: "Not Found" }, 404);
     }
 
     if (method !== "GET" && method !== "HEAD") {

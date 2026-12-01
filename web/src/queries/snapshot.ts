@@ -2,17 +2,11 @@
 // session query; transport calls carry that pin and report 409 conflicts.
 import { useCallback, useSyncExternalStore } from "react";
 import type { PrRefPayload, SessionPayload, SnapshotChangedEvent } from "@purr/api-types";
-import {
-  api,
-  apiBytes,
-  getAccountRevision,
-  isSnapshotChangedError,
-  SnapshotChangedError,
-} from "../api.ts";
+import { api, apiBytes, isSnapshotChangedError, SnapshotChangedError } from "../api.ts";
 import { parsePrRefKey } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi, type SnapshotUiRecord } from "../store.ts";
-import { accountOfKey, isArea, keyPr, prKey, sessionKey } from "./keys.ts";
+import { accountOfKey, isArea, keyPr, prKey, revisionOfKey, sessionKey } from "./keys.ts";
 import { previousGithubData } from "./account.ts";
 
 export { isSnapshotChangedError };
@@ -90,10 +84,20 @@ export const clearElsewhere = (pr: PrRefPayload | string): void => {
 export const closeTabSnapshot = (pr: PrRefPayload | string): void => {
   update(keyOf(pr), () => undefined);
 };
-export const nextEpochSnapshot = (): void => {
-  useUi.setState((state) =>
-    Object.keys(state.snapshotUi).length === 0 ? state : { snapshotUi: {} },
-  );
+/**
+ * An account reset of the PRs `owns` accepts (every PR by default) forgets
+ * their snapshot notices; a PR served by another identity keeps its own.
+ */
+export const nextEpochSnapshot = (owns: (pr: string) => boolean = () => true): void => {
+  useUi.setState((state) => {
+    const keys = Object.keys(state.snapshotUi);
+    if (!keys.some(owns)) return state;
+    return {
+      snapshotUi: Object.fromEntries(
+        Object.entries(state.snapshotUi).filter(([key]) => !owns(key)),
+      ),
+    };
+  });
 };
 export const subscribeElsewhere = (
   pr: PrRefPayload | string | null | undefined,
@@ -115,7 +119,7 @@ export const subscribeElsewhere = (
       event.type === "removed" &&
       isArea(event.query.queryKey, "session") &&
       keyPr(event.query.queryKey) === key &&
-      accountOfKey(event.query.queryKey) === getAccountRevision()
+      accountOfKey(event.query.queryKey) === revisionOfKey(event.query.queryKey)
     ) {
       closeTabSnapshot(key);
       changed();

@@ -1,6 +1,6 @@
+import { prApiPath } from "@purr/api-types";
 import type { DefaultError } from "@tanstack/react-query";
 import type { PatchPayload, PrRefPayload } from "@purr/api-types";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { patchKey } from "./keys.ts";
 import { snapshotApi } from "./snapshot.ts";
@@ -8,7 +8,7 @@ import { snapshotApi } from "./snapshot.ts";
 export const patchUrl = (pr: PrRefPayload, scope: string, path: string): string => {
   const params = new URLSearchParams({ path });
   if (scope !== "head") params.set("commit", scope);
-  return `${prPath(pr)}/patch?${params}`;
+  return `${prApiPath(pr)}/patch?${params}`;
 };
 
 export const patchQuery = (

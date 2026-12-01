@@ -1,4 +1,6 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { prApiPath } from "@purr/api-types";
+import { previousGithubData } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -9,7 +11,6 @@ import {
 } from "@tanstack/react-query";
 import type { MentionablePayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { mentionableDisabledKey, mentionableKey } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
@@ -17,15 +18,16 @@ import { useRoutedPr } from "./session.ts";
 export const mentionableQuery = (
   ref: PrRefPayload,
   query: string,
+  revision?: string | null,
 ): QueryDef<MentionablePayload, DefaultError, ReturnType<typeof mentionableKey>> =>
   defineQuery({
     class: "on-demand",
     account: "github",
-    queryKey: mentionableKey(ref, query),
+    queryKey: mentionableKey(ref, query, revision),
     staleTime: 5 * 60_000,
     queryFn: () => {
       const params = query ? `?q=${encodeURIComponent(query)}` : "";
-      return api<MentionablePayload>(`${prPath(ref)}/mentionable${params}`);
+      return api<MentionablePayload>(`${prApiPath(ref)}/mentionable${params}`);
     },
   });
 
@@ -42,14 +44,14 @@ export const useMentionable = (
 ): UseQueryResult<MentionablePayload> => {
   const pr = useRoutedPr();
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const options = useMemo(() => {
     if (!pr) return mentionableDisabledQueryOptions(query);
-    const q = mentionableQuery(pr, query);
+    const q = mentionableQuery(pr, query, account);
     return {
       ...q,
       placeholderData: () => previousGithubData<MentionablePayload>(client, q.queryKey),
-      enabled: enabled && pr !== null,
+      enabled: enabled && account !== undefined,
     };
   }, [enabled, pr, query, client, account]);
 

@@ -21,10 +21,15 @@ import { queryClient } from "../queryClient.ts";
 import { lineDraftKey, replyDraftKey, setInboxCursor, useUi } from "../store.ts";
 import { InboxPanel } from "./InboxPanel.tsx";
 
-const acting = vi.hoisted(() => ({ login: null as string | null }));
+const acting = vi.hoisted(() => ({
+  login: null as string | null,
+  /** When set, the login each PR's tab acts as, by PR number: what a caption must ask by its PR. */
+  byPr: null as Record<number, string> | null,
+}));
 vi.mock("../queries/auth.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../queries/auth.ts")>()),
-  useActingLogin: () => acting.login,
+  useActingLogin: (pr?: { number: number } | null) =>
+    acting.byPr === null ? acting.login : pr ? (acting.byPr[pr.number] ?? null) : null,
 }));
 
 const threads = () => [
@@ -1281,6 +1286,15 @@ describe("InboxPanel button focus & resolve Undo toast", () => {
 describe("InboxPanel names the identity", () => {
   afterEach(() => {
     acting.login = null;
+    acting.byPr = null;
+  });
+
+  it("an inbox reply names its PR's identity", () => {
+    acting.byPr = { [fixtureRef.number]: "work", [fixtureRef.number + 1]: "home" };
+    openInbox({ inboxCursor: "T_a", pr: fixtureRef });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const row = screen.getByRole("button", { name: "Reply & resolve" }).parentElement!;
+    expect(within(row).getAllByText("as @work")).toHaveLength(1);
   });
 
   it("captions the reply box and the thread's reply row 'as @jane'", () => {

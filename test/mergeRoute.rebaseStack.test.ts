@@ -176,7 +176,7 @@ void test("POST .../merge/rebase-stack 409s in_flight when ANOTHER layer's key i
   gh.respondWhen("viewerMergeHeadlineText", stackBoxJson(headOid));
   gh.respondWhen("StackLinearity", stackLinearityJson([1, 0, 0]));
 
-  server.mergesInFlight.add("octo/smoke#2");
+  server.mergesInFlight.set("octo/smoke#2", { writer: gh.account });
 
   const res = await postJson(`${pr}/merge/rebase-stack`, rebaseBody(pinForLayers(headOid)));
   assert.equal(res.status, 409);

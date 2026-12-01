@@ -1729,29 +1729,49 @@ export const CommentEditor = ({
  * The offline-outbox marker on a comment that only exists locally so far: a
  * cloud-off "pending sync" chip, or — when its replay failed with a real API
  * error — a "sync failed" chip carrying the error (the comment stays
- * editable and deletable, both of which operate on the outbox).
+ * editable and deletable, both of which operate on the outbox). An entry
+ * another signed-in identity than the tab's owns also names who it posts as
+ * (spec §8.3): its owner's replay posts it, not this tab's identity.
  */
 export const LocalCommentChip = ({
   comment,
 }: {
-  comment: { local?: boolean; syncError?: string };
+  comment: { local?: boolean; syncError?: string; ownerLogin?: string };
 }): ReactNode => {
   if (!comment.local) return null;
+  const owner =
+    comment.ownerLogin === undefined ? null : (
+      <Text
+        as="span"
+        size="caption"
+        tone="muted"
+        title={`@${comment.ownerLogin}`}
+        data-owner-login=""
+      >
+        as @{comment.ownerLogin}
+      </Text>
+    );
   if (comment.syncError) {
     return (
-      <Tooltip content={`Sync failed: ${comment.syncError}`}>
-        <Chip data-local-chip="" data-sync-error="" tone="danger">
-          <CloudOffIcon /> sync failed
-        </Chip>
-      </Tooltip>
+      <>
+        <Tooltip content={`Sync failed: ${comment.syncError}`}>
+          <Chip data-local-chip="" data-sync-error="" tone="danger">
+            <CloudOffIcon /> sync failed
+          </Chip>
+        </Tooltip>
+        {owner}
+      </>
     );
   }
   return (
-    <Tooltip content="Saved locally — will sync when back online">
-      <Chip data-local-chip="" tone="warning">
-        <CloudOffIcon /> pending sync
-      </Chip>
-    </Tooltip>
+    <>
+      <Tooltip content="Saved locally — will sync when back online">
+        <Chip data-local-chip="" tone="warning">
+          <CloudOffIcon /> pending sync
+        </Chip>
+      </Tooltip>
+      {owner}
+    </>
   );
 };
 
@@ -1876,6 +1896,7 @@ const ReplyBox = ({
   textareaOutRef?: { current: HTMLTextAreaElement | null };
   deleted?: boolean;
 }): ReactNode => {
+  const pr = useUi((state) => state.pr);
   const mention = useMentionAutocomplete();
   const draft = useComposerDraft(replyDraftKey(threadId), mention.textareaRef, {
     pinVisit: true,
@@ -1986,7 +2007,7 @@ const ReplyBox = ({
         onCancel={cancel}
       />
       <HStack gap="4" justify="end" className={wrapRowClass}>
-        <ActingAs />
+        <ActingAs pr={pr} />
         {deleted && <Button onClick={copyLiveDraft}>Copy reply</Button>}
         <Button onClick={cancel}>{deleted ? "Dismiss" : "Cancel"}</Button>
         <Button
@@ -2942,7 +2963,7 @@ export const Composer = ({
         </div>
       )}
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
-        <ActingAs />
+        <ActingAs pr={pr} />
         <Button onClick={cancelComposer} disabled={busy}>
           Cancel
         </Button>
@@ -3151,7 +3172,7 @@ export const FileComposer = ({
         </div>
       )}
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
-        <ActingAs />
+        <ActingAs pr={pr} />
         <Button onClick={cancelFileComposer} disabled={busy}>
           Cancel
         </Button>

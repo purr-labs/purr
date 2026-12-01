@@ -63,7 +63,7 @@ import type {
   DescriptionPayload,
   DefinitionCandidate,
 } from "@purr/api-types";
-import { commentModes, stampSchema } from "@purr/api-types";
+import { commentModes, stampSchema, prApiPath } from "@purr/api-types";
 
 import { isCancelledError } from "@tanstack/react-query";
 import { ApiError, api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
@@ -175,7 +175,6 @@ import {
   openRangeScopes,
   prefetchFullDiff,
   prKey as prQueryKey,
-  prPath,
   cachedSession,
   rangeViewFailed,
   rangeViewQuery,
@@ -187,6 +186,7 @@ import { queryClient } from "./queryClient.ts";
 import { fetchLineBefore, type LineBeforeAsk } from "./queries/lineBefore.ts";
 import { LINE_BEFORE_NONE_TEXT, retryText } from "./lib/lineHistory.ts";
 import { sessionQuery } from "./queries/session.ts";
+import { ensureActing, needsActing, runPrWrite } from "./queries/acting.ts";
 import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMutations.ts";
 import { reviewQuery } from "./queries/review.ts";
 import { projectReview, runReviewMutation } from "./queries/reviewMutations.ts";
@@ -359,7 +359,7 @@ const isActive = (ref: PrRefPayload): boolean => {
   return pr !== null && prTabKey(pr) === prTabKey(ref);
 };
 
-const prUrl = (ref: PrRefPayload, tail: string): string => `${prPath(ref)}${tail}`;
+const prUrl = (ref: PrRefPayload, tail: string): string => `${prApiPath(ref)}${tail}`;
 
 /** The human-readable text of a failed request, for error toasts. */
 const message = (error: unknown): string =>
@@ -385,22 +385,23 @@ export const failureToast = (prefix: string, error: unknown, action?: ToastActio
 };
 
 /**
- * Uploads one pasted/dropped attachment, returning its hosted URL. Scoped to
- * the open PR's repo, which GitHub requires for a user-attachment upload.
- * Throws — the caller (useAttachmentPaste) owns the placeholder cleanup and
- * the toast, since it must undo its own text edit.
+ * Uploads one pasted/dropped attachment, returning its hosted URL. A PR write
+ * (spec §8.3): posted to `…/attachments` of `pr` (the open PR by default),
+ * whose repo GitHub requires for a user-attachment upload, as that PR's tab
+ * identity at its revision. Throws — the caller (useAttachmentPaste) owns the
+ * placeholder cleanup and the toast, since it must undo its own text edit.
  */
-export const uploadAttachment = async (file: File, repo?: string): Promise<string> => {
-  const pr = useUi.getState().pr;
-  const targetRepo = repo ?? (pr ? `${pr.owner}/${pr.repo}` : null);
-  if (!targetRepo) throw new Error("no pull request is open");
+export const uploadAttachment = async (file: File, pr?: PrRefPayload | null): Promise<string> => {
+  const target = pr ?? useUi.getState().pr;
+  if (!target) throw new Error("no pull request is open");
   const data = encodeBase64(await file.arrayBuffer());
-  const payload = await post<AttachmentPayload>("/api/attachments", {
-    repo: targetRepo,
-    name: file.name,
-    contentType: file.type,
-    data,
-  });
+  const payload = await runPrWrite(target, () =>
+    post<AttachmentPayload>(`${prApiPath(target)}/attachments`, {
+      name: file.name,
+      contentType: file.type,
+      data,
+    }),
+  );
   return payload.url;
 };
 
@@ -473,6 +474,9 @@ const mutateReview = async (
   temporary?: ReviewEdit,
 ): Promise<ReviewPayload> => {
   const client = queryClient;
+  // The write's keys and its account check go under the PR's revision. Only a
+  // PR with no acting answer yet waits: a write on an open tab starts at once.
+  if (needsActing(pr)) await ensureActing(pr);
   const before = client.getQueryData(reviewQuery(pr).queryKey);
   const review = await runReviewMutation(
     client,
@@ -3613,6 +3617,7 @@ const mergePullRequestOn = async (
       // The timeline's merged row. Keyed by the PINNED ref, so a tab switch during
       // the request cannot land this on the new tab's cache (§3.6).
       try {
+        await ensureActing(pr);
         await queryClient.fetchQuery({ ...reviewQuery(pr), staleTime: 0 });
       } catch {
         // The merge landed; a stale timeline for one poll is not worth an error.
@@ -3711,7 +3716,9 @@ const enableAutoMergeOn = async (
   input: EnableAutoMergeRequestBody,
 ): Promise<EnableAutoMergeResultPayload> => {
   try {
-    const result = await post<EnableAutoMergeResultPayload>(prUrl(pr, "/merge/enable-auto"), input);
+    const result = await runPrWrite(pr, () =>
+      post<EnableAutoMergeResultPayload>(prUrl(pr, "/merge/enable-auto"), input),
+    );
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
     toast(
       input.action === "enable_auto_merge"
@@ -3741,7 +3748,9 @@ export const enableAutoMerge = (
  */
 const disableAutoMergeOn = async (pr: PrRefPayload): Promise<DisableAutoMergeResultPayload> => {
   try {
-    const result = await post<DisableAutoMergeResultPayload>(prUrl(pr, "/merge/disable-auto"), {});
+    const result = await runPrWrite(pr, () =>
+      post<DisableAutoMergeResultPayload>(prUrl(pr, "/merge/disable-auto"), {}),
+    );
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
     toast(autoMergeDisabledToast({ number: pr.number }));
     return result;
@@ -3759,7 +3768,9 @@ export const disableAutoMerge = (): Promise<DisableAutoMergeResultPayload> => {
 
 const dequeueOn = async (pr: PrRefPayload): Promise<DequeueResultPayload> => {
   try {
-    const result = await post<DequeueResultPayload>(prUrl(pr, "/merge/dequeue"), {});
+    const result = await runPrWrite(pr, () =>
+      post<DequeueResultPayload>(prUrl(pr, "/merge/dequeue"), {}),
+    );
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
     toast(removedFromQueueToast({ number: pr.number }));
     return result;
@@ -3799,7 +3810,7 @@ const runBranchWrite = async <T>(input: {
   const syncMovedHead = (): Promise<void> =>
     runExclusive(refreshKey(pr), () => refreshPr(pr, true, { quiet: true }));
   try {
-    const result = await post<T>(url, body);
+    const result = await runPrWrite(pr, () => post<T>(url, body));
     toast(successText(result));
     // Sequenced deliberately: when this write moved the active PR's head,
     // `syncMovedHead` rebuilds the session on the server, resets the poller's
@@ -5617,10 +5628,12 @@ export const jumpToFailedReply = async (
       };
       const cached = getReviewFor(pr);
       if (cached) return finish(cached);
-      return queryClient.fetchQuery({ ...reviewQuery(pr), staleTime: 0 }).then(
-        () => finish(getReviewFor(pr)),
-        () => finish(undefined),
-      );
+      return ensureActing(pr)
+        .then(() => queryClient.fetchQuery({ ...reviewQuery(pr), staleTime: 0 }))
+        .then(
+          () => finish(getReviewFor(pr)),
+          () => finish(undefined),
+        );
     },
     { record: wasActive },
   );
@@ -5846,10 +5859,12 @@ export const refreshPr = async (
   // the swap the server answers it from the old session's cached payload.
   const [commentsError] = await Promise.all([
     // A failed review read keeps the loaded threads and is reported.
-    client.fetchQuery({ ...reviewQuery(pr), staleTime: 0 }).then(
-      (): null => null,
-      (error: unknown): Error => (error instanceof Error ? error : new Error(String(error))),
-    ),
+    ensureActing(pr)
+      .then(() => client.fetchQuery({ ...reviewQuery(pr), staleTime: 0 }))
+      .then(
+        (): null => null,
+        (error: unknown): Error => (error instanceof Error ? error : new Error(String(error))),
+      ),
     statusRead,
     checksRead,
     mountedReads,

@@ -146,6 +146,7 @@ const restoredServer = async (
     activeDirs: () => new Set(),
     finishing: () => false,
     stopAll: () => {},
+    release: () => {},
     onComplete: (listener) => {
       hook.onComplete = listener;
       return () => {

@@ -12,6 +12,8 @@ import {
   setAccountRevision,
 } from "../api.ts";
 import { authKey } from "../queries.ts";
+import { installPrScope } from "../queries/acting.ts";
+import { queryClient } from "../queryClient.ts";
 import { settleIdentityConfirmation, useUi } from "../store.ts";
 import { IdentityConfirmBanner, IdentityConfirmDialog } from "./IdentityConfirmNotice.tsx";
 
@@ -87,12 +89,12 @@ const stubFetch = (route: Route, beforeAuth: () => Promise<void> = async () => {
 
 const callsTo = (url: string): Call[] => calls.filter((call) => call.url === url);
 
-let queryClient: QueryClient;
+let client: QueryClient;
 
 const mount = (data: AuthPayload = auth): void => {
-  queryClient.setQueryData(authKey(), data);
+  client.setQueryData(authKey(), data);
   render(
-    <QueryClientProvider client={queryClient}>
+    <QueryClientProvider client={client}>
       <IdentityConfirmBanner />
       <IdentityConfirmDialog />
     </QueryClientProvider>,
@@ -104,7 +106,7 @@ const dialog = (): HTMLElement => screen.getByRole("dialog");
 beforeEach(async () => {
   calls = [];
   auth = authPayload();
-  queryClient = new QueryClient({
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   useUi.setState({ activeModal: null, pendingConfirmation: null });
@@ -113,7 +115,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   settleIdentityConfirmation(false);
-  queryClient.clear();
+  client.clear();
   vi.unstubAllGlobals();
   resetAccountRevisionForTests();
 });
@@ -126,7 +128,7 @@ describe("IdentityConfirmBanner", () => {
 
     // Another window confirmed: the live auth query is all this one sees.
     auth = authPayload({ confirmed: true });
-    await queryClient.invalidateQueries({ queryKey: authKey() });
+    await client.invalidateQueries({ queryKey: authKey() });
     await waitFor(() => expect(screen.queryByText(COPY)).toBeNull());
   });
 
@@ -331,5 +333,178 @@ describe("the first write while unconfirmed", () => {
     await expect(first).resolves.toEqual({ url: "/api/one" });
     await expect(second).resolves.toEqual({ url: "/api/two" });
     expect(callsTo("/api/auth/confirm")).toHaveLength(1);
+  });
+});
+
+describe("a PR write whose tab identity is unconfirmed", () => {
+  const PR = "/api/pr/octo/purr/7";
+  let uninstall: (() => void) | undefined;
+  afterEach(() => {
+    uninstall?.();
+    queryClient.clear();
+  });
+
+  it("an unconfirmed PR identity is asked about by name and the write retried under its revision", async () => {
+    uninstall = installPrScope();
+    auth = authPayload({
+      confirmed: true,
+      identities: [
+        { userId: "1", login: "octocat", source: "gh", status: "active", confirmed: true },
+        { userId: "2", login: "mona", source: "app", status: "available", confirmed: false },
+      ],
+    });
+    let writes = 0;
+    stubFetch((call) => {
+      if (call.url === `${PR}/acting`)
+        return json(
+          200,
+          { userId: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
+          "rev.m",
+        );
+      if (call.url === "/api/auth/confirm") return json(200, auth);
+      writes += 1;
+      return writes === 1 ? unconfirmed("rev.m") : json(200, { done: true }, "rev.m");
+    });
+    mount();
+    const write = post(`${PR}/review/comments`, { body: "hi" });
+
+    const sheet = await screen.findByRole("dialog");
+    expect(
+      await within(sheet).findByText(
+        "purr is using @mona for github.com, signed in via purr's sign-in.",
+      ),
+    ).toBeTruthy();
+    // The banner stays about the active identity, which is confirmed.
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
+
+    await expect(write).resolves.toEqual({ done: true });
+    const confirm = callsTo("/api/auth/confirm");
+    expect(confirm).toHaveLength(1);
+    // A global write: it carries the global revision, never the PR's.
+    expect(confirm[0]).toMatchObject({ body: { userId: "2" }, revision: "rev.1" });
+    const sent = callsTo(`${PR}/review/comments`);
+    expect(sent).toHaveLength(2);
+    expect(sent.map((call) => call.revision)).toEqual(["rev.m", "rev.m"]);
+  });
+
+  it("a question about another identity waits for the open one, then asks about its own", async () => {
+    uninstall = installPrScope();
+    auth = authPayload({
+      identities: [
+        { userId: "1", login: "octocat", source: "gh", status: "active", confirmed: false },
+        { userId: "2", login: "mona", source: "app", status: "available", confirmed: false },
+      ],
+    });
+    const refused = new Set<string>();
+    stubFetch((call) => {
+      if (call.url === `${PR}/acting`)
+        return json(
+          200,
+          { userId: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
+          "rev.m",
+        );
+      if (call.url === "/api/auth/confirm") return json(200, auth);
+      const rev = call.url.startsWith(PR) ? "rev.m" : "rev.1";
+      if (refused.has(call.url)) return json(200, { url: call.url }, rev);
+      refused.add(call.url);
+      return unconfirmed(rev);
+    });
+    mount();
+    const global = post("/api/thing", {});
+    await screen.findByRole("dialog");
+    const prWrite = post(`${PR}/review/comments`, { body: "hi" });
+    await waitFor(() => expect(refused.size).toBe(2));
+    expect(within(dialog()).getByText(COPY)).toBeTruthy();
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
+    await expect(global).resolves.toEqual({ url: "/api/thing" });
+
+    expect(
+      await within(await screen.findByRole("dialog")).findByText(
+        "purr is using @mona for github.com, signed in via purr's sign-in.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
+    await expect(prWrite).resolves.toEqual({ url: `${PR}/review/comments` });
+    expect(callsTo("/api/auth/confirm").map((call) => call.body)).toEqual([
+      { userId: "1" },
+      { userId: "2" },
+    ]);
+  });
+
+  it("a late Keep resolution after closing does not settle a second queued identity's question", async () => {
+    uninstall = installPrScope();
+    auth = authPayload({
+      identities: [
+        { userId: "1", login: "octocat", source: "gh", status: "active", confirmed: false },
+        { userId: "2", login: "mona", source: "app", status: "available", confirmed: false },
+      ],
+    });
+    let resolveFirstConfirm!: () => void;
+    const firstConfirm = new Promise<void>((resolve) => {
+      resolveFirstConfirm = resolve;
+    });
+    let confirmCount = 0;
+    const refused = new Set<string>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const call: Call = {
+          url,
+          method: (init?.method ?? "GET").toUpperCase(),
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+          revision: headerOf(init, "X-Purr-Account"),
+        };
+        calls.push(call);
+        if (url === "/api/auth") return Promise.resolve(json(200, auth));
+        if (url === `${PR}/acting`) {
+          return Promise.resolve(
+            json(
+              200,
+              { userId: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
+              "rev.m",
+            ),
+          );
+        }
+        if (url === "/api/auth/confirm") {
+          confirmCount += 1;
+          if (confirmCount === 1) return firstConfirm.then(() => json(200, auth));
+          return Promise.resolve(json(200, auth));
+        }
+        const rev = url.startsWith(PR) ? "rev.m" : "rev.1";
+        if (refused.has(url)) return Promise.resolve(json(200, { url }, rev));
+        refused.add(url);
+        return Promise.resolve(unconfirmed(rev));
+      }),
+    );
+    mount();
+
+    const globalWrite = post("/api/thing", {});
+    await screen.findByRole("dialog");
+    const prWrite = post(`${PR}/review/comments`, { body: "hi" });
+    await waitFor(() => expect(refused.size).toBe(2));
+
+    // Start Keep on octocat (in flight), then close before it resolves.
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
+    await expect(globalWrite).rejects.toBeInstanceOf(DiscardedResponseError);
+
+    // Mona's queued question opens next.
+    await waitFor(() => expect(useUi.getState().pendingConfirmation?.identity?.userId).toBe("2"));
+    expect(
+      await within(dialog()).findByText(
+        "purr is using @mona for github.com, signed in via purr's sign-in.",
+      ),
+    ).toBeTruthy();
+
+    // Octocat's late Keep resolves: it must NOT settle mona's open question.
+    resolveFirstConfirm();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(useUi.getState().pendingConfirmation?.identity?.userId).toBe("2");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(callsTo(`${PR}/review/comments`)).toHaveLength(1);
+
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
+    await expect(prWrite).rejects.toBeInstanceOf(DiscardedResponseError);
   });
 });

@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useContext, useMemo } from "react";
 import {
   useQuery,
@@ -10,7 +11,6 @@ import type { FileSymbolsPayload, PrRefPayload, WhitespaceMode } from "@purr/api
 import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { SupersededAnswer } from "../lib/adoption.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
-import { prPath } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi, type UiState } from "../store.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
@@ -48,7 +48,7 @@ export const symbolsUrl = (
   const params = new URLSearchParams({ path });
   if (scope !== "head") params.set("commit", scope);
   if (ws === "hidden") params.set("ws", "hide");
-  return `${prPath(pr)}/symbols?${params}`;
+  return `${prApiPath(pr)}/symbols?${params}`;
 };
 
 export const symbolsQuery = (

@@ -4,6 +4,71 @@
 // SELECTOR RULE: only `role`, `aria-*`, `data-*`, `id`, or tag name.
 // Class selectors (.class) are strictly forbidden because CSS Modules rename classes.
 
+// Explicit full-matrix variants: a theme family in its mode, colour vision
+// ("default" | "colorblind") and the viewport width.
+const variant = (family, mode, { colorVision = "default", width = 1440 } = {}) => ({
+  name: `${family}${colorVision === "colorblind" ? "-cb" : ""}${width === 1440 ? "" : `-${width}`}`,
+  theme: mode,
+  lightTheme: mode === "light" ? family : "purr-light",
+  darkTheme: mode === "dark" ? family : "purr-dark",
+  colorVision,
+  width,
+});
+
+// Light and dark of three families, both colour-vision modes, 1440 and 960 px (the #root minimum).
+const IDENTITY_VARIANTS = [
+  variant("purr-light", "light"),
+  variant("purr-dark", "dark"),
+  variant("github-light", "light"),
+  variant("github-dark", "dark"),
+  variant("latte", "light"),
+  variant("mocha", "dark"),
+  variant("purr-light", "light", { colorVision: "colorblind" }),
+  variant("purr-dark", "dark", { colorVision: "colorblind" }),
+  variant("purr-light", "light", { width: 960 }),
+  variant("purr-dark", "dark", { width: 960 }),
+];
+
+// The states that matter less across themes: one light, one dark, the
+// colour-blind dark and the narrow light.
+const IDENTITY_STATE_VARIANTS = [
+  variant("purr-light", "light"),
+  variant("purr-dark", "dark"),
+  variant("purr-dark", "dark", { colorVision: "colorblind" }),
+  variant("purr-light", "light", { width: 960 }),
+];
+
+// The single-identity toolbar at both widths: the A/B proof that nothing new
+// appears with one identity.
+const WIDTH_VARIANTS = [
+  variant("purr-light", "light"),
+  variant("purr-light", "light", { width: 960 }),
+  variant("purr-dark", "dark"),
+  variant("purr-dark", "dark", { width: 960 }),
+];
+
+// Multi-identity fixtures (`.smoke/run.sh`): the first identity is the active
+// one; `signedIn: false` is one gh holds no token for; `tabActing` is the
+// identity the restored tab remembers.
+const OCTOCAT = { login: "octocat", userId: "U_octocat" };
+const HUBOT = { login: "hubot", userId: "U_hubot" };
+const MONA = { login: "mona", userId: "U_mona" };
+// GitHub's longest possible login: 39 characters.
+const LONG = { login: "the-octocat-has-a-remarkably-long-login", userId: "U_long" };
+const PR = "octo/smoke#42";
+// The chip hint already dismissed: the sheets of the scenarios about the chip
+// itself show it without the one-time tip (`tab-identity-hint` shows the tip).
+const NO_CHIP_HINT = ["tab-identity"];
+
+const COMMENT_ON_LINE_2 = [
+  ["hover", '[data-action-host][data-action-line="2"]'],
+  ["wait", 150],
+  ["click", 'button[aria-label="Comment on this line"]'],
+  ["assertOpen", 'textarea[placeholder="Leave a comment…"]'],
+  ["type", "Needs more purr"],
+  ["key", "Ctrl+Enter"],
+];
+
 export const scenarios = [
   {
     name: "help",
@@ -402,14 +467,19 @@ export const scenarios = [
       ["assertOpen", 'textarea[placeholder="Leave a comment…"]'],
       ["type", "Fix this typo before merge"],
       ["key", "Ctrl+Enter"],
-      ["wait", 500],
-      ["assertOpen", '[role="status"] button:text(Show)'],
-      ["shot", "failure-toast"],
+      // With one unconfirmed identity, the first write asks to confirm it
+      // (`IdentityConfirmDialog`): Keep lets the post go on.
+      ["assertOpen", '[role="dialog"][aria-modal="true"] button:text(Keep)'],
+      ["click", '[role="dialog"][aria-modal="true"] button:text(Keep)'],
+      // The failure shows in the composer, which keeps the draft; leaving
+      // for Browse and returning finds it again.
+      ["assertOpen", '[data-comment-card][data-draft="true"] [role="alert"]'],
+      ["shot", "failure-in-composer"],
       ["click", 'button[aria-label="Browse"]'],
       ["wait", 300],
       ["assertClosed", 'textarea[placeholder="Leave a comment…"]'],
       ["shot", "moved-away"],
-      ["click", '[role="status"] button:text(Show)'],
+      ["click", "button:text(Return to review)"],
       ["wait", 300],
       ["assertOpen", 'textarea[placeholder="Leave a comment…"]'],
       ["shot", "restored-draft"],
@@ -428,6 +498,10 @@ export const scenarios = [
       ["assertOpen", 'textarea[placeholder="Leave a comment…"]'],
       ["type", "Needs more purr"],
       ["key", "Ctrl+Enter"],
+      // With one unconfirmed identity, the first write asks to confirm it
+      // (`IdentityConfirmDialog`): Keep lets the post go on.
+      ["assertOpen", '[role="dialog"][aria-modal="true"] button:text(Keep)'],
+      ["click", '[role="dialog"][aria-modal="true"] button:text(Keep)'],
       ["key", "r"],
       ["assertReviewed"],
       ["shot", "pending-reviewed", { inFlight: true }],
@@ -435,6 +509,415 @@ export const scenarios = [
       ["assertClosed", 'textarea[placeholder="Leave a comment…"]'],
       ["shot", "post-finished"],
     ],
+  },
+  {
+    name: "tab-identity-chip",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["park"],
+      ["shot", "chip-closed"],
+      ["hover", "[data-identity-chip]"],
+      ["wait", 450],
+      ["shot", "chip-tooltip"],
+      ["click", "[data-identity-chip]"],
+      ["assertOpen", "[data-identity-menu]"],
+      ["shot", "chip-open"],
+      ["key", "Escape"],
+      ["assertClosed", "[data-identity-menu]"],
+      ["key", "Ctrl+K"],
+      ["type", ">switch this"],
+      ["wait", 200],
+      ["shot", "palette-command"],
+      ["key", "Enter"],
+      ["assertOpen", "[data-identity-menu]"],
+      ["shot", "chip-open-from-palette"],
+      ["key", "Escape"],
+    ],
+  },
+  {
+    name: "tab-identity-busy",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      tabActing: { [PR]: HUBOT.userId },
+      commentPostDelayMs: 4000,
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ...COMMENT_ON_LINE_2,
+      // Not `hover`: it settles, which waits the slow write out. React's
+      // onMouseEnter listens for mouseover.
+      [
+        "eval",
+        `document.querySelector("[data-identity-chip]").closest("[data-tooltip-disabled-wrap]")
+          .dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`,
+      ],
+      ["wait", 450],
+      ["shotNoSettle", "chip-disabled"],
+      [
+        "eval",
+        `window.__chipRect = JSON.stringify(document.querySelector("[data-identity-chip]").getBoundingClientRect())`,
+      ],
+      ["wait", 4000],
+      ["park"],
+      ["shot", "chip-after-write"],
+      // Disabled and enabled, the chip sits on the same pixels.
+      [
+        "eval",
+        `(() => {
+          const now = JSON.stringify(document.querySelector("[data-identity-chip]").getBoundingClientRect());
+          if (now !== window.__chipRect) throw new Error("chip moved: " + window.__chipRect + " -> " + now);
+        })()`,
+      ],
+    ],
+  },
+  {
+    name: "tab-identity-long-login",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, LONG],
+      tabActing: { [PR]: LONG.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["park"],
+      ["shot", "chip-closed"],
+      ["hover", "[data-identity-chip]"],
+      ["wait", 450],
+      ["shot", "chip-tooltip"],
+      ["click", "[data-identity-chip]"],
+      ["assertOpen", "[data-identity-menu]"],
+      ["shot", "chip-open"],
+      ["key", "Escape"],
+    ],
+  },
+  {
+    name: "tab-identity-notice",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, { ...HUBOT, signedIn: false }, MONA, LONG],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-tab-identity-notice]"],
+      ["park"],
+      ["shot", "notice"],
+      ["click", "[data-identity-switch]"],
+      ["assertOpen", '[role="menu"]'],
+      ["shot", "notice-switch-menu"],
+      ["key", "Escape"],
+    ],
+  },
+  {
+    name: "tab-identity-question",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, { ...HUBOT, signedIn: false }, MONA],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-tab-identity-notice]"],
+      ["park"],
+      ["shot", "notice-one-choice"],
+      ...COMMENT_ON_LINE_2,
+      ["assertOpen", '[role="dialog"][aria-modal="true"]'],
+      ["park"],
+      ["shot", "question"],
+      ["key", "Escape"],
+    ],
+  },
+  {
+    name: "tab-identity-question-menu",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, { ...HUBOT, signedIn: false }, MONA, LONG],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-tab-identity-notice]"],
+      ...COMMENT_ON_LINE_2,
+      ["assertOpen", '[role="dialog"][aria-modal="true"]'],
+      ["park"],
+      ["shot", "question-two-choices"],
+      ["click", '[role="dialog"][aria-modal="true"] [data-identity-switch]'],
+      ["assertOpen", '[role="menu"]'],
+      // The menu is portalled out of the modal sheet: focus must reach it.
+      [
+        "eval",
+        `(() => {
+          if (!document.activeElement?.closest('[role="menu"]'))
+            throw new Error("focus is not in the menu: " + document.activeElement?.outerHTML.slice(0, 120));
+        })()`,
+      ],
+      ["shot", "question-switch-menu"],
+      // Escape peels the menu first; the question stays.
+      ["key", "Escape"],
+      ["assertClosed", '[role="menu"]'],
+      ["assertOpen", '[role="dialog"][aria-modal="true"]'],
+      ["shot", "question-after-menu-escape"],
+      ["key", "Escape"],
+      ["assertClosed", '[role="dialog"][aria-modal="true"]'],
+    ],
+  },
+  {
+    name: "tab-identity-not-found",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    // #77 (a deep link; the server pre-opens #42): octocat cannot see it.
+    path: "#pr=octo%2Fsmoke%2F77",
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      hiddenFrom: ["octocat"],
+      hiddenPr: 77,
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-open-as]"],
+      ["park"],
+      ["shot", "not-found"],
+      ["click", "[data-open-as] button:first-of-type"],
+      ["wait", 1500],
+      ["park"],
+      ["shot", "opened-as-hubot"],
+    ],
+  },
+  {
+    // The one-time chip hint: shown under the toolbar, still there with the
+    // chip menu open and after it closes (taking it away would move the diff
+    // below it), gone with its own dismiss button.
+    name: "tab-identity-hint",
+    themes: ["github-light", "github-dark"],
+    variants: WIDTH_VARIANTS,
+    fixture: { identities: [OCTOCAT, HUBOT], tabActing: { [PR]: HUBOT.userId } },
+    steps: [
+      ["assertOpen", '[data-discovery-hint="tab-identity"]'],
+      ["park"],
+      ["shot", "hint"],
+      ["click", "[data-identity-chip]"],
+      ["assertOpen", "[data-identity-menu]"],
+      ["shot", "hint-chip-open"],
+      ["key", "Escape"],
+      ["assertClosed", "[data-identity-menu]"],
+      ["assertOpen", '[data-discovery-hint="tab-identity"]'],
+      ["park"],
+      ["shot", "hint-after-menu"],
+      ["click", 'button[aria-label="Dismiss identity chip tip"]'],
+      ["assertClosed", '[data-discovery-hint="tab-identity"]'],
+      ["park"],
+      ["shot", "hint-dismissed"],
+    ],
+  },
+  {
+    // The place proof: switching identity on a non-first file, scrolled
+    // mid-file, with the one-time chip hint still showing above the diff,
+    // keeps the reader's place to the pixel (scroll, first visible row, its
+    // offset in the scroller and on screen), and the diff never empties.
+    name: "tab-identity-switch-place",
+    themes: ["github-light", "github-dark"],
+    variants: [variant("purr-light", "light"), variant("purr-dark", "dark")],
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      tabActing: { [PR]: HUBOT.userId },
+      tallFileLines: 200,
+      files: [
+        { path: "widget.txt", additions: 2, deletions: 1 },
+        { path: "z-scroll-target", additions: 200, deletions: 200 },
+      ],
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["assertOpen", '[data-discovery-hint="tab-identity"]'],
+      // Open the second file (non-first) and scroll mid-file.
+      ["click", "[data-file-name]:text(z-scroll-target)"],
+      ["settle"],
+      [
+        "eval",
+        `(() => {
+          const scroller = document.querySelector("[data-diff-root]");
+          if (!scroller) throw new Error("missing [data-diff-root]");
+          if (scroller.scrollHeight <= scroller.clientHeight + 400) {
+            throw new Error("diff is not tall enough to scroll: " + scroller.scrollHeight + " vs " + scroller.clientHeight);
+          }
+          scroller.scrollTop = 1200;
+        })()`,
+      ],
+      ["park"],
+      ["shot", "before-switch"],
+      // Measured right before the chip is clicked: the reader's place, and a
+      // watcher that samples it (and the diff's row count) every frame and
+      // mutation until the switch has settled.
+      [
+        "eval",
+        `(() => {
+          const ROWS = "tr[data-right-key], tr[data-left-key]";
+          const keyOf = (row) => (row.getAttribute("data-left-key") ?? "") + "|" + (row.getAttribute("data-right-key") ?? "");
+          const place = () => {
+            const scroller = document.querySelector("[data-diff-root]");
+            if (!scroller) return null;
+            const top = scroller.getBoundingClientRect().top;
+            const first = [...scroller.querySelectorAll(ROWS)].find((row) => row.getBoundingClientRect().bottom > top + 0.5);
+            if (!first) return null;
+            const rowTop = first.getBoundingClientRect().top;
+            return {
+              scrollTop: scroller.scrollTop,
+              firstRowKey: keyOf(first),
+              firstRowOffsetPx: rowTop - top,
+              firstRowScreenTopPx: rowTop,
+              hint: document.querySelector('[data-discovery-hint="tab-identity"]') !== null,
+            };
+          };
+          const before = place();
+          if (!before) throw new Error("no visible diff row before the switch");
+          if (!before.hint) throw new Error("the chip hint is not showing before the switch");
+          const scroller = document.querySelector("[data-diff-root]");
+          const rows = scroller.querySelectorAll(ROWS).length;
+          const fileBefore = document.querySelector('[data-file-row][data-selected="true"] [data-file-name]')?.textContent?.trim() ?? null;
+          const identityBefore = document.querySelector("[data-identity-chip] [data-identity-login]")?.textContent?.trim() ?? null;
+          const state = {
+            fileBefore,
+            identityBefore,
+            before,
+            minRows: rows,
+            emptyObserved: false,
+            maxScreenDriftPx: 0,
+            hintGoneDuring: false,
+            samples: 0,
+            active: true,
+          };
+          const count = () => {
+            const root = document.querySelector("[data-diff-root]");
+            const n = root ? root.querySelectorAll(ROWS).length : 0;
+            state.samples++;
+            if (n < state.minRows) state.minRows = n;
+            if (!root || n === 0) state.emptyObserved = true;
+          };
+          // Where the row first visible before the switch sits on screen now.
+          const drift = () => {
+            const root = document.querySelector("[data-diff-root]");
+            const row = root && [...root.querySelectorAll(ROWS)].find((each) => keyOf(each) === before.firstRowKey);
+            if (!row) {
+              state.maxScreenDriftPx = Infinity;
+              return;
+            }
+            const d = Math.abs(row.getBoundingClientRect().top - before.firstRowScreenTopPx);
+            if (d > state.maxScreenDriftPx) state.maxScreenDriftPx = d;
+            if (!document.querySelector('[data-discovery-hint="tab-identity"]')) state.hintGoneDuring = true;
+          };
+          const observer = new MutationObserver(count);
+          observer.observe(document.getElementById("root"), { childList: true, subtree: true });
+          const tick = () => {
+            if (!state.active) return;
+            count();
+            drift();
+            requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+          window.__switchPlace = { state, place, stop: () => { state.active = false; observer.disconnect(); } };
+        })()`,
+      ],
+      ["click", "[data-identity-chip]"],
+      ["assertOpen", "[data-identity-menu]"],
+      ["click", '[role="menuitemradio"]:text(@octocat)'],
+      ["assertClosed", "[data-identity-menu]"],
+      ["settle"],
+      [
+        "record",
+        "switchPlace",
+        `(() => {
+          const tracker = window.__switchPlace;
+          tracker.stop();
+          const before = tracker.state.before;
+          const after = tracker.place();
+          const fileAfter = document.querySelector('[data-file-row][data-selected="true"] [data-file-name]')?.textContent?.trim() ?? null;
+          const identityAfter = document.querySelector("[data-identity-chip] [data-identity-login]")?.textContent?.trim() ?? null;
+          const result = {
+            identityBefore: tracker.state.identityBefore,
+            identityAfter,
+            fileBefore: tracker.state.fileBefore,
+            fileAfter,
+            sameFile: tracker.state.fileBefore === "z-scroll-target" && fileAfter === tracker.state.fileBefore,
+            before,
+            after,
+            scrollDeltaPx: after ? Math.abs(after.scrollTop - before.scrollTop) : null,
+            firstRowOffsetDeltaPx: after ? Math.abs(after.firstRowOffsetPx - before.firstRowOffsetPx) : null,
+            screenDriftPx: after ? Math.abs(after.firstRowScreenTopPx - before.firstRowScreenTopPx) : null,
+            maxScreenDriftDuringSwitchPx: tracker.state.maxScreenDriftPx,
+            hintGoneDuringSwitch: tracker.state.hintGoneDuring,
+            minDiffRowsDuringSwitch: tracker.state.minRows,
+            emptyObservedDuringSwitch: tracker.state.emptyObserved,
+            samples: tracker.state.samples,
+          };
+          const fail = (why) => {
+            throw new Error(why + ": " + JSON.stringify(result));
+          };
+          if (result.identityBefore !== "hubot" || result.identityAfter !== "octocat") fail("identity did not switch");
+          if (!result.sameFile) fail("active file changed on switch");
+          if (!after) fail("no visible diff row after the switch");
+          if (result.scrollDeltaPx !== 0) fail("scroll position drifted on switch");
+          if (after.firstRowKey !== before.firstRowKey) fail("first visible row changed on switch");
+          if (result.firstRowOffsetDeltaPx !== 0) fail("first visible row moved in the scroller on switch");
+          if (result.screenDriftPx !== 0 || result.maxScreenDriftDuringSwitchPx !== 0) fail("content moved on screen across the switch");
+          if (!after.hint || result.hintGoneDuringSwitch) fail("the chip hint left (and moved the diff) during the switch");
+          if (result.emptyObservedDuringSwitch || result.minDiffRowsDuringSwitch === 0) fail("diff pane rendered empty during switch");
+          return result;
+        })()`,
+      ],
+      ["park"],
+      ["shot", "after-switch"],
+    ],
+  },
+  {
+    name: "toolbar-widths",
+    themes: ["github-light", "github-dark"],
+    variants: WIDTH_VARIANTS,
+    fixture: {},
+    steps: [["park"], ["shot", "default"]],
+  },
+  {
+    name: "palette-single",
+    themes: ["github-light", "github-dark"],
+    variants: WIDTH_VARIANTS,
+    fixture: {},
+    steps: [
+      ["key", "Ctrl+K"],
+      ["type", ">switch"],
+      ["wait", 200],
+      // The palette is open, and the switch command is not in it.
+      ["assertOpen", '[role="dialog"]'],
+      [
+        "eval",
+        `(() => {
+          if (document.body.innerText.includes("Switch this tab's identity"))
+            throw new Error("the switch command is listed with one identity");
+        })()`,
+      ],
+      ["shot", "palette-switch"],
+      ["key", "Escape"],
+    ],
+  },
+  {
+    name: "not-found-single",
+    themes: ["github-light", "github-dark"],
+    variants: WIDTH_VARIANTS,
+    path: "#pr=octo%2Fsmoke%2F77",
+    fixture: { hiddenFrom: ["octocat"], hiddenPr: 77 },
+    steps: [["park"], ["shot", "not-found"]],
   },
   {
     name: "ui-gallery",

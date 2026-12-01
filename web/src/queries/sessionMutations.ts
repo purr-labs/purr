@@ -6,10 +6,10 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { PrRefPayload, SessionPayload, LedgerStamp } from "@purr/api-types";
-import { DiscardedResponseError, getAccountRevision } from "../api.ts";
+import { DiscardedResponseError, revisionOfPr } from "../api.ts";
 import { includesLedgerRevision } from "../lib/stamp.ts";
 import { invalidateReviewViews } from "../lib/reviewDemand.ts";
-import { sessionKey } from "./keys.ts";
+import { sessionKey, prKey } from "./keys.ts";
 import { previousGithubData } from "./account.ts";
 import { sessionQuery } from "./session.ts";
 import { holdDuring, releaseHeld } from "./snapshot.ts";
@@ -61,7 +61,7 @@ export function projectSession<T extends SessionPayload>(
     .getMutationCache()
     .findAll({ mutationKey: key(ref), exact: true })
     .map(select);
-  return project(data, states, getAccountRevision());
+  return project(data, states, revisionOfPr(prKey(ref)));
 }
 export function useSessionProjection<T extends SessionPayload>(
   ref: PrRefPayload,
@@ -79,7 +79,7 @@ export function useSessionProjection<T extends SessionPayload>(
   enabled = true,
 ): T | undefined {
   const client = useQueryClient();
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   const filters = useMemo(
     () => ({ mutationKey: key(ref), exact: true as const }),
     [ref.owner, ref.repo, ref.number, account],
@@ -111,9 +111,9 @@ export function runDescriptionMutation<T extends DescriptionResult>(
   body: string | undefined,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   const variables: Variables = { body, account, closed: false, dispose: () => {} };
-  const current = () => !variables.closed && account === getAccountRevision();
+  const current = () => !variables.closed && account === revisionOfPr(prKey(ref));
   let close = () => {
     variables.closed = true;
   };
@@ -180,7 +180,7 @@ export function runSessionRefresh(
   ref: PrRefPayload,
   fn: () => Promise<SessionPayload>,
 ): Promise<SessionPayload | undefined> {
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   const def = sessionQuery(ref);
   const original =
     client.getQueryData<SessionPayload>(sessionKey(ref)) ??
@@ -196,7 +196,7 @@ export function runSessionRefresh(
     released = true;
     releaseHeld(ref, token, pin);
   };
-  const current = () => !closed && account === getAccountRevision();
+  const current = () => !closed && account === revisionOfPr(prKey(ref));
 
   const lifetime = observeMutationQuery(
     client,

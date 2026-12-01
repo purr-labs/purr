@@ -141,6 +141,7 @@ const ReplySurfaceDraftEditor = ({
   fromInbox?: boolean;
   onClose: () => void;
 }): ReactNode => {
+  const pr = useUi((state) => state.pr);
   const mention = useMentionAutocomplete();
   const review = useReview().data;
   const thread = review?.threads.find((t) => t.id === entry.threadId);
@@ -208,7 +209,7 @@ const ReplySurfaceDraftEditor = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
-        <ActingAs />
+        <ActingAs pr={pr} />
         <Button onClick={cancel} disabled={busy}>
           Cancel
         </Button>
@@ -413,7 +414,7 @@ const ConversationSurfaceDraftEditor = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
-        <ActingAs />
+        <ActingAs pr={pr} />
         <Button onClick={cancel} disabled={busy}>
           Cancel
         </Button>

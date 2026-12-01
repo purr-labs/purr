@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync, readFileSync } from "node:fs";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
-import { startPrServer, initRepo, commitFile, postJson } from "./helpers/prServer.ts";
+import { startPrServer, initRepo, commitFile, postJson, boundOf } from "./helpers/prServer.ts";
 import { setGitLauncherForTests } from "../src/git.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import { testLedger } from "./helpers/ledger.ts";
@@ -708,7 +708,7 @@ void test("disappeared entry triggers 409 snapshot-changed post-check identicall
 
   // Case 2: Handler succeeds after entry removed (re-open so we have an entry)
   server.answerOpen();
-  const entry2 = await manager.open(server.ref);
+  const entry2 = await manager.open(server.ref, boundOf(server.server, server.ref));
   const reached2 = Promise.withResolvers<void>();
   const release2 = Promise.withResolvers<void>();
   const origCommitViews = entry2.commitViews.bind(entry2);

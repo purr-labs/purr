@@ -3,6 +3,7 @@ import { queryClient } from "../queryClient.ts";
 import { retryThreadPlacement } from "../actions.ts";
 import { dependencyItem } from "../test/dependencyFixtures.tsx";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { actingQuery } from "./acting.ts";
 import { activityQuery } from "./activity.ts";
 import { authQuery, ghAccountsQuery } from "./auth.ts";
 import { fileBlameQuery, repoFileBlameQuery } from "./blame.ts";
@@ -315,6 +316,7 @@ const rows: PolicyRow[] = [
     route: "GET dependencies",
     def: dependencyChangesQuery(fixtureRef, "snap-1", "head", "c1", "c2"),
   },
+  { name: "actingQuery", def: actingQuery(fixtureRef) },
   { name: "sessionQuery", def: sessionQuery(fixtureRef) },
   { name: "reviewQuery", def: reviewQuery(fixtureRef) },
   { name: "statusQuery", def: statusQuery(fixtureRef) },

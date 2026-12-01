@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useMemo } from "react";
 import {
   keepPreviousData,
@@ -8,7 +9,6 @@ import {
 } from "@tanstack/react-query";
 import type { PrRefPayload, SearchResponse } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -49,7 +49,7 @@ export const searchQuery = (
       if (p.scope !== "head") params.set("scope", p.scope);
       return snapshotApi<SearchResponse>(
         ref,
-        `${prPath(ref)}/search?${params.toString()}`,
+        `${prApiPath(ref)}/search?${params.toString()}`,
         snapshotId,
         { signal },
       );

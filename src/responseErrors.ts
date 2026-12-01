@@ -15,7 +15,13 @@ import {
 } from "./account/account.ts";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { DisposedError } from "./cache.ts";
-import { UnknownIdentityError } from "./identityContexts.ts";
+import {
+  IdentityChangedError,
+  IdentityNotSignedInError,
+  IdentityReroutedError,
+  IdentitySignedOutError,
+  UnknownIdentityError,
+} from "./identityContexts.ts";
 import { AccountNotWritableError, AccountUnconfirmedError } from "./githubTransport.ts";
 import {
   describeGitHubFailure,
@@ -132,6 +138,23 @@ export const bodyOf = (resp: ResponseError): Record<string, unknown> => {
 export const responseError = (error: unknown, options?: ResponseErrorOptions): ResponseError => {
   if (error instanceof SignedOutError) {
     return { message: "signed out", code: "signed-out", status: 401 };
+  }
+  // A PR bound to a stored, non-active identity whose account is signed out: that tab's
+  // identity needs signing in, not the whole app (the default's sign-out stays 401).
+  if (error instanceof IdentitySignedOutError) {
+    return { message: error.message, code: "identity-signed-out", status: 409 };
+  }
+  // The request named another identity than its PR's tab acts as: the tab reads it again.
+  if (error instanceof IdentityChangedError) {
+    return { message: error.message, code: "identity-changed", status: 409 };
+  }
+  // A switch to an identity that cannot serve now: nothing moved.
+  if (error instanceof IdentityNotSignedInError) {
+    return { message: error.message, code: "identity-not-signed-in", status: 400 };
+  }
+  // A content write on a re-routed tab: the client asks who posts (spec §8.2).
+  if (error instanceof IdentityReroutedError) {
+    return { message: error.message, code: "identity-rerouted", status: 409 };
   }
   if (error instanceof AuthAccountChangedError) {
     return { message: error.message, error: error.message, code: "account-changed", status: 409 };

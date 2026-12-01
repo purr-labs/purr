@@ -20,6 +20,7 @@ import {
   type MergeOperationView,
   whitespaceModeChangedEventSchema,
   snapshotChangedEventSchema,
+  prActingEventSchema,
   type MoveIndexUpdatedEvent,
   type PrRefPayload,
   type RangeViewPayload,
@@ -44,6 +45,8 @@ import {
   searchPrefix,
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
+import { staleActing } from "../queries/acting.ts";
+import { canonicalPrRef } from "@purr/github-refs";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
 import { parsePrRefKey } from "./prRef.ts";
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
@@ -445,6 +448,19 @@ export const handleStatusChanged = (data: string): boolean => {
 };
 
 /**
+ * Handles `pr-acting`: the identity a PR's tab acts as changed on the server
+ * (a switch from another window, a re-route, a migration). Re-reads that
+ * PR's acting answer when this window has one; its views follow the answer.
+ */
+export const handlePrActing = (data: string): boolean => {
+  const event = parseEvent(prActingEventSchema, data);
+  if (!event) return false;
+  const ref = canonicalPrRef(event);
+  if (ref) staleActing(prKey(ref));
+  return true;
+};
+
+/**
  * Handles `scope-baseline-changed` (design 2026-09-29 §1): a scope's
  * resolution moved under the same head. The event carries the server's new
  * resolution token; a cached view (or merge-commit view) that already has it
@@ -832,6 +848,10 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       if ("data" in e && typeof e.data === "string") handleStatusChanged(e.data);
     };
 
+    const onPrActingMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") handlePrActing(e.data);
+    };
+
     const onSinceMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
         handleScopeBaselineChanged(e.data);
@@ -868,6 +888,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     es.addEventListener("whitespace-mode", onWhitespaceModeMessage);
     es.addEventListener("review-changed", onReviewChangedMessage);
     es.addEventListener("status-changed", onStatusChangedMessage);
+    es.addEventListener("pr-acting", onPrActingMessage);
     es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
 
@@ -885,6 +906,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.removeEventListener("whitespace-mode", onWhitespaceModeMessage);
       es.removeEventListener("review-changed", onReviewChangedMessage);
       es.removeEventListener("status-changed", onStatusChangedMessage);
+      es.removeEventListener("pr-acting", onPrActingMessage);
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);
       es.close();

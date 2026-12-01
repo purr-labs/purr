@@ -362,7 +362,7 @@ void test("isolation: same-PR discards and merges are isolated between two conte
   assert.equal(reconciledB.threads.length, 1);
 
   // 2. Merges in flight isolation
-  dispatchA.mergesInFlight.add("octo/repo#1");
+  dispatchA.mergesInFlight.set("octo/repo#1", { writer: fakeA.account });
   assert.equal(dispatchA.mergesInFlight.has("octo/repo#1"), true);
   assert.equal(dispatchB.mergesInFlight.has("octo/repo#1"), false);
 });

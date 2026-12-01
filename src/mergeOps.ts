@@ -40,6 +40,13 @@ export interface MergeOpClaim {
     commitMessage?: string;
     deleteBranch: boolean;
   };
+  /** The identity that started the merge; absent on records from older builds. */
+  startedBy?: MergeStarter;
+}
+/** Who started a merge: its observations read as this identity while it is stored. */
+export interface MergeStarter {
+  host: string;
+  userId: string;
 }
 export interface MergeOpSubmitted {
   outcome: "accepted" | "already" | "rejected" | "indeterminate";
@@ -335,7 +342,9 @@ const isClaim = (v: unknown): v is MergeOpClaim =>
   (v.requested.method === undefined || oneOf(v.requested.method, METHODS)) &&
   isStr(v.requested.sha) &&
   typeof v.requested.bypass === "boolean" &&
-  typeof v.requested.deleteBranch === "boolean";
+  typeof v.requested.deleteBranch === "boolean" &&
+  (v.startedBy === undefined ||
+    (isObject(v.startedBy) && isStr(v.startedBy.host) && isStr(v.startedBy.userId)));
 const isSubmitted = (v: unknown): v is MergeOpSubmitted =>
   isObject(v) &&
   oneOf(v.outcome, ["accepted", "already", "rejected", "indeterminate"]) &&

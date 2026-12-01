@@ -1,4 +1,6 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { prApiPath } from "@purr/api-types";
+import { previousGithubData } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -8,7 +10,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { CheckAnnotationsPayload, PrRefPayload } from "@purr/api-types";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { checkAnnotationsDisabledKey, checkAnnotationsKey } from "./keys.ts";
 import { useRoutedPr, useSession, useSnapshotId } from "./session.ts";
@@ -21,7 +22,7 @@ export const fetchCheckAnnotations = (
 ): Promise<CheckAnnotationsPayload> =>
   snapshotApi<CheckAnnotationsPayload>(
     ref,
-    `${prPath(ref)}/annotations?scope=${encodeURIComponent(scope || "head")}`,
+    `${prApiPath(ref)}/annotations?scope=${encodeURIComponent(scope || "head")}`,
     snapshotId,
   );
 
@@ -43,7 +44,7 @@ export const checkAnnotationsQuery = (
     queryFn: () =>
       snapshotApi<CheckAnnotationsPayload>(
         ref,
-        `${prPath(ref)}/annotations?scope=${encodeURIComponent(targetScope)}`,
+        `${prApiPath(ref)}/annotations?scope=${encodeURIComponent(targetScope)}`,
         snapshotId,
       ),
   });
@@ -71,14 +72,14 @@ export const useCheckAnnotations = (
   const hasIdentity = pr !== null && snapshotId !== undefined && session !== undefined;
 
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const queryOptions = useMemo(() => {
     if (!hasIdentity) return checkAnnotationsDisabledQueryOptions(targetScope);
     const query = checkAnnotationsQuery(pr, snapshotId, targetScope);
     return {
       ...query,
       placeholderData: () => previousGithubData<CheckAnnotationsPayload>(client, query.queryKey),
-      enabled: hasIdentity,
+      enabled: account !== undefined,
     };
   }, [hasIdentity, pr, snapshotId, targetScope, client, account]);
 

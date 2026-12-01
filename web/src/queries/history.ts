@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useContext, useMemo } from "react";
 import {
   useQuery,
@@ -8,7 +9,6 @@ import {
 import type { HistoryPayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { historyDisabledKey, historyKey, repoHistoryKey } from "./keys.ts";
@@ -31,7 +31,7 @@ export const historyQuery = (
     queryKey: historyKey(pr, snapshotId, path, rev),
     queryFn: () => {
       const params = new URLSearchParams({ path, rev });
-      return snapshotApi<HistoryPayload>(pr, `${prPath(pr)}/history?${params}`, snapshotId);
+      return snapshotApi<HistoryPayload>(pr, `${prApiPath(pr)}/history?${params}`, snapshotId);
     },
   });
 

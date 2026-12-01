@@ -12,6 +12,7 @@ import { effectiveReviewDecision } from "./browseCourt.ts";
 import { prRefKey } from "./prRef.ts";
 import { isFailingCheck, isRunningCheck } from "./checks.ts";
 import { sessionRowState } from "./sessionRow.ts";
+import { usePrRevisions } from "../queries/acting.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { checksQuery } from "../queries/checks.ts";
 import { projectChecks, useChecksMutationUpdates } from "../queries/checksMutations.ts";
@@ -32,13 +33,15 @@ export const useGroupStatusChecks = (
     [tabs],
   );
 
+  // Keyed by each tab's own revision, re-keyed when one changes.
+  const revisions = usePrRevisions(tabs);
   const queries = useMemo(
     () =>
       tabs.map((tab) => ({
         ...checksQuery(tab),
         enabled: false,
       })),
-    [tabs],
+    [tabs, revisions],
   );
 
   const data = useQueries({ queries, combine }, client);
@@ -70,13 +73,15 @@ export const useGroupStatusSessions = (
     [tabs],
   );
 
+  // Keyed by each tab's own revision, re-keyed when one changes.
+  const revisions = usePrRevisions(tabs);
   const queries = useMemo(
     () =>
       tabs.map((tab) => ({
         ...sessionQuery(tab),
         enabled: false,
       })),
-    [tabs],
+    [tabs, revisions],
   );
 
   return useQueries({ queries, combine }, client);

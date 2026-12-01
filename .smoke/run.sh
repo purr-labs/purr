@@ -27,7 +27,11 @@ git -C "$CLONE" config user.email s@s
 git -C "$CLONE" config user.name smoke
 export GIT_AUTHOR_DATE="2026-09-01T00:00:00Z"
 export GIT_COMMITTER_DATE="2026-09-01T00:00:00Z"
+TALL_LINES="$(bun -e 'console.log(JSON.parse(process.argv[1]).tallFileLines ?? "")' "$OVERRIDES")"
 printf 'the widget sits\nthe widget waits\n' > "$CLONE/widget.txt"
+if [ -n "$TALL_LINES" ]; then
+  bun -e 'const fs = require("node:fs"); const n = Number(process.argv[1]); fs.writeFileSync(process.argv[2], Array.from({ length: n }, (_, i) => `line ${i + 1} before`).join("\n") + "\n");' "$TALL_LINES" "$CLONE/z-scroll-target"
+fi
 git -C "$CLONE" add .
 git -C "$CLONE" commit -qm base
 BASE_OID="$(git -C "$CLONE" rev-parse HEAD)"
@@ -35,10 +39,19 @@ printf 'the widget sits\nthe widget purrs\n' > "$CLONE/widget.txt"
 git -C "$CLONE" commit -aqm 'Teach the widget to purr'
 C1_OID="$(git -C "$CLONE" rev-parse HEAD)"
 printf 'the widget sits\nthe widget purrs\nthe widget purrs again\n' > "$CLONE/widget.txt"
+if [ -n "$TALL_LINES" ]; then
+  bun -e 'const fs = require("node:fs"); const n = Number(process.argv[1]); fs.writeFileSync(process.argv[2], Array.from({ length: n }, (_, i) => `line ${i + 1} after`).join("\n") + "\n");' "$TALL_LINES" "$CLONE/z-scroll-target"
+fi
 git -C "$CLONE" commit -aqm 'Make the purr louder'
 HEAD_OID="$(git -C "$CLONE" rev-parse HEAD)"
 git -C "$CLONE" push -q origin "$BASE_OID:refs/heads/main"
 git -C "$CLONE" push -q origin "$HEAD_OID:refs/pull/42/head"
+# A scenario's `hiddenPr` (a PR one identity cannot see) exists on the remote
+# for the identities that can.
+HIDDEN_PR="$(bun -e 'console.log(JSON.parse(process.argv[1]).hiddenPr ?? "")' "$OVERRIDES")"
+if [ -n "$HIDDEN_PR" ]; then
+  git -C "$CLONE" push -q origin "$HEAD_OID:refs/pull/$HIDDEN_PR/head"
+fi
 git -C "$CLONE" checkout -qB main "$BASE_OID"
 
 # The fake gh's mutable state — which merge status to report, whether the merge
@@ -88,6 +101,68 @@ fs.writeFileSync(process.argv[1], JSON.stringify({
   [fp]: { host: "github.com", userId: "U_octocat", login: "octocat" },
 }, null, 2) + "\n");
 ' "$SMOKE/state/fingerprints.json"
+
+# Multi-identity scenarios only: a fixture's `identities` (the first is the
+# active one; `signedIn: false` is an identity gh holds no token for) become the
+# stored identities, their fingerprints and gh's tokens (identities.json, read by
+# perf/serve.ts); its `tabActing` is the identity each restored tab remembers.
+# Without them nothing here runs, and single-identity scenarios are unchanged.
+bun -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const [smoke, clone, raw] = process.argv.slice(1);
+const overrides = JSON.parse(raw || "{}");
+const identities = overrides.identities;
+if (!Array.isArray(identities) || identities.length === 0) process.exit(0);
+const tokenOf = (identity) => (identity.signedIn === false ? null : `smoke_token_${identity.login}`);
+const state = path.join(smoke, "state");
+const fingerprints = {};
+for (const identity of identities) {
+  const token = tokenOf(identity);
+  if (token === null) continue;
+  const fp = crypto.createHash("sha256").update(token).digest("hex");
+  fingerprints[fp] = { host: "github.com", userId: identity.userId, login: identity.login };
+}
+fs.writeFileSync(path.join(state, "fingerprints.json"), JSON.stringify(fingerprints, null, 2) + "\n");
+fs.writeFileSync(path.join(state, "settings.json"), JSON.stringify({
+  mode: { source: "gh" },
+  activeUserId: identities[0].userId,
+  identities: identities.map((identity) => ({
+    userId: identity.userId,
+    login: identity.login,
+    ghAccount: identity.login,
+    source: "gh",
+    confirmed: true,
+    addedAt: "2026-09-01T00:00:00.000Z",
+  })),
+}, null, 2) + "\n");
+fs.writeFileSync(path.join(smoke, "identities.json"), JSON.stringify(
+  identities.map((identity) => ({ login: identity.login, token: tokenOf(identity) })),
+));
+// `dismissedHints`: discovery hints already dismissed (the chip hint, for the
+// scenarios whose sheets show the chip without it).
+if (overrides.tabActing || overrides.dismissedHints) {
+  fs.mkdirSync(path.join(state, "ui"), { recursive: true });
+  fs.writeFileSync(path.join(state, "ui", "ui-state.json"), JSON.stringify({
+    version: 1,
+    global: overrides.dismissedHints ? { dismissedHints: overrides.dismissedHints } : {},
+    prs: {},
+    sessions: overrides.tabActing
+      ? {
+          [clone]: {
+            // No active tab: the server pre-opens #42, and the restored tab (and
+            // the identity it remembers) is what that open lands on.
+            tabs: [{ owner: "octo", repo: "smoke", number: 42 }],
+            tabActing: overrides.tabActing,
+          },
+        }
+      : {},
+    touched: {},
+    sessionTouched: overrides.tabActing ? { [clone]: 1 } : {},
+  }));
+}
+' "$SMOKE" "$CLONE" "$OVERRIDES"
 
 echo "smoke dir: $SMOKE"
 echo "head oid:  $HEAD_OID"

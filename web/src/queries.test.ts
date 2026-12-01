@@ -9,7 +9,8 @@ import { createElement } from "react";
 import type { ReactNode } from "react";
 import type { CarryOverEntry, DiffResponse, PrRefPayload, SessionPayload } from "@purr/api-types";
 import { queryClient } from "./queryClient.ts";
-import { need, resetReviewDemandForTests } from "./lib/reviewDemand.ts";
+import { need, resetReviewDemandForTests, reviewGeneration } from "./lib/reviewDemand.ts";
+import { elsewhere, markElsewhere } from "./queries/snapshot.ts";
 import { resetReviewOwners, seeEpoch } from "./lib/reviewOwners.ts";
 
 import { makeRangeView, makeSearchResponse, makeSession, resetUi } from "./test/fixtures.tsx";
@@ -18,11 +19,13 @@ import {
   diffKey,
   diffQueryOptions,
   fetchBulkDiff,
+  handleAccountRevisionChange,
   marksKey,
   marksQueryOptions,
   prKey,
   rangeViewKey,
   rangeViewQuery,
+  reviewKey,
   searchKey,
   sessionKey,
   sessionQueryOptions,
@@ -33,6 +36,9 @@ import type { SearchParams } from "./queries.ts";
 import { markdown } from "./markdown.ts";
 import { useUi } from "./store.ts";
 import { SupersededAnswer } from "./lib/adoption.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
+import { ensureActing, installPrScope } from "./queries/acting.ts";
+import { enqueue, resetReviewQueue, type WriteOutcome } from "./lib/reviewQueue.ts";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 105 };
 
@@ -732,5 +738,115 @@ describe("useSearch", () => {
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
     expect(calledUrl.searchParams.get("snapshot")).toBe("snap-1");
     expect(calledUrl.searchParams.has("ws")).toBe(false);
+  });
+});
+
+const actingOf = (userId: string, revision: string) => ({
+  userId,
+  login: userId,
+  revision,
+  notice: null,
+  choices: [],
+});
+const answer = (body: unknown, revision?: string): Response =>
+  new Response(JSON.stringify(body), {
+    status: 200,
+    headers: {
+      "content-type": "application/json",
+      ...(revision === undefined ? {} : { "x-purr-account": revision }),
+    },
+  });
+const intent = {
+  scope: "head",
+  revs: { base: "b", head: "h" },
+  headRevs: { base: "b", head: "h" },
+  change: { kind: "check" as const, verdicts: new Map([["a.ts", true]]) },
+  seq: 1,
+};
+const queued = (ref: PrRefPayload) => {
+  let outcome: WriteOutcome<unknown> | null = null;
+  void enqueue(ref, {
+    intent,
+    send: () => new Promise<never>(() => {}),
+    landed: () => {},
+  }).then((settled) => {
+    outcome = settled;
+  });
+  return () => outcome;
+};
+const pending = (ref: PrRefPayload) => {
+  const mutation = queryClient.getMutationCache().build(queryClient, {
+    mutationKey: [...reviewKey(ref), "write"],
+    mutationFn: () => new Promise<never>(() => {}),
+  });
+  void mutation.execute(undefined).catch(() => {});
+  return () =>
+    queryClient
+      .getMutationCache()
+      .find({ predicate: (m) => m.mutationId === mutation.mutationId }) !== undefined;
+};
+
+describe("a global account change across identities", () => {
+  const work: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+  const home: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
+  let uninstall: (() => void) | undefined;
+  beforeEach(async () => {
+    uninstall = installPrScope();
+    resetUi({ pr: null, tabs: [] });
+    resetReviewQueue();
+    await setAccountRevision("rev-1");
+    // #7 is served by the default account (its revision is the global one), #8 by another identity.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (path === "/api/pr/octo/purr/7/acting")
+          return Promise.resolve(answer(actingOf("u-me", "rev-1"), "rev-1"));
+        if (path === "/api/pr/octo/purr/8/acting")
+          return Promise.resolve(answer(actingOf("u-home", "rev-home"), "rev-home"));
+        return Promise.resolve(answer({}));
+      }),
+    );
+    await ensureActing(work);
+    await ensureActing(home);
+  });
+  afterEach(() => {
+    uninstall?.();
+    resetReviewQueue();
+    resetAccountRevisionForTests();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("a global revision change keeps another identity's pending mutation and queued intents", async () => {
+    const homeReview = reviewKey(home);
+    queryClient.setQueryData(homeReview, { reviews: [] });
+    queryClient.setQueryData(sessionKey(home), makeSession());
+    markElsewhere(home, "pin-1");
+    const mutation = pending(home);
+    const intentOutcome = queued(home);
+    const generation = reviewGeneration(home);
+    await setAccountRevision("rev-2");
+    await handleAccountRevisionChange();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mutation()).toBe(true);
+    expect(intentOutcome()).toBeNull();
+    expect(queryClient.getQueryData(homeReview)).toBeDefined();
+    expect(reviewGeneration(home)).toBe(generation);
+    expect(elsewhere(home)).not.toBeNull();
+  });
+
+  it("a global revision change resets a PR served by the default account", async () => {
+    const workReview = reviewKey(work);
+    queryClient.setQueryData(workReview, { reviews: [] });
+    const mutation = pending(work);
+    const intentOutcome = queued(work);
+    await setAccountRevision("rev-2");
+    await handleAccountRevisionChange();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mutation()).toBe(false);
+    expect(intentOutcome()).toMatchObject({ kind: "refused", code: "account-changed" });
+    expect(queryClient.getQueryState(workReview)).toBeUndefined();
   });
 });

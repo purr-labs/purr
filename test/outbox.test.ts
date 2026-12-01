@@ -26,6 +26,7 @@ import {
   updateEntryBody,
   type ReplayDeps,
 } from "../src/outbox.ts";
+import { onlySignedIn } from "./helpers/accountFakes.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { PrTarget } from "../src/github.ts";
 import type { Principal } from "../src/account/account.ts";
@@ -127,7 +128,7 @@ void test("addEntry persists to the state dir and survives a reload", (t) => {
   assert.equal(loaded.pullRequestId, PR_ID);
   assert.equal(loaded.entries.length, 1);
   assert.equal(loaded.entries[0]!.id, entry.id);
-  assert.equal(outboxCount(dir, TEST_OWNER), 1);
+  assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 1);
   assert.equal(listOutboxes().length, 1);
 });
 
@@ -155,7 +156,7 @@ void test("removeEntry deletes the file once the outbox empties", (t) => {
   assert.equal(removeEntry(REPO, PR, entry.id), true);
   assert.equal(removeEntry(REPO, PR, entry.id), false);
   assert.equal(existsSync(join(dir, "octo__repo__7.outbox.json")), false);
-  assert.equal(outboxCount(dir, TEST_OWNER), 0);
+  assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 0);
 });
 
 void test("updateEntryBody edits a queued entry in place and clears its syncError", (t) => {
@@ -208,7 +209,7 @@ void test("mergeOutbox renders queued comments as local pending threads", (t) =>
     },
     TEST_OWNER,
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
   assert.equal(merged.threads.length, 1);
   const thread = merged.threads[0]!;
   assert.equal(isLocalId(thread.id), true);
@@ -246,7 +247,7 @@ void test("mergeOutbox renders a queued single comment as NOT pending — it nev
     },
     TEST_OWNER,
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
   const comment = merged.threads[0]!.comments[0]!;
   assert.equal(comment.local, true);
   assert.equal(comment.pending, false);
@@ -265,7 +266,7 @@ void test("mergeOutbox renders a queued FILE comment as a local file-level threa
     },
     TEST_OWNER,
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
   assert.equal(merged.threads.length, 1);
   const thread = merged.threads[0]!;
   assert.equal(thread.subjectType, "FILE");
@@ -295,7 +296,7 @@ void test("mergeOutbox renders a queued FILE+single comment as a local, non-pend
     },
     TEST_OWNER,
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
   const thread = merged.threads[0]!;
   assert.equal(thread.subjectType, "FILE");
   assert.equal(thread.comments[0]!.pending, false);
@@ -312,7 +313,7 @@ void test("mergeOutbox appends replies to their thread and conversation comments
     conversation: [],
     timeline: [],
   };
-  const merged = mergeOutbox(payload, loadOutbox(REPO, PR), TEST_OWNER);
+  const merged = mergeOutbox(payload, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
 
   const thread = merged.threads.find((candidate) => candidate.id === "T1")!;
   assert.equal(thread.comments.length, 2);
@@ -337,7 +338,7 @@ void test("mergeOutbox keeps a reply visible even when its thread is missing fro
     { kind: "reply", threadId: "T_gone", body: "orphaned reply" },
     TEST_OWNER,
   );
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER, onlySignedIn(TEST_OWNER));
   assert.equal(merged.threads.length, 1);
   assert.equal(merged.threads[0]!.comments[0]!.body, "orphaned reply");
   assert.equal(merged.threads[0]!.comments[0]!.local, true);
@@ -520,7 +521,7 @@ void test("a real API failure keeps the entry with a syncError and continues", a
   assert.match(kept.entries[0]!.syncError ?? "", /path diff too large/);
 
   // The syncError surfaces on the merged local comment…
-  const merged = mergeOutbox(EMPTY, kept, TEST_OWNER);
+  const merged = mergeOutbox(EMPTY, kept, TEST_OWNER, onlySignedIn(TEST_OWNER));
   assert.match(merged.threads[0]!.comments[0]!.syncError ?? "", /path diff too large/);
   // …and the user can delete the stuck local comment by its local id.
   assert.equal(removeEntry(REPO, PR, fromLocalId(merged.threads[0]!.comments[0]!.id)), true);
@@ -684,7 +685,7 @@ void test("an aborted replayAllOutboxes run does not record a completed sync", a
   const deps = recordingDeps({ comment: () => Promise.reject(networkError()) });
   await replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
   assert.equal(lastSyncResult(), null);
-  assert.equal(outboxCount(dir, TEST_OWNER), 1);
+  assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 1);
 });
 
 void test("replayAllOutboxes with different representations of the same store is single-flight and binds store", async (t) => {

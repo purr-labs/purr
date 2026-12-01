@@ -44,6 +44,8 @@ it("keeps a mounted GitHub session during the new account read, then shows its t
   try {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], routeSettled: true });
     await setAccountRevision("A");
+    // The tab's identity is known, as once its tab has opened.
+    await h.readActing(fixtureRef);
     const old = makeSession({ snapshotId: "pin" });
     const oldKey = sessionQuery(fixtureRef).queryKey;
     h.client.setQueryData(oldKey, old);

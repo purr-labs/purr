@@ -1384,6 +1384,11 @@ export interface ReviewCommentPayload {
   local?: boolean;
   /** Set when replaying this local comment failed with a real API error (not offline). */
   syncError?: string;
+  /**
+   * On a local comment another signed-in identity than this tab's owns: the login it posts
+   * as when its replay lands (spec §8.3). Absent on the tab's own local comments.
+   */
+  ownerLogin?: string;
 }
 
 /** One GitHub review thread: an anchored root comment plus its replies. */
@@ -1479,6 +1484,8 @@ export interface ConversationCommentPayload {
   local?: boolean;
   /** Set when replaying this local comment failed with a real API error (not offline). */
   syncError?: string;
+  /** See `ReviewCommentPayload.ownerLogin`. */
+  ownerLogin?: string;
 }
 
 /** The viewer's unsubmitted (PENDING) review, if any. */
@@ -1668,7 +1675,7 @@ export interface ReviewPayload {
   offline?: boolean;
   /** Non-network error encountered while fetching timeline events. */
   timelineError?: string;
-  /** Queued writes held because they belong to another user or predate ownership tracking. */
+  /** Queued writes held because their owner is not signed in or predates ownership tracking. */
   heldOutbox?: HeldOutboxGroup[];
 }
 
@@ -1850,6 +1857,24 @@ export interface PrRefPayload {
   repo: string;
   number: number;
 }
+
+/** The path prefix every PR-scoped API route lives under: `/api/pr/:owner/:repo/:number`. */
+export const prApiPath = ({ owner, repo, number }: PrRefPayload): string =>
+  `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`;
+
+const PR_API_PATH = /^\/api\/pr\/([\w.-]+)\/([\w.-]+)\/(\d+)\/(.+)$/;
+
+/**
+ * A PR-scoped route's PR and the tail after its prefix, or null for any other
+ * path. Takes a pathname (no query). The one parser of the format: the web
+ * client scopes its requests with it and the server routes with it. Segments
+ * are returned as written; the server validates and lowercases them.
+ */
+export const parsePrApiPath = (path: string): { ref: PrRefPayload; tail: string } | null => {
+  const match = PR_API_PATH.exec(path);
+  if (!match?.[1] || !match[2] || !match[3] || !match[4]) return null;
+  return { ref: { owner: match[1], repo: match[2], number: Number(match[3]) }, tail: match[4] };
+};
 
 /**
  * Where a PR-selector candidate came from, cheapest tier first: an open tab,
@@ -2264,6 +2289,41 @@ export interface IdentityPayload {
   confirmed: boolean;
 }
 
+/** Why a tab is served by another identity than it named (spec §7, §8.1): its own was removed or unusable. */
+export interface TabNoticePayload {
+  kind: "rerouted";
+  from: { userId: string; login: string | null };
+}
+
+/** A stored identity a tab may switch to. */
+export interface ActingChoice {
+  userId: string;
+  login: string;
+}
+
+/**
+ * `GET /api/pr/:owner/:repo/:n/acting` (`X-Purr-Identity`: the tab's remembered id, optional)
+ * and `PUT …/acting` (`{ userId }`; the bound id is Keep): the identity a PR's tab acts as.
+ */
+export interface PrActingPayload {
+  /**
+   * The bound identity; null while the PR is unbound (no identity is known yet, e.g. a legacy
+   * install offline): the default serves it, and the tab names no identity on its requests.
+   */
+  userId: string | null;
+  login: string | null;
+  /** The bound account's revision: what PR writes send as X-Purr-Account. */
+  revision: string;
+  notice: TabNoticePayload | null;
+  /** Other stored identities this tab may switch to (not needs-sign-in); empty with one identity. */
+  choices: ActingChoice[];
+}
+
+/** `PUT /api/pr/:owner/:repo/:n/acting`'s body. */
+export interface PrActingBody {
+  userId: string;
+}
+
 /**
  * The GET /api/boot response: the PR the server pre-opened at launch, if
  * any, plus gh's resolved base repo for the server's cwd (null outside a
@@ -2439,20 +2499,19 @@ export interface NotesPayload {
 }
 
 /**
- * The POST /api/attachments request: one pasted/dropped file, base64-encoded.
+ * The `POST /api/pr/:owner/:repo/:number/attachments` request: one pasted/dropped file,
+ * base64-encoded. The repo it is scoped to (GitHub requires one) is the PR's, from the path.
  * Base64-in-JSON rather than multipart so the upload rides the same `api()`
  * client helper (and the same 503-offline error shape) as every other route.
  */
 export interface AttachmentRequest {
-  /** `owner/name` — the repo the attachment is scoped to (GitHub requires it). */
-  repo: string;
   name: string;
   contentType: string;
   /** The file bytes, base64 (no data: prefix). */
   data: string;
 }
 
-/** The POST /api/attachments response: the hosted asset URL to link in markdown. */
+/** The `POST …/attachments` response: the hosted asset URL to link in markdown. */
 export interface AttachmentPayload {
   url: string;
 }
@@ -3846,7 +3905,8 @@ export type PurrEventName =
   | "review-changed"
   | "status-changed"
   | "whitespace-mode"
-  | "snapshot-changed";
+  | "snapshot-changed"
+  | "pr-acting";
 
 /** Payload of `formatting-updated`: which file's formatting-only classification settled. */
 export interface FormattingUpdatedEvent {
@@ -4129,6 +4189,25 @@ type _CheckSnapshotChangedEvent = _AssertEqual<
   SnapshotChangedEvent,
   z.infer<typeof snapshotChangedEventSchema>
 >;
+
+/**
+ * Payload of `pr-acting`: the identity a PR's tab acts as changed (a switch, a re-route, a
+ * migration, a notice answered). Clients showing the PR refetch `GET …/acting`.
+ */
+export interface PrActingEvent {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+export const prActingEventSchema: z.ZodType<PrActingEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+});
+
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckPrActingEvent = _AssertEqual<PrActingEvent, z.infer<typeof prActingEventSchema>>;
 
 /** The GET /api/pr/:owner/:repo/:number/moves response. */
 export interface MovesResponse {

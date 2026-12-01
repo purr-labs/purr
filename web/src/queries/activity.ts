@@ -9,10 +9,12 @@ import {
 } from "@tanstack/react-query";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
+import { isTrackedActivity } from "../lib/tabCard.ts";
 import { useUi } from "../store.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { activityDisabledKey, activityKey, keyActivityPrs, prKey } from "./keys.ts";
-import { STATUS_POLL_INTERVAL_MS } from "./status.ts";
+import { STATUS_POLL_INTERVAL_MS, statusDisabledQueryOptions, statusQuery } from "./status.ts";
 
 export const activityQuery = (
   tabs: readonly (PrRefPayload | string)[],
@@ -97,6 +99,34 @@ export const useActivity = (
       .cancelQueries({ queryKey: activityQuery(tabs).queryKey, exact: true })
       .then(() => refetch());
   }, [activeKey, visible, hasTabs, refetch, client, tabs]);
+
+  // The server learns a PR's status from the PR's own status read. Those
+  // reads wait for the PR's acting answer, so the first activity read goes
+  // out before them and its answer knows nothing of the active PR yet (no
+  // checks, no readiness): without this it would stay so for the 30 s
+  // interval. The active PR's status landing while its activity is still
+  // untracked asks again at once, joining a read already in flight. A tab
+  // switch moves `statusAt` too (another PR's answer), but the switch has
+  // asked again above already; asking here as well would start a read that
+  // one cancels.
+  const activeRevision = useActivePrRevision(active);
+  const statusObserver = useMemo(
+    () => (active ? { ...statusQuery(active), enabled: false } : statusDisabledQueryOptions),
+    [active?.owner, active?.repo, active?.number, activeRevision],
+  );
+  const statusAt = useQuery(statusObserver).dataUpdatedAt;
+  const seenStatus = useRef({ activeKey, statusAt });
+  useEffect(() => {
+    const before = seenStatus.current;
+    seenStatus.current = { activeKey, statusAt };
+    if (before.activeKey !== activeKey || before.statusAt === statusAt) return;
+    if (statusAt === 0 || activeKey === null || !hasTabs) return;
+    const known = client.getQueryData<Record<string, PrActivityPayload>>(
+      activityQuery(tabs).queryKey,
+    );
+    if (isTrackedActivity(known?.[activeKey])) return;
+    void refetch({ cancelRefetch: false });
+  }, [statusAt, activeKey, hasTabs, client, tabs, refetch]);
 
   return query;
 };

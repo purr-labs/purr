@@ -511,6 +511,7 @@ const InboxReplyBox = ({
   textareaOutRef?: { current: HTMLTextAreaElement | null };
   deleted?: boolean;
 }): ReactNode => {
+  const pr = useUi((state) => state.pr);
   const mention = useMentionAutocomplete();
   const draft = useComposerDraft(replyDraftKey(thread.id), mention.textareaRef);
   const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
@@ -622,7 +623,7 @@ const InboxReplyBox = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
-        <ActingAs />
+        <ActingAs pr={pr} />
         {deleted && <Button onClick={copyLiveDraft}>Copy reply</Button>}
         <Button onClick={cancel} disabled={busy}>
           {deleted ? "Dismiss" : "Cancel"}

@@ -1,6 +1,6 @@
+import { prApiPath } from "@purr/api-types";
 import type { DefaultError } from "@tanstack/react-query";
 import type { PrRefPayload } from "@purr/api-types";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { rawKey } from "./keys.ts";
 import { snapshotApiBytes } from "./snapshot.ts";
@@ -8,7 +8,7 @@ import { snapshotApiBytes } from "./snapshot.ts";
 export const MAX_RAW_BYTES = 5 * 1024 * 1024;
 
 export const rawUrl = (pr: PrRefPayload, path: string, rev: string): string =>
-  `${prPath(pr)}/raw?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}`;
+  `${prApiPath(pr)}/raw?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}`;
 
 export const rawQuery = (
   pr: PrRefPayload,

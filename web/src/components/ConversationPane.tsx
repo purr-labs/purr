@@ -1175,7 +1175,7 @@ const ConversationReply = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
-        <ActingAs />
+        <ActingAs pr={pr} />
         <Button
           variant="ghost"
           data-reply-discard=""

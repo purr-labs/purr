@@ -326,6 +326,8 @@ export const openFixture = async (
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
+    // As production builds them: a PR whose user the default stops serving has a pinned one.
+    identities: gh.identities,
     sleep: sleep ?? (async () => {}),
     ...(now !== undefined && { now }),
     ...(ackTimeoutMs !== undefined && { mergeAckTimeoutMs: ackTimeoutMs }),

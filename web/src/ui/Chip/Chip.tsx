@@ -5,7 +5,7 @@ import { css, cva } from "styled-system/css";
 export type ChipTone = "default" | "tint" | "warning" | "danger";
 export type ChipSize = "sm" | "inherit";
 
-const chipRecipe = cva({
+export const chipRecipe = cva({
   base: {
     display: "inline-flex",
     alignItems: "center",
@@ -58,11 +58,27 @@ const chipRecipe = cva({
         fontSize: "small",
       },
     },
+    // The pill of a control that wraps it (a menu trigger): it steps onto
+    // `control.hover` with full ink on hover, and while its menu is open.
+    interactive: {
+      false: {},
+      true: {
+        cursor: "pointer",
+        "*:not(:disabled) > &:hover, [data-popup-open] > &": {
+          background: "control.hover",
+          color: "text",
+        },
+        ":disabled > &": {
+          cursor: "default",
+        },
+      },
+    },
   },
   defaultVariants: {
     tone: "default",
     size: "sm",
     mono: false,
+    interactive: false,
   },
 });
 
@@ -94,6 +110,8 @@ export interface ChipProps extends Omit<HTMLAttributes<HTMLSpanElement>, "classN
   tone?: ChipTone;
   size?: ChipSize;
   mono?: boolean;
+  /** The pill inside a control (a menu trigger): hover and open states. */
+  interactive?: boolean;
   onRemove?: () => void;
   children?: ReactNode;
 }
@@ -102,12 +120,18 @@ export function Chip({
   tone = "default",
   size = "sm",
   mono = false,
+  interactive = false,
   onRemove,
   children,
   ...rest
 }: ChipProps) {
   return (
-    <span data-tone={tone} data-size={size} className={chipRecipe({ tone, size, mono })} {...rest}>
+    <span
+      data-tone={tone}
+      data-size={size}
+      className={chipRecipe({ tone, size, mono, interactive })}
+      {...rest}
+    >
       {children}
       {onRemove && (
         <button

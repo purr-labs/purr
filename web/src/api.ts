@@ -1,3 +1,6 @@
+import { parsePrApiPath, type PrRefPayload } from "@purr/api-types";
+import { canonicalPrRef } from "@purr/github-refs";
+import { prRefKey } from "./lib/prRef.ts";
 import { recordRequest } from "./perfInstrumentation.ts";
 
 /**
@@ -142,7 +145,11 @@ export class DiscardedResponseError extends Error {
   }
 }
 
-export type AdoptionKind = "boot" | "auth" | "authMutation" | "normal";
+/**
+ * `acting` is a PR's own `…/acting` route: its answer names the PR's revision
+ * (header and payload must agree) and never moves the global one.
+ */
+export type AdoptionKind = "boot" | "auth" | "authMutation" | "acting" | "normal";
 
 export type AdoptionResult =
   | { decision: "adopt"; revision: string }
@@ -162,14 +169,20 @@ const EXACT_PATH_KINDS: Record<string, AdoptionKind> = {
   "/api/auth/confirm": "authMutation",
 };
 
-export const pathKindOf = (path: string): AdoptionKind => {
-  let pathname = path;
+const pathnameOf = (path: string): string => {
   try {
-    pathname = new URL(path, "http://localhost").pathname;
+    return new URL(path, "http://localhost").pathname;
   } catch {
-    // keep path as is
+    return path;
   }
-  return EXACT_PATH_KINDS[pathname] ?? "normal";
+};
+
+export const pathKindOf = (path: string): AdoptionKind => {
+  const pathname = pathnameOf(path);
+  return (
+    EXACT_PATH_KINDS[pathname] ??
+    (parsePrApiPath(pathname)?.tail === "acting" ? "acting" : "normal")
+  );
 };
 
 export const adoptionOf = (
@@ -189,6 +202,16 @@ export const adoptionOf = (
     const rev = responseRev ?? payloadRev;
     if (rev && currentRev === null) {
       return { decision: "adopt", revision: rev };
+    }
+    return { decision: "pass" };
+  }
+
+  if (kind === "acting") {
+    if (responseRev !== null && payloadRev !== null && responseRev !== payloadRev) {
+      return {
+        decision: "discard",
+        message: "Response discarded: account revision mismatch between header and payload",
+      };
     }
     return { decision: "pass" };
   }
@@ -277,6 +300,68 @@ export const resetAccountRevisionForTests = (): void => {
   inFlightAuth = null;
 };
 
+/**
+ * What the api layer asks the tab-identity layer (`queries/acting.ts`) about a
+ * PR, keyed by its `prRefKey`. Installed once at startup; without it a PR's
+ * requests and keys go under the global revision and name no identity, as
+ * before tabs had identities (the web tests that do not exercise identities
+ * run that way).
+ */
+export interface PrScopeResolver {
+  /** The PR's revision from its acting answer; null while there is none. */
+  revisionOf(pr: string): string | null;
+  /** The revision the PR was served under before its current one; null until it changed. */
+  previousRevisionOf(pr: string): string | null;
+  /** The identity id the PR's tab is served as; null names none (an unbound PR). */
+  identityOf(pr: string): string | null;
+  /** Resolves once the PR's acting answer is current (fetched, or re-read). */
+  ensure(pr: PrRefPayload): Promise<void>;
+  /** Re-reads the PR's acting answer: the per-PR form of `resyncAuth`. */
+  stale(pr: string): void;
+}
+
+let prScope: PrScopeResolver | null = null;
+
+/** Installs the tab-identity layer's resolver; returns the uninstall. */
+export const setPrScopeResolver = (resolver: PrScopeResolver): (() => void) => {
+  prScope = resolver;
+  return () => {
+    if (prScope === resolver) prScope = null;
+  };
+};
+
+/** Whether PR requests and keys are scoped to each PR's acting answer. */
+export const isPrScoped = (): boolean => prScope !== null;
+
+/**
+ * The revision a PR's keys and requests go under: its acting answer's when PR
+ * scoping is installed, else the global revision.
+ */
+export const revisionOfPr = (pr: string): string | null =>
+  prScope ? prScope.revisionOf(pr) : currentRevision;
+
+/** `getPreviousAccountRevision` for a PR: the revision its keys went under before. */
+export const previousRevisionOfPr = (pr: string): string | null =>
+  prScope ? prScope.previousRevisionOf(pr) : previousRevision;
+
+/**
+ * A PR response's adoption: it is compared with the revision its request went
+ * under and with the PR's revision now, never with the global one, and it
+ * never moves the global one. With no acting answer to compare (it could not
+ * be read) the response passes, and the PR route answers for itself.
+ */
+export const prAdoptionOf = (
+  requestRev: string | null,
+  responseRev: string | null,
+  currentPrRev: string | null,
+): "pass" | "discard+stale" | "discard" => {
+  if (responseRev === null) return "pass";
+  if (requestRev === null && currentPrRev === null) return "pass";
+  if (responseRev === requestRev && responseRev === currentPrRev) return "pass";
+  // A request already behind the PR's revision has been re-read for: only drop it.
+  return requestRev === currentPrRev ? "discard+stale" : "discard";
+};
+
 const RESYNC_BACKOFF_MS = [500, 1000, 2000, 5000];
 
 export const resyncAuth = async (): Promise<unknown> => {
@@ -315,13 +400,14 @@ export const resyncAuth = async (): Promise<unknown> => {
 };
 
 /**
- * Asks the user to confirm the active identity's credential source (spec
- * §13) and resolves true once Keep has confirmed it on the server, false
- * for any other answer. Registered by the UI that can ask (the source
- * confirmation dialog); writes refused while none is registered fail with
- * the server's refusal.
+ * Asks the user to confirm a credential source (spec §13) and resolves true
+ * once Keep has confirmed it on the server, false for any other answer.
+ * `pr` is the PR whose write was refused: the question is about that PR's
+ * tab identity, by login; null for a global write (the active identity).
+ * Registered by the UI that can ask (the source confirmation dialog); writes
+ * refused while none is registered fail with the server's refusal.
  */
-type UnconfirmedWriteHandler = () => Promise<boolean>;
+type UnconfirmedWriteHandler = (pr: PrRefPayload | null) => Promise<boolean>;
 let unconfirmedWriteHandler: UnconfirmedWriteHandler | null = null;
 
 /** Registers who answers a write refused with 409 `account-unconfirmed`; returns the unregister. */
@@ -332,7 +418,32 @@ export const setUnconfirmedWriteHandler = (handler: UnconfirmedWriteHandler): ((
   };
 };
 
+/**
+ * Asks who posts a PR write the server refused with 409 `identity-rerouted`
+ * (spec §8.2: the tab was moved to another identity and its notice is
+ * unanswered). Resolves true once Post as has kept the new identity (the
+ * write is retried once, under its original revision), false for Switch
+ * (the tab switches; the write is discarded, never re-routed) or Cancel.
+ */
+type ReroutedWriteHandler = (pr: PrRefPayload) => Promise<boolean>;
+let reroutedWriteHandler: ReroutedWriteHandler | null = null;
+
+/** Registers who answers a write refused with 409 `identity-rerouted`; returns the unregister. */
+export const setReroutedWriteHandler = (handler: ReroutedWriteHandler): (() => void) => {
+  reroutedWriteHandler = handler;
+  return () => {
+    if (reroutedWriteHandler === handler) reroutedWriteHandler = null;
+  };
+};
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
+/** The PR a scoped request is about, as the resolver that scoped it knows it. */
+interface ScopedPr {
+  ref: PrRefPayload;
+  key: string;
+  resolver: PrScopeResolver;
+}
 
 interface ExecutedFetch {
   response: Response;
@@ -340,28 +451,78 @@ interface ExecutedFetch {
   responseRevision: string | null;
   pathKind: AdoptionKind;
   isNonGet: boolean;
+  /** The PR this request is scoped to; null for a global request or with no scoping installed. */
+  pr: ScopedPr | null;
 }
+
+/**
+ * The PR of a PR-scoped path while PR scoping is installed, in the canonical
+ * form the server routes it by, so the key is the tab's own.
+ */
+const scopedPrOf = (path: string): ScopedPr | null => {
+  const resolver = prScope;
+  if (resolver === null) return null;
+  const parsed = parsePrApiPath(pathnameOf(path));
+  const ref = parsed && canonicalPrRef(parsed.ref);
+  return ref ? { ref, key: prRefKey(ref), resolver } : null;
+};
 
 /**
  * `retryRevision` is the revision a retried write first went out under: the
  * retry carries THAT revision, never whatever is current when it dispatches,
  * so the server refuses it if the account changed in between.
+ *
+ * A PR path (while scoping is installed) waits for the PR's acting answer,
+ * except `…/acting` itself, then names the PR's identity in `X-Purr-Identity`
+ * and, on a write, the PR's revision in `X-Purr-Account`.
  */
 const executeFetch = async (
   path: string,
   options?: RequestInit,
   retryRevision?: string | null,
+  { rethrowAbort = false }: { rethrowAbort?: boolean } = {},
 ): Promise<ExecutedFetch> => {
   const method = (options?.method ?? "GET").toUpperCase();
   const isNonGet = method !== "GET" && method !== "HEAD";
   const pathKind = pathKindOf(path);
+  const pr = scopedPrOf(path);
+  // The PR revision the caller issued this request under, read before any
+  // wait: its keys and account checks were built with it.
+  const issued = pr !== null ? pr.resolver.revisionOf(pr.key) : null;
 
   // If auth resync is running and this is not boot/auth read, wait for it
   if (inFlightAuth !== null && pathKind !== "boot" && pathKind !== "auth") {
     await inFlightAuth;
   }
+  if (pr !== null && pathKind !== "acting") {
+    await pr.resolver.ensure(pr.ref);
+    // A request never goes out under a revision it did not start with: the
+    // PR's acting answer moved while it waited (AGENTS.md §6). A read is
+    // discarded (its views re-key and ask again); a write fails visibly, as
+    // the server refuses a write from a revision that is no longer current.
+    if (issued !== null && pr.resolver.revisionOf(pr.key) !== issued) {
+      if (isNonGet)
+        throw new ApiError(
+          "The tab's account changed before this was sent",
+          409,
+          "account-changed",
+        );
+      throw new DiscardedResponseError("Request discarded: the tab's account changed");
+    }
+  }
 
-  const requestRevision = retryRevision !== undefined ? retryRevision : currentRevision;
+  const requestRevision =
+    retryRevision !== undefined
+      ? retryRevision
+      : pr !== null
+        ? pr.resolver.revisionOf(pr.key)
+        : currentRevision;
+  const identity = pr !== null ? pr.resolver.identityOf(pr.key) : null;
+  // A PR write with no acting answer (it could not be read) still names the
+  // global revision, so the server answers as before (401 signed-out, 409
+  // account-changed) rather than refusing a header-less write. Only the
+  // header: the response is still adopted against the PR's revision.
+  const accountHeader = requestRevision ?? (pr !== null ? currentRevision : null);
 
   const headers: Record<string, string> = {};
   if (options?.headers) {
@@ -378,8 +539,11 @@ const executeFetch = async (
   if (options?.body && !headers["content-type"] && !headers["Content-Type"]) {
     headers["content-type"] = "application/json";
   }
-  if (isNonGet && requestRevision !== null) {
-    headers["X-Purr-Account"] = requestRevision;
+  if (identity !== null) {
+    headers["X-Purr-Identity"] = identity;
+  }
+  if (isNonGet && accountHeader !== null) {
+    headers["X-Purr-Account"] = accountHeader;
   }
 
   let response: Response;
@@ -392,34 +556,57 @@ const executeFetch = async (
       headers: Object.keys(headers).length > 0 ? headers : undefined,
     });
   } catch (cause) {
+    if (rethrowAbort && options?.signal?.aborted) throw cause;
     throw new NetworkError("purr is not responding", { cause });
   }
 
   const responseRevision = response.headers?.get?.("x-purr-account") ?? null;
-  return { response, requestRevision, responseRevision, pathKind, isNonGet };
+  return { response, requestRevision, responseRevision, pathKind, isNonGet, pr };
 };
 
-export const api = <T = unknown>(path: string, options?: RequestInit): Promise<T> =>
-  request<T>(path, options);
+/**
+ * A PR request that went under the global revision (the default account
+ * serves the PR, as with one identity) learned that the account changed:
+ * the account is resynced, as before tabs had identities. `awaitResync` is
+ * false for a stream, which never held its consumer for the resync.
+ */
+const resyncIfDefaultServed = async (
+  requestRevision: string | null,
+  awaitResync: boolean,
+): Promise<void> => {
+  if (requestRevision !== currentRevision) return;
+  if (awaitResync) await resyncAuth();
+  else void resyncAuth();
+};
 
-/** `api`, where `retryRevision` marks the one retry after a source confirmation. */
-const request = async <T>(
-  path: string,
-  options: RequestInit | undefined,
-  retryRevision?: string | null,
-): Promise<T> => {
-  const { response, requestRevision, responseRevision, pathKind, isNonGet } = await executeFetch(
-    path,
-    options,
-    retryRevision,
-  );
-
-  // A 204 carries nothing to parse — an acknowledgement, say.
-  const rawPayload: unknown = response.status === 204 ? undefined : await response.json();
-  const payload = isRecord(rawPayload) ? rawPayload : undefined;
-  options?.signal?.throwIfAborted();
-
-  const payloadRev = typeof payload?.revision === "string" ? payload.revision : null;
+/**
+ * Applies the adoption rule to a response, throwing `DiscardedResponseError`
+ * when it is discarded. A global response adopts and resyncs globally, as
+ * always. A PR response is compared with its PR's revision only: a mismatch
+ * re-reads that PR's acting answer, and when the request went under the
+ * global revision (the default account serves the PR, as with one identity)
+ * the account is resynced too, as before tabs had identities. `awaitResync`
+ * is false for a stream, which never held its consumer for the resync.
+ */
+const adoptResponse = async (
+  fetched: ExecutedFetch,
+  payloadRev: string | null,
+  awaitResync = true,
+): Promise<void> => {
+  const { pr, pathKind, requestRevision, responseRevision } = fetched;
+  if (pr !== null && pathKind !== "acting") {
+    const decision = prAdoptionOf(
+      requestRevision,
+      responseRevision,
+      pr.resolver.revisionOf(pr.key),
+    );
+    if (decision === "pass") return;
+    if (decision === "discard+stale") {
+      pr.resolver.stale(pr.key);
+      await resyncIfDefaultServed(requestRevision, awaitResync);
+    }
+    throw new DiscardedResponseError();
+  }
   const adoption = adoptionOf(
     pathKind,
     requestRevision,
@@ -427,18 +614,97 @@ const request = async <T>(
     payloadRev,
     currentRevision,
   );
-
   if (adoption.decision === "adopt") {
     await setAccountRevision(adoption.revision);
   } else if (adoption.decision === "discard+resync") {
-    await resyncAuth();
+    if (awaitResync) await resyncAuth();
+    else void resyncAuth();
     throw new DiscardedResponseError(adoption.message);
   } else if (adoption.decision === "discard") {
     throw new DiscardedResponseError(adoption.message);
   }
+};
+
+/**
+ * A PR request the server refused with 409 `identity-changed`: the tab named
+ * an identity the PR is no longer bound to. The PR's acting answer is re-read
+ * either way. A read then goes again, once, when the PR's revision still is
+ * the one it went under (only the identity it names changed); when the
+ * revision moved, the read is discarded instead — its answer belongs under
+ * the new revision's key, which the PR's views re-key to and fetch, and
+ * keeping it under the old key would mix revisions. A write is never sent
+ * again as another identity (AGENTS.md §6): it fails with the server's
+ * refusal (a review write's op is marked refused). A default-served PR's
+ * refusal resyncs the account too, as a mismatch does: its one identity was
+ * replaced outside this window.
+ */
+const identityChanged = async (
+  fetched: ExecutedFetch,
+  payload: Record<string, unknown> | undefined,
+  path: string,
+  awaitResync = true,
+): Promise<"retry" | "not-changed"> => {
+  const { pr, pathKind, isNonGet, requestRevision, response } = fetched;
+  if (
+    pr === null ||
+    pathKind === "acting" ||
+    response.status !== 409 ||
+    payload?.code !== "identity-changed"
+  )
+    return "not-changed";
+  pr.resolver.stale(pr.key);
+  await resyncIfDefaultServed(requestRevision, awaitResync);
+  // The server's refusal itself, not a discard: the write failed, visibly.
+  if (isNonGet) throw failureOf(response.status, payload, path);
+  await pr.resolver.ensure(pr.ref);
+  if (pr.resolver.revisionOf(pr.key) === requestRevision) return "retry";
+  throw new DiscardedResponseError("Response discarded: the tab's identity changed");
+};
+
+const readFailurePayload = async (
+  response: Response,
+): Promise<Record<string, unknown> | undefined> => {
+  if (response.ok) return undefined;
+  try {
+    const rawPayload: unknown = await response.json();
+    return isRecord(rawPayload) ? rawPayload : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export const api = <T = unknown>(path: string, options?: RequestInit): Promise<T> =>
+  request<T>(path, options);
+
+/**
+ * `api`, where `retryRevision` marks the one retry after a source confirmation
+ * and `retried` the one retry of a read after its PR's identity changed.
+ */
+const request = async <T>(
+  path: string,
+  options: RequestInit | undefined,
+  retryRevision?: string | null,
+  retried = false,
+): Promise<T> => {
+  const fetched = await executeFetch(path, options, retryRevision);
+  const { response, requestRevision, pathKind, isNonGet, pr } = fetched;
+
+  // A 204 carries nothing to parse — an acknowledgement, say.
+  const rawPayload: unknown = response.status === 204 ? undefined : await response.json();
+  const payload = isRecord(rawPayload) ? rawPayload : undefined;
+  options?.signal?.throwIfAborted();
+
+  if ((await identityChanged(fetched, payload, path)) === "retry" && !retried) {
+    return request<T>(path, options, retryRevision, true);
+  }
+
+  const payloadRev = typeof payload?.revision === "string" ? payload.revision : null;
+  await adoptResponse(fetched, payloadRev);
 
   if (!response.ok) {
     if (payload === undefined) throw new ApiError("request failed", response.status);
+    const revisionNow = (): string | null =>
+      pr !== null ? pr.resolver.revisionOf(pr.key) : getAccountRevision();
     if (
       response.status === 409 &&
       payload.code === "account-unconfirmed" &&
@@ -447,7 +713,31 @@ const request = async <T>(
       retryRevision === undefined &&
       unconfirmedWriteHandler !== null
     ) {
-      return retryAfterConfirmation<T>(unconfirmedWriteHandler, path, options, requestRevision);
+      const ask = unconfirmedWriteHandler;
+      return retryAfterConfirmation<T>(
+        () => ask(pr?.ref ?? null),
+        path,
+        options,
+        requestRevision,
+        revisionNow,
+      );
+    }
+    if (
+      response.status === 409 &&
+      payload.code === "identity-rerouted" &&
+      isNonGet &&
+      pr !== null &&
+      retryRevision === undefined &&
+      reroutedWriteHandler !== null
+    ) {
+      const ask = reroutedWriteHandler;
+      return retryAfterConfirmation<T>(
+        () => ask(pr.ref),
+        path,
+        options,
+        requestRevision,
+        revisionNow,
+      );
     }
     throw failureOf(response.status, payload, path);
   }
@@ -457,27 +747,32 @@ const request = async <T>(
 };
 
 /**
- * A write the server refused because the active identity's source is not
- * confirmed yet (spec §13): asks once (the dialog every concurrent write
- * shares), then retries the same request once, under its ORIGINAL revision.
+ * A write the server refused until the user answers a question — the
+ * identity's source is not confirmed yet (spec §13), or the PR's tab was
+ * re-routed (spec §8.2): asks once (the question every concurrent write of
+ * the same subject shares), then retries the same request once, under its
+ * ORIGINAL revision.
  * A write is never retried for another account (AGENTS.md §6.1): a write
  * from an account that is no longer current is discarded without asking,
  * and any answer but Keep, or an account change while asking, discards it.
+ * `revisionNow` is the revision the write's scope has now: its PR's for a PR
+ * write, the global one otherwise.
  */
 const retryAfterConfirmation = async <T>(
-  ask: UnconfirmedWriteHandler,
+  ask: () => Promise<boolean>,
   path: string,
   options: RequestInit | undefined,
   requestRevision: string | null,
+  revisionNow: () => string | null,
 ): Promise<T> => {
-  if (getAccountRevision() !== requestRevision) {
+  if (revisionNow() !== requestRevision) {
     throw new DiscardedResponseError("Write discarded: account changed while it was in flight");
   }
   const confirmed = await ask();
   if (!confirmed) {
     throw new DiscardedResponseError("Write discarded: the GitHub account was not confirmed");
   }
-  if (getAccountRevision() !== requestRevision) {
+  if (revisionNow() !== requestRevision) {
     throw new DiscardedResponseError("Write discarded: account changed before it was confirmed");
   }
   return request<T>(path, options, requestRevision);
@@ -487,29 +782,18 @@ export const apiBytes = async (
   path: string,
   options?: RequestInit,
   maxBytes?: number,
+  retried = false,
 ): Promise<Uint8Array> => {
-  const { response, requestRevision, responseRevision, pathKind } = await executeFetch(
-    path,
-    options,
-  );
+  const fetched = await executeFetch(path, options);
+  const { response } = fetched;
+  const payload = await readFailurePayload(response);
 
-  const adoption = adoptionOf(pathKind, requestRevision, responseRevision, null, currentRevision);
-
-  if (adoption.decision === "adopt") {
-    await setAccountRevision(adoption.revision);
-  } else if (adoption.decision === "discard+resync") {
-    await resyncAuth();
-    throw new DiscardedResponseError(adoption.message);
-  } else if (adoption.decision === "discard") {
-    throw new DiscardedResponseError(adoption.message);
+  if ((await identityChanged(fetched, payload, path)) === "retry" && !retried) {
+    return apiBytes(path, options, maxBytes, true);
   }
+  await adoptResponse(fetched, null);
 
   if (!response.ok) {
-    let payload: Record<string, unknown> | undefined;
-    try {
-      const rawPayload: unknown = await response.json();
-      payload = isRecord(rawPayload) ? rawPayload : undefined;
-    } catch {}
     if (payload === undefined) throw new ApiError("request failed", response.status);
     throw failureOf(response.status, payload, path);
   }
@@ -578,33 +862,20 @@ export class StreamEndedError extends Error {}
 export async function* apiNdjson<T extends { kind: string }>(
   path: string,
   signal: AbortSignal,
+  retried = false,
 ): AsyncGenerator<T> {
-  const pathKind = pathKindOf(path);
-  if (inFlightAuth !== null && pathKind !== "boot" && pathKind !== "auth") {
-    await inFlightAuth;
+  const fetched = await executeFetch(path, { signal }, undefined, { rethrowAbort: true });
+  const { response } = fetched;
+  const payload = await readFailurePayload(response);
+  if ((await identityChanged(fetched, payload, path, false)) === "retry" && !retried) {
+    yield* apiNdjson<T>(path, signal, true);
+    return;
   }
-  const requestRevision = currentRevision;
-  let response: Response;
-  try {
-    if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
-      recordRequest("GET", path);
-    }
-    response = await fetch(path, { signal });
-  } catch (cause) {
-    if (signal.aborted) throw cause;
-    throw new NetworkError("purr is not responding", { cause });
+  await adoptResponse(fetched, null, false);
+  if (!response.ok) {
+    if (payload === undefined) throw new ApiError("request failed", response.status);
+    throw failureOf(response.status, payload, path);
   }
-  const responseRevision = response.headers?.get?.("x-purr-account") ?? null;
-  const adoption = adoptionOf(pathKind, requestRevision, responseRevision, null, currentRevision);
-  if (adoption.decision === "adopt") {
-    await setAccountRevision(adoption.revision);
-  } else if (adoption.decision === "discard+resync") {
-    void resyncAuth();
-    throw new DiscardedResponseError(adoption.message);
-  } else if (adoption.decision === "discard") {
-    throw new DiscardedResponseError(adoption.message);
-  }
-  if (!response.ok) throw failureOf(response.status, await response.json(), path);
   if (!response.body) throw new StreamEndedError("the response had no body");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";

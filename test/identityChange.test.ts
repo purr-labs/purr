@@ -54,7 +54,7 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { withLedger, emptyReviewState, testLedger, testOwners } from "./helpers/ledger.ts";
-import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
+import { initRepo, commitFile, startPrServer, boundOf } from "./helpers/prServer.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { splitReviewPayload, type SharedReview, type ViewerReview } from "../src/prLayers.ts";
@@ -1986,7 +1986,7 @@ void test("M2: rebuild carry-over drops previous review state if principal chang
   await gh.account.lease();
 
   // Rebuild session: createOpenFn carries previous only if principal matches
-  const rebuilt = await sessions.rebuild(ref);
+  const rebuilt = await sessions.rebuild(ref, { bound: boundOf(server, ref) });
   assert.equal(
     rebuilt.session.viewerLogin,
     undefined,
@@ -2657,7 +2657,7 @@ void test("after a principal change the review route serves no previous viewer f
   assert.equal(beforeBody.threads[0]!.viewerCanResolve, true, "control: the old viewer's facts");
   assert.ok(beforeBody.threads[0]!.comments.some((c) => c.pending));
 
-  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.replaceUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
@@ -2708,6 +2708,7 @@ void test("review caches: generation fence discards payload if account generatio
   await reviewPayload(session, false, {
     github: gh.github,
     connectivity: gh.connectivity,
+    signedIn: gh.identities.signedIn,
     reviews,
   });
 
@@ -2748,6 +2749,7 @@ void test("review caches: two successive successful reads then offline fallback 
   const first = await reviewPayload(session, false, {
     github: gh.github,
     connectivity: gh.connectivity,
+    signedIn: gh.identities.signedIn,
     reviews,
   });
   assert.equal(reviews.sharedReviews.peek("octo/smoke#1"), undefined);
@@ -2759,6 +2761,7 @@ void test("review caches: two successive successful reads then offline fallback 
   const second = await reviewPayload(session, false, {
     github: gh.github,
     connectivity: gh.connectivity,
+    signedIn: gh.identities.signedIn,
     reviews,
   });
   assert.deepEqual(reviews.sharedReviews.peek("octo/smoke#1")?.value?.conversation, []);
@@ -2769,7 +2772,7 @@ void test("review caches: two successive successful reads then offline fallback 
   );
 
   // Now offline fallback returns the second read's payload
-  const offline = offlineReviewPayload(session, reviews);
+  const offline = offlineReviewPayload(session, gh.identities.signedIn, reviews);
   assert.equal(offline.offline, true);
   assert.deepEqual(
     offline.conversation,
@@ -2800,10 +2803,14 @@ void test("review caches: a generation change keeps the shared part, clears the 
   const adopted = await reviewPayload(session, false, {
     github: gh.github,
     connectivity: gh.connectivity,
+    signedIn: gh.identities.signedIn,
     reviews,
   });
   putReview(reviews, "octo/smoke#1", adopted);
-  assert.equal(offlineReviewPayload(session, reviews).conversation.length, 1);
+  assert.equal(
+    offlineReviewPayload(session, gh.identities.signedIn, reviews).conversation.length,
+    1,
+  );
 
   // Account switch / reset
   await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
@@ -2817,7 +2824,7 @@ void test("review caches: a generation change keeps the shared part, clears the 
     "generation reset must clear the viewer part",
   );
   assert.deepEqual(
-    offlineReviewPayload(session, reviews).conversation,
+    offlineReviewPayload(session, gh.identities.signedIn, reviews).conversation,
     [],
     "with one part missing nothing stored is served",
   );
@@ -2848,6 +2855,7 @@ void test("review caches: close during an outstanding read does not store or thr
   await reviewPayload(session, false, {
     github: gh.github,
     connectivity: gh.connectivity,
+    signedIn: gh.identities.signedIn,
     reviews,
   });
 
@@ -3061,7 +3069,7 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
   // Hook pullRequestFor (which runs during openFn in the build path) to switch account to bob
   const origPullRequestFor = gh.github.pullRequestFor.bind(gh.github);
   gh.github.pullRequestFor = async (repo, number, opts) => {
-    await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
+    await gh.account.replaceUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
     return origPullRequestFor(repo, number, opts);
@@ -3083,7 +3091,7 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
   assert.ok(sessions);
 
   // First open via sessions.open(ref) to verify openOn build-path behavior directly
-  const entry = await sessions.open(ref);
+  const entry = await sessions.open(ref, boundOf(server, ref));
   assert.equal(
     entry.viewerStale,
     true,

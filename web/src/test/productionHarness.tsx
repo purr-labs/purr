@@ -7,8 +7,12 @@ import {
 import { act } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { vi } from "vitest";
+import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
+import { getAccountRevision } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { closeTab, prKey } from "../queries.ts";
+import { PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
+import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { onTabClose } from "../store.ts";
 
 export interface DeferredRequest {
@@ -32,6 +36,11 @@ export interface ProductionHarness {
   advance: (ms: number) => Promise<void>;
   setFocused: (focused: boolean) => void;
   setOnline: (online: boolean) => void;
+  /**
+   * Reads the acting answers of `refs` (as a PR's first request would), so
+   * keys built straight from definitions carry each PR's revision.
+   */
+  readActing: (...refs: PrRefPayload[]) => Promise<void>;
   cleanup: () => void;
 }
 
@@ -49,6 +58,34 @@ const makeResponse = (body: unknown, status = 200, customHeaders: Record<string,
     json: () => Promise.resolve(is204 ? undefined : body),
     text: () => Promise.resolve(typeof body === "string" ? body : JSON.stringify(body)),
   };
+};
+
+/** `GET` or `PUT /api/pr/:owner/:repo/:number/acting`. */
+export const ACTING_PATH = /^\/api\/pr\/[^/]+\/[^/]+\/\d+\/acting(?:\?|$)/;
+
+/**
+ * The acting answer one identity gets: the PR is served by the default
+ * account, at the global revision, with nothing to switch to. With no global
+ * revision yet (a test that never set one) the answer names none, so the
+ * PR's keys are the very strings they were before tabs had identities.
+ */
+export const singleIdentityActing = (): Response => {
+  const revision = getAccountRevision();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a test that never set a revision has none to name
+  const body = {
+    userId: null,
+    login: null,
+    revision,
+    notice: null,
+    choices: [],
+  } as unknown as PrActingPayload;
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: {
+      "content-type": "application/json",
+      ...(revision === null ? {} : { "x-purr-account": revision }),
+    },
+  });
 };
 
 export const advanceTimersAndPromises = async (ms: number): Promise<void> => {
@@ -82,16 +119,21 @@ export const createProductionHarness = (clientOverride?: QueryClient): Productio
   const client = clientOverride ?? queryClient;
   client.clear();
   const offTabClose = onTabClose((closedPr) => closeTab(prKey(closedPr)));
+  // The production path: every PR request and key is scoped to its PR's
+  // acting answer, which one identity answers at the global revision unless
+  // a test responds otherwise.
+  const uninstallScope = installPrScope();
 
   const handlers: { route: string | RegExp; handler: NetworkHandler }[] = [];
+  const defaultActing = { route: ACTING_PATH, handler: singleIdentityActing };
   const pendingRequests: DeferredRequest[] = [];
 
   const mockFetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 
-    // Check respond handlers first
-    for (const { route, handler } of handlers) {
+    // Check respond handlers first, then the default acting answer
+    for (const { route, handler } of [...handlers, defaultActing]) {
       const matches = typeof route === "string" ? url.includes(route) : route.test(url);
       if (matches) {
         try {
@@ -161,6 +203,7 @@ export const createProductionHarness = (clientOverride?: QueryClient): Productio
 
   const cleanup = (): void => {
     offTabClose();
+    uninstallScope();
     client.clear();
     pendingRequests.length = 0;
     handlers.length = 0;
@@ -171,13 +214,22 @@ export const createProductionHarness = (clientOverride?: QueryClient): Productio
   };
 
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <PrRevisionProvider>{children}</PrRevisionProvider>
+    </QueryClientProvider>
   );
+
+  const readActing = async (...refs: PrRefPayload[]): Promise<void> => {
+    const reads = Promise.all(refs.map((ref) => ensureActing(ref)));
+    await advanceTimersAndPromises(0);
+    await reads;
+  };
 
   return {
     client,
     wrapper,
     network,
+    readActing,
     advance: advanceTimersAndPromises,
     setFocused: setHarnessFocus,
     setOnline: setHarnessOnline,

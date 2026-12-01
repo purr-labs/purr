@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useCallback, useMemo } from "react";
 import {
   useQueries,
@@ -10,7 +11,6 @@ import {
 } from "@tanstack/react-query";
 import type { PrRefPayload, RabbitHolePayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -75,7 +75,7 @@ const fetchRabbitHole = (
   }
   return snapshotApi<RabbitHolePayload>(
     ref,
-    `${prPath(ref)}/rabbit-hole?${params.toString()}`,
+    `${prApiPath(ref)}/rabbit-hole?${params.toString()}`,
     snapshotId,
     { signal },
   );

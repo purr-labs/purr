@@ -59,7 +59,7 @@ import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { AccountUnconfirmedError } from "../src/githubTransport.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { pollerOf, sessionsOf } from "../src/server.ts";
-import { startPrServer } from "./helpers/prServer.ts";
+import { startPrServer, boundOf } from "./helpers/prServer.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import type { SessionPayload } from "@purr/api-types";
 
@@ -2680,7 +2680,9 @@ void test("commits background paging: serves first 100 commits immediately with 
   // A subsequent rebuild for the same head reuses the drained commit list
   // without falling back to the first 100 commits or re-draining.
   server.answerOpen();
-  const rebuilt = await sessionsOf(server.server)!.rebuild(server.ref);
+  const rebuilt = await sessionsOf(server.server)!.rebuild(server.ref, {
+    bound: boundOf(server.server, server.ref),
+  });
   assert.equal(rebuilt.session.commitsPaging, undefined);
   assert.deepEqual(
     rebuilt.session.pr.commits.map((c) => c.oid),
@@ -2722,7 +2724,9 @@ void test("commits background paging: a refresh over a saved first-page list wit
 
   sse.events.length = 0;
   server.answerOpen();
-  const refreshed = await sessions.rebuild(server.ref);
+  const refreshed = await sessions.rebuild(server.ref, {
+    bound: boundOf(server.server, server.ref),
+  });
   assert.equal(refreshed.session.commitsPaging, "loading");
   // The refresh publishes too; the drain's own rebuild publishes after it.
   while (sessions.peek(server.ref)!.pr.commits.length < order.length) {
@@ -2754,7 +2758,7 @@ void test("commits background paging: an account switch mid-drain ends loading a
   assert.equal((await fetch(`${server.pr}/session`)).status, 200);
   await page2Gate.reached();
 
-  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
+  await gh.account.replaceUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   page2Gate.release();
@@ -2802,7 +2806,7 @@ void test("commits background paging: an account switch during the open hands th
   });
   const opened = fetch(`${server.pr}/session`);
   await reviewGate.reached();
-  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
+  await gh.account.replaceUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   reviewGate.release();
@@ -2866,7 +2870,9 @@ void test("commits background paging: a replaced session drops the in-flight dra
     }),
   );
   const sessions = sessionsOf(server.server)!;
-  const rebuilt = await sessions.rebuild(server.ref);
+  const rebuilt = await sessions.rebuild(server.ref, {
+    bound: boundOf(server.server, server.ref),
+  });
   assert.equal(rebuilt.session.pr.commits.length, 2);
 
   page2Gate.release();
@@ -2905,7 +2911,7 @@ void test("commits background paging: an account generation change mid-drain dro
   await page2Gate.reached();
 
   // Switch account generation while page2Gate is held.
-  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
+  await gh.account.replaceUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 

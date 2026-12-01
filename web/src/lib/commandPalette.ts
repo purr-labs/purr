@@ -14,6 +14,8 @@ import {
 } from "../actions.ts";
 import { toggleChangedSymbolsMenu } from "../components/ChangedSymbolsMenu.tsx";
 import { openComposer } from "../components/DiffPane.tsx";
+import { actingChoicesOf, hasPendingWrites } from "../queries/acting.ts";
+import { prKey } from "../queries/keys.ts";
 import { goBack, goForward, navigateUnreviewed } from "../reviewNavigation.ts";
 import {
   closeActiveModal,
@@ -21,6 +23,7 @@ import {
   openExclusiveModal,
   openHelpTab,
   openNoteForm,
+  setIdentityMenuOpenFor,
   setShowDiscoveryHints,
   setShowKeybar,
   showLanding,
@@ -71,6 +74,12 @@ type StandaloneCommandBase = {
   readonly keywords?: readonly string[];
   /** True when the command opens or switches `activeModal` itself instead of closing the selector first. */
   readonly modalAction?: boolean;
+  /**
+   * Whether the palette lists the command at all (default: always). A command
+   * of a feature that is absent (the identity switch with one identity) is
+   * not shown, rather than shown unavailable.
+   */
+  readonly listed?: () => boolean;
   readonly run: () => void | Promise<void>;
 };
 
@@ -85,6 +94,24 @@ export type StandaloneCommandSpec =
       readonly available: (gate: ShortcutGateSnapshot) => boolean;
       readonly unavailableHint?: (gate: ShortcutGateSnapshot) => string | undefined;
     });
+
+/** Whether the PR on screen has another identity its tab may switch to. */
+const activeTabHasIdentityChoices = (): boolean => {
+  const { pr } = useUi.getState();
+  return pr !== null && actingChoicesOf(pr).length > 0;
+};
+
+/** Whether the PR on screen has a write still pending. */
+const activeTabWriting = (): boolean => {
+  const { pr } = useUi.getState();
+  return pr !== null && hasPendingWrites(pr);
+};
+
+/** Opens the identity chip menu of the PR on screen (the chip owns the menu). */
+const openActiveIdentityMenu = (): void => {
+  const { pr } = useUi.getState();
+  if (pr !== null) setIdentityMenuOpenFor(prKey(pr));
+};
 
 export const STANDALONE_COMMANDS = [
   {
@@ -148,6 +175,24 @@ export const STANDALONE_COMMANDS = [
     run: () => refresh(),
   },
   {
+    id: "pr.switchIdentity",
+    section: "Global",
+    order: 86,
+    title: "Switch this tab's identity…",
+    keywords: ["identity", "account", "user", "login", "switch", "as", "github"],
+    // Listed only with a choice; then unavailable while the PR has a write
+    // in flight, like the chip itself (`pendingWritesFilter`).
+    listed: activeTabHasIdentityChoices,
+    available: (gate: ShortcutGateSnapshot) => !gate.signedOut && gate.hasPr && !activeTabWriting(),
+    unavailableHint: (gate: ShortcutGateSnapshot) =>
+      gate.signedOut
+        ? "Sign in first"
+        : !gate.hasPr
+          ? "Open a pull request first"
+          : "Wait for this PR's writes to finish",
+    run: openActiveIdentityMenu,
+  },
+  {
     id: "pr.toggleHideReviewed",
     section: "Files & diff",
     order: 15,
@@ -188,6 +233,8 @@ export interface PaletteCommand {
   readonly chordsText: (platform?: string) => readonly string[];
   readonly available: (gate: ShortcutGateSnapshot) => boolean;
   readonly unavailableHint?: string;
+  /** Whether the palette lists the command at all; absent means always. */
+  readonly listed?: () => boolean;
   readonly run: () => void | Promise<void>;
 }
 
@@ -661,6 +708,7 @@ const buildCommandEntries = (): readonly BuiltPaletteEntry[] => {
         chordsText: () => [],
         available,
         ...(defaultHint ? { unavailableHint: defaultHint } : {}),
+        ...(spec.listed ? { listed: spec.listed } : {}),
         run: wrapCommandRun(spec.modalAction, spec.run),
       },
       hint,
@@ -723,6 +771,7 @@ export const filterPaletteCommands = (
 
   for (let i = 0; i < PALETTE_COMMANDS.length; i++) {
     const cmd = PALETTE_COMMANDS[i]!;
+    if (cmd.listed && !cmd.listed()) continue;
     const score = tokens.length === 0 ? 1 : matchScore(cmd, normalized, tokens);
     if (score < 0) continue;
     const available = cmd.available(gate);

@@ -383,6 +383,57 @@ describe("validated reads", () => {
     });
   });
 
+  /* ------------------------------------------------ tabActing (PR 4a) */
+
+  it("tabActing is restored for open tabs only", async () => {
+    served = {
+      global: {},
+      prs: {},
+      session: {
+        tabs: [
+          { owner: "octo", repo: "purr", number: 7 },
+          { owner: "octo", repo: "widgets", number: 3 },
+          { owner: "octo", repo: "gadgets", number: 9 },
+          { owner: "octo", repo: "levers", number: 2 },
+          { owner: "octo", repo: "crlf", number: 4 },
+          { owner: "octo", repo: "wide", number: 5 },
+          { owner: "octo", repo: "spaced", number: 6 },
+          { owner: "octo", repo: "long", number: 8 },
+        ],
+        tabActing: {
+          "octo/purr#7": "u-work",
+          "octo/widgets#3": 42, // not an identity id
+          "octo/gadgets#9": "", // empty: names nobody
+          "octo/levers#2": "U_kgDOA1b2c3",
+          "octo/nothing#1": "u-work", // not an open tab
+          // Not header-safe: fetch would throw on X-Purr-Identity.
+          "octo/crlf#4": "u-work\r\nX-Evil: 1",
+          "octo/wide#5": "u-\u0100",
+          "octo/spaced#6": " u-work",
+          "octo/long#8": "u".repeat(257),
+        },
+      },
+    };
+    await loadUiState();
+    expect(readSession().tabActing).toEqual({
+      "octo/purr#7": "u-work",
+      "octo/levers#2": "U_kgDOA1b2c3",
+    });
+  });
+
+  it("a file without tabActing restores tabs with no remembered identity", async () => {
+    const tabs = [{ owner: "octo", repo: "purr", number: 7 }];
+    served = { global: {}, prs: {}, session: { tabs, activeTab: "octo/purr#7" } };
+    await loadUiState();
+    const session = readSession();
+    expect("tabActing" in session).toBe(false);
+    expect(session.tabs).toEqual(tabs);
+    // A map that is not a map reads as absent too.
+    served = { global: {}, prs: {}, session: { tabs, tabActing: ["u-work"] } };
+    await loadUiState();
+    expect(readSession().tabActing).toBeUndefined();
+  });
+
   it("reads a PR's comment collapse state, dropping a bad mode and non-boolean overrides", async () => {
     served = {
       global: {},

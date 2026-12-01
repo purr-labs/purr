@@ -1,10 +1,11 @@
+import { prApiPath } from "@purr/api-types";
 import { create } from "zustand";
 import type { PrRefPayload } from "@purr/api-types";
 import { ApiError, api } from "../api.ts";
-import { prPath } from "./prRef.ts";
 import { toast } from "../store.ts";
 import { epochOf, seeEpoch } from "./reviewOwners.ts";
 import { needAll } from "./reviewDemand.ts";
+import { prRefKey } from "./prRef.ts";
 import type { PendingReview } from "./pendingReview.ts";
 
 export interface QueuedWrite<R> {
@@ -41,6 +42,8 @@ const prKeyStr = ({ owner, repo, number }: PrRefPayload): string =>
   `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
 
 const queues = new Map<string, QueueItem<unknown>[]>();
+/** Each queue's PR as enqueued, so a reset can ask whether it owns the queue by the PR's key. */
+const queueRefs = new Map<string, PrRefPayload>();
 const activeDrains = new Set<string>();
 const landedRunningPrs = new Set<string>();
 /**
@@ -49,6 +52,11 @@ const landedRunningPrs = new Set<string>();
  * retry it had scheduled fires into whatever runs after the reset.
  */
 let generation = 0;
+/** The same, per queue: bumped when one PR's queue is dropped by its own account reset. */
+const prGenerations = new Map<string, number>();
+
+/** What a drain or lookup of the queue `key` captures when it starts. */
+const stampOf = (key: string): string => `${generation}:${prGenerations.get(key) ?? 0}`;
 
 /** Thrown inside a lookup that outlived a reset; its drain stops quietly. */
 class QueueReset extends Error {}
@@ -89,15 +97,16 @@ const lookupOperation = async (
   op: string,
   epoch: number,
 ): Promise<WriteOutcome<never>> => {
-  const started = generation;
+  const key = prKeyStr(pr);
+  const started = stampOf(key);
   const stillCurrent = (): void => {
-    if (started !== generation) throw new QueueReset();
+    if (started !== stampOf(key)) throw new QueueReset();
   };
   let failures = 0;
   for (;;) {
     let res: LookupResponse | undefined;
     try {
-      const url = `${prPath(pr)}/review/ops/${encodeURIComponent(op)}?epoch=${epoch}`;
+      const url = `${prApiPath(pr)}/review/ops/${encodeURIComponent(op)}?epoch=${epoch}`;
       res = await api<LookupResponse>(url);
     } catch {
       res = undefined;
@@ -136,9 +145,9 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
   const key = prKeyStr(pr);
   if (activeDrains.has(key)) return;
   activeDrains.add(key);
-  const started = generation;
+  const started = stampOf(key);
   const stillCurrent = (): void => {
-    if (started !== generation) throw new QueueReset();
+    if (started !== stampOf(key)) throw new QueueReset();
   };
 
   try {
@@ -201,7 +210,7 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
       } catch (err: unknown) {
         console.error("Error in write landed callback:", err);
       } finally {
-        if (started === generation) landedRunningPrs.delete(key);
+        if (started === stampOf(key)) landedRunningPrs.delete(key);
       }
       stillCurrent();
 
@@ -213,7 +222,7 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
     if (!(err instanceof QueueReset)) throw err;
   } finally {
     // After a reset the key may belong to a newer drain.
-    if (started === generation) activeDrains.delete(key);
+    if (started === stampOf(key)) activeDrains.delete(key);
   }
 };
 
@@ -224,6 +233,7 @@ export const enqueue = <R>(pr: PrRefPayload, write: QueuedWrite<R>): Promise<Wri
     queue = [];
     queues.set(key, queue);
   }
+  queueRefs.set(key, pr);
 
   return new Promise<WriteOutcome<R>>((resolve, reject) => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -236,26 +246,47 @@ export const enqueue = <R>(pr: PrRefPayload, write: QueuedWrite<R>): Promise<Wri
 export const resetReviewQueue = (): void => {
   generation++;
   queues.clear();
+  queueRefs.clear();
   activeDrains.clear();
   landedRunningPrs.clear();
   useWaitingStore.setState({ waiting: new Set() });
 };
 
-export const dropQueuedIntents = (): void => {
+/** Forgets one PR's queue: its drain and lookups stop at their next await. */
+const resetPrQueue = (key: string): void => {
+  prGenerations.set(key, (prGenerations.get(key) ?? 0) + 1);
+  queues.delete(key);
+  queueRefs.delete(key);
+  activeDrains.delete(key);
+  landedRunningPrs.delete(key);
+  useWaitingStore.setState((s) => {
+    if (!s.waiting.has(key)) return s;
+    const next = new Set(s.waiting);
+    next.delete(key);
+    return { waiting: next };
+  });
+};
+
+/**
+ * An account reset of the PRs `owns` accepts, by their `prKey` (every PR by
+ * default): their queued intents are refused as `account-changed` and their
+ * queues forgotten. Other PRs' queues keep draining: a PR served by another
+ * identity is untouched by a global change (spec §7).
+ */
+export const dropQueuedIntents = (owns: (pr: string) => boolean = () => true): void => {
   let hadItems = false;
-  for (const queue of queues.values()) {
-    if (queue.length > 0) {
+  for (const [key, ref] of queueRefs) {
+    if (!owns(prRefKey(ref))) continue;
+    for (const item of queues.get(key) ?? []) {
       hadItems = true;
-      for (const item of queue) {
-        item.resolve({
-          kind: "refused",
-          reason: "Account changed — pending review actions were dropped",
-          code: "account-changed",
-        });
-      }
+      item.resolve({
+        kind: "refused",
+        reason: "Account changed — pending review actions were dropped",
+        code: "account-changed",
+      });
     }
+    resetPrQueue(key);
   }
-  resetReviewQueue();
   if (hadItems) {
     toast("Account changed — pending review actions were dropped");
   }

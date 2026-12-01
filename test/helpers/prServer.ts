@@ -13,14 +13,17 @@ import { tmpDir } from "./tmp.ts";
 import { fakeGitHub, githubFor, type FakeGitHub } from "./fakeGitHub.ts";
 import { writeStateFile } from "./stateFile.ts";
 import { storageRoot } from "../../src/hostStorage.ts";
-import { startServer, type PurrServer } from "../../src/server.ts";
+import type { Server } from "node:http";
+import { sessionIdentitiesOf, startServer, type PurrServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
 import type { Session } from "../../src/review.ts";
 import type { ReviewState } from "../../src/state.ts";
 import type { PrOwners } from "../../src/prOwners.ts";
-import type { PrRef } from "../../src/sessions.ts";
+import type { BoundDeps, PrRef } from "../../src/sessions.ts";
 import type { Account } from "../../src/account/account.ts";
+import type { DeviceFlowManager } from "../../src/account/deviceFlow.ts";
+import type { Deepener } from "../../src/deepen.ts";
 import { fakeAccount } from "./fakeGitHubEngine.ts";
 import { testLedger } from "./ledger.ts";
 import { createScopeDeps } from "../../src/scopeResolver.ts";
@@ -30,6 +33,23 @@ import { rawPrResponse } from "./rawPrFixture.ts";
 
 const git = (root: string, ...args: string[]): string =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+
+/**
+ * Resolves once `server` has received a request for `method` and `path` (its headers; a body
+ * may still be on its way). purr's own handler is the server's first `request` listener, so it
+ * has run up to its first await by then: a PR route's resolution is queued behind every earlier
+ * one of the same PR. A test that needs the resolution itself done also waits a macrotask.
+ */
+export const requestReached = (server: Server, method: string, path: string): Promise<void> => {
+  const reached = Promise.withResolvers<void>();
+  const listener = (req: { method?: string; url?: string }): void => {
+    if (req.method !== method || new URL(req.url ?? "/", "http://x").pathname !== path) return;
+    server.off("request", listener);
+    reached.resolve();
+  };
+  server.on("request", listener);
+  return reached.promise;
+};
 
 /**
  * A fresh clone of an empty bare "origin" at a path shaped like
@@ -116,6 +136,13 @@ export const sessionFor = (root: string, oids: string[], state: ReviewState): Se
   return session;
 };
 
+/** The deps a request for `ref` opens or rebuilds its session with, resolved now. */
+export const boundOf = (server: Server, ref: PrRef): BoundDeps => {
+  const hook = sessionIdentitiesOf(server);
+  if (!hook) throw new Error("the server registers its session bindings");
+  return hook.boundDepsOf(ref);
+};
+
 export const startPrServer = async (
   t: TestContext,
   opts: {
@@ -143,6 +170,10 @@ export const startPrServer = async (
     account?: Account;
     cloneRemoteUrl?: (repo: string) => string;
     sessionCache?: boolean;
+    /** The server's OAuth device flow (its own over the real `fetch` by default). */
+    deviceFlow?: DeviceFlowManager;
+    /** The server's history downloads (none by default: every clone is eager). */
+    deepen?: Deepener;
   },
 ): Promise<{
   pr: string;
@@ -210,6 +241,8 @@ export const startPrServer = async (
     ...(opts.insight ? { dependencyInsight: opts.insight } : {}),
     ...(opts.cloneRemoteUrl ? { cloneRemoteUrl: opts.cloneRemoteUrl } : {}),
     ...(opts.sessionCache !== undefined ? { sessionCache: opts.sessionCache } : {}),
+    ...(opts.deviceFlow ? { deviceFlow: opts.deviceFlow } : {}),
+    ...(opts.deepen ? { deepen: opts.deepen } : {}),
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");

@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { createContext, useCallback, useContext, useMemo, useRef } from "react";
 import {
   useQueries,
@@ -17,7 +18,6 @@ import type { PendingReview } from "../lib/pendingReview.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { isFetchedScope, type SessionWithRanges } from "../lib/scope.ts";
 import { DiscardedResponseError, isOwnerChanged, isSnapshotChangedError } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
 import { getClientEpoch } from "./clientEpoch.ts";
 import { SupersededAnswer, adopts } from "../lib/adoption.ts";
@@ -40,7 +40,8 @@ import { defineQuery, isTerminalError, type QueryDef, type QueryMeta } from "./d
 import { prKey, rangePrefix, sessionDisabledKey, sessionKey } from "./keys.ts";
 import { rangeViewQuery, getRequestedRangeScopes } from "./range.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { previousGithubData } from "./account.ts";
+import { useActivePrRevision, useActivePrRevisionState } from "./acting.ts";
 import { useSessionProjection } from "./sessionMutations.ts";
 
 const emptyProjectionRef: PrRefPayload = { owner: "", repo: "", number: 0 };
@@ -52,12 +53,13 @@ export interface SessionAttempt {
 
 export const sessionQuery = (
   ref: PrRefPayload,
+  revision?: string | null,
 ): QueryDef<SessionPayload, DefaultError, ReturnType<typeof sessionKey>, SessionAttempt> =>
   defineQuery({
     class: "snapshot",
     account: "github",
     route: "GET session",
-    queryKey: sessionKey(ref),
+    queryKey: sessionKey(ref, revision),
     // This answer carries an ordered owner-ledger stamp.
     refetchInterval: (query) => reviewReadInterval(ref, query),
     structuralSharing: shareReviewAnswer,
@@ -113,7 +115,7 @@ export const sessionQuery = (
       const cached =
         current ?? previousGithubData<SessionPayload>(queryClient, definition.queryKey);
       const attempt = meta.captureAttempt?.();
-      const epoch = getClientEpoch();
+      const epoch = getClientEpoch(prKey(ref));
       const query = queryClient
         .getQueryCache()
         .find({ queryKey: definition.queryKey, exact: true });
@@ -121,7 +123,7 @@ export const sessionQuery = (
       try {
         const fresh = await snapshotApi<SessionPayload>(
           ref,
-          `${prPath(ref)}/session`,
+          `${prApiPath(ref)}/session`,
           cached?.snapshotId,
           { signal },
         );
@@ -134,7 +136,7 @@ export const sessionQuery = (
       }
       signal?.throwIfAborted();
       if (
-        epoch !== getClientEpoch() ||
+        epoch !== getClientEpoch(prKey(ref)) ||
         query !== queryClient.getQueryCache().find({ queryKey: definition.queryKey, exact: true })
       )
         throw new DiscardedResponseError("Session read is no longer current");
@@ -184,15 +186,15 @@ export const useSnapshotId = (
   options?: { enabled?: boolean },
 ): string | undefined => {
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
   const targetPrKey = pr ? prKey(pr) : null;
   const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
 
-  const isEnabled = pr !== null && !isMatch && (options?.enabled ?? true);
+  const isEnabled = pr !== null && !isMatch && (options?.enabled ?? true) && account !== undefined;
   const query = useMemo(
-    () => (pr && !isMatch ? sessionQuery(pr) : undefined),
+    () => (pr && !isMatch ? sessionQuery(pr, account) : undefined),
     [pr?.owner, pr?.repo, pr?.number, isMatch, account],
   );
   const queryOptions = useMemo(
@@ -249,12 +251,26 @@ const EMPTY_QUERIES_OPTIONS = {
 };
 const DISABLED_RANGE_VIEWS_OPTIONS = { enabled: false } as const;
 
+interface RangeViewsOptions {
+  enabled?: boolean;
+  session?: SessionPayload;
+}
+
 export const useRangeViews = (
   ref: PrRefPayload | null,
-  options?: { enabled?: boolean; session?: SessionPayload },
+  options?: RangeViewsOptions,
+): Record<string, RangeViewPayload> => useRangeViewsAt(ref, useActivePrRevision(ref), options);
+
+/**
+ * `useRangeViews` for a caller that already reads the PR's revision
+ * (`account`, from `useActivePrRevision(ref)`): the session hooks.
+ */
+const useRangeViewsAt = (
+  ref: PrRefPayload | null,
+  account: string | null | undefined,
+  options?: RangeViewsOptions,
 ): Record<string, RangeViewPayload> => {
   const client = useQueryClient();
-  const account = useAccountRevision();
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
   const isMatch = Boolean(ref && ctxPrKey && ctxPrKey === prKey(ref) && ctxSession);
@@ -271,15 +287,15 @@ export const useRangeViews = (
   const needsOwnObserver =
     ref !== null && sessionFromContext === undefined && options?.session === undefined;
   const sessionQueryOptions = useMemo(
-    () =>
-      needsOwnObserver && ref
-        ? {
-            ...sessionQuery(ref),
-            enabled: false,
-            placeholderData: () =>
-              previousGithubData<SessionPayload>(client, sessionQuery(ref).queryKey),
-          }
-        : DISABLED_SESSION_QUERY_OPTIONS,
+    () => {
+      if (!needsOwnObserver || !ref) return DISABLED_SESSION_QUERY_OPTIONS;
+      const definition = sessionQuery(ref, account);
+      return {
+        ...definition,
+        enabled: false,
+        placeholderData: () => previousGithubData<SessionPayload>(client, definition.queryKey),
+      };
+    },
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the ref's identity is its owner/repo/number
     [needsOwnObserver, ref?.owner, ref?.repo, ref?.number, client, account],
   );
@@ -322,14 +338,15 @@ export const useRangeViews = (
     [ref, scopes],
   );
 
-  const isEnabled = options?.enabled !== false && ref !== null && session !== undefined;
+  const isEnabled =
+    options?.enabled !== false && ref !== null && session !== undefined && account !== undefined;
 
   const queries = useMemo(
     () =>
       scopes.length === 0
         ? EMPTY_QUERIES
         : scopes.map((scope) => {
-            const def = rangeViewQuery(ref!, snapshotId ?? "unbound", scope, mode);
+            const def = rangeViewQuery(ref!, snapshotId ?? "unbound", scope, mode, account);
             return {
               ...def,
               enabled: isEnabled && isFetchedScope(scope),
@@ -351,17 +368,17 @@ export const useRangeViews = (
 /* oxlint-disable @tanstack/query/no-unstable-deps */
 export const useConsumerSession = (ref?: PrRefPayload | null): SessionWithRanges | undefined => {
   const client = useQueryClient();
-  const account = useAccountRevision();
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
   const uiPr = useRoutedPr();
   const pr = ref !== undefined ? ref : uiPr;
+  const account = useActivePrRevision(pr);
   const targetPrKey = pr ? prKey(pr) : null;
   const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
 
   const isEnabled = pr !== null && !isMatch;
   const query = useMemo(
-    () => (isEnabled && pr ? sessionQuery(pr) : undefined),
+    () => (isEnabled && pr ? sessionQuery(pr, account) : undefined),
     [isEnabled, pr?.owner, pr?.repo, pr?.number, account],
   );
   const sessionQueryOptions = useMemo(
@@ -369,11 +386,11 @@ export const useConsumerSession = (ref?: PrRefPayload | null): SessionWithRanges
       isEnabled && query
         ? {
             ...query,
-            enabled: true,
+            enabled: account !== undefined,
             placeholderData: () => previousGithubData<SessionPayload>(client, query.queryKey),
           }
         : DISABLED_SESSION_QUERY_OPTIONS,
-    [query, isEnabled],
+    [query, isEnabled, account],
   );
   const { data: observerData } = useQuery(sessionQueryOptions);
   const session = isMatch ? ctxSession : observerData;
@@ -381,7 +398,7 @@ export const useConsumerSession = (ref?: PrRefPayload | null): SessionWithRanges
     () => (isEnabled ? { session, enabled: isEnabled } : DISABLED_RANGE_VIEWS_OPTIONS),
     [session, isEnabled],
   );
-  const views = useRangeViews(isEnabled ? pr : null, rangeViewsOptions);
+  const views = useRangeViewsAt(isEnabled ? pr : null, account, rangeViewsOptions);
   const pending = usePendingReview(isEnabled ? pr : null);
   const composed = useMemo(
     () => (isMatch ? ctxSession : composeSession(session, views, pending)),
@@ -393,9 +410,9 @@ export const useConsumerSession = (ref?: PrRefPayload | null): SessionWithRanges
 
 export const useCachedSession = (ref: PrRefPayload | null): SessionWithRanges | undefined => {
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(ref);
   const query = useMemo(
-    () => (ref ? sessionQuery(ref) : { queryKey: sessionDisabledKey() }),
+    () => (ref ? sessionQuery(ref, account) : { queryKey: sessionDisabledKey() }),
     [ref?.owner, ref?.repo, ref?.number, client, account],
   );
   const queryOptions = useMemo(
@@ -403,12 +420,12 @@ export const useCachedSession = (ref: PrRefPayload | null): SessionWithRanges | 
       ...query,
       enabled: false,
       placeholderData: () =>
-        ref ? previousGithubData<SessionPayload>(client, sessionQuery(ref).queryKey) : undefined,
+        ref ? previousGithubData<SessionPayload>(client, query.queryKey) : undefined,
     }),
     [query],
   );
   const { data: session } = useQuery(queryOptions);
-  const views = useRangeViews(ref, { enabled: false, session });
+  const views = useRangeViewsAt(ref, account, { enabled: false, session });
   const pending = usePendingReview(ref);
   const composed = useMemo(
     () => composeSession(session, views, pending),
@@ -443,10 +460,10 @@ const contextSuccessQuery = (session: SessionWithRanges): UseQueryResult<Session
 /* oxlint-disable @tanstack/query/no-rest-destructuring, @tanstack/query/no-unstable-deps, typescript/no-unsafe-type-assertion */
 export const useSession = (): UseQueryResult<SessionWithRanges> => {
   const client = useQueryClient();
-  const account = useAccountRevision();
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
   const pr = useRoutedPr();
+  const { revision: account, unreachable: actingUnreachable } = useActivePrRevisionState(pr);
   const targetPrKey = pr ? prKey(pr) : null;
   const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
   const sessionFromContext = isMatch ? ctxSession : undefined;
@@ -454,7 +471,7 @@ export const useSession = (): UseQueryResult<SessionWithRanges> => {
   const query = useMemo(
     () =>
       pr
-        ? sessionQuery(pr)
+        ? sessionQuery(pr, account)
         : {
             queryKey: sessionDisabledKey(),
             queryFn: (): Promise<SessionPayload> => Promise.reject(new Error("no PR open")),
@@ -465,16 +482,16 @@ export const useSession = (): UseQueryResult<SessionWithRanges> => {
   const sessionQueryOptions = useMemo(
     () => ({
       ...query,
-      enabled: isEnabled,
+      enabled: isEnabled && account !== undefined,
       placeholderData: () =>
-        pr ? previousGithubData<SessionPayload>(client, sessionQuery(pr).queryKey) : undefined,
+        pr ? previousGithubData<SessionPayload>(client, query.queryKey) : undefined,
     }),
     [query, isEnabled],
   );
   const sessionQueryResult = useQuery(sessionQueryOptions);
   const session = sessionFromContext ?? sessionQueryResult.data;
   const rangeViewsOptions = useMemo(() => ({ session, enabled: isEnabled }), [session, isEnabled]);
-  const views = useRangeViews(isEnabled ? pr : null, rangeViewsOptions);
+  const views = useRangeViewsAt(isEnabled ? pr : null, account, rangeViewsOptions);
   const pending = usePendingReview(isEnabled ? pr : null);
   const baseComposed = useMemo(
     () => sessionFromContext ?? composeSession(session, views, pending),
@@ -489,18 +506,34 @@ export const useSession = (): UseQueryResult<SessionWithRanges> => {
     () => (ctxSession && composed ? contextSuccessQuery(composed) : undefined),
     [ctxSession, composed],
   );
+  // The session waits on the PR's acting answer without asking; when purr
+  // could not be reached for that answer, the session reads as that failure,
+  // as its own request would have (the pane names it, the tab stays open).
+  const waitingFailure = composed === undefined && account === undefined ? actingUnreachable : null;
   const queryResult = useMemo(
     () =>
-      ({
-        ...sessionQueryResult,
-        data: composed,
-        isError: sessionQueryResult.isError,
-        isLoading: sessionQueryResult.isLoading,
-        isPending: sessionQueryResult.isPending,
-        isSuccess: sessionQueryResult.isSuccess,
-        error: sessionQueryResult.error,
-      }) as UseQueryResult<SessionWithRanges>,
+      (waitingFailure !== null
+        ? {
+            ...sessionQueryResult,
+            data: undefined,
+            status: "error",
+            isError: true,
+            isLoading: false,
+            isPending: false,
+            isSuccess: false,
+            error: waitingFailure,
+          }
+        : {
+            ...sessionQueryResult,
+            data: composed,
+            isError: sessionQueryResult.isError,
+            isLoading: sessionQueryResult.isLoading,
+            isPending: sessionQueryResult.isPending,
+            isSuccess: sessionQueryResult.isSuccess,
+            error: sessionQueryResult.error,
+          }) as UseQueryResult<SessionWithRanges>,
     [
+      waitingFailure,
       sessionQueryResult.status,
       sessionQueryResult.fetchStatus,
       sessionQueryResult.dataUpdatedAt,

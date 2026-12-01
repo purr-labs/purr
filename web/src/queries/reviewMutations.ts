@@ -7,7 +7,7 @@ import {
   type Mutation,
 } from "@tanstack/react-query";
 import type { PrRefPayload, ReviewPayload } from "@purr/api-types";
-import { DiscardedResponseError, getAccountRevision } from "../api.ts";
+import { DiscardedResponseError, revisionOfPr } from "../api.ts";
 import {
   applyPendingReviewEdits,
   isReviewEditConfirmed,
@@ -15,7 +15,7 @@ import {
   type PendingReviewEdit,
   type ReviewEdit,
 } from "../lib/reviewEdits.ts";
-import { reviewKey } from "./keys.ts";
+import { reviewKey, prKey } from "./keys.ts";
 import { reviewQuery } from "./review.ts";
 
 interface ReviewVariables {
@@ -78,7 +78,7 @@ export function projectReview(
     .getMutationCache()
     .findAll({ mutationKey: writeKey(ref), exact: true })
     .map(selectMutation);
-  return applyPendingReviewEdits(data, pendingEdits(states, getAccountRevision()));
+  return applyPendingReviewEdits(data, pendingEdits(states, revisionOfPr(prKey(ref))));
 }
 
 export function useReviewProjection(
@@ -97,7 +97,7 @@ export function useReviewProjection(
   enabled = true,
 ): ReviewPayload | undefined {
   const client = useQueryClient();
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   const filters = useMemo(
     () => ({ mutationKey: writeKey(ref), exact: true as const }),
     [ref.owner, ref.repo, ref.number, account],
@@ -147,7 +147,7 @@ export function runReviewMutation(
   scopeId?: string,
   temporary?: ReviewEdit,
 ): Promise<ReviewPayload> {
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   const before = client.getQueryData<ReviewPayload>(reviewKey(ref));
   const variables: ReviewVariables = { edit, temporary, account, closed: false, dispose: () => {} };
   let close = () => {
@@ -162,11 +162,11 @@ export function runReviewMutation(
       await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
     },
     mutationFn: async () => {
-      if (variables.closed || account !== getAccountRevision()) {
+      if (variables.closed || account !== revisionOfPr(prKey(ref))) {
         throw new DiscardedResponseError("Review write no longer matches its account");
       }
       const result = await fn();
-      if (variables.closed || account !== getAccountRevision()) {
+      if (variables.closed || account !== revisionOfPr(prKey(ref))) {
         throw new DiscardedResponseError("Review response no longer matches its account");
       }
       if (before && !result.outboxWrite && !result.writeUnconfirmed)
@@ -176,12 +176,12 @@ export function runReviewMutation(
     onSuccess: async (result) => {
       if (!result.outboxWrite) return;
       await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
-      if (!variables.closed && account === getAccountRevision() && lifetime.canPublish()) {
+      if (!variables.closed && account === revisionOfPr(prKey(ref)) && lifetime.canPublish()) {
         client.setQueryData(reviewKey(ref), result);
       }
     },
     onSettled: () => {
-      if (variables.closed || account !== getAccountRevision()) return;
+      if (variables.closed || account !== revisionOfPr(prKey(ref))) return;
       const last = client.isMutating({ mutationKey: writeKey(ref), exact: true }) === 1;
       void client
         .invalidateQueries({ queryKey: reviewKey(ref), exact: true, refetchType: "none" })
@@ -189,7 +189,7 @@ export function runReviewMutation(
           if (
             last &&
             !variables.closed &&
-            account === getAccountRevision() &&
+            account === revisionOfPr(prKey(ref)) &&
             lifetime.canPublish()
           ) {
             try {
@@ -227,7 +227,7 @@ export function runReviewMutation(
       if (
         (!edit && !variables.responseEdit && !(result.writeUnconfirmed && temporary)) ||
         variables.closed ||
-        account !== getAccountRevision()
+        account !== revisionOfPr(prKey(ref))
       )
         remove();
       return result;

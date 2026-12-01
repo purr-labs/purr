@@ -15,6 +15,8 @@ beforeEach(async () => {
   resetAccountRevisionForTests();
   h = createProductionHarness();
   await setAccountRevision("A");
+  // The PR is served by the default account, as one identity's tabs are.
+  await h.readActing(ref);
 });
 afterEach(() => {
   h.cleanup();
@@ -29,6 +31,8 @@ const seed = (d: any, v: any) => {
 const change = async () => {
   await setAccountRevision("B");
   await handleAccountRevisionChange();
+  // The PR re-reads its acting answer and moves to B with the default account.
+  await h.advance(0);
 };
 const fail = async (d = checksQuery(ref)) => {
   const p = h.client.fetchQuery({ ...d, staleTime: 0, retry: false }).catch((e) => e);

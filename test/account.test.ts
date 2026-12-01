@@ -1957,12 +1957,12 @@ void test("same user through another source is one identity and reports the repl
   );
 });
 
-void test("confirm refuses a non-active userId", async () => {
+void test("confirm takes any stored identity, active or not, and refuses one not stored", async () => {
   const bob: StoredIdentity = {
     userId: "U_bob",
     login: "bob",
     source: "token",
-    confirmed: true,
+    confirmed: false,
     addedAt: new Date(1).toISOString(),
   };
   const h = identityHarness({
@@ -1972,8 +1972,12 @@ void test("confirm refuses a non-active userId", async () => {
   await h.account.ready;
   assert.equal(h.account.confirmed(), false);
 
-  await assert.rejects(h.account.confirm("U_bob"), AccountChangedError);
+  await assert.rejects(h.account.confirm("U_ghost"), AccountChangedError);
+  // A non-active identity is confirmed in settings, for its pinned account; the active one is not.
+  await h.account.confirm("U_bob");
+  assert.equal(h.account.identities()[1]?.confirmed, true);
   assert.equal(h.account.confirmed(), false);
+  assert.equal(h.account.generation(), 1, "confirming another identity is not an account change");
 
   await h.account.confirm("U_octocat");
   assert.equal(h.account.confirmed(), true);

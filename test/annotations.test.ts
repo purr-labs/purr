@@ -3062,7 +3062,7 @@ void test("Poller-driven retry: session drop or account generation change clears
       typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
   );
 
-  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.replaceUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 

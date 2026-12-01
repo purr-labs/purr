@@ -1031,13 +1031,9 @@ void test("pushes dropped by an identity change are pushed by the next refresh f
   assert.deepEqual((await syncStatusNow()).pending, ["a.ts"], "waiting, not failed");
   assert.equal(markRequestsOf(gh).length, 0);
 
-  // Choose another: B becomes the identity; the deferred push is dropped.
-  const activated = await fetch(`${new URL(s.pr).origin}/api/auth/identities/activate`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
-    body: JSON.stringify({ userId: "U_B" }),
-  });
-  assert.equal(activated.status, 200, await activated.text());
+  // B replaces the identity (with octocat still stored, an activation would leave the tab
+  // on octocat); the deferred push is dropped.
+  await gh.account.replaceUser("token_B", { id: "U_B", login: "B" });
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(markRequestsOf(gh).length, 0, "the dropped push is not sent by itself");
   const generationB = gh.account.generation();
@@ -1050,6 +1046,131 @@ void test("pushes dropped by an identity change are pushed by the next refresh f
   assert.equal(marks.length, 1, "the refresh pushes the owed mark");
   assert.equal(marks[0]?.generation, generationB, "pushed as B");
   assert.equal(gh.account.generation(), generationB);
+});
+
+/**
+ * Two stored identities: octocat (active, its gh source unconfirmed) and B. PR 1 is open as
+ * octocat with a Viewed push for a.ts deferred, waiting for the source to be confirmed.
+ */
+const deferredUnderUnconfirmed = async (t: TestContext, prefix: string) => {
+  const prevDebounce = process.env.PURR_VIEWED_DEBOUNCE_MS;
+  process.env.PURR_VIEWED_DEBOUNCE_MS = "10";
+  t.after(() => {
+    if (prevDebounce === undefined) delete process.env.PURR_VIEWED_DEBOUNCE_MS;
+    else process.env.PURR_VIEWED_DEBOUNCE_MS = prevDebounce;
+  });
+  const gh = unconfirmedWithB(t);
+  gh.respondAlways(
+    "viewerViewedState",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "a.ts", viewerViewedState: "UNVIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    }),
+  );
+  const root = initRepo(t, prefix);
+  const base = commitFile(root, "a.ts", "1\n", "base");
+  const head = commitFile(root, "a.ts", "2\n", "head");
+  const commits = [{ oid: head.oid, headline: "head" }];
+  const s = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits,
+    gh,
+  });
+  const opened = await fetch(`${s.pr}/session`);
+  assert.equal(opened.status, 200, await opened.text());
+  const checked = await fetch(`${s.pr}/reviewed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: "a.ts",
+      commit: "head",
+      reviewed: true,
+      expectedHead: head.oid,
+      mode: "shown",
+    }),
+  });
+  assert.equal(checked.status, 200, await checked.text());
+  const syncStatusNow = async () =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    (await (await fetch(`${s.pr}/sync-status`)).json()) as SyncStatusPayload;
+  for (let i = 0; i < 100 && (await syncStatusNow()).pending.length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual((await syncStatusNow()).pending, ["a.ts"], "waiting, not failed");
+  assert.equal(markRequestsOf(gh).length, 0);
+  return { gh, s, head, commits };
+};
+
+void test("Choose another that re-routes the tab: the dropped pushes are owed to the chosen identity", async (t) => {
+  const { gh, s, head, commits } = await deferredUnderUnconfirmed(t, "viewed-owed-reroute-");
+  // Choose another, two identities: the unconfirmed octocat is removed and B, the identity
+  // chosen instead, serves the tab (re-routed in place).
+  await gh.account.removeIdentity("U_octocat");
+  assert.equal(gh.account.storedUserId(), "U_B");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(markRequestsOf(gh).length, 0, "the dropped push is not sent by itself");
+  const generationB = gh.account.generation();
+
+  await s.refresh(head.oid, commits);
+  for (let i = 0; i < 200 && markRequestsOf(gh).length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const marks = markRequestsOf(gh);
+  assert.equal(marks.length, 1, "the refresh pushes the owed mark");
+  assert.equal(marks[0]?.login, "B", "pushed as the chosen identity");
+  assert.equal(marks[0]?.generation, generationB);
+});
+
+void test("Choose another that leaves the tab on its identity pushes nothing into the chosen one", async (t) => {
+  const { gh, s, head, commits } = await deferredUnderUnconfirmed(t, "viewed-owed-stays-");
+  // Choose another, two identities: B becomes active. Octocat is still stored, so the tab
+  // stays octocat's (an active switch moves no open tab): B is not the tab's identity, and
+  // the pushes dropped from octocat's unconfirmed source are not sent anywhere.
+  await gh.account.activateIdentity("U_B");
+  await new Promise((r) => setTimeout(r, 50));
+  // The migrated PR opens again, as octocat's own context.
+  s.answerOpen();
+  const reopened = await fetch(`${s.pr}/session`);
+  assert.equal(reopened.status, 200, await reopened.text());
+
+  await s.refresh(head.oid, commits);
+  await new Promise((r) => setTimeout(r, 200));
+  await gh.idle();
+  assert.deepEqual(
+    markRequestsOf(gh).map((r) => r.login),
+    [],
+    "nothing is pushed as B, nor on octocat's rejected source",
+  );
+
+  // The tab is then switched to B explicitly: a per-tab switch pushes nothing into B either.
+  const switched = await fetch(`${s.pr}/acting`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ userId: "U_B" }),
+  });
+  assert.equal(switched.status, 200, await switched.text());
+  s.answerOpen();
+  const asB = await fetch(`${s.pr}/session`, { headers: { "x-purr-identity": "U_B" } });
+  assert.equal(asB.status, 200, await asB.text());
+  await s.refresh(head.oid, commits);
+  await new Promise((r) => setTimeout(r, 200));
+  await gh.idle();
+  assert.deepEqual(
+    markRequestsOf(gh).map((r) => r.login),
+    [],
+    "nothing is pushed as B",
+  );
 });
 
 void test("forget drops one PR's pushes only", async (t) => {

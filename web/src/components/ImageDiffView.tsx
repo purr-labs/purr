@@ -1,6 +1,6 @@
 import { useContext, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
-import type { DiffFile, DiffResponse } from "@purr/api-types";
+import { prApiPath, type DiffFile, type DiffResponse } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
 import { Button, Segmented, type SegmentedOption } from "@/ui";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
@@ -367,9 +367,6 @@ export const ImageDiffView = ({
   // until then — the pane shows its loading state, never another revision.
   const baseRev = revs ? revs.base : "base";
   const headRev = revs?.head ?? "head";
-  const prOwner = pr?.owner ?? "";
-  const prRepo = pr?.repo ?? "";
-  const prNumber = pr?.number ?? 0;
 
   const hasBefore = file.status !== "added" && Boolean(file.oldPath);
   const hasAfter = file.status !== "removed" && Boolean(file.path);
@@ -384,7 +381,7 @@ export const ImageDiffView = ({
         ? `/api/repos/${encodeURIComponent(surface.owner)}/${encodeURIComponent(surface.repo)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
         : null
       : hasBefore && pr && baseRev !== null
-        ? `/api/pr/${prOwner}/${prRepo}/${String(prNumber)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
+        ? `${prApiPath(pr)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
         : null;
 
   const afterUrl =
@@ -393,7 +390,7 @@ export const ImageDiffView = ({
         ? `/api/repos/${encodeURIComponent(surface.owner)}/${encodeURIComponent(surface.repo)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
         : null
       : hasAfter && pr
-        ? `/api/pr/${prOwner}/${prRepo}/${String(prNumber)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
+        ? `${prApiPath(pr)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
         : null;
 
   const isFit = zoom === "fit";

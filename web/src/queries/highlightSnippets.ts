@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import type { DefaultError } from "@tanstack/react-query";
 import type {
   HighlightSnippetResult,
@@ -5,11 +6,10 @@ import type {
   HighlightSnippetsPayload,
   PrRefPayload,
 } from "@purr/api-types";
-import { api, DiscardedResponseError, getAccountRevision } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
-import { getClientEpoch } from "./clientEpoch.ts";
+import { api, DiscardedResponseError } from "../api.ts";
+import { captureAccountFence } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { highlightSnippetKey } from "./keys.ts";
+import { highlightSnippetKey, prKey } from "./keys.ts";
 
 export type CachedHighlightSnippet = Exclude<HighlightSnippetResult, { status: "busy" }>;
 
@@ -30,7 +30,7 @@ export const snippetBusyRetryDelay = (failures: number): number => 250 * 2 ** fa
 
 export const highlightSnippetsPath = (target: HighlightSnippetsTarget): string =>
   target.kind === "pr"
-    ? `${prPath(target.pr)}/highlight/snippets`
+    ? `${prApiPath(target.pr)}/highlight/snippets`
     : `/api/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/highlight/snippets`;
 
 export const highlightSnippetQuery = (
@@ -40,6 +40,9 @@ export const highlightSnippetQuery = (
   enabled: boolean = true,
 ): QueryDef<CachedHighlightSnippet, DefaultError, ReturnType<typeof highlightSnippetKey>> => {
   const path = highlightSnippetsPath(target);
+  // The PR whose reset fences the answer; none for a repo's snippets.
+  const fencedPr = target.kind === "pr" ? prKey(target.pr) : undefined;
+  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- fencedPr names the same PR as `path`, which the key holds
   return defineQuery({
     class: "snapshot",
     account: "local",
@@ -50,8 +53,7 @@ export const highlightSnippetQuery = (
       error instanceof SnippetBusyError && failures < SNIPPET_BUSY_RETRIES,
     retryDelay: snippetBusyRetryDelay,
     queryFn: async ({ signal }): Promise<CachedHighlightSnippet> => {
-      const epoch = getClientEpoch();
-      const account = getAccountRevision();
+      const current = captureAccountFence(fencedPr);
       const body: HighlightSnippetsBody = {
         snippets: [{ language, text }],
       };
@@ -60,7 +62,7 @@ export const highlightSnippetQuery = (
         body: JSON.stringify(body),
         signal,
       });
-      if (epoch !== getClientEpoch() || account !== getAccountRevision()) {
+      if (!current()) {
         throw new DiscardedResponseError();
       }
       const result = batch.snippets[0] ?? { status: "plain" };

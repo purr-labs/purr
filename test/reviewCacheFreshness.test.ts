@@ -8,6 +8,7 @@ import type { Server } from "node:http";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { boundOf } from "./helpers/prServer.ts";
 import { pollerOf, sessionsOf, startServer, type StartServerOptions } from "../src/server.ts";
 import {
   defaultConnectivity,
@@ -1618,7 +1619,7 @@ void test("a successful resolve returns an acknowledgement even if its reread fa
     const manager = sessionsOf(run.server)!;
     const ref = { owner: "octo", repo: "freshness", number: 1 };
     manager.drop(ref);
-    const restored = await manager.open(ref);
+    const restored = await manager.open(ref, boundOf(run.server, ref));
     assert.equal(restored.reviewEpoch, before.stamp.epoch);
     assert.deepEqual(restored.reviewPayload?.stamp, before.stamp);
     restored.reviewPayload = undefined;
@@ -1718,7 +1719,7 @@ void test("a review payload restored from another process has no stamp", async (
     assert.equal(result.outcome, "written");
     const manager = sessionsOf(run.server)!;
     manager.drop(ref);
-    const restored = await manager.open(ref);
+    const restored = await manager.open(ref, boundOf(run.server, ref));
     assert.equal(restored.reviewPayload?.stamp, undefined);
     assert.equal(restored.reviewPayload?.threads[0]?.comments[0]?.body, "body");
   } finally {

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, QueryObserver, hashKey } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
-import type { PrRefPayload } from "@purr/api-types";
+import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyMarks,
@@ -18,6 +18,8 @@ import { checksQuery } from "./checks.ts";
 import { sessionQuery } from "./session.ts";
 import { diffBulkQuery, diffQuery, prefetchDiffs } from "./diff.ts";
 import { marksQuery } from "./marks.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { blobLinesQuery } from "./lines.ts";
 import { moveComparisonQuery } from "./moves.ts";
 import { refreshMovedScope } from "../lib/viewReaction.ts";
@@ -3543,6 +3545,86 @@ describe("area matcher boundaries and predicate isolation", () => {
       });
       client.clear();
     });
+  });
+});
+
+describe("account segments follow the PR's identity", () => {
+  const work: PrActingPayload = {
+    userId: "u-work",
+    login: "work",
+    revision: "rev-work",
+    notice: null,
+    choices: [],
+  };
+
+  it("PR keys carry the PR's revision", async () => {
+    const uninstall = installPrScope();
+    try {
+      await setAccountRevision("rev-global");
+      queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, work));
+      for (const key of [
+        sessionKey(fixtureRef),
+        reviewKey(fixtureRef),
+        statusKey(fixtureRef),
+        checksKey(fixtureRef),
+        mergeBoxKey(fixtureRef),
+        rangeViewKey(fixtureRef, "snap", "head"),
+      ])
+        expect(key.at(-1)).toBe("account:rev-work");
+      // A PR with no acting answer yet names no revision.
+      expect(sessionKey({ ...fixtureRef, number: 8 }).at(-1)).toBe("account");
+    } finally {
+      uninstall();
+      resetAccountRevisionForTests();
+    }
+  });
+
+  it("a PR key built under the revision its hook read never looks the PR's answer up", async () => {
+    const uninstall = installPrScope();
+    try {
+      await setAccountRevision("rev-global");
+      queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, work));
+      const lookups = vi.spyOn(queryClient, "getQueryData");
+      for (const key of [
+        sessionKey(fixtureRef, "rev-read"),
+        reviewKey(fixtureRef, "rev-read"),
+        rangeViewKey(fixtureRef, "snap", "head", "shown", "rev-read"),
+        mentionableKey(fixtureRef, "", "rev-read"),
+      ])
+        expect(key.at(-1)).toBe("account:rev-read");
+      expect(sessionKey(fixtureRef, null).at(-1)).toBe("account");
+      expect(lookups).not.toHaveBeenCalled();
+      // Not read yet: the PR's own answer, as before.
+      expect(sessionKey(fixtureRef, undefined).at(-1)).toBe("account:rev-work");
+      lookups.mockRestore();
+    } finally {
+      uninstall();
+      resetAccountRevisionForTests();
+    }
+  });
+
+  it("global keys carry the global revision", async () => {
+    const uninstall = installPrScope();
+    try {
+      await setAccountRevision("rev-global");
+      queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, work));
+      for (const key of [bootKey(), authKey(), recentPrsKey(), activityKey([fixtureRef])])
+        expect(key.at(-1)).toBe("account:rev-global");
+      // The "no PR" keys too.
+      expect(sessionDisabledKey().at(-1)).toBe("account:rev-global");
+    } finally {
+      uninstall();
+      resetAccountRevisionForTests();
+    }
+  });
+
+  it("without PR scoping PR keys keep the global revision", async () => {
+    await setAccountRevision("rev-global");
+    try {
+      expect(sessionKey(fixtureRef).at(-1)).toBe("account:rev-global");
+    } finally {
+      resetAccountRevisionForTests();
+    }
   });
 });
 

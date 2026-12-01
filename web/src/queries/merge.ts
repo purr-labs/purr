@@ -1,4 +1,5 @@
-import { useAccountRevision } from "./account.ts";
+import { prApiPath } from "@purr/api-types";
+import { useActivePrRevision } from "./acting.ts";
 import { useEffect, useMemo } from "react";
 import {
   useQuery,
@@ -8,7 +9,6 @@ import {
 } from "@tanstack/react-query";
 import type { MergeOperationsPayload, MergeReadPayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { settleMergeOperation } from "../lib/mergeOperations.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -28,7 +28,7 @@ export const mergeBoxQuery = (
     queryKey: mergeBoxKey(ref),
     staleTime: 0,
     retry: false,
-    queryFn: () => api<MergeReadPayload>(`${prPath(ref)}/merge`),
+    queryFn: () => api<MergeReadPayload>(`${prApiPath(ref)}/merge`),
   });
 
 const mergeBoxDisabledQueryOptions = {
@@ -40,13 +40,13 @@ const mergeBoxDisabledQueryOptions = {
 
 export const useMergeBox = ({ open }: { open: boolean }): UseQueryResult<MergeReadPayload> => {
   const pr = useRoutedPr();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const options = useMemo(() => {
     if (!pr) return mergeBoxDisabledQueryOptions;
     const def = mergeBoxQuery(pr);
     return {
       ...def,
-      enabled: pr !== null && open,
+      enabled: open && account !== undefined,
     };
   }, [pr, open, account]);
 
@@ -71,7 +71,7 @@ export const mergeOperationsQuery = (
     queryKey: mergeOperationsKey(ref),
     staleTime: 0,
     retry: false,
-    queryFn: () => api<MergeOperationsPayload>(`${prPath(ref)}/merge/operations`),
+    queryFn: () => api<MergeOperationsPayload>(`${prApiPath(ref)}/merge/operations`),
   });
 
 const mergeOperationsDisabledQueryOptions = {

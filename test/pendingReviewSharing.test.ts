@@ -42,7 +42,7 @@ void test("concurrent A/B FILE comments: B does its own pending-review lookup an
   const reqA = post();
   await gate.reached();
 
-  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
+  await gh.account.replaceUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60001);
   await gh.account.lease();
 
@@ -118,7 +118,7 @@ void test("concurrent A/B review submission: B does its own pending-review looku
   const reqA = submit();
   await gate.reached();
 
-  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
+  await gh.account.replaceUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60001);
   await gh.account.lease();
 

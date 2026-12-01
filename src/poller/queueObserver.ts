@@ -1,5 +1,5 @@
 import type { PrActivityEvent } from "@purr/api-types";
-import type { Account } from "../account/account.ts";
+import { AccountChangedError, type Account } from "../account/account.ts";
 import { captureCurrency, type CurrencyCheck, type CurrencyController } from "../cache.ts";
 import { refKey, type PrRef } from "../sessions.ts";
 import type { ObservationStore } from "./store.ts";
@@ -22,7 +22,8 @@ export interface QueueObserverDeps {
   pollerController: CurrencyController;
   account?: Account;
   now: () => number;
-  isSignedOut: () => boolean;
+  /** `ref` is skipped this tick: no account serves it, or that account is signed out. */
+  skips: (ref: PrRef) => boolean;
   watchedStates: () => TrackedPr[];
   store: ObservationStore;
   getTracked: (key: string) => TrackedPr | undefined;
@@ -68,7 +69,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
     deps.getTracked(refKey(ref))?.queueTarget ?? null;
 
   const triggerQueueTargetLookup = (state: TrackedPr, target: string): void => {
-    if (deps.queueExists === undefined || deps.isSignedOut()) return;
+    if (deps.queueExists === undefined || deps.skips(state.ref)) return;
     if (state.queueTargetFor === target) return;
     const key = refKey(state.ref);
     if (inFlightQueueLookups.has(key)) return;
@@ -131,14 +132,15 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
   };
 
   const queueTick = async (): Promise<void> => {
-    if (deps.fetchQueueStatus === undefined || deps.isSignedOut()) return;
+    if (deps.fetchQueueStatus === undefined) return;
+    // A PR whose own identity is signed out is left out; another identity's state never is.
+    const states = deps.watchedStates().filter((state) => !deps.skips(state.ref));
+    if (states.length === 0) return;
     if (queueBatchStartedAt !== null) {
       if (Date.now() - queueBatchStartedAt < queueBatchTimeoutMs) return;
       deps.log("purr: merge-queue status read timed out; reading again");
       queueBatchAbort?.abort();
     }
-    const states = deps.watchedStates();
-    if (states.length === 0) return;
     const snapshots = new Map<TrackedPr, { busyAtStart: boolean; begunAtStart: number }>();
     for (const state of states) {
       snapshots.set(state, {
@@ -172,7 +174,12 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
       );
       queueBatchErrored = false;
     } catch (error) {
-      if (generation === queueBatchGeneration && currency.check()) {
+      // A serving identity that changed mid-read (its fence) is dropped, not a failure.
+      if (
+        generation === queueBatchGeneration &&
+        currency.check() &&
+        !(error instanceof AccountChangedError)
+      ) {
         if (!queueBatchErrored) {
           queueBatchErrored = true;
           const message = error instanceof Error ? error.message : String(error);

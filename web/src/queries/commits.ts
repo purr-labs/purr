@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -13,7 +14,6 @@ import type {
 } from "@purr/api-types";
 import { api } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -44,7 +44,7 @@ export const nextCommitQuery = (
     queryFn: async () => {
       const res = await snapshotApi<NextCommitPayload>(
         pr,
-        `${prPath(pr)}/commit/next?oid=${encodeURIComponent(oid)}`,
+        `${prApiPath(pr)}/commit/next?oid=${encodeURIComponent(oid)}`,
         snapshotId,
       );
       return res.next;
@@ -99,7 +99,7 @@ export const commitDetailQuery = (
     queryFn: () => {
       const params = new URLSearchParams({ oid });
       if (parent && parent !== "first") params.set("parent", parent);
-      return snapshotApi<CommitDetailPayload>(pr, `${prPath(pr)}/commit?${params}`, snapshotId);
+      return snapshotApi<CommitDetailPayload>(pr, `${prApiPath(pr)}/commit?${params}`, snapshotId);
     },
   });
 
@@ -181,7 +181,7 @@ export const commitDiffQuery = (
       if (context !== undefined && context !== 3) params.set("context", String(context));
       if (hideWhitespace) params.set("ws", "hide");
       if (parent && parent !== "first") params.set("parent", parent);
-      return snapshotApi<DiffResponse>(pr, `${prPath(pr)}/commit/diff?${params}`, snapshotId);
+      return snapshotApi<DiffResponse>(pr, `${prApiPath(pr)}/commit/diff?${params}`, snapshotId);
     },
   });
 

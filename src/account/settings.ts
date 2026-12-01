@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Source } from "./account.ts";
@@ -124,42 +124,85 @@ export const createInMemorySettingsStore = (
   };
 };
 
-export const fileSettingsStore = (path: string): SettingsStore => {
-  const load = (): AccountSettingsData => {
+/** Settings from parsed file contents; anything unusable reads as "auto". */
+const settingsFrom = (parsed: unknown): AccountSettingsData => {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { mode: "auto" };
+  }
+  const mode = "mode" in parsed && isValidMode(parsed.mode) ? parsed.mode : "auto";
+  const activeUserId =
+    "activeUserId" in parsed && typeof parsed.activeUserId === "string"
+      ? parsed.activeUserId
+      : undefined;
+  const identities =
+    "identities" in parsed && Array.isArray(parsed.identities)
+      ? parsed.identities.filter(isStoredIdentity)
+      : undefined;
+  return identities ? { mode, activeUserId, identities } : { mode, activeUserId };
+};
+
+/**
+ * The file's version: its stat signature and inode; "missing" when it does not exist; null
+ * when the stat failed for another reason, so nothing may be memoized.
+ */
+const versionOf = (path: string): { signature: string; ino: bigint } | "missing" | null => {
+  try {
+    const s = statSync(path, { bigint: true });
+    return { signature: `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`, ino: s.ino };
+  } catch (err) {
+    const code = typeof err === "object" && err !== null && "code" in err ? err.code : null;
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : null;
+  }
+};
+
+/**
+ * The settings file, read again only when its stat signature changes. Identity membership
+ * is checked on every multi-identity PR request, and another purr process can rewrite the
+ * file at any time, so neither an in-process cache nor a TTL would be correct: a stat is.
+ * Not `fs.watch`: its events arrive late and differ by platform, so reads would go stale.
+ * Only a successful read or a missing file is memoized; a failed read answers "auto" for
+ * that call alone, as before. `parse` reads the file's text (default `JSON.parse`).
+ */
+export const fileSettingsStore = (
+  path: string,
+  options?: { parse?: (text: string) => unknown },
+): SettingsStore => {
+  const parse = options?.parse ?? JSON.parse;
+  let memo: { signature: string; data: AccountSettingsData } | null = null;
+
+  /** The file's settings; null when it could not be read or parsed. */
+  const read = (): AccountSettingsData | null => {
     try {
-      if (!existsSync(path)) {
-        return { mode: "auto" };
-      }
-      const raw = readFileSync(path, "utf8");
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        const mode = "mode" in parsed && isValidMode(parsed.mode) ? parsed.mode : "auto";
-        const activeUserId =
-          "activeUserId" in parsed && typeof parsed.activeUserId === "string"
-            ? parsed.activeUserId
-            : undefined;
-        const identities =
-          "identities" in parsed && Array.isArray(parsed.identities)
-            ? parsed.identities.filter(isStoredIdentity)
-            : undefined;
-        return identities ? { mode, activeUserId, identities } : { mode, activeUserId };
-      }
-      return { mode: "auto" };
+      return settingsFrom(parse(readFileSync(path, "utf8")));
     } catch {
-      return { mode: "auto" };
+      return null;
     }
   };
 
   return {
     get(): AccountSettingsData {
-      return load();
+      const version = versionOf(path);
+      const signature = version === "missing" ? "missing" : (version?.signature ?? null);
+      if (signature === null || memo?.signature !== signature) {
+        const data: AccountSettingsData | null = version === "missing" ? { mode: "auto" } : read();
+        if (signature === null || data === null) {
+          memo = null;
+          return data ?? { mode: "auto" };
+        }
+        memo = { signature, data };
+      }
+      // A copy: no caller can change what the next get returns.
+      return structuredClone(memo.data);
     },
     set(data: AccountSettingsData): void {
       const dir = dirname(path);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const tmpPath = join(dir, `.tmp-${randomUUID()}`);
-      writeFileSync(tmpPath, JSON.stringify(data, null, 2), { mode: 0o600 });
+      const text = JSON.stringify(data, null, 2);
+      writeFileSync(tmpPath, text, { mode: 0o600 });
+      let written: bigint;
       try {
+        written = statSync(tmpPath, { bigint: true }).ino;
         renameSync(tmpPath, path);
       } catch (err) {
         try {
@@ -169,6 +212,14 @@ export const fileSettingsStore = (path: string): SettingsStore => {
         }
         throw err;
       }
+      // What was written, as a read would see it, without reading the file back. Another
+      // writer may hold a different lock (keychain vs file fallback), so the version counts
+      // only when its inode is still this write's; otherwise the next get reads the file.
+      const version = versionOf(path);
+      memo =
+        version !== null && version !== "missing" && version.ino === written
+          ? { signature: version.signature, data: settingsFrom(JSON.parse(text)) }
+          : null;
     },
   };
 };

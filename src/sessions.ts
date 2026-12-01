@@ -432,8 +432,12 @@ export interface RebuildOptions {
 }
 
 export interface SessionManager {
-  /** Opens (or returns the cached) session for `ref`. */
-  open: (ref: PrRef) => Promise<SessionEntry>;
+  /**
+   * Opens (or returns the cached) session for `ref`, built with `bound`: the deps of the
+   * identity the caller resolved for `ref`, once. Required by a manager with `stillBound`
+   * (the server's); a manager built without the server opens with its fixed deps.
+   */
+  open: (ref: PrRef, bound?: BoundDeps) => Promise<SessionEntry>;
   /**
    * Rebuilds `ref`'s session from scratch WITHOUT evicting the cached one
    * first: the new session is built entirely off to the side and only swaps
@@ -442,7 +446,7 @@ export interface SessionManager {
    * every other route, instead of stranding the PR behind a session that can
    * no longer be built. Invalidate-then-open would race that exact window.
    */
-  rebuild: (ref: PrRef, options?: RebuildOptions) => Promise<SessionEntry>;
+  rebuild: (ref: PrRef, options?: RebuildOptions & { bound?: BoundDeps }) => Promise<SessionEntry>;
   /** Drops the cached session so the next `open` rebuilds it from scratch. */
   invalidate: (ref: PrRef) => void;
   /**
@@ -503,7 +507,12 @@ export interface OpenFnOptions {
    * imports `src/storage.ts`, which imports this module.
    */
   deepen?: {
-    ensure: (dir: string, repo: string) => Promise<unknown>;
+    /** `github`: the client the job fetches through, the session's identity's. */
+    ensure: (
+      dir: string,
+      repo: string,
+      options?: { consented?: boolean; github?: GitHub },
+    ) => Promise<unknown>;
     /**
      * Whether that clone's job is in its finishing `--unshallow` — the one wait
      * a foreground fetch must not sit through unbounded (design §3.4.3, and
@@ -531,8 +540,6 @@ export interface OpenFnOptions {
   scopeDeps?: ScopeDeps;
   scope?: DisposerScope;
   reviewDeps?: review.ReviewDeps;
-  /** The identity a PR's session is built as: overrides the fixed deps above, per call. */
-  boundTo?: (ref: PrRef) => BoundDeps;
 }
 
 /** What a session's bound identity supplies to its build (spec §5). */
@@ -567,17 +574,16 @@ export const createOpenFn =
     scopeDeps: explicitScopeDeps,
     scope: explicitScope,
     reviewDeps: explicitReviewDeps,
-    boundTo,
   }: OpenFnOptions = {}) =>
   async (
     ref: PrRef,
     ledger: Ledger,
     previous?: Session,
     options?: RebuildOptions,
+    /** The identity the caller resolved for `ref`: overrides the fixed deps above. */
+    bound?: BoundDeps,
   ): Promise<Session> => {
     const repo = `${ref.owner}/${ref.repo}`;
-    // The bound identity's deps, else the fixed ones.
-    const bound = boundTo?.(ref);
     const github = bound?.github ?? explicitGithub;
     const viewedSync = bound?.viewedSync ?? explicitViewedSync;
     const baseChangeDeps = bound?.baseChangeDeps ?? explicitBaseChangeDeps;
@@ -754,7 +760,8 @@ export const createOpenFn =
       session.clone?.managed &&
       session.clone.history === "shallow"
     ) {
-      deepen.ensure(session.dir, repo).catch((error: unknown) => {
+      // Fetched as the identity the session was built for (spec §8.3).
+      deepen.ensure(session.dir, repo, gh ? { github: gh } : {}).catch((error: unknown) => {
         console.error(
           `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -770,6 +777,8 @@ interface ManagedEntry {
 
 interface OpenRecord {
   ref: PrRef;
+  /** The identity the session is built as; absent for a manager's fixed deps. */
+  bound?: BoundDeps;
   promise: Promise<ManagedEntry>;
   /** Set once `promise` resolves, for the synchronous invalidateViews. */
   managed?: ManagedEntry;
@@ -850,17 +859,35 @@ const scopeOf = (deps: review.ReviewDeps | undefined): DisposerScope => {
   return scope;
 };
 
+export interface SessionManagerOptions {
+  /**
+   * Whether `account` still serves `ref` (the server: its binding's account). Present, every
+   * open and rebuild names the identity it builds as; a caller whose identity no longer
+   * serves the PR is refused before it touches an entry, and a build that finishes after
+   * the binding moved installs nothing.
+   */
+  stillBound?: (ref: PrRef, account: Account) => boolean;
+  /**
+   * A current open drops `session`, another account's settled session of `ref`, before it
+   * builds: the server drops what that account kept for the PR (its viewer slice and the
+   * PR's per-PR controllers), as an explicit rebind does.
+   */
+  onSuperseded?: (ref: PrRef, session: Session) => void;
+}
+
 export const createSessionManager = (
   /**
    * `previous` is the session being replaced on a rebuild, so a build step
    * whose data survives a failed refetch (the last-review lookup) can carry
-   * the old answer over instead of dropping it.
+   * the old answer over instead of dropping it. `bound` is the identity the
+   * caller resolved, passed through to the build.
    */
   openFn: (
     ref: PrRef,
     ledger: Ledger,
     previous?: Session,
     options?: RebuildOptions,
+    bound?: BoundDeps,
   ) => Session | Promise<Session>,
   cache?: SessionCacheOps,
   /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
@@ -873,9 +900,22 @@ export const createSessionManager = (
     stillCurrent: () => boolean,
     refillChecks?: boolean,
   ) => void,
+  { stillBound, onSuperseded }: SessionManagerOptions = {},
 ): SessionManager => {
-  const depsOf = (ref: PrRef): review.ReviewDeps | undefined =>
-    typeof reviewDeps === "function" ? reviewDeps(ref) : reviewDeps;
+  /** The deps `ref` builds with: the caller's identity over the fixed deps. */
+  const depsOf = (ref: PrRef, bound?: BoundDeps): review.ReviewDeps | undefined => {
+    const fixed = typeof reviewDeps === "function" ? reviewDeps(ref) : reviewDeps;
+    return bound ? { ...fixed, ...bound } : fixed;
+  };
+  /**
+   * Throws AccountChangedError unless `bound`'s account still serves `ref`. A manager
+   * without `stillBound` (built without the server) has no binding to check.
+   */
+  const refuseUnbound = (ref: PrRef, bound: BoundDeps | undefined): void => {
+    if (!stillBound) return;
+    if (!bound) throw new Error(`an open of ${refKey(ref)} must name the identity it builds as`);
+    if (!stillBound(ref, bound.account)) throw new AccountChangedError("binding moved");
+  };
   // One commit-views cache per owner scope; fixed deps have one, checked here.
   const commitViewsFor = createWeakOwnerMemo((scope: DisposerScope): CommitViewsCache =>
     createPartitionedCache<Session, string, { views: CommitView[]; complete: boolean }>(
@@ -942,9 +982,12 @@ export const createSessionManager = (
         label: key,
       });
       if (!drained || !stillCurrent()) return;
+      // As the identity the serving session was built as.
+      const bound = entries.get(key)?.bound;
       await rebuild(ref, {
         pr: { ...session.pr, commits: drained, commitsEndCursor: undefined },
         keepSnapshotId: true,
+        ...(bound ? { bound } : {}),
       });
     } catch {
       // Rebuild failures leave the current session serving.
@@ -981,6 +1024,7 @@ export const createSessionManager = (
     reviewPayload?: ReviewPayload,
     reviewPayloadStale?: boolean,
     viewerStale?: boolean,
+    bound?: BoundDeps,
   ): ManagedEntry => {
     const managed = build(
       session,
@@ -991,7 +1035,11 @@ export const createSessionManager = (
     );
     const key = refKey(ref);
     const existing = entries.get(key);
-    if (existing && !existing.managed) existing.managed = managed;
+    // Adopted only by an open of the same account: one that took the slot as another
+    // identity (a rebind and back) is never handed this session.
+    if (existing && !existing.managed && existing.bound?.account === bound?.account) {
+      existing.managed = managed;
+    }
     // An open serves this entry from here on; a rebuild serves it only after
     // its swap, and starts the drains there.
     startDrains(ref, key, managed);
@@ -1000,8 +1048,8 @@ export const createSessionManager = (
   const acquire = (ref: PrRef): Promise<Ledger> =>
     owners.acquire(`${ref.owner}/${ref.repo}`, ref.number);
   /** Restores `ref`'s session from the disk cache, or builds it, on its acquired ledger. */
-  const openOn = async (ref: PrRef, ledger: Ledger): Promise<ManagedEntry> => {
-    const deps = depsOf(ref);
+  const openOn = async (ref: PrRef, ledger: Ledger, bound?: BoundDeps): Promise<ManagedEntry> => {
+    const deps = depsOf(ref, bound);
     const initialAccount = deps?.account ?? deps?.github?.account;
     await initialAccount?.ready;
     const startGen = initialAccount?.generation();
@@ -1047,6 +1095,8 @@ export const createSessionManager = (
           goneController.markGone(ref);
           throw new LocalCopyGoneError("merge-commits");
         }
+        // Installed only while its identity still serves the PR.
+        refuseUnbound(ref, bound);
         ledger.attach(session);
 
         const curState = session.account.state();
@@ -1079,10 +1129,12 @@ export const createSessionManager = (
       }
       // cached.outcome === "no-file": falls through to fresh build!
     }
-    const session = owned(await openFn(ref, ledger), ledger);
+    const session = owned(await openFn(ref, ledger, undefined, undefined, bound), ledger);
     if (deps) {
       session.deps = { ...deps, ...session.deps };
     }
+    // Installed only while its identity still serves the PR.
+    refuseUnbound(ref, bound);
     ledger.attach(session);
 
     const curState = session.account.state();
@@ -1109,6 +1161,8 @@ export const createSessionManager = (
         // Best-effort cache save
       }
     }
+    // The binding may have moved during the Viewed import or the save.
+    refuseUnbound(ref, bound);
     return buildEntry(
       ref,
       deps,
@@ -1116,6 +1170,7 @@ export const createSessionManager = (
       undefined,
       undefined,
       principalChanged ? true : undefined,
+      bound,
     );
   };
   /** Builds `ref`'s session aside on its ledger and swaps it in on success. */
@@ -1124,8 +1179,9 @@ export const createSessionManager = (
     key: string,
     ledger: Ledger,
     options?: RebuildOptions,
+    bound?: BoundDeps,
   ): Promise<SessionEntry> => {
-    const deps = depsOf(ref);
+    const deps = depsOf(ref, bound);
     const initialAccount = deps?.account ?? deps?.github?.account;
     await initialAccount?.ready;
     const startGen = initialAccount?.generation();
@@ -1133,15 +1189,22 @@ export const createSessionManager = (
     const startPrincipal =
       initialAccountState?.kind === "signed-in" ? initialAccountState.principal : null;
 
-    const previousAtStart = entries.get(key)?.managed?.entry.session;
+    /** The session serving now, when it is this build's account's: another's is never carried over. */
+    const servingOfThisAccount = (): Session | undefined => {
+      const record = entries.get(key);
+      return record?.bound?.account === bound?.account ? record?.managed?.entry.session : undefined;
+    };
+    const previousAtStart = servingOfThisAccount();
 
-    const session = owned(await openFn(ref, ledger, previousAtStart, options), ledger);
+    const session = owned(await openFn(ref, ledger, previousAtStart, options, bound), ledger);
     if (deps) {
       session.deps = { ...deps, ...session.deps };
     }
+    // A build whose identity no longer serves the PR touches no entry.
+    refuseUnbound(ref, bound);
     // The serving session can learn of a newer last review while this one
     // builds: the swap keeps it rather than reinstating the build's older read.
-    const serving = entries.get(key)?.managed?.entry.session;
+    const serving = servingOfThisAccount();
     if (options?.pr && serving !== previousAtStart) {
       return (entries.get(key)?.managed ?? build(session, commitViewsOf(deps))).entry;
     }
@@ -1181,6 +1244,7 @@ export const createSessionManager = (
         // Best-effort cache save
       }
     }
+    refuseUnbound(ref, bound);
     const managed = buildEntry(
       ref,
       deps,
@@ -1188,12 +1252,20 @@ export const createSessionManager = (
       undefined,
       undefined,
       accountChanged ? true : undefined,
+      bound,
     );
-    const record: OpenRecord = { ref, promise: Promise.resolve(managed), managed };
+    const record: OpenRecord = {
+      ref,
+      ...(bound ? { bound } : {}),
+      promise: Promise.resolve(managed),
+      managed,
+    };
     // The swap is a publish (spec §2.1): the new session and the revision
-    // move together, and the session it replaces is retired.
-    await ledger.publish({
+    // move together, and the session it replaces is retired. It swaps in only
+    // while the build's identity still serves the PR, checked with the install.
+    const swapped = await ledger.publish({
       ...(options?.pr && previousAtStart ? { expectCurrent: previousAtStart } : {}),
+      ...(stillBound && bound ? { stillCurrent: () => stillBound(ref, bound.account) } : {}),
       install: () => {
         const swapAccount = session.account ?? sessionAccount ?? initialAccount;
         const swapGen = swapAccount?.generation();
@@ -1213,6 +1285,7 @@ export const createSessionManager = (
         ledger.replace(session);
       },
     });
+    if (swapped.abandoned) throw new AccountChangedError("binding moved");
     startDrains(ref, key, managed);
     if (!managed.entry.viewerStale && !options?.pr) {
       if (session.sideReadsDeferred) {
@@ -1228,12 +1301,18 @@ export const createSessionManager = (
     return managed.entry;
   };
 
-  const rebuild = async (ref: PrRef, options?: RebuildOptions): Promise<SessionEntry> => {
+  const rebuild = async (
+    ref: PrRef,
+    options?: RebuildOptions & { bound?: BoundDeps },
+  ): Promise<SessionEntry> => {
+    const { bound, ...buildOptions } = options ?? {};
+    // A caller resolved before its PR's binding moved is refused before anything else.
+    refuseUnbound(ref, bound);
     const key = refKey(ref);
     const ledger = await acquire(ref);
     const end = ledger.admit();
     try {
-      const entry = await rebuildOn(ref, key, ledger, options);
+      const entry = await rebuildOn(ref, key, ledger, buildOptions, bound);
       goneController.clear(ref);
       return entry;
     } finally {
@@ -1245,27 +1324,44 @@ export const createSessionManager = (
     // Single-flight per ref: the record is registered before the (possibly
     // minutes-long) open starts, so concurrent opens of the same PR share one
     // clone/fetch. A failed open evicts its record, so the next try is fresh.
-    open: async (ref) => {
+    open: async (ref, bound) => {
+      // A caller resolved before its PR's binding moved is refused before anything else.
+      refuseUnbound(ref, bound);
       if (goneController.isGone(ref)) {
         throw new LocalCopyGoneError();
       }
       const key = refKey(ref);
       const existing = entries.get(key);
-      if (existing) return existing.promise.then(({ entry }) => entry);
+      if (existing) {
+        if (existing.bound?.account === bound?.account) {
+          return existing.promise.then(({ entry }) => entry);
+        }
+        // Another account's entry, met by a current caller: a settled one is dropped; one
+        // still opening is left to finish, and its install is refused.
+        if (existing.managed) {
+          onSuperseded?.(ref, existing.managed.entry.session);
+          evict(ref);
+        }
+      }
       const record: OpenRecord = {
         ref,
+        ...(bound ? { bound } : {}),
         promise: Promise.resolve()
           .then(async () => {
             const ledger = await acquire(ref);
             // The PR is in use while it builds: never picked to make room.
             const end = ledger.admit();
             try {
-              return await openOn(ref, ledger);
+              return await openOn(ref, ledger, bound);
             } finally {
               end();
             }
           })
-          .then((managed) => (record.managed = managed)),
+          .then((managed) => {
+            // The install: refused once its identity no longer serves the PR.
+            refuseUnbound(ref, bound);
+            return (record.managed = managed);
+          }),
       };
       entries.set(key, record);
       record.promise.catch(() => {

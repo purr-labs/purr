@@ -1,4 +1,6 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { prApiPath } from "@purr/api-types";
+import { previousGithubData } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -13,7 +15,6 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { fetchedScopeQuery } from "../lib/scope.ts";
 import { SupersededAnswer, adopts } from "../lib/adoption.ts";
 import { adoptMode, modeGen } from "../lib/whitespaceMode.ts";
@@ -67,7 +68,7 @@ export const fetchRangeView = async (
   if (query === null) return null;
   const gen = modeGen();
   const sid = snapshotId ?? getPinned(ref) ?? "unbound";
-  const view = await snapshotApi<RangeViewPayload>(ref, `${prPath(ref)}/range?${query}`, sid);
+  const view = await snapshotApi<RangeViewPayload>(ref, `${prApiPath(ref)}/range?${query}`, sid);
   adoptMode(view.mode, gen);
   return view;
 };
@@ -77,6 +78,7 @@ export const rangeViewQuery = (
   snapshotId: string,
   scope: string,
   ws: WhitespaceMode = "shown",
+  revision?: string | null,
 ): QueryDef<RangeViewPayload, DefaultError, ReturnType<typeof rangeViewKey>> => {
   registerRequestedRangeScope(ref, scope);
   return defineQuery({
@@ -84,7 +86,7 @@ export const rangeViewQuery = (
     account: "github",
     route: "GET range",
     snapshotId,
-    queryKey: rangeViewKey(ref, snapshotId, scope, ws),
+    queryKey: rangeViewKey(ref, snapshotId, scope, ws, revision),
     // This answer carries an ordered owner-ledger stamp.
     refetchInterval: (query) => reviewReadInterval(ref, query),
     structuralSharing: shareReviewAnswer,
@@ -123,7 +125,7 @@ export const rangeViewFailed = (ref: PrRefPayload, scope: string): boolean => {
 
 export const useRangeViewFailed = (ref: PrRefPayload | null, scope: string | null): boolean => {
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(ref);
   const session = useQuery(
     {
       ...sessionQuery(ref ?? { owner: "", repo: "", number: 0 }),

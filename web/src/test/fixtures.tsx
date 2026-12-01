@@ -5,6 +5,7 @@ import { render, type RenderResult } from "@testing-library/react";
 import { LucideProvider } from "lucide-react";
 import { expect, vi } from "vitest";
 import { queryClient } from "../queryClient.ts";
+import { PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import type {
   AuthPayload,
   CheckAnnotationsPayload,
@@ -790,6 +791,7 @@ const initialUi = (): Partial<UiState> => ({
   occurrence: null,
   searchPrefill: null,
   sessionsMenuOpen: false,
+  identityMenuOpenFor: null,
   sinceNotice: null,
   searchMode: "diff",
   searchCtx: 3,
@@ -832,6 +834,7 @@ const initialUi = (): Partial<UiState> => ({
   // (or the card's T1/T2/T3 tiers) seeds `identities` explicitly, exactly like
   // it seeds a session.
   identities: {},
+  tabActing: {},
   tabGroups: [],
   dismissedBranches: [],
   collapsedStackKeys: [],
@@ -1116,9 +1119,11 @@ export const renderWithData = (
   );
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>
-      <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
-        {children}
-      </LucideProvider>
+      <PrRevisionProvider>
+        <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
+          {children}
+        </LucideProvider>
+      </PrRevisionProvider>
     </QueryClientProvider>
   );
   return render(ui, { wrapper });

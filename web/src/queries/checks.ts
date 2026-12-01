@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -8,12 +9,12 @@ import {
 } from "@tanstack/react-query";
 import type { PrChecksPayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import { checksDisabledKey, checksKey } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
 import { STATUS_POLL_INTERVAL_MS } from "./status.ts";
-import { previousGithubData, useAccountRevision } from "./account.ts";
+import { previousGithubData } from "./account.ts";
+import { useActivePrRevision } from "./acting.ts";
 import { useChecksProjection } from "./checksMutations.ts";
 
 const emptyRef: PrRefPayload = { owner: "", repo: "", number: 0 };
@@ -41,7 +42,7 @@ export const checksQuery = (
       }
       return STATUS_POLL_INTERVAL_MS;
     },
-    queryFn: ({ signal }) => api<PrChecksPayload>(`${prPath(ref)}/checks`, { signal }),
+    queryFn: ({ signal }) => api<PrChecksPayload>(`${prApiPath(ref)}/checks`, { signal }),
   });
 
 const checksDisabledQueryOptions = {
@@ -54,13 +55,13 @@ const checksDisabledQueryOptions = {
 export const useChecks = (): UseQueryResult<PrChecksPayload> => {
   const pr = useRoutedPr();
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const account = useActivePrRevision(pr);
   const options = useMemo(() => {
     if (!pr) return checksDisabledQueryOptions;
     const query = checksQuery(pr);
     return {
       ...query,
-      enabled: pr !== null,
+      enabled: account !== undefined,
       placeholderData: () => previousGithubData<PrChecksPayload>(client, query.queryKey),
     };
   }, [pr, client, account]);

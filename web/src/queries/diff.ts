@@ -17,12 +17,11 @@ import type {
   RangeViewPayload,
   SessionPayload,
 } from "@purr/api-types";
-import { MAX_DIFF_BULK_PATHS } from "@purr/api-types";
-import { DiscardedResponseError, getAccountRevision, isOwnerChanged } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
+import { MAX_DIFF_BULK_PATHS, prApiPath } from "@purr/api-types";
+import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { SupersededAnswer } from "../lib/adoption.ts";
 import { queryClient } from "../queryClient.ts";
-import { getClientEpoch } from "./clientEpoch.ts";
+import { captureAccountFence } from "./clientEpoch.ts";
 import { effectiveContext, useUi } from "../store.ts";
 import { filesInScope } from "../lib/files.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
@@ -72,7 +71,7 @@ export const diffUrl = (
   if (path !== null) params.set("path", path);
   if (scope !== "head") params.set("commit", scope);
   if (hideWhitespace) params.set("ws", "hide");
-  return `${prPath(pr)}/diff?${params}`;
+  return `${prApiPath(pr)}/diff?${params}`;
 };
 
 export const diffQuery = (
@@ -161,7 +160,7 @@ export const diffShapeQuery = (
       const params = new URLSearchParams();
       if (scope !== "head") params.set("commit", scope);
       if (hideWhitespace) params.set("ws", "hide");
-      return snapshotApi<DiffShapePayload>(pr, `${prPath(pr)}/shape?${params}`, snapshotId);
+      return snapshotApi<DiffShapePayload>(pr, `${prApiPath(pr)}/shape?${params}`, snapshotId);
     },
   });
 
@@ -180,7 +179,7 @@ export const bulkDiffQuery = (
     queryKey: bulkDiffKey(pr, snapshotId, scope, context, hideWhitespace),
     retry: diffRetry,
     queryFn: (): Promise<DiffBulkPayload> =>
-      snapshotApi<DiffBulkPayload>(pr, `${prPath(pr)}/diff/bulk`, snapshotId, {
+      snapshotApi<DiffBulkPayload>(pr, `${prApiPath(pr)}/diff/bulk`, snapshotId, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -237,20 +236,24 @@ export const diffBulkQuery = (
     staleTime: 0,
     retry: false,
     queryFn: async ({ client, signal }): Promise<readonly string[]> => {
-      const epoch = getClientEpoch();
-      const account = getAccountRevision();
-      const answer = await snapshotApi<DiffBulkPayload>(pr, `${prPath(pr)}/diff/bulk`, snapshotId, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          paths,
-          context,
-          ...(hideWhitespace ? { ws: "hide" } : {}),
-          ...(scope === "head" ? {} : { commit: scope }),
-        }),
-        signal,
-      });
-      if (epoch !== getClientEpoch() || account !== getAccountRevision()) return [];
+      const current = captureAccountFence(prKey(pr));
+      const answer = await snapshotApi<DiffBulkPayload>(
+        pr,
+        `${prApiPath(pr)}/diff/bulk`,
+        snapshotId,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            paths,
+            context,
+            ...(hideWhitespace ? { ws: "hide" } : {}),
+            ...(scope === "head" ? {} : { commit: scope }),
+          }),
+          signal,
+        },
+      );
+      if (!current()) return [];
       for (const [index, path] of paths.entries()) {
         const key = diffKey(pr, snapshotId, scope, path, context, hideWhitespace);
         const state = client.getQueryState(key);

@@ -38,14 +38,21 @@ import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { runExclusive, updateBranchKey } from "../lib/inflight.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
 import { queryClient as appQueryClient } from "../queryClient.ts";
+import { actingKey, installPrScope } from "../queries/acting.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
 import { Toolbar } from "./Toolbar.tsx";
+import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
 import { iconText } from "../test/iconText.ts";
-const acting = vi.hoisted(() => ({ login: null as string | null }));
+const acting = vi.hoisted(() => ({
+  login: null as string | null,
+  /** When set, the login each PR's tab acts as, by PR number: what a caption must ask by its PR. */
+  byPr: null as Record<number, string> | null,
+}));
 vi.mock("../queries/auth.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../queries/auth.ts")>()),
-  useActingLogin: () => acting.login,
+  useActingLogin: (pr?: { number: number } | null) =>
+    acting.byPr === null ? acting.login : pr ? (acting.byPr[pr.number] ?? null) : null,
 }));
 
 /** Focus opens the shared tooltip primitive instantly (no hover-intent
@@ -792,7 +799,9 @@ describe("Toolbar — court chip held until the review payload loads (F4)", () =
 
     render(
       <QueryClientProvider client={client}>
-        <Toolbar />
+        <PrRevisionProvider>
+          <Toolbar />
+        </PrRevisionProvider>
       </QueryClientProvider>,
     );
     openDetails();
@@ -828,7 +837,9 @@ describe("headMoved toast", () => {
 
     render(
       <QueryClientProvider client={client}>
-        <Toolbar />
+        <PrRevisionProvider>
+          <Toolbar />
+        </PrRevisionProvider>
       </QueryClientProvider>,
     );
 
@@ -855,7 +866,9 @@ describe("headMoved toast", () => {
 
     render(
       <QueryClientProvider client={client}>
-        <Toolbar />
+        <PrRevisionProvider>
+          <Toolbar />
+        </PrRevisionProvider>
       </QueryClientProvider>,
     );
     expect(useUi.getState().toast?.message).toBe("New commits on this PR — refresh");
@@ -897,7 +910,9 @@ describe("headMoved toast", () => {
 
     render(
       <QueryClientProvider client={client}>
-        <Toolbar />
+        <PrRevisionProvider>
+          <Toolbar />
+        </PrRevisionProvider>
       </QueryClientProvider>,
     );
 
@@ -923,7 +938,9 @@ describe("headMoved toast", () => {
 
     render(
       <QueryClientProvider client={client}>
-        <Toolbar />
+        <PrRevisionProvider>
+          <Toolbar />
+        </PrRevisionProvider>
       </QueryClientProvider>,
     );
 
@@ -1095,7 +1112,9 @@ describe("Toolbar loading state", () => {
     client.setQueryData(connectivityKey, onlineConnectivity);
     render(
       <QueryClientProvider client={client}>
-        <Toolbar />
+        <PrRevisionProvider>
+          <Toolbar />
+        </PrRevisionProvider>
       </QueryClientProvider>,
     );
     expect(screen.getByText("#—")).toBeTruthy();
@@ -1320,7 +1339,9 @@ describe("Toolbar in Browse mode", () => {
     const client = new QueryClient();
     render(
       <QueryClientProvider client={client}>
-        <Toolbar />
+        <PrRevisionProvider>
+          <Toolbar />
+        </PrRevisionProvider>
       </QueryClientProvider>,
     );
     expect(screen.queryByRole("heading", { name: "Browse" })).toBeNull();
@@ -1725,6 +1746,15 @@ describe("Toolbar acting identity", () => {
   });
   afterEach(() => {
     acting.login = null;
+    acting.byPr = null;
+  });
+
+  it("Submit review as names the PR's identity", () => {
+    acting.byPr = { [fixtureRef.number]: "work", [fixtureRef.number + 1]: "home" };
+    resetUi({ pr: fixtureRef });
+    renderWithData(<Toolbar />);
+    const button = screen.getByRole("button", { name: "Review as @work" });
+    expect(tooltipTextOf(button)).toContain("Submit review as @work");
   });
 
   it("names the identity on the Review button, with the full login in a tooltip", () => {
@@ -1739,5 +1769,30 @@ describe("Toolbar acting identity", () => {
     renderWithData(<Toolbar />);
     expect(screen.getByRole("button", { name: "Review" })).toBeTruthy();
     expect(screen.queryByText(/as @/)).toBeNull();
+  });
+
+  it("with one identity the toolbar shows no identity chip", () => {
+    const uninstall = installPrScope();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const singleActing = {
+      userId: "u-octo",
+      login: "octocat",
+      revision: "rev-1",
+      previousRevision: null,
+      notice: null,
+      choices: [],
+    };
+    try {
+      client.setQueryData(actingKey(fixtureRef), singleActing);
+      appQueryClient.setQueryData(actingKey(fixtureRef), singleActing);
+      const { container } = renderWithData(<Toolbar />, { client });
+      expect(container.querySelector("[data-identity-chip]")).toBeNull();
+      expect(container.querySelector("[data-identity-sep]")).toBeNull();
+    } finally {
+      uninstall();
+      appQueryClient.clear();
+    }
   });
 });

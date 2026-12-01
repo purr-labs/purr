@@ -21,7 +21,7 @@ import {
   isLocalThread,
   threadAnchorLine,
 } from "../lib/threads.ts";
-import { saveDraft, toast } from "../store.ts";
+import { saveDraft, toast, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
@@ -346,6 +346,7 @@ export const ThreadActions = ({
   showOutdatedNavigation = true,
   showJumpToDiff = false,
 }: ThreadActionsProps): ReactNode => {
+  const pr = useUi((state) => state.pr);
   const local = isLocalThread(thread);
   const sendingReply = useInflight(replyKey(thread.id));
   const resolving = useInflight(resolveKey(thread.id));
@@ -476,7 +477,7 @@ export const ThreadActions = ({
           </Tooltip>
         )
       )}
-      {!local && <ActingAs />}
+      {!local && <ActingAs pr={pr} />}
     </div>
   );
 };

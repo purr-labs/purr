@@ -2,9 +2,10 @@
 // the client (§4.5 of the async-merge spec), for every op the client sees: the
 // HTTP response, the `merge-operation` SSE event and the merge box read alike.
 
-import type { MergeOperationView, PrRefPayload } from "@purr/api-types";
+import { prApiPath, type MergeOperationView } from "@purr/api-types";
 
 import { send } from "../api.ts";
+import { parsePrRefKey } from "./prRef.ts";
 import { browsePrefix, checksKey, mergeBoxKey, mergeOperationsKey, reviewKey } from "../queries.ts";
 import { toast } from "../store.ts";
 import { queryClient } from "../queryClient.ts";
@@ -20,17 +21,11 @@ export interface SettleDeps {
   ack: (op: MergeOperationView) => Promise<void>;
 }
 
-/** `owner/repo#n` back into the client's PR ref. */
-const refOf = (prKey: string): PrRefPayload | null => {
-  const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(prKey);
-  return match ? { owner: match[1]!, repo: match[2]!, number: Number(match[3]) } : null;
-};
-
 /** Dismisses a settled operation at the revision this window saw (async-merge spec §3.6). */
 export const acknowledgeMergeOperation = async (op: MergeOperationView): Promise<void> => {
-  const ref = refOf(op.prKey);
+  const ref = parsePrRefKey(op.prKey);
   if (ref === null) return;
-  await send("POST", `/api/pr/${ref.owner}/${ref.repo}/${ref.number}/merge/ack`, {
+  await send("POST", `${prApiPath(ref)}/merge/ack`, {
     opId: op.opId,
     revision: op.revision,
   });
@@ -38,7 +33,7 @@ export const acknowledgeMergeOperation = async (op: MergeOperationView): Promise
 
 const defaultDeps = (): SettleDeps => ({
   invalidate: (prKey) => {
-    const ref = refOf(prKey);
+    const ref = parsePrRefKey(prKey);
     if (ref === null) return;
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(ref) });
     void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
@@ -47,14 +42,14 @@ const defaultDeps = (): SettleDeps => ({
     void queryClient.invalidateQueries({ queryKey: browsePrefix });
   },
   invalidateBox: (prKey) => {
-    const ref = refOf(prKey);
+    const ref = parsePrRefKey(prKey);
     if (ref !== null) {
       void queryClient.invalidateQueries({ queryKey: mergeBoxKey(ref) });
       void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
     }
   },
   toast: (op) => {
-    const ref = refOf(op.prKey);
+    const ref = parsePrRefKey(op.prKey);
     if (ref === null) return;
     if (op.state === "merged") {
       toast(

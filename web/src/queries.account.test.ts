@@ -324,14 +324,17 @@ describe("queries account revision protocol", () => {
       expect(queryClient.getQueryData(rDef.queryKey)).toBeUndefined();
 
       // 4. Next GitHub-writing POST carries B AND the server accepts it (assert response status):
-      const attachmentRes = await send<AttachmentPayload>("POST", "/api/attachments", {
-        repo: "octo/widgets",
-        name: "shot.png",
-        contentType: "image/png",
-        data: "aGVsbG8=",
-      });
+      const attachmentRes = await send<AttachmentPayload>(
+        "POST",
+        "/api/pr/octo/widgets/1/attachments",
+        {
+          name: "shot.png",
+          contentType: "image/png",
+          data: "aGVsbG8=",
+        },
+      );
 
-      const attachmentCall = fetchCalls.find((c) => c.url.includes("/api/attachments"));
+      const attachmentCall = fetchCalls.find((c) => c.url.includes("/attachments"));
       expect(attachmentCall).toBeDefined();
       expect(attachmentCall?.headers["X-Purr-Account"]).toBe(revB);
       expect(attachmentCall?.status).toBe(200);

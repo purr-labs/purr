@@ -56,6 +56,19 @@ const labelCellClass = css({
   color: "text.muted",
 });
 
+const chipTriggerClass = css({
+  display: "inline-flex",
+  padding: "0",
+  border: "none",
+  borderRadius: "full",
+  background: "transparent",
+  color: "inherit",
+  font: "[inherit]",
+  "&:disabled": {
+    opacity: "0.55",
+  },
+});
+
 const surfaceBandStyles = {
   bg: css({
     background: "bg",
@@ -176,6 +189,31 @@ export function UiGallery(): ReactNode {
                 </Chip>
                 <Kbd>{shortcutText("global.finder")}</Kbd>
                 <Kbd variant="subtle">{shortcutText("editor.submit")}</Kbd>
+              </HStack>
+              <HStack gap="2">
+                <button
+                  type="button"
+                  className={chipTriggerClass}
+                  data-gallery-chip="interactive-rest"
+                >
+                  <Chip interactive>octocat</Chip>
+                </button>
+                <button
+                  type="button"
+                  className={chipTriggerClass}
+                  data-popup-open=""
+                  data-gallery-chip="interactive-open"
+                >
+                  <Chip interactive>octocat (open)</Chip>
+                </button>
+                <button
+                  type="button"
+                  disabled
+                  className={chipTriggerClass}
+                  data-gallery-chip="interactive-disabled"
+                >
+                  <Chip interactive>disabled</Chip>
+                </button>
               </HStack>
             </Stack>
           </div>

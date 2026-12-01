@@ -1,15 +1,15 @@
 import type { DefaultError, QueryClient, QueryKey } from "@tanstack/react-query";
 import type { HighlightBulkPayload, HighlightPayload, PrRefPayload } from "@purr/api-types";
-import { MAX_HIGHLIGHT_BULK_SIDES } from "@purr/api-types";
-import { api, getAccountRevision } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
+import { MAX_HIGHLIGHT_BULK_SIDES, prApiPath } from "@purr/api-types";
+import { api } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
-import { getClientEpoch } from "./clientEpoch.ts";
+import { captureAccountFence } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
   highlightBulkKey,
   highlightDisabledKey,
   highlightKey,
+  prKey,
   repoHighlightBulkKey,
   repoHighlightKey,
 } from "./keys.ts";
@@ -35,7 +35,7 @@ export const fetchHighlight = (
   signal?: AbortSignal,
   priority?: HighlightRequestPriority,
 ): Promise<HighlightPayload> =>
-  api<HighlightPayload>(`${prPath(pr)}/highlight?${highlightParams(rev, path, priority)}`, {
+  api<HighlightPayload>(`${prApiPath(pr)}/highlight?${highlightParams(rev, path, priority)}`, {
     signal,
   });
 
@@ -58,15 +58,17 @@ const runHighlightBulkQuery = async ({
   url,
   sides,
   itemKey,
+  pr,
 }: {
   client: QueryClient;
   signal: AbortSignal;
   url: string;
   sides: readonly { blob: string; rev: string; path: string }[];
   itemKey: (blob: string, rev: string, path: string) => QueryKey;
+  /** The PR the batch is read for, whose reset fences it; undefined for a repo batch. */
+  pr: PrRefPayload | undefined;
 }): Promise<readonly string[]> => {
-  const epoch = getClientEpoch();
-  const account = getAccountRevision();
+  const current = captureAccountFence(pr === undefined ? undefined : prKey(pr));
   const batch = await api<HighlightBulkPayload>(url, {
     method: "POST",
     body: JSON.stringify({
@@ -74,7 +76,7 @@ const runHighlightBulkQuery = async ({
     }),
     signal,
   });
-  if (epoch !== getClientEpoch() || account !== getAccountRevision()) return [];
+  if (!current()) return [];
   for (const [index, side] of sides.entries()) {
     const payload = batch.sides[index] ?? {
       blob: side.blob,
@@ -138,7 +140,8 @@ export const highlightBulkQuery = (
       runHighlightBulkQuery({
         client,
         signal,
-        url: `${prPath(pr)}/highlight/bulk`,
+        url: `${prApiPath(pr)}/highlight/bulk`,
+        pr,
         sides,
         itemKey: (blob, rev, path) => highlightKey(pr, blob, rev, path),
       }),
@@ -160,6 +163,7 @@ export const repoHighlightBulkQuery = (
         client,
         signal,
         url: `${repoPath(owner, repo)}/highlight/bulk`,
+        pr: undefined,
         sides,
         itemKey: (blob, rev, path) => repoHighlightKey(owner, repo, blob, rev, path),
       }),

@@ -55,8 +55,10 @@ import {
   symbolsKey,
 } from "../queries.ts";
 import { symbolsQuery } from "../queries/symbols.ts";
+import { actingKey, installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
-import { GUIDE_CARDS, RELEASES, visibleReleases } from "../lib/discovery.ts";
+import { DISCOVERY_HINTS, GUIDE_CARDS, RELEASES, visibleReleases } from "../lib/discovery.ts";
+import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
 import { openExclusiveModal, openHelpTab, prTabKey, setActivePanelPath, useUi } from "../store.ts";
 import { App } from "../App.tsx";
@@ -1510,6 +1512,96 @@ describe("Help Guide, Shortcuts, and What's new tabs", () => {
         expect(useUi.getState().selectorInitialQuery).toBe("> ");
         act(() => openHelpTab("whats-new"));
       }
+    }
+  });
+
+  it("the chip hint is shown once", async () => {
+    resetUiState();
+    const uninstall = installPrScope();
+    let appClient!: QueryClient;
+    const single = {
+      userId: "u-octo",
+      login: "octocat",
+      revision: "rev-octo",
+      previousRevision: null,
+      notice: null,
+      choices: [],
+    };
+    const two = {
+      ...single,
+      choices: [{ userId: "u-hubot", login: "hubot" }],
+    };
+
+    try {
+      await bootApp(undefined, (client) => {
+        if (client !== queryClient) appClient = client;
+        client.setQueryData(actingKey(fixtureRef), single);
+      });
+
+      // With one identity, no chip hint appears.
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+
+      // Once choices first appear, the chip hint renders.
+      act(() => {
+        appClient.setQueryData(actingKey(fixtureRef), two);
+        queryClient.setQueryData(actingKey(fixtureRef), two);
+      });
+      const hint = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('[data-discovery-hint="tab-identity"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(hint.textContent).toContain(DISCOVERY_HINTS["tab-identity"].title);
+      expect(hint.textContent).toContain(DISCOVERY_HINTS["tab-identity"].body);
+
+      // Dismissing hides it and persists the dismissal; it never reappears.
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss identity chip tip" }));
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+      expect(useUi.getState().dismissedHints).toContain("tab-identity");
+      expect(readGlobal().dismissedHints).toContain("tab-identity");
+
+      // Choices re-appearing after a transition do not show the hint a second time.
+      act(() => {
+        appClient.setQueryData(actingKey(fixtureRef), single);
+        appClient.setQueryData(actingKey(fixtureRef), two);
+      });
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+
+      // Resetting hints brings it back. Opening the chip menu leaves it be:
+      // its banner sits above the diff, so taking it away would move the diff.
+      act(() => {
+        useUi.setState({ dismissedHints: [] });
+      });
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "This tab acts as @octocat" }));
+      await screen.findByRole("menu");
+      expect(useUi.getState().dismissedHints).not.toContain("tab-identity");
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).not.toBeNull();
+
+      // Closing the menu retires the hint for good, and the banner on screen
+      // stays put until the next mount.
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+        expect(useUi.getState().dismissedHints).toContain("tab-identity");
+      });
+      expect(readGlobal().dismissedHints).toContain("tab-identity");
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).not.toBeNull();
+
+      // The next mount (another tab, here none and back) shows no hint.
+      act(() => {
+        useUi.setState({ pr: null });
+      });
+      act(() => {
+        useUi.setState({ pr: fixtureRef });
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "This tab acts as @octocat" })).toBeTruthy();
+      });
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+    } finally {
+      uninstall();
+      queryClient.clear();
     }
   });
 });

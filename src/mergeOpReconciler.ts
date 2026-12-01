@@ -8,6 +8,7 @@
 
 import type { MergeLayerOutcome, MergeOperationView } from "@purr/api-types";
 
+import { AccountChangedError } from "./account/account.ts";
 import { RepositoryMovedError, type AsyncMergeResponse, type PrTarget } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import {
@@ -26,24 +27,30 @@ import {
   type MergeOpFiles,
   type MergeOpObservation,
   type MergeOpStore,
+  type MergeStarter,
 } from "./mergeOps.ts";
 
 export interface MergeOpReconcilerDeps {
   store: MergeOpStore;
   /** The PRs this process currently shows (the poller's watched set). */
   watched: () => { owner: string; repo: string; number: number }[];
-  /** Reads one merge's result; `prKey` names the PR whose identity reads it. */
+  /**
+   * Reads one merge's result: as `startedBy` while that identity is stored, else as the
+   * identity `prKey`'s PR is bound to (a merge from an older build names no starter).
+   */
   getResult: (
     prKey: string,
     target: PrTarget,
     uuid: string,
     timeoutMs: number,
-  ) => Promise<AsyncMergeResponse>;
-  /** Reads a merge set's layers; `prKey` names the PR whose identity reads them. */
+    startedBy?: MergeStarter,
+  ) => Promise<MergeResultRead>;
+  /** Reads a merge set's layers, as `getResult` chooses its identity. */
   refreshLayers: (
     prKey: string,
     nodeIds: string[],
     timeoutMs: number,
+    startedBy?: MergeStarter,
   ) => Promise<MergeLayerOutcome[]>;
   publish: (view: MergeOperationView) => void;
   account: CacheAccount;
@@ -53,6 +60,13 @@ export interface MergeOpReconcilerDeps {
   pollTickMs: number;
   log?: (message: string) => void;
 }
+
+/**
+ * One merge's result as read. `notByStarter`: another identity read it while the merge's
+ * starter is still stored (its context is not live and signed in now), so a not-found says
+ * only that this identity cannot see the merge.
+ */
+export type MergeResultRead = AsyncMergeResponse & { notByStarter?: boolean };
 
 export interface MergeOpReconciler {
   start: () => void;
@@ -173,7 +187,12 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       pullRequestId: entry.nodeId,
     };
     try {
-      const response = await deps.getResult(prKey, target, uuid, timeoutMs);
+      const response = await deps.getResult(prKey, target, uuid, timeoutMs, files.claim.startedBy);
+      if (response.httpStatus === 404 && response.notByStarter === true) {
+        // Pending, never lost, until the starter reads it or is removed.
+        if (currency.check()) lastPolledAt.set(opId, now());
+        return;
+      }
       if (response.httpStatus === 404) {
         candidate = { kind: "error", error: "not_found", observedAt };
       } else if (response.status === null) {
@@ -191,6 +210,9 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
         };
       }
     } catch (err) {
+      // The reading identity changed mid-read (its fence): nothing was observed, and the
+      // next run asks again. Not a transport failure.
+      if (err instanceof AccountChangedError) return;
       if (err instanceof RepositoryMovedError) {
         candidate = { kind: "error", error: "not_found", observedAt };
       } else {
@@ -240,6 +262,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
         prKey,
         files.claim.mergeSet.map((layer) => layer.nodeId),
         timeoutMs,
+        files.claim.startedBy,
       );
       if (!currency.check()) return;
       // Every layer of the merge set or nothing: a layer GitHub no longer shows
@@ -251,8 +274,8 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
         return;
       }
       await deps.store.writeLayers(prKey, opId, { layers, refreshedAt });
-    } catch {
-      if (!currency.check()) return;
+    } catch (error) {
+      if (!currency.check() || error instanceof AccountChangedError) return;
       await deps.store.writeLayers(prKey, opId, { error: "transport", refreshedAt });
     }
   };

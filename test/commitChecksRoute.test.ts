@@ -4,7 +4,7 @@ import http from "node:http";
 import type { CommitChecksPayload } from "@purr/api-types";
 import { validCommitChecks, attachCommitChecks, type Session } from "../src/review.ts";
 import { pollerOf, sessionsOf } from "../src/server.ts";
-import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, startPrServer, boundOf } from "./helpers/prServer.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 void test("GET commit-checks answers each commit's rollup; assigning session.commitChecks updates route without advancing ledger.revision", async (t) => {
@@ -109,7 +109,7 @@ void test("commitChecks from G1 are not served after a switch to G2", async (t) 
   assert.equal(body1.checks[c1].overall, "success");
 
   // Switch account to Bob (generation advances to G2)
-  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
+  await gh.account.replaceUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -291,7 +291,7 @@ void test("poller refills commitChecks across generation change or when untagged
   assert.equal(rollupsCalls, 0, "poller must not fetch settled checks for current generation");
 
   // Switch account: generation changes from G1 to G2
-  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.replaceUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -399,7 +399,7 @@ void test("checks are fetched again after generation invalidation via pollNow", 
   ]);
   session.commitChecksGeneration = gh.account.generation();
 
-  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.replaceUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -959,7 +959,7 @@ void test("commitChecks background paging: a session replaced mid-job keeps the 
   const oldSession = sessions.peek(server.ref)!;
   // The rebuild must not wait on the held last-review or Viewed reads.
   const rebuilt = await Promise.race([
-    sessions.rebuild(server.ref),
+    sessions.rebuild(server.ref, { bound: boundOf(server.server, server.ref) }),
     new Promise<never>((_, reject) =>
       setTimeout(
         () => reject(new Error("rebuild waited on last-review or viewed-states query")),

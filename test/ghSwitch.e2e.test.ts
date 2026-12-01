@@ -165,8 +165,9 @@ void test("an identity switch mid-session, seen by a normal web GET: switches to
   assert.equal(diskOutbox.entries.length, 1);
   assert.equal(diskOutbox.entries[0]?.owner?.login, "user1");
 
-  // Step 3: purr switches to user2's gh account (a gh auth switch alone changes nothing, spec §6)
-  await account.switchUser("token_B", { id: "U_user2", login: "user2" });
+  // Step 3: purr's one identity is replaced by user2's gh account (a gh auth switch alone
+  // changes nothing, spec §6); with user1 still stored, the open tab would stay user1's.
+  await account.replaceUser("token_B", { id: "U_user2", login: "user2" });
   account.advance(65_000);
 
   gh.respondAlways(
@@ -445,8 +446,9 @@ void test("an identity switch mid-session, seen by a poller tick: switches token
   });
   assert.equal(queueRes.status, 200);
 
-  // Step 3: purr switches to user2's gh account (a gh auth switch alone changes nothing, spec §6)
-  await account.switchUser("token_B", { id: "U_user2", login: "user2" });
+  // Step 3: purr's one identity is replaced by user2's gh account (a gh auth switch alone
+  // changes nothing, spec §6); with user1 still stored, the open tab would stay user1's.
+  await account.replaceUser("token_B", { id: "U_user2", login: "user2" });
   account.advance(65_000);
 
   // Poller status response for PR

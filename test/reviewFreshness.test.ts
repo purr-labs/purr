@@ -8,7 +8,7 @@ import { openFixture, type FakeGh } from "./helpers/mergeRouteFixture.ts";
 import { sessionsOf, pollerOf, statusBaseline } from "../src/server.ts";
 import { createPoller } from "../src/poller.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
+import { initRepo, commitFile, startPrServer, boundOf } from "./helpers/prServer.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 const mockReviewQueries = (gh: FakeGh, login = "smoke", reviewNodes: any[] = []) => {
@@ -539,10 +539,12 @@ void test("cached restore does not wait for a slow Viewed import", async (t) => 
   );
   t.after(() => gate.release());
   let settled = false;
-  const restoring = sameSessions.open(serverSame.ref).then((v) => {
-    settled = true;
-    return v;
-  });
+  const restoring = sameSessions
+    .open(serverSame.ref, boundOf(serverSame.server, serverSame.ref))
+    .then((v) => {
+      settled = true;
+      return v;
+    });
   await gate.reached();
   await new Promise((r) => setTimeout(r, 50));
   const waitedForNetwork = !settled;
@@ -593,7 +595,10 @@ void test("cached restore does not wait for a slow Viewed import", async (t) => 
     }),
   );
   t.after(() => gateAcct.release());
-  const acctEntry = await acctSessions.open(serverAcct.ref);
+  const acctEntry = await acctSessions.open(
+    serverAcct.ref,
+    boundOf(serverAcct.server, serverAcct.ref),
+  );
   await gateAcct.reached();
   // Switch account while Viewed import is in flight
   await ghAcct.account.switchUser("token_alice_2", { id: "U_alice2", login: "alice2" });
@@ -640,7 +645,7 @@ void test("cached restore does not wait for a slow Viewed import", async (t) => 
   });
   serverBob.answerOpen();
   const bobSessions = sessionsOf(serverBob.server)!;
-  const bobEntry = await bobSessions.open(serverBob.ref);
+  const bobEntry = await bobSessions.open(serverBob.ref, boundOf(serverBob.server, serverBob.ref));
   assert.equal(bobEntry.viewerStale, true, "mismatched restore is viewerStale");
   assert.equal(
     bobEntry.session.state.marks.length,
@@ -676,7 +681,7 @@ void test("rebuild swaps before the Viewed import completes", async (t) => {
   });
   server.answerOpen();
   const sessions = sessionsOf(server.server)!;
-  await sessions.open(server.ref);
+  await sessions.open(server.ref, boundOf(server.server, server.ref));
   server.answerOpen();
   const gate = gh.respondWhenGated(
     "viewerViewedState",
@@ -690,10 +695,12 @@ void test("rebuild swaps before the Viewed import completes", async (t) => {
   );
   t.after(() => gate.release());
   let settled = false;
-  const rebuilding = sessions.rebuild(server.ref).then((entry) => {
-    settled = true;
-    return entry;
-  });
+  const rebuilding = sessions
+    .rebuild(server.ref, { bound: boundOf(server.server, server.ref) })
+    .then((entry) => {
+      settled = true;
+      return entry;
+    });
   await gate.reached();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(settled, true, "rebuild must not wait for Viewed");
@@ -716,7 +723,7 @@ void test("rebuild returns while last review and commit checks reads are held", 
   });
   server.answerOpen();
   const sessions = sessionsOf(server.server)!;
-  await sessions.open(server.ref);
+  await sessions.open(server.ref, boundOf(server.server, server.ref));
   server.answerOpen();
   const reviewGate = gh.respondWhenGated(
     "viewer{login}",
@@ -742,10 +749,12 @@ void test("rebuild returns while last review and commit checks reads are held", 
     checksGate.release();
   });
   let settled = false;
-  const rebuilding = sessions.rebuild(server.ref).then((entry) => {
-    settled = true;
-    return entry;
-  });
+  const rebuilding = sessions
+    .rebuild(server.ref, { bound: boundOf(server.server, server.ref) })
+    .then((entry) => {
+      settled = true;
+      return entry;
+    });
   await Promise.all([reviewGate.reached(), checksGate.reached()]);
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(settled, true);
@@ -776,7 +785,7 @@ void test("a lagging post-swap review cannot replace the newer carried review", 
   });
   server.answerOpen();
   const sessions = sessionsOf(server.server)!;
-  const original = await sessions.open(server.ref);
+  const original = await sessions.open(server.ref, boundOf(server.server, server.ref));
   assert.equal(original.session.lastReview?.submittedAt, "2026-09-03T12:00:00Z");
   server.answerOpen();
   const gate = gh.respondWhenGated(
@@ -807,7 +816,7 @@ void test("a lagging post-swap review cannot replace the newer carried review", 
     }),
   );
   t.after(() => gate.release());
-  const rebuilt = await sessions.rebuild(server.ref);
+  const rebuilt = await sessions.rebuild(server.ref, { bound: boundOf(server.server, server.ref) });
   await gate.reached();
   const knownCommit = "d".repeat(40);
   rebuilt.session.reviewCommits = [headOid, knownCommit];
@@ -852,7 +861,9 @@ void test("a lagging post-swap review cannot replace the newer carried review", 
     }),
   );
   t.after(() => noneGate.release());
-  const rebuiltAgain = await sessions.rebuild(server.ref);
+  const rebuiltAgain = await sessions.rebuild(server.ref, {
+    bound: boundOf(server.server, server.ref),
+  });
   await noneGate.reached();
   noneGate.release();
   await gh.idle();
@@ -878,7 +889,7 @@ void test("a rebuild after an account generation change awaits the last-review l
   });
   server.answerOpen();
   const sessions = sessionsOf(server.server)!;
-  await sessions.open(server.ref);
+  await sessions.open(server.ref, boundOf(server.server, server.ref));
   // A generation change is a change of user (a same-user rotation keeps the generation, spec §6).
   await gh.account.switchUser("new-token", { id: "U_bob", login: "bob" });
   server.answerOpen();
@@ -899,10 +910,12 @@ void test("a rebuild after an account generation change awaits the last-review l
   );
   t.after(() => gate.release());
   let settled = false;
-  const rebuilding = sessions.rebuild(server.ref).then((entry) => {
-    settled = true;
-    return entry;
-  });
+  const rebuilding = sessions
+    .rebuild(server.ref, { bound: boundOf(server.server, server.ref) })
+    .then((entry) => {
+      settled = true;
+      return entry;
+    });
   await gate.reached();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(settled, false);
@@ -925,7 +938,7 @@ void test("a checks refill is discarded when another rebuild replaces its sessio
   });
   server.answerOpen();
   const sessions = sessionsOf(server.server)!;
-  await sessions.open(server.ref);
+  await sessions.open(server.ref, boundOf(server.server, server.ref));
   server.answerOpen();
   const gate = gh.respondWhenGated(
     "commits(first:100,after:$endCursor)",
@@ -940,11 +953,11 @@ void test("a checks refill is discarded when another rebuild replaces its sessio
     }),
   );
   t.after(() => gate.release());
-  const first = await sessions.rebuild(server.ref);
+  const first = await sessions.rebuild(server.ref, { bound: boundOf(server.server, server.ref) });
   await gate.reached();
   const before = first.session.commitChecks;
   server.answerOpen();
-  const second = await sessions.rebuild(server.ref);
+  const second = await sessions.rebuild(server.ref, { bound: boundOf(server.server, server.ref) });
   assert.notEqual(second.session, first.session);
   gate.release();
   await gh.idle();
@@ -967,7 +980,7 @@ void test("a late last-review lookup cannot update a replaced session", async (t
   });
   server.answerOpen();
   const sessions = sessionsOf(server.server)!;
-  await sessions.open(server.ref);
+  await sessions.open(server.ref, boundOf(server.server, server.ref));
   server.answerOpen();
   const gate = gh.respondWhenGated(
     "viewer{login}",
@@ -995,10 +1008,10 @@ void test("a late last-review lookup cannot update a replaced session", async (t
     }),
   );
   t.after(() => gate.release());
-  const first = await sessions.rebuild(server.ref);
+  const first = await sessions.rebuild(server.ref, { bound: boundOf(server.server, server.ref) });
   await gate.reached();
   server.answerOpen();
-  const second = await sessions.rebuild(server.ref);
+  const second = await sessions.rebuild(server.ref, { bound: boundOf(server.server, server.ref) });
   gate.release();
   await gh.idle();
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1021,7 +1034,7 @@ void test("a status poll leaves a user-owned complete clone untouched", async (t
   });
   server.answerOpen();
   const sessions = sessionsOf(server.server)!;
-  const entry = await sessions.open(server.ref);
+  const entry = await sessions.open(server.ref, boundOf(server.server, server.ref));
   assert.equal(entry.session.clone?.history, "full");
   const writer = join(tmpDir(t, "purr-prefetch-writer-"), "writer");
   const origin = execFileSync("git", ["-C", repoDir, "remote", "get-url", "origin"], {

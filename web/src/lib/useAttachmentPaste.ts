@@ -135,7 +135,6 @@ export const useAttachmentPaste = (
       const node = textareaRef.current;
       if (!node || files.length === 0) return;
       const activePr = useUi.getState().pr;
-      const targetRepo = activePr ? `${activePr.owner}/${activePr.repo}` : undefined;
       for (const file of files) {
         const rejection = attachmentRejection(file);
         if (rejection) {
@@ -161,7 +160,7 @@ export const useAttachmentPaste = (
             // Serialized through a shared queue: a 20-file drop would
             // otherwise base64 20 files on the main thread at once and fire 20
             // concurrent POSTs (each spawning gh child processes).
-            const url = await enqueueUpload(() => uploadAttachment(file, targetRepo));
+            const url = await enqueueUpload(() => uploadAttachment(file, activePr));
             settle(placeholder, attachmentMarkdown(name, url, file.type));
           } catch (error) {
             // Failure removes the placeholder: leaving `![Uploading …]()` in

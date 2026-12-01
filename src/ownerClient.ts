@@ -3,7 +3,7 @@
 // port, and while the TUI shows the PR it leases it there, as a window does.
 
 import { request } from "node:http";
-import type { ReviewedBulkResult } from "@purr/api-types";
+import { prApiPath, type ReviewedBulkResult } from "@purr/api-types";
 import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { OwnedElsewhereError, type OwnerInfo } from "./prOwners.ts";
 
@@ -96,7 +96,7 @@ export const ownerClient = async (owner: OwnerInfo | null, ref: OwnerRef): Promi
   if (boot.status !== 200 || (owner.instance !== undefined && bootId !== owner.instance)) {
     throw new OwnedElsewhereError({ ...owner, port: null });
   }
-  const prPath = `/api/pr/${ref.owner}/${ref.repo}/${ref.number}`;
+  const prPath = prApiPath(ref);
   const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
   return {
     setReviewed: async (commit, paths, reviewed, expectedHead) => {

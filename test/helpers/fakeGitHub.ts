@@ -112,6 +112,7 @@ export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): Fa
     respondWhenGated: engine.respondWhenGated,
     idle: engine.idle,
     reset: engine.reset,
+    rejectToken: engine.rejectToken,
     requests: engine.requests,
     httpTransport: engine.httpTransport,
     fakeAccount: engine.fakeAccount,

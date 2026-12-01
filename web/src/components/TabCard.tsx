@@ -7,6 +7,7 @@ import { visuallyHidden } from "styled-system/patterns";
 import type { LastSeenMark } from "../lib/activity.ts";
 import { stackChipLabel } from "../lib/stackLayers.ts";
 import { buildTabCard, truncateBranchHead } from "../lib/tabCard.ts";
+import { usePrRevisions } from "../queries/acting.ts";
 import { checksQuery } from "../queries/checks.ts";
 import { useChecksProjection } from "../queries/checksMutations.ts";
 import { useReviewProjection } from "../queries/reviewMutations.ts";
@@ -170,11 +171,18 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
   // primitive mounts `content` only while open, so these only run while the
   // card is on screen; there is no fetch here of any kind, not even the cheap
   // non-`gh` `checks` route (a hover must never be what starts a clone).
-  const sessionQueryOpts = useMemo(() => ({ ...sessionQuery(tab), enabled: false }), [tab]);
+  // Keyed by the tab's own revision, re-keyed when it changes; read from the
+  // cache only, so a hover never asks the server for a tab's identity either.
+  const tabs = useMemo(() => [tab], [tab]);
+  const revision = usePrRevisions(tabs);
+  const sessionQueryOpts = useMemo(
+    () => ({ ...sessionQuery(tab), enabled: false }),
+    [tab, revision],
+  );
   const sessionRead = useQuery(sessionQueryOpts);
-  const reviewQueryOpts = useMemo(() => ({ ...reviewQuery(tab), enabled: false }), [tab]);
+  const reviewQueryOpts = useMemo(() => ({ ...reviewQuery(tab), enabled: false }), [tab, revision]);
   const reviewRead = useQuery(reviewQueryOpts);
-  const checksQueryOpts = useMemo(() => ({ ...checksQuery(tab), enabled: false }), [tab]);
+  const checksQueryOpts = useMemo(() => ({ ...checksQuery(tab), enabled: false }), [tab, revision]);
   const checksRead = useQuery(checksQueryOpts);
   const review = useReviewProjection(tab, reviewRead.data);
   const checks = useChecksProjection(tab, checksRead.data);

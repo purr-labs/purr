@@ -1,4 +1,4 @@
-import { getAccountRevision } from "../api.ts";
+import { getAccountRevision, revisionOfPr } from "../api.ts";
 // Key accessors and matchers for TanStack Query keys.
 // Hierarchical shapes: ["pr", prKey, area, ...], ["repo", owner, repo, area, ...], ["global", area, ...]
 // See docs/superpowers/specs/2026-10-20-cache-discipline-design.md §6.6
@@ -95,6 +95,7 @@ export interface BrowseParams {
 }
 
 export type KeyArea =
+  | "acting"
   | "session"
   | "review"
   | "notes"
@@ -150,6 +151,7 @@ export type KeyArea =
   | "patch";
 
 const TAG_TO_AREA: Record<string, KeyArea> = {
+  acting: "acting",
   session: "session",
   review: "review",
   notes: "notes",
@@ -516,8 +518,30 @@ export type AccountKeySegment = "account" | `account:${string}`;
 export const accountSegment = (rev: string | null = getAccountRevision()): AccountKeySegment =>
   rev === null ? "account" : `account:${rev}`;
 
+/** The PR a `["pr", pr, …]` key names; null for a global, repo or no-PR (`"none"`) key. */
+export const prOfKey = (key: readonly unknown[]): string | null =>
+  key[0] === "pr" && typeof key[1] === "string" && key[1] !== "none" ? key[1] : null;
+
+/**
+ * The revision a key's account segment names: the PR's own for a PR-scoped
+ * key (its tab may act as another identity than the active one), the global
+ * revision otherwise. With one identity the two are the same string.
+ */
+export const revisionOfKey = (key: readonly unknown[]): string | null => {
+  const pr = prOfKey(key);
+  return pr === null ? getAccountRevision() : revisionOfPr(pr);
+};
+
+/**
+ * A key the caller names a PR's revision for, as a PR hook has read it
+ * (`useActivePrRevision`): the key is built under it, with no lookup of the
+ * PR's acting answer. Undefined (not read, or not known yet) looks it up.
+ */
+type KnownRevision = string | null | undefined;
+
 /** Keep account identity in every viewer or GitHub query key. */
-const accountKey = <T extends readonly unknown[]>(key: T) => [...key, accountSegment()] as const;
+const accountKey = <T extends readonly unknown[]>(key: T, revision?: KnownRevision) =>
+  [...key, accountSegment(revision === undefined ? revisionOfKey(key) : revision)] as const;
 export const accountOfKey = (key: readonly unknown[]): string | null | undefined => {
   const marker = key.at(-1);
   if (marker === "account") return null;
@@ -533,13 +557,13 @@ export const accountOfKey = (key: readonly unknown[]): string | null | undefined
 export const prPrefix = (ref: PrRefPayload | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref)] as const;
 
-export const sessionKey = (ref: PrRefPayload | string) =>
-  accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "session"] as const);
+export const sessionKey = (ref: PrRefPayload | string, revision?: KnownRevision) =>
+  accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "session"] as const, revision);
 export const sessionPrefix = (ref: PrRefPayload | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "session"] as const;
 
-export const reviewKey = (ref: PrRefPayload | string) =>
-  accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "review"] as const);
+export const reviewKey = (ref: PrRefPayload | string, revision?: KnownRevision) =>
+  accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "review"] as const, revision);
 export const reviewPrefix = (ref: PrRefPayload | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "review"] as const;
 
@@ -728,15 +752,19 @@ export const rangeViewKey = (
   snapshotId: string,
   scope: string,
   ws: WhitespaceMode = "shown",
+  revision?: KnownRevision,
 ) =>
-  accountKey([
-    "pr",
-    typeof ref === "string" ? ref : prKey(ref),
-    "range",
-    snapshotId,
-    scope,
-    ws ?? "shown",
-  ] as const);
+  accountKey(
+    [
+      "pr",
+      typeof ref === "string" ? ref : prKey(ref),
+      "range",
+      snapshotId,
+      scope,
+      ws ?? "shown",
+    ] as const,
+    revision,
+  );
 
 export const rangeViewsKey = (ref: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -921,7 +949,7 @@ export const diffBulkKeyPaths = (
     queryKey[6] !== context ||
     queryKey[7] !== hideWhitespace ||
     !Array.isArray(queryKey[8]) ||
-    accountOfKey(queryKey) !== getAccountRevision()
+    accountOfKey(queryKey) !== revisionOfKey(queryKey)
   )
     return null;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- diffBulkKey stores readonly string[] at index 8
@@ -1505,8 +1533,15 @@ export const rabbitHolePrefix = (ref: PrRefPayload | string, snapshotId?: string
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "rabbit-hole", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "rabbit-hole"] as const);
 
-export const mentionableKey = (ref: PrRefPayload | string, query: string) =>
-  accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "mentionable", query] as const);
+export const mentionableKey = (
+  ref: PrRefPayload | string,
+  query: string,
+  revision?: KnownRevision,
+) =>
+  accountKey(
+    ["pr", typeof ref === "string" ? ref : prKey(ref), "mentionable", query] as const,
+    revision,
+  );
 export const mentionablePrefix = (ref: PrRefPayload | string) =>
   ["pr", typeof ref === "string" ? ref : prKey(ref), "mentionable"] as const;
 

@@ -13,7 +13,12 @@ import type { ShortcutId } from "./shortcuts.ts";
 
 /* ----------------------------------------------------------- contextual hints */
 
-export const DISCOVERY_HINT_IDS = ["commit-stepping", "inbox-queue", "rebase-carryover"] as const;
+export const DISCOVERY_HINT_IDS = [
+  "commit-stepping",
+  "inbox-queue",
+  "rebase-carryover",
+  "tab-identity",
+] as const;
 
 export type DiscoveryHintId = (typeof DISCOVERY_HINT_IDS)[number];
 
@@ -45,6 +50,12 @@ export const DISCOVERY_HINTS: Readonly<Record<DiscoveryHintId, DiscoveryHintSpec
     title: "Review carried across rewrite",
     body: "Unchanged lines stayed reviewed after the push; jump to any changed items in All changes.",
     shortcutIds: ["pr.nextUnreviewed"],
+  },
+  "tab-identity": {
+    id: "tab-identity",
+    title: "Switch this tab's identity",
+    body: "Click the GitHub chip in the toolbar to view or review this PR as another identity.",
+    shortcutIds: [],
   },
 };
 
@@ -113,6 +124,19 @@ export const shouldShowRebaseCarryOverHint = ({
     summary.reviewed > 0
   );
 };
+
+export interface TabIdentityHintInput {
+  readonly hasChoices: boolean;
+  readonly dismissedHints: readonly DiscoveryHintId[];
+  readonly showDiscoveryHints?: boolean;
+}
+
+export const shouldShowTabIdentityHint = ({
+  hasChoices,
+  dismissedHints,
+  showDiscoveryHints = true,
+}: TabIdentityHintInput): boolean =>
+  showDiscoveryHints && hasChoices && !dismissedHints.includes("tab-identity");
 
 /* ------------------------------------------------------------------ Help tabs */
 

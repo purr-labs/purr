@@ -23,6 +23,7 @@ import type {
   ScopeBaselineChangedEvent,
   LastReviewChangedEvent,
   MergeOperationEvent,
+  PrActingEvent,
   SnapshotChangedEvent,
   WhitespaceModeChangedEvent,
 } from "@purr/api-types";
@@ -43,6 +44,7 @@ export type PurrEventPayloadMap = {
   "review-changed": ReviewChangedEvent;
   "status-changed": StatusChangedEvent;
   "snapshot-changed": SnapshotChangedEvent;
+  "pr-acting": PrActingEvent;
 };
 
 export interface EventConnection {
@@ -224,6 +226,10 @@ export class EventBroker {
 
   publishSnapshotChanged(event: SnapshotChangedEvent): void {
     this.broadcast("snapshot-changed", event);
+  }
+
+  publishPrActing(event: PrActingEvent): void {
+    this.broadcast("pr-acting", event);
   }
 
   close(): void {

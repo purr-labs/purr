@@ -15,7 +15,8 @@ export interface HookSchedulerDeps {
 
 export interface HookScheduler {
   schedule: (ref: PrRef, key: string, hadDiff: boolean, currency: CurrencyCheck) => void;
-  clear: () => void;
+  /** Drops the hook controllers of the PRs `owns` selects (by ref key); absent, of every PR. */
+  clear: (owns?: (key: string) => boolean) => void;
 }
 
 export const createHookScheduler = (deps: HookSchedulerDeps): HookScheduler => {
@@ -82,8 +83,8 @@ export const createHookScheduler = (deps: HookSchedulerDeps): HookScheduler => {
         void runHookLoop(ref, key, controller);
       }
     },
-    clear: () => {
-      hookControllers.clear();
+    clear: (owns = () => true) => {
+      for (const key of hookControllers.keys()) if (owns(key)) hookControllers.delete(key);
     },
   };
 };

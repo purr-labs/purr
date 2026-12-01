@@ -1413,7 +1413,7 @@ export const MergeBox = (): ReactNode => {
                     </Button>
                     <span className={splitClasses.target}>{view.targetLine}</span>
                     {view.stackMergeNumbers !== null && <span>{view.stackMergeNumbers}</span>}
-                    <ActingAs />
+                    <ActingAs pr={pr} />
                     {/* Confirm is the LAST button in the box (§4.6). */}
                     <button
                       type="button"

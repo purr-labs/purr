@@ -15,7 +15,9 @@ export function observeMutationQuery<T>(
   let closed = false;
   let trackedMutation: Mutation<any, any, any, any> | undefined;
   const key = prKey(ref);
-  const epoch = getClientEpoch();
+  // The PR's own reset epoch: a global account change does not close a
+  // mutation of a PR another identity serves.
+  const epoch = getClientEpoch(key);
   const original =
     client.getQueryCache().find({ queryKey: def.queryKey, exact: true }) ??
     (def.meta?.account === "github"
@@ -58,11 +60,11 @@ export function observeMutationQuery<T>(
     : undefined;
   return {
     get closed() {
-      if (!closed && getClientEpoch() !== epoch) close();
+      if (!closed && getClientEpoch(key) !== epoch) close();
       return closed;
     },
     canPublish: () => {
-      if (!closed && getClientEpoch() !== epoch) close();
+      if (!closed && getClientEpoch(key) !== epoch) close();
       return !closed && !removed;
     },
     dispose() {

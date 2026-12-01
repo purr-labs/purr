@@ -45,6 +45,8 @@ export interface CommitExtras {
 export interface ObservationStoreDeps {
   pollerController: CurrencyController;
   account?: Account;
+  /** The account serving a PR: its principal is who an observation's own reviews are. */
+  principalAccountOf?: (ref: PrRef) => Account | null | undefined;
   now: () => number;
   isMutating: (key: string) => boolean;
   getBaseline: (key: string) => PrStatus | undefined;
@@ -88,7 +90,8 @@ export interface ObservationStore {
   activity: (ref: PrRef) => PrActivityPayload;
   eventBaseline: (key: string) => EventBaseline | undefined;
   isReleasedAsOwn: (status: PrStatus) => boolean;
-  clearAccountState: () => void;
+  /** Forgets the account-scoped records of the PRs `owns` selects (by ref key); absent, of every PR. */
+  clearAccountState: (owns?: (key: string) => boolean) => void;
   clearEventsAndBaseline: (key: string) => void;
 }
 
@@ -115,7 +118,8 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
   const beginObservation = (ref: PrRef): ObservationHandle => {
     const nextSeq = nextChecksRevision(ref);
     const currency = captureCurrency(deps.pollerController, acct);
-    const curState = acct?.state();
+    const serving = deps.principalAccountOf ? deps.principalAccountOf(ref) : acct;
+    const curState = serving?.state();
     const principal =
       curState?.kind === "signed-in"
         ? { host: curState.principal.host, login: curState.principal.login }
@@ -695,16 +699,21 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
       }
       return false;
     },
-    clearAccountState: () => {
-      statusRecords.clear();
-      identityRecords.clear();
-      queueRecords.clear();
-      eventBaselines.clear();
-      eventsByPr.clear();
-      for (const entries of heldTransitionsByPr.values()) {
-        for (const entry of entries) clearTimeout(entry.timer);
+    clearAccountState: (owns = () => true) => {
+      for (const records of [
+        statusRecords,
+        identityRecords,
+        queueRecords,
+        eventBaselines,
+        eventsByPr,
+      ]) {
+        for (const key of records.keys()) if (owns(key)) records.delete(key);
       }
-      heldTransitionsByPr.clear();
+      for (const [key, entries] of heldTransitionsByPr) {
+        if (!owns(key)) continue;
+        for (const entry of entries) clearTimeout(entry.timer);
+        heldTransitionsByPr.delete(key);
+      }
     },
     clearEventsAndBaseline: (key: string) => {
       eventBaselines.delete(key);

@@ -6,11 +6,13 @@ import { EMPTY_VISITS } from "./lib/visitList.ts";
 import { resetUi } from "./test/fixtures.tsx";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
 import {
+  flushUiState,
   persistPr,
   readGlobal,
   readPr,
   readSession,
   resetUiState,
+  setUiStateTransport,
   type GlobalUiState,
 } from "./lib/uiState.ts";
 import {
@@ -41,6 +43,7 @@ import {
   setFileSort,
   setGroupByDirectory,
   setSessionsMenuOpen,
+  setTabActing,
   showLanding,
   toggleConversation,
   toggleExclusiveModal,
@@ -283,6 +286,83 @@ const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
 
 /** The strip's tabs, as a plain array to compare against. */
 const refs = (): PrRefPayload[] => [...useUi.getState().tabs];
+
+// The identity each tab is served as (PR 4a): remembered so a restored tab
+// names it on its first acting request.
+describe("tabActing — the identity each tab is served as", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [], stash: {} }));
+
+  it("tabActing is pruned with tabs", () => {
+    openTab(prA);
+    openTab(prB);
+    setTabActing(prTabKey(prA), "u-work");
+    setTabActing(prTabKey(prB), "u-home");
+    expect(readSession().tabActing).toEqual({
+      [prTabKey(prA)]: "u-work",
+      [prTabKey(prB)]: "u-home",
+    });
+
+    closeTab(prB);
+    expect(readSession().tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
+    expect(useUi.getState().tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
+
+    closeTab(prA);
+    expect(readSession().tabActing).toEqual({});
+  });
+
+  it("a PR with no tab is remembered in memory but never persisted", async () => {
+    const written: Record<string, unknown>[] = [];
+    setUiStateTransport(async (path, body) => {
+      if (path === "/api/ui-state/session") written.push(JSON.parse(body));
+      return new Response("{}");
+    });
+    openTab(prA);
+    setTabActing(prTabKey(prA), "u-work");
+    setTabActing(prTabKey(prB), "u-home");
+    await flushUiState();
+    expect(useUi.getState().tabActing[prTabKey(prB)]).toBe("u-home");
+    // What the file gets, not just what a validated read keeps.
+    expect(written.at(-1)?.tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
+    expect(readSession().tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
+    // Opened later, the tab is persisted with it.
+    openTab(prB);
+    expect(readSession().tabActing).toEqual({
+      [prTabKey(prA)]: "u-work",
+      [prTabKey(prB)]: "u-home",
+    });
+  });
+
+  it("an unchanged identity is the same state, and null forgets it", () => {
+    openTab(prA);
+    setTabActing(prTabKey(prA), "u-work");
+    const before = useUi.getState();
+    setTabActing(prTabKey(prA), "u-work");
+    expect(useUi.getState()).toBe(before);
+    setTabActing(prTabKey(prA), null);
+    expect(useUi.getState().tabActing).toEqual({});
+    expect(readSession().tabActing).toEqual({});
+  });
+
+  it("restores the remembered identity of each restored tab at boot", async () => {
+    vi.resetModules();
+    const uiState = await import("./lib/uiState.ts");
+    uiState.persistSession({
+      tabs: [prA, prB],
+      tabActing: { [prTabKey(prA)]: "u-work" },
+    });
+    const fresh = await import("./store.ts");
+    expect(fresh.useUi.getState().tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
+  });
+
+  it("a strip restored from a file without tabActing remembers no identity", async () => {
+    vi.resetModules();
+    const uiState = await import("./lib/uiState.ts");
+    uiState.persistSession({ tabs: [prA, prB] });
+    const fresh = await import("./store.ts");
+    expect(fresh.useUi.getState().tabs).toEqual([prA, prB]);
+    expect(fresh.useUi.getState().tabActing).toEqual({});
+  });
+});
 
 describe("moveTab — reordering the strip", () => {
   beforeEach(() => resetUi({ pr: null, tabs: [], stash: {} }));

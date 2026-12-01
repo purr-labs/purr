@@ -19,7 +19,7 @@ import {
   validateAttachment,
 } from "../src/attachments.ts";
 import {
-  asAttachmentBody,
+  asAttachmentFileBody,
   isAllowedAssetRedirect,
   OFFLINE_MESSAGE,
   setAssetProxyTimeoutForTests,
@@ -167,19 +167,53 @@ void test("sanitizeAttachmentName matches the contract the client mirrors", () =
   assert.equal(sanitizeAttachmentName("x".repeat(400)).length, 128);
 });
 
-void test("asAttachmentBody requires every field and an owner/name repo", () => {
-  const good = { repo: "octo/widgets", name: "a.png", contentType: "image/png", data: "AAA=" };
-  assert.deepEqual(asAttachmentBody(good), good);
-  assert.throws(() => asAttachmentBody("nope"), /expected an object body/);
-  assert.throws(() => asAttachmentBody({ ...good, repo: 7 }), /repo must be a string/);
-  assert.throws(() => asAttachmentBody({ ...good, repo: "widgets" }), /repo must be owner\/name/);
-  assert.throws(() => asAttachmentBody({ ...good, repo: "a/b/c" }), /repo must be owner\/name/);
-  // Segment rules match PR paths: `..` and leading-`-` must never reach gh argv.
-  assert.throws(() => asAttachmentBody({ ...good, repo: "../x" }), /repo must be owner\/name/);
-  assert.throws(() => asAttachmentBody({ ...good, repo: "octo/-rf" }), /repo must be owner\/name/);
-  assert.throws(() => asAttachmentBody({ ...good, name: 1 }), /name must be a string/);
-  assert.throws(() => asAttachmentBody({ ...good, contentType: null }), /contentType must be/);
-  assert.throws(() => asAttachmentBody({ ...good, data: undefined }), /data must be a string/);
+void test("asAttachmentFileBody requires every field of the file", () => {
+  const good = { name: "a.png", contentType: "image/png", data: "AAA=" };
+  assert.deepEqual(asAttachmentFileBody(good), good);
+  assert.throws(() => asAttachmentFileBody("nope"), /expected an object body/);
+  assert.throws(() => asAttachmentFileBody({ ...good, name: 1 }), /name must be a string/);
+  assert.throws(() => asAttachmentFileBody({ ...good, contentType: null }), /contentType must be/);
+  assert.throws(() => asAttachmentFileBody({ ...good, data: undefined }), /data must be a string/);
+});
+
+// The upload's repo is the PR's own, from its path: a repo segment PR paths refuse (`..`, a
+// leading `-`) never reaches gh argv, and there is no global upload route to name another repo.
+void test("an attachment goes to its PR's path; the global upload route is gone", async (t) => {
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  t.after(resetConnectivity);
+  resetConnectivity();
+  withSavedSession(t);
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const callsBefore = gh.requests().length;
+  const global = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({
+      repo: "octo/widgets",
+      name: "shot.png",
+      contentType: "image/png",
+      data: PNG.toString("base64"),
+    }),
+  });
+  assert.equal(global.status, 404);
+  const dotted = await fetch(
+    `http://127.0.0.1:${String(address.port)}/api/pr/octo/-rf/7/attachments`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ name: "a.png", contentType: "image/png", data: "AAA=" }),
+    },
+  );
+  assert.notEqual(dotted.status, 200);
+  assert.equal(gh.requests().length, callsBefore);
 });
 
 void test("uploadUserAttachmentAsync posts the bytes over HTTP uploads and returns the asset URL", async (t) => {
@@ -251,6 +285,9 @@ const withSavedSession = (t: TestContext): void => {
   store.save("octo/widgets", 7, { collapsed: [], notes: [], marks: [], acks: [] });
 };
 
+/** The saved session's PR's upload path (`withSavedSession`). */
+const PR_UPLOAD = "/api/pr/octo/widgets/7/attachments";
+
 void test("the attachments route refuses to upload while offline, before calling gh", async (t) => {
   const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   t.after(resetConnectivity);
@@ -270,11 +307,10 @@ void test("the attachments route refuses to upload while offline, before calling
   assert.ok(address && typeof address !== "string");
   const callsBefore = gh.requests().length;
 
-  const response = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
+  const response = await fetch(`http://127.0.0.1:${String(address.port)}${PR_UPLOAD}`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({
-      repo: "octo/widgets",
       name: "shot.png",
       contentType: "image/png",
       data: PNG.toString("base64"),
@@ -290,11 +326,10 @@ void test("the attachments route refuses to upload while offline, before calling
   // 400 BEFORE 503: an over-cap or wrong-type file is invalid whether or not
   // the network is up, and answering "you're offline" sends the user chasing
   // the wrong problem. Still offline for both of these.
-  const oversize = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
+  const oversize = await fetch(`http://127.0.0.1:${String(address.port)}${PR_UPLOAD}`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({
-      repo: "octo/widgets",
       name: "big.png",
       contentType: "image/png",
       data: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 0x41).toString("base64"),
@@ -305,11 +340,10 @@ void test("the attachments route refuses to upload while offline, before calling
   const oversizeBody = (await oversize.json()) as { error?: string };
   assert.match(oversizeBody.error ?? "", /too large/);
 
-  const badType = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
+  const badType = await fetch(`http://127.0.0.1:${String(address.port)}${PR_UPLOAD}`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({
-      repo: "octo/widgets",
       name: "x.html",
       contentType: "text/html",
       data: PNG.toString("base64"),
@@ -481,16 +515,18 @@ void test("the attachments route 400s for a repo purr is not reviewing, before c
   assert.ok(address && typeof address !== "string");
   const callsBefore = gh.requests().length;
 
-  const response = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
-    body: JSON.stringify({
-      repo: "someone/else",
-      name: "shot.png",
-      contentType: "image/png",
-      data: PNG.toString("base64"),
-    }),
-  });
+  const response = await fetch(
+    `http://127.0.0.1:${String(address.port)}/api/pr/someone/else/7/attachments`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({
+        name: "shot.png",
+        contentType: "image/png",
+        data: PNG.toString("base64"),
+      }),
+    },
+  );
   assert.equal(response.status, 400);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const payload = (await response.json()) as { error?: string };

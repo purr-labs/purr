@@ -48,9 +48,36 @@ const fingerprints = fs.existsSync(fingerprintsFile)
   ? fileFingerprintStore(fingerprintsFile)
   : undefined;
 
+// Multi-identity smoke scenarios only (`.smoke/run.sh` writes the file when a
+// fixture names `identities`): gh holds one token per stored identity, and a
+// null token is an identity gh has no credential for (signed out). Without
+// the file the server is built exactly as before: one identity, octocat.
+const identitiesFile = path.join(resolvedDir, "identities.json");
+const smokeIdentities: { login: string; token: string | null }[] | null = fs.existsSync(
+  identitiesFile,
+)
+  ? JSON.parse(fs.readFileSync(identitiesFile, "utf8"))
+  : null;
+
 const context = createGitHubContext({
   host: "github.com",
-  readGhToken: async () => "smoke_token_octocat",
+  readGhToken: smokeIdentities
+    ? async (_host, ghAccount) =>
+        smokeIdentities.find(
+          (identity) => identity.login === (ghAccount ?? smokeIdentities[0]?.login),
+        )?.token ?? null
+    : async () => "smoke_token_octocat",
+  ...(smokeIdentities
+    ? {
+        listGhAccounts: async () => ({
+          accounts: smokeIdentities
+            .filter((identity) => identity.token !== null)
+            .map((identity, index) => ({ name: identity.login, active: index === 0 })),
+          supported: true,
+          installed: true,
+        }),
+      }
+    : {}),
   fetch: createFakeFetch(resolvedDir),
   ...(fingerprints ? { fingerprints } : {}),
 });
@@ -80,6 +107,7 @@ const { server, stopBackground } = await launchWeb({
   github: context.github,
   connectivity: context.connectivity,
   account: context.account,
+  ...(smokeIdentities ? { identities: context.identities } : {}),
 });
 
 const shutdown = createShutdown(server, stopBackground);

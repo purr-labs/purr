@@ -400,6 +400,7 @@ export const jobPercent = (commitsLocal: number, commitsTotal: number | null): n
     : null;
 
 export interface DeepenerOptions {
+  /** The client a job fetches through when its `ensure` names none (the default identity's). */
   github: GitHub;
   scope: DisposerScope;
   queue?: FetchQueue;
@@ -454,6 +455,12 @@ export interface EnsureOptions {
    * size gate does not apply. An automatic trigger passes nothing.
    */
   consented?: boolean;
+  /**
+   * The client the job's reads and fetches go through: the identity of the session it was
+   * started for (spec §8.3). Defaults to `DeepenerOptions.github`. A job already running keeps
+   * the client it started with.
+   */
+  github?: GitHub;
 }
 
 export interface Deepener {
@@ -492,6 +499,12 @@ export interface Deepener {
    * the storage design exists to avoid.
    */
   stopAll: () => void;
+  /**
+   * Stops every job running through `github`, as `stopAll` does, and forgets that client: its
+   * identity was removed, so its account never becomes writable again and a job waiting on it
+   * would hold the clone forever. The next `ensure` reclaims the clone with a live client.
+   */
+  release: (github: GitHub) => void;
   /**
    * Subscribes to "a clone's history completed" (design 2026-09-24 §5) —
    * fired right after `onCloneComplete`, once per clone that finishes. Returns
@@ -561,6 +574,8 @@ interface Job {
   owner: object;
   /** The clone's first observed state, read once when the record is made. */
   ready: Promise<void>;
+  /** The client the running (or last) loop reads and fetches through: its `ensure`'s. */
+  github: GitHub;
 }
 
 /** A job's state read fresh, where control flow would narrow it across an await. */
@@ -570,12 +585,13 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
   const queue = options.queue ?? fetchQueue;
   const now = options.now ?? Date.now;
   const spawnStep = options.spawn ?? spawnDeepenStep;
-  const scaleOf = options.scale ?? options.github.repositoryScale;
-  if (!scaleOf) {
+  if (!options.scale && !options.github.repositoryScale) {
     throw new Error("createDeepener requires scale option or github.repositoryScale");
   }
-  const commitsTotalOf =
-    options.commitsTotal ?? (async (repo: string) => (await scaleOf(repo)).commits);
+  /** The repo's scale, asked through the job's client unless a test injects it. */
+  const scaleOf = (job: Job): Promise<{ commits: number | null; bytes: number | null }> =>
+    (options.scale ?? job.github.repositoryScale)?.(job.repo) ??
+    Promise.resolve({ commits: null, bytes: null });
   const autoMaxBytes = options.autoMaxBytes ?? historyAutoMaxBytes;
   const isEager = options.eager ?? (() => false);
   const sleep =
@@ -703,17 +719,20 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
     token: object,
   ): Promise<StepOutcome> => {
     const startedAt = now();
+    // The job's client as this step starts: a newer `ensure` that changes it also takes the
+    // claim, and this step then declines.
+    const { account } = job.github;
     const rawOrigin = (await git.gitOrNull("-C", dir, "config", "remote.origin.url"))?.trim();
     const isLocalPathRemote = Boolean(
       rawOrigin && (rawOrigin.startsWith("/") || rawOrigin.startsWith("file:")),
     );
 
     if (!isLocalPathRemote) {
-      while (!options.github.account.canWrite() && !job.stopped && job.owner === token) {
+      while (!account.canWrite() && !job.stopped && job.owner === token) {
         try {
-          await options.github.account.whenWritable();
+          await account.whenWritable();
         } catch {
-          if (options.github.account.canWrite()) break;
+          if (account.canWrite()) break;
           await new Promise((r) => setTimeout(r, 50));
         }
       }
@@ -725,7 +744,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
     let lease: Lease | null = null;
     if (!isLocalPathRemote) {
       try {
-        lease = await options.github.account.lease();
+        lease = await account.lease();
       } catch {
         return { status: null, signal: "SIGTERM", stderr: "", after: null, ms: 0 };
       }
@@ -735,7 +754,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       dir,
       {
         background: true,
-        account: options.github.account,
+        account,
         lease,
       },
       async (): Promise<Omit<StepOutcome, "ms">> => {
@@ -758,7 +777,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
         let authArgs: string[] = [];
 
         if (!isLocalPathRemote) {
-          const host = options.github.account.host().host;
+          const host = account.host().host;
           const repo = (await git.remoteRepoOf(dir, host)) ?? job.repo;
           const canonicalUrl = canonicalHttpsUrl(host, repo);
           const configPath = await purrGitConfig({
@@ -777,7 +796,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
           authArgs = finalAuth.args;
         }
 
-        if (lease && !options.github.account.isCurrent(lease)) {
+        if (lease && !account.isCurrent(lease)) {
           throw new AccountChangedError("account changed before deepen step");
         }
 
@@ -887,10 +906,11 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
   const loop = async (dir: string, job: Job, token: object): Promise<void> => {
     // One call for both the progress denominator and the consent gate's size.
     const scale = await (options.commitsTotal
-      ? commitsTotalOf(job.repo)
+      ? options
+          .commitsTotal(job.repo)
           .then((commits) => ({ commits, bytes: null as number | null }))
           .catch(() => ({ commits: null, bytes: null }))
-      : scaleOf(job.repo).catch(() => ({ commits: null, bytes: null })));
+      : scaleOf(job).catch(() => ({ commits: null, bytes: null })));
     // `stopAll` (or a newer `ensure`) between the await above and here.
     if (job.owner !== token) return;
     const commitsTotal = scale.commits;
@@ -1062,6 +1082,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       finishing: false,
       consented: false,
       largeSeen: false,
+      github: options.github,
     };
     jobs.set(dir, job);
     job.ready = observedState(dir).then(
@@ -1075,6 +1096,21 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       },
     );
     return job;
+  };
+
+  /**
+   * Ends a running job whose claim was just taken from it: its step is killed and the clone
+   * stays a valid shallow clone, resumable by the next `ensure`.
+   */
+  const stopJob = (dir: string, job: Job): void => {
+    job.stopped = true;
+    killStep(job.child);
+    job.child = null;
+    job.state = "shallow";
+    job.progress = null;
+    job.running = false;
+    invalidateReads(dir);
+    notifyTransition(dir);
   };
 
   const record = async (dir: string, repo: string): Promise<Job> => {
@@ -1148,6 +1184,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       job.failure = null;
       job.finishing = false;
       job.consented = consented;
+      job.github = ensureOptions?.github ?? options.github;
       job.running = true;
       // Claiming the job is what makes this loop the live one: any older loop
       // still unwinding no longer holds the token and declines to act.
@@ -1219,6 +1256,18 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       return job !== undefined && job.running && job.finishing;
     },
 
+    release: (github) => {
+      for (const [dir, job] of jobs) {
+        if (job.github !== github) continue;
+        job.github = options.github;
+        // A loop still waiting on the removed account no longer holds the claim: if it ever
+        // wakes, it declines.
+        job.owner = {};
+        if (!job.running) continue;
+        stopJob(dir, job);
+      }
+    },
+
     stopAll: () => {
       reads.clear();
       for (const [dir, job] of jobs) {
@@ -1226,14 +1275,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
         // step still queued on the fetch lane checks this before spawning.
         job.owner = {};
         if (!job.running) continue;
-        job.stopped = true;
-        killStep(job.child);
-        job.child = null;
-        job.state = "shallow";
-        job.progress = null;
-        job.running = false;
-        invalidateReads(dir);
-        notifyTransition(dir);
+        stopJob(dir, job);
       }
     },
 

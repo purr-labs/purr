@@ -4,9 +4,10 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import {
   getAccountRevision,
   getPreviousAccountRevision,
+  previousRevisionOfPr,
   subscribeAccountRevision,
 } from "../api.ts";
-import { accountOfKey, accountSegment } from "./keys.ts";
+import { accountOfKey, accountSegment, prOfKey, revisionOfKey } from "./keys.ts";
 
 /** Account identity for query-key construction in a mounted view. */
 export const useAccountRevision = (): string | null =>
@@ -26,7 +27,12 @@ const stripViewerFields = <T>(key: QueryKey, value: T | undefined): T | undefine
   return clone as T;
 };
 
-/** Select an earlier account's GitHub answer only while the current one is pending. */
+/**
+ * Select an earlier account's GitHub answer only while the current one is
+ * pending. A PR-scoped key compares with its PR's revision and the PR's
+ * previous one (a tab switched away from the default-served identity still
+ * finds its old answers), any other key with the global ones.
+ */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- callers specify the expected query payload type
 export const previousGithubData = <T = unknown>(
   client: QueryClient,
@@ -37,8 +43,10 @@ export const previousGithubData = <T = unknown>(
   if (!allowError && (current?.status === "error" || (current?.errorUpdateCount ?? 0) > 0))
     return undefined;
   const base = key.slice(0, -1);
-  const account = getAccountRevision();
-  const previous = client.getQueryData<T>([...base, accountSegment(getPreviousAccountRevision())]);
+  const account = revisionOfKey(key);
+  const pr = prOfKey(key);
+  const previousRevision = pr !== null ? previousRevisionOfPr(pr) : getPreviousAccountRevision();
+  const previous = client.getQueryData<T>([...base, accountSegment(previousRevision)]);
   if (previous !== undefined) return stripViewerFields(key, previous);
   const candidates = client
     .getQueryCache()

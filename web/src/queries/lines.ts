@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useCallback, useContext, useMemo } from "react";
 import {
   useQueries,
@@ -8,7 +9,6 @@ import {
 import type { BlobLinesPayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { blobLinesDisabledKey, blobLinesKey, repoBlobLinesKey } from "./keys.ts";
@@ -47,7 +47,7 @@ export const blobLinesQuery = (
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: () => {
       const params = new URLSearchParams({ rev, path, from: String(from), to: String(to) });
-      return snapshotApi<BlobLinesPayload>(pr, `${prPath(pr)}/lines?${params}`, snapshotId);
+      return snapshotApi<BlobLinesPayload>(pr, `${prApiPath(pr)}/lines?${params}`, snapshotId);
     },
   });
 

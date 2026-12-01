@@ -9,7 +9,7 @@
  *
  * USAGE:
  *   # Capture screenshots and behavior logs for all or matching scenarios:
- *   bun .smoke/shots.mjs capture --out .smoke-shots/before [--only <glob>] [--matrix core|full]
+ *   bun .smoke/shots.mjs capture --out .smoke-shots/before [--only <glob>] [--matrix core|full] [--variants <regex>]
  *
  *   # Compare two capture directories:
  *   bun .smoke/shots.mjs compare .smoke-shots/before .smoke-shots/after [--out .smoke-shots/diff] [--fuzz 0%]
@@ -207,7 +207,9 @@ class TargetSession {
       awaitPromise: true,
     });
     if (res.exceptionDetails) {
-      throw new Error(`Evaluation failed: ${res.exceptionDetails.text} (${expression})`);
+      // The thrown error's own message (`text` alone is just "Uncaught").
+      const thrown = res.exceptionDetails.exception?.description ?? res.exceptionDetails.text;
+      throw new Error(`Evaluation failed: ${thrown} (${expression})`);
     }
     return res.result?.value;
   }
@@ -815,22 +817,42 @@ async function runCapture(options) {
     for (const scenario of filtered) {
       console.log(`Running scenario: ${scenario.name}`);
       const themes = options.matrix === "full" ? scenario.themes : ["github-light", "github-dark"];
+      // A scenario may list explicit `variants` (theme family, mode, colour
+      // vision, viewport width) for its full matrix; the others map each theme
+      // name as before, at 1440 px.
+      const variants =
+        options.matrix === "full" && Array.isArray(scenario.variants)
+          ? scenario.variants
+          : themes.map((themeName) => {
+              const isDark = themeName === "github-dark" || themeName === "ink";
+              return {
+                name: themeName,
+                theme: isDark ? "dark" : "light",
+                lightTheme: themeName === "latte" ? "latte" : "github-light",
+                darkTheme: themeName === "ink" ? "ink" : "github-dark",
+                colorVision: "full",
+                width: 1440,
+              };
+            });
 
-      for (const themeName of themes) {
+      // `--variants <regex>` recaptures only the matching variants.
+      const variantFilter = options.variants ? new RegExp(`^(?:${options.variants})$`) : null;
+      for (const variant of variants) {
+        const themeName = variant.name;
+        if (variantFilter && !variantFilter.test(themeName)) continue;
         console.log(`  theme: ${themeName}`);
-        const isDark = themeName === "github-dark" || themeName === "ink";
         const themeConfig = {
-          theme: isDark ? "dark" : "light",
-          lightTheme: themeName === "latte" ? "latte" : "github-light",
-          darkTheme: themeName === "ink" ? "ink" : "github-dark",
-          colorVision: "full",
+          theme: variant.theme,
+          lightTheme: variant.lightTheme,
+          darkTheme: variant.darkTheme,
+          colorVision: variant.colorVision ?? "full",
         };
 
         const port = await getFreePort();
         const server = await bootServer(rootDir, port, scenario.fixture);
         const { targetId, sessionId } = await chrome.createTarget();
         const session = new TargetSession(chrome, targetId, sessionId, {
-          width: 1440,
+          width: variant.width ?? 1440,
           height: 900,
         });
 
@@ -850,6 +872,7 @@ async function runCapture(options) {
             const opStr = typeof op === "string" ? op : JSON.stringify(op);
             console.log(`    step ${stepIdx}: ${opStr} ${JSON.stringify(args)}`);
 
+            let extraRecord = null;
             if (op === "click") {
               await session.click(args[0]);
             } else if (op === "clickNoSettle") {
@@ -876,6 +899,9 @@ async function runCapture(options) {
               await session.assertReviewed();
             } else if (op === "eval") {
               await session.evaluate(args[0]);
+            } else if (op === "record") {
+              const value = await session.evaluate(args[1]);
+              extraRecord = { [args[0]]: value };
             } else if (op === "shot" || op === "shotNoSettle") {
               const opts = typeof args[1] === "object" && args[1] !== null ? args[1] : {};
               if (op === "shot" && opts.settle !== false) await session.settle(opts);
@@ -890,6 +916,7 @@ async function runCapture(options) {
             }
 
             const record = await session.getBehaviorRecord(stepIdx, { op, args });
+            if (extraRecord !== null) Object.assign(record, extraRecord);
             behaviorLog.push(record);
           }
 

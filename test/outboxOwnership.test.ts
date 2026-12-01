@@ -10,6 +10,7 @@ import {
   replayOutbox,
   resetReplayForTests,
 } from "../src/outbox.ts";
+import { onlySignedIn } from "./helpers/accountFakes.ts";
 import { startServer } from "../src/server.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -158,7 +159,7 @@ void test("a mixed outbox (own, foreign user 2, foreign user 3, legacy) replays 
     [entryUser2.id, entryUser3.id, entryLegacy.id],
   );
 
-  const held = computeHeldOutbox(remaining, ownOwner);
+  const held = computeHeldOutbox(remaining, ownOwner, onlySignedIn(ownOwner));
   assert.equal(held.length, 3);
   assert.deepEqual(held[0], {
     owner: { login: "user2" },

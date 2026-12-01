@@ -37,6 +37,7 @@ import { addReviewer, openPr } from "../actions.ts";
 import { useUi } from "../store.ts";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
 import { Toolbar } from "../components/Toolbar.tsx";
+import { PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 import { App, useSessionErrorEscape } from "../App.tsx";
 import { resetReviewDemandForTests } from "../lib/reviewDemand.ts";
 
@@ -50,6 +51,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     resetAccountRevisionForTests();
     harness = createProductionHarness();
     await setAccountRevision("rev-A");
+    // Both PRs are served by the default account, as one identity's tabs are.
+    await harness.readActing(prA, prB);
   });
 
   afterEach(() => {
@@ -209,6 +212,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     // Switch account to rev-B
     await setAccountRevision("rev-B");
     await handleAccountRevisionChange();
+    // The default-served PR re-reads its acting answer and moves to rev-B.
+    await harness.advance(0);
 
     // While refetching/retained, still not failed yet
     expect(rangeViewFailed(prA, scope)).toBe(false);
@@ -381,7 +386,9 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     // Do NOT seed session query — simulate it loading/unpopulated
     render(
       <QueryClientProvider client={client}>
-        <Toolbar />
+        <PrRevisionProvider>
+          <Toolbar />
+        </PrRevisionProvider>
       </QueryClientProvider>,
     );
 
@@ -482,6 +489,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
     await setAccountRevision("rev-B");
     await handleAccountRevisionChange();
+    // The default-served PR re-reads its acting answer and moves to rev-B.
+    await harness.advance(0);
 
     // Retained and kept shown
     const sessionB = sessionQuery(prA);
@@ -770,6 +779,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     seed(def, makeChecksPayload({ prState: "OPEN" }));
     await setAccountRevision("rev-B");
     await handleAccountRevisionChange();
+    // The default-served PR re-reads its acting answer and moves to rev-B.
+    await harness.advance(0);
 
     const defB = checksQuery(prA);
     const action = addReviewer("alice");
@@ -817,6 +828,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     seed(def, makeChecksPayload({ prState: "OPEN" }));
     await setAccountRevision("rev-B");
     await handleAccountRevisionChange();
+    // The default-served PR re-reads its acting answer and moves to rev-B.
+    await harness.advance(0);
 
     const defB = checksQuery(prA);
     const action = addReviewer("bob");
@@ -849,6 +862,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     seed(def, makeChecksPayload({ prState: "OPEN" }));
     await setAccountRevision("rev-B");
     await handleAccountRevisionChange();
+    // The default-served PR re-reads its acting answer and moves to rev-B.
+    await harness.advance(0);
 
     const defB = checksQuery(prA);
     const fresh = makeChecksPayload({ prState: "MERGED" });

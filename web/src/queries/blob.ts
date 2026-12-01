@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -7,7 +8,6 @@ import {
 } from "@tanstack/react-query";
 import type { BlobPayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { blobDisabledKey, blobKey, repoBlobKey } from "./keys.ts";
@@ -30,7 +30,7 @@ export const prBlobQuery = (
     queryFn: () =>
       snapshotApi<BlobPayload>(
         pr,
-        `${prPath(pr)}/blob?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}`,
+        `${prApiPath(pr)}/blob?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}`,
         snapshotId,
       ),
   });

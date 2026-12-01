@@ -1,0 +1,589 @@
+// The identity a PR's tab acts as (spec §7, §8.1): one TanStack query per PR
+// over `GET …/acting`, written only through `adoptActing`. It is the per-PR
+// form of the global account revision: PR-scoped keys carry the PR's revision,
+// and the api layer names the PR's identity and revision on its requests
+// through the resolver installed here.
+
+import { createContext, useContext, useMemo, useState } from "react";
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  type MutationFilters,
+  type Query,
+  type UseMutationResult,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import {
+  prApiPath,
+  type ActingChoice,
+  type PrActingBody,
+  type PrActingPayload,
+  type PrRefPayload,
+} from "@purr/api-types";
+import {
+  api,
+  DiscardedResponseError,
+  isPrScoped,
+  isTransientError,
+  send,
+  setPrScopeResolver,
+} from "../api.ts";
+import { advanceReviewDemandOnAccountChange } from "../lib/reviewDemand.ts";
+import { dropQueuedIntents } from "../lib/reviewQueue.ts";
+import { queryClient } from "../queryClient.ts";
+import { setTabActing, useUi } from "../store.ts";
+import { useAccountRevision } from "./account.ts";
+import { bumpClientEpoch, getClientEpoch } from "./clientEpoch.ts";
+import { defineQuery, type QueryDef } from "./define.ts";
+import { accountOfKey, keyArea, keyPr, prKey } from "./keys.ts";
+import { nextEpochSnapshot } from "./snapshot.ts";
+
+/** The acting answer as cached: the server's, plus the revision the PR was served under before. */
+export interface ActingAnswer extends PrActingPayload {
+  /**
+   * Client-side only: the revision this PR's previous acting answer named,
+   * changed only when the revision changes; null until it first does. Where
+   * a switched tab's earlier answers are found as placeholders.
+   */
+  previousRevision: string | null;
+}
+
+export const actingKey = (ref: PrRefPayload | string): readonly ["pr", string, "acting"] =>
+  ["pr", prKey(ref), "acting"] as const;
+
+/** The switch mutation's key: one switch of a PR's tab at a time. */
+export const actingSwitchKey = (
+  ref: PrRefPayload | string,
+): readonly ["pr", string, "acting", "switch"] => ["pr", prKey(ref), "acting", "switch"] as const;
+
+/**
+ * The acting query and the switch mutation, by name: an account reset never
+ * cancels or removes them. Neither key has an account segment, so the reset's
+ * revision rule would otherwise select them, and the reset they caused would
+ * cancel the answer, or the switch, that caused it.
+ */
+export const isActingKey = (key: readonly unknown[] | undefined): boolean =>
+  key !== undefined && keyArea(key) === "acting";
+
+/** A query whose answer is the viewer's own (review, merge, auth…): an account reset removes it. */
+export const holdsViewerAnswer = (query: Query<any, any, any, any>): boolean => {
+  if (isActingKey(query.queryKey)) return false;
+  const area = keyArea(query.queryKey);
+  return (
+    query.meta?.account === "viewer" ||
+    (query.meta?.account === undefined &&
+      (area === "review" || area === "merge" || area === "boot" || area === "auth"))
+  );
+};
+
+/**
+ * Removes the mutations an account reset ends: non-PR ones (but auth writes)
+ * when `global`, and those of the PRs `owns` accepts (but a PR's switch).
+ */
+export const removeResetMutations = (global: boolean, owns: (pr: string) => boolean): void => {
+  const cache = queryClient.getMutationCache();
+  for (const mutation of cache.getAll()) {
+    const key = mutation.options.mutationKey;
+    if (key?.[0] === "auth" || isActingKey(key)) continue;
+    const pr = key === undefined ? null : keyPr(key);
+    if (pr === null ? global : owns(pr)) cache.remove(mutation);
+  }
+};
+
+const actingOf = (ref: PrRefPayload | string): ActingAnswer | undefined =>
+  queryClient.getQueryData<ActingAnswer>(actingKey(ref));
+
+/**
+ * The single write point for a PR's acting answer (the per-PR
+ * `setAccountRevision`): called by the acting query's `queryFn`, whose result
+ * TanStack stores. An answer identical to the cached one keeps its
+ * `previousRevision`, so structural sharing keeps the cached object and
+ * nothing re-renders. It also records the identity the tab is served as
+ * (`tabActing`, the persisted preference a restored tab names on its first
+ * acting request); an unchanged identity writes nothing.
+ */
+export const adoptActing = (ref: PrRefPayload | string, payload: PrActingPayload): ActingAnswer => {
+  const previous = actingOf(ref);
+  const moved = previous !== undefined && previous.revision !== payload.revision;
+  const previousRevision = moved
+    ? previous.revision
+    : previous === undefined
+      ? null
+      : previous.previousRevision;
+  // Started, not awaited: answers stamped with the old revision are
+  // discarded by adoption meanwhile, and its synchronous part (the epoch,
+  // mutations, intents) runs before the new answer is stored, so the PR's
+  // views re-key only after it.
+  if (moved) void resetPr(prKey(ref), payload.revision);
+  setTabActing(prKey(ref), payload.userId);
+  return { ...payload, previousRevision };
+};
+
+/**
+ * The per-PR form of `handleAccountRevisionChange`, run when the PR's tab
+ * moves to another revision (a switch, a re-route, its account's own
+ * change): bumps the PR's epoch; removes its mutations; forgets its snapshot
+ * notice; advances its review demand; drops its queued intents; cancels and
+ * removes its viewer queries of other revisions; marks its GitHub queries of
+ * the new revision stale. Nothing of another PR is touched, and neither the
+ * PR's acting query nor its switch (`isActingKey`).
+ */
+export const resetPr = async (pr: string, nextRevision: string): Promise<void> => {
+  const epoch = bumpClientEpoch(pr);
+  const owns = (key: string): boolean => key === pr;
+  removeResetMutations(false, owns);
+  nextEpochSnapshot(owns);
+  advanceReviewDemandOnAccountChange(owns);
+  dropQueuedIntents(owns);
+  // Before the new answer is stored, so only answers kept from an earlier
+  // visit to that revision are marked: the PR's views fetch them once when
+  // they re-key. A read already in flight is joined, never restarted.
+  void queryClient.invalidateQueries(
+    {
+      predicate: (query) =>
+        keyPr(query.queryKey) === pr &&
+        query.meta?.account === "github" &&
+        accountOfKey(query.queryKey) === nextRevision,
+    },
+    { cancelRefetch: false },
+  );
+  const obsolete = (query: Query<any, any, any, any>): boolean =>
+    keyPr(query.queryKey) === pr &&
+    holdsViewerAnswer(query) &&
+    accountOfKey(query.queryKey) !== nextRevision;
+  const hashes = new Set(
+    queryClient
+      .getQueryCache()
+      .findAll({ predicate: obsolete })
+      .map((query) => query.queryHash),
+  );
+  await queryClient.cancelQueries({ predicate: (query) => hashes.has(query.queryHash) });
+  // A newer reset of this PR (another move, or a global change) owns it now.
+  if (getClientEpoch(pr) !== epoch) return;
+  queryClient.removeQueries({ predicate: (query) => hashes.has(query.queryHash) });
+};
+
+/** How soon an acting read lost to a transient failure is asked again. */
+export const ACTING_RECOVERY_MS = 5_000;
+
+/**
+ * Re-read only by the `pr-acting` event, a discarded response's `stale(pr)`,
+ * an `identity-changed` answer and the global account handler: never on
+ * mount, reconnect, an interval, or focus while it has an answer (the
+ * resolution class). Only a read lost to a transient failure (purr not
+ * answering) is asked again, on focus (the class's own rule) and on an
+ * interval: the PR's views wait on this answer.
+ *
+ * Its lifetime is TanStack's own: the client's default `gcTime`, no
+ * override. While its tab is open the answer is never collected, because
+ * `useKeepOpenTabsActing` holds an observer on it, so a background tab whose
+ * views are unmounted keeps its revision and its requests never wait on a
+ * re-read; `closeTab` removes it with every other query of the PR. An
+ * answer read for a PR with no tab (an inbox action's `ensureActing`) is
+ * unobserved and goes after `gcTime`, like any other answer; the next action
+ * reads it again. An infinite `gcTime` here would keep those answers until
+ * reload and would hide this query from the perf build's short `gcTime`.
+ */
+export const actingQuery = (
+  ref: PrRefPayload,
+): QueryDef<ActingAnswer, Error, ReturnType<typeof actingKey>> =>
+  defineQuery({
+    class: "resolution",
+    account: "local",
+    queryKey: actingKey(ref),
+    staleTime: Number.POSITIVE_INFINITY,
+    // A read lost to a transient failure is asked again until it lands: the
+    // PR's views wait on it, and a desktop window that keeps focus would
+    // otherwise never ask (no answer, so no Retry either).
+    refetchInterval: (query) =>
+      query.state.status === "error" && isTransientError(query.state.error)
+        ? ACTING_RECOVERY_MS
+        : false,
+    retry: (failures: number, error: unknown) =>
+      error instanceof DiscardedResponseError && failures < 5,
+    retryDelay: (failures: number) => 250 * 2 ** failures,
+    queryFn: async ({ signal }) =>
+      adoptActing(
+        ref,
+        await api<PrActingPayload>(`${prApiPath(ref)}/acting`, {
+          signal,
+          headers: rememberedIdentityHeader(ref),
+        }),
+      ),
+  });
+
+/**
+ * A tab with no acting answer yet (restored at launch) names the identity it
+ * was last served as, as its preference: `GET …/acting` is the one PR request
+ * that goes out before the answer exists. Once there is an answer, the api
+ * layer names the answer's identity instead (`identityOf`), and every other
+ * PR request waits for the answer; when it could not be read they name none,
+ * as before tabs had identities.
+ */
+const rememberedIdentityHeader = (ref: PrRefPayload): Record<string, string> | undefined => {
+  if (actingOf(ref) !== undefined) return undefined;
+  const remembered = useUi.getState().tabActing[prKey(ref)];
+  return remembered === undefined ? undefined : { "X-Purr-Identity": remembered };
+};
+
+/**
+ * Re-reads every PR's acting answer: after a change only the server sees
+ * whole (an identity removed), so idle tabs learn it before their next write.
+ * A re-read in flight is joined.
+ */
+export const rereadActing = (): Promise<void> =>
+  queryClient.invalidateQueries(
+    { predicate: (query) => keyArea(query.queryKey) === "acting", refetchType: "all" },
+    { cancelRefetch: false },
+  );
+
+/**
+ * Switches a PR's tab to another identity (`PUT …/acting`; the bound id is
+ * Keep), then adopts the answer, which starts the PR's reset when the
+ * revision moved. One switch per PR at a time (`actingSwitchKey`); the chip
+ * that starts it is disabled while the PR has pending mutations, so a write
+ * still posting is never forgotten by the reset.
+ */
+export const useSwitchActing = (
+  ref: PrRefPayload,
+): UseMutationResult<PrActingPayload, Error, string> =>
+  useMutation({
+    mutationKey: actingSwitchKey(ref),
+    scope: { id: `acting-switch:${prKey(ref)}` },
+    mutationFn: (userId: string) =>
+      send<PrActingPayload>("PUT", `${prApiPath(ref)}/acting`, {
+        userId,
+      } satisfies PrActingBody),
+    onSuccess: (payload) => {
+      queryClient.setQueryData(actingKey(ref), adoptActing(ref, payload));
+    },
+  });
+
+/** Non-reactive: the PR's revision from its acting answer, or null while there is none. */
+export const prRevisionOf = (ref: PrRefPayload | string): string | null =>
+  actingOf(ref)?.revision ?? null;
+
+/**
+ * The PR's writes still pending (its identity switch aside): the one filter
+ * for "this PR has a write in flight", which disables the identity chip and
+ * the palette's switch command, since a switch resets the PR's mutations.
+ */
+export const pendingWritesFilter = (ref: PrRefPayload | string): MutationFilters => {
+  const key = prKey(ref);
+  return {
+    status: "pending",
+    predicate: (mutation) => {
+      const mutationKey = mutation.options.mutationKey;
+      return mutationKey !== undefined && !isActingKey(mutationKey) && keyPr(mutationKey) === key;
+    },
+  };
+};
+
+/**
+ * Runs one of the PR's plain writes (a post with no cache of its own to
+ * patch: auto-merge, the merge queue, branch updates, attachments) as a
+ * TanStack mutation under the PR's key, so `pendingWritesFilter` sees it as
+ * it sees every other PR write: no switch starts while it posts, so its
+ * landed answer is never discarded under a new identity. `networkMode:
+ * "always"`: the post goes to purr's own server, which owns the offline
+ * answer (503 at once), so an offline browser never pauses it.
+ */
+export const runPrWrite = <T>(ref: PrRefPayload | string, write: () => Promise<T>): Promise<T> =>
+  queryClient
+    .getMutationCache()
+    .build<T, Error, void, unknown>(queryClient, {
+      mutationKey: ["pr", prKey(ref), "write"],
+      networkMode: "always",
+      mutationFn: write,
+    })
+    .execute(undefined);
+
+/** Non-reactive: whether the PR has a write still pending (`pendingWritesFilter`). */
+export const hasPendingWrites = (ref: PrRefPayload | string): boolean =>
+  queryClient.isMutating(pendingWritesFilter(ref)) > 0;
+
+/** An acting answer naming the tab's identity, with another one to switch to. */
+export type ActingWithChoices = PrActingPayload & { userId: string; login: string };
+
+/**
+ * Whether the tab names its identity and has another to switch to: only
+ * then do the chip, the re-route notice and the chip hint appear, so with one
+ * identity none of them does.
+ */
+export const hasIdentityChoices = (
+  acting: PrActingPayload | undefined,
+): acting is ActingWithChoices =>
+  acting !== undefined &&
+  acting.userId !== null &&
+  acting.login !== null &&
+  acting.choices.length > 0;
+
+/**
+ * Whether the tab's acting answer has offered another identity to switch to
+ * (`hasIdentityChoices`) at any point in the calling component's life. The
+ * gate of the multi-identity UI (the chip, the re-route notice): with one
+ * identity it stays false, so their parts (menus, switch mutations, pending
+ * write subscriptions) never mount; once true it stays true, so they stay
+ * mounted, as they were before the gate, keeping their state while the
+ * choices come and go.
+ */
+export const useIdentityChoicesSeen = (acting: PrActingPayload | undefined): boolean => {
+  const hasChoices = hasIdentityChoices(acting);
+  const [seen, setSeen] = useState(false);
+  if (hasChoices && !seen) setSeen(true);
+  return seen || hasChoices;
+};
+
+/** Non-reactive: the other identities the PR's tab may switch to; none until its answer is known. */
+export const actingChoicesOf = (ref: PrRefPayload | string): readonly ActingChoice[] =>
+  actingOf(ref)?.choices ?? [];
+
+/** Non-reactive: the revision the PR was served under before its current one. */
+export const previousPrRevisionOf = (ref: PrRefPayload | string): string | null =>
+  actingOf(ref)?.previousRevision ?? null;
+
+/** The identity id the PR's tab names on its requests; null for an unbound PR (it names none). */
+const identityOf = (ref: PrRefPayload | string): string | null => actingOf(ref)?.userId ?? null;
+
+/**
+ * Resolves once the PR's acting answer is current: fetched when absent,
+ * awaited while it is being re-read, the cached one otherwise. Never
+ * rejects: an answer that could not be read resolves null, and a refused one
+ * stays the PR's answer until something re-reads it, so the PR's own routes
+ * answer for themselves (a signed-out default answers 401 there, as before).
+ * Null too while PR scoping is not installed.
+ */
+export const ensureActing = async (ref: PrRefPayload): Promise<ActingAnswer | null> => {
+  if (!isPrScoped()) return null;
+  // A refused read stands (TanStack marks it invalidated itself, so that says
+  // nothing); a re-read is a fetch in flight, which `stale` and the account
+  // handler start at once. A read lost to a transient failure is asked again.
+  const state = queryClient.getQueryState<ActingAnswer>(actingKey(ref));
+  if (state?.status === "error" && state.fetchStatus === "idle" && !isTransientError(state.error))
+    return state.data ?? null;
+  try {
+    return await queryClient.fetchQuery(actingQuery(ref));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Whether the PR's keys would be built before its acting answer is known:
+ * PR scoping is installed and nothing is cached yet. An action that must
+ * start in the same tick on an open tab awaits `ensureActing` only then.
+ */
+export const needsActing = (ref: PrRefPayload): boolean =>
+  isPrScoped() && actingOf(ref) === undefined;
+
+/**
+ * Re-reads the PR's acting answer, observed or not; nothing when the PR has
+ * none cached. A re-read already in flight is joined, never cancelled:
+ * requests are waiting on it, and a cancelled one would send them under the
+ * old revision.
+ */
+export const staleActing = (pr: string): void => {
+  void queryClient.invalidateQueries(
+    { queryKey: actingKey(pr), exact: true, refetchType: "all" },
+    { cancelRefetch: false },
+  );
+};
+
+/** Scopes every PR request and key to its PR's acting answer; returns the uninstall. */
+export const installPrScope = (): (() => void) =>
+  setPrScopeResolver({
+    revisionOf: prRevisionOf,
+    previousRevisionOf: previousPrRevisionOf,
+    identityOf,
+    ensure: async (ref) => {
+      await ensureActing(ref);
+    },
+    stale: staleActing,
+  });
+
+const selectRevision = (answer: ActingAnswer): string => answer.revision;
+
+// oxlint-disable-next-line purr/query-definitions -- the observer of no PR: never fetches
+const NO_ACTING_ANSWER = {
+  queryKey: actingKey("none"),
+  enabled: false,
+  // Nothing ever lands under this key, so there is nothing to listen for.
+  subscribed: false,
+  queryFn: (): Promise<ActingAnswer> => Promise.reject(new Error("no PR")),
+};
+
+/**
+ * Reactive: the PR's acting answer once known (fetched when absent, like
+ * `usePrRevision`); undefined without PR scoping, or for no PR.
+ */
+export const useActing = (ref: PrRefPayload | null): PrActingPayload | undefined => {
+  const scoped = isPrScoped();
+  const options = useMemo(
+    () => (scoped && ref ? actingQuery(ref) : NO_ACTING_ANSWER),
+    [scoped, ref?.owner, ref?.repo, ref?.number],
+  );
+  return useQuery(options).data;
+};
+
+// oxlint-disable-next-line purr/query-definitions -- the observer of no PR: never fetches
+const NO_ACTING = {
+  queryKey: actingKey("none"),
+  enabled: false,
+  subscribed: false,
+  queryFn: (): Promise<ActingAnswer> => Promise.reject(new Error("no PR")),
+  select: selectRevision,
+};
+
+/** The observer of the PR's revision (all of the answer that PR hooks read), and whether PR scoping is installed. */
+const useRevisionObserver = (
+  ref: PrRefPayload | null,
+): { scoped: boolean; result: UseQueryResult<string> } => {
+  const scoped = isPrScoped();
+  const options = useMemo(
+    () => (scoped && ref ? { ...actingQuery(ref), select: selectRevision } : NO_ACTING),
+    [scoped, ref?.owner, ref?.repo, ref?.number],
+  );
+  return { scoped, result: useQuery(options) };
+};
+
+/**
+ * Reactive: the PR's revision once its acting answer is known, undefined
+ * until then, so a PR hook gates on `revision !== undefined` and re-keys
+ * when it changes. Without PR scoping installed it is the global revision,
+ * which a hook reads as known. One observer per call: the active PR's hooks
+ * read `useActivePrRevision` instead, which observes nothing.
+ */
+export const usePrRevision = (ref: PrRefPayload | null): string | null | undefined => {
+  const global = useAccountRevision();
+  const { scoped, result } = useRevisionObserver(ref);
+  return scoped ? result.data : global;
+};
+
+/**
+ * Reactive: the PR's revision, as `usePrRevision` reads it, and why the PR
+ * has no acting answer when purr's own server could not be reached for it
+ * (a transient failure past the quick retries), else null. One observer for
+ * both: the session waits on that answer without asking for anything else,
+ * so the failure is what it shows meanwhile — the failure the PR's own read
+ * would have met. Cleared once the answer lands.
+ */
+export const usePrRevisionState = (
+  ref: PrRefPayload | null,
+): { revision: string | null | undefined; unreachable: Error | null } => {
+  const global = useAccountRevision();
+  const { scoped, result } = useRevisionObserver(ref);
+  const { data, error, failureReason } = result;
+  // A recovery read resets `error` while it runs, and its quick retries keep
+  // it running for seconds; `failureReason` holds the last failed attempt
+  // through them, so the reason stands until an answer lands.
+  const reason = error ?? failureReason;
+  return {
+    revision: scoped ? data : global,
+    unreachable: data === undefined && reason !== null && isTransientError(reason) ? reason : null,
+  };
+};
+
+/**
+ * The active PR's (`state.pr`) revision, as `usePrRevisionState` reads it,
+ * observed once for the whole app by `PrRevisionProvider` and handed down.
+ * Every PR hook acts on the active PR (or none): a hook per call observing
+ * the acting answer itself put well over a hundred observers on a diff page,
+ * whose construction and per-render upkeep cost every file crossing frames.
+ */
+export interface ActivePrRevision {
+  /** The PR observed, as the store holds it; null for none. */
+  readonly ref: PrRefPayload | null;
+  /** Its `prKey`; null for none. */
+  readonly pr: string | null;
+  readonly revision: string | null | undefined;
+  readonly unreachable: Error | null;
+}
+
+/** Provided by `PrRevisionProvider`; null outside it. */
+export const ActivePrRevisionContext = createContext<ActivePrRevision | null>(null);
+
+/** The one observer of the active PR's revision: `PrRevisionProvider`'s value. */
+export const useActivePrRevisionValue = (ref: PrRefPayload | null): ActivePrRevision => {
+  const { revision, unreachable } = usePrRevisionState(ref);
+  return useMemo(
+    () => ({ ref, pr: ref === null ? null : prKey(ref), revision, unreachable }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the ref's identity is its owner/repo/number
+    [ref?.owner, ref?.repo, ref?.number, revision, unreachable],
+  );
+};
+
+const NO_ACTIVE_PR: Pick<ActivePrRevision, "revision" | "unreachable"> = {
+  revision: undefined,
+  unreachable: null,
+};
+
+/** The provided state for `ref`, which must be the active PR. */
+const activeStateOf = (active: ActivePrRevision | null, ref: PrRefPayload): ActivePrRevision => {
+  if (active !== null && (active.ref === ref || active.pr === prKey(ref))) return active;
+  throw new Error(`${prKey(ref)}: a PR hook rendered outside a PrRevisionProvider for its PR`);
+};
+
+/**
+ * Reactive, observing nothing: `usePrRevisionState` for the active PR, read
+ * from `PrRevisionProvider`. `ref` is the active PR or null; any other PR
+ * throws, as does a missing provider while PR scoping is installed. Without
+ * PR scoping it is the global revision, as `usePrRevisionState` reads it.
+ */
+export const useActivePrRevisionState = (
+  ref: PrRefPayload | null,
+): Pick<ActivePrRevision, "revision" | "unreachable"> => {
+  const global = useAccountRevision();
+  const active = useContext(ActivePrRevisionContext);
+  if (!isPrScoped()) return { revision: global, unreachable: null };
+  return ref === null ? NO_ACTIVE_PR : activeStateOf(active, ref);
+};
+
+/**
+ * Reactive, observing nothing: `usePrRevision` for the active PR, read from
+ * `PrRevisionProvider` (see `useActivePrRevisionState`). PR hooks gate on
+ * `revision !== undefined` and re-key when it changes.
+ */
+export const useActivePrRevision = (ref: PrRefPayload | null): string | null | undefined => {
+  const global = useAccountRevision();
+  const active = useContext(ActivePrRevisionContext);
+  if (!isPrScoped()) return global;
+  return ref === null ? undefined : activeStateOf(active, ref).revision;
+};
+
+const NO_QUERIES: readonly never[] = [];
+const keepNothing = (): null => null;
+
+/**
+ * Holds one observer, fetching nothing, on every open tab's acting answer,
+ * so TanStack never garbage-collects the answer of an open tab (see
+ * `actingQuery`). Mounted once, for the strip's tabs, by `SessionTelemetry`.
+ */
+export const useKeepOpenTabsActing = (tabs: readonly PrRefPayload[]): void => {
+  const scoped = isPrScoped();
+  const queries = useMemo(
+    () => (scoped ? tabs.map((ref) => ({ ...actingQuery(ref), enabled: false })) : NO_QUERIES),
+    [scoped, tabs],
+  );
+  useQueries({ queries, combine: keepNothing });
+};
+
+const joinRevisions = (results: readonly { data?: ActingAnswer | undefined }[]): string =>
+  results.map((result) => result.data?.revision ?? "").join(",");
+
+/**
+ * Reactive, fetching nothing: the cached revisions of several PRs, joined
+ * into one string, for a hook reading several PRs' cached queries (a memo
+ * dependency that changes when any of their revisions does). The global
+ * revision without PR scoping.
+ */
+export const usePrRevisions = (refs: readonly PrRefPayload[]): string => {
+  const global = useAccountRevision();
+  const scoped = isPrScoped();
+  const queries = useMemo(
+    () => (scoped ? refs.map((ref) => ({ ...actingQuery(ref), enabled: false })) : NO_QUERIES),
+    [scoped, refs],
+  );
+  const revisions = useQueries({ queries, combine: joinRevisions });
+  return scoped ? revisions : (global ?? "");
+};

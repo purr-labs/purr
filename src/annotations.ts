@@ -257,6 +257,8 @@ interface AnnotationsPagingEntry {
   commit: string;
   fingerprint: string;
   paging: "loading" | "failed";
+  /** The account whose drain fetched the page: only its change resets this entry. */
+  account: CacheAccount;
 }
 
 export const ANNOTATIONS_FAILURE_TTL_MS = 10_000;
@@ -279,10 +281,15 @@ export interface AnnotationsCacheDeps {
 export class AnnotationsCache {
   private readonly cache: Cache<string, CommitAnnotations>;
   private readonly account: CacheAccount;
+  private readonly scope: DisposerScope;
   private annotationsPaging: Record<string, AnnotationsPagingEntry> = {};
+  /** The accounts whose change already resets their own paging entries, with that registration. */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: accounts with a paging reset registered
+  private readonly pagingResets = new Map<CacheAccount, () => void>();
 
   constructor(deps: AnnotationsCacheDeps) {
     this.account = deps.account;
+    this.scope = deps.scope;
     this.cache = createCache<string, CommitAnnotations>(
       {
         name: "annotations",
@@ -294,12 +301,35 @@ export class AnnotationsCache {
       deps,
       (k) => k,
     );
-    registerAccountScoped(deps.account, deps.scope, {
+    this.resetPagingWith(deps.account);
+  }
+
+  /** `account`'s change forgets the paging of the pages its drains fetched, no other. */
+  private resetPagingWith(account: CacheAccount): void {
+    if (this.pagingResets.has(account)) return;
+    const unregister = registerAccountScoped(account, this.scope, {
       name: "annotations-paging",
-      reset: () => {
-        this.annotationsPaging = {};
-      },
+      reset: () => this.forgetPagingOf(account),
     });
+    this.pagingResets.set(account, unregister);
+  }
+
+  private forgetPagingOf(account: CacheAccount): void {
+    for (const [commitKey, entry] of Object.entries(this.annotationsPaging)) {
+      if (entry.account === account) delete this.annotationsPaging[commitKey];
+    }
+  }
+
+  /**
+   * `account` serves no more (a removed identity's): its paging entries and its reset
+   * registration go now rather than with the cache. The default account is never retired.
+   */
+  forgetAccount(account: CacheAccount): void {
+    const unregister = this.pagingResets.get(account);
+    if (!unregister || account === this.account) return;
+    this.pagingResets.delete(account);
+    unregister();
+    this.forgetPagingOf(account);
   }
 
   async getAnnotations({
@@ -380,7 +410,9 @@ export class AnnotationsCache {
       commit,
       fingerprint,
       paging: "loading",
+      account,
     };
+    this.resetPagingWith(account);
     this.annotationsPaging[commitKey] = entry;
     // The first page passed the publication gate in this generation of the
     // account that fetched it; the drain's `put` stores its rest only while

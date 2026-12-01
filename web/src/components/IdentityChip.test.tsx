@@ -1,0 +1,361 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { PrActingPayload } from "@purr/api-types";
+
+import {
+  dequeueFromMergeQueue,
+  disableAutoMerge,
+  enableAutoMerge,
+  updateBranch,
+  uploadAttachment,
+} from "../actions.ts";
+import { OfflineError, resetAccountRevisionForTests } from "../api.ts";
+import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { actingKey, installPrScope } from "../queries/acting.ts";
+import { prKey } from "../queries/keys.ts";
+import { queryClient } from "../queryClient.ts";
+import { setIdentityMenuOpenFor, useUi } from "../store.ts";
+import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { IdentityChip } from "./IdentityChip.tsx";
+
+const PR = "/api/pr/octo/purr/7";
+
+const twoIdentities: PrActingPayload = {
+  userId: "u-hubot",
+  login: "hubot",
+  revision: "rev-hubot",
+  notice: null,
+  choices: [{ userId: "u-octo", login: "octocat" }],
+};
+
+const json = (status: number, body: unknown, rev: string | null): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json",
+      ...(rev === null ? {} : { "x-purr-account": rev }),
+    },
+  });
+
+const seedActing = (payload: PrActingPayload): void => {
+  queryClient.setQueryData(actingKey(fixtureRef), {
+    ...payload,
+    previousRevision: null,
+  });
+};
+
+const renderChip = () =>
+  render(
+    <QueryClientProvider client={queryClient}>
+      <IdentityChip pr={fixtureRef} />
+    </QueryClientProvider>,
+  );
+
+const chip = () => screen.getByRole("button", { name: "This tab acts as @hubot" });
+
+let uninstall: (() => void) | undefined;
+
+beforeEach(() => {
+  resetUi({ pr: fixtureRef, tabs: [fixtureRef], identityMenuOpenFor: null });
+  resetDismissStackForTests();
+  queryClient.clear();
+  uninstall = installPrScope();
+});
+
+afterEach(() => {
+  uninstall?.();
+  queryClient.clear();
+  vi.unstubAllGlobals();
+  resetAccountRevisionForTests();
+});
+
+describe("IdentityChip", () => {
+  it("with two identities the chip names the tab's identity", () => {
+    seedActing(twoIdentities);
+    const { container } = renderChip();
+
+    const trigger = screen.getByRole("button", { name: "This tab acts as @hubot" });
+    expect(trigger.hasAttribute("data-identity-chip")).toBe(true);
+    expect(trigger.querySelector("[data-identity-login]")?.textContent).toBe("hubot");
+    expect(container.querySelector("[data-identity-sep]")).not.toBeNull();
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(trigger);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip").textContent).toBe("This tab acts as @hubot");
+      fireEvent.mouseLeave(trigger);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("choosing another identity in the chip menu switches this tab", async () => {
+    const switched: PrActingPayload = {
+      userId: "u-octo",
+      login: "octocat",
+      revision: "rev-octo",
+      notice: null,
+      choices: [{ userId: "u-hubot", login: "hubot" }],
+    };
+    const putBodies: Array<{ url: string; method: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url === `${PR}/acting` && method === "PUT") {
+          putBodies.push({
+            url,
+            method,
+            body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+          });
+          return Promise.resolve(json(200, switched, switched.revision));
+        }
+        return Promise.resolve(json(200, switched, switched.revision));
+      }),
+    );
+
+    seedActing(twoIdentities);
+    renderChip();
+
+    const trigger = screen.getByRole("button", { name: "This tab acts as @hubot" });
+    fireEvent.click(trigger);
+
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByText("This tab acts as")).toBeTruthy();
+    const hubotItem = within(menu).getByRole("menuitemradio", { name: "@hubot" });
+    const octoItem = within(menu).getByRole("menuitemradio", { name: "@octocat" });
+    expect(hubotItem.getAttribute("aria-checked")).toBe("true");
+    expect(octoItem.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(octoItem);
+
+    await waitFor(() => {
+      expect(putBodies).toEqual([
+        { url: `${PR}/acting`, method: "PUT", body: { userId: "u-octo" } },
+      ]);
+    });
+    await waitFor(() => {
+      const updated = screen.getByRole("button", { name: "This tab acts as @octocat" });
+      expect(updated.querySelector("[data-identity-login]")?.textContent).toBe("octocat");
+    });
+  });
+
+  it("the chip is disabled while the PR has a pending write", async () => {
+    seedActing(twoIdentities);
+    renderChip();
+
+    const trigger = screen.getByRole("button", { name: "This tab acts as @hubot" });
+    expect(trigger.hasAttribute("disabled")).toBe(false);
+
+    let finishWrite!: () => void;
+    const pendingMutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: ["pr", prKey(fixtureRef), "comment"],
+      mutationFn: () =>
+        new Promise<void>((resolve) => {
+          finishWrite = resolve;
+        }),
+    });
+    const run = pendingMutation.execute(undefined);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "This tab acts as @hubot" }).hasAttribute("disabled"),
+      ).toBe(true);
+    });
+
+    const disabledTrigger = screen.getByRole("button", { name: "This tab acts as @hubot" });
+    const disabledWrap = disabledTrigger.closest("[data-tooltip-disabled-wrap]");
+    expect(disabledWrap).not.toBeNull();
+    fireEvent.focus(disabledWrap!);
+    expect(screen.getByRole("tooltip").textContent).toBe("Wait for this PR's writes to finish");
+    fireEvent.blur(disabledWrap!);
+
+    await act(async () => {
+      finishWrite();
+      await run;
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "This tab acts as @hubot" }).hasAttribute("disabled"),
+      ).toBe(false);
+    });
+  });
+
+  // The PR's plain posts (no cache of their own to patch) count as its writes too: a switch
+  // while one posts would discard the landed write's answer ("Response discarded…").
+  const plainWrites: Array<{ name: string; tail: string; start: () => Promise<unknown> }> = [
+    {
+      name: "enable auto-merge",
+      tail: "/merge/enable-auto",
+      start: () =>
+        enableAutoMerge({
+          action: "enable_auto_merge",
+          pin: "pin-1",
+          method: "SQUASH",
+          expectedHeadOid: "a".repeat(40),
+        }),
+    },
+    { name: "disable auto-merge", tail: "/merge/disable-auto", start: () => disableAutoMerge() },
+    { name: "leave the merge queue", tail: "/merge/dequeue", start: () => dequeueFromMergeQueue() },
+    {
+      name: "update the branch",
+      tail: "/merge/update-branch",
+      start: () =>
+        updateBranch("MERGE", {
+          headRefOid: "a".repeat(40),
+          headRefName: "f",
+          baseRefName: "main",
+        }),
+    },
+    {
+      name: "upload an attachment",
+      tail: "/attachments",
+      start: () => uploadAttachment(new File(["png"], "shot.png", { type: "image/png" })),
+    },
+  ];
+
+  it.each(plainWrites)(
+    "the chip is disabled while a plain PR write posts: $name",
+    async ({ tail, start }) => {
+      let land!: () => void;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) =>
+          url === `${PR}${tail}`
+            ? new Promise<Response>((resolve) => {
+                land = () => resolve(json(200, { url: "https://x/y.png" }, twoIdentities.revision));
+              })
+            : Promise.resolve(json(200, {}, twoIdentities.revision)),
+        ),
+      );
+      seedActing(twoIdentities);
+      renderChip();
+      expect(chip().hasAttribute("disabled")).toBe(false);
+
+      const write = start().catch(() => {});
+      await waitFor(() => expect(land).toBeDefined());
+      await waitFor(() => expect(chip().hasAttribute("disabled")).toBe(true));
+
+      await act(async () => {
+        land();
+        await write;
+      });
+      await waitFor(() => expect(chip().hasAttribute("disabled")).toBe(false));
+    },
+  );
+
+  // They go to purr's own server, which owns the offline answer: an offline browser still
+  // posts them, and the server's 503 surfaces at once (no paused mutation, no held chip).
+  it.each(plainWrites)(
+    "a plain PR write posts while the browser is offline: $name",
+    async ({ tail, start }) => {
+      const posted = vi.fn();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          if (url === `${PR}${tail}`) posted();
+          return Promise.resolve(
+            json(503, { error: "You're offline", offline: true }, twoIdentities.revision),
+          );
+        }),
+      );
+      seedActing(twoIdentities);
+      onlineManager.setOnline(false);
+      try {
+        await expect(start()).rejects.toBeInstanceOf(OfflineError);
+        expect(posted).toHaveBeenCalledTimes(1);
+        expect(queryClient.isMutating()).toBe(0);
+      } finally {
+        onlineManager.setOnline(true);
+      }
+    },
+  );
+
+  it("drops an open menu request when a PR write starts and clears on unmount", async () => {
+    seedActing(twoIdentities);
+    const { unmount } = renderChip();
+
+    act(() => setIdentityMenuOpenFor(prKey(fixtureRef)));
+    expect(await screen.findByRole("menu")).toBeTruthy();
+
+    let finishWrite!: () => void;
+    const pendingMutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: ["pr", prKey(fixtureRef), "comment"],
+      mutationFn: () =>
+        new Promise<void>((resolve) => {
+          finishWrite = resolve;
+        }),
+    });
+    const run = pendingMutation.execute(undefined);
+
+    await waitFor(() => {
+      expect(useUi.getState().identityMenuOpenFor).toBeNull();
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    await act(async () => {
+      finishWrite();
+      await run;
+    });
+
+    act(() => setIdentityMenuOpenFor(prKey(fixtureRef)));
+    expect(await screen.findByRole("menu")).toBeTruthy();
+    unmount();
+    expect(useUi.getState().identityMenuOpenFor).toBeNull();
+  });
+
+  it("closing the chip menu retires the chip hint, opening it does not", async () => {
+    seedActing(twoIdentities);
+    renderChip();
+
+    fireEvent.click(screen.getByRole("button", { name: "This tab acts as @hubot" }));
+    await screen.findByRole("menu");
+    expect(useUi.getState().dismissedHints).not.toContain("tab-identity");
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    expect(useUi.getState().dismissedHints).toContain("tab-identity");
+  });
+
+  it("choosing an identity in the chip menu retires the chip hint", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(json(200, twoIdentities, twoIdentities.revision))),
+    );
+    seedActing(twoIdentities);
+    renderChip();
+
+    fireEvent.click(screen.getByRole("button", { name: "This tab acts as @hubot" }));
+    const menu = await screen.findByRole("menu");
+    expect(useUi.getState().dismissedHints).not.toContain("tab-identity");
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "@octocat" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    expect(useUi.getState().dismissedHints).toContain("tab-identity");
+  });
+
+  it("shows a failure toast if switching fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(json(500, { error: "boom" }, twoIdentities.revision))),
+    );
+    seedActing(twoIdentities);
+    renderChip();
+
+    fireEvent.click(screen.getByRole("button", { name: "This tab acts as @hubot" }));
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "@octocat" }));
+
+    await waitFor(() => {
+      expect(useUi.getState().toast?.message).toContain("Couldn't switch this tab's identity");
+    });
+  });
+});

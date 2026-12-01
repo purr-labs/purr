@@ -470,7 +470,7 @@ void test("identities: list, activate and remove round trip", async (t) => {
   );
 });
 
-void test("POST /api/auth/confirm confirms the active identity and refuses another with 409", async (t) => {
+void test("POST /api/auth/confirm confirms a stored identity and refuses an unknown one with 409", async (t) => {
   const gh = twoIdentities(t, false);
   const { server, base } = await startTestServer(gh);
   t.after(() => void server.close());
@@ -479,9 +479,15 @@ void test("POST /api/auth/confirm confirms the active identity and refuses anoth
   assert.equal(before.confirmed, false);
   assert.equal(before.identities[0]?.confirmed, false);
 
+  const unknown = await postAuth(base, "confirm", before.revision, { userId: "U_ghost" });
+  assert.equal(unknown.status, 409);
+  assert.equal((await json<{ code?: string }>(unknown)).code, "account-changed");
+  assert.equal(gh.account.confirmed(), false);
+
+  // Another stored identity is confirmed for its own tabs; the active one stays unconfirmed.
   const other = await postAuth(base, "confirm", before.revision, { userId: "U_B" });
-  assert.equal(other.status, 409);
-  assert.equal((await json<{ code?: string }>(other)).code, "account-changed");
+  assert.equal(other.status, 200);
+  assert.equal((await json<AuthPayload>(other)).revision, before.revision);
   assert.equal(gh.account.confirmed(), false);
 
   const res = await postAuth(base, "confirm", before.revision, { userId: "U_octocat" });

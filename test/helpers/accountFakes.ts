@@ -5,6 +5,7 @@ import {
   type Principal,
   type Viewer,
 } from "../../src/account/account.ts";
+import type { SignedInSet } from "../../src/identityContexts.ts";
 import { fingerprint, type FingerprintStore } from "../../src/account/fingerprints.ts";
 import type { GhAccountList } from "../../src/account/ghSource.ts";
 import type { SecretStore } from "../../src/account/secrets.ts";
@@ -224,3 +225,9 @@ export function identityHarness(opts?: {
 
   return { account, ...fakes };
 }
+
+/** The set holding only `principal`: the one signed-in identity of a server with no other. */
+export const onlySignedIn = (principal: Principal | null): SignedInSet => ({
+  has: (owner) =>
+    principal !== null && owner.host === principal.host && owner.userId === principal.userId,
+});

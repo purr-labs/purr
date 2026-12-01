@@ -26,6 +26,7 @@ import type {
 } from "@purr/api-types";
 
 import {
+  uploadAttachment,
   addComment,
   addCommentAt,
   addConversationComment,
@@ -8821,6 +8822,8 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     const first = enableAutoMerge(body);
     const second = enableAutoMerge(body);
     expect(isInflight(autoMergeKey(fixtureRef))).toBe(true);
+    // The post runs as the PR's write mutation, which starts it a few ticks later.
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
     release();
     await Promise.all([first, second]);
     expect(spy).toHaveBeenCalledTimes(1);
@@ -10902,5 +10905,38 @@ describe("a comment drafted on rows from before a push", () => {
 
       vi.unstubAllGlobals();
     });
+  });
+});
+
+describe("uploadAttachment", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("posts the file to its PR's attachments path, naming no repo", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({
+          url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+        });
+        return Promise.resolve(
+          new Response(JSON.stringify({ url: "https://x.test/a.png" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }),
+    );
+    const file = new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
+    await expect(uploadAttachment(file, { owner: "octo", repo: "purr", number: 9 })).resolves.toBe(
+      "https://x.test/a.png",
+    );
+    expect(calls).toEqual([
+      {
+        url: "/api/pr/octo/purr/9/attachments",
+        body: { name: "a.png", contentType: "image/png", data: "AQID" },
+      },
+    ]);
   });
 });

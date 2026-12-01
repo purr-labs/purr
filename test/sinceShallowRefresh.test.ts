@@ -158,6 +158,7 @@ const startShallowServer = async (t: TestContext) => {
     activeDirs: () => new Set(),
     finishing: () => false,
     stopAll: () => {},
+    release: () => {},
     onComplete: (listener) => {
       hook.onComplete = listener;
       return () => {

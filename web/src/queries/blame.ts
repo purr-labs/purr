@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -8,7 +9,6 @@ import {
 } from "@tanstack/react-query";
 import type { BlamePayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { fileBlameDisabledKey, fileBlameKey, repoFileBlameKey } from "./keys.ts";
@@ -31,7 +31,7 @@ export const fileBlameQuery = (
     queryKey: fileBlameKey(pr, snapshotId, path, rev, ignoreRevs),
     staleTime: 60_000,
     queryFn: () => {
-      const qs = `${prPath(pr)}/blame?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}&all=true${ignoreRevs ? "&ignoreRevs=1" : ""}`;
+      const qs = `${prApiPath(pr)}/blame?path=${encodeURIComponent(path)}&rev=${encodeURIComponent(rev)}&all=true${ignoreRevs ? "&ignoreRevs=1" : ""}`;
       return snapshotApi<BlamePayload>(pr, qs, snapshotId);
     },
   });

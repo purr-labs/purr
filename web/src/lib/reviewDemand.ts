@@ -153,12 +153,21 @@ export const markPrefetchedRangeScope = (pr: PrRefPayload, scope: string | null)
     return { prefetched: next };
   });
 };
-export const advanceReviewDemandOnAccountChange = (): void => {
-  const keys = new Set(Object.keys(store.getState().demands));
+/**
+ * An account reset of the PRs `owns` accepts (every PR by default): their
+ * review reads need an answer read after it, and their prefetched range
+ * scopes are forgotten. Other PRs' demands stand: a PR served by another
+ * identity is untouched by a global change (spec §7).
+ */
+export const advanceReviewDemandOnAccountChange = (
+  owns: (pr: string) => boolean = () => true,
+): void => {
+  const keys = new Set(Object.keys(store.getState().demands).filter(owns));
   for (const q of queryClient.getQueryCache().getAll()) {
     const key = keyPr(q.queryKey);
     if (
       key &&
+      owns(key) &&
       (isArea(q.queryKey, "session") || isArea(q.queryKey, "range") || isArea(q.queryKey, "marks"))
     )
       keys.add(key);
@@ -167,7 +176,10 @@ export const advanceReviewDemandOnAccountChange = (): void => {
     const next = { ...state.demands };
     let sequence = state.sequence;
     for (const key of keys) next[key] = { generation: ++sequence };
-    return { sequence, demands: next, prefetched: {} };
+    const prefetched = Object.fromEntries(
+      Object.entries(state.prefetched).filter(([key]) => !owns(key)),
+    );
+    return { sequence, demands: next, prefetched };
   });
   void queryClient.invalidateQueries({
     refetchType: "none",

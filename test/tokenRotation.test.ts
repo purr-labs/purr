@@ -3012,7 +3012,7 @@ void test("lock busy is not reported as offline", async (t) => {
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const res = await fetch(`${base}/api/attachments`, {
+  const res = await fetch(`${base}/api/pr/octo/widgets/7/attachments`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

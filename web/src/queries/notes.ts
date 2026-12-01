@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -6,9 +7,9 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { NotesPayload, PrRefPayload } from "@purr/api-types";
-import { prPath } from "../lib/prRef.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { notesDisabledKey, notesKey } from "./keys.ts";
+import { notesDisabledKey, notesKey, prKey } from "./keys.ts";
+import { captureAccountFence } from "./clientEpoch.ts";
 import { observeMutationQuery } from "./mutationLifetime.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import {
@@ -17,7 +18,7 @@ import {
   markElsewhere,
   snapshotApi,
 } from "./snapshot.ts";
-import { DiscardedResponseError, getAccountRevision } from "../api.ts";
+import { DiscardedResponseError } from "../api.ts";
 
 export const notesQuery = (
   ref: PrRefPayload,
@@ -31,7 +32,7 @@ export const notesQuery = (
     snapshotId,
     queryKey: notesKey(ref, snapshotId),
     queryFn: ({ signal }): Promise<NotesPayload> =>
-      snapshotApi<NotesPayload>(ref, `${prPath(ref)}/notes`, snapshotId, { signal }),
+      snapshotApi<NotesPayload>(ref, `${prApiPath(ref)}/notes`, snapshotId, { signal }),
   });
 
 export const useNotes = (options?: { snapshotId?: string }): UseQueryResult<NotesPayload> => {
@@ -68,7 +69,9 @@ export function mutateNotesQuery(
   fn: (suffix: string) => Promise<NotesPayload>,
 ): Promise<NotesPayload | null> {
   const def = notesQuery(ref, pin);
-  const revision = getAccountRevision();
+  // The PR's own revision and reset epoch: a PR served by another identity
+  // keeps its notes write across a global account change.
+  const current = captureAccountFence(prKey(ref));
   const mutationKey = [...def.queryKey, "write"];
   let closed = false;
   const lifetime = observeMutationQuery(client, ref, def, () => {
@@ -81,33 +84,27 @@ export function mutateNotesQuery(
       await client.cancelQueries({ queryKey: def.queryKey, exact: true });
     },
     mutationFn: async () => {
-      if (closed || getAccountRevision() !== revision || getNormalizedPin(ref) !== pin) {
+      if (closed || !current() || getNormalizedPin(ref) !== pin) {
         throw new DiscardedResponseError(
           "Notes write no longer matches the current account or snapshot",
         );
       }
       const suffix = pin !== "unbound" ? `?snapshot=${encodeURIComponent(pin)}` : "";
       const notes = await fn(suffix);
-      if (closed || getAccountRevision() !== revision) return null;
+      if (closed || !current()) return null;
       const decision = evaluateMutationSnapshot(ref, pin, notes.snapshotId);
       if (decision.kind === "server-conflict") markElsewhere(ref, decision.requestedPin);
       return decision.kind === "accepted" ? notes : null;
     },
     onSuccess: (notes) => {
-      if (
-        !closed &&
-        lifetime.canPublish() &&
-        notes &&
-        getAccountRevision() === revision &&
-        getNormalizedPin(ref) === pin
-      ) {
+      if (!closed && lifetime.canPublish() && notes && current() && getNormalizedPin(ref) === pin) {
         client.setQueryData(def.queryKey, notes);
       }
     },
     onSettled: () => {
       if (
         !closed &&
-        getAccountRevision() === revision &&
+        current() &&
         getNormalizedPin(ref) === pin &&
         client.isMutating({ mutationKey }) === 1
       ) {

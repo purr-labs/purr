@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_streamedQuery,
@@ -17,7 +18,6 @@ import type {
 import { apiNdjson, SnapshotChangedError } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { emptyPage, reducePage, type PageState } from "../lib/lineHistory.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef, type StreamDef } from "./define.ts";
 import {
@@ -196,7 +196,7 @@ export const lineHistoryStepQuery = (
         readUrl: (params) =>
           snapshotApiNdjson<LineHistoryRecord>(
             pr,
-            buildSnapshotUrl(`${prPath(pr)}/line-history?${params}`, snapshotId),
+            buildSnapshotUrl(`${prApiPath(pr)}/line-history?${params}`, snapshotId),
             signal,
           ),
         walkId,
@@ -331,7 +331,7 @@ export const lineHistoryQuery = (
     queryFn: experimental_streamedQuery<LineHistoryRecord, PageState>({
       streamFn: ({ signal }) => {
         const params = lineHistoryParams(start, options, from, walk);
-        const url = buildSnapshotUrl(`${prPath(pr)}/line-history?${params}`, snapshotId);
+        const url = buildSnapshotUrl(`${prApiPath(pr)}/line-history?${params}`, snapshotId);
         return snapshotApiNdjson<LineHistoryRecord>(pr, url, signal);
       },
       reducer: reducePage,

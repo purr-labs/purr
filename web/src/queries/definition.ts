@@ -1,3 +1,4 @@
+import { prApiPath } from "@purr/api-types";
 import { useMemo } from "react";
 import {
   useQuery,
@@ -7,7 +8,6 @@ import {
 } from "@tanstack/react-query";
 import type { DefinitionPayload, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
-import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -46,7 +46,7 @@ const fetchDefinition = (
   }
   return snapshotApi<DefinitionPayload>(
     ref,
-    `${prPath(ref)}/definition?${params.toString()}`,
+    `${prApiPath(ref)}/definition?${params.toString()}`,
     snapshotId,
     { signal },
   );

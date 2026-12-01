@@ -1,7 +1,7 @@
 // Writes bound to the session's identity (multi-account core, spec §8.3): a write is admitted
-// only against the bound identity's account and revision, runs through that identity's admitted
-// client, and is refused (never re-routed) when the session that serves it belongs to another
-// identity. Production binds every PR to "default"; these tests bind through the test hook.
+// only against the bound identity's account and revision, runs through that identity's
+// admitted client, and is never re-routed: a session of another identity never serves it.
+// Production binds every PR to "default"; these tests bind through the test hook.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +22,7 @@ import { SignedOutError } from "../src/account/account.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { identitiesOf, outboxStoreFor, sessionIdentitiesOf, sessionsOf } from "../src/server.ts";
-import { eventually } from "./helpers/multiAccountServer.ts";
+import { answerBuildAs, eventually } from "./helpers/multiAccountServer.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 const asHubot = { userId: hubot.userId };
@@ -196,24 +196,31 @@ void test("responses for a bound session carry its identity's revision", async (
   assert.equal(boot.headers.get("x-purr-account"), gh.account.revision());
 });
 
-void test("a write served by another identity than it was admitted for is refused, not re-routed", async (t) => {
-  const { pr, gh, ref, hook } = await start(t, "purr-writes-race-");
+void test("a write is never served by another identity's session than it was admitted for", async (t) => {
+  const { pr, gh, ref, hook, head } = await start(t, "purr-writes-race-");
   answerCommentMutations(gh);
   // The race's outcome: the binding moved to the default, the open session is still hubot's.
-  hook.bind(ref, "default");
+  // The write's open drops hubot's session and builds the default's.
+  hook.bind(ref, { userId: "U_octocat" });
+  answerBuildAs(gh, 1, head.oid, "octocat");
   const res = await send(`${pr}/review/comments`, gh.account.revision(), FILE_COMMENT);
-  assert.equal(res.status, 409, await res.clone().text());
-  assert.equal(await codeOf(res), "account-changed");
-  assert.deepEqual(gh.requests().filter(isMutation), [], "nothing was posted as either login");
+  assert.equal(res.status, 200, await res.clone().text());
+  const mutations = gh.requests().filter(isMutation);
+  assert.ok(mutations.length > 0, "the comment was posted");
+  assert.deepEqual(
+    mutations.map((r) => r.login),
+    mutations.map(() => "octocat"),
+    "every mutation went as the identity it was admitted for",
+  );
 });
 
-void test("a route bound to a removed user answers account-changed", async (t) => {
-  const { pr, gh, hubotCtx } = await start(t, "purr-writes-removed-");
+void test("a route bound to a removed user is re-routed to the default identity, and a write with its revision is refused", async (t) => {
+  const { pr, gh, head, hubotCtx } = await start(t, "purr-writes-removed-");
   const revision = hubotCtx.account.revision();
   await gh.account.removeIdentity(hubot.userId);
+  answerBuildAs(gh, 1, head.oid, "octocat");
   const read = await fetch(`${pr}/review`);
-  assert.equal(read.status, 409, await read.clone().text());
-  assert.equal(await codeOf(read), "account-changed");
+  assert.equal(read.status, 200, await read.clone().text());
   assert.equal(read.headers.get("x-purr-account"), gh.account.revision(), "stamped as the default");
   answerCommentMutations(gh);
   const write = await send(`${pr}/review/comments`, revision, FILE_COMMENT);
@@ -326,7 +333,7 @@ void test("a reviewer write whose binding moves after admission is stamped as th
   );
   const write = send(`${pr}/review/reviewers`, hubotCtx.account.revision(), { login: "alice" });
   await gate.reached();
-  hook.bind(ref, "default");
+  hook.bind(ref, { userId: "U_octocat" });
   gate.release();
   const res = await write;
   assert.equal(res.status, 200, await res.clone().text());
@@ -379,7 +386,7 @@ void test("a stack rebase whose binding moves mid-cascade keeps watching its lay
   gh.respondAlways("updatePullRequestBranch", UPDATE_BRANCH_ANSWER);
   const write = send(`${pr}/merge/rebase-stack`, hubotCtx.account.revision(), body);
   await gate.reached();
-  hook.bind(ref, "default");
+  hook.bind(ref, { userId: "U_octocat" });
   gate.release();
   const res = await write;
   assert.equal(res.status, 200, await res.clone().text());
@@ -417,9 +424,10 @@ void test("a write for a bound identity whose token was refused is refused as si
   await hubotCtx.account.reportUnauthorized(lease, fingerprint("token_hubot"));
   answerCommentMutations(gh);
   const res = await send(`${pr}/review/comments`, revision, FILE_COMMENT);
-  // Admission takes hubot's lease, not the default's: the default is still signed in.
-  assert.equal(res.status, 401, await res.clone().text());
-  assert.equal(await codeOf(res), "signed-out");
+  // Admission takes hubot's lease, not the default's: the default is still signed in, so
+  // this tab's identity needs signing in, not the app.
+  assert.equal(res.status, 409, await res.clone().text());
+  assert.equal(await codeOf(res), "identity-signed-out");
   assert.deepEqual(gh.requests().filter(isMutation), [], "nothing was posted");
 });
 

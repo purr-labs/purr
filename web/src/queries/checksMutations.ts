@@ -7,10 +7,10 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { PrChecksPayload, PrRefPayload } from "@purr/api-types";
-import { DiscardedResponseError, getAccountRevision } from "../api.ts";
+import { DiscardedResponseError, revisionOfPr } from "../api.ts";
 import { includesAcknowledgement, isNewerStamp } from "../lib/stamp.ts";
 import { withPatchedReviewers } from "../lib/reviewBuckets.ts";
-import { checksKey } from "./keys.ts";
+import { checksKey, prKey } from "./keys.ts";
 import { checksQuery } from "./checks.ts";
 
 export type ChecksEdit = { kind: "reviewer" | "assignee"; login: string; active: boolean };
@@ -146,7 +146,7 @@ export function projectChecks(
     .getMutationCache()
     .findAll({ mutationKey: key(ref), exact: true })
     .map(select);
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   const base = data ?? (hasErrored(client, ref) ? undefined : fallback(states, account));
   return base && project(base, states, account);
 }
@@ -162,7 +162,7 @@ export function useChecksProjection(
 ): PrChecksPayload | undefined {
   const client = useQueryClient();
   const states = useMutationState({ filters: { mutationKey: key(ref), exact: true }, select });
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   useEffect(() => {
     const authoritative = client.getQueryData<PrChecksPayload>(checksKey(ref));
     if (!authoritative) return;
@@ -188,10 +188,10 @@ export function runChecksMutation(
   fn: () => Promise<PrChecksPayload>,
   scopeId?: string,
 ): Promise<PrChecksPayload> {
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   const before = client.getQueryData<PrChecksPayload>(checksKey(ref));
   const variables: Variables = { edit, account, closed: false, dispose: () => {} };
-  const current = () => !variables.closed && account === getAccountRevision();
+  const current = () => !variables.closed && account === revisionOfPr(prKey(ref));
   let close = () => {
     variables.closed = true;
   };
@@ -282,14 +282,14 @@ export async function adoptRefreshChecks(
 ): Promise<void> {
   const stamp = checks.stamp;
   if (!stamp) return;
-  const account = getAccountRevision();
+  const account = revisionOfPr(prKey(ref));
   const canAdopt = (current: PrChecksPayload | undefined) =>
     current === undefined || (current.stamp !== undefined && isNewerStamp(stamp, current.stamp));
   if (!canAdopt(client.getQueryData<PrChecksPayload>(checksKey(ref)))) return;
   const lifetime = observeMutationQuery(client, ref, checksQuery(ref), () => {});
   try {
     await client.cancelQueries({ queryKey: checksKey(ref), exact: true });
-    if (lifetime.closed || !lifetime.canPublish() || account !== getAccountRevision()) return;
+    if (lifetime.closed || !lifetime.canPublish() || account !== revisionOfPr(prKey(ref))) return;
     client.setQueryData<PrChecksPayload>(checksKey(ref), (current) =>
       canAdopt(current) ? checks : current,
     );

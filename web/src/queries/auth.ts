@@ -7,9 +7,10 @@ import {
   type DefaultError,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { AuthPayload, GhAccountsPayload } from "@purr/api-types";
+import type { AuthPayload, GhAccountsPayload, PrRefPayload } from "@purr/api-types";
 import { api, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
+import { useActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { authKey, ghAccountsKey } from "./keys.ts";
 
@@ -33,10 +34,17 @@ export const useAuth = (): UseQueryResult<AuthPayload> => {
   return useQuery(authQuery());
 };
 
-/** The active identity's login while signed in, else null: what write rows name as "as @login". */
-export const useActingLogin = (): string | null => {
+/**
+ * What write rows name as "as @login" while signed in, else null: the PR's
+ * tab identity for a PR's row (spec §7), the active identity's login with no
+ * PR, or while the PR's acting answer names no identity (an unbound PR, which
+ * the default serves) or is not known yet.
+ */
+export const useActingLogin = (pr?: PrRefPayload | null): string | null => {
   const auth = useAuth().data;
-  return auth?.state === "signed-in" ? auth.login : null;
+  const acting = useActing(pr ?? null);
+  if (auth?.state !== "signed-in") return null;
+  return acting?.login ?? auth.login;
 };
 
 /** gh's own accounts for the host: what "Use GitHub CLI" offers as choices. */

@@ -712,6 +712,12 @@ export interface UiState extends PrSnapshot {
   searchPanelOpen: boolean;
   /** Whether the sessions dropdown is open — transient, global like the PR selector. */
   sessionsMenuOpen: boolean;
+  /**
+   * The PR (its `prKey`) whose identity chip menu is open, or null —
+   * transient like `sessionsMenuOpen`. In the store so the palette's "Switch
+   * this tab's identity…" opens it without reaching into the DOM.
+   */
+  identityMenuOpenFor: string | null;
   /** The changed-since-review panel (spec §7.3): open for one PR, showing every entry or `only` those head paths', or null. */
   sinceNotice: { prKey: string; only: readonly string[] | null } | null;
   /**
@@ -721,6 +727,13 @@ export interface UiState extends PrSnapshot {
    * (AGENTS.md §7): see `awaitIdentityConfirmation` for why.
    */
   pendingConfirmation: PendingConfirmation | null;
+  /**
+   * The re-route question for one PR's writes (spec §8.2), or null: every
+   * write of that PR refused with 409 `identity-rerouted` awaits this ONE
+   * promise, and the question that settles it renders while it is set. The
+   * same mechanism as `pendingConfirmation`, for the same reason.
+   */
+  pendingReroute: PendingReroute | null;
   /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
@@ -805,6 +818,18 @@ export interface UiState extends PrSnapshot {
    * this file (not `persistPr`), pruned to `tabs` on every write.
    */
   identities: Readonly<Record<string, PrIdentity>>;
+  /**
+   * The identity id each PR's tab is served as, from its acting answer, keyed
+   * by `prTabKey` — what a restored tab names on its first acting request
+   * (`SessionUiState.tabActing`). Written only by `adoptActing`
+   * (`queries/acting.ts`) through `setTabActing`, and dropped when its tab
+   * closes (which also removes the PR's acting answer). Kept for a PR with
+   * no tab too (an inbox action reads its acting answer, and a tab opened
+   * while that answer is still cached reuses it without re-adopting it);
+   * only open tabs' entries are persisted, by the session subscription at
+   * the bottom of this file.
+   */
+  tabActing: Readonly<Record<string, string>>;
   rabbitHole: RabbitHoleSeed | null;
   rabbitHoleHistory: readonly RabbitHoleSeed[];
   rabbitHolePlacement: RabbitHolePlacement;
@@ -1052,6 +1077,23 @@ const initialIdentities = (): Readonly<Record<string, PrIdentity>> => {
   return result;
 };
 
+/**
+ * Every restored tab's remembered identity, off the session bucket. An old
+ * ui-state file (no `tabActing`) restores none: each tab binds to the default
+ * identity, as before tabs had identities.
+ */
+const initialTabActing = (): Readonly<Record<string, string>> => {
+  const savedActing = savedSession.tabActing;
+  if (!savedActing) return {};
+  const result: Record<string, string> = {};
+  for (const tab of initialTabs) {
+    const key = prTabKey(tab);
+    const userId = savedActing[key];
+    if (userId !== undefined) result[key] = userId;
+  }
+  return result;
+};
+
 export const useUi = create<UiState>(() => ({
   snapshotUi: {},
   pr: initialPr,
@@ -1096,8 +1138,10 @@ export const useUi = create<UiState>(() => ({
   occurrence: null,
   searchPrefill: null,
   sessionsMenuOpen: false,
+  identityMenuOpenFor: null,
   sinceNotice: null,
   pendingConfirmation: null,
+  pendingReroute: null,
   searchMode: initialSearchMode(),
   searchCtx: initialSearchCtx(),
   toast: null,
@@ -1124,6 +1168,7 @@ export const useUi = create<UiState>(() => ({
   editingPaths: new Map(),
   lastSeen: initialLastSeen(),
   identities: initialIdentities(),
+  tabActing: initialTabActing(),
   tabGroups: readSession().tabGroups ?? [],
   dismissedBranches: readSession().dismissedBranches ?? [],
   dismissedTitles: readSession().dismissedTitles ?? [],
@@ -1241,6 +1286,21 @@ export const upsertTabIdentity = (ref: PrRefPayload, next: PrIdentity): void => 
       };
     }
     return { identities: nextIdentities };
+  });
+};
+
+/**
+ * Records the identity id a PR's tab is served as (null: none). Called only by
+ * `adoptActing`, the single writer of the acting answer. The same value is a
+ * no-op (same state, no render, no write).
+ */
+export const setTabActing = (pr: string, userId: string | null): void => {
+  useUi.setState((state) => {
+    if ((state.tabActing[pr] ?? null) === userId) return state;
+    const tabActing = { ...state.tabActing };
+    if (userId === null) delete tabActing[pr];
+    else tabActing[pr] = userId;
+    return { tabActing };
   });
 };
 
@@ -1387,9 +1447,11 @@ const closeTabsInternal = (
 
   const stash = { ...state.stash };
   const identities = { ...state.identities };
+  const tabActing = { ...state.tabActing };
   for (const key of closeKeys) {
     delete stash[key];
     delete identities[key];
+    delete tabActing[key];
     cleanPanelMemory(key);
   }
 
@@ -1412,6 +1474,7 @@ const closeTabsInternal = (
       tabs: remainingTabs,
       stash,
       identities,
+      tabActing,
       tabGroups: nextTabGroups,
       lastReviewRef,
     };
@@ -1424,6 +1487,7 @@ const closeTabsInternal = (
       tabs: remainingTabs,
       stash,
       identities,
+      tabActing,
       tabGroups: nextTabGroups,
       pr: null,
       lastReviewRef: null,
@@ -1442,6 +1506,7 @@ const closeTabsInternal = (
     tabs: remainingTabs,
     stash,
     identities,
+    tabActing,
     tabGroups: nextTabGroups,
     pr: next,
     lastReviewRef: next,
@@ -2938,6 +3003,12 @@ export const setSessionsMenuOpen = (open: boolean): void =>
 export const toggleSessionsMenu = (): void =>
   useUi.setState((state) => ({ sessionsMenuOpen: !state.sessionsMenuOpen }));
 
+/** Opens the identity chip menu of the PR `prKey`, or closes it (null). */
+export const setIdentityMenuOpenFor = (prKey: string | null): void =>
+  useUi.setState((state) =>
+    state.identityMenuOpenFor === prKey ? state : { identityMenuOpenFor: prKey },
+  );
+
 /** Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head paths'. */
 export const openSinceNotice = (only: readonly string[] | null = null): void => {
   const pr = useUi.getState().pr;
@@ -2958,17 +3029,27 @@ export const closeSinceNotice = (): void => {
   if (useUi.getState().sinceNotice !== null) useUi.setState({ sinceNotice: null });
 };
 
+/** The identity a source confirmation asks about: a PR tab's, by login; null for the active one. */
+export interface ConfirmIdentity {
+  readonly userId: string;
+  readonly login: string;
+}
+
 /** The shared answer to "keep this credential source?": true for Keep, false otherwise. */
 export interface PendingConfirmation {
+  /** Whose source the question is about; null for the active identity. */
+  readonly identity: ConfirmIdentity | null;
   readonly promise: Promise<boolean>;
   readonly settle: (confirmed: boolean) => void;
 }
 
 /**
- * Opens the source confirmation dialog (spec §13) and resolves with the
- * user's answer: true once Keep has confirmed the source on the server,
- * false for Choose another, a close, or an account change. Concurrent
- * writes share the one pending promise, so one dialog answers them all.
+ * Opens the source confirmation dialog (spec §13) about `identity` (a PR
+ * tab's identity, or null for the active one) and resolves with the user's
+ * answer: true once Keep has confirmed the source on the server, false for
+ * Choose another, a close, or an account change. Concurrent writes about the
+ * same identity share the one pending promise, so one dialog answers them
+ * all; a question about another identity waits for the open one to settle.
  *
  * The confirmation dialog registers this as `api()`'s unconfirmed-write
  * handler (`setUnconfirmedWriteHandler`) while it is mounted.
@@ -2979,23 +3060,77 @@ export interface PendingConfirmation {
  * a user's answer, and gating each of the 20+ mutation call sites with
  * their own `onError` would duplicate the same dialog wiring in each.
  */
-export const awaitIdentityConfirmation = (): Promise<boolean> => {
+export const awaitIdentityConfirmation = async (
+  identity: ConfirmIdentity | null = null,
+): Promise<boolean> => {
   const pending = useUi.getState().pendingConfirmation;
-  if (pending !== null) return pending.promise;
+  if (pending !== null) {
+    if (pending.identity?.userId === identity?.userId) return pending.promise;
+    await pending.promise;
+    return awaitIdentityConfirmation(identity);
+  }
   let settle!: (confirmed: boolean) => void;
   const promise = new Promise<boolean>((resolve) => {
     settle = resolve;
   });
-  useUi.setState({ pendingConfirmation: { promise, settle } });
+  useUi.setState({ pendingConfirmation: { identity, promise, settle } });
   return promise;
 };
 
-/** Answers the pending source confirmation, if any, and closes its dialog. */
-export const settleIdentityConfirmation = (confirmed: boolean): void => {
+/**
+ * Answers the pending source confirmation, if any, and closes its dialog.
+ * When `expected` is passed, settles only if that entry is still current so
+ * a late resolution from a cancelled sheet cannot settle a later queued one.
+ */
+export const settleIdentityConfirmation = (
+  confirmed: boolean,
+  expected?: PendingConfirmation,
+): void => {
   const pending = useUi.getState().pendingConfirmation;
-  if (pending === null) return;
+  if (pending === null || (expected !== undefined && pending !== expected)) return;
   useUi.setState({ pendingConfirmation: null });
   pending.settle(confirmed);
+};
+
+/** The shared answer to "who posts this PR's writes?": true for Post as, false otherwise. */
+export interface PendingReroute {
+  readonly pr: PrRefPayload;
+  readonly promise: Promise<boolean>;
+  readonly settle: (post: boolean) => void;
+}
+
+/**
+ * Opens the re-route question (spec §8.2) for `pr` and resolves with the
+ * user's answer: true once Post as has kept the tab's new identity, false
+ * for Switch or Cancel. Concurrent writes of the same PR share the one
+ * pending promise; another PR's question waits for the open one to settle.
+ * Registered by the question as `api()`'s re-routed-write handler.
+ */
+export const awaitRerouteAnswer = async (pr: PrRefPayload): Promise<boolean> => {
+  const pending = useUi.getState().pendingReroute;
+  if (pending !== null) {
+    if (sameKey(pending.pr, pr)) return pending.promise;
+    await pending.promise;
+    return awaitRerouteAnswer(pr);
+  }
+  let settle!: (post: boolean) => void;
+  const promise = new Promise<boolean>((resolve) => {
+    settle = resolve;
+  });
+  useUi.setState({ pendingReroute: { pr, promise, settle } });
+  return promise;
+};
+
+/**
+ * Answers the pending re-route question, if any, and closes it.
+ * When `expected` is passed, settles only if that entry is still current so
+ * a late resolution from a cancelled sheet cannot settle a later queued one.
+ */
+export const settleRerouteAnswer = (post: boolean, expected?: PendingReroute): void => {
+  const pending = useUi.getState().pendingReroute;
+  if (pending === null || (expected !== undefined && pending !== expected)) return;
+  useUi.setState({ pendingReroute: null });
+  pending.settle(post);
 };
 
 /**
@@ -3824,6 +3959,17 @@ const identitiesForTabs = (state: UiState): Readonly<Record<string, PrIdentity>>
   return out;
 };
 
+/** `tabActing`, pruned to the tabs that are actually open — what gets persisted. */
+const tabActingForTabs = (state: UiState): Readonly<Record<string, string>> => {
+  const out: Record<string, string> = {};
+  for (const tab of state.tabs) {
+    const key = prTabKey(tab);
+    const userId = state.tabActing[key];
+    if (userId !== undefined) out[key] = userId;
+  }
+  return out;
+};
+
 useUi.subscribe((state, previous) => {
   if (state.sidebarOpen !== previous.sidebarOpen) {
     persistGlobal({ sidebarOpen: state.sidebarOpen });
@@ -3837,6 +3983,7 @@ useUi.subscribe((state, previous) => {
     state.tabs !== previous.tabs ||
     state.pr !== previous.pr ||
     state.identities !== previous.identities ||
+    state.tabActing !== previous.tabActing ||
     state.tabGroups !== previous.tabGroups ||
     state.dismissedBranches !== previous.dismissedBranches ||
     state.dismissedTitles !== previous.dismissedTitles ||
@@ -3850,6 +3997,7 @@ useUi.subscribe((state, previous) => {
       // the session bucket). `persistSession`'s `changedOnly` then drops the
       // key entirely when the map is byte-identical to what is stored.
       tabIdentities: identitiesForTabs(state),
+      tabActing: tabActingForTabs(state),
       tabGroups: state.tabGroups,
       dismissedBranches: state.dismissedBranches,
       dismissedTitles: state.dismissedTitles,

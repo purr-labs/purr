@@ -2,7 +2,7 @@ import { configure } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { BootPayload, NotesPayload } from "@purr/api-types";
+import type { BootPayload, NotesPayload, PrActingPayload } from "@purr/api-types";
 import { App } from "./App.tsx";
 import { PrBrowser } from "./components/PrBrowser.tsx";
 import {
@@ -20,6 +20,7 @@ import {
   reviewKey,
   statusKey,
 } from "./queries.ts";
+import { actingKey, installPrScope } from "./queries/acting.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 
@@ -43,11 +44,23 @@ describe("Error rendering on web error surfaces", () => {
     vi.unstubAllGlobals();
   });
 
-  const renderAppWithError = (status: number, payload: Record<string, unknown>) => {
+  const renderAppWithError = (
+    status: number,
+    payload: Record<string, unknown>,
+    acting?: PrActingPayload,
+  ) => {
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const url = toUrlString(input);
+        if (acting && url.includes("/api/pr/octo/sec/1/acting")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(acting), {
+              status: 200,
+              headers: { "content-type": "application/json", "x-purr-account": acting.revision },
+            }),
+          );
+        }
         if (url.includes("/api/boot")) {
           return Promise.resolve(
             jsonResponse(200, {
@@ -85,6 +98,11 @@ describe("Error rendering on web error surfaces", () => {
     client.setQueryData(reviewKey(prRef), emptyReview);
     client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(prRef), unchangedStatus);
+    if (acting) {
+      for (const each of [client, queryClient]) {
+        each.setQueryData(actingKey(prRef), { ...acting, previousRevision: null });
+      }
+    }
 
     resetUi({ pr: prRef, tabs: [prRef], booted: true });
 
@@ -111,6 +129,36 @@ describe("Error rendering on web error surfaces", () => {
       expect(useUi.getState().tabs).toEqual([prRef]);
       expect(useUi.getState().pr).toEqual(prRef);
     });
+  });
+
+  it("a not-found PR with another identity offers Open as, without the chip hint", async () => {
+    const uninstall = installPrScope();
+    try {
+      renderAppWithError(
+        404,
+        {
+          code: "not-found-or-inaccessible",
+          login: "octocat",
+          message: "doesn't exist, or @octocat can't see it",
+          error: "doesn't exist, or @octocat can't see it",
+        },
+        {
+          userId: "u-octo",
+          login: "octocat",
+          revision: "rev-octo",
+          notice: null,
+          choices: [{ userId: "u-hubot", login: "hubot" }],
+        },
+      );
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Open as @hubot" })).toBeDefined();
+      });
+      expect(screen.getByRole("button", { name: "This tab acts as @octocat" })).toBeDefined();
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+    } finally {
+      uninstall();
+    }
   });
 
   it("PR open renders not-found-or-inaccessible copy without login when no login is known", async () => {

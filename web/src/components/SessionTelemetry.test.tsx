@@ -18,6 +18,7 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { setUiStateTransport } from "../lib/uiState.ts";
+import { actingKey, installPrScope } from "../queries/acting.ts";
 import { closeTab, openTab, openTabBackground, prTabKey, useUi } from "../store.ts";
 import { SessionTelemetry } from "./SessionTelemetry.tsx";
 
@@ -360,6 +361,19 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     // Let the effect run, then check the drift toast is still the one showing.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(useUi.getState().toast?.message).toBe("New commits on this PR — refresh");
+  });
+
+  it("observes every open tab's acting answer, so none is garbage-collected while its tab is open", () => {
+    const uninstall = installPrScope();
+    try {
+      const { client } = renderTelemetry([prA, prB], { "octo/purr#7": emptyPayload() });
+      for (const tab of [prA, prB]) {
+        const query = client.getQueryCache().find({ queryKey: actingKey(tab), exact: true });
+        expect(query?.getObserversCount()).toBeGreaterThan(0);
+      }
+    } finally {
+      uninstall();
+    }
   });
 
   it("acts as the single observer of the activity query", () => {

@@ -7,12 +7,23 @@ import { createCache, registerAccountScoped, type Cache, type DisposerScope } fr
 import type { Account } from "./account/account.ts";
 import type { SharedReview, ViewerReview } from "./prLayers.ts";
 
+/** One running branch write's hold on a PR's `mergesInFlight` key; the object is its token. */
+export interface MergeHold {
+  /** The account the write posts as: only that account's change frees the key. */
+  writer: Account;
+}
+
 /** The viewer-independent dispatch state: one per server, whichever client serves a PR. */
 export interface SharedDispatch {
   /** The viewer-independent part of each PR's last adopted review, keyed by `refKey`. */
   sharedReviews: Cache<string, SharedReview>;
   mergedHeadCache: Cache<string, string>;
-  mergesInFlight: Set<string>;
+  /**
+   * The PRs whose merge (or other branch write) this process is running, by `refKey`, each
+   * with its run's hold: the double-submit guard. One map for every identity; the server
+   * frees a key on its writer's account change (the map is not account-scoped here).
+   */
+  mergesInFlight: Map<string, MergeHold>;
   getLastSync(): OutboxSyncResult | null;
   setLastSync(r: OutboxSyncResult | null): void;
   stop(): void;
@@ -53,16 +64,8 @@ export const createSharedDispatch = ({
   );
   const mergedHeadCache = createMergedHeadCache({ account, scope });
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: active merge operations in flight
-  const mergesInFlight = new Set<string>();
+  const mergesInFlight = new Map<string, MergeHold>();
   let lastSync: OutboxSyncResult | null = null;
-
-  const reset = () => {
-    mergesInFlight.clear();
-  };
-  const unregisterScoped = registerAccountScoped(account, scope, {
-    name: "appDispatch-shared",
-    reset,
-  });
 
   return {
     sharedReviews,
@@ -73,8 +76,7 @@ export const createSharedDispatch = ({
       lastSync = r;
     },
     stop: () => {
-      unregisterScoped();
-      reset();
+      mergesInFlight.clear();
       sharedReviews.dispose();
     },
   };

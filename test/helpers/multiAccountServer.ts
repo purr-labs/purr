@@ -1,23 +1,32 @@
 // A purr server serving two identities (multi-account core, spec §5): PR 1 bound to the
-// default identity (octocat) and PR 2 bound to hubot, through the test hook (production
-// binds every PR to "default").
+// default identity (octocat) by its first request and PR 2 bound to hubot, through the test
+// hook. `startSingleIdentity` is the one-identity server: octocat
+// signed in through purr's OAuth app, with sign-ins, refreshes and the keychain faked.
 
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { commitFile, initRepo, startPrServer } from "./prServer.ts";
-import { fakeGitHub, type FakeGitHub } from "./fakeGitHub.ts";
+import { fakeGitHub, type FakeGitHub, type FakeGitHubOptions } from "./fakeGitHub.ts";
 import type { FakeRecordedRequest } from "./fakeGitHubEngine.ts";
 import { rawPrResponse } from "./rawPrFixture.ts";
 import { writeStateFile } from "./stateFile.ts";
 import { storageRoot } from "../../src/hostStorage.ts";
 import { fingerprint } from "../../src/account/fingerprints.ts";
+import { serializeCredential, type Lease, type Viewer } from "../../src/account/account.ts";
+import { createDeviceFlow } from "../../src/account/deviceFlow.ts";
+import { SecretStoreError } from "../../src/account/secrets.ts";
+import { createInMemorySettingsStore } from "../../src/account/settings.ts";
+import { GITHUB_ACCESS_TOKEN_URL, GITHUB_DEVICE_CODE_URL } from "@purr/constants";
+import { createInMemorySecretStore } from "./accountFakes.ts";
 import type { PrRef } from "../../src/sessions.ts";
+import type { Deepener } from "../../src/deepen.ts";
 import {
   identitiesOf,
   serverControllersOf,
   sessionIdentitiesOf,
   sessionsOf,
+  type PurrServer,
 } from "../../src/server.ts";
 
 export const hubot = { login: "hubot", userId: "U_hubot" };
@@ -82,8 +91,43 @@ export const statusAnswer = (
     isDraft: false,
   });
 
-/** Answers one session build of PR `number` at `headOid`, for requests sent as `login`. */
-export const answerBuildAs = (
+/** The session build's PR read of PR `number` at `headOid`. */
+export const prReadAnswer = (number: number, headOid: string): string =>
+  rawPrResponse({
+    id: `PR_smoke${number}`,
+    number,
+    title: `PR ${number}`,
+    body: "",
+    url: `https://github.com/octo/smoke/pull/${number}`,
+    author: { login: "author" },
+    baseRefName: "main",
+    headRefName: `feature-${number}`,
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    commits: [
+      {
+        oid: headOid,
+        messageHeadline: "head",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "author" }],
+      },
+    ],
+    files: [],
+    reviewDecision: null,
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    assignees: [],
+    updatedAt: "2026-09-01T00:09:00Z",
+  });
+
+/** Answers one session build's viewer and status reads of PR `number`, for requests sent as `login`. */
+export const answerBuildReadsAs = (
   gh: FakeGitHub,
   number: number,
   headOid: string,
@@ -101,42 +145,62 @@ export const answerBuildAs = (
     as,
   );
   gh.respondWhen("PurrPullRequestStatus", statusAnswer(number, headOid), as);
-  gh.respondWhen(
-    "query PurrPullRequest(",
-    rawPrResponse({
-      id: `PR_smoke${number}`,
-      number,
-      title: `PR ${number}`,
-      body: "",
-      url: `https://github.com/octo/smoke/pull/${number}`,
-      author: { login: "author" },
-      baseRefName: "main",
-      headRefName: `feature-${number}`,
-      headRefOid: headOid,
-      isDraft: false,
-      state: "OPEN",
-      additions: 0,
-      deletions: 0,
-      changedFiles: 0,
-      commits: [
-        {
-          oid: headOid,
-          messageHeadline: "head",
-          authoredDate: "2026-09-01T00:00:00Z",
-          committedDate: "2026-09-01T00:00:00Z",
-          authors: [{ login: "author" }],
-        },
-      ],
-      files: [],
-      reviewDecision: null,
-      statusCheckRollup: [],
-      reviewRequests: [],
-      latestReviews: [],
-      assignees: [],
-      updatedAt: "2026-09-01T00:09:00Z",
-    }),
-    as,
-  );
+};
+
+/** Answers one session build of PR `number` at `headOid`, for requests sent as `login`. */
+export const answerBuildAs = (
+  gh: FakeGitHub,
+  number: number,
+  headOid: string,
+  login: string,
+): void => {
+  answerBuildReadsAs(gh, number, headOid, login);
+  gh.respondWhen("query PurrPullRequest(", prReadAnswer(number, headOid), { as: login });
+};
+
+/** The server's test hooks, asserted present. */
+export const hooksOf = (server: PurrServer) => {
+  const hook = sessionIdentitiesOf(server);
+  const sessions = sessionsOf(server);
+  const identities = identitiesOf(server);
+  const controllers = serverControllersOf(server);
+  assert.ok(hook && sessions && identities && controllers, "the server registers its test hooks");
+  return { hook, sessions, identities, controllers };
+};
+
+/** Readies PR 2 for a first open: its head on the remote and its state file. */
+export const readyPr2 = (root: string, headOid: string): void => {
+  execFileSync("git", ["-C", root, "push", "-qf", "origin", `${headOid}:refs/pull/2/head`]);
+  writeStateFile(storageRoot("state", "github.com"), "octo/smoke", 2, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: root,
+  });
+};
+
+/** A server whose stored identities are octocat (active) and `options.others`; no PR opened yet. */
+export const startWith = async (
+  t: TestContext,
+  prefix: string,
+  options: FakeGitHubOptions,
+  server: { deepen?: (gh: FakeGitHub) => Deepener } = {},
+) => {
+  const root = initRepo(t, prefix);
+  const base = commitFile(root, "file.txt", "line1\n", "base");
+  const head = commitFile(root, "file.txt", "line1\nline2\n", "head");
+  const gh: FakeGitHub = fakeGitHub(t, options);
+  const started = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "head" }],
+    gh,
+    ...(server.deepen ? { deepen: server.deepen(gh) } : {}),
+  });
+  answerReviews(gh);
+  const pr2 = started.pr.replace(/\/1$/, "/2");
+  return { ...started, ...hooksOf(started.server), root, base, head, pr2 };
 };
 
 /** A server with PR 1 open as the default identity and PR 2 open as hubot, both with a review read. */
@@ -220,3 +284,188 @@ export const eventually = async (check: () => boolean, what: string): Promise<vo
   }
   assert.fail(`timed out waiting for ${what}`);
 };
+
+/** The OAuth app's client id in the single-identity server. */
+const SINGLE_CLIENT_ID = "client_purr";
+/** How long the fake's app tokens live (GitHub's default for expiring user tokens). */
+export const APP_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
+
+/** What the fake token endpoint answers to the next refresh: a new token, or a refusal. */
+export type RefreshAnswer = { token: string } | { error: string };
+
+const urlOf = (input: RequestInfo | URL): string =>
+  typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+/** An OAuth endpoint's JSON answer. */
+const oauthJson = (body: unknown): Response =>
+  new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+
+const tokenOf = (lease: Lease): string | null =>
+  lease.profile.rest === null ? null : lease.authorize(lease.profile.rest);
+
+/**
+ * A server with one identity: octocat signed in through purr's OAuth app (source "app"),
+ * its credential in a fake keychain, PR 1 not opened yet. Sign-ins go through the real
+ * device-flow route over a fake OAuth endpoint; GitHub's viewer check answers from a token
+ * table. Records the OAuth calls and viewer checks it answers.
+ */
+export const startSingleIdentity = async (t: TestContext, prefix: string) => {
+  const root = initRepo(t, prefix);
+  const base = commitFile(root, "file.txt", "line1\n", "base");
+  const head = commitFile(root, "file.txt", "line1\nline2\n", "head");
+
+  // oxlint-disable-next-line purr/no-adhoc-state -- test fake: who each token belongs to
+  const viewers = new Map<string, Viewer>([
+    ["token_octocat", { id: "U_octocat", login: "octocat" }],
+  ]);
+  const oauthCalls: string[] = [];
+  const viewerChecks: string[] = [];
+  /** Tokens the device flow hands out, in order: one per sign-in. */
+  const deviceTokens: string[] = [];
+  /** Answers to refreshes, in order. */
+  const refreshAnswers: RefreshAnswer[] = [];
+  let refreshes = 0;
+  const keychain = { refusing: false };
+  // The device flow's wait before its poll, released when the user approves.
+  let approve: (() => void) | null = null;
+
+  const oauthFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = urlOf(input);
+    const params = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+    if (url === GITHUB_DEVICE_CODE_URL) {
+      oauthCalls.push("device code");
+      return oauthJson({
+        device_code: "dev_code",
+        user_code: "ABCD-1234",
+        verification_uri: "https://github.com/login/device",
+        expires_in: 900,
+        interval: 5,
+      });
+    }
+    if (url === GITHUB_ACCESS_TOKEN_URL && params.get("grant_type") === "refresh_token") {
+      const answer = refreshAnswers.shift();
+      if (answer === undefined) throw new Error("unexpected token refresh");
+      oauthCalls.push(`refresh: ${"error" in answer ? answer.error : "new token"}`);
+      if ("error" in answer) return oauthJson({ error: answer.error });
+      refreshes++;
+      return oauthJson({
+        access_token: answer.token,
+        refresh_token: `refresh_${answer.token}_${refreshes}`,
+        expires_in: APP_TOKEN_TTL_MS / 1000,
+        token_type: "bearer",
+      });
+    }
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      const token = deviceTokens.shift();
+      if (token === undefined) throw new Error("unexpected device-flow poll");
+      oauthCalls.push("device token");
+      return oauthJson({
+        access_token: token,
+        refresh_token: `refresh_${token}`,
+        expires_in: APP_TOKEN_TTL_MS / 1000,
+        token_type: "bearer",
+      });
+    }
+    throw new Error(`unexpected OAuth request to ${url}`);
+  };
+
+  const secrets = createInMemorySecretStore();
+  secrets.data.set(
+    "github.com:U_octocat",
+    serializeCredential({
+      accessToken: "token_octocat",
+      refreshToken: "refresh_token_octocat",
+      expiresAt: 1_000_000 + APP_TOKEN_TTL_MS,
+      clientId: SINGLE_CLIENT_ID,
+    }),
+  );
+  secrets.get = async (name: string): Promise<string | null> => {
+    if (keychain.refusing) throw new SecretStoreError("keychain is locked");
+    return secrets.data.get(name) ?? null;
+  };
+  const settings = createInMemorySettingsStore({
+    mode: { source: "app" },
+    activeUserId: "U_octocat",
+    identities: [
+      {
+        userId: "U_octocat",
+        login: "octocat",
+        source: "app",
+        confirmed: true,
+        addedAt: new Date(0).toISOString(),
+      },
+    ],
+  });
+
+  const gh: FakeGitHub = fakeGitHub(t, {
+    secrets,
+    settings,
+    clientId: SINGLE_CLIENT_ID,
+    fetch: oauthFetch,
+    fetchViewer: async (lease) => {
+      const token = tokenOf(lease);
+      const viewer = token === null ? undefined : viewers.get(token);
+      viewerChecks.push(viewer?.login ?? "401");
+      if (!viewer) throw Object.assign(new Error("Bad credentials"), { status: 401 });
+      return viewer;
+    },
+  });
+  const deviceFlow = createDeviceFlow({
+    account: gh.account,
+    clientId: SINGLE_CLIENT_ID,
+    fetch: oauthFetch,
+    now: gh.account.now,
+    // The poll waits until the test approves; that poll gets the token.
+    sleep: (_ms, signal) =>
+      new Promise<void>((resolve, reject) => {
+        approve = resolve;
+        signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }),
+  });
+  const started = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "head" }],
+    gh,
+    deviceFlow,
+  });
+  answerReviews(gh);
+  const identities = identitiesOf(started.server);
+  assert.ok(identities, "the server registers its identity contexts");
+  await gh.account.ready;
+  assert.equal(gh.account.state().kind, "signed-in");
+  return {
+    ...started,
+    root,
+    base,
+    head,
+    identities,
+    secrets,
+    keychain,
+    oauthCalls,
+    viewerChecks,
+    refreshAnswers,
+    /** The next device-flow sign-in gets `token`, which GitHub says is `viewer`'s. */
+    nextSignIn: (token: string, viewer: Viewer): void => {
+      viewers.set(token, viewer);
+      deviceTokens.push(token);
+    },
+    /** The user approves the pending device-flow sign-in: its poll runs now. */
+    approveSignIn: async (): Promise<void> => {
+      await eventually(() => approve !== null, "a device flow waiting to poll");
+      const release = approve;
+      approve = null;
+      release?.();
+    },
+    /** Tells the fake's viewer check that `token` is `viewer`'s (a refreshed token). */
+    knowToken: (token: string, viewer: Viewer): void => {
+      viewers.set(token, viewer);
+    },
+  };
+};
+
+export type SingleIdentity = Awaited<ReturnType<typeof startSingleIdentity>>;

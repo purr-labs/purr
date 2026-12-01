@@ -17,7 +17,11 @@ import {
 } from "../../src/account/account.ts";
 import { fingerprint, type FingerprintStore } from "../../src/account/fingerprints.ts";
 import type { SecretStore } from "../../src/account/secrets.ts";
-import { createInMemorySettingsStore, type SettingsStore } from "../../src/account/settings.ts";
+import {
+  createInMemorySettingsStore,
+  type SettingsStore,
+  withoutIdentity,
+} from "../../src/account/settings.ts";
 import { createInMemorySecretStore } from "./accountFakes.ts";
 import { isGitNetworkErrorText } from "../../src/git.ts";
 import {
@@ -125,6 +129,11 @@ export interface FakeGh {
   ) => { reached: () => Promise<void>; release: () => void };
   idle: (timeoutMs?: number) => Promise<void>;
   reset: (options?: FakeGhOptions) => void;
+  /**
+   * GitHub no longer accepts `token`: every later request sent with it answers 401 Bad
+   * credentials, before any rule is tried (it is still recorded).
+   */
+  rejectToken: (token: string) => void;
 }
 
 export interface FakeGhOptions {
@@ -232,6 +241,12 @@ export type FakeAccount = Account & {
   switchTo(token: string, viewer: Viewer): void;
   /** gh switches to the account and purr is told to use it (`useGh`): an identity change. */
   switchUser(token: string, viewer: Viewer): Promise<void>;
+  /**
+   * The one stored identity is replaced by another user: its entry is forgotten, then
+   * `switchUser`. Like signing out and in as someone else, open tabs follow in place
+   * (with the old entry kept, `switchUser` leaves them on their identity).
+   */
+  replaceUser(token: string, viewer: Viewer): Promise<void>;
   /** gh forgets the account (`gh auth logout --user`). */
   ghLogout(ghAccount: string): void;
   advance(ms: number): void;
@@ -240,11 +255,36 @@ export type FakeAccount = Account & {
   /** Every gh read this account object made, as the gh account it was pinned to (null: unpinned). */
   ghReads: (string | null)[];
   /**
+   * Secret-store reads (`get`, refused ones included) per key, by this account and every
+   * account pinned from it. Empty when the fake was built without a secret store.
+   */
+  secretReads: () => Record<string, number>;
+  /** The fake's clock, which `advance` moves. */
+  now: () => number;
+  /**
    * An account pinned to `userId`, sharing this fake's gh tokens, viewers, fingerprints,
    * settings, secrets, refresh `fetch` and clock.
    */
   pinned(userId: string): FakeAccount;
 };
+
+/**
+ * `inner`, counting every `get` per key in `counts`. Each call reaches `inner`'s method at
+ * call time, so a test that replaces `inner.get` (a refusing keychain) is still counted.
+ */
+const countingSecretStore = (inner: SecretStore, counts: Map<string, number>): SecretStore => ({
+  get kind() {
+    return inner.kind;
+  },
+  allowAgain: () => inner.allowAgain(),
+  get: (name) => {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    return inner.get(name);
+  },
+  set: (name, value) => inner.set(name, value),
+  delete: (name) => inner.delete(name),
+  exclusive: (fn) => inner.exclusive(fn),
+});
 
 /** gh-backed fake account. gh holds one token per account name; reads pinned with `--user` see that account's. */
 export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
@@ -272,9 +312,12 @@ export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
   const store = new Map<string, Principal>();
   if (opts?.fingerprintKnown !== false) store.set(fingerprint(initialToken), initialPrincipal);
 
-  const secrets =
+  const store0 =
     opts?.secrets ??
     (others.some((o) => o.source === "app") ? createInMemorySecretStore() : undefined);
+  // oxlint-disable-next-line purr/no-adhoc-state -- test fake: secret reads per key
+  const secretReadCounts = new Map<string, number>();
+  const secrets = store0 === undefined ? undefined : countingSecretStore(store0, secretReadCounts);
   for (const other of others) {
     viewers.set(other.token, { id: other.userId, login: other.login });
     store.set(fingerprint(other.token), { host, userId: other.userId, login: other.login });
@@ -371,8 +414,16 @@ export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
     return Object.assign(account, {
       settings,
       ghReads,
+      secretReads: (): Record<string, number> => Object.fromEntries(secretReadCounts),
+      now: (): number => currentTime,
       switchTo,
       async switchUser(token: string, viewer: Viewer): Promise<void> {
+        switchTo(token, viewer);
+        await account.useGh(viewer.login);
+      },
+      async replaceUser(token: string, viewer: Viewer): Promise<void> {
+        const served = account.storedUserId();
+        if (served !== null) settings.set(withoutIdentity(settings.get(), served));
         switchTo(token, viewer);
         await account.useGh(viewer.login);
       },
@@ -408,6 +459,8 @@ export const createFakeGitHubEngine = ({
   const allGates: Gate[] = [];
   const recordedRequests: FakeRecordedRequest[] = [];
   const deniedCalls: string[] = [];
+  // oxlint-disable-next-line purr/no-adhoc-state -- test fake: fingerprints GitHub refuses
+  const rejectedFingerprints = new Set<string>();
   let callCounter = 0;
   let inFlight = 0;
 
@@ -473,6 +526,16 @@ export const createFakeGitHubEngine = ({
           login,
           authFingerprint,
         });
+
+        if (rejectedFingerprints.has(authFingerprint)) {
+          return {
+            status: 401,
+            headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
+            body: JSON.stringify({ message: "Bad credentials" }),
+            generation: lease.generation,
+            authFingerprint,
+          };
+        }
 
         // Match target: GraphQL query text (same for argv and HTTP calls), else "<METHOD> <path> <json body>"
         let matchTarget: string;
@@ -762,9 +825,13 @@ export const createFakeGitHubEngine = ({
       allRules.length = 0;
       recordedRequests.length = 0;
       deniedCalls.length = 0;
+      rejectedFingerprints.clear();
       if (newOpts?.defaultDeny !== undefined) {
         defaultDeny = newOpts.defaultDeny;
       }
+    },
+    rejectToken: (token: string): void => {
+      rejectedFingerprints.add(fingerprint(token));
     },
     httpTransport,
     fakeAccount: (opts) => {
