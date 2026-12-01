@@ -1,11 +1,6 @@
 import type { PrActivityEvent, PrIdentity } from "@purr/api-types";
 import { AccountChangedError, type Account } from "../account/account.ts";
-import {
-  captureCurrency,
-  DisposedError,
-  type CurrencyCheck,
-  type CurrencyController,
-} from "../cache.ts";
+import { DisposedError, type CurrencyCheck } from "../cache.ts";
 import { RateLimitedError, type DetailedIdentitiesResult } from "../github.ts";
 import type { Connectivity } from "../connectivity.ts";
 import { refKey, type PrRef } from "../sessions.ts";
@@ -14,6 +9,8 @@ import { startFlight, type Flight } from "./flights.ts";
 import type { ObservationStore } from "./store.ts";
 import {
   toTierAttemptRecord,
+  type AccountCurrencyOf,
+  type CurrencyOf,
   type HeldTransition,
   type IdentityAttemptOutcome,
   type IdentityTier,
@@ -26,8 +23,11 @@ import {
 } from "./types.ts";
 
 export interface IdentityTierDeps {
-  pollerController: CurrencyController;
-  account?: Account;
+  /** A PR's own currency: its attempts are recorded only while it checks. */
+  currencyOf: CurrencyOf;
+  /** A batch flight's currency: the base and the group account's generation. */
+  accountCurrencyOf: AccountCurrencyOf;
+  isDisposed: () => boolean;
   now: () => number;
   identityIntervalMs: number;
   /** The account serving `ref` (undefined: no account at all), whose PRs are read in one group. */
@@ -57,13 +57,18 @@ export interface IdentityTierDeps {
 export interface IdentityTierManager {
   tier: IdentityTier;
   rearmSchedule: () => void;
-  /** Forgets the attempts and flights of the PRs `owns` selects (by ref key); absent, all. */
-  clearAccountState: (err: Error, owns?: (key: string) => boolean) => void;
+  /**
+   * Forgets the attempts and in-flight entries of the PRs `owns` selects (by ref key): a
+   * batch flight keeps running for its other PRs (the forgotten PRs' results drop by their own
+   * currency). With `cancelOwned` (an account's reset, never a per-PR forget), a batch whose
+   * every PR is selected is cancelled at once, as its account's change always did. Absent
+   * `owns`, everything: every flight is cancelled and the schedule stops.
+   */
+  clearAccountState: (err: Error, owns?: (key: string) => boolean, cancelOwned?: boolean) => void;
   identityDueAt: (ref: PrRef, current: number) => number;
 }
 
 export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager => {
-  const acct = deps.account;
   const now = deps.now;
   const identityIntervalMs = deps.identityIntervalMs;
   const store = deps.store;
@@ -72,6 +77,13 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   const tierAttempts = new Map<string, TierAttemptRecord>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller identity tier attempts and in-flight batches
   const identityFlights = new Map<string, Flight<void>>();
+  /**
+   * One-PR batch flights a per-PR forget took out of `identityFlights`: still running (or
+   * waiting for their turn), so a full reset or `stop` still cancels them, and an `ensure`
+   * joined to one settles.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: forgotten one-PR batch flights, cancelled by a full reset
+  const forgottenFlights = new Set<Flight<void>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller identity tier flight start sequences
   const flightInvalidationSeqs = new WeakMap<Promise<void>, number>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller identity tier refresh invalidations
@@ -116,7 +128,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   };
 
   const rearmSchedule = (): void => {
-    if (deps.pollerController.isDisposed?.() || !deps.fetchIdentitiesDetailed) {
+    if (deps.isDisposed() || !deps.fetchIdentitiesDetailed) {
       if (identityScheduleTimer !== null) {
         clearTimeout(identityScheduleTimer);
         identityScheduleTimer = null;
@@ -161,17 +173,17 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
     identityScheduleTimer = setTimeout(() => {
       identityScheduleTimer = null;
-      const currency = captureCurrency(deps.pollerController, acct);
+      // Disposal only: each PR's attempts and results are gated by its own currency.
       void (async () => {
         try {
-          if (!currency.check()) return;
+          if (deps.isDisposed()) return;
           const nowMs = now();
           const dueRefs = deps.open().filter((ref) => nowMs >= identityDueAt(ref, nowMs));
 
           if (dueRefs.length > 0) {
             await ensure(dueRefs, "scheduled");
           }
-          if (currency.check()) {
+          if (!deps.isDisposed()) {
             rearmSchedule();
           }
         } catch (error) {
@@ -235,11 +247,9 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       dueRefs.push(ref);
     }
 
-    if (deps.pollerController.isDisposed?.()) {
+    if (deps.isDisposed()) {
       return;
     }
-
-    const currency = captureCurrency(deps.pollerController, acct);
 
     // A PR whose own identity is signed out (or that no account serves) is skipped: its
     // attempts are forgotten. Another identity's state never skips it.
@@ -258,7 +268,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
     if (readable.length === 0 && dueRefs.length > 0) {
       rearmSchedule();
       await Promise.all([...joinedPromises, ...staleJoinedPromises]);
-      if (recheckAfterJoin.length > 0 && !deps.pollerController.isDisposed?.()) {
+      if (recheckAfterJoin.length > 0 && !deps.isDisposed()) {
         await ensure(recheckAfterJoin, "refresh");
       }
       return;
@@ -268,7 +278,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       const preflightAttemptAt = Math.max(now(), lastAttemptClock + 1);
       lastAttemptClock = preflightAttemptAt;
       for (const ref of readable) {
-        recordAttempt(currency, ref, {
+        recordAttempt(deps.currencyOf(ref), ref, {
           kind: "offline",
           remaining: deps.budgetOf(ref)?.snapshot("graphql").remaining ?? null,
           at: preflightAttemptAt,
@@ -281,7 +291,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
     if (!deps.fetchIdentitiesDetailed || readable.length === 0) {
       await Promise.all([...joinedPromises, ...staleJoinedPromises]);
-      if (recheckAfterJoin.length > 0 && !deps.pollerController.isDisposed?.()) {
+      if (recheckAfterJoin.length > 0 && !deps.isDisposed()) {
         await ensure(recheckAfterJoin, "refresh");
       }
       return;
@@ -314,6 +324,10 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
       const flightInvalidationSeq = invalidationSeq;
       const batchKey = planned.map(refKey).join(",");
+      // Each PR's own currency at planning: one forgotten while the batch waits is left out.
+      const plannedCurrency = new Map(planned.map((ref) => [refKey(ref), deps.currencyOf(ref)]));
+      const stillPlanned = (ref: PrRef): boolean =>
+        plannedCurrency.get(refKey(ref))?.check() ?? false;
       const batchPromise = startFlight(
         identityFlights,
         batchKey,
@@ -333,8 +347,11 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
             }
 
             // A PR whose serving account changed since the batch was planned (a rebind) is
-            // left to the next tick: it must not be read as this group's identity.
-            const batch = planned.filter((ref) => deps.accountOf(ref) === account);
+            // left to the next tick: it must not be read as this group's identity. One forgotten
+            // since is left out too.
+            const batch = planned.filter(
+              (ref) => deps.accountOf(ref) === account && stillPlanned(ref),
+            );
             if (batch.length === 0 || deps.skips(batch[0]!)) return;
 
             let attemptRemaining = budget?.snapshot("graphql").remaining ?? null;
@@ -343,7 +360,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
               const batchAttemptAt = Math.max(now(), lastAttemptClock + 1);
               lastAttemptClock = batchAttemptAt;
               for (const ref of batch) {
-                recordAttempt(flightCurrency, ref, {
+                recordAttempt(plannedCurrency.get(refKey(ref))!, ref, {
                   kind: "offline",
                   remaining: attemptRemaining,
                   at: batchAttemptAt,
@@ -363,7 +380,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                 const batchAttemptAt = Math.max(now(), lastAttemptClock + 1);
                 lastAttemptClock = batchAttemptAt;
                 for (const ref of batch) {
-                  recordAttempt(flightCurrency, ref, {
+                  recordAttempt(plannedCurrency.get(refKey(ref))!, ref, {
                     kind,
                     resetAtMs: nextAttemptAt,
                     resetAt: reservation.resetAt ?? undefined,
@@ -454,15 +471,8 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                   at: batchAttemptAt,
                 });
               } else if (outcome.kind === "not-found") {
-                store.commit(
-                  handle,
-                  "identity",
-                  { inaccessible: true },
-                  {
-                    flightIsCurrent: () => flightCurrency.check(),
-                  },
-                );
-                if ((invalidatedAt.get(key) ?? 0) <= flightInvalidationSeq) {
+                const committed = store.commit(handle, "identity", { inaccessible: true });
+                if (committed && (invalidatedAt.get(key) ?? 0) <= flightInvalidationSeq) {
                   invalidatedAt.delete(key);
                 }
                 ingestAttempt(handle, {
@@ -506,12 +516,12 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
                 if (!flightCurrency.check()) return;
 
-                store.commit(handle, "identity", outcome.identity, {
-                  flightIsCurrent: () => flightCurrency.check(),
+                // The handle carries this PR's own currency: `commit` checks it.
+                const committed = store.commit(handle, "identity", outcome.identity, {
                   heldTransitions,
                   ownMergeDropped,
                 });
-                if ((invalidatedAt.get(key) ?? 0) <= flightInvalidationSeq) {
+                if (committed && (invalidatedAt.get(key) ?? 0) <= flightInvalidationSeq) {
                   invalidatedAt.delete(key);
                 }
                 ingestAttempt(handle, {
@@ -527,11 +537,9 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
             rearmSchedule();
           }
         },
-        {
-          pollerController: deps.pollerController,
-          account: acct,
-          now,
-        },
+        // Account-level: forgetting one PR must not drop the other PRs' results. Each PR's
+        // result is gated by its own handle (`store.beginObservation` captures its currency).
+        { capture: () => deps.accountCurrencyOf(account), isDisposed: deps.isDisposed, now },
       );
 
       flightInvalidationSeqs.set(batchPromise, flightInvalidationSeq);
@@ -560,7 +568,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
     }
 
     await Promise.all([...joinedPromises, ...staleJoinedPromises, ...batchPromises]);
-    if (recheckAfterJoin.length > 0 && !deps.pollerController.isDisposed?.()) {
+    if (recheckAfterJoin.length > 0 && !deps.isDisposed()) {
       await ensure(recheckAfterJoin, "refresh");
     }
     rearmSchedule();
@@ -569,6 +577,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   const identityTier: IdentityTier = {
     nextAttemptAt: (ref) => tierAttempts.get(refKey(ref))?.nextAttemptAt ?? null,
     lastAttempt: (ref) => tierAttempts.get(refKey(ref))?.lastAttempt ?? null,
+    reading: (ref) => identityFlights.has(refKey(ref)),
     invalidate: (ref) => {
       invalidatedAt.set(refKey(ref), ++invalidationSeq);
     },
@@ -579,22 +588,36 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   return {
     tier: identityTier,
     rearmSchedule,
-    clearAccountState: (err: Error, owns?: (key: string) => boolean) => {
+    clearAccountState: (err: Error, owns?: (key: string) => boolean, cancelOwned = false) => {
       if (owns !== undefined) {
         for (const key of tierAttempts.keys()) if (owns(key)) tierAttempts.delete(key);
         for (const key of invalidatedAt.keys()) if (owns(key)) invalidatedAt.delete(key);
-        // A batch's flight is keyed by its refs joined, and each ref's entry joins it.
+        if (cancelOwned) {
+          // Only a batch whose every PR is selected: one with an unselected PR (rebound to
+          // another identity after it was planned) still reads that PR, and an `ensure`
+          // joined to it must resolve; its selected PRs drop by their own handles.
+          for (const [key, flight] of identityFlights) {
+            if (!key.split(",").every(owns)) continue;
+            flight.cancel(err);
+            identityFlights.delete(key);
+          }
+        }
+        // A batch's flight is keyed by its refs joined, and each ref's entry joins it. Only the
+        // ref's own entry goes (a one-PR batch's is its flight): the batch keeps running for
+        // its other PRs, and every `ensure` joined to it still resolves.
         for (const [key, flight] of identityFlights) {
-          if (!key.split(",").some(owns)) continue;
-          flight.cancel(err);
+          if (key.includes(",") || !owns(key)) continue;
           identityFlights.delete(key);
+          forgottenFlights.add(flight);
+          void flight.promise.finally(() => forgottenFlights.delete(flight)).catch(() => {});
         }
         return;
       }
       tierAttempts.clear();
       invalidatedAt.clear();
-      for (const flight of identityFlights.values()) flight.cancel(err);
+      for (const flight of [...identityFlights.values(), ...forgottenFlights]) flight.cancel(err);
       identityFlights.clear();
+      forgottenFlights.clear();
       if (identityScheduleTimer !== null) {
         clearTimeout(identityScheduleTimer);
         identityScheduleTimer = null;

@@ -963,7 +963,7 @@ void test("remote.remaining belongs to the chosen attempt, not an unrelated late
   t.after(() => p.stop());
   const provider = createPrIdentityProvider({
     poller: p,
-    account: gh.account,
+    skips: p.skips,
     saved: () => null,
   });
   const first = await provider([probeRefA]);
@@ -1199,7 +1199,7 @@ void test("rate-limited attempt reports its response remaining, not pre-dispatch
     fetchIdentitiesDetailed: (refs) => gh.github.pullRequestIdentitiesDetailed(refs),
   });
   t.after(() => p.stop());
-  const provider = createPrIdentityProvider({ poller: p, account: gh.account, saved: () => null });
+  const provider = createPrIdentityProvider({ poller: p, skips: p.skips, saved: () => null });
   const answer = await provider([probeRefA]);
   assert.equal(answer.remote.status, "rate-limited");
   assert.equal(gh.github.budget.snapshot("graphql").remaining, 0);
@@ -1249,7 +1249,7 @@ void test("identityTier.invalidate forces GET /api/prs/identity to refetch stack
 
   const provider = createPrIdentityProvider({
     poller: p,
-    account: {},
+    skips: () => false,
     saved: () => null,
   });
 
@@ -1362,7 +1362,7 @@ void test("GET /api/prs/identity refetches when the status tier observes a newer
 
   const provider = createPrIdentityProvider({
     poller: p,
-    account: {},
+    skips: () => false,
     saved: () => null,
   });
 
@@ -1431,7 +1431,7 @@ void test("identityTier.invalidate arriving during an in-flight fetch is not swa
   });
   t.after(() => p.stop());
 
-  const provider = createPrIdentityProvider({ poller: p, account: {}, saved: () => null });
+  const provider = createPrIdentityProvider({ poller: p, skips: () => false, saved: () => null });
 
   // Flight 1 starts (will return stale stack: null)
   const initialPromise = provider([probeRefA]);

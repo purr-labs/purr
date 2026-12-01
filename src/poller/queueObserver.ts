@@ -1,12 +1,13 @@
 import type { PrActivityEvent } from "@purr/api-types";
-import { AccountChangedError, type Account } from "../account/account.ts";
-import { captureCurrency, type CurrencyCheck, type CurrencyController } from "../cache.ts";
+import { AccountChangedError } from "../account/account.ts";
+import type { CurrencyCheck } from "../cache.ts";
 import { refKey, type PrRef } from "../sessions.ts";
 import type { ObservationStore } from "./store.ts";
 import {
   DEFAULT_QUEUE_BATCH_TIMEOUT_MS,
   queueIdentity,
   queueSummary,
+  type CurrencyOf,
   type QueueObservation,
   type TrackedPr,
 } from "./types.ts";
@@ -19,8 +20,10 @@ export interface QueueObserverDeps {
   queueBatchTimeoutMs?: number;
   queueExists?: (ref: PrRef, branch: string) => Promise<boolean>;
   log: (message: string) => void;
-  pollerController: CurrencyController;
-  account?: Account;
+  /** A PR's own currency: each PR's observation in a batch is applied only while it checks. */
+  currencyOf: CurrencyOf;
+  /** The base-only currency: a full reset or stop, never one PR's or one account's change. */
+  baseCurrency: () => CurrencyCheck;
   now: () => number;
   /** `ref` is skipped this tick: no account serves it, or that account is signed out. */
   skips: (ref: PrRef) => boolean;
@@ -35,13 +38,14 @@ export interface QueueObserver {
   triggerPromptQueue: () => void;
   triggerQueueTargetLookup: (state: TrackedPr, target: string) => void;
   queueTick: () => Promise<void>;
+  /** The PRs (by ref key) of the queue batch and target lookups in flight. */
+  inFlight: () => string[];
   start: (intervalMs: number) => void;
   stop: () => void;
   reset: () => void;
 }
 
 export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
-  const acct = deps.account;
   const now = deps.now;
   const queueBatchTimeoutMs = deps.queueBatchTimeoutMs ?? DEFAULT_QUEUE_BATCH_TIMEOUT_MS;
   const store = deps.store;
@@ -51,6 +55,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
   let queueBatchGeneration = 0;
   let queueBatchErrored = false;
   let queueBatchAbort: AbortController | null = null;
+  let queueBatchKeys: readonly string[] = [];
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 in-flight queue lookups
   const inFlightQueueLookups = new Map<string, object>();
   let promptQueuePending = false;
@@ -75,7 +80,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
     if (inFlightQueueLookups.has(key)) return;
     const flight = {};
     inFlightQueueLookups.set(key, flight);
-    const currency = captureCurrency(deps.pollerController, deps.account);
+    const currency = deps.currencyOf(state.ref);
     void (async () => {
       try {
         const exists = await deps.queueExists!(state.ref, target);
@@ -148,9 +153,13 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
         begunAtStart: state.mutationsBegun,
       });
     }
-    const currency = captureCurrency(deps.pollerController, acct);
+    // Each PR's observation is gated by its own currency: a reset of one PR or of one identity
+    // drops only those PRs' answers, and the rest of the batch is applied.
+    const currencies = new Map(states.map((state) => [state, deps.currencyOf(state.ref)]));
+    const batchCurrency = deps.baseCurrency();
     const generation = ++queueBatchGeneration;
     queueBatchStartedAt = Date.now();
+    queueBatchKeys = states.map((state) => refKey(state.ref));
     const abort = new AbortController();
     queueBatchAbort = abort;
     try {
@@ -158,7 +167,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
         states.map((state) => state.ref),
         abort.signal,
       );
-      if (generation !== queueBatchGeneration || !currency.check()) return;
+      if (generation !== queueBatchGeneration || !batchCurrency.check()) return;
       await Promise.all(
         states.map(async (state) => {
           const snapshot = snapshots.get(state);
@@ -169,7 +178,10 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
               state.mutationsBegun !== snapshot.begunAtStart);
           if (overlapped) return;
           const observed = answers.get(refKey(state.ref));
-          if (observed !== undefined) await applyQueueObservation(currency, state, observed);
+          const currency = currencies.get(state);
+          if (observed !== undefined && currency !== undefined) {
+            await applyQueueObservation(currency, state, observed);
+          }
         }),
       );
       queueBatchErrored = false;
@@ -177,7 +189,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
       // A serving identity that changed mid-read (its fence) is dropped, not a failure.
       if (
         generation === queueBatchGeneration &&
-        currency.check() &&
+        batchCurrency.check() &&
         !(error instanceof AccountChangedError)
       ) {
         if (!queueBatchErrored) {
@@ -189,6 +201,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
     } finally {
       if (generation === queueBatchGeneration) {
         queueBatchStartedAt = null;
+        queueBatchKeys = [];
         if (promptQueueFollowup) {
           promptQueueFollowup = false;
           triggerPromptQueue();
@@ -203,6 +216,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
     triggerPromptQueue,
     triggerQueueTargetLookup,
     queueTick,
+    inFlight: () => [...queueBatchKeys, ...inFlightQueueLookups.keys()],
     start: (intervalMs: number) => {
       if (queueTimer === null && deps.fetchQueueStatus !== undefined) {
         queueTimer = setInterval(() => {
@@ -217,6 +231,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
       }
       queueBatchGeneration++;
       queueBatchStartedAt = null;
+      queueBatchKeys = [];
       promptQueuePending = false;
       promptQueueFollowup = false;
       queueBatchAbort?.abort();
@@ -226,6 +241,7 @@ export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
     reset: () => {
       queueBatchGeneration++;
       queueBatchStartedAt = null;
+      queueBatchKeys = [];
       queueBatchAbort?.abort();
       queueBatchAbort = null;
       promptQueuePending = false;

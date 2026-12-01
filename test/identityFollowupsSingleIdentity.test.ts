@@ -7,10 +7,13 @@
 //   - a keychain refusal answers today's signed-out payloads, and a tab naming the default
 //     identity reads no further credential;
 //   - the same holds with a second stored identity that needs sign-in.
+// Extended for PR 4c-2b (Task B1): presence carrying `acting` is inert, and a signed-out tab
+// strip batch answers its saved fallbacks without a GraphQL call.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openEvents } from "./helpers/sseClient.ts";
+import { sessionIdentitiesOf } from "../src/server.ts";
 import {
   APP_TOKEN_TTL_MS,
   asHubot,
@@ -236,4 +239,98 @@ void test("a second identity that needs sign-in: the same hold", async (t) => {
     await keychainRefusedAnswers(refused),
     keychainRefusedExpected(`${OCTOCAT_NEEDS_SIGN_IN},${HUBOT_AVAILABLE}`),
   );
+});
+
+const TAB = { owner: "octo", repo: "smoke", number: 1 };
+const TAB_KEY = "octo/smoke#1";
+
+const putPresence = (origin: string, body: unknown): Promise<Response> =>
+  fetch(`${origin}/api/presence`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+const totalSecretReads = (s: SingleIdentity): number =>
+  Object.values(s.gh.account.secretReads()).reduce((sum, count) => sum + count, 0);
+
+/** Opens a window's event stream (a lease needs one) and returns what closes it. */
+const openWindow = async (origin: string, window: string): Promise<() => Promise<void>> => {
+  const abort = new AbortController();
+  const res = await fetch(`${origin}/api/events?window=${window}`, { signal: abort.signal });
+  assert.equal(res.status, 200);
+  return async () => {
+    abort.abort();
+    await res.body?.cancel().catch(() => {});
+  };
+};
+
+void test("one identity: PUT /api/presence carrying acting changes no binding, builds no context and reads no credential", async (t) => {
+  const s = await startSingleIdentity(t, "purr-followups-single-presence-");
+  const origin = new URL(s.pr).origin;
+  const closeWindow = await openWindow(origin, "w1");
+  t.after(closeWindow);
+  const bindings = sessionIdentitiesOf(s.server);
+  assert.ok(bindings, "the server registers its session bindings");
+  await s.gh.idle();
+  const before = {
+    bound: bindings.identityOf(TAB),
+    served: bindings.servedBy(TAB),
+    reads: totalSecretReads(s),
+    requests: s.gh.requests().length,
+    live: s.identities.liveFor(asHubot),
+  };
+  assert.equal(before.live, null);
+  // Valid shape, naming a user this server never stored and the default itself.
+  for (const [seq, acting] of [
+    [1, { [TAB_KEY]: hubot.userId }],
+    [2, { [TAB_KEY]: "U_octocat" }],
+  ] as const) {
+    const res = await putPresence(origin, { window: "w1", seq, prs: [TAB_KEY], acting });
+    assert.equal(res.status, 200);
+  }
+  await s.gh.idle();
+  assert.equal(bindings.identityOf(TAB), before.bound, "a binding was made or changed");
+  assert.equal(bindings.servedBy(TAB), before.served, "the serving context changed");
+  assert.equal(s.identities.liveFor(asHubot), null, "a context was built for the hinted user");
+  assert.equal(totalSecretReads(s), before.reads, "a credential was read");
+  assert.equal(s.gh.requests().length, before.requests, "a GitHub request was sent");
+  const acting = await getJson(`${s.pr}/acting`);
+  assert.equal(acting.body.userId, "U_octocat");
+  assert.deepEqual(acting.body.choices, []);
+});
+
+const identityBatch = (s: SingleIdentity) =>
+  fetch(`${new URL(s.pr).origin}/api/prs/identity?prs=${encodeURIComponent(TAB_KEY)}`);
+
+/** The signed-out tab strip batch: saved fallbacks, remote status "error", no retry time, no GraphQL. */
+const assertHeldBatch = async (s: SingleIdentity): Promise<void> => {
+  const graphql = (): number => s.gh.requests().filter((r) => r.endpoint === "graphql").length;
+  const before = graphql();
+  const res = await identityBatch(s);
+  assert.equal(res.status, 200);
+  const body = asRecord(await res.text());
+  assert.deepEqual(Object.keys(body).toSorted(), ["identities", "nextAttemptAt", "remote"]);
+  assert.equal(body.nextAttemptAt, null);
+  assert.equal(asRecord(JSON.stringify(body.remote)).status, "error");
+  const identities = asRecord(JSON.stringify(body.identities));
+  assert.ok(
+    Object.keys(identities).every((key) => key === TAB_KEY),
+    "only the asked tab is answered",
+  );
+  await s.gh.idle();
+  assert.equal(graphql() - before, 0, "a GraphQL call was sent");
+};
+
+void test("one identity signed out: GET /api/prs/identity answers saved fallbacks, remote.status error, nextAttemptAt null, and sends no GraphQL", async (t) => {
+  const s = await startSingleIdentity(t, "purr-followups-single-batch-");
+  await refuseKeychain(s);
+  await assertHeldBatch(s);
+});
+
+void test("a second identity that needs sign-in: the tab strip batch is held the same way", async (t) => {
+  const s = await startSingleIdentity(t, "purr-followups-single-batch-hubot-");
+  await addHubotNeedingSignIn(s);
+  await refuseKeychain(s);
+  await assertHeldBatch(s);
 });

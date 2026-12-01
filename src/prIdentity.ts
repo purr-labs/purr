@@ -5,7 +5,7 @@
 // for never-observed open PRs that have none (batched up to 50 refs per call).
 // Per PR it returns the identity, observedAt, and inaccessible: true where applicable;
 // for the batch it returns nextAttemptAt (ISO time, the earliest next attempt among
-// requested PRs; null while signed out or when every deadline is null).
+// requested PRs; null while every requested PR is skipped or when every deadline is null).
 // Saved titles remain the floor for PRs never observed.
 
 import type {
@@ -18,12 +18,12 @@ import type {
 
 import type { Poller } from "./poller.ts";
 import { stackDiffers, toStackSummary } from "./poller/events.ts";
-import type { AccountState } from "./account/account.ts";
 
 export interface PrIdentityDeps {
   poller: Poller;
   saved: (ref: PrRefPayload) => PrIdentity | null;
-  account: { state?: () => AccountState; generation?: () => number };
+  /** `ref` is skipped: no account serves it, or its own serving account is signed out. */
+  skips: (ref: PrRefPayload) => boolean;
 }
 
 export type PrIdentityProvider = (refs: PrRefPayload[]) => Promise<PrIdentitiesPayload>;
@@ -59,7 +59,7 @@ const statusStackDiverged = (poller: Poller, ref: PrRefPayload): boolean => {
 export const createPrIdentityProvider = ({
   poller,
   saved,
-  account,
+  skips,
 }: PrIdentityDeps): PrIdentityProvider => {
   const savedFallbacks = (refs: readonly PrRefPayload[]): Record<string, PrIdentity> => {
     const identities: Record<string, PrIdentity> = {};
@@ -76,8 +76,9 @@ export const createPrIdentityProvider = ({
       return { identities: {}, remote: { status: "ok", remaining: null } };
     }
 
-    const isSignedOut = account.state ? account.state().kind === "signed-out" : false;
-    if (isSignedOut) {
+    // Held only when no requested PR can be read: one PR's identity signed out (the default's,
+    // say) never holds another identity's PRs.
+    if (requested.every(skips)) {
       return {
         identities: savedFallbacks(requested),
         remote: { status: "error", remaining: null },

@@ -2665,10 +2665,13 @@ interface OpenBody {
   ref: string;
 }
 
-/** `PUT /api/presence`'s body: a window id, its update counter, and its PR keys. */
+/**
+ * `PUT /api/presence`'s body: a window id, its update counter, its PR keys, and, once the window
+ * has a choice, each tab's identity (`acting`: keys among `prs`, header-safe user ids).
+ */
 export const asPresenceBody = (body: unknown): PresenceBody => {
   if (!isRecord(body)) throw new BadRequest("expected { window, seq, prs }");
-  const { window, seq, prs } = body;
+  const { window, seq, prs, acting } = body;
   if (typeof window !== "string" || window === "" || window.length > 100) {
     throw new BadRequest("window must be a non-empty string of at most 100 characters");
   }
@@ -2682,7 +2685,19 @@ export const asPresenceBody = (body: unknown): PresenceBody => {
   ) {
     throw new BadRequest("prs must be at most 200 strings");
   }
-  return { window, seq, prs };
+  if (acting === undefined) return { window, seq, prs };
+  if (!isRecord(acting) || Array.isArray(acting)) {
+    throw new BadRequest("acting must be an object of PR keys to user ids");
+  }
+  const entries = Object.entries(acting);
+  const shown = new Set(prs);
+  const valid = entries.filter(
+    (entry): entry is [string, string] => shown.has(entry[0]) && isHeaderSafeId(entry[1]),
+  );
+  if (entries.length > 200 || valid.length !== entries.length) {
+    throw new BadRequest("acting must map at most 200 keys of prs to user ids");
+  }
+  return { window, seq, prs, acting: Object.fromEntries(valid) };
 };
 
 /** `PUT …/acting`'s body: the identity the tab chose, and how far to remember it. */
@@ -3613,6 +3628,10 @@ export interface SessionIdentitiesHook {
   rebind(ref: PrRef, identity: SessionIdentity): Promise<void>;
   notice(ref: PrRef): TabNotice | null;
   servedBy(ref: PrRef): IdentityContext | null;
+  /** The context background work on the PR reads as (`SessionBindings.contextOf`). */
+  contextOf(ref: PrRef): IdentityContext;
+  /** A window's tab identities, as an accepted presence hands them over. */
+  noteRemembered(window: string, acting: ReadonlyMap<string, string>): void;
   /**
    * The deps an open of `ref` builds with: its recorded context's. A PR no request has
    * resolved yet is recorded first, as a header-less request would record it.
@@ -4177,6 +4196,21 @@ export const startServer = async ({
       changed: publishPrActing,
       // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
       shown: (ref) => owners.leased(refKey(ref)),
+      windowLive: (window) => owners.windowLive(window),
+      // The one re-read signal for a PR whose background context moved: what the poller holds
+      // for it goes, it is read again as its new identity (one batch per identity, through the
+      // tier's budget gate), and its tabs re-read their acting answer. Only a PR whose identity
+      // the poller had stored, or was reading (the forget drops that read), is read again here:
+      // one never read holds nothing stale, and its first read (the tab strip's, a poll) already
+      // goes to its new identity, so reading it now would spend a request on every switch.
+      backgroundMoved: (refs) => {
+        const reread = refs.filter(
+          (ref) => poller.identityRecord(ref) !== null || poller.identityTier.reading(ref),
+        );
+        poller.forgetAccountState(refs);
+        if (reread.length > 0) void poller.identityTier.ensure(reread, "route").catch(() => {});
+        for (const ref of refs) publishPrActing(ref);
+      },
     },
     { router, choices: identityChoices, reach: identityReach },
   );
@@ -4229,7 +4263,8 @@ export const startServer = async ({
   /**
    * Runs `run` on ctx's client. For a pinned ctx, throws AccountChangedError if its
    * generation moved before `run` settled. For the default ctx it is `run(ctx.github)`:
-   * the poller's and reconciler's own currency already drop those answers silently.
+   * those answers already drop silently, the poller's by each PR's currency (which carries
+   * the default's generation for a PR it serves) and the reconciler's by its own.
    */
   const fencedAs = <T>(ctx: IdentityContext, run: (gh: GitHub) => Promise<T>): Promise<T> => {
     if (ctx === identities.default) return run(ctx.github);
@@ -5756,7 +5791,7 @@ export const startServer = async ({
       const session = sessions.peek(ref);
       if (session) {
         // What this poll reads for the session is stored only while its identity stays in the
-        // generation it began in (the poller's own currency follows the default's).
+        // generation it began in, and the session is still the one this poll began with.
         const { account: sessionAccount } = ctxOf(session);
         const sessionGeneration = sessionAccount.generation();
         const sessionStillCurrent = () =>
@@ -6317,7 +6352,7 @@ export const startServer = async ({
   const prIdentities = createPrIdentityProvider({
     poller,
     saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number),
-    account,
+    skips: poller.skips,
   });
 
   // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
@@ -7184,6 +7219,9 @@ export const startServer = async ({
       // Its PRs' per-PR controllers too: a context already signed out retires with no
       // generation move to reset them.
       resetControllers(ctx);
+      // And what the poller holds for them, now: a retirement moves no generation, and their
+      // next reads (begun after this, as the identity they read as now) must not be dropped.
+      poller.forgetAccountState(bindings.servedRefs(ctx));
       for (const { ref } of openEntriesOf(ctx)) sessions.drop(ref);
       // A history download running as it would wait forever for its account to be writable.
       deepen?.release(ctx.github);
@@ -9453,8 +9491,18 @@ export const startServer = async ({
 
     /** The PRs a window shows a tab for: the PRs it leases (spec §2.5). */
     "PUT /api/presence": (_url, body): { ok: true } => {
-      const { window, seq, prs } = asPresenceBody(body);
-      owners.lease(window, seq, prs);
+      const { window, seq, prs, acting } = asPresenceBody(body);
+      const accepted = owners.lease(window, seq, prs);
+      // Its tab identities replace the window's hints only with a lease accepted (an older
+      // update changes nothing). With fewer than two identities that can act they are ignored
+      // (spec §12) and the window's hints are cleared, as when `acting` is absent (its gate
+      // closed): hints stored while two could act go quiet.
+      if (accepted) {
+        bindings.noteRemembered(
+          window,
+          multiIdentity() ? new Map(Object.entries(acting ?? {})) : new Map(),
+        );
+      }
       return { ok: true };
     },
 
@@ -11259,6 +11307,8 @@ export const startServer = async ({
     },
     notice: (ref) => bindings.notice(ref),
     servedBy: (ref) => bindings.servedBy(ref),
+    contextOf: (ref) => bindings.contextOf(ref),
+    noteRemembered: (window, acting) => bindings.noteRemembered(window, acting),
     boundDepsOf: (ref) => {
       const served = bindings.servedBy(ref);
       if (served) return boundDepsOf(served);

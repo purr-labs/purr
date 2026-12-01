@@ -22,6 +22,7 @@ import { createInMemorySecretStore } from "./accountFakes.ts";
 import type { PrRef } from "../../src/sessions.ts";
 import type { Deepener } from "../../src/deepen.ts";
 import type { IdentityChoices } from "../../src/identityChoices.ts";
+import type { PrOwners } from "../../src/prOwners.ts";
 import {
   identitiesOf,
   serverControllersOf,
@@ -335,6 +336,7 @@ export const startWith = async (
     deepen?: (gh: FakeGitHub) => Deepener;
     wrapChoices?: (choices: IdentityChoices) => IdentityChoices;
     reachRefresh?: boolean;
+    owners?: PrOwners;
   } = {},
 ) => {
   const root = initRepo(t, prefix);
@@ -350,6 +352,7 @@ export const startWith = async (
     ...(server.deepen ? { deepen: server.deepen(gh) } : {}),
     ...(server.wrapChoices ? { wrapChoices: server.wrapChoices } : {}),
     ...(server.reachRefresh !== undefined ? { reachRefresh: server.reachRefresh } : {}),
+    ...(server.owners ? { owners: server.owners } : {}),
   });
   answerReviews(gh);
   answerRoutingByDefault(gh);

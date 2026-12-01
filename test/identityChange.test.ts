@@ -1715,7 +1715,7 @@ void test("a late old-generation response does not repopulate tab identities", a
   const identities = createPrIdentityProvider({
     poller,
     saved: () => null,
-    account,
+    skips: poller.skips,
   });
 
   const refs = [{ owner: "octo", repo: "purr", number: 7 }];

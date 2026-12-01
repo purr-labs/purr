@@ -916,6 +916,20 @@ async function runCapture(options) {
                 const current = JSON.parse(fs.readFileSync(statePath, "utf8"));
                 fs.writeFileSync(statePath, JSON.stringify({ ...current, ...rest }));
               }
+            } else if (op === "assertLog") {
+              // A log the smoke server writes beside its state (`.smoke/run`),
+              // e.g. `keychain-reads.log`: its lines must be exactly these.
+              const [name, expected] = args;
+              if (typeof name !== "string") throw new Error("assertLog: name a log file");
+              const file = path.join(rootDir, ".smoke", "run", name);
+              const lines = fs.existsSync(file)
+                ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean)
+                : [];
+              if (JSON.stringify(lines) !== JSON.stringify(expected)) {
+                throw new Error(
+                  `${name}: ${JSON.stringify(lines)}, expected ${JSON.stringify(expected)}`,
+                );
+              }
             } else if (op === "record") {
               const value = await session.evaluate(args[1]);
               extraRecord = { [args[0]]: value };

@@ -1,7 +1,7 @@
 import { nextChecksRevision, processEpoch } from "../processStamps.ts";
 import type { PrActivityEvent, PrActivityPayload, PrIdentity } from "@purr/api-types";
 import type { Account } from "../account/account.ts";
-import { captureCurrency, type CurrencyCheck, type CurrencyController } from "../cache.ts";
+import type { CurrencyCheck } from "../cache.ts";
 import {
   areLowerStackLayersReady,
   isSinglePrReadyToMerge,
@@ -43,7 +43,12 @@ export interface CommitExtras {
 }
 
 export interface ObservationStoreDeps {
-  pollerController: CurrencyController;
+  /**
+   * A PR's own currency as `serving` (the account just looked up as serving it): each
+   * observation handle carries it, so its principal and its generation are the same account's.
+   */
+  currencyAs: (ref: PrRef, serving: Account | null | undefined) => CurrencyCheck;
+  /** The default account: its host names whose reviews are an observation's own. */
   account?: Account;
   /** The account serving a PR: its principal is who an observation's own reviews are. */
   principalAccountOf?: (ref: PrRef) => Account | null | undefined;
@@ -117,8 +122,8 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
 
   const beginObservation = (ref: PrRef): ObservationHandle => {
     const nextSeq = nextChecksRevision(ref);
-    const currency = captureCurrency(deps.pollerController, acct);
     const serving = deps.principalAccountOf ? deps.principalAccountOf(ref) : acct;
+    const currency = deps.currencyAs(ref, serving);
     const curState = serving?.state();
     const principal =
       curState?.kind === "signed-in"

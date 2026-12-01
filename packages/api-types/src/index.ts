@@ -4573,6 +4573,8 @@ export interface PresenceBody {
   seq: number;
   /** Lowercased `owner/repo#n` keys of every PR the window shows a tab for. */
   prs: string[];
+  /** `owner/repo#n` (a key of `prs`) → the tab's identity; sent only once the window has a choice. */
+  acting?: Record<string, string>;
 }
 
 /** A risk, policy or informational signal about a changed package or dependency. */

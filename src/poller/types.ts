@@ -74,6 +74,19 @@ export interface LastAttemptInfo {
   remaining?: number | null;
 }
 
+/**
+ * A PR's own currency: its epoch and its serving account's generation, captured now. Every
+ * per-PR result (a status read, an identity in a batch, a queue observation, an attempt, a hook)
+ * is stored only while it still checks.
+ *
+ * Why per PR, not one poller-wide epoch: a reset must not drop another identity's reads. A
+ * default change bumps only the epochs of the PRs it owned, and a per-PR forget only that PR's,
+ * so a read for a PR served by another identity commits across both.
+ */
+export type CurrencyOf = (ref: PrRef) => CurrencyCheck;
+/** An account-level currency (batch flights): the base epoch and `account`'s generation. */
+export type AccountCurrencyOf = (account: Account | null | undefined) => CurrencyCheck;
+
 export interface IdentityTier {
   ensure: (
     refs: readonly PrRef[],
@@ -83,6 +96,8 @@ export interface IdentityTier {
   isStale: (ref: PrRef) => boolean;
   nextAttemptAt: (ref: PrRef) => number | null;
   lastAttempt: (ref: PrRef) => LastAttemptInfo | null;
+  /** Whether an identity read of the PR is in flight (a batch or scheduled flight holds it). */
+  reading: (ref: PrRef) => boolean;
 }
 
 export const DEFAULT_IDENTITY_INTERVAL_MS = 5 * 60 * 1000;
@@ -220,8 +235,8 @@ export interface PollerDeps {
   /** Test log sink. Defaults to console.error. */
   log?: (message: string) => void;
   /**
-   * The default account: the poller's generation currency and its account-scoped reset. Also
-   * every PR's gate when `accountOf` is absent.
+   * The default account: its account-scoped reset (`poller-records`). Also every PR's serving
+   * account (gate and currency) when `accountOf` is absent.
    */
   account?: Account;
   /**
@@ -235,8 +250,8 @@ export interface PollerDeps {
    */
   budgetOf?: (ref: PrRef) => PollerBudget | undefined;
   /**
-   * The PRs (by ref key) the default account's change resets the records of, read when its
-   * reset runs. Absent: every PR's, as one account's change always did.
+   * The PRs (by ref key) the default account's change resets the records and epochs of, read
+   * when its reset runs. Absent: every PR's (a full reset), as one account's change always did.
    */
   ownedAtReset?: () => (key: string) => boolean;
   /**
@@ -379,9 +394,12 @@ export interface Poller {
    * Forgets the account-scoped records of `refs`, as an account change forgets its own PRs':
    * for PRs that leave the identity serving them (`leavePr`: a switch, a re-route, the
    * default's migration within its change, before the reset that selects by record no
-   * longer counts them).
+   * longer counts them). Bumps their epochs, so their reads in flight are dropped; a batch
+   * that also reads other PRs keeps running for those (and every `ensure` joined to it).
    */
   forgetAccountState: (refs: readonly PrRef[]) => void;
+  /** `ref` is skipped this tick: no account serves it, or that account is signed out. */
+  skips: (ref: PrRef) => boolean;
   /** `account` serves no more (a removed identity's): its change no longer re-arms anything. */
   unwatchAccount: (account: Account) => void;
   /**

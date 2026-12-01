@@ -31,6 +31,13 @@ export const parsePrText = (input: string, currentRepo?: string | null): PrRefPa
 export const prRefKey = ({ owner, repo, number }: PrRefPayload): string =>
   `${owner}/${repo}#${number}`;
 
+/**
+ * `prRefKey` with owner and repo lowercased (GitHub names compare without case): what an open
+ * tab and a ref from the server are matched by, and what presence names a tab by, whatever
+ * spelling the tab holds.
+ */
+export const canonicalRefKey = (ref: PrRefPayload): string => prRefKey(ref).toLowerCase();
+
 /** Inverse of `prRefKey`: turns a persisted bucket key back into a ref. */
 export const parsePrRefKey = (key: string): PrRefPayload | null => {
   const match = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(key);

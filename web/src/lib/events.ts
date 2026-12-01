@@ -1,5 +1,6 @@
 import {
   authKey,
+  identityPrefix,
   isArea,
   keyPr,
   repoMovesPrefix,
@@ -46,10 +47,10 @@ import {
   searchPrefix,
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
-import { rereadUnansweredGuesses, staleActing } from "../queries/acting.ts";
+import { hasActingAnswer, rereadUnansweredGuesses, staleActing } from "../queries/acting.ts";
 import { canonicalPrRef } from "@purr/github-refs";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
-import { parsePrRefKey } from "./prRef.ts";
+import { canonicalRefKey, parsePrRefKey } from "./prRef.ts";
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
 import { need, needAll } from "./reviewDemand.ts";
 import { queryClient } from "../queryClient.ts";
@@ -410,11 +411,11 @@ export const handleLastReviewChanged = (data: string): boolean => {
 };
 
 /** Whether `ref` is the active PR or one of the open tabs. */
-const hasOpenTab = ({ owner, repo, number }: PrRefPayload): boolean => {
+const hasOpenTab = (ref: PrRefPayload): boolean => {
+  const key = canonicalRefKey(ref);
   const { tabs, pr } = useUi.getState();
   return (
-    tabs.some((t) => t.owner === owner && t.repo === repo && t.number === number) ||
-    (pr !== null && pr.owner === owner && pr.repo === repo && pr.number === number)
+    tabs.some((t) => canonicalRefKey(t) === key) || (pr !== null && canonicalRefKey(pr) === key)
   );
 };
 
@@ -450,17 +451,23 @@ export const handleStatusChanged = (data: string): boolean => {
 
 /**
  * Handles `pr-acting`: the identity a PR's tab acts as changed on the server
- * (a switch from another window, a re-route, a migration, or an identity's
- * needs-authorising orgs). Re-reads that PR's acting answer when this window
- * has one; its views follow the answer. An open Settings re-reads the auth
- * answer too: a reach change publishes only `pr-acting`, and Settings lists
- * each identity's needs-authorising orgs.
+ * (a switch from another window, a re-route, a migration, an identity's
+ * needs-authorising orgs, or its background reads moving to another identity).
+ * Re-reads that PR's acting answer when this window has one; its views follow
+ * the answer. An open tab with no answer yet (restored, never opened) shows
+ * only its tab strip entry, so the tab strip identities are read again, as
+ * the server now reads that PR. An open Settings re-reads the auth answer
+ * too: a reach change publishes only `pr-acting`, and Settings lists each
+ * identity's needs-authorising orgs.
  */
 export const handlePrActing = (data: string): boolean => {
   const event = parseEvent(prActingEventSchema, data);
   if (!event) return false;
   const ref = canonicalPrRef(event);
   if (ref) staleActing(prKey(ref));
+  if (ref && hasOpenTab(ref) && !hasActingAnswer(ref)) {
+    void queryClient.invalidateQueries({ queryKey: identityPrefix });
+  }
   if (useUi.getState().activeModal === "settings") {
     void queryClient.invalidateQueries({ queryKey: authKey() });
   }

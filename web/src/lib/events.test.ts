@@ -25,7 +25,7 @@ import { sessionQuery } from "../queries/session.ts";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { authQuery } from "../queries/auth.ts";
 import { setAccountRevision } from "../api.ts";
-import { statusKey, symbolsKey, symbolsPrefix } from "../queries/keys.ts";
+import { identityQueryKey, statusKey, symbolsKey, symbolsPrefix } from "../queries/keys.ts";
 import { elsewhere as elsewhereNotice, nextEpochSnapshot } from "../queries/snapshot.ts";
 import { resetRequestedRangeScopesForTests } from "../queries/range.ts";
 import { installViewReaction } from "./viewReaction.ts";
@@ -906,6 +906,65 @@ describe("handlePrActing", () => {
     } finally {
       unsubscribe();
       useUi.setState({ activeModal: null });
+    }
+  });
+
+  it("pr-acting for an open tab with no acting answer re-reads the tab strip identities; with an answer it re-reads only acting", async () => {
+    const reads: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        reads.push(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ userId: "u", login: "u", revision: "r", notice: null, choices: [] }),
+            { status: 200, headers: { "content-type": "application/json", "x-purr-account": "r" } },
+          ),
+        );
+      }),
+    );
+    const restored = { ...fixtureRef, number: fixtureRef.number + 1 };
+    const closed = { ...fixtureRef, number: fixtureRef.number + 2 };
+    useUi.setState({ pr: fixtureRef, tabs: [fixtureRef, restored] });
+    const strip = identityQueryKey("octo/purr#7,octo/purr#8");
+    const seedStrip = (): void => {
+      queryClient.setQueryData(strip, { identities: {}, nextAttemptAt: null });
+    };
+    const stripInvalidated = (): boolean =>
+      queryClient.getQueryState(strip)?.isInvalidated ?? false;
+    const uninstall = installPrScope();
+    try {
+      await ensureActing(fixtureRef);
+      seedStrip();
+      reads.length = 0;
+      // A PR no tab shows: nothing is read again.
+      expect(handlePrActing(JSON.stringify(closed))).toBe(true);
+      expect(stripInvalidated()).toBe(false);
+      // The active tab has an answer: only its acting answer is read again.
+      expect(handlePrActing(JSON.stringify(fixtureRef))).toBe(true);
+      expect(stripInvalidated()).toBe(false);
+      await waitFor(() => expect(reads).toContain(`/api/pr/octo/purr/${fixtureRef.number}/acting`));
+      // A restored tab never opened has none: the tab strip identities are read again.
+      expect(handlePrActing(JSON.stringify(restored))).toBe(true);
+      expect(stripInvalidated()).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads).not.toContain(`/api/pr/octo/purr/${restored.number}/acting`);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("pr-acting finds an open tab whatever case its owner and repo are spelled in", () => {
+    const strip = identityQueryKey("octo/purr#9");
+    queryClient.setQueryData(strip, { identities: {}, nextAttemptAt: null });
+    useUi.setState({ pr: null, tabs: [{ owner: "Octo", repo: "Purr", number: 9 }] });
+    try {
+      expect(handlePrActing(JSON.stringify({ owner: "octo", repo: "purr", number: 9 }))).toBe(true);
+      expect(queryClient.getQueryState(strip)?.isInvalidated).toBe(true);
+    } finally {
+      useUi.setState({ tabs: [] });
     }
   });
 });

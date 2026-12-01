@@ -861,6 +861,65 @@ export const scenarios = [
       ["shot", "loaded-after-retry"],
     ],
   },
+  // PR 4c-2b: hubot signed in through purr's app; #42 (pre-opened) and #77 restored,
+  // both remembering hubot; #77 is hidden from octocat (a hubot-only PR) and never
+  // opened. The window has a choice (its auth answer lists two identities that can
+  // act), so it names both tabs' identities, and the server reads #77 in the
+  // background as hubot once hubot is live through #42's binding; the window's tab
+  // strip follows. The fake titles each strip entry with the login whose token read
+  // it (`identityBatch`).
+  // No credential is read but hubot's, once, for #42's binding (`assertLog`).
+  {
+    name: "presence-restored-identity",
+    themes: ["github-light"],
+    variants: [variant("github-light", "light")],
+    fixture: {
+      identities: [OCTOCAT],
+      appIdentity: HUBOT,
+      identityBatch: true,
+      hiddenFrom: ["octocat"],
+      hiddenPr: 77,
+      restoredTabs: [42, 77],
+      tabActing: { [PR]: HUBOT.userId, [PR_77]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      // The tab strip's rows (the sessions menu).
+      ["key", "t"],
+      ["assertOpen", "[data-session-key]"],
+      [
+        "record",
+        "strip",
+        `new Promise((resolve, reject) => {
+          // The page's clock is frozen: polls are counted (200 × 100 ms).
+          let polls = 0;
+          const rows = () =>
+            [...document.querySelectorAll("[data-session-list-row]")].map((el) => el.getAttribute("aria-label") ?? "");
+          const poll = async () => {
+            const chip = document.querySelector("[data-identity-login]")?.textContent ?? null;
+            if (rows().some((label) => label.includes("PR 77 read as hubot")) && chip === "hubot") {
+              const res = await fetch("/api/prs/identity?prs=" + encodeURIComponent("octo/smoke#42,octo/smoke#77"));
+              const body = await res.json();
+              const t42 = body.identities["octo/smoke#42"]?.title ?? null;
+              const t77 = body.identities["octo/smoke#77"]?.title ?? null;
+              const inaccessible = body.inaccessible ?? [];
+              if (t42 !== "PR 42 read as hubot" || t77 !== "PR 77 read as hubot" || inaccessible.length > 0)
+                return reject(new Error("strip identities: " + JSON.stringify(body)));
+              return resolve({ chip, rows: rows(), t42, t77, inaccessible });
+            }
+            if (++polls > 200)
+              return reject(new Error("no hubot strip entry for #77: " + JSON.stringify({ chip, rows: rows() })));
+            setTimeout(() => poll().catch(reject), 100);
+          };
+          poll().catch(reject);
+        })`,
+      ],
+      ["assertLog", "keychain-reads.log", [`github.com:${HUBOT.userId}`]],
+      ["park"],
+      ["shot", "restored-strip"],
+    ],
+  },
   {
     name: "tab-identity-keychain-banner",
     themes: ["github-light", "github-dark"],

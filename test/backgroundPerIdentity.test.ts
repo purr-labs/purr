@@ -896,6 +896,7 @@ void test("identity reads start once a slow first load of the serving identity s
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the members the poller reads
   const loading = {
     state: () => state,
+    generation: () => 1,
     onChange: () => () => {},
     ready: loaded.promise,
   } as unknown as Account;

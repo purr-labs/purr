@@ -23,7 +23,7 @@ import { createMergeOpStore } from "../src/mergeOps.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
-import type { Account, Principal } from "../src/account/account.ts";
+import { AccountChangedError, type Account, type Principal } from "../src/account/account.ts";
 import type { StatusCheckRollupItem } from "../src/github.ts";
 import type { PrRef } from "../src/sessions.ts";
 
@@ -202,7 +202,14 @@ void test("a poll answer that settles after its identity changed is not committe
   await assert.rejects(hubotCtx.account.lease());
   gate.release();
   await polled;
-  assert.deepEqual(poller.status(ref2), before, "the answer read as hubot is dropped");
+  // The retirement forgets what hubot read for PR 2 (PR 4c-2b, Task B3), and the answer still
+  // in flight is not committed after it.
+  assert.equal(poller.statusRecord(ref2), null, "what hubot read for PR 2 stayed");
+  assert.deepEqual(
+    poller.status(ref2),
+    { ...before, updatedAt: "" },
+    "the answer read as hubot is dropped",
+  );
 });
 
 void test("merge operation observations for a bound PR are read as its identity", async (t) => {
@@ -415,7 +422,8 @@ void test("a poll's annotation retry stores nothing once its identity's generati
   await retry.reached();
   await moveHubot(s);
   retry.release();
-  await polled;
+  // The poller's own currency is PR 2's (its serving identity's generation): the poll drops.
+  await assert.rejects(polled, AccountChangedError);
 
   const after = await fetch(`${pr2}/annotations`);
   assert.equal(after.status, 200, await after.clone().text());

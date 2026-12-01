@@ -69,8 +69,13 @@ export interface PrOwners {
   held(): string[];
   /** A window's event stream opened; call the answer when it closes. */
   connect(window: string): () => void;
-  /** A window's current PR keys; an update with a `seq` not above the last one seen is ignored. */
-  lease(window: string, seq: number, prs: readonly string[]): void;
+  /**
+   * A window's current PR keys; an update with a `seq` not above the last one seen is ignored.
+   * Answers whether the update was accepted.
+   */
+  lease(window: string, seq: number, prs: readonly string[]): boolean;
+  /** Whether the window still leases (connected, or inside its grace after the last update). */
+  windowLive(window: string): boolean;
   /** Whether a window leases the PR now. */
   leased(key: string): boolean;
   /** Releases one PR: closing, drained, dropped, unlocked (spec §2.5 steps 1–4). */
@@ -376,13 +381,18 @@ export const createPrOwners = ({
         prs: new Set<string>(),
         lapsesAt: now() + leaseGraceMs,
       };
-      if (seq <= w.seq) return;
+      if (seq <= w.seq) return false;
       w.seq = seq;
       w.prs = new Set(prs.map((p) => p.toLowerCase()));
       // A window whose stream cannot connect (the browser's connection
       // limit) keeps its leases by sending presence: each update renews them.
       if (w.streams === 0) w.lapsesAt = now() + leaseGraceMs;
       windows.set(window, w);
+      return true;
+    },
+    windowLive: (window) => {
+      const w = windows.get(window);
+      return w !== undefined && !lapsed(w, now());
     },
     leased,
     release,

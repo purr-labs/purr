@@ -11,7 +11,12 @@
 
 import type { PrActivityEvent, PrIdentity } from "@purr/api-types";
 import { AccountChangedError, type Account } from "./account/account.ts";
-import { captureCurrency, DisposedError, type CurrencyController } from "./cache.ts";
+import {
+  captureCurrency,
+  DisposedError,
+  type CurrencyCheck,
+  type CurrencyController,
+} from "./cache.ts";
 import { comparableCommit, diffSharedFields, isOwnMerge, toStackSummary } from "./poller/events.ts";
 import { startFlight, type Flight } from "./poller/flights.ts";
 import { createHookScheduler } from "./poller/hooks.ts";
@@ -31,6 +36,8 @@ import {
   EMPTY_LIFECYCLE,
   EMPTY_REVIEW,
   queueIdentity,
+  type AccountCurrencyOf,
+  type CurrencyOf,
   type HeldTransition,
   type MergeClassification,
   type ObservationHandle,
@@ -111,26 +118,67 @@ export const createPoller = (deps: PollerDeps): Poller => {
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller heat bookkeeping
   const lastActivationPollAt = new Map<string, number>();
 
-  let resetEpoch = 0;
+  /** Bumped by a full reset (no selection) and by `stop`: every capture before it drops. */
+  let base = 0;
   let stopped = false;
-  const pollerController: CurrencyController = {
+  const isDisposed = (): boolean => stopped;
+  const baseController: CurrencyController = {
     get resetEpoch() {
-      return resetEpoch;
+      return base;
     },
-    isDisposed() {
-      return stopped;
-    },
+    isDisposed,
   };
+  /**
+   * Each PR's epoch (by ref key), bumped by a reset that selects it. Why per PR rather than the
+   * one poller-wide epoch: a reset must not drop another identity's reads (a default change
+   * bumps only the PRs it owned; a per-PR forget only that PR). Cleared by a full reset, which
+   * bumps `base` instead.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: per-PR poller reset epochs
+  const prEpochs = new Map<string, number>();
+  const epochController = (key: string): CurrencyController => ({
+    get resetEpoch() {
+      return prEpochs.get(key) ?? 0;
+    },
+  });
+  const bumpEpoch = (key: string): void => {
+    prEpochs.set(key, (prEpochs.get(key) ?? 0) + 1);
+  };
+
+  /** The base-only currency: a full reset or `stop`. */
+  const baseCurrency = (): CurrencyCheck => captureCurrency(baseController);
+  /** An account-level currency (batch flights): `base` and `account`'s generation. */
+  const accountCurrencyOf: AccountCurrencyOf = (account) =>
+    captureCurrency(baseController, account);
+  /**
+   * `ref`'s own currency as `account`, the account the caller has just looked up as serving it:
+   * `base`, the PR's epoch and that account's generation. `check()` never looks the account up
+   * again.
+   */
+  const currencyAs = (ref: PrRef, account: Account | null | undefined): CurrencyCheck => {
+    const served = captureCurrency(baseController, account);
+    const own = captureCurrency(epochController(refKey(ref)));
+    return {
+      resetEpoch: own.resetEpoch,
+      accountGeneration: served.accountGeneration,
+      check: () => served.check() && own.check(),
+    };
+  };
+  /**
+   * A PR's own currency, as the account serving it now. The account is looked up first: a
+   * lookup that retires a context and so resets this PR bumps its epoch before it is read.
+   */
+  const currencyOf: CurrencyOf = (ref) => currencyAs(ref, accountOf(ref));
+  /** A per-PR flight's deps: its currency is `ref`'s own. */
+  const flightDepsOf = (ref: PrRef) => ({ capture: () => currencyOf(ref), isDisposed, now });
 
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller in-flight status flights
   const statusFlights = new Map<string, Flight<void>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller in-flight head fetches
   const headFlights = new Map<string, Flight<string>>();
 
-  const flightDeps = { pollerController, account: acct, now };
-
   const store = createObservationStore({
-    pollerController,
+    currencyAs,
     account: acct,
     principalAccountOf: accountOf,
     now,
@@ -288,8 +336,9 @@ export const createPoller = (deps: PollerDeps): Poller => {
   };
 
   const identityTierMgr = createIdentityTier({
-    pollerController,
-    account: acct,
+    currencyOf,
+    accountCurrencyOf,
+    isDisposed,
     now,
     identityIntervalMs,
     accountOf,
@@ -310,8 +359,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
     queueBatchTimeoutMs: deps.queueBatchTimeoutMs,
     queueExists: deps.queueExists,
     log,
-    pollerController,
-    account: acct,
+    currencyOf,
+    baseCurrency,
     now,
     skips,
     watchedStates,
@@ -320,14 +369,42 @@ export const createPoller = (deps: PollerDeps): Poller => {
   });
 
   /**
-   * Forgets the account-scoped records of the PRs `owns` selects (by ref key); absent, of
-   * every PR. Another PR's records stay: its next poll compares with what it last saw, so a
-   * change already told is not told again. Its in-flight reads still drop by the currency.
+   * Forgets the account-scoped records of the PRs `owns` selects (by ref key) and bumps their
+   * epochs, so only their reads in flight drop: `keys` names them (a forget), or else they are
+   * the selected PRs among those the poller knows. Another PR's records stay: its next poll
+   * compares with what it last saw, so a change already told is not told again. A batch flight
+   * keeps running for its other PRs. Absent `owns`, a full reset: `base` moves, every flight
+   * is cancelled and the queue batch is abandoned.
    */
-  const cleanupAccountState = (err: Error, owns?: (key: string) => boolean): void => {
+  const cleanupAccountState = (
+    err: Error,
+    owns?: (key: string) => boolean,
+    keys?: ReadonlySet<string>,
+  ): void => {
     const selected = owns ?? (() => true);
+    if (owns === undefined) {
+      base++;
+      prEpochs.clear();
+      queueObserver.reset();
+    } else {
+      const known =
+        keys ??
+        new Set([
+          ...tracked.keys(),
+          ...openEntries.keys(),
+          ...statusFlights.keys(),
+          ...headFlights.keys(),
+          ...prEpochs.keys(),
+        ]);
+      for (const key of known) if (owns(key)) bumpEpoch(key);
+      // A queue batch with nothing left to apply is abandoned at once (always so with one
+      // identity), so the next tick reads as the new account; a mixed batch keeps running.
+      if (queueObserver.inFlight().every(owns)) queueObserver.reset();
+    }
     store.clearAccountState(owns);
-    identityTierMgr.clearAccountState(err, owns);
+    // An account's reset (no `keys`) also cancels the batches it owned wholly; a per-PR forget
+    // cancels none, so every `ensure` joined to a batch still resolves.
+    identityTierMgr.clearAccountState(err, owns, keys === undefined);
     const cancelSelected = <T>(flights: Map<string, Flight<T>>): void => {
       for (const [key, flight] of flights) {
         if (!selected(key)) continue;
@@ -338,7 +415,6 @@ export const createPoller = (deps: PollerDeps): Poller => {
     cancelSelected(statusFlights);
     cancelSelected(headFlights);
     hooks.clear(owns);
-    queueObserver.reset();
     for (const [key, state] of tracked) {
       if (!selected(key)) continue;
       state.queue = null;
@@ -350,8 +426,9 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
   const unregisterScoped = acct?.registerScoped({
     name: "poller-records",
+    // The default's change resets the PRs it owned; another identity's PRs keep their reads,
+    // and the default's own captures drop by its generation as well as their epochs.
     reset: () => {
-      resetEpoch++;
       cleanupAccountState(new AccountChangedError("account changed"), deps.ownedAtReset?.());
       identityTierMgr.rearmSchedule();
     },
@@ -439,7 +516,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
           if (committed) {
             const hadDiff = fetched.updatedAt !== previous.updatedAt;
             if ((hadDiff && deps.onDiff) || deps.onHotTick) {
-              const hookCurrency = captureCurrency(pollerController, acct);
+              const hookCurrency = currencyOf(ref);
               hooks.schedule(ref, key, hadDiff, hookCurrency);
             }
           }
@@ -467,7 +544,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
           throw error;
         }
       },
-      flightDeps,
+      flightDepsOf(ref),
     );
   };
 
@@ -560,8 +637,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
     forgetAccountState: (refs) => {
       const keys = new Set(refs.map(refKey));
-      cleanupAccountState(new AccountChangedError("account changed"), (key) => keys.has(key));
+      cleanupAccountState(new AccountChangedError("account changed"), (key) => keys.has(key), keys);
     },
+
+    skips,
 
     settled: (ref) => {
       if (skips(ref)) return Promise.resolve();
@@ -698,7 +777,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
           const handle = store.beginObservation(ref);
           const fetched = await deps.fetchStatus(ref);
           if (!currency.check()) {
-            throw pollerController.isDisposed?.()
+            throw isDisposed()
               ? new DisposedError("poller disposed")
               : new AccountChangedError("account changed");
           }
@@ -714,7 +793,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
                 state?.baseline.headOid ??
                 fetched.headOid);
         },
-        flightDeps,
+        flightDepsOf(ref),
       );
     },
 

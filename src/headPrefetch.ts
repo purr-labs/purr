@@ -15,7 +15,7 @@ export const createHeadPrefetch = (deps: {
   generation: (session: Session) => number;
   fetch: (session: Session, head: string, stillCurrent: () => boolean) => Promise<void>;
 }) => {
-  // startFlight is bound to a CurrencyController and cannot coalesce the latest head;
+  // startFlight is bound to a captured currency and cannot coalesce the latest head;
   // like fetchQueue, this controller owns that per-session scheduling decision.
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: one prefetch per session and observed head
   const flights = new WeakMap<Session, Flight>();

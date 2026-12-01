@@ -18,6 +18,7 @@ import { DisposedError, type DisposerScope } from "./cache.ts";
 import type { GitHub } from "./github.ts";
 import { ssoAuthoriseUrl } from "./githubErrors.ts";
 import type { IdentityChoices, RememberedChoice } from "./identityChoices.ts";
+import { parsePrRef } from "@purr/github-refs";
 import { refKey } from "./processStamps.ts";
 import { withheldSsoOrgsOf, type IdentityReachStore } from "./reach.ts";
 import {
@@ -467,14 +468,16 @@ export interface SessionBindings {
   /**
    * The context for work no request resolved (polls, observations, acknowledgements; reads
    * only): the PR's record while that context is live, else its binding's context, else the
-   * default. A binding whose user was removed reads as the default, the identity its next
-   * request re-routes it to; the binding itself moves, with its notice, only then. Records
-   * nothing; never throws UnknownIdentityError.
+   * live context a window's hint names (`noteRemembered`), else the default. A binding whose
+   * user was removed reads as the default, the identity its next request re-routes it to; the
+   * binding itself moves, with its notice, only then. Records nothing; never throws
+   * UnknownIdentityError.
    */
   contextOf(ref: PrRefPayload): IdentityContext;
   /**
    * The context that holds the PR's per-PR state: its record, else the context its binding
-   * resolves to if that context exists (unbound: the default). Builds nothing.
+   * resolves to if that context exists (unbound: the live context its hint names, else the
+   * default). Builds nothing.
    */
   heldBy(ref: PrRefPayload): IdentityContext | null;
   /**
@@ -523,6 +526,14 @@ export interface SessionBindings {
   /** Every bound PR. */
   boundRefs(): PrRefPayload[];
   /**
+   * The window's latest tab identities, called only for an accepted lease (an empty map when the
+   * presence carried none): replaces that window's hints. A hint counts for an unbound PR some
+   * window shows, from a live window, only through `contexts.liveFor` (never builds). Two windows
+   * naming different identities: the most recent update wins. Returns nothing; moves are reported
+   * through `hooks.backgroundMoved`.
+   */
+  noteRemembered(window: string, acting: ReadonlyMap<string, string>): void;
+  /**
    * The binding and its record alone, with no per-PR reset: what a resolution that raced
    * this caller leaves behind (tests reproduce races with it).
    */
@@ -546,6 +557,16 @@ export interface SessionBindingsHooks {
    * PR counts as shown, so a remembered choice never drops a binding.
    */
   shown?(ref: PrRefPayload): boolean;
+  /**
+   * These PRs' `contextOf` changed (before ≠ after) where `leave` did not already cover it: a
+   * first bind, an unrecorded binding dropped, a hint change, or the creation or retirement of
+   * the context a hint names. (A recorded PR that moves always leaves its record.) The server
+   * forgets them in the poller, reads them again as their new identity and tells their tabs.
+   * Absent: nothing is tracked (and no lifecycle listener is registered).
+   */
+  backgroundMoved?(refs: readonly PrRefPayload[]): void;
+  /** Whether a window's presence lease is live (`owners.windowLive`). Absent: every window is. */
+  windowLive?(window: string): boolean;
 }
 
 interface Binding {
@@ -561,6 +582,9 @@ interface Binding {
    */
   routedReason?: TabNoticeReason;
 }
+
+/** Whether `ctx` can serve a hinted PR: its account is not signed out (nor still loading). */
+const serves = (ctx: IdentityContext): boolean => ctx.account.state().kind !== "signed-out";
 
 /**
  * `deps.router`: routes a new tab's PR (`resolve`'s `route`) and a re-route (spec §7); absent,
@@ -582,6 +606,23 @@ export const createSessionBindings = (
   const notices = new Map<string, TabNotice>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's resolution chain (single-flight)
   const flights = new Map<string, Promise<unknown>>();
+  /**
+   * Each window's latest tab identities (PR key → the PR and the user its tab names), by window
+   * id in update order: an update re-inserts its window, so the most recent one is last. Kept
+   * per window because several windows share one server and each update replaces only its own
+   * window's; which updates are accepted (`seq`) and which windows still lease stay with the
+   * server's lease registry (`prOwners`), asked through `hooks.windowLive`.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each window's tab identity hints, by window id
+  const hints = new Map<string, Map<string, { ref: PrRefPayload; userId: string }>>();
+  /** Background moves are tracked only for a host that hears of them. */
+  const tracking = hooks.backgroundMoved !== undefined;
+  /**
+   * The PRs whose resolution (`movingAsync`) is under way: it reports the PR's move when it
+   * ends, so a context created meanwhile leaves the PR to it. One at a time per PR (its flight).
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: PRs whose resolution compares their context at its end
+  const comparing = new Set<string>();
 
   const storedIdentities = () => contexts.default.account.identities();
   const loginOf = (userId: string): string | null =>
@@ -604,6 +645,111 @@ export const createSessionBindings = (
       ...(reason ? { routedReason: reason } : {}),
     });
     if (previous !== undefined && previous.userId !== userId) hooks.changed?.(ref);
+  };
+
+  /** The user the most recent live window's hint names for the PR key; lapsed windows go. */
+  const hintedUserOf = (key: string): string | null => {
+    let userId: string | null = null;
+    for (const [window, acting] of hints) {
+      if (!(hooks.windowLive?.(window) ?? true)) {
+        hints.delete(window);
+        continue;
+      }
+      userId = acting.get(key)?.userId ?? userId;
+    }
+    return userId;
+  };
+
+  /**
+   * The context an unbound PR's hint gives: the named user's live context (`liveFor`: builds
+   * nothing, reads no credential) while it can serve, when some window shows the PR; else null.
+   * A live context that is signed out (a refused keychain, a rejected token) or still loading
+   * leaves the PR on the default; the PR moves once it serves (the `onCreated` listener below).
+   */
+  const hinted = (ref: PrRefPayload): IdentityContext | null => {
+    if (hints.size === 0) return null;
+    const userId = hintedUserOf(refKey(ref));
+    if (userId === null || !(hooks.shown?.(ref) ?? true)) return null;
+    const ctx = contexts.liveFor({ userId });
+    return ctx !== null && serves(ctx) ? ctx : null;
+  };
+
+  /** The unbound PRs whose winning hint names `userId`. */
+  const hintedRefsOf = (userId: string): PrRefPayload[] => {
+    const refs = new Map<string, PrRefPayload>();
+    for (const acting of hints.values()) {
+      for (const [key, hint] of acting) {
+        if (hint.userId === userId && !bound.has(key)) refs.set(key, hint.ref);
+      }
+    }
+    return [...refs].filter(([key]) => hintedUserOf(key) === userId).map(([, ref]) => ref);
+  };
+
+  const contextOf = (ref: PrRefPayload): IdentityContext => {
+    const key = refKey(ref);
+    const recorded = records.get(key)?.ctx;
+    if (recorded !== undefined && contexts.isLive(recorded)) return recorded;
+    const binding = bound.get(key);
+    if (binding === undefined) return hinted(ref) ?? contexts.default;
+    try {
+      return contexts.contextFor(binding);
+    } catch (error) {
+      if (error instanceof UnknownIdentityError) return contexts.default;
+      throw error;
+    }
+  };
+
+  /** `contextOf`, or null when none can be had now (the contexts are disposed). */
+  const contextNow = (ref: PrRefPayload): IdentityContext | null => {
+    try {
+      return contextOf(ref);
+    } catch {
+      return null;
+    }
+  };
+
+  /** Reports the PRs whose `contextOf` is no longer what `before` (in the same order) held. */
+  const reportMoves = (
+    refs: readonly PrRefPayload[],
+    before: readonly (IdentityContext | null)[],
+  ): void => {
+    const moved = refs.filter((ref, i) => {
+      const after = contextNow(ref);
+      return before[i] !== null && after !== null && after !== before[i];
+    });
+    if (moved.length > 0) hooks.backgroundMoved?.(moved);
+  };
+
+  /**
+   * What `moving` compares: the PR's `contextOf` before a change, or null when nothing need be
+   * compared. A PR with a record already has every move covered: its record changes context only
+   * through `leaveRecord` or `drop`, whose `leave` resets it and whose `changed` tells its tabs.
+   * What is left is a PR with no record: a first bind, or an unrecorded binding dropped.
+   */
+  const contextBefore = (ref: PrRefPayload): IdentityContext | null =>
+    records.has(refKey(ref)) ? null : contextNow(ref);
+
+  /** Runs `change` on the PR and reports it when its `contextOf` moved (by effect, I5). */
+  const moving = <T>(ref: PrRefPayload, change: () => T): T => {
+    if (!tracking) return change();
+    const before = contextBefore(ref);
+    try {
+      return change();
+    } finally {
+      reportMoves([ref], [before]);
+    }
+  };
+  const movingAsync = async <T>(ref: PrRefPayload, change: () => Promise<T>): Promise<T> => {
+    if (!tracking) return change();
+    const key = refKey(ref);
+    const before = contextBefore(ref);
+    comparing.add(key);
+    try {
+      return await change();
+    } finally {
+      comparing.delete(key);
+      reportMoves([ref], [before]);
+    }
   };
 
   /** The PR leaves its recorded context: its per-PR state there goes, and so does the record. */
@@ -976,7 +1122,7 @@ export const createSessionBindings = (
           const binding = bound.get(key);
           if (binding === undefined) return;
           if (guessed(key) && binding.userId === rememberedFor(ref)?.userId) clearNotice(ref);
-          else if (guessed(key) && !(hooks.shown?.(ref) ?? true)) drop(ref);
+          else if (guessed(key) && !(hooks.shown?.(ref) ?? true)) moving(ref, () => drop(ref));
           else hooks.changed?.(ref);
         }),
       );
@@ -1001,17 +1147,72 @@ export const createSessionBindings = (
     return run;
   };
 
+  /**
+   * The unbound PRs `hinted` gives `userId`'s context while it serves: its winning hint, shown,
+   * and no record (which `contextOf` reads first).
+   */
+  const hintServedRefsOf = (userId: string): PrRefPayload[] =>
+    hintedRefsOf(userId).filter((ref) => !records.has(refKey(ref)) && (hooks.shown?.(ref) ?? true));
+
+  // A pinned context starting or stopping serving (its first load settling, a sign-in, Try
+  // again, a sign-out), or its retirement, moves the PRs hinted to its user. The context object
+  // stays the same while its account changes, so `movingAsync`'s before/after cannot see these.
+  // Reported from a later turn (`ready`'s callback, a microtask), never inside
+  // `liveFor`/`isLive`, which can retire a context synchronously. The PRs a retiring context
+  // served are the host's to forget at once, inside the retirement (`onRetired`): before any
+  // read as their new identity starts, which a later forget would drop.
+  if (tracking) {
+    contexts.onCreated((ctx) => {
+      if (ctx.kind === "default") return;
+      const userId = ctx.kind.pinned;
+      // Whether its hinted PRs were last reported on it. It starts loading, which reads signed
+      // out: a context that settles signed out moves nothing yet. A PR whose resolution is
+      // under way (its own tab binding it, which may be what built this context) is left to
+      // that resolution's `movingAsync`, which reports it once, whatever it ends as. Its other
+      // flights (a remembered choice settling or forgotten) report no move. Each PR must have
+      // landed where `serving` says: one this context, retired meanwhile, no longer gives (its
+      // retirement reported it) did not move now.
+      let serving = false;
+      const follow = (): void => {
+        if (serves(ctx) === serving) return;
+        serving = !serving;
+        const moved = hintServedRefsOf(userId).filter(
+          (ref) => !comparing.has(refKey(ref)) && (contextNow(ref) === ctx) === serving,
+        );
+        if (moved.length > 0) hooks.backgroundMoved?.(moved);
+      };
+      void ctx.account.ready.then(follow, follow);
+      // Released with the context's scope, at its retirement.
+      ctx.scope.add(ctx.account.onChange(() => queueMicrotask(follow)));
+    });
+    contexts.onRetired((ctx) => {
+      if (ctx.kind === "default") return;
+      const userId = ctx.kind.pinned;
+      // Only a context that was serving held its hinted PRs; a signed-out one moved none.
+      if (!serves(ctx)) return;
+      queueMicrotask(() => {
+        const refs = hintServedRefsOf(userId);
+        reportMoves(
+          refs,
+          refs.map(() => ctx),
+        );
+      });
+    });
+  }
+
   return {
     identityOf(ref) {
       const binding = bound.get(refKey(ref));
       return binding === undefined ? undefined : { userId: binding.userId };
     },
     resolve(ref, prefer, options) {
-      return inFlight(ref, async () => {
-        const ctx = await resolveNow(ref, prefer, options?.route, options?.write);
-        if (options?.exact && prefer) requireBound(ref, prefer, ctx);
-        return ctx;
-      });
+      return inFlight(ref, () =>
+        movingAsync(ref, async () => {
+          const ctx = await resolveNow(ref, prefer, options?.route, options?.write);
+          if (options?.exact && prefer) requireBound(ref, prefer, ctx);
+          return ctx;
+        }),
+      );
     },
     servedBy(ref) {
       return records.get(refKey(ref))?.ctx ?? null;
@@ -1019,23 +1220,12 @@ export const createSessionBindings = (
     servedRefs(ctx) {
       return [...records.values()].filter((r) => r.ctx === ctx).map((r) => r.ref);
     },
-    contextOf(ref) {
-      const recorded = records.get(refKey(ref))?.ctx;
-      if (recorded !== undefined && contexts.isLive(recorded)) return recorded;
-      const binding = bound.get(refKey(ref));
-      if (binding === undefined) return contexts.default;
-      try {
-        return contexts.contextFor(binding);
-      } catch (error) {
-        if (error instanceof UnknownIdentityError) return contexts.default;
-        throw error;
-      }
-    },
+    contextOf,
     heldBy(ref) {
       const recorded = records.get(refKey(ref))?.ctx;
       if (recorded !== undefined) return recorded;
       const binding = bound.get(refKey(ref));
-      if (binding === undefined) return contexts.default;
+      if (binding === undefined) return hinted(ref) ?? contexts.default;
       return contexts.liveFor(binding);
     },
     migrateDefault(wasServing) {
@@ -1080,13 +1270,15 @@ export const createSessionBindings = (
       };
     },
     async rebind(ref, identity, from, remember) {
-      const answer = await inFlight(ref, async () => ({
-        ctx: await rebindNow(ref, identity, from),
-        remember:
-          remember === undefined
-            ? ("skipped" as const)
-            : rememberChoice(ref, identity.userId, remember),
-      }));
+      const answer = await inFlight(ref, () =>
+        movingAsync(ref, async () => ({
+          ctx: await rebindNow(ref, identity, from),
+          remember:
+            remember === undefined
+              ? ("skipped" as const)
+              : rememberChoice(ref, identity.userId, remember),
+        })),
+      );
       // Outside the PR's own flight (settling takes each other PR's), and not awaited: the
       // answer does not wait on another PR's routing.
       if (answer.remember === "written" && remember !== undefined) {
@@ -1113,9 +1305,35 @@ export const createSessionBindings = (
       return [...bound.values()].map((binding) => binding.ref);
     },
     bind(ref, identity) {
-      const ctx = contexts.contextFor(identity);
-      setBinding(ref, identity.userId, false);
-      record(ref, ctx);
+      moving(ref, () => {
+        const ctx = contexts.contextFor(identity);
+        setBinding(ref, identity.userId, false);
+        record(ref, ctx);
+      });
+    },
+    noteRemembered(window, acting) {
+      const next = new Map<string, { ref: PrRefPayload; userId: string }>();
+      for (const [key, userId] of acting) {
+        const ref = parsePrRef(key);
+        if (ref !== null) next.set(refKey(ref), { ref, userId });
+      }
+      // An unchanged map (the 30-second resend) keeps the window's place: re-inserting it
+      // would let two windows naming different identities take turns winning.
+      const previous = hints.get(window);
+      if (
+        previous !== undefined &&
+        previous.size === next.size &&
+        [...next].every(([key, hint]) => previous.get(key)?.userId === hint.userId)
+      ) {
+        return;
+      }
+      // Only an unbound PR's background context follows a hint.
+      const touched = new Map([...(previous ?? []), ...next]);
+      const refs = [...touched].filter(([key]) => !bound.has(key)).map(([, hint]) => hint.ref);
+      const before = tracking ? refs.map(contextNow) : [];
+      hints.delete(window);
+      if (next.size > 0) hints.set(window, next);
+      if (tracking) reportMoves(refs, before);
     },
   };
 };

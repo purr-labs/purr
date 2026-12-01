@@ -497,6 +497,62 @@ export const createFakeFetch = (dir: string): typeof fetch => {
           ],
         });
       }
+      // `identityBatch`: the tab strip's batched identity read (`p<i>: repository(…){
+      // pullRequest(number:N) … }`) is answered per alias, each title naming the viewer
+      // whose token read it, and the hidden PR NOT_FOUND for `hiddenFrom`. Each read is
+      // logged as `IDENTITY viewer=<login> prs=<numbers>`. Without the flag the read gets
+      // the default answer below, as before.
+      if (st.identityBatch === true && /\bp\d+: repository\(owner:/.test(query)) {
+        const data: Record<string, unknown> = {
+          rateLimit: { cost: 1, remaining: 4999, resetAt: "2026-09-01T01:00:00Z" },
+        };
+        const errors: unknown[] = [];
+        const numbers: number[] = [];
+        for (const match of query.matchAll(
+          /\b(p\d+): repository\(owner:"[^"]*",name:"[^"]*"\)\{ pullRequest\(number:(\d+)\)/g,
+        )) {
+          const alias = match[1] ?? "";
+          const number = Number(match[2]);
+          numbers.push(number);
+          if (isHiddenPr(number)) {
+            data[alias] = { pullRequest: null };
+            errors.push({
+              type: "NOT_FOUND",
+              path: [alias, "pullRequest"],
+              message: `Could not resolve to a PullRequest with the number of ${number}.`,
+            });
+            continue;
+          }
+          data[alias] = {
+            pullRequest: {
+              title: `PR ${number} read as ${viewer.login}`,
+              isDraft: false,
+              state: "OPEN",
+              updatedAt: "2026-09-01T00:00:00Z",
+              headRefOid: HEAD,
+              headRefName: number === 42 ? "widget-purr" : `widget-purr-${number}`,
+              baseRefName: "main",
+              reviewDecision: null,
+              mergeStateStatus: "CLEAN",
+              mergeable: "MERGEABLE",
+              mergeQueueEntry: null,
+              autoMergeRequest: null,
+              author: { login: "octocat", __typename: "User" },
+              latestReviews: { nodes: [] },
+              commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+              stackEntry: null,
+              stack: null,
+            },
+          };
+        }
+        try {
+          fs.appendFileSync(
+            logPath,
+            `[${new Date().toISOString()}] IDENTITY viewer=${viewer.login} prs=${numbers.join(",")}\n`,
+          );
+        } catch {}
+        return jsonResponse(errors.length > 0 ? { data, errors } : { data });
+      }
       // Routing's reads (a hidden PR answered above: no such PR, so the default keeps it).
       // Without a fixture `routing`, octocat is the requested reviewer and nobody may write,
       // so every scenario keeps its default binding. A fixture `routing` shapes one decision

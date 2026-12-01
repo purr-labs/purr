@@ -65,8 +65,10 @@ const smokeIdentities: { login: string; token: string | null }[] | null = fs.exi
 // file): a stored identity signed in through purr's app, whose credential lives
 // in this in-memory keychain with an expiry far past any run (no refresh).
 // While `keychain-refused` exists beside it the keychain refuses to read that
-// credential, as a locked or denied system keychain does. Without the file no
-// keychain is passed, and the server is built exactly as before.
+// credential, as a locked or denied system keychain does. Each read is logged
+// to `keychain-reads.log` beside it (one key per line), so a scenario can show
+// which credentials were read. Without the file no keychain is passed, and the
+// server is built exactly as before.
 const appIdentityFile = path.join(resolvedDir, "app-identity.json");
 const appIdentity: { userId: string; login: string } | null = fs.existsSync(appIdentityFile)
   ? JSON.parse(fs.readFileSync(appIdentityFile, "utf8"))
@@ -74,6 +76,7 @@ const appIdentity: { userId: string; login: string } | null = fs.existsSync(appI
 
 const smokeKeychain = (app: { userId: string; login: string }): SecretStore => {
   const refusedFlag = path.join(resolvedDir, "keychain-refused");
+  const readsLog = path.join(resolvedDir, "keychain-reads.log");
   const appKey = `github.com:${app.userId}`;
   const data = new Map<string, string>([
     [
@@ -88,6 +91,7 @@ const smokeKeychain = (app: { userId: string; login: string }): SecretStore => {
   return {
     kind: "keychain",
     async get(name) {
+      fs.appendFileSync(readsLog, `${name}\n`);
       if (name === appKey && fs.existsSync(refusedFlag)) {
         throw new SecretStoreError("The smoke keychain refused (keychain-refused)");
       }

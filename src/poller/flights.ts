@@ -1,10 +1,5 @@
-import { AccountChangedError, type Account } from "../account/account.ts";
-import {
-  captureCurrency,
-  DisposedError,
-  type CurrencyCheck,
-  type CurrencyController,
-} from "../cache.ts";
+import { AccountChangedError } from "../account/account.ts";
+import { DisposedError, type CurrencyCheck } from "../cache.ts";
 
 export interface Flight<T> {
   promise: Promise<T>;
@@ -13,8 +8,9 @@ export interface Flight<T> {
 }
 
 export interface FlightDeps {
-  pollerController: CurrencyController;
-  account?: Pick<Account, "generation"> | null;
+  /** The flight's currency, captured at its start: a PR's own, or an account-level one (a batch). */
+  capture: () => CurrencyCheck;
+  isDisposed: () => boolean;
   now: () => number;
 }
 
@@ -24,10 +20,10 @@ export function startFlight<T>(
   run: (currency: CurrencyCheck, isCurrentFlight: () => boolean) => Promise<T>,
   deps: FlightDeps,
 ): Promise<T> {
-  if (deps.pollerController.isDisposed?.()) {
+  if (deps.isDisposed()) {
     return Promise.reject(new DisposedError("poller disposed"));
   }
-  const currency = captureCurrency(deps.pollerController, deps.account);
+  const currency = deps.capture();
   const current = deps.now();
   const { promise: cancelPromise, reject: cancelReject } = Promise.withResolvers<T>();
   cancelPromise.catch(() => {});
@@ -39,7 +35,7 @@ export function startFlight<T>(
     try {
       const result = await run(currency, isCurrentFlight);
       if (!currency.check()) {
-        const err = deps.pollerController.isDisposed?.()
+        const err = deps.isDisposed()
           ? new DisposedError("poller disposed")
           : new AccountChangedError("account changed");
         throw err;
