@@ -686,7 +686,11 @@ const currentCommit = (): string => useUi.getState().scope;
  * batch. Merged newest-wins, so passing a thin one can never regress a
  * richer snapshot.
  */
-export const openPr = (ref: PrRefPayload, identity?: PrIdentity, via?: string | null): void => {
+export const openPr = (
+  ref: PrRefPayload,
+  identity?: PrIdentity,
+  via?: readonly string[] | null,
+): void => {
   openTab(ref, identity, hasActingAnswer(ref) ? undefined : via);
 };
 
@@ -699,7 +703,7 @@ export const openPr = (ref: PrRefPayload, identity?: PrIdentity, via?: string | 
 export const openPrBackground = (
   ref: PrRefPayload,
   identity?: PrIdentity,
-  via?: string | null,
+  via?: readonly string[] | null,
 ): void => {
   openTabBackground(ref, identity, hasActingAnswer(ref) ? undefined : via);
 };

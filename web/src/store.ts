@@ -831,12 +831,12 @@ export interface UiState extends PrSnapshot {
    */
   tabActing: Readonly<Record<string, string>>;
   /**
-   * One-shot row identity (`BrowsePayload.as`) from the dashboard row that
+   * One-shot row identities (`BrowsePrRow.via`, relayed unchanged) from the dashboard row that
    * opened each PR's tab (spec §8.1 step 3), keyed by `prTabKey`. In memory
    * only — never persisted — and cleared only when `adoptActing` adopts an
    * answer or `closeTab` closes the tab, so `actingQuery` retries keep it.
    */
-  tabRouteVia: Readonly<Record<string, string>>;
+  tabRouteVia: Readonly<Record<string, readonly string[]>>;
   rabbitHole: RabbitHoleSeed | null;
   rabbitHoleHistory: readonly RabbitHoleSeed[];
   rabbitHolePlacement: RabbitHolePlacement;
@@ -1218,16 +1218,17 @@ const identityPatch = (
 const routeViaPatch = (
   state: UiState,
   ref: PrRefPayload,
-  via: string | null | undefined,
+  via: readonly string[] | null | undefined,
 ): Partial<Pick<UiState, "tabRouteVia">> => {
   const key = prTabKey(ref);
-  if (!via) {
+  if (!via || via.length === 0) {
     if (state.tabs.some((tab) => sameKey(tab, ref)) || !(key in state.tabRouteVia)) return {};
     const next = { ...state.tabRouteVia };
     delete next[key];
     return { tabRouteVia: next };
   }
-  if (state.tabRouteVia[key] === via) return {};
+  const kept = state.tabRouteVia[key];
+  if (kept?.length === via.length && kept.every((userId, i) => userId === via[i])) return {};
   return { tabRouteVia: { ...state.tabRouteVia, [key]: via } };
 };
 
@@ -1350,7 +1351,11 @@ export const onTabOpen = (listener: TabOpenListener): (() => void) => {
   };
 };
 
-export const openTab = (ref: PrRefPayload, identity?: PrIdentity, via?: string | null): void => {
+export const openTab = (
+  ref: PrRefPayload,
+  identity?: PrIdentity,
+  via?: readonly string[] | null,
+): void => {
   flushActiveDrafts();
   for (const listener of tabOpenListeners) {
     listener(ref);
@@ -1432,7 +1437,7 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity, via?: string |
 export const openTabBackground = (
   ref: PrRefPayload,
   identity?: PrIdentity,
-  via?: string | null,
+  via?: readonly string[] | null,
 ): void => {
   for (const listener of tabOpenListeners) {
     listener(ref);
@@ -1499,7 +1504,7 @@ const closeTabsInternal = (
   const stash = { ...state.stash };
   const identities = { ...state.identities };
   const tabActing = { ...state.tabActing };
-  let nextRouteVia: Record<string, string> | null = null;
+  let nextRouteVia: Record<string, readonly string[]> | null = null;
   for (const key of closeKeys) {
     delete stash[key];
     delete identities[key];

@@ -13,10 +13,10 @@ import {
 import { OfflineError, resetAccountRevisionForTests } from "../api.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { actingKey, installPrScope } from "../queries/acting.ts";
-import { prKey } from "../queries/keys.ts";
+import { authKey, prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { setIdentityMenuOpenFor, useUi } from "../store.ts";
-import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeAuth, resetUi } from "../test/fixtures.tsx";
 import { IdentityChip } from "./IdentityChip.tsx";
 import { IdentityWriteQuestion } from "./IdentityWriteQuestion.tsx";
 import { OpenAsChoices, TabIdentityNotice } from "./TabIdentityNotice.tsx";
@@ -75,7 +75,53 @@ afterEach(() => {
   resetAccountRevisionForTests();
 });
 
+const identity = (userId: string, login: string) => ({
+  userId,
+  login,
+  source: "token" as const,
+  status: "available" as const,
+  confirmed: true,
+});
+
 describe("IdentityChip", () => {
+  it("shows the tone dot between the mark and the login; the tone follows the auth answer's order", async () => {
+    seedActing(twoIdentities);
+    queryClient.setQueryData(
+      authKey(),
+      makeAuth({ identities: [identity("u-octo", "octocat"), identity("u-hubot", "hubot")] }),
+    );
+    const { container, unmount } = renderChip();
+    const trigger = await findChip();
+    const parts = [
+      ...trigger.querySelectorAll(
+        "[data-provider-mark], [data-identity-dot], [data-identity-login]",
+      ),
+    ];
+    expect(
+      parts.map((part) =>
+        part.tagName.toLowerCase() === "svg"
+          ? "mark"
+          : part.hasAttribute("data-identity-dot")
+            ? "dot"
+            : "login",
+      ),
+    ).toEqual(["mark", "dot", "login"]);
+    expect(container.querySelector("[data-identity-dot]")?.getAttribute("data-identity-dot")).toBe(
+      "teal",
+    );
+    unmount();
+
+    queryClient.setQueryData(
+      authKey(),
+      makeAuth({ identities: [identity("u-hubot", "hubot"), identity("u-octo", "octocat")] }),
+    );
+    const second = renderChip();
+    await findChip();
+    expect(
+      second.container.querySelector("[data-identity-dot]")?.getAttribute("data-identity-dot"),
+    ).toBe("purple");
+  });
+
   it("with two identities the chip names the tab's identity", async () => {
     seedActing(twoIdentities);
     const { container } = renderChip();
@@ -147,6 +193,24 @@ describe("IdentityChip", () => {
       const updated = screen.getByRole("button", { name: "This tab acts as @octocat" });
       expect(updated.querySelector("[data-identity-login]")?.textContent).toBe("octocat");
     });
+  });
+
+  it("each switcher item shows its identity's tone dot, in the auth answer's order", async () => {
+    seedActing(twoIdentities);
+    queryClient.setQueryData(
+      authKey(),
+      makeAuth({ identities: [identity("u-octo", "octocat"), identity("u-hubot", "hubot")] }),
+    );
+    renderChip();
+    fireEvent.click(await findChip());
+    const menu = await screen.findByRole("menu");
+    const toneOf = (login: string): string | null | undefined =>
+      within(menu)
+        .getByRole("menuitemradio", { name: `@${login}` })
+        .querySelector("[data-identity-dot]")
+        ?.getAttribute("data-identity-dot");
+    expect(toneOf("octocat")).toBe("purple");
+    expect(toneOf("hubot")).toBe("teal");
   });
 
   it("the chip is disabled while the PR has a pending write", async () => {

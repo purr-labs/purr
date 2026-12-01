@@ -36,13 +36,16 @@ export const sessionAriaLabel = (
   title: string | undefined,
   activity: Pick<TabActivity, "showDot" | "unseenCount">,
   state?: SessionRowState | null,
+  /** The login the tab acts as, with two or more identities. */
+  actingLogin?: string | null,
   size?: DiffSizeStats,
 ): string => {
   const named = title ? `${sessionTitle(ref)} — ${title}` : sessionTitle(ref);
   const stateLabel = state ? STATE_ARIA_SUFFIX[state] : undefined;
   const withState = stateLabel ? `${named} · ${stateLabel}` : named;
+  const withLogin = actingLogin ? `${withState} · as @${actingLogin}` : withState;
   const sizeSummary = size ? summarizeDiffSize(size) : null;
-  const withSize = sizeSummary ? `${withState} · ${sizeSummary.ariaLabel}` : withState;
+  const withSize = sizeSummary ? `${withLogin} · ${sizeSummary.ariaLabel}` : withLogin;
   if (!activity.showDot) return withSize;
   return activity.unseenCount > 0
     ? `${withSize} · ${activity.unseenCount} new`

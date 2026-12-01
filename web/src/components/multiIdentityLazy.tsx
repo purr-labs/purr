@@ -33,6 +33,10 @@ export interface MultiIdentityLazySet {
   readonly OpenAsChoicesInner: LazyExoticComponent<MultiIdentityModule["OpenAsChoicesInner"]>;
   readonly IdentityWriteSheet: LazyExoticComponent<MultiIdentityModule["IdentityWriteSheet"]>;
   readonly IdentityReachActions: LazyExoticComponent<MultiIdentityModule["IdentityReachActions"]>;
+  readonly IdentityTags: LazyExoticComponent<MultiIdentityModule["IdentityTags"]>;
+  readonly BrowseIdentityFilter: LazyExoticComponent<MultiIdentityModule["BrowseIdentityFilter"]>;
+  readonly BrowseIdentityPrompt: LazyExoticComponent<MultiIdentityModule["BrowseIdentityPrompt"]>;
+  readonly BrowseLoadMoreNote: LazyExoticComponent<MultiIdentityModule["BrowseLoadMoreNote"]>;
 }
 
 let nextSetId = 1;
@@ -65,6 +69,10 @@ const createLazySet = (): MultiIdentityLazySet => ({
   OpenAsChoicesInner: lazy(() => loadModule().then((m) => ({ default: m.OpenAsChoicesInner }))),
   IdentityWriteSheet: lazy(() => loadModule().then((m) => ({ default: m.IdentityWriteSheet }))),
   IdentityReachActions: lazy(() => loadModule().then((m) => ({ default: m.IdentityReachActions }))),
+  IdentityTags: lazy(() => loadModule().then((m) => ({ default: m.IdentityTags }))),
+  BrowseIdentityFilter: lazy(() => loadModule().then((m) => ({ default: m.BrowseIdentityFilter }))),
+  BrowseIdentityPrompt: lazy(() => loadModule().then((m) => ({ default: m.BrowseIdentityPrompt }))),
+  BrowseLoadMoreNote: lazy(() => loadModule().then((m) => ({ default: m.BrowseLoadMoreNote }))),
 });
 
 let lazySet: MultiIdentityLazySet = createLazySet();

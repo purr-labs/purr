@@ -102,6 +102,8 @@ function checkStaleBuild(rootDir) {
   }
 }
 
+const compareText = (a, b) => a.localeCompare(b);
+
 /** Enforce the RFC selector rule: only role, aria-*, data-*, id, tag. No .class. */
 function validateSelector(sel) {
   if (typeof sel !== "string") return;
@@ -916,18 +918,25 @@ async function runCapture(options) {
                 const current = JSON.parse(fs.readFileSync(statePath, "utf8"));
                 fs.writeFileSync(statePath, JSON.stringify({ ...current, ...rest }));
               }
+            } else if (op === "resetLog") {
+              // Empties a log under `.smoke/run`, so the next assertLog sees only what follows.
+              fs.writeFileSync(path.join(rootDir, ".smoke", "run", args[0]), "");
             } else if (op === "assertLog") {
               // A log the smoke server writes beside its state (`.smoke/run`),
               // e.g. `keychain-reads.log`: its lines must be exactly these.
-              const [name, expected] = args;
+              // `{ prefix, unordered }` keeps the lines starting so and compares them as a set.
+              const [name, expected, opts = {}] = args;
               if (typeof name !== "string") throw new Error("assertLog: name a log file");
               const file = path.join(rootDir, ".smoke", "run", name);
-              const lines = fs.existsSync(file)
+              let lines = fs.existsSync(file)
                 ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean)
                 : [];
-              if (JSON.stringify(lines) !== JSON.stringify(expected)) {
+              if (opts.prefix !== undefined) lines = lines.filter((l) => l.startsWith(opts.prefix));
+              const want = opts.unordered ? expected.toSorted(compareText) : expected;
+              if (opts.unordered) lines = lines.toSorted(compareText);
+              if (JSON.stringify(lines) !== JSON.stringify(want)) {
                 throw new Error(
-                  `${name}: ${JSON.stringify(lines)}, expected ${JSON.stringify(expected)}`,
+                  `${name}: ${JSON.stringify(lines)}, expected ${JSON.stringify(want)}`,
                 );
               }
             } else if (op === "record") {

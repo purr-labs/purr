@@ -27,6 +27,13 @@ export interface QueryIntervalContext {
   };
 }
 
+/**
+ * The longest delay a timer honours: above 2^31 - 1 ms it fires at once, so a far next attempt
+ * (the server's clock ahead of the browser's) would refetch in a storm. Not
+ * `MAX_DEGRADED_DELAY_MS`: the server's deadline is respected beyond that (retry.test.ts).
+ */
+export const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
 export const computeIdentityInterval = (
   data: PrIdentitiesPayload | undefined,
   _query?: QueryIntervalContext,
@@ -38,7 +45,7 @@ export const computeIdentityInterval = (
     if (typeof raw === "string") {
       const parsed = Date.parse(raw);
       if (!Number.isNaN(parsed)) {
-        return Math.max(1_000, parsed - now());
+        return Math.min(MAX_TIMER_DELAY_MS, Math.max(1_000, parsed - now()));
       }
     }
     return false;

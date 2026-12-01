@@ -51,7 +51,7 @@ const factsOf = (facts: Partial<RoutingFacts> = {}): RoutingFacts => ({
 interface InputOptions {
   candidates: RoutingInput["candidates"];
   remembered?: string | null;
-  via?: string | null;
+  via?: readonly string[];
   visible?: readonly string[];
   notVisible?: readonly string[];
   inferredNotVisible?: readonly string[];
@@ -67,7 +67,7 @@ interface InputOptions {
 const inputOf = (options: InputOptions): RoutingInput => ({
   candidates: options.candidates,
   remembered: options.remembered ?? null,
-  via: options.via ?? null,
+  via: options.via ?? [],
   reach: {
     visible: new Set(options.visible ?? []),
     notVisible: new Set(options.notVisible ?? []),
@@ -114,7 +114,7 @@ void test("a remembered choice decides first", () => {
   const input = inputOf({
     candidates: [octocat(), hubot(false), mona()],
     remembered: HUBOT,
-    via: MONA,
+    via: [MONA],
     ...foundByDefault,
     facts: factsOf({ requestedReviewers: ["octocat"] }),
   });
@@ -126,12 +126,15 @@ void test("a remembered choice decides first", () => {
 void test("a row identity decides before involvement", () => {
   const input = inputOf({
     candidates: [octocat(), hubot(), mona(false)],
-    via: MONA,
+    via: [MONA],
     ...foundByDefault,
     facts: factsOf({ requestedReviewers: ["octocat"], author: "hubot" }),
   });
   assert.deepEqual(decide(input), decided(MONA, 3, null));
-  assert.deepEqual(decide({ ...input, via: "9" }), decided(OCTOCAT, 4, null));
+  assert.deepEqual(decide({ ...input, via: ["9"] }), decided(OCTOCAT, 4, null));
+  // Only entries that are candidates count: one decides, two do not.
+  assert.deepEqual(decide({ ...input, via: ["9", MONA] }), decided(MONA, 3, null));
+  assert.deepEqual(decide({ ...input, via: [HUBOT, MONA] }), decided(OCTOCAT, 4, null));
 });
 
 void test("requested reviewer outranks author", () => {
@@ -454,11 +457,15 @@ void test("redecide of a dead remembered or row identity is unchecked with no re
   assert.deepEqual(decide(remembered), decided(HUBOT, 2, null));
   assert.deepEqual(redecide(remembered, HUBOT), decided(OCTOCAT, 8, "unchecked"));
 
-  const row = inputOf({ candidates: [octocat(false), hubot(), mona()], via: OCTOCAT });
+  const row = inputOf({ candidates: [octocat(false), hubot(), mona()], via: [OCTOCAT] });
   assert.deepEqual(redecide(row, OCTOCAT), decided(HUBOT, 8, "unchecked"));
 
   // A remembered choice that is not the dead winner still decides.
-  const both = inputOf({ candidates: [octocat(), hubot(), mona()], remembered: MONA, via: HUBOT });
+  const both = inputOf({
+    candidates: [octocat(), hubot(), mona()],
+    remembered: MONA,
+    via: [HUBOT],
+  });
   assert.deepEqual(redecide(both, HUBOT), decided(MONA, 2, null));
 });
 

@@ -9,9 +9,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import type { BrowsePayload, BrowsePrRow, PrRefPayload } from "@purr/api-types";
+import type { BrowsePayload, BrowsePrRow, BrowseSource, PrRefPayload } from "@purr/api-types";
 
 import {
   makeComment,
@@ -23,6 +23,7 @@ import {
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
+import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
 import { setLandingScope } from "../lib/landingScope.ts";
 import {
@@ -36,7 +37,7 @@ import {
 import { activityQuery } from "../queries/activity.ts";
 import { authKey } from "../queries/keys.ts";
 import { sortRows } from "../lib/prSort.ts";
-import { useUi } from "../store.ts";
+import { dismissToast, useUi } from "../store.ts";
 import { PrBrowser, labelChipClass, labelsClusterClass, labelsMoreClass } from "./PrBrowser.tsx";
 import { OpenTabRevisionsProvider } from "./PrRevisionProvider.tsx";
 
@@ -411,7 +412,7 @@ describe("PrBrowser", () => {
 
     degradeNext = true;
     // A BACKGROUND refresh of the SAME key (still Involved, no filter
-    // click) degrades — this is the legitimate case `lastGoodRows` exists
+    // click) degrades — this is the legitimate case the last good page exists
     // for: purr already knows this row, show it rather than blank the
     // table on a transient failure.
     await act(() => client.refetchQueries({ queryKey: browsePrefix }));
@@ -576,7 +577,7 @@ describe("PrBrowser", () => {
     const { calls } = stubBrowseFetch((filter) => {
       if (filter === "involves") return okPayload([row({ title: "Involved's own row" })]);
       // Created's FIRST-EVER fetch degrades — it never had a success of its
-      // own to fall back on. Under the old (unkeyed) `lastGoodRows` bug,
+      // own to fall back on. Under the old (unkeyed) last-good bug,
       // Involved's row (the last ANY-key success) would leak through under
       // Created's pressed button instead of the table going empty.
       return { rows: [], total: 0, viewer: "octo", remote: { status: "rate-limited" } };
@@ -2357,6 +2358,9 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
   });
 });
 
+const sourcesOf = (...userIds: string[]) =>
+  userIds.map((userId) => ({ userId, status: "ok" as const }));
+
 describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
   beforeEach(() => {
     persistGlobal({
@@ -2383,12 +2387,24 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
           const url = new URL(path, "http://localhost");
           if (url.pathname === "/api/prs/browse") {
             const filter = url.searchParams.get("filter") ?? "involves";
+            // A complete row carries its `via` (the server decided); an incomplete one, and
+            // every row of the All page, carries none.
+            const decided = (userIds: string[]): Partial<BrowsePrRow> =>
+              filter === "all" ? {} : { as: userIds, via: userIds };
             const payload = {
               ...okPayload([
-                row({ number: 1, title: "Row one" }),
-                row({ number: 2, title: "Row two" }),
+                row({ number: 1, title: "Row one", ...decided(["u-work"]) }),
+                row({ number: 2, title: "Row two", ...decided(["u-work", "u-home"]) }),
+                row({
+                  number: 3,
+                  title: "Row three",
+                  ...(filter === "all" ? {} : { as: ["u-work"] }),
+                }),
               ]),
-              as: filter === "all" ? null : "u-work",
+              sources: [
+                { userId: "u-work", status: "ok" as const },
+                { userId: "u-home", status: "ok" as const },
+              ],
             };
             return Promise.resolve(new Response(JSON.stringify(payload)));
           }
@@ -2429,13 +2445,15 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
       renderBrowser();
       await waitFor(() => expect(screen.getByText("Row one")).toBeDefined());
 
-      // ⌘-click opens in background and records `via` in memory (never persisted); plain click opens #1.
+      // ⌘-click opens in background and records the row's `via` in memory (never persisted),
+      // unchanged; plain click opens #1. An incomplete row (#3) records none.
       fireEvent.click(screen.getByText("Row two").closest("tr")!, { metaKey: true });
+      fireEvent.click(screen.getByText("Row three").closest("tr")!, { metaKey: true });
       fireEvent.click(screen.getByText("Row one").closest("tr")!);
 
       expect(useUi.getState().tabRouteVia).toEqual({
-        "octo/purr#1": "u-work",
-        "octo/purr#2": "u-work",
+        "octo/purr#1": ["u-work"],
+        "octo/purr#2": ["u-work", "u-home"],
       });
       expect("tabRouteVia" in readSession()).toBe(false);
 
@@ -2449,11 +2467,17 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
       const answer2 = await ensureActing({ owner: "octo", repo: "purr", number: 2 });
       expect(actingCalls).toEqual([
         "/api/pr/octo/purr/1/acting?via=u-work",
-        "/api/pr/octo/purr/2/acting?via=u-work",
+        "/api/pr/octo/purr/2/acting?via=u-work&via=u-home",
       ]);
       expect(answer2?.notice).toBeNull();
 
-      // All page (`as: null`), finder hits (`openPr`), and typed URLs (`openPrFromText`) send no `via`.
+      // An incomplete row sends no via: routing runs as for a directly opened PR.
+      actingCalls.length = 0;
+      openPr({ owner: "octo", repo: "purr", number: 3 });
+      await ensureActing({ owner: "octo", repo: "purr", number: 3 });
+      expect(actingCalls).toEqual(["/api/pr/octo/purr/3/acting"]);
+
+      // The All page, finder hits (`openPr`), and typed URLs (`openPrFromText`) send no `via`.
       queryClient.clear();
       resetUi({ pr: null, tabs: [] });
       fireEvent.click(screen.getByRole("button", { name: "All" }));
@@ -2489,8 +2513,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     }
   });
 
-  it("a row that carries two identities across merged pages passes no via", async () => {
-    let pageAs = "u-work";
+  it("Load more turns a first-page row's single chip into two and drops its via; a row only the first page has keeps it; a Load-more row has none (R2)", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((path: string) => {
@@ -2501,21 +2524,24 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
           after === "CURSOR2"
             ? {
                 rows: [
-                  row({ number: 1, title: "Shared row" }),
-                  row({ number: 2, title: "Second-only row" }),
+                  row({ number: 1, title: "Shared row", as: ["u-home"] }),
+                  row({ number: 2, title: "Second-only row", as: ["u-home"] }),
                 ],
-                total: 2,
+                total: 3,
                 viewer: "octo",
                 remote: { status: "ok" as const },
-                as: "u-home",
+                sources: sourcesOf("u-work", "u-home"),
               }
             : {
-                rows: [row({ number: 1, title: "Shared row" })],
-                total: 2,
+                rows: [
+                  row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] }),
+                  row({ number: 3, title: "First-only row", as: ["u-work"], via: ["u-work"] }),
+                ],
+                total: 3,
                 cursor: "CURSOR2",
                 viewer: "octo",
                 remote: { status: "ok" as const },
-                as: pageAs,
+                sources: sourcesOf("u-work", "u-home"),
               };
         return Promise.resolve(new Response(JSON.stringify(payload)));
       }),
@@ -2523,16 +2549,207 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
 
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
-    pageAs = "u-home";
     fireEvent.click(screen.getByRole("button", { name: "load more" }));
     await waitFor(() => expect(screen.getByText("Second-only row")).toBeDefined());
 
     fireEvent.click(screen.getByText("Shared row").closest("tr")!, { metaKey: true });
     fireEvent.click(screen.getByText("Second-only row").closest("tr")!, { metaKey: true });
+    fireEvent.click(screen.getByText("First-only row").closest("tr")!, { metaKey: true });
 
-    expect(useUi.getState().tabRouteVia).toEqual({
-      "octo/purr#2": "u-home",
+    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#3": ["u-work"] });
+    // The last page (no cursor) ends Load more: no button, no footer.
+    expect(screen.queryByRole("button", { name: "load more" })).toBeNull();
+    expect(screen.queryByText(/Showing the/)).toBeNull();
+  });
+
+  it("a merged answer's Load more follows the cursor, not the upper-bound total; one identity keeps the count rule", async () => {
+    const merged = (cursor?: string) => ({
+      ...okPayload([row({ number: 1, title: "Only row", as: ["u-work"] })], 5),
+      ...(cursor === undefined ? {} : { cursor }),
+      sources: sourcesOf("u-work", "u-home"),
     });
+    stubBrowseFetch(() => merged());
+    const first = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Only row")).toBeDefined());
+    expect(screen.queryByRole("button", { name: "load more" })).toBeNull();
+    expect(screen.queryByText(/Showing the 1/)).toBeNull();
+    first.container.remove();
+    cleanup();
+
+    stubBrowseFetch(() => merged("CURSOR2"));
+    renderBrowser();
+    await waitFor(() => expect(screen.getByRole("button", { name: "load more" })).toBeDefined());
+    cleanup();
+
+    stubBrowseFetch(() => okPayload([row({ number: 1, title: "Only row" })], 5));
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText(/Showing the 1/)).toBeDefined());
+  });
+
+  it("hubot degraded on a refresh after Load more: no shared-window row carries via; a gap row (off the refreshed first page, still on a Load-more page) carries none (R2)", async () => {
+    let refreshed = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        const after = url.searchParams.get("after");
+        const payload =
+          after === "CURSOR2"
+            ? {
+                rows: [row({ number: 2, title: "Gap row", as: ["u-home"] })],
+                total: 2,
+                viewer: "octo",
+                remote: { status: "ok" as const },
+                sources: sourcesOf("u-work", "u-home"),
+              }
+            : refreshed
+              ? {
+                  // The server recomputed the first page with hubot degraded: no via anywhere.
+                  rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
+                  total: 2,
+                  cursor: "CURSOR2",
+                  viewer: "octo",
+                  remote: { status: "ok" as const },
+                  sources: [
+                    { userId: "u-work", status: "ok" as const },
+                    { userId: "u-home", status: "rate-limited" as const },
+                  ],
+                }
+              : {
+                  rows: [
+                    row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] }),
+                    row({ number: 2, title: "Gap row", as: ["u-work"], via: ["u-work"] }),
+                  ],
+                  total: 2,
+                  cursor: "CURSOR2",
+                  viewer: "octo",
+                  remote: { status: "ok" as const },
+                  sources: sourcesOf("u-work", "u-home"),
+                };
+        return Promise.resolve(new Response(JSON.stringify(payload)));
+      }),
+    );
+
+    const { client } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "load more" }));
+    await waitFor(() => expect(screen.getAllByText("Gap row").length).toBeGreaterThan(0));
+
+    refreshed = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: browsePrefix });
+    });
+    await waitFor(() =>
+      expect(
+        vi.mocked(fetch).mock.calls.filter(([p]) => typeof p === "string" && !p.includes("after="))
+          .length,
+      ).toBeGreaterThan(1),
+    );
+    await act(async () => {});
+
+    fireEvent.click(screen.getByText("Shared row").closest("tr")!, { metaKey: true });
+    fireEvent.click(screen.getByText("Gap row").closest("tr")!, { metaKey: true });
+    expect(useUi.getState().tabRouteVia).toEqual({});
+  });
+
+  it("every source degraded on a refresh: the server's own last good rows show, and opening one records no via", async () => {
+    let degraded = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        const payload = degraded
+          ? {
+              rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
+              total: 1,
+              viewer: "octo",
+              remote: { status: "rate-limited" as const },
+              sources: [
+                { userId: "u-work", status: "rate-limited" as const },
+                { userId: "u-home", status: "rate-limited" as const },
+              ],
+            }
+          : {
+              rows: [row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] })],
+              total: 1,
+              viewer: "octo",
+              remote: { status: "ok" as const },
+              sources: sourcesOf("u-work", "u-home"),
+            };
+        return Promise.resolve(new Response(JSON.stringify(payload)));
+      }),
+    );
+
+    const { client } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
+    degraded = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: browsePrefix });
+    });
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(1));
+    await act(async () => {});
+    await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
+    fireEvent.click(screen.getByText("Shared row").closest("tr")!, { metaKey: true });
+    expect(useUi.getState().tabRouteVia).toEqual({});
+  });
+
+  it("on the degraded path the last good page's rows stay and still merge with the Load-more pages", async () => {
+    let degraded = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        const after = url.searchParams.get("after");
+        const payload =
+          after === "CURSOR2"
+            ? {
+                rows: [row({ number: 1, title: "Shared row", as: ["u-home"] })],
+                total: 1,
+                viewer: "octo",
+                remote: { status: "ok" as const },
+                sources: sourcesOf("u-work", "u-home"),
+              }
+            : degraded
+              ? {
+                  rows: [row({ number: 1, title: "Shared row", as: ["u-work"] })],
+                  total: 1,
+                  viewer: "octo",
+                  remote: { status: "rate-limited" as const },
+                  sources: [
+                    { userId: "u-work", status: "rate-limited" as const },
+                    { userId: "u-home", status: "rate-limited" as const },
+                  ],
+                }
+              : {
+                  rows: [row({ number: 1, title: "Shared row", as: ["u-work"], via: ["u-work"] })],
+                  total: 1,
+                  cursor: "CURSOR2",
+                  viewer: "octo",
+                  remote: { status: "ok" as const },
+                  sources: sourcesOf("u-work", "u-home"),
+                };
+        return Promise.resolve(new Response(JSON.stringify(payload)));
+      }),
+    );
+
+    const { client } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "load more" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(1));
+    await act(async () => {});
+
+    degraded = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: browsePrefix });
+    });
+    await act(async () => {});
+    expect(screen.getByText("Shared row")).toBeDefined();
+    fireEvent.click(screen.getByText("Shared row").closest("tr")!, { metaKey: true });
+    // The last good page's row merged with the Load-more page: two identities, so no via.
+    expect(useUi.getState().tabRouteVia).toEqual({});
   });
 
   it("keyboard open, multi-select, group open, row menu open and remote search all forward via", async () => {
@@ -2553,7 +2770,6 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
               total: 1,
               viewer: "octo",
               remote: { status: "ok" as const },
-              as: "u-work",
             }
           : {
               rows: [
@@ -2561,21 +2777,36 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
                   number: 1,
                   title: "First row",
                   updatedAt: "2026-09-04T00:00:00Z",
+                  as: ["u-work"],
+                  via: ["u-work"],
                   stack: { number: 9, size: 2, position: 2, baseRefName: "main" },
                 }),
                 row({
                   number: 2,
                   title: "Second row",
                   updatedAt: "2026-09-03T00:00:00Z",
+                  as: ["u-work"],
+                  via: ["u-work"],
                   stack: { number: 9, size: 2, position: 1, baseRefName: "main" },
                 }),
-                row({ number: 3, title: "Third row", updatedAt: "2026-09-02T00:00:00Z" }),
-                row({ number: 4, title: "Fourth row", updatedAt: "2026-09-01T00:00:00Z" }),
+                row({
+                  number: 3,
+                  title: "Third row",
+                  updatedAt: "2026-09-02T00:00:00Z",
+                  as: ["u-work"],
+                  via: ["u-work"],
+                }),
+                row({
+                  number: 4,
+                  title: "Fourth row",
+                  updatedAt: "2026-09-01T00:00:00Z",
+                  as: ["u-work"],
+                  via: ["u-work"],
+                }),
               ],
               total: 50,
               viewer: "octo",
               remote: { status: "ok" as const },
-              as: "u-work",
             };
         return Promise.resolve(new Response(JSON.stringify(payload)));
       }),
@@ -2591,32 +2822,33 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     )!;
     fireEvent.click(stackOpenBtn);
     expect(useUi.getState().tabRouteVia).toEqual({
-      "octo/purr#1": "u-work",
-      "octo/purr#2": "u-work",
+      "octo/purr#1": ["u-work"],
+      "octo/purr#2": ["u-work"],
     });
 
     // 2. Multi-select (#3) + "Open in background" forwards `via`.
     fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#3" }));
     fireEvent.click(screen.getByRole("button", { name: "Open in background" }));
-    expect(useUi.getState().tabRouteVia["octo/purr#3"]).toBe("u-work");
+    expect(useUi.getState().tabRouteVia["octo/purr#3"]).toEqual(["u-work"]);
 
     // 3. Row ⋯ menu ("Add to group" → Existing) on unopened #4 calls `onEnsureOpen` with `via`.
     fireEvent.click(screen.getByRole("button", { name: "Actions for octo/purr#4" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Existing" }));
-    expect(useUi.getState().tabRouteVia["octo/purr#4"]).toBe("u-work");
+    expect(useUi.getState().tabRouteVia["octo/purr#4"]).toEqual(["u-work"]);
 
-    // 4. Remote search hit (#5) opened via keyboard `⇧Enter` and `Enter` forwards `via`.
+    // 4. A remote search hit (#5) is a ranked text answer: it carries no `via`, so opening it by
+    //    keyboard `⇧Enter` and `Enter` relays none.
     fireEvent.change(screen.getByLabelText("Filter visible pull requests"), {
       target: { value: "Remote hit" },
     });
     await waitFor(() => expect(screen.getByText("Remote hit")).toBeDefined());
     const browserRoot = container.querySelector('[tabindex="-1"]')!;
     fireEvent.keyDown(browserRoot, { key: "Enter", shiftKey: true });
-    expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBe("u-work");
+    expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBeUndefined();
 
     resetUi({ pr: null, tabs: [] });
     fireEvent.keyDown(browserRoot, { key: "Enter" });
-    expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBe("u-work");
+    expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBeUndefined();
   });
 });
 
@@ -2686,7 +2918,7 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
     // with the same `you` re-renders the dashboard, and structural sharing
     // keeps the set's array, so no memo keyed on it re-runs because of it.
     // (The sort itself still re-runs on any re-render today: its rows input,
-    // `dedupeByKey(...)` and `initialScope(...)` upstream, is rebuilt each
+    // `mergeBrowsePages(...)` and `initialScope(...)` upstream, is rebuilt each
     // render, which predates the set.)
     const sorted = vi.mocked(sortRows).mock.calls.length;
     act(() => {
@@ -2741,5 +2973,1008 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
     expect(roleCellOf("Hubot's own")).toBe("A");
     expect(roleCellOf("Octo's own, hubot reviewed")).toBe("AV");
     expect(roleCellOf("Carol's")).toBeUndefined();
+  });
+});
+
+// The identity list UI (PR 5b, Task B3): the As column, the Identity filter row with each
+// source's status, Load, and the prompt. A merged answer is one with `sources`.
+const octo = {
+  userId: "u-octo",
+  login: "octo",
+  source: "gh" as const,
+  status: "active" as const,
+  confirmed: true,
+};
+const hubot = {
+  userId: "u-hubot",
+  login: "hubot",
+  source: "token" as const,
+  status: "available" as const,
+  confirmed: true,
+};
+const carol = { ...hubot, userId: "u-carol", login: "carol" };
+const twoAuth = (extra: Partial<Parameters<typeof makeAuth>[0]> = {}) =>
+  makeAuth({ login: "octo", you: ["octo", "hubot"], identities: [octo, hubot], ...extra });
+const src = (userId: string, rest: Partial<BrowseSource> = {}): BrowseSource => ({
+  userId,
+  status: "ok",
+  ...rest,
+});
+const merged = (
+  rows: BrowsePrRow[],
+  sources: BrowseSource[],
+  rest: Partial<BrowsePayload> = {},
+): BrowsePayload => ({ ...okPayload(rows), sources, ...rest });
+
+/** Records browse URLs and POST bodies; answers browse with `answer(url, n)`. */
+const stubMerged = (
+  answer: (url: URL, n: number) => BrowsePayload,
+  post: (path: string, body: unknown) => unknown = () => ({}),
+  gate?: Promise<unknown>,
+): { calls: string[]; posts: Array<{ path: string; body: unknown }> } => {
+  const calls: string[] = [];
+  const posts: Array<{ path: string; body: unknown }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string, init?: RequestInit) => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname === "/api/prs/browse") {
+        calls.push(path);
+        return Promise.resolve(new Response(JSON.stringify(answer(url, calls.length))));
+      }
+      if (init?.method === "POST") {
+        const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+        posts.push({ path: url.pathname, body });
+        const result = post(url.pathname, body);
+        return (gate ?? Promise.resolve()).then(() =>
+          result instanceof Response ? result : new Response(JSON.stringify(result)),
+        );
+      }
+      return Promise.resolve(new Response("{}"));
+    }),
+  );
+  return { calls, posts };
+};
+
+const advance = async (ms: number): Promise<void> => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+};
+
+const identityRow = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>("[data-identity-filter]");
+const toggle = (name: string) => within(identityRow()!).getByRole("button", { name });
+const carolToggle = (): HTMLElement =>
+  identityRow()!.querySelector<HTMLElement>('[data-identity-user="u-carol"]')!;
+const hubotToggle = () =>
+  identityRow()!.querySelector<HTMLElement>('[data-identity-user="u-hubot"]')!;
+
+describe("PrBrowser identity list (merged answers)", () => {
+  const renderMerged = (auth = twoAuth()) => {
+    const out = renderBrowser("octo");
+    act(() => {
+      out.client.setQueryData(authKey(), auth);
+    });
+    return out;
+  };
+  beforeEach(() => {
+    persistGlobal({
+      browseFilter: "involves",
+      browseGroupByRepo: false,
+      browseRefinements: [],
+      browseReview: "any",
+      browseIdentities: [],
+    });
+    resetUi({ pr: null, tabs: [], tabGroups: [] });
+    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetAccountRevisionForTests();
+  });
+
+  it("octocat ok and hubot budget on first load: octocat's rows render, search stays available, the refresh keeps its interval, and hubot's toggle shows the refusal", async () => {
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot", { status: "budget", remaining: 0 })],
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(screen.getByText("Octo row")).toBeDefined());
+    // The identity row is a lazy chunk: it lands after the table.
+    await waitFor(() => expect(identityRow()).not.toBeNull());
+    expect(hubotToggle().getAttribute("data-status")).toBe("budget");
+    expect(screen.getByRole("textbox", { name: "Filter visible pull requests" })).toBeDefined();
+    expect(screen.queryByText(/rate-limited|budget is spent/i)).toBeNull();
+    fireEvent.mouseEnter(hubotToggle());
+    expect(await screen.findByText(/hubot didn't answer/)).toBeDefined();
+    // The page stays ok (only one source is degraded): the refresh interval is today's.
+    const { browseRefetchInterval } = await import("../lib/useBrowseRefresh.ts");
+    expect(
+      browseRefetchInterval(true, "ok", null, [
+        src("u-octo"),
+        src("u-hubot", { status: "budget", remaining: 0 }),
+      ]),
+    ).toBe(60_000);
+  });
+
+  it("the Identity row: All identities pressed by default; pressing hubot refetches with identities=u-hubot and persists browseIdentities", async () => {
+    const { calls } = stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot")],
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(identityRow()).not.toBeNull());
+    expect(toggle("All identities").getAttribute("aria-pressed")).toBe("true");
+    expect(calls[0]).not.toContain("identities=");
+    fireEvent.click(hubotToggle());
+    await waitFor(() => expect(calls.at(-1)).toContain("identities=u-hubot"));
+    expect(readGlobal().browseIdentities).toEqual(["u-hubot"]);
+    expect(toggle("All identities").getAttribute("aria-pressed")).toBe("false");
+    expect(hubotToggle().getAttribute("aria-pressed")).toBe("true");
+    // Deselecting the last identity selects All again.
+    fireEvent.click(hubotToggle());
+    await waitFor(() => expect(toggle("All identities").getAttribute("aria-pressed")).toBe("true"));
+    expect(readGlobal().browseIdentities).toEqual([]);
+  });
+
+  it("a not-live source shows Load; clicking posts /api/auth/identities/load and refetches the list", async () => {
+    let loaded = false;
+    const { calls, posts } = stubMerged(
+      () =>
+        merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot", { status: loaded ? "ok" : "not-live" })],
+        ),
+      () => {
+        loaded = true;
+        return twoAuth();
+      },
+    );
+    renderMerged();
+    const load = await screen.findByRole("button", { name: "Load @hubot" });
+    const before = calls.length;
+    fireEvent.click(load);
+    await waitFor(() =>
+      expect(posts).toEqual([{ path: "/api/auth/identities/load", body: { userId: "u-hubot" } }]),
+    );
+    await waitFor(() => expect(calls.length).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load @hubot" })).toBeNull());
+  });
+
+  it("a signed-out source with three stored identities offers Try again after a keychain refusal, else Settings; two stored offer neither", async () => {
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot"), src("u-carol", { status: "signed-out" })],
+      ),
+    );
+    const { client } = renderMerged(
+      twoAuth({
+        identities: [octo, hubot, carol],
+        warning: "The keychain refused",
+        keychainRetry: true,
+      }),
+    );
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeDefined();
+    expect(
+      identityRow()!.querySelector('[data-identity-user="u-carol"]')!.hasAttribute("disabled"),
+    ).toBe(true);
+    act(() => {
+      client.setQueryData(authKey(), twoAuth({ identities: [octo, hubot, carol] }));
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Settings" })).toBeDefined();
+    cleanup();
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot", { status: "signed-out" })],
+      ),
+    );
+    renderMerged(twoAuth({ warning: "The keychain refused", keychainRetry: true }));
+    await waitFor(() => expect(screen.getByText("Octo row")).toBeDefined());
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+  });
+
+  it("a persisted hubot-only filter with hubot not live shows the prompt with Load and Show all identities", async () => {
+    persistGlobal({ browseIdentities: ["u-hubot"] });
+    const { calls } = stubMerged((url) =>
+      merged(
+        url.searchParams.get("identities") === "u-hubot"
+          ? []
+          : [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [
+          src("u-octo", { status: url.searchParams.has("identities") ? "unselected" : "ok" }),
+          src("u-hubot", { status: "not-live" }),
+        ],
+      ),
+    );
+    renderMerged();
+    expect(await screen.findByText(/hubot isn't loaded/)).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Load @hubot" }).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/No open pull requests/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all identities" }));
+    await waitFor(() => expect(screen.getByText("Octo row")).toBeDefined());
+    expect(screen.queryByText(/hubot isn't loaded/)).toBeNull();
+    expect(calls.some((call) => call.includes("identities=u-hubot"))).toBe(true);
+    expect(readGlobal().browseIdentities).toEqual([]);
+  });
+
+  it("a selection naming no stored identity reads as all and sends no identities", async () => {
+    persistGlobal({ browseIdentities: ["u-gone"] });
+    const { calls } = stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot")],
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(screen.getByText("Octo row")).toBeDefined());
+    expect(calls.every((call) => !call.includes("identities="))).toBe(true);
+    expect(toggle("All identities").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("one identity: a persisted identity selection is never sent and no identity UI renders", async () => {
+    persistGlobal({ browseIdentities: ["u-hubot"] });
+    const { calls } = stubBrowseFetch(() => okPayload([row({ number: 1, title: "Solo row" })]));
+    renderBrowser("octo");
+    await waitFor(() => expect(screen.getByText("Solo row")).toBeDefined());
+    expect(calls.every((call) => !call.includes("identities="))).toBe(true);
+    expect(identityRow()).toBeNull();
+    expect(document.querySelector("[data-identity-tag]")).toBeNull();
+  });
+
+  it("a loading source re-polls at its retryAfterMs and stops once it answers", async () => {
+    // `useVisibleAndFocused` reads `document.hasFocus()` at mount (jsdom says false until
+    // something has focus) and the poll is a timer: fake both so the test runs alone, in the
+    // file and under load alike.
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers();
+    const { calls } = stubMerged((_url, n) =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [
+          src("u-octo"),
+          n < 3 ? src("u-hubot", { status: "loading", retryAfterMs: 1000 }) : src("u-hubot"),
+        ],
+      ),
+    );
+    renderMerged();
+    await advance(0);
+    await advance(0);
+    expect(calls.length).toBe(1);
+    await advance(900);
+    expect(calls.length).toBe(1);
+    await advance(100);
+    await advance(0);
+    expect(calls.length).toBe(2);
+    await advance(1000);
+    await advance(0);
+    expect(calls.length).toBe(3);
+    await advance(30_000);
+    expect(calls.length).toBe(3);
+  });
+
+  it("one identity: a failed Load more keeps the button, toasts, and the next click continues", async () => {
+    dismissToast();
+    let afterCalls = 0;
+    stubMerged((url) => {
+      if (url.searchParams.get("after") === null) {
+        return { ...okPayload([row({ number: 1, title: "Page one" })], 2), cursor: "c2" };
+      }
+      afterCalls += 1;
+      // A failed page: 200, no rows, no cursor, a degraded remote.
+      return afterCalls === 1
+        ? { ...okPayload([], 2), remote: { status: "offline" } }
+        : okPayload([row({ number: 2, title: "Page two" })], 2);
+    });
+    renderBrowser("octo");
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Could not load more"));
+    expect(screen.getByRole("button", { name: "load more" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "load more" }));
+    await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
+  });
+
+  it("one identity: a Load more that lands after a filter switch changes nothing", async () => {
+    let release: ((response: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        if (url.searchParams.get("after") !== null) {
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        }
+        const created = url.searchParams.get("filter") !== "involves";
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ...okPayload(
+                [
+                  row({
+                    number: created ? 5 : 1,
+                    title: created ? "Created one" : "Involved one",
+                    author: "octo",
+                  }),
+                ],
+                9,
+              ),
+              cursor: created ? "cc" : "ci",
+            }),
+          ),
+        );
+      }),
+    );
+    renderBrowser("octo");
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Created" }));
+    await waitFor(() => expect(screen.getByText("Created one")).toBeDefined());
+    await act(async () => {
+      release?.(
+        new Response(JSON.stringify(okPayload([row({ number: 2, title: "Late page" })], 9))),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.queryByText("Late page")).toBeNull();
+    expect(screen.getByRole("button", { name: "load more" })).toBeDefined();
+  });
+
+  it("a source that answers ok after Load more began restarts the list, and text search asks again", async () => {
+    let hubotLive = false;
+    const { calls } = stubMerged(
+      (url) => {
+        const hubotSource = src("u-hubot", { status: hubotLive ? "ok" : "not-live" });
+        if (url.searchParams.get("after") !== null) {
+          return merged(
+            [row({ number: 2, title: "Page two", as: ["u-octo"] })],
+            [src("u-octo"), hubotSource],
+            {
+              total: 150,
+            },
+          );
+        }
+        return merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), hubotSource],
+          {
+            total: hubotLive ? 400 : 150,
+            cursor: hubotLive ? "c-both" : "c-octo",
+            totalExact: false,
+          },
+        );
+      },
+      () => {
+        hubotLive = true;
+        return twoAuth();
+      },
+    );
+    renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
+    expect(screen.queryByRole("button", { name: "load more" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Load @hubot" }));
+    // The list starts over: the button returns and the extra page is gone.
+    await waitFor(() => expect(screen.getByRole("button", { name: "load more" })).toBeDefined());
+    expect(screen.queryByText("Page two")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter visible pull requests" }), {
+      target: { value: "billing" },
+    });
+    await waitFor(() => expect(calls.some((call) => call.includes("q=billing"))).toBe(true), {
+      timeout: 3000,
+    });
+  });
+
+  it("a text search with a loading source asks again and shows the late identity's matches", async () => {
+    let searches = 0;
+    stubMerged((url) => {
+      if (url.searchParams.get("q") === null) {
+        return merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot")],
+          { total: 9, cursor: "c1", totalExact: false },
+        );
+      }
+      searches += 1;
+      return searches === 1
+        ? merged(
+            [row({ number: 7, title: "billing octo", as: ["u-octo"] })],
+            [src("u-octo"), src("u-hubot", { status: "loading", retryAfterMs: 50 })],
+          )
+        : merged(
+            [
+              row({ number: 7, title: "billing octo", as: ["u-octo"] }),
+              row({ number: 8, title: "billing hubot", as: ["u-hubot"] }),
+            ],
+            [src("u-octo"), src("u-hubot")],
+          );
+    });
+    renderMerged();
+    await screen.findByText("Octo row");
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter visible pull requests" }), {
+      target: { value: "billing" },
+    });
+    await waitFor(() => expect(screen.getByText("billing hubot")).toBeDefined(), {
+      timeout: 4000,
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(searches).toBe(2);
+  });
+
+  it("one identity: a degraded text search still asks again at the server's deadline", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    let searches = 0;
+    const { calls } = stubMerged((url) => {
+      if (url.searchParams.get("q") === null) {
+        return { ...okPayload([row({ number: 1, title: "Octo row" })], 9), cursor: "c1" };
+      }
+      searches += 1;
+      return searches === 1
+        ? {
+            ...okPayload([], 0),
+            remote: {
+              status: "rate-limited",
+              nextAttemptAt: new Date(Date.now() + 200).toISOString(),
+            },
+          }
+        : okPayload([row({ number: 7, title: "billing one" })], 1);
+    });
+    renderBrowser("octo");
+    await screen.findByText("Octo row");
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter visible pull requests" }), {
+      target: { value: "billing" },
+    });
+    await waitFor(() => expect(screen.getByText("billing one")).toBeDefined(), { timeout: 6000 });
+    expect(calls.filter((call) => call.includes("q=billing")).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a selection whose only source is loading shows a loading line, not the empty-state copy", async () => {
+    stubMerged(() =>
+      merged(
+        [],
+        [
+          src("u-octo", { status: "loading", retryAfterMs: 30_000 }),
+          src("u-hubot", { status: "not-live" }),
+        ],
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(identityRow()).not.toBeNull());
+    expect(screen.getByText("Loading…")).toBeDefined();
+    expect(screen.queryByText(/No .*pull requests/)).toBeNull();
+  });
+
+  it("an account change drops the Load-more pages", async () => {
+    await setAccountRevision("rev.1");
+    stubMerged((url) =>
+      url.searchParams.get("after") !== null
+        ? merged([row({ number: 2, title: "Page two", as: ["u-octo"] })], [src("u-octo")], {
+            total: 9,
+            cursor: "c2",
+          })
+        : merged([row({ number: 1, title: "Octo row", as: ["u-octo"] })], [src("u-octo")], {
+            total: 9,
+            cursor: "c1",
+          }),
+    );
+    renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
+    await act(async () => {
+      await setAccountRevision("rev.2");
+    });
+    await waitFor(() => expect(screen.queryByText("Page two")).toBeNull());
+  });
+
+  it("a Load answered after the account changed does not write the auth answer", async () => {
+    await setAccountRevision("rev.1");
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    stubMerged(
+      () =>
+        merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot", { status: "not-live" })],
+        ),
+      () => makeAuth({ login: "octo", identities: [octo] }),
+      gate,
+    );
+    const { client } = renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "Load @hubot" }));
+    await act(async () => {
+      await setAccountRevision("rev.2");
+    });
+    await act(async () => {
+      release?.();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(client.getQueryData(authKey())).toBeUndefined();
+  });
+
+  it("with hubot under 500 remaining, hubot's toggle tooltip says the automatic refresh is paused because of it", async () => {
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo", { remaining: 300 }), src("u-hubot", { remaining: 120 })],
+        { remote: { status: "ok", remaining: 120 } },
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(hubotToggle()).not.toBeNull());
+    fireEvent.mouseEnter(hubotToggle());
+    expect(await screen.findByText(/automatic refresh is paused/)).toBeDefined();
+    expect(hubotToggle().hasAttribute("data-paused")).toBe(true);
+    fireEvent.mouseLeave(hubotToggle());
+    // Octocat's toggle names no pause: its remaining is not the merged one.
+    const octoToggle = identityRow()!.querySelector<HTMLElement>('[data-identity-user="u-octo"]')!;
+    fireEvent.mouseEnter(octoToggle);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    });
+    expect(screen.queryByText(/automatic refresh is paused/)).toBeNull();
+  });
+
+  it("a degraded source under 500 does not claim the pause", async () => {
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [
+          src("u-octo", { remaining: 4000 }),
+          src("u-hubot", { status: "rate-limited", remaining: 0 }),
+        ],
+        { remote: { status: "ok", remaining: 0 } },
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(hubotToggle()).not.toBeNull());
+    fireEvent.mouseEnter(hubotToggle());
+    expect(await screen.findByText(/hubot didn't answer/)).toBeDefined();
+    expect(screen.queryByText(/automatic refresh is paused/)).toBeNull();
+    expect(hubotToggle().hasAttribute("data-paused")).toBe(false);
+  });
+
+  it("BrowseIdentityFilter: switching off the last selected identity selects All (onChange null)", async () => {
+    const { BrowseIdentityFilter } = await import("./multiIdentityUi.tsx");
+    const onChange = vi.fn();
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <BrowseIdentityFilter
+          sources={[src("u-octo", { status: "unselected" }), src("u-hubot")]}
+          selected={["u-hubot"]}
+          onChange={onChange}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(hubotToggle());
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    fireEvent.click(identityRow()!.querySelector<HTMLElement>('[data-identity-user="u-octo"]')!);
+    expect(onChange).toHaveBeenLastCalledWith(["u-hubot", "u-octo"]);
+  });
+
+  it("a Load more where hubot failed names @hubot in the control's caption", async () => {
+    stubMerged((url) =>
+      url.searchParams.has("after")
+        ? merged(
+            [row({ number: 2, title: "Page two", as: ["u-octo"] })],
+            [src("u-octo"), src("u-hubot", { status: "error" })],
+            { total: 9, cursor: "c2", totalExact: false },
+          )
+        : merged(
+            [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+            [src("u-octo"), src("u-hubot")],
+            { total: 9, cursor: "c1", totalExact: false },
+          ),
+    );
+    renderMerged();
+    const more = await screen.findByRole("button", { name: "load more" });
+    expect(screen.getByText(/of up to 9/)).toBeDefined();
+    fireEvent.click(more);
+    await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
+    expect(await screen.findByText(/@hubot didn't answer; Load more tries again/)).toBeDefined();
+  });
+
+  it("the footer says 'of N' when the total is exact", async () => {
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot")],
+        {
+          total: 9,
+          cursor: "c1",
+        },
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(screen.getByText(/most recently updated of 9/)).toBeDefined());
+    expect(screen.queryByText(/of up to/)).toBeNull();
+  });
+
+  it("All disables the Identity row, and the All page (no sources) has no As column", async () => {
+    stubMerged((url) =>
+      url.searchParams.get("filter") === "all"
+        ? okPayload([row({ number: 1, title: "Octo row" })])
+        : merged(
+            [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+            [src("u-octo"), src("u-hubot")],
+          ),
+    );
+    renderMerged();
+    await waitFor(() => expect(identityRow()).not.toBeNull());
+    expect(screen.getByRole("columnheader", { name: "As" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => expect(toggle("All identities").hasAttribute("disabled")).toBe(true));
+    expect(hubotToggle().hasAttribute("disabled")).toBe(true);
+    await waitFor(() => expect(screen.queryByRole("columnheader", { name: "As" })).toBeNull());
+    fireEvent.mouseEnter(identityRow()!);
+    expect(await screen.findByText("The All filter reads as @octo only")).toBeDefined();
+  });
+
+  it("switching the identity filter resets Load-more pages, the cursor and the last good page", async () => {
+    const answerFor = (url: URL): BrowsePayload => {
+      const only = url.searchParams.get("identities");
+      const after = url.searchParams.get("after");
+      if (after !== null) {
+        return merged(
+          [row({ number: 2, title: "Page two", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot")],
+          {
+            total: 9,
+            cursor: "c2",
+          },
+        );
+      }
+      return merged(
+        [
+          row({
+            number: only === null ? 1 : 3,
+            title: only === null ? "All first" : "Hubot first",
+            as: [only ?? "u-octo"],
+          }),
+        ],
+        [src("u-octo", { status: only === null ? "ok" : "unselected" }), src("u-hubot")],
+        { total: 9, cursor: only === null ? "c1" : "h1" },
+      );
+    };
+    const { calls } = stubMerged(answerFor);
+    renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "load more" }));
+    await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
+    fireEvent.click(hubotToggle());
+    await waitFor(() => expect(screen.getByText("Hubot first")).toBeDefined());
+    // The extra page is gone and the cursor is the new first page's.
+    expect(screen.queryByText("Page two")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "load more" }));
+    await waitFor(() => expect(calls.at(-1)).toContain("after=h1"));
+    expect(calls.at(-1)).toContain("identities=u-hubot");
+  });
+
+  it("the last good page keeps its sources: a degraded answer without sources shows the last good rows with their Identity row and As column", async () => {
+    stubMerged((_url, n) =>
+      n === 1
+        ? merged(
+            [row({ number: 1, title: "Octo row", as: ["u-octo", "u-hubot"] })],
+            [src("u-octo"), src("u-hubot")],
+          )
+        : {
+            ...okPayload([]),
+            remote: { status: "rate-limited" },
+          },
+    );
+    const { client } = renderMerged();
+    await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("ok"));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: browsePrefix });
+    });
+    await waitFor(() => expect(screen.getByText(/rate-limited|rate limit/i)).toBeDefined());
+    expect(screen.getByText("Octo row")).toBeDefined();
+    expect(hubotToggle().getAttribute("data-status")).toBe("ok");
+    expect(screen.getByRole("columnheader", { name: "As" })).toBeDefined();
+    expect(
+      screen.getByText("Octo row").closest("tr")!.querySelectorAll("[data-identity-tag]"),
+    ).toHaveLength(2);
+  });
+
+  it("a degraded merged answer marks every degraded toggle and keeps the rows", async () => {
+    stubMerged((_url, n) =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        n === 1
+          ? [src("u-octo"), src("u-hubot")]
+          : [src("u-octo", { status: "rate-limited" }), src("u-hubot", { status: "rate-limited" })],
+        n === 1 ? {} : { remote: { status: "rate-limited" } },
+      ),
+    );
+    const { client } = renderMerged();
+    await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("ok"));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: browsePrefix });
+    });
+    await waitFor(() => expect(hubotToggle().getAttribute("data-status")).toBe("rate-limited"));
+    expect(screen.getByText("Octo row")).toBeDefined();
+  });
+
+  it("a remote text hit overlapping a local row keeps the local row's identities (the column shows the lists loaded)", async () => {
+    stubMerged((url) =>
+      url.searchParams.get("q")
+        ? merged(
+            [row({ number: 1, title: "Octo row", as: ["u-octo", "u-hubot"] })],
+            [src("u-octo"), src("u-hubot")],
+          )
+        : merged(
+            [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+            [src("u-octo"), src("u-hubot")],
+            { total: 9, cursor: "c1", totalExact: false },
+          ),
+    );
+    renderMerged();
+    await waitFor(() => expect(screen.getByText("Octo row")).toBeDefined());
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter visible pull requests" }), {
+      target: { value: "octo" },
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    });
+    const tags = screen
+      .getByText("Octo row")
+      .closest("tr")!
+      .querySelectorAll("[data-identity-tag]");
+    expect([...tags].map((tag) => tag.getAttribute("data-identity-user"))).toEqual(["u-octo"]);
+  });
+
+  it("a Load that leaves one identity able to act toasts why, with Try again for a keychain refusal and Settings otherwise", async () => {
+    let answer: ReturnType<typeof twoAuth> = twoAuth();
+    stubMerged(
+      () =>
+        merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot", { status: "not-live" })],
+        ),
+      () => answer,
+    );
+    renderMerged();
+    // The route answers without `you`: hubot came up signed out, so one identity can act.
+    answer = makeAuth({
+      login: "octo",
+      identities: [octo, { ...hubot, status: "needs-sign-in" as const }],
+      warning: "The keychain refused",
+      keychainRetry: true,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Load @hubot" }));
+    await waitFor(() =>
+      expect(useUi.getState().toast?.message).toBe("Couldn't load @hubot: the keychain refused."),
+    );
+    expect(useUi.getState().toast?.action?.label).toBe("Try again");
+    dismissToast();
+    cleanup();
+
+    answer = makeAuth({ login: "octo", identities: [octo, hubot] });
+    stubMerged(
+      () =>
+        merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot", { status: "not-live" })],
+        ),
+      () => answer,
+    );
+    renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "Load @hubot" }));
+    await waitFor(() =>
+      expect(useUi.getState().toast?.message).toBe(
+        "Couldn't load @hubot: it needs to sign in again.",
+      ),
+    );
+    expect(useUi.getState().toast?.action?.label).toBe("Settings");
+  });
+
+  describe("Try again from the Load toast, after the row is gone", () => {
+    const refusedAuth = (): ReturnType<typeof twoAuth> =>
+      makeAuth({
+        login: "octo",
+        identities: [octo, { ...hubot, status: "needs-sign-in" as const }],
+        warning: "The keychain refused",
+        keychainRetry: true,
+      });
+    const loadRefused = async (retryAnswer: (path: string) => unknown): Promise<void> => {
+      let answer: ReturnType<typeof twoAuth> = twoAuth();
+      stubMerged(
+        () =>
+          merged(
+            [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+            [src("u-octo"), src("u-hubot", { status: "not-live" })],
+          ),
+        (path) => (path === "/api/auth/keychain-retry" ? retryAnswer(path) : answer),
+      );
+      renderMerged();
+      answer = refusedAuth();
+      fireEvent.click(await screen.findByRole("button", { name: "Load @hubot" }));
+      await waitFor(() => expect(useUi.getState().toast?.action?.label).toBe("Try again"));
+      // One identity can act now, so the identity row (and its hook) goes away.
+      cleanup();
+    };
+
+    it("a second refusal toasts again, offering Try again again", async () => {
+      await loadRefused(() => refusedAuth());
+      const first = useUi.getState().toast!;
+      dismissToast();
+      await act(async () => first.action!.run());
+      await waitFor(() =>
+        expect(useUi.getState().toast?.message).toBe("The keychain refused again."),
+      );
+      expect(useUi.getState().toast?.action?.label).toBe("Try again");
+    });
+
+    it("a failed retry toasts the failure", async () => {
+      await loadRefused(
+        () => new Response(JSON.stringify({ error: "keychain is locked" }), { status: 500 }),
+      );
+      const first = useUi.getState().toast!;
+      dismissToast();
+      await act(async () => first.action!.run());
+      await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/^Couldn't try again/));
+    });
+  });
+
+  it("a Load that brings the identity up toasts nothing", async () => {
+    dismissToast();
+    let loaded = false;
+    stubMerged(
+      () =>
+        merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot", { status: loaded ? "ok" : "not-live" })],
+        ),
+      () => {
+        loaded = true;
+        return twoAuth();
+      },
+    );
+    renderMerged();
+    fireEvent.click(await screen.findByRole("button", { name: "Load @hubot" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load @hubot" })).toBeNull());
+    expect(useUi.getState().toast).toBeNull();
+  });
+
+  it("a filter naming only an identity that has since signed out shows All, as the server read it", async () => {
+    persistGlobal({ browseIdentities: ["u-carol"] });
+    const { calls } = stubMerged(() =>
+      // The server dropped the non-candidate id and read every identity.
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot"), src("u-carol", { status: "signed-out" })],
+      ),
+    );
+    renderMerged(twoAuth({ identities: [octo, hubot, carol] }));
+    await waitFor(() =>
+      expect(calls.some((call) => call.includes("identities=u-carol"))).toBe(true),
+    );
+    await waitFor(() => expect(carolToggle().getAttribute("data-status")).toBe("signed-out"));
+    expect(toggle("All identities").getAttribute("aria-pressed")).toBe("true");
+    expect(carolToggle().getAttribute("aria-pressed")).toBe("false");
+    expect(hubotToggle().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a lapsed identity inside a larger selection is not shown as selected", async () => {
+    persistGlobal({ browseIdentities: ["u-hubot", "u-carol"] });
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Hubot row", as: ["u-hubot"] })],
+        [
+          src("u-octo", { status: "unselected" }),
+          src("u-hubot"),
+          src("u-carol", { status: "signed-out" }),
+        ],
+      ),
+    );
+    renderMerged(twoAuth({ identities: [octo, hubot, carol] }));
+    await waitFor(() => expect(carolToggle().getAttribute("data-status")).toBe("signed-out"));
+    expect(hubotToggle().getAttribute("aria-pressed")).toBe("true");
+    expect(carolToggle().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("the shown selection is the server's: selected sources pressed, the rest not", async () => {
+    persistGlobal({ browseIdentities: ["u-hubot"] });
+    stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Hubot row", as: ["u-hubot"] })],
+        [src("u-octo", { status: "unselected" }), src("u-hubot")],
+      ),
+    );
+    renderMerged();
+    await waitFor(() => expect(hubotToggle().getAttribute("aria-pressed")).toBe("true"));
+    expect(toggle("All identities").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("the selection is sent in stored order whatever order it was clicked in", async () => {
+    persistGlobal({ browseIdentities: ["u-hubot", "u-octo"] });
+    const { calls } = stubMerged(() =>
+      merged(
+        [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+        [src("u-octo"), src("u-hubot")],
+      ),
+    );
+    renderMerged();
+    await waitFor(() =>
+      expect(calls.some((call) => call.includes("identities=u-octo%2Cu-hubot"))).toBe(true),
+    );
+    expect(calls.every((call) => !call.includes("identities=u-hubot%2C"))).toBe(true);
+  });
+
+  it("the Identity row's height is kept from the moment two identities can act, before the first answer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    renderMerged();
+    await waitFor(() => expect(document.querySelector("[data-identity-row-slot]")).not.toBeNull());
+    cleanup();
+    renderBrowser("octo");
+    expect(document.querySelector("[data-identity-row-slot]")).toBeNull();
+  });
+
+  it("one Load in flight disables every Load button, in the row and in the prompt", async () => {
+    persistGlobal({ browseIdentities: ["u-hubot"] });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { posts } = stubMerged(
+      (url) =>
+        merged(
+          [],
+          [
+            src("u-octo", { status: url.searchParams.has("identities") ? "unselected" : "ok" }),
+            src("u-hubot", { status: "not-live" }),
+          ],
+        ),
+      () => twoAuth(),
+      gate,
+    );
+    renderMerged();
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Load @hubot" })).toHaveLength(2),
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Load @hubot" })[0]!);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await waitFor(() => expect(screen.getAllByText("Loading…")).toHaveLength(2));
+    for (const busy of screen.getAllByText("Loading…")) {
+      expect(busy.closest("button")!.hasAttribute("disabled")).toBe(true);
+    }
+    release();
+  });
+
+  it("a failed Try again shows a toast", async () => {
+    dismissToast();
+    stubMerged(
+      () =>
+        merged(
+          [row({ number: 1, title: "Octo row", as: ["u-octo"] })],
+          [src("u-octo"), src("u-hubot"), src("u-carol", { status: "signed-out" })],
+        ),
+      () => new Response(JSON.stringify({ error: "keychain is locked" }), { status: 500 }),
+    );
+    renderMerged(
+      twoAuth({
+        identities: [octo, hubot, carol],
+        warning: "The keychain refused",
+        keychainRetry: true,
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/^Couldn't try again/));
   });
 });

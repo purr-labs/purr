@@ -19,8 +19,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
 import { bootKey, recentPrsKey } from "../queries.ts";
+import { authKey } from "../queries/keys.ts";
 
-import { resetUi, stubResizeObserver } from "../test/fixtures.tsx";
+import { makeAuth, resetUi, stubResizeObserver } from "../test/fixtures.tsx";
 import {
   browseColumns,
   browseLabelChipLimit,
@@ -144,8 +145,8 @@ const columnCounts = (
   ),
 });
 
-const ids = (repo: boolean, compact: boolean): string[] =>
-  browseColumns({ repo, compact }).map((column) => column.id);
+const ids = (repo: boolean, compact: boolean, as = false): string[] =>
+  browseColumns({ repo, compact, as }).map((column) => column.id);
 
 const labels = (count: number): BrowsePrRow["labels"] =>
   Array.from({ length: count }, (_, index) => ({ name: `label-${index}`, color: "aabbcc" }));
@@ -246,6 +247,29 @@ const stubChipGeometry = (geometry: { chip: number; spare: number }): { reads: n
 };
 
 describe("browseColumns", () => {
+  it("the As column sits between Author and Size, only when asked", () => {
+    expect(ids(true, false, true)).toEqual([
+      "court",
+      "repo",
+      "number",
+      "title",
+      "author",
+      "as",
+      "size",
+      "role",
+      "rev",
+      "checks",
+      "comments",
+      "created",
+      "updated",
+      "actions",
+    ]);
+    expect(ids(true, false)).not.toContain("as");
+    // Compact still drops exactly Author and Created; As survives.
+    expect(ids(true, true, true)).toContain("as");
+    expect(ids(true, true, true)).toHaveLength(ids(true, false, true).length - 2);
+  });
+
   it("shows Repo only when asked, and drops Author/Created when compact", () => {
     expect(ids(true, false)).toEqual([
       "court",
@@ -284,9 +308,105 @@ describe("browseColumns", () => {
   });
 });
 
+const cellOf = (title: string): Element =>
+  screen.getByText(title).closest("tr")!.querySelector("td:nth-child(6)")!;
+
 describe("PrBrowser column model", () => {
   beforeEach(() => resetUi({ pr: null, tabs: [] }));
   afterEach(() => vi.unstubAllGlobals());
+
+  const identities = [
+    { userId: "u-octo", login: "octocat", source: "gh" as const, status: "active" as const },
+    { userId: "u-hubot", login: "hubot", source: "token" as const, status: "available" as const },
+    { userId: "u-carol", login: "carol", source: "token" as const, status: "available" as const },
+  ].map((identity) => ({ ...identity, confirmed: true }));
+
+  it("merged answer: the As column shows octocat and hubot tags on a shared row; column count agrees in colgroup, thead and cells", async () => {
+    stubFetch({
+      ...okPayload([
+        row({ number: 1, title: "Shared", as: ["u-octo", "u-hubot"] }),
+        row({ number: 2, title: "Mine", as: ["u-octo"] }),
+        row({ number: 3, title: "Plain" }),
+        row({ number: 4, title: "Three", as: ["u-octo", "u-hubot", "u-carol"] }),
+      ]),
+      sources: identities.map((identity) => ({ userId: identity.userId, status: "ok" as const })),
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot", "carol"], identities }));
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <PrBrowser />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("Shared")).toBeDefined());
+    await waitFor(() =>
+      expect(container.querySelectorAll("[data-identity-tag]").length).toBeGreaterThan(0),
+    );
+
+    const counts = columnCounts(container);
+    const expected = browseColumns({ repo: true, compact: false, as: true }).length;
+    expect(counts.cols).toBe(expected);
+    expect(counts.headers).toBe(expected);
+    expect(counts.cells).toEqual([expected, expected, expected, expected]);
+    expect(screen.getByRole("columnheader", { name: "As" })).toBeDefined();
+    const tagUsers = (title: string): (string | null)[] =>
+      [...cellOf(title).querySelectorAll("[data-identity-tag]")].map((tag) =>
+        tag.getAttribute("data-identity-user"),
+      );
+    expect(tagUsers("Shared")).toEqual(["u-octo", "u-hubot"]);
+    expect(tagUsers("Mine")).toEqual(["u-octo"]);
+    expect(tagUsers("Plain")).toEqual([]);
+    // Past two: two tags and a +N that names the rest.
+    expect(tagUsers("Three")).toEqual(["u-octo", "u-hubot"]);
+    expect(cellOf("Three").textContent).toContain("+1");
+    // The tag is the header chip's anatomy: mark, tone dot, login.
+    const tag = cellOf("Shared").querySelector("[data-identity-tag]")!;
+    expect(tag.querySelector("[data-provider-mark]")).not.toBeNull();
+    expect(tag.querySelector("[data-identity-dot]")?.getAttribute("data-identity-dot")).toBe(
+      "purple",
+    );
+    expect(tag.textContent).toBe("octocat");
+    expect(
+      cellOf("Shared")
+        .querySelectorAll("[data-identity-dot]")[1]
+        ?.getAttribute("data-identity-dot"),
+    ).toBe("teal");
+  });
+
+  it("compact viewport: the As cell is one tag and a +N that names the rest", async () => {
+    stubViewportWidth(1024);
+    stubFetch({
+      ...okPayload([row({ number: 4, title: "Three", as: ["u-octo", "u-hubot", "u-carol"] })]),
+      sources: identities.map((identity) => ({ userId: identity.userId, status: "ok" as const })),
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot", "carol"], identities }));
+    render(
+      <QueryClientProvider client={client}>
+        <PrBrowser />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("Three")).toBeDefined());
+    await waitFor(() => expect(document.querySelectorAll("[data-identity-tag]")).toHaveLength(1));
+    const cell = screen.getByText("Three").closest("tr")!.querySelector("td:nth-child(5)")!;
+    expect(cell.textContent).toContain("+2");
+  });
+
+  it("one identity: no As column, no tags", async () => {
+    const { container } = renderBrowser([row({ as: ["u-octo"] })]);
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    expect(screen.queryByRole("columnheader", { name: "As" })).toBeNull();
+    expect(container.querySelector("[data-identity-tag]")).toBeNull();
+    expect(columnCounts(container).cols).toBe(browseColumns({ repo: true, compact: false }).length);
+  });
 
   it("the colgroup, the headers and every row agree — global scope, wide", async () => {
     const { container } = renderBrowser([row(), row({ number: 2, title: "Another" })]);

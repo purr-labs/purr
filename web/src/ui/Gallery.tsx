@@ -42,6 +42,9 @@ const pageClass = css({
   padding: "6",
 });
 
+const narrowClass = css({ display: "flex", width: "[120px]" });
+const pairClass = css({ display: "inline-flex" });
+
 const sectionTitleClass = css({
   fontSize: "caption",
   fontWeight: "semibold",
@@ -190,6 +193,9 @@ export function UiGallery(): ReactNode {
                 <Kbd>{shortcutText("global.finder")}</Kbd>
                 <Kbd variant="subtle">{shortcutText("editor.submit")}</Kbd>
               </HStack>
+              <div className={narrowClass}>
+                <Chip truncate>a-chip-whose-text-is-clipped-when-it-has-no-room</Chip>
+              </div>
               <HStack gap="2">
                 <button
                   type="button"
@@ -230,6 +236,33 @@ export function UiGallery(): ReactNode {
                 <Toggle pressed={toggled} tone="tint" onPressedChange={setToggled}>
                   Folder view
                 </Toggle>
+              </HStack>
+              <HStack gap="2">
+                <Toggle size="sm" pressed={toggled} onPressedChange={setToggled}>
+                  Small
+                </Toggle>
+                <span className={pairClass}>
+                  <Toggle size="sm" pressed={toggled} attached="left" onPressedChange={setToggled}>
+                    Attached
+                  </Toggle>
+                  <Toggle size="sm" pressed={false} attached="right">
+                    Action
+                  </Toggle>
+                </span>
+                <span className={pairClass}>
+                  <Toggle
+                    size="sm"
+                    pressed={false}
+                    variant="ghost"
+                    attached="left"
+                    onPressedChange={setToggled}
+                  >
+                    Quiet
+                  </Toggle>
+                  <Toggle size="sm" pressed={false} attached="right">
+                    Load
+                  </Toggle>
+                </span>
               </HStack>
               <HStack gap="2">
                 <Segmented

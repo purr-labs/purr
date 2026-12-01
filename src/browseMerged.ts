@@ -1,0 +1,542 @@
+// The merged browse list (spec §4, §11, §8.1 step 3): with two or more identities that can act,
+// one `GET /api/prs/browse` answer reads every live identity's own list and merges the rows.
+//
+//  - Each identity reads through its own `PrBrowser` (its own budget gate, first-page cache and
+//    rate-limit hold), built over its own context: its GitHub client, account and scope. Only
+//    contexts that are already live are read (`liveFor`): listing never reads a credential.
+//  - `sources` lists every stored identity, in stored order, with what its read did; one that
+//    cannot act (it needs sign-in) is "signed-out", and one the filter leaves out "unselected".
+//  - A degraded identity (refused, rate-limited, failing, or late) keeps its last good first
+//    page, which this module owns per identity and per request; one degraded identity never
+//    degrades the list. Only when every read identity is degraded does `remote` say so, as with
+//    one identity.
+//  - A first-page row carries `via` (what routing step 3 decides by) only when it is complete:
+//    every other identity's list was read now and reaches past it (`isCovered`). Load-more rows
+//    never carry it.
+
+import {
+  isHeaderSafeId,
+  mergeBrowsePages,
+  type BrowsePage,
+  type BrowsePrRow,
+  type BrowseSource,
+  type RemoteSearchState,
+  type RemoteSearchStatus,
+} from "@purr/api-types";
+import {
+  browseFirstPageKey,
+  type PrBrowser,
+  type PrBrowseOutcome,
+  type PrBrowseRequest,
+} from "./browse.ts";
+import { createCache, createWeakOwnerMemo, type Cache } from "./cache.ts";
+import type { IdentityContext } from "./identityContexts.ts";
+
+/**
+ * How long a first-page answer waits for the other identities once one answered ok.
+ *
+ * A custom mechanism, with its reason (AGENTS.md §7): one answer must not wait on the slowest
+ * identity, and per-identity client queries would move the merge (and the completeness rule) to
+ * the client. A late identity answers "loading" with `retryAfterMs`, which the client's
+ * `refetchInterval` follows; its search finishes into its own first-page cache meanwhile.
+ */
+export const BROWSE_FANOUT_GRACE_MS = 1500;
+
+/** Clock-skew margin for coverage: a source covers no row updated within this of its read (R1). */
+export const BROWSE_COVERAGE_MARGIN_MS = 60_000;
+
+/** `retryAfterMs` for an identity whose search missed the grace window. */
+const RETRY_AFTER_GRACE_MISS_MS = 1000;
+/** `retryAfterMs` for a context whose first load (perhaps a keychain prompt) has not settled. */
+const RETRY_AFTER_UNSETTLED_MS = 5000;
+
+const MAX_CURSOR_ENTRIES = 8;
+const MAX_CURSOR_VALUE = 256;
+/** Base64url of the largest valid cursor JSON, with room: anything longer is refused unread. */
+const MAX_CURSOR_RAW = 8 * 1024;
+
+/** How many last good pages one identity keeps (one per filter/scope/sort/text). */
+const MAX_LAST_GOOD = 50;
+
+export interface MergedBrowseDeps {
+  /** Every stored identity, in stored order: one that cannot act is listed "signed-out". */
+  stored: () => readonly { userId: string }[];
+  /** The acting candidates (`actingCandidates`), in stored order. */
+  candidates: () => readonly { userId: string }[];
+  /** The user's live context, or null; never builds one (no credential read). */
+  liveFor: (userId: string) => IdentityContext | null;
+  /** Whether a context's first load settled (`IdentityContexts.loaded`). */
+  loaded: (ctx: IdentityContext) => boolean;
+  /** The context's own browser: memoized per context, built in its scope. */
+  browserOf: (ctx: IdentityContext) => PrBrowser;
+  graceMs?: number;
+  now?: () => number;
+}
+
+export interface MergedBrowseRequest extends PrBrowseRequest {
+  /** The identity filter's selection: non-candidates drop; empty (after that) means all. */
+  identities?: readonly string[];
+}
+
+export interface MergedBrowseOutcome {
+  rows: BrowsePrRow[];
+  total: number;
+  totalExact?: false;
+  cursor?: string;
+  remote: RemoteSearchState;
+  sources: BrowseSource[];
+}
+
+/** What one identity's read gave this answer. Server-only: watermarks never go on the wire. */
+export interface SourceRead {
+  status: BrowseSource["status"];
+  rows: readonly BrowsePrRow[];
+  /** When its page was read from GitHub (ms); null when nothing was read now. */
+  readAt: number | null;
+  /** The sort key of its page's last row; null with no rows. */
+  watermark: string | null;
+  /** Its next page's cursor; absent when it has no more (exhausted). */
+  cursor?: string;
+}
+
+type Sort = "updated" | "created";
+
+const sortKeyOf = (row: BrowsePrRow, sort: Sort): number =>
+  Date.parse(sort === "created" ? row.createdAt : row.updatedAt);
+
+/**
+ * Server-only (R1). A source covers a row when it is "ok" for this request, the row was last
+ * updated before its read minus `BROWSE_COVERAGE_MARGIN_MS` (a row updated since may have
+ * changed whose list it is on; on either sort, since a new review request moves `updatedAt`,
+ * not `createdAt`), and the source is exhausted or its watermark (its last row's sort key) is
+ * older than the row's sort key. A ranked (text-search) answer counts only exhausted sources.
+ * Equal keys are not covered.
+ */
+export const isCovered = (
+  row: BrowsePrRow,
+  source: SourceRead,
+  sort: Sort,
+  ranked: boolean,
+): boolean => {
+  if (source.status !== "ok" || source.readAt === null) return false;
+  const changed = Date.parse(row.updatedAt);
+  if (!Number.isFinite(changed) || !(changed < source.readAt - BROWSE_COVERAGE_MARGIN_MS)) {
+    return false;
+  }
+  if (source.cursor === undefined) return true;
+  const key = sortKeyOf(row, sort);
+  if (ranked || source.watermark === null) return false;
+  const watermark = Date.parse(source.watermark);
+  return Number.isFinite(key) && Number.isFinite(watermark) && watermark < key;
+};
+
+/** Opaque composite cursor: base64url JSON `{ [userId]: endCursor }`. */
+export const encodeBrowseCursor = (cursors: Readonly<Record<string, string>>): string =>
+  Buffer.from(JSON.stringify(cursors)).toString("base64url");
+
+/**
+ * The composite cursor a client sent back: at most 8 header-safe user ids, each with a cursor
+ * of at most 256 characters. Anything else is null, which reads the first page.
+ */
+export const decodeBrowseCursor = (raw: string | undefined): Record<string, string> | null => {
+  if (raw === undefined || raw === "" || raw.length > MAX_CURSOR_RAW) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const entries = Object.entries(parsed);
+  if (entries.length === 0 || entries.length > MAX_CURSOR_ENTRIES) return null;
+  const valid = entries.filter(
+    (entry): entry is [string, string] =>
+      isHeaderSafeId(entry[0]) &&
+      typeof entry[1] === "string" &&
+      entry[1] !== "" &&
+      entry[1].length <= MAX_CURSOR_VALUE,
+  );
+  return valid.length === entries.length ? Object.fromEntries(valid) : null;
+};
+
+/** A source's last ok first page for one request, and when it was read. */
+interface LastGood {
+  rows: BrowsePrRow[];
+  readAt: number;
+}
+
+/** What a read source settled with: its browser's outcome, or what it threw. */
+type Settled = { outcome: PrBrowseOutcome } | { error: unknown };
+
+/** One candidate's plan: an answer fixed without a read, or its read in flight. */
+type Plan =
+  | { userId: string; fixed: BrowseSource }
+  | { userId: string; ctx: IdentityContext; read: Promise<Settled> };
+
+/** One candidate's part in this answer. */
+interface SourcePart {
+  source: BrowseSource;
+  read: SourceRead;
+  /** The source's own remote state, when it was read (for the all-degraded `remote`). */
+  remote?: RemoteSearchState;
+  /** Its total match count, when it answered ok. */
+  total?: number;
+}
+
+/**
+ * When every read identity is degraded, `remote` is the worst of their states, as one
+ * identity's would be. Earlier is worse.
+ */
+const WORST_FIRST: readonly RemoteSearchStatus[] = [
+  "error",
+  "rate-limited",
+  "budget",
+  "offline",
+  "superseded",
+  "skipped",
+  "local-complete",
+];
+
+const severity = (status: RemoteSearchStatus): number => {
+  const index = WORST_FIRST.indexOf(status);
+  return index === -1 ? WORST_FIRST.length : index;
+};
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+/** `ids` that are candidates, as a set; null (all) when none is. */
+const selectionOf = (
+  ids: readonly string[] | undefined,
+  candidates: readonly { userId: string }[],
+): ReadonlySet<string> | null => {
+  if (ids === undefined) return null;
+  const selected = new Set(
+    ids.filter((userId) => candidates.some((candidate) => candidate.userId === userId)),
+  );
+  return selected.size === 0 ? null : selected;
+};
+
+/** Waits for every read, or (first pages) until `graceMs` after the first ok one. */
+const settleWithGrace = (
+  reads: readonly Promise<Settled>[],
+  graceMs: number | null,
+): Promise<void> =>
+  new Promise((resolve) => {
+    let pending = reads.length;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (pending === 0) done();
+    for (const read of reads) {
+      void read.then((settled) => {
+        pending -= 1;
+        if (pending === 0) {
+          done();
+          return;
+        }
+        const ok = "outcome" in settled && settled.outcome.remote.status === "ok";
+        if (graceMs !== null && ok && timer === undefined) timer = setTimeout(done, graceMs);
+      });
+    }
+  });
+
+/**
+ * The merged browser: one answer over every live identity's own list (see the module doc).
+ * - Sources run in parallel without the request's signal, so a late first page finishes into
+ *   its identity's cache.
+ * - A first page waits for every source, or `graceMs` after the first that answered ok; a
+ *   Load more waits for all of its sources (their pages are not cached).
+ */
+export const createMergedBrowser = ({
+  stored,
+  candidates,
+  liveFor,
+  loaded,
+  browserOf,
+  graceMs = BROWSE_FANOUT_GRACE_MS,
+  now = Date.now,
+}: MergedBrowseDeps): ((request: MergedBrowseRequest) => Promise<MergedBrowseOutcome>) => {
+  /** Each identity's last ok first pages, by request key; reset with its account's generation. */
+  const lastGoodOf = createWeakOwnerMemo<IdentityContext, Cache<string, LastGood>>((ctx) =>
+    createCache<string, LastGood>(
+      {
+        name: "browse-last-good",
+        invalidation: { on: "generation" },
+        // Read with `peekStale`: a last good page stays the last good one until replaced.
+        okTtlMs: 0,
+        failureTtlMs: 0,
+        maxEntries: MAX_LAST_GOOD,
+      },
+      { account: ctx.account, scope: ctx.scope, now },
+      (key) => key,
+    ),
+  );
+
+  return async (request) => {
+    // The signal releases a parked text read whose answer nobody waits for; first pages ignore
+    // it (`createPrBrowser`), so a late one still finishes into its identity's cache.
+    const { identities, after, ...base } = request;
+    const ranked = (base.q?.trim() ?? "") !== "";
+    const sort: Sort = base.sort === "created-desc" ? "created" : "updated";
+    const key = browseFirstPageKey(base);
+    const acting = candidates();
+    const canAct = (userId: string): boolean => acting.some((c) => c.userId === userId);
+    // A cursor naming no identity that can act is not a Load more: it reads the first page.
+    const named = ranked ? null : decodeBrowseCursor(after);
+    const kept = named === null ? [] : Object.entries(named).filter(([userId]) => canAct(userId));
+    const incoming: Readonly<Record<string, string>> | null =
+      kept.length === 0 ? null : Object.fromEntries(kept);
+    const firstPage = incoming === null;
+    const selected = selectionOf(identities, acting);
+
+    // Planned synchronously, so a context's liveness is read when the request arrives.
+    const plans = stored().map(({ userId }): Plan => {
+      const fixed = (status: BrowseSource["status"], extra: Partial<BrowseSource> = {}) => ({
+        userId,
+        fixed: { userId, status, ...extra },
+      });
+      // A stored identity that cannot act (it needs sign-in): listed, never looked up or read.
+      if (!canAct(userId)) return fixed("signed-out");
+      if (selected !== null && !selected.has(userId)) return fixed("unselected");
+      const ctx = liveFor(userId);
+      if (ctx === null) return fixed("not-live");
+      // Built moments ago (its first load, perhaps a keychain prompt, is still running): it has
+      // no last good page yet.
+      if (!loaded(ctx)) return fixed("loading", { retryAfterMs: RETRY_AFTER_UNSETTLED_MS });
+      if (incoming !== null && incoming[userId] === undefined) {
+        // Nothing left to page for it: it answers this Load more with no rows.
+        return fixed("ok");
+      }
+      const generation = ctx.account.generation();
+      const read: Promise<Settled> = browserOf(ctx)({
+        ...base,
+        ...(incoming === null ? {} : { after: incoming[userId] }),
+      }).then(
+        (outcome) => ({ outcome }),
+        (error: unknown) => ({ error }),
+      );
+      if (firstPage) {
+        void read.then((settled) => {
+          const outcome = "outcome" in settled ? settled.outcome : undefined;
+          if (
+            outcome?.remote.status === "ok" &&
+            outcome.readAt !== undefined &&
+            ctx.account.generation() === generation
+          ) {
+            lastGoodOf(ctx).put(key, {
+              kind: "ok",
+              value: { rows: outcome.rows, readAt: outcome.readAt },
+            });
+          }
+        });
+      }
+      return { userId, ctx, read };
+    });
+
+    // Each read records what it settled with before the wait below sees it settle.
+    const reads = plans.flatMap((plan) => ("read" in plan ? [plan.read] : []));
+    const settledReads = new Map<Promise<Settled>, Settled>();
+    for (const read of reads) void read.then((settled) => settledReads.set(read, settled));
+    await settleWithGrace(reads, firstPage ? graceMs : null);
+
+    /** A degraded source's rows: its last good first page (first pages only). */
+    const lastGood = (ctx: IdentityContext): LastGood | undefined =>
+      firstPage ? lastGoodOf(ctx).peekStale(key)?.value : undefined;
+
+    const parts: SourcePart[] = plans.map((plan): SourcePart => {
+      if ("fixed" in plan) {
+        return {
+          source: plan.fixed,
+          read: { status: plan.fixed.status, rows: [], readAt: null, watermark: null },
+        };
+      }
+      const { userId, ctx, read } = plan;
+      const budget = ctx.github.budget.snapshot("graphql");
+      const settled = settledReads.get(read);
+      const degraded = (
+        status: BrowseSource["status"],
+        remote: RemoteSearchState | undefined,
+        extra: Partial<BrowseSource> = {},
+      ): SourcePart => {
+        // An identity that signed out says so. Its rows drop out: signing out moves its
+        // account's generation, which empties its last good pages.
+        const out = ctx.account.state().kind === "signed-out";
+        const good = lastGood(ctx);
+        return {
+          source: {
+            userId,
+            status: out ? "signed-out" : status,
+            ...extra,
+            ...(good === undefined ? {} : { lastGoodAt: iso(good.readAt) }),
+            ...(remote === undefined
+              ? {}
+              : {
+                  remaining: remote.remaining ?? budget.remaining,
+                  resetAt: remote.resetAt ?? budget.resetAt,
+                }),
+          },
+          read: {
+            status: out ? "signed-out" : status,
+            rows: good?.rows ?? [],
+            readAt: null,
+            watermark: null,
+          },
+          ...(remote === undefined ? {} : { remote }),
+        };
+      };
+      if (settled === undefined) {
+        return degraded("loading", undefined, { retryAfterMs: RETRY_AFTER_GRACE_MISS_MS });
+      }
+      if ("error" in settled) {
+        const message =
+          settled.error instanceof Error ? settled.error.message : String(settled.error);
+        return degraded("error", { status: "error", message, remaining: budget.remaining });
+      }
+      const { outcome } = settled;
+      if (outcome.remote.status === "superseded") {
+        return degraded("loading", outcome.remote, { retryAfterMs: RETRY_AFTER_GRACE_MISS_MS });
+      }
+      if (outcome.remote.status !== "ok") return degraded(outcome.remote.status, outcome.remote);
+      const last = outcome.rows.at(-1);
+      return {
+        source: {
+          userId,
+          status: "ok",
+          ...(outcome.readAt === undefined ? {} : { readAt: iso(outcome.readAt) }),
+          remaining: outcome.remote.remaining ?? budget.remaining,
+          resetAt: budget.resetAt,
+        },
+        read: {
+          status: "ok",
+          rows: outcome.rows,
+          readAt: outcome.readAt ?? null,
+          watermark:
+            last === undefined ? null : sort === "created" ? last.createdAt : last.updatedAt,
+          ...(outcome.cursor === undefined ? {} : { cursor: outcome.cursor }),
+        },
+        remote: outcome.remote,
+        total: outcome.total,
+      };
+    });
+
+    const sources = parts.map((part) => part.source);
+    const pages: BrowsePage[] = parts.map((part) => ({
+      rows: part.read.rows.map((row) => ({ ...row, as: [part.source.userId] })),
+      sources,
+    }));
+    const merged = mergeBrowsePages(pages);
+    const rows = sortRows(merged, sort, ranked);
+
+    // Completeness (first pages only): every other identity read now and reaches past the row.
+    // A row also needs each identity that brought it to have answered now: a last good page
+    // says where a row was, not where it is.
+    const withVia = firstPage
+      ? rows.map((row) => {
+          const as = row.as ?? [];
+          const complete = parts.every(({ source, read }) => {
+            if (as.includes(source.userId)) return read.status === "ok";
+            if (read.status === "not-live" || read.status === "signed-out") return true;
+            return isCovered(row, read, sort, ranked);
+          });
+          return complete ? { ...row, via: [...as] } : row;
+        })
+      : rows;
+
+    // The cursor: each ok source's next page; on a Load more, a source that failed keeps the
+    // cursor it came with, so its next click continues where it was (R3). One that is
+    // unselected, not live or signed out drops it: a filter change or Load starts over.
+    // `total` counts each ok source's matches, and at least one more for a kept cursor, so
+    // `rows.length < total` holds exactly while more exists.
+    const cursors: Record<string, string> = {};
+    let counted = 0;
+    for (const part of parts) {
+      const { userId } = part.source;
+      const incomingCursor = incoming?.[userId];
+      if (part.read.status === "ok" && part.read.cursor !== undefined) {
+        cursors[userId] = part.read.cursor;
+        counted += part.total ?? 0;
+      } else if (
+        incomingCursor !== undefined &&
+        part.read.status !== "ok" &&
+        part.read.status !== "signed-out" &&
+        part.read.status !== "unselected" &&
+        part.read.status !== "not-live"
+      ) {
+        cursors[userId] = incomingCursor;
+        counted += 1;
+      }
+    }
+    const more = Object.keys(cursors).length > 0;
+
+    return {
+      rows: withVia,
+      total: more ? counted + withVia.length : withVia.length,
+      ...(more ? { totalExact: false as const, cursor: encodeBrowseCursor(cursors) } : {}),
+      remote: mergedRemote(parts),
+      sources,
+    };
+  };
+};
+
+/**
+ * Newest first by the sort key (a row without one last); a ranked answer by `searchRank`. Ties
+ * keep the merge's order, which is stored order.
+ */
+const sortRows = (rows: BrowsePrRow[], sort: Sort, ranked: boolean): BrowsePrRow[] => {
+  if (ranked) {
+    return rows.toSorted(
+      (a, b) =>
+        (a.searchRank ?? Number.MAX_SAFE_INTEGER) - (b.searchRank ?? Number.MAX_SAFE_INTEGER),
+    );
+  }
+  const keyOf = (row: BrowsePrRow): number => {
+    const key = sortKeyOf(row, sort);
+    return Number.isFinite(key) ? key : Number.NEGATIVE_INFINITY;
+  };
+  return rows.toSorted((a, b) => {
+    const ka = keyOf(a);
+    const kb = keyOf(b);
+    return ka === kb ? 0 : kb > ka ? 1 : -1;
+  });
+};
+
+/**
+ * Ok when any read identity answered ok now: `remaining` is the lowest among those (so the
+ * client's pause under its floor applies when any one is low), with that identity's `resetAt`.
+ * When every read identity is degraded, the worst one's own state, as with one identity. When
+ * nothing was read (every selected identity is not live, loading or signed out), "skipped"
+ * with no `remaining`: no identity's budget was asked, so there is no headroom to report.
+ */
+const mergedRemote = (parts: readonly SourcePart[]): RemoteSearchState => {
+  const ok = parts.filter((part) => part.read.status === "ok" && part.remote !== undefined);
+  if (ok.length > 0) {
+    let lowest: SourcePart | undefined;
+    for (const part of ok) {
+      const remaining = part.source.remaining;
+      if (remaining === null || remaining === undefined) continue;
+      const current = lowest?.source.remaining;
+      if (
+        current === null ||
+        current === undefined ||
+        remaining < current ||
+        (remaining === current && (part.source.resetAt ?? "") > (lowest?.source.resetAt ?? ""))
+      ) {
+        lowest = part;
+      }
+    }
+    return {
+      status: "ok",
+      remaining: lowest?.source.remaining ?? null,
+      ...(lowest?.source.resetAt ? { resetAt: lowest.source.resetAt } : {}),
+    };
+  }
+  const read = parts.flatMap((part) => (part.remote === undefined ? [] : [part.remote]));
+  const worst = read.reduce<RemoteSearchState | undefined>(
+    (acc, remote) =>
+      acc === undefined || severity(remote.status) < severity(acc.status) ? remote : acc,
+    undefined,
+  );
+  return worst ?? { status: "skipped" };
+};

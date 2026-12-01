@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { render as rtlRender, screen, fireEvent } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render as rtlRender, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { queryClient } from "../queryClient.ts";
@@ -7,10 +7,12 @@ import type { PrRefPayload } from "@purr/api-types";
 
 import { makeAuth, makeSession, resetUi } from "../test/fixtures.tsx";
 import { activityKey, authKey, sessionKey } from "../queries.ts";
+import { actingKey, adoptActing } from "../queries/acting.ts";
 import { stackGroupKey } from "../lib/tabGroups.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import { useUi } from "../store.ts";
 import { SessionList } from "./SessionList.tsx";
+import { SessionsMenu } from "./SessionsMenu.tsx";
 
 // SessionList observes group status through the rendering QueryClient.
 const render = (ui: ReactElement) =>
@@ -19,6 +21,33 @@ const render = (ui: ReactElement) =>
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 const prA2: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
 const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 42 };
+
+const answer = (userId: string, login: string) => ({
+  userId,
+  login,
+  revision: `rev.${userId}`,
+  notice: null,
+  choices: [],
+  previousRevision: null,
+});
+const tagsOf = (row: string): string[] => {
+  const el = document.querySelector(`[data-session-key="${row}"]`);
+  return [...(el?.querySelectorAll("[data-identity-tag]") ?? [])].map(
+    (tag) => tag.getAttribute("data-identity-user") ?? "",
+  );
+};
+const slotOf = (row: string): Element | null | undefined =>
+  document.querySelector(`[data-session-key="${row}"]`)?.querySelector("[data-session-identity]");
+
+const hover = (row: string): void => {
+  const tag = document.querySelector(`[data-session-key="${row}"] [data-identity-tag]`)!;
+  vi.useFakeTimers();
+  fireEvent.mouseEnter(tag);
+  act(() => {
+    vi.advanceTimersByTime(800);
+  });
+  vi.useRealTimers();
+};
 
 describe("SessionList", () => {
   beforeEach(() => resetUi({ pr: null, tabs: [], lastReviewRef: null, identities: {} }));
@@ -647,6 +676,164 @@ describe("SessionList", () => {
         .closest("[data-session-row]");
       expect(row?.querySelector("[data-kind]")?.getAttribute("data-kind")).toBe("review-requested");
       expect(container.querySelector("[data-session-list]")).not.toBeNull();
+    });
+  });
+
+  describe("each tab's identity (spec §8, Task B4)", () => {
+    const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
+    const identities = [
+      {
+        userId: "u-octo",
+        login: "octocat",
+        source: "gh" as const,
+        status: "active" as const,
+        confirmed: true,
+      },
+      {
+        userId: "u-hub",
+        login: "hubot",
+        source: "gh" as const,
+        status: "active" as const,
+        confirmed: true,
+      },
+    ];
+    const setUp = (): void => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB, prC],
+        identities: {
+          "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+          "octo/widgets#42": { title: "Teach widget", asOf: "2026-09-01T00:00:00Z" },
+          "octo/gadgets#9": { title: "Gadget", asOf: "2026-09-01T00:00:00Z" },
+        },
+        tabActing: { "octo/widgets#42": "u-hub" },
+      });
+      queryClient.setQueryData(authKey(), makeAuth({ you: ["octocat", "hubot"], identities }));
+      queryClient.setQueryData(actingKey(prA), answer("u-octo", "octocat"));
+    };
+    const fetchSpy = vi.fn();
+    beforeEach(() => {
+      fetchSpy.mockReset();
+      vi.stubGlobal("fetch", fetchSpy);
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      queryClient.clear();
+    });
+
+    it("two identities: band rows show each tab's tag (answered tab by its answer, restored tab by tabActing, unanswered tab an empty slot)", async () => {
+      setUp();
+      render(<SessionList />);
+      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
+      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
+      expect(tagsOf("octo/gadgets#9")).toEqual([]);
+      expect(slotOf("octo/gadgets#9")).not.toBeNull();
+    });
+
+    it("a tab bound to an identity no longer stored draws no tag (not its raw id)", async () => {
+      setUp();
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        identities: {
+          "octo/purr#7": { title: "Add widgets", asOf: "2026-09-01T00:00:00Z" },
+          "octo/widgets#42": { title: "Teach widget", asOf: "2026-09-01T00:00:00Z" },
+        },
+        tabActing: { "octo/widgets#42": "u-gone" },
+      });
+      render(<SessionList />);
+      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
+      expect(tagsOf("octo/widgets#42")).toEqual([]);
+      expect(document.body.textContent).not.toContain("u-gone");
+    });
+
+    it("switching a tab's identity updates its row tag", async () => {
+      setUp();
+      render(<SessionList />);
+      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
+      act(() => {
+        // The caller stores the adopted answer, as `ensureActing` and the switch do.
+        queryClient.setQueryData(actingKey(prA), adoptActing(prA, answer("u-hub", "hubot")));
+      });
+      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-hub"]));
+    });
+
+    it("the popover ledger shows the same tags", async () => {
+      setUp();
+      render(<SessionsMenu variant="capsule" />);
+      fireEvent.click(screen.getByRole("button", { name: /Open pull requests/ }));
+      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
+      expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]);
+      expect(slotOf("octo/gadgets#9")).not.toBeNull();
+    });
+
+    it("rendering the band makes no request", async () => {
+      setUp();
+      render(<SessionList />);
+      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it("a tabActing-only change updates the row tag", async () => {
+      setUp();
+      render(<SessionList />);
+      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
+      act(() => {
+        useUi.setState({ tabActing: { "octo/widgets#42": "u-octo" } });
+      });
+      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-octo"]));
+    });
+
+    it("band: hovering a row through its tag opens the row tip, which names the login; the tag has no tooltip of its own", async () => {
+      setUp();
+      render(<SessionList />);
+      await waitFor(() => expect(tagsOf("octo/purr#7")).toEqual(["u-octo"]));
+      hover("octo/purr#7");
+      const tips = [...document.querySelectorAll('[role="tooltip"]')];
+      expect(tips).toHaveLength(1);
+      expect(tips[0]?.textContent).toContain("octo/purr#7");
+      expect(tips[0]?.textContent).toContain("@octocat");
+    });
+
+    it("popover: hovering a row through its tag opens the tab card, which names the login", async () => {
+      setUp();
+      render(<SessionsMenu variant="capsule" />);
+      fireEvent.click(screen.getByRole("button", { name: /Open pull requests/ }));
+      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
+      hover("octo/widgets#42");
+      const card = document.querySelector("[data-tab-card]");
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain("@hubot");
+    });
+
+    it("the row's accessible name names the login; the popover tag is the mark and dot only", async () => {
+      setUp();
+      render(<SessionsMenu variant="capsule" />);
+      fireEvent.click(screen.getByRole("button", { name: /Open pull requests/ }));
+      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
+      expect(screen.getByRole("button", { name: /^octo\/widgets#42.*as @hubot/ })).toBeDefined();
+      const tag = document.querySelector(
+        '[data-session-key="octo/widgets#42"] [data-identity-tag]',
+      );
+      expect(tag?.textContent).toBe("");
+    });
+
+    it("band: the tag shows the login", async () => {
+      setUp();
+      render(<SessionList />);
+      await waitFor(() => expect(tagsOf("octo/widgets#42")).toEqual(["u-hub"]));
+      const tag = document.querySelector(
+        '[data-session-key="octo/widgets#42"] [data-identity-tag]',
+      );
+      expect(tag?.textContent).toBe("hubot");
+    });
+
+    it("one identity (auth without you): no slot, no tag", () => {
+      setUp();
+      queryClient.setQueryData(authKey(), makeAuth({ identities: identities.slice(0, 1) }));
+      render(<SessionList />);
+      expect(document.querySelector("[data-session-identity]")).toBeNull();
+      expect(document.querySelector("[data-identity-tag]")).toBeNull();
     });
   });
 });

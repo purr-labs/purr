@@ -142,6 +142,413 @@ const CHIP_FORGET = [
   ["shot", "chip-forget"],
 ];
 
+// --- PR 5b: two identities on the Browse landing -------------------------------------
+const TWO_IDENTITIES = {
+  identities: [OCTOCAT, HUBOT],
+  tabActing: { [PR]: OCTOCAT.userId, [PR_77]: HUBOT.userId },
+  restoredTabs: [42, 77],
+  dismissedHints: NO_CHIP_HINT,
+};
+const BROWSE_ROWS = [
+  ["click", 'button[aria-label="Browse"]'],
+  ["assertOpen", "[data-browse-row]"],
+  ["assertOpen", "[data-identity-filter]"],
+];
+const toggleOf = (userId, status) =>
+  `[data-identity-filter] [data-identity-user=${userId}]${status ? `[data-status=${status}]` : ""}`;
+// Load @hubot from its attached button; the toggle turns ok once its rows arrive.
+const LOAD_HUBOT = [
+  ["click", "[data-identity-load=U_hubot]"],
+  ["assertOpen", toggleOf("U_hubot", "ok")],
+  ["wait", 400],
+];
+const REFRESH = ["click", 'button[aria-label="Refresh"]'];
+// Rows: 101 octocat only, 102 both, 103 hubot only.
+const LANDING_PRS = {
+  101: { title: "Cache the widget purr" },
+  102: { title: "Purr in the background" },
+  103: { title: "Teach hubot to purr" },
+};
+const LANDING_BROWSE = { octocat: [101, 102], hubot: [102, 103] };
+
+function landingIdentityScenarios() {
+  const base = { themes: ["github-light", "github-dark"], variants: IDENTITY_VARIANTS };
+  return [
+    {
+      // Rows for octocat only, hubot only and both; the Open sessions band has a tab
+      // bound to each; the Identity row narrows the list to hubot and back; the All
+      // involvement filter reads one identity (the row is disabled, no As column).
+      name: "landing-identities",
+      ...base,
+      fixture: { ...TWO_IDENTITIES, extraPrs: LANDING_PRS, browse: LANDING_BROWSE },
+      steps: [
+        ...BROWSE_ROWS,
+        ...LOAD_HUBOT,
+        ["assertOpen", "[data-identity-tags]"],
+        ["park"],
+        ["shot", "all"],
+        ["hover", toggleOf("U_octocat")],
+        ["wait", 450],
+        ["shot", "toggle-tip"],
+        ["click", toggleOf("U_hubot")],
+        ["assertOpen", toggleOf("U_octocat", "unselected")],
+        ["park"],
+        ["shot", "hubot-only"],
+        ["click", "[data-identity-filter] button:text(All identities)"],
+        ["assertOpen", toggleOf("U_octocat", "ok")],
+        ["click", "button:text(All)"],
+        ["wait", 600],
+        ["park"],
+        ["shot", "ok-all"],
+      ],
+    },
+    {
+      // hubot is stored but not live: its toggle is quiet with Load joined to it.
+      name: "landing-identity-not-live",
+      ...base,
+      fixture: { ...TWO_IDENTITIES, extraPrs: LANDING_PRS, browse: LANDING_BROWSE },
+      steps: [
+        ...BROWSE_ROWS,
+        ["park"],
+        ["shot", "not-live"],
+        ["hover", toggleOf("U_hubot")],
+        ["wait", 450],
+        ["shot", "not-live-tip"],
+      ],
+    },
+    {
+      // The hubot-only filter persisted from an earlier run while hubot is not live: the
+      // table area is the prompt, the toggle stays pressed (M8).
+      name: "landing-identity-prompt",
+      ...base,
+      fixture: {
+        ...TWO_IDENTITIES,
+        browseIdentities: [HUBOT.userId],
+        extraPrs: LANDING_PRS,
+        browse: LANDING_BROWSE,
+      },
+      steps: [
+        ["click", 'button[aria-label="Browse"]'],
+        ["assertOpen", "[data-identity-prompt]"],
+        ["park"],
+        ["shot", "prompt"],
+        ["click", "[data-identity-prompt] button:text(Load)"],
+        ["assertOpen", toggleOf("U_hubot", "ok")],
+        ["assertOpen", "[data-browse-row]"],
+        ["park"],
+        ["shot", "after-load"],
+      ],
+    },
+    {
+      // hubot's search takes longer than the fan-out grace: octocat's rows show, hubot's
+      // toggle says loading, then its rows join without a click.
+      name: "landing-identity-loading",
+      ...base,
+      variants: IDENTITY_STATE_VARIANTS,
+      fixture: { ...TWO_IDENTITIES, extraPrs: LANDING_PRS, browse: LANDING_BROWSE },
+      steps: [
+        ...BROWSE_ROWS,
+        ["fakeState", { browseDelayMs: { hubot: 30000 } }],
+        ["click", "[data-identity-load=U_hubot]"],
+        ["assertOpen", toggleOf("U_hubot", "loading")],
+        ["park"],
+        ["shotNoSettle", "loading"],
+        ["hover", toggleOf("U_hubot")],
+        ["wait", 450],
+        ["shotNoSettle", "loading-tip"],
+        ["wait", 30000],
+        ["assertOpen", toggleOf("U_hubot", "ok")],
+        ["park"],
+        ["shot", "loaded"],
+      ],
+    },
+    {
+      // hubot refused after an ok load (purr's own reserve): the list keeps hubot's last
+      // good rows and its toggle is marked.
+      name: "landing-identity-budget",
+      ...base,
+      variants: IDENTITY_STATE_VARIANTS,
+      fixture: { ...TWO_IDENTITIES, extraPrs: LANDING_PRS, browse: LANDING_BROWSE },
+      steps: [
+        ...BROWSE_ROWS,
+        // GitHub's answer to this Load leaves hubot almost no budget; purr's own reserve then
+        // refuses its next search. The list is cached for a minute, so the next search is
+        // after that.
+        ["fakeState", { browseRefuse: { hubot: "budget" } }],
+        ...LOAD_HUBOT,
+        ["park"],
+        ["shot", "paused"],
+        ["wait", 62000],
+        REFRESH,
+        ["assertOpen", toggleOf("U_hubot", "budget")],
+        ["park"],
+        ["shot", "budget"],
+        ["hover", toggleOf("U_hubot")],
+        ["wait", 450],
+        ["shot", "budget-tip"],
+      ],
+    },
+    {
+      // A 39-character login in the toggle, the As tags and the band.
+      name: "landing-identity-long",
+      ...base,
+      fixture: {
+        identities: [OCTOCAT, LONG],
+        tabActing: { [PR]: OCTOCAT.userId, [PR_77]: LONG.userId },
+        restoredTabs: [42, 77],
+        dismissedHints: NO_CHIP_HINT,
+        extraPrs: LANDING_PRS,
+        browse: { octocat: [101, 102], [LONG.login]: [102, 103] },
+      },
+      steps: [
+        ...BROWSE_ROWS,
+        ["click", `[data-identity-load=${LONG.userId}]`],
+        ["assertOpen", toggleOf(LONG.userId, "ok")],
+        ["wait", 400],
+        ["park"],
+        ["shot", "long"],
+      ],
+    },
+    {
+      // Three stored identities, mona signed in through the app whose keychain refuses:
+      // Load fails, the toggle is signed out with Try again joined to it.
+      name: "landing-identity-signed-out",
+      ...base,
+      variants: IDENTITY_STATE_VARIANTS,
+      fixture: {
+        ...TWO_IDENTITIES,
+        appIdentity: MONA,
+        keychain: "refuse",
+        extraPrs: LANDING_PRS,
+        browse: LANDING_BROWSE,
+      },
+      steps: [
+        ...BROWSE_ROWS,
+        ["click", `[data-identity-load=${MONA.userId}]`],
+        ["assertOpen", toggleOf(MONA.userId, "signed-out")],
+        ["wait", 400],
+        ["park"],
+        ["shot", "try-again"],
+      ],
+    },
+    {
+      // Three stored, one with no sign-in at all: Settings is joined to its toggle.
+      name: "landing-identity-signed-out-settings",
+      ...base,
+      variants: IDENTITY_STATE_VARIANTS,
+      fixture: {
+        ...TWO_IDENTITIES,
+        identities: [OCTOCAT, HUBOT, { ...MONA, signedIn: false }],
+        extraPrs: LANDING_PRS,
+        browse: LANDING_BROWSE,
+      },
+      steps: [
+        ...BROWSE_ROWS,
+        // Load finds no sign-in for mona at all.
+        ["click", `[data-identity-load=${MONA.userId}]`],
+        ["assertOpen", toggleOf(MONA.userId, "signed-out")],
+        ["wait", 400],
+        ["park"],
+        ["shot", "settings"],
+      ],
+    },
+    {
+      // The Sessions popover at its narrow width (a window of 1000 px) with a long repository
+      // name and a custom tab group: the tabs' identity marks beside the titles.
+      name: "sessions-menu-identities",
+      themes: ["github-light", "github-dark"],
+      variants: [
+        variant("purr-light", "light", { width: 1000 }),
+        variant("purr-dark", "dark", { width: 1000 }),
+        variant("purr-light", "light"),
+        variant("purr-dark", "dark", { colorVision: "colorblind", width: 1000 }),
+      ],
+      fixture: {
+        ...TWO_IDENTITIES,
+        repoName: LONG_REPO_NAME,
+        tabActing: {
+          [`${LONG_OWNER}/${LONG_REPO}#42`]: OCTOCAT.userId,
+          [`${LONG_OWNER}/${LONG_REPO}#77`]: HUBOT.userId,
+        },
+        tabGroups: [
+          {
+            id: "g-review",
+            name: "Review batch",
+            color: "teal",
+            keys: [`${LONG_OWNER}/${LONG_REPO}#42`, `${LONG_OWNER}/${LONG_REPO}#77`],
+          },
+        ],
+      },
+      steps: [
+        ["key", "t"],
+        ["assertOpen", "[data-session-key]"],
+        ["park"],
+        ["shot", "open"],
+        ["hover", "[data-session-key]"],
+        ["wait", 450],
+        ["shot", "row-tip"],
+      ],
+    },
+  ];
+}
+
+// --- PR 5b browser proofs: what the fake GitHub's request log (`requests.log`) shows ---
+// Four PRs, newest first by `updatedAt`: 103, 102, 104, 101. octocat's list holds 102 and 104;
+// hubot's holds all four; the fake serves two rows a page. On the first page 103 is hubot's
+// alone and complete (octocat's list is read past it), 102 is in both, and 104 shows octocat's
+// tag only while hubot's list continues past it. 101 exists only on hubot's second page, as a
+// one-tag row that octocat's exhausted list cannot contradict: it would carry `via` (and open
+// as hubot with no routing read) if Load-more rows were not left to routing.
+const PROOF_PRS = {
+  101: { title: "Proof one", updatedAt: "2026-09-01T00:00:00Z" },
+  102: { title: "Proof two", updatedAt: "2026-09-03T00:00:00Z" },
+  103: { title: "Proof three", updatedAt: "2026-09-04T00:00:00Z" },
+  104: { title: "Proof four", updatedAt: "2026-09-02T00:00:00Z" },
+};
+const PROOF_FIXTURE = {
+  ...TWO_IDENTITIES,
+  extraPrs: PROOF_PRS,
+  pullRefs: [101, 102, 103, 104],
+  browse: { octocat: [102, 104], hubot: [103, 102, 104, 101] },
+  browsePageSize: 2,
+  // Only hubot is a requested reviewer, so involvement picks hubot where it decides.
+  routing: { involved: ["hubot"] },
+};
+const ROUTING = { prefix: "routing:", unordered: true };
+const openRow = (title) => ["click", `[data-browse-row] *:text(${title})`];
+const BACK_TO_BROWSE = [
+  ["click", 'button[aria-label="Browse"]'],
+  ["assertOpen", "[data-browse-row]"],
+];
+const chipIs = (login) => [
+  "eval",
+  `(() => {
+    const chip = document.querySelector("[data-identity-login]")?.textContent ?? null;
+    if (chip !== ${JSON.stringify(login)}) throw new Error("the tab opened as " + chip);
+    return chip;
+  })()`,
+];
+// Routing reads the PR once, as the first identity it considers (octocat, the default);
+// a row that carries its identity opens with no routing read at all.
+const assertRouted = (number, reads) => [
+  "assertLog",
+  "requests.log",
+  reads ? [`routing:octocat:${number}`] : [],
+  ROUTING,
+];
+
+function identityProofScenarios() {
+  return [
+    {
+      name: "identity-proof-routing",
+      themes: ["github-light"],
+      fixture: PROOF_FIXTURE,
+      steps: [
+        ...BROWSE_ROWS,
+        ...LOAD_HUBOT,
+        ["assertOpen", toggleOf("U_octocat", "ok")],
+        // A complete one-tag row (103, hubot's) opens as hubot with no routing read and no notice.
+        ["resetLog", "requests.log"],
+        openRow("Proof three"),
+        ["assertOpen", "[data-identity-chip]"],
+        chipIs("hubot"),
+        ["wait", 800],
+        ["assertClosed", NOTICE],
+        assertRouted(103, false),
+        ...BACK_TO_BROWSE,
+        // A complete two-tag row (102) is routed by involvement: one routing read.
+        ["resetLog", "requests.log"],
+        openRow("Proof two"),
+        ["assertOpen", "[data-identity-chip]"],
+        ["wait", 800],
+        chipIs("hubot"),
+        assertRouted(102, true),
+        ...BACK_TO_BROWSE,
+        // An incomplete one-tag row (104: octocat's tag, hubot's list goes deeper) is routed
+        // by involvement too.
+        ["resetLog", "requests.log"],
+        openRow("Proof four"),
+        ["assertOpen", "[data-identity-chip]"],
+        ["wait", 800],
+        chipIs("hubot"),
+        assertRouted(104, true),
+        ...BACK_TO_BROWSE,
+        // A row that arrives only on a Load more page (101, hubot's second page) is routed by involvement.
+        ["click", "button:text(load more)"],
+        ["assertOpen", "[data-browse-row] *:text(Proof one)"],
+        ["resetLog", "requests.log"],
+        openRow("Proof one"),
+        ["assertOpen", "[data-identity-chip]"],
+        ["wait", 800],
+        chipIs("hubot"),
+        assertRouted(101, true),
+      ],
+    },
+    {
+      // hubot is refused (purr's reserve) after an ok load: octocat's list refreshes, hubot
+      // is not asked, and its last good rows stay.
+      name: "identity-proof-refused",
+      themes: ["github-light"],
+      fixture: PROOF_FIXTURE,
+      steps: [
+        ...BROWSE_ROWS,
+        ["fakeState", { browseRefuse: { hubot: "budget" } }],
+        ...LOAD_HUBOT,
+        ["assertOpen", "[data-browse-row] *:text(Proof three)"],
+        ["wait", 62000],
+        ["resetLog", "requests.log"],
+        REFRESH,
+        ["assertOpen", toggleOf("U_hubot", "budget")],
+        ["wait", 500],
+        ["assertLog", "requests.log", ["search:octocat"]],
+        ["assertOpen", "[data-browse-row] *:text(Proof three)"],
+        ["assertOpen", "[data-browse-row] *:text(Proof two)"],
+      ],
+    },
+    {
+      // hubot is a stored identity signed in through the app, not live: Load reads its
+      // credential once, the rows appear with no reload, and the next search after the
+      // hubot-only filter is one search, as hubot.
+      name: "identity-proof-load",
+      themes: ["github-light"],
+      fixture: {
+        ...PROOF_FIXTURE,
+        identities: [OCTOCAT],
+        appIdentity: HUBOT,
+        tabActing: { [PR]: OCTOCAT.userId },
+        restoredTabs: [42],
+      },
+      steps: [
+        ...BROWSE_ROWS,
+        ["eval", "window.__noReload = true"],
+        ["assertLog", "keychain-reads.log", []],
+        ["click", "[data-identity-load=U_hubot]"],
+        ["assertOpen", toggleOf("U_hubot", "ok")],
+        ["assertOpen", "[data-browse-row] *:text(Proof three)"],
+        [
+          "eval",
+          `(() => {
+            if (window.__noReload !== true) throw new Error("the window reloaded");
+            return true;
+          })()`,
+        ],
+        ["assertLog", "keychain-reads.log", [`github.com:${HUBOT.userId}`]],
+        // The hubot-only filter: octocat is not asked at all. The list is cached for a minute,
+        // so the next search (the automatic refresh, or Refresh) comes after that: exactly one
+        // search in the window, as hubot.
+        ["click", toggleOf("U_hubot")],
+        ["assertOpen", toggleOf("U_octocat", "unselected")],
+        ["wait", 1500],
+        ["resetLog", "requests.log"],
+        ["wait", 65000],
+        REFRESH,
+        ["wait", 1500],
+        ["assertLog", "requests.log", ["search:hubot"]],
+      ],
+    },
+  ];
+}
+
 export const scenarios = [
   {
     name: "help",
@@ -240,6 +647,11 @@ export const scenarios = [
       ["shot", "waiting-off"],
     ],
   },
+  // Two identities on the Browse landing (PR 5b). The fake answers each login's `@me`
+  // searches from the fixture's `browse`; hubot is a stored identity that is not live
+  // until Load reads its saved sign-in (as a tab bound to it would).
+  ...landingIdentityScenarios(),
+  ...identityProofScenarios(),
   {
     name: "hovercard-plus-tooltip",
     themes: ["github-light", "github-dark"],

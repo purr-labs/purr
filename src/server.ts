@@ -221,7 +221,9 @@ import {
   parseFilterParam,
   parseSortParam,
   parseStateParam,
+  type PrBrowser,
 } from "./browse.ts";
+import { createMergedBrowser } from "./browseMerged.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import * as diffSearch from "./diffSearch.ts";
@@ -341,7 +343,6 @@ import type {
   PresenceBody,
   PrActivityPayload,
   PrIdentitiesPayload,
-  PrInvolvement,
   PrChecksPayload,
   PrInfo,
   PrStatusPayload,
@@ -3697,10 +3698,26 @@ const namedIdentityOf = (req: IncomingMessage): SessionIdentity | undefined => {
   return userId ? { userId } : undefined;
 };
 
-/** The row identity on `GET …/acting?via=…`, when header-safe; ignored otherwise. */
-const routeViaOf = (url: URL): string | undefined => {
-  const raw = url.searchParams.get("via");
-  return raw !== null && isHeaderSafeId(raw) ? raw : undefined;
+/**
+ * The browse list's identity filter (`?identities=a,b`, or repeated): header-safe ids, deduped,
+ * at most 8. The merged browser drops any that is not an acting candidate.
+ */
+const browseIdentitiesOf = (url: URL): string[] | undefined => {
+  const ids = url.searchParams
+    .getAll("identities")
+    .flatMap((value) => value.split(","))
+    .filter((value) => isHeaderSafeId(value));
+  return ids.length === 0 ? undefined : [...new Set(ids)].slice(0, 8);
+};
+
+/**
+ * Every header-safe `via` param on `GET …/acting`, deduped; undefined when none. Not capped
+ * here: routing keeps only the entries that are candidates (a bounded set), so a flood of
+ * unknown ids cannot push a real one out.
+ */
+const routeViaOf = (url: URL): readonly string[] | undefined => {
+  const ids = url.searchParams.getAll("via").filter((value) => isHeaderSafeId(value));
+  return ids.length === 0 ? undefined : [...new Set(ids)];
 };
 
 /** The user an account serves while not signed out; null while it is signed out. */
@@ -6359,6 +6376,32 @@ export const startServer = async ({
     scope: serverDisposerScope,
     remote: (request) => unadmittedRootGithub.searchPrs(request),
     budget: unadmittedRootGithub.budget,
+  });
+
+  /**
+   * Each identity's own dashboard fetcher for the merged list: the default's is `browsePrs`;
+   * a pinned one's is built over its own client, budget, account and scope (spec §11: each
+   * identity's reads go through its own budget gate and caches).
+   */
+  const browserOf = createWeakOwnerMemo((ctx: IdentityContext): PrBrowser =>
+    ctx.kind === "default"
+      ? browsePrs
+      : createPrBrowser({
+          github: ctx.github,
+          account: ctx.account,
+          scope: ctx.scope,
+          remote: (request) => ctx.github.searchPrs(request),
+          budget: ctx.github.budget,
+        }),
+  );
+
+  /** The browse list across every live identity, while two or more can act (src/browseMerged.ts). */
+  const mergedBrowse = createMergedBrowser({
+    stored: () => account.identities(),
+    candidates: () => actingCandidates(identities),
+    liveFor: (userId) => identities.liveFor({ userId }),
+    loaded: (ctx) => identities.loaded(ctx),
+    browserOf,
   });
 
   // The tab strip's boot batch (`GET /api/prs/identity`): ONE gh call for every
@@ -9218,25 +9261,6 @@ export const startServer = async ({
   /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
   const authAnswer = (): AuthPayload => withYou(withNeedsAuthorising(authAnswerOfAccounts()));
 
-  /**
-   * What identity a browse page's rows belong to (spec §8.1 step 3): the default's `userId`
-   * when `filter !== "all"` and another stored identity can act now; `null` on the All page
-   * when another can act; `undefined` (omitted on the wire, like `PrActingPayload.remembered`)
-   * when fewer than two identities can act, so single-identity responses stay unchanged.
-   */
-  const browseAsOf = (filter: PrInvolvement): string | null | undefined => {
-    const candidates = actingCandidates(identities);
-    const defaultUserId = identities.defaultIdentity()?.userId ?? null;
-    if (
-      defaultUserId === null ||
-      !candidates.some((i) => i.userId === defaultUserId) ||
-      !candidates.some((i) => i.userId !== defaultUserId)
-    ) {
-      return undefined;
-    }
-    return filter === "all" ? null : defaultUserId;
-  };
-
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": async (): Promise<BootPayload> => {
       const p = startPendingResolution();
@@ -9465,6 +9489,33 @@ export const startServer = async ({
     },
 
     /**
+     * "Load" on a not-live identity in the browse list's identity filter (spec §11): builds that
+     * identity's context, reading its credential, and waits for its first load. An explicit
+     * click, like "Check again"; the list never builds one. Answers the auth payload, whose
+     * `identities` entry says why when the identity settled signed out. Only while two or more
+     * identities can act; otherwise there is nothing to load.
+     */
+    "POST /api/auth/identities/load": async (_url, body, _signal, req): Promise<AuthPayload> => {
+      if (!multiIdentity()) throw new NotFound("no identity to load");
+      rejectStaleRevision(account, req);
+      const { userId } = asUserIdBody(body);
+      if (!account.identities().some((i) => i.userId === userId)) {
+        throw authRouteError(new AccountChangedError("That identity is no longer stored"));
+      }
+      let ctx: IdentityContext;
+      try {
+        ctx = identities.contextFor({ userId });
+      } catch (error) {
+        if (error instanceof UnknownIdentityError) {
+          throw authRouteError(new AccountChangedError("That identity is no longer stored"));
+        }
+        throw error;
+      }
+      await ctx.account.ready;
+      return authAnswer();
+    },
+
+    /**
      * "Keep" on the source notice (spec §13): any stored identity, no new generation. A
      * non-active identity's pinned account reads the flag from settings; `confirmed()` is how
      * an account sees a confirmation made elsewhere, so its waiting writes (an outbox replay)
@@ -9632,11 +9683,14 @@ export const startServer = async ({
      * caller typed past it releases its latest-wins slot instead of spawning a
      * wasted `gh` call; first-page fetches run through `browsePrs`'s
      * single-flight cache so the next caller for the same key gets the warm
-     * answer.
+     * answer. With two or more identities that can act, an involvement filter
+     * reads every live identity's list (`mergedBrowse`): the signal reaches
+     * each identity's own browser the same way, and each first page goes
+     * through that identity's own cache.
      */
     "GET /api/prs/browse": async (url, _body, signal): Promise<BrowsePayload> => {
       const filter = parseFilterParam(url.searchParams.get("filter"));
-      const { rows, total, cursor, remote } = await browsePrs({
+      const request = {
         scope: parseScopeParam(url.searchParams.get("scope")),
         filter,
         state: parseStateParam(url.searchParams.get("state")),
@@ -9647,17 +9701,28 @@ export const startServer = async ({
         after: url.searchParams.get("after") ?? undefined,
         recentlyClosed: url.searchParams.get("recentlyClosed") === "1",
         unresolvedThreads: filter === "author" && url.searchParams.get("unresolved") === "1",
-      });
-      const viewer = await viewerLogin();
-      const browseAs = browseAsOf(filter);
-      return {
-        rows,
-        total,
-        cursor,
-        viewer,
-        remote,
-        ...(browseAs === undefined ? {} : { as: browseAs }),
       };
+      // Two or more identities that can act, on an involvement filter: every live identity's
+      // list, merged. No page-level `as`: each row says whose list brought it.
+      if (multiIdentity() && filter !== "all") {
+        const merged = await mergedBrowse({
+          ...request,
+          identities: browseIdentitiesOf(url),
+        });
+        const viewer = await viewerLogin();
+        return {
+          rows: merged.rows,
+          total: merged.total,
+          ...(merged.totalExact === false ? { totalExact: false } : {}),
+          ...(merged.cursor === undefined ? {} : { cursor: merged.cursor }),
+          viewer,
+          remote: merged.remote,
+          sources: merged.sources,
+        };
+      }
+      const { rows, total, cursor, remote } = await browsePrs(request);
+      const viewer = await viewerLogin();
+      return { rows, total, cursor, viewer, remote };
     },
 
     /**

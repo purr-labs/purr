@@ -58,6 +58,15 @@ export const chipRecipe = cva({
         fontSize: "small",
       },
     },
+    // A pill in a row that must not grow: it may shrink below its content (its text child
+    // truncates) and clips what does not fit.
+    truncate: {
+      false: {},
+      true: {
+        minWidth: "[0]",
+        overflow: "hidden",
+      },
+    },
     // The pill of a control that wraps it (a menu trigger): it steps onto
     // `control.hover` with full ink on hover, and while its menu is open.
     interactive: {
@@ -78,6 +87,7 @@ export const chipRecipe = cva({
     tone: "default",
     size: "sm",
     mono: false,
+    truncate: false,
     interactive: false,
   },
 });
@@ -112,6 +122,8 @@ export interface ChipProps extends Omit<HTMLAttributes<HTMLSpanElement>, "classN
   mono?: boolean;
   /** The pill inside a control (a menu trigger): hover and open states. */
   interactive?: boolean;
+  /** Let the pill shrink below its content, for a text child that truncates. */
+  truncate?: boolean;
   onRemove?: () => void;
   children?: ReactNode;
 }
@@ -121,6 +133,7 @@ export function Chip({
   size = "sm",
   mono = false,
   interactive = false,
+  truncate = false,
   onRemove,
   children,
   ...rest
@@ -129,7 +142,7 @@ export function Chip({
     <span
       data-tone={tone}
       data-size={size}
-      className={chipRecipe({ tone, size, mono, interactive })}
+      className={chipRecipe({ tone, size, mono, truncate, interactive })}
       {...rest}
     >
       {children}

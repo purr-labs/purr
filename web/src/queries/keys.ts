@@ -90,6 +90,8 @@ export interface BrowseParams {
   unresolvedThreads: boolean;
   /** Selected author logins (OR). */
   authors?: readonly string[];
+  /** Selected identity ids (the multi-identity filter); absent means every identity. */
+  identities?: readonly string[];
   /** Typed search text for `first: 25` remote search. */
   q?: string;
 }
@@ -1572,6 +1574,7 @@ export const browseKey = (params: BrowseParams) =>
     params.recentlyClosed,
     params.unresolvedThreads,
     ...(params.authors?.length ? [params.authors.join(",")] : []),
+    ...(params.identities?.length ? [`identities:${params.identities.join(",")}`] : []),
     ...(params.q !== undefined && params.q !== "" ? [`q:${params.q}`] : []),
   ] as const);
 export const browsePrefix = ["global", "browse"] as const;

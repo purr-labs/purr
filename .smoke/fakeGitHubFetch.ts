@@ -380,6 +380,7 @@ const viewerOf = (
 export const createFakeFetch = (dir: string): typeof fetch => {
   const statePath = path.join(dir, "state.json");
   const logPath = path.join(dir, "gh.log");
+  const requestsPath = path.join(dir, "requests.log");
   const mergesPath = path.join(dir, "merges.jsonl");
 
   const readState = (): Record<string, any> => {
@@ -570,6 +571,9 @@ export const createFakeFetch = (dir: string): typeof fetch => {
       const permissionOf = (login: string): string =>
         (routing.writers ?? []).includes(login) ? "WRITE" : "READ";
       if (query.includes("PurrPullRequestRouting")) {
+        try {
+          fs.appendFileSync(requestsPath, `routing:${viewer.login}:${variables.number}\n`);
+        } catch {}
         if ((routing.failing ?? []).includes(viewer.login)) {
           return jsonResponse({
             data: null,
@@ -884,24 +888,85 @@ export const createFakeFetch = (dir: string): typeof fetch => {
       // Scenario search fixture: returns smoke PRs (42 and extra PRs 101-108) for
       // repo:octo/smoke is:pr queries (used by PrBrowser in the memory-tabs perf scenario),
       // and for the default token's `@me` involvement queries (the Browse landing).
+      // A fixture `browse` ({ [login]: number[] }) instead answers every `@me`
+      // query per viewer with that login's PR numbers (none for a login it does
+      // not name), so two identities hold different lists: `browseDelayMs` and
+      // `browseRefuse` ("budget" | "rate-limited") act per login, `browsePageSize`
+      // caps a page (the rest follow by cursor). Each such search is logged as
+      // `search:<login>[ after=<cursor>]` in `requests.log`. Without `browse` the
+      // answer is exactly the default one, and a query without `@me` never reads it.
+      const browseByLogin: Record<string, number[]> | undefined = st.browse;
+      const perViewer =
+        browseByLogin !== undefined &&
+        typeof variables.q === "string" &&
+        variables.q.includes("@me");
       if (
         query.includes("search(") &&
         query.includes("type:ISSUE") &&
         typeof variables.q === "string" &&
         variables.q.includes("is:pr") &&
         (variables.q.includes("repo:octo/smoke") ||
+          perViewer ||
           (viewer.login === "octocat" && variables.q.includes("@me")))
       ) {
-        const prNums = [42, ...Object.keys(st.extraPrs ?? {}).map(Number)];
-        const nodes = prNums.map((prNum) => {
+        let owned: number[] | null = null;
+        let rateRemaining = 4999;
+        if (perViewer) {
+          const after = typeof variables.after === "string" ? variables.after : null;
+          try {
+            fs.appendFileSync(
+              requestsPath,
+              `search:${viewer.login}${after === null ? "" : ` after=${after}`}\n`,
+            );
+          } catch {}
+          const delayMs = st.browseDelayMs?.[viewer.login];
+          if (typeof delayMs === "number" && delayMs > 0) await sleep(delayMs);
+          const refuse = st.browseRefuse?.[viewer.login];
+          if (refuse === "rate-limited") {
+            return new Response(
+              JSON.stringify({ message: "API rate limit exceeded for user ID 1." }),
+              {
+                status: 403,
+                headers: {
+                  "content-type": "application/json",
+                  "x-ratelimit-remaining": "0",
+                  "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+                },
+              },
+            );
+          }
+          // purr's own reserve refuses the next search once an answer reports this little left.
+          if (refuse === "budget") rateRemaining = 3;
+          // Newest first, as the default search sorts (`updatedAt` of an extra PR, else the shared one).
+          const updatedOf = (n: number): string =>
+            st.extraPrs?.[n]?.updatedAt ?? "2026-09-01T00:00:00Z";
+          owned = (browseByLogin?.[viewer.login] ?? []).toSorted(
+            (a, b) => updatedOf(b).localeCompare(updatedOf(a)) || b - a,
+          );
+        }
+        const prNums = owned ?? [42, ...Object.keys(st.extraPrs ?? {}).map(Number)];
+        const pageSize: number =
+          perViewer && st.browsePageSize > 0 ? st.browsePageSize : prNums.length;
+        const offset =
+          perViewer && typeof variables.after === "string" && variables.after.startsWith("o:")
+            ? Number(variables.after.slice(2))
+            : 0;
+        const pageNums = prNums.slice(offset, offset + pageSize);
+        const hasNext = offset + pageSize < prNums.length;
+        const nodes = pageNums.map((prNum) => {
           const prInfo = st.extraPrs?.[prNum];
+          const authorLogin =
+            browseByLogin === undefined
+              ? "octocat"
+              : (Object.entries(browseByLogin).find(([, nums]) => nums.includes(prNum))?.[0] ??
+                "octocat");
           return {
             __typename: "PullRequest",
             number: prNum,
             title: prInfo?.title ?? (prNum === 42 ? "Rework the engine" : `PR ${prNum}`),
             isDraft: false,
             createdAt: "2026-09-01T00:00:00Z",
-            updatedAt: "2026-09-01T00:00:00Z",
+            updatedAt: prInfo?.updatedAt ?? "2026-09-01T00:00:00Z",
             headRefName: prNum === 42 ? "widget-purr" : `widget-purr-${prNum}`,
             baseRefName: "main",
             reviewDecision: null,
@@ -911,7 +976,7 @@ export const createFakeFetch = (dir: string): typeof fetch => {
             closedAt: null,
             mergedAt: null,
             mergedBy: null,
-            author: { login: "octocat", avatarUrl: "" },
+            author: { login: authorLogin, avatarUrl: "" },
             repository: { nameWithOwner: "octo/smoke" },
             comments: { totalCount: 0 },
             labels: { nodes: [] },
@@ -934,11 +999,14 @@ export const createFakeFetch = (dir: string): typeof fetch => {
         return jsonResponse({
           data: {
             search: {
-              issueCount: nodes.length,
-              pageInfo: { hasNextPage: false, endCursor: null },
+              issueCount: prNums.length,
+              pageInfo: {
+                hasNextPage: hasNext,
+                endCursor: hasNext ? `o:${offset + pageSize}` : null,
+              },
               nodes,
             },
-            rateLimit: { cost: 1, remaining: 4999, resetAt: "2026-09-01T01:00:00Z" },
+            rateLimit: { cost: 1, remaining: rateRemaining, resetAt: "2026-09-01T01:00:00Z" },
           },
         });
       }

@@ -159,8 +159,8 @@ export interface RoutingInput {
   candidates: Candidates;
   /** A candidate's userId, else null. */
   remembered: string | null;
-  /** The inbox row's identity: a candidate's userId, else null. */
-  via: string | null;
+  /** The row's `via` entries that are candidates (spec §8.1 step 3); decides only when exactly one. */
+  via: readonly string[];
   reach: {
     /** Found the PR in this call, or a fresh persisted snapshot lists the repo. */
     visible: ReadonlySet<string>;
@@ -258,8 +258,8 @@ const settle = (input: RoutingInput): Decided | Tie => {
     userId === null ? undefined : candidates.find((c) => c.userId === userId);
   const remembered = named(input.remembered);
   if (remembered) return decidedAs(remembered, 2, null);
-  const via = named(input.via);
-  if (via) return decidedAs(via, 3, null);
+  const rowCandidates = input.via.flatMap((userId) => named(userId) ?? []);
+  if (rowCandidates.length === 1) return decidedAs(rowCandidates[0]!, 3, null);
 
   const observed = candidates.filter((c) => !reach.notVisible.has(c.userId));
   // A missing PR binds among those that can see the repo (the default whenever it can).
@@ -385,14 +385,14 @@ export interface Router {
    * than two candidates), before any file read or request, and also when the candidates could
    * not be read (an unexpected error): either way the caller binds as 4a. Null is no proof
    * that only one identity is stored.
-   * `via`: the inbox row's identity. A row that carries two identities does not decide (spec
-   * §8.1 step 3), so the caller passes none for it.
+   * `via`: the row's identities. Those that are candidates count: exactly one decides (spec
+   * §8.1 step 3); two or more do not, and routing continues at step 4.
    * `exclude`: a removed or unusable identity being routed away from.
    * Never throws: an unexpected error is an `unchecked` decision.
    */
   route(
     ref: PrRefPayload,
-    input: { via?: string | null; exclude?: string },
+    input: { via?: readonly string[]; exclude?: string },
   ): Promise<RouteResult | null>;
 }
 
@@ -440,7 +440,7 @@ const outcomeOf = ({ userId, step, guess, notFound }: Decided): RouteOutcome => 
 const unread = (
   candidates: Candidates,
   remembered: string | null,
-  via: string | null,
+  via: readonly string[],
 ): RoutingInput => ({
   candidates,
   remembered,
@@ -848,21 +848,21 @@ export const createRouter = (deps: {
   };
 
   return {
-    async route(ref, { via = null, exclude }) {
+    async route(ref, { via = [], exclude }) {
       let candidates: Candidates | null = null;
-      let named: string | null = null;
+      let named: readonly string[] = [];
       try {
         const gathered = gather(exclude);
         if (gathered === null) return null;
         candidates = gathered.candidates;
         const isCandidate = (userId: string | null): userId is string =>
           userId !== null && gathered.candidates.some((c) => c.userId === userId);
-        named = isCandidate(via) ? via : null;
+        named = via.filter(isCandidate);
         const lookedUp = deps.choices().lookup(ref.owner, ref.repo)?.userId ?? null;
         const remembered = isCandidate(lookedUp) ? lookedUp : null;
         const base = unread(candidates, remembered, named);
         // Steps 2 and 3 decide with no request (and no reach read).
-        if (remembered !== null || named !== null) return resultOf(base);
+        if (remembered !== null || named.length === 1) return resultOf(base);
         return resultOf(await readAll(base, gathered, ref));
       } catch (error) {
         console.error("purr: routing failed; the PR opens as an unchecked guess:", error);

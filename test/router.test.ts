@@ -128,7 +128,7 @@ void test("with one candidate the router reads nothing", async (t) => {
   // A second stored identity that cannot act (signed out) is not a candidate.
   const pair = await setup(t, { others: [hubot] });
   await signOut(pair.gh, hubot);
-  assert.equal(await pair.router().route(ref, { via: hubot.userId }), null);
+  assert.equal(await pair.router().route(ref, { via: [hubot.userId] }), null);
   assert.deepEqual(routingReads(pair.gh), []);
   assert.deepEqual(permissionReads(pair.gh), []);
   assert.equal(pair.opened(), 0);
@@ -177,7 +177,7 @@ void test("a row identity decides with no request", async (t) => {
   // hubot has no live context: the winner is returned as is, for the binding to build.
   const s = await setup(t, { others: [hubot] });
 
-  const result = await s.router().route(ref, { via: hubot.userId });
+  const result = await s.router().route(ref, { via: [hubot.userId] });
 
   assert.deepEqual(outcomeOf(result), {
     userId: hubot.userId,
@@ -185,7 +185,7 @@ void test("a row identity decides with no request", async (t) => {
     guess: null,
     notFound: false,
   });
-  assert.equal(result?.input.via, hubot.userId);
+  assert.deepEqual(result?.input.via, [hubot.userId]);
   assert.deepEqual(routingReads(s.gh), []);
   assert.deepEqual(s.gh.identities.live(), [s.gh.identities.default], "no context built");
 });
@@ -535,7 +535,7 @@ void test("excluded identities are not candidates", async (t) => {
   trio.choices.remember("octo", "smoke", "repo", "U_octocat");
   answerRoutingAs(trio.gh, "hubot", { author: "author", requestedReviewers: ["mona"] });
 
-  const result = await trio.router().route(ref, { exclude: "U_octocat", via: "U_octocat" });
+  const result = await trio.router().route(ref, { exclude: "U_octocat", via: ["U_octocat"] });
 
   assert.deepEqual(routingReads(trio.gh), ["hubot"]);
   assert.deepEqual(
@@ -543,7 +543,7 @@ void test("excluded identities are not candidates", async (t) => {
     [hubot.userId, mona.userId],
   );
   assert.equal(result?.input.remembered, null);
-  assert.equal(result?.input.via, null);
+  assert.deepEqual(result?.input.via, []);
   assert.deepEqual(outcomeOf(result), {
     userId: mona.userId,
     step: 4,

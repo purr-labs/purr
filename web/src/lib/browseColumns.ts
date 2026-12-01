@@ -35,6 +35,7 @@ export type BrowseColumnId =
   | "number"
   | "title"
   | "author"
+  | "as"
   | "size"
   | "role"
   | "rev"
@@ -54,6 +55,7 @@ const COLUMNS: readonly BrowseColumn[] = [
   { id: "number" },
   { id: "title" },
   { id: "author" },
+  { id: "as" },
   { id: "size" },
   { id: "role" },
   { id: "rev" },
@@ -74,6 +76,9 @@ export interface BrowseColumnVisibility {
    * scroll. `.pr-browser-table-scroll` remains the fallback below the
    * table's `min-width`. */
   readonly compact: boolean;
+  /** The As column (which identities' lists brought the row): shown only while the answer is a
+   * merged one (it has `sources`). Absent reads as hidden, so one identity keeps today's columns. */
+  readonly as?: boolean;
 }
 
 /**
@@ -83,6 +88,7 @@ export interface BrowseColumnVisibility {
 export const browseColumns = (visible: BrowseColumnVisibility): readonly BrowseColumn[] =>
   COLUMNS.filter((column) => {
     if (column.id === "repo") return visible.repo;
+    if (column.id === "as") return visible.as === true;
     if (column.id === "author" || column.id === "created") return !visible.compact;
     return true;
   });

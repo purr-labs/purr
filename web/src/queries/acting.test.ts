@@ -1356,8 +1356,8 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
       routeSettled: true,
       tabActing: { "octo/purr#7": "u-home" },
     });
-    openPr(fixtureRef, undefined, "u-work");
-    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": "u-work" });
+    openPr(fixtureRef, undefined, ["u-work"]);
+    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": ["u-work"] });
 
     const calls = callServer(() =>
       json(acting({ userId: "u-home", login: "home", revision: "rev-home" }), "rev-home"),
@@ -1369,8 +1369,8 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
 
   it("via is sent only until the first acting answer", async () => {
     resetUi({ pr: null, tabs: [], routeSettled: true });
-    openPr(fixtureRef, undefined, "u-work+1=");
-    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": "u-work+1=" });
+    openPr(fixtureRef, undefined, ["u-work+1="]);
+    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": ["u-work+1="] });
     expect("tabRouteVia" in readSession()).toBe(false);
 
     let answer = guessed();
@@ -1398,14 +1398,14 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
     // Re-opening a tab that already has an acting answer cached (even an unanswered guess, where
     // `tabActing` is empty) skips setting `tabRouteVia`, so neither a re-read nor a fetch after
     // cache eviction sends `?via=`.
-    openPr(fixtureRef, undefined, "u-work");
-    openPrBackground(fixtureRef, undefined, "u-work");
+    openPr(fixtureRef, undefined, ["u-work"]);
+    openPrBackground(fixtureRef, undefined, ["u-work"]);
     expect(useUi.getState().tabRouteVia).toEqual({});
     queryClient.removeQueries({ queryKey: actingKey(fixtureRef) });
     calls.length = 0;
     await ensureActing(fixtureRef);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
-    openPr(fixtureRef, undefined, "u-work");
+    openPr(fixtureRef, undefined, ["u-work"]);
     expect(useUi.getState().tabRouteVia).toEqual({});
     calls.length = 0;
     answer = guessed({ notice: null });
@@ -1417,8 +1417,8 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
     // `closeTab` also clears `tabRouteVia` when a tab closes before any acting answer is adopted.
     queryClient.removeQueries({ queryKey: actingKey(fixtureRef) });
     resetUi({ pr: null, tabs: [], routeSettled: true });
-    openPr(fixtureRef, undefined, "u-work");
-    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": "u-work" });
+    openPr(fixtureRef, undefined, ["u-work"]);
+    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": ["u-work"] });
     closeTab(fixtureRef);
     expect(useUi.getState().tabRouteVia).toEqual({});
     openPr(fixtureRef);
@@ -1427,11 +1427,21 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
   });
 
+  it("a row with two identities sends both as repeated via params", async () => {
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], routeSettled: true });
+    openPr(fixtureRef, undefined, ["u-work", "u-home"]);
+    const calls = callServer((_method, path) =>
+      path.startsWith(`${PR}/acting`) ? json(guessed(), guessed().revision) : json({}),
+    );
+    await ensureActing(fixtureRef);
+    expect(calls.map((call) => call.path)).toEqual([`${PR}/acting?via=u-work&via=u-home`]);
+  });
+
   it("via survives a retried acting read", async () => {
     vi.useFakeTimers();
     try {
       resetUi({ pr: null, tabs: [], routeSettled: true });
-      openPr(fixtureRef, undefined, "u-work");
+      openPr(fixtureRef, undefined, ["u-work"]);
 
       let reachable = false;
       let discardedOnce = false;
@@ -1456,7 +1466,7 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
       expect(result.current).toBeUndefined();
       expect(paths.length).toBeGreaterThan(0);
       expect(paths.every((p) => p === `${PR}/acting?via=u-work`)).toBe(true);
-      expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": "u-work" });
+      expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": ["u-work"] });
 
       const callsDuringOutage = paths.length;
       reachable = true;

@@ -94,6 +94,12 @@ export interface PrBrowseOutcome {
   total: number;
   cursor?: string;
   remote: RemoteSearchState;
+  /**
+   * Ok answers only: when this answer's GitHub read started (the browser's clock, ms). A cached
+   * answer keeps its read's time, which is what the merged browse's coverage needs
+   * (`src/browseMerged.ts`). Server-only: the route never sends it.
+   */
+  readAt?: number;
 }
 
 /** What `createPrBrowser` asks its `remote` dependency for — `github.searchPrs`'s
@@ -185,6 +191,12 @@ const cacheKey = (request: PrBrowseRequest): string => {
     request.unresolvedThreads === true ? "unresolved" : "-",
     authors || "-",
   ].join("|");
+};
+
+/** The key a request's first page is cached under: a text search's also names its text. */
+export const browseFirstPageKey = (request: PrBrowseRequest): string => {
+  const trimmedQ = request.q?.trim() ?? "";
+  return trimmedQ === "" ? cacheKey(request) : `${cacheKey(request)}|${trimmedQ.toLowerCase()}`;
 };
 
 const withNextAttemptAt = (
@@ -308,6 +320,7 @@ export const createPrBrowser = ({
     const extra = extraList.length > 0 ? extraList : undefined;
     const trimmedQ = request.q?.trim();
     const isTextSearch = Boolean(trimmedQ);
+    const readAt = now();
     try {
       const { rows, total, cursor } = await remote({
         scope: request.scope,
@@ -330,6 +343,7 @@ export const createPrBrowser = ({
           total,
           cursor,
           remote: { status: "ok", remaining: remaining() },
+          readAt,
         },
       };
     } catch (error) {
@@ -413,7 +427,7 @@ export const createPrBrowser = ({
       if (!isRemoteSearchable(trimmedQ)) {
         return { rows: [], total: 0, remote: { status: "skipped", remaining: remaining() } };
       }
-      const textKey = `${cacheKey(request)}|${trimmedQ.toLowerCase()}`;
+      const textKey = browseFirstPageKey(request);
       const hit = textCache.peek(textKey);
       if (hit !== undefined) return withNextAttemptAt(hit);
       const val = await coalescedText(scopeKey, textKey, () => run(request), request.signal);

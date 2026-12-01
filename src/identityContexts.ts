@@ -184,6 +184,11 @@ export interface IdentityContexts {
   live(): readonly IdentityContext[];
   /** Whether `ctx` still serves: the default always does; a pinned one until its user is removed. */
   isLive(ctx: IdentityContext): boolean;
+  /**
+   * Whether `ctx`'s first load settled: the default always; a pinned one once its account's
+   * `ready` settled (until then it reads as signed out). Reads no credential.
+   */
+  loaded(ctx: IdentityContext): boolean;
   onCreated(listener: (ctx: IdentityContext) => void): () => void;
   onRetired(listener: (ctx: IdentityContext) => void): () => void;
 }
@@ -363,6 +368,9 @@ export const createIdentityContexts = (options: {
       retire(userId, ctx);
       return false;
     },
+    loaded(ctx: IdentityContext): boolean {
+      return ctx.kind === "default" || loaded.has(ctx);
+    },
     onCreated(listener: (ctx: IdentityContext) => void): () => void {
       createdListeners.add(listener);
       return () => createdListeners.delete(listener);
@@ -376,7 +384,7 @@ export const createIdentityContexts = (options: {
 
 /**
  * Stored identities that can act now (`not-signed-out`), in stored order, without reading a
- * credential. What routing (`gather`), the switch list (`choicesBesides`) and `browseAsOf`
+ * credential. What routing (`gather`) and the switch list (`choicesBesides`)
  * all start from.
  */
 export const actingCandidates = (contexts: IdentityContexts): StoredIdentity[] =>
@@ -459,7 +467,7 @@ export interface SessionBindings {
   resolve(
     ref: PrRefPayload,
     prefer?: SessionIdentity,
-    options?: { exact?: boolean; route?: { via?: string }; write?: "content" | "other" },
+    options?: { exact?: boolean; route?: { via?: readonly string[] }; write?: "content" | "other" },
   ): Promise<IdentityContext>;
   /** The context recorded at the PR's last resolution; null when none. Builds nothing. */
   servedBy(ref: PrRefPayload): IdentityContext | null;
@@ -827,7 +835,7 @@ export const createSessionBindings = (
    */
   const routeOf = async (
     ref: PrRefPayload,
-    input: { via?: string; exclude?: string },
+    input: { via?: readonly string[]; exclude?: string },
   ): Promise<RouteOutcome | null> => {
     const routed = (await deps?.router?.route(ref, input)) ?? null;
     if (routed === null) return null;
@@ -864,7 +872,10 @@ export const createSessionBindings = (
    * notice when there is a choice and no remembered choice landed meanwhile. False when routing
    * had nothing to choose; a binding that moved while routing ran is left as it is.
    */
-  const routeUnrouted = async (ref: PrRefPayload, input: { via?: string }): Promise<boolean> => {
+  const routeUnrouted = async (
+    ref: PrRefPayload,
+    input: { via?: readonly string[] },
+  ): Promise<boolean> => {
     const key = refKey(ref);
     const outcome = await routeOf(ref, input);
     if (outcome === null) return false;
@@ -887,7 +898,7 @@ export const createSessionBindings = (
   const resolveNow = async (
     ref: PrRefPayload,
     named: SessionIdentity | undefined,
-    route?: { via?: string },
+    route?: { via?: readonly string[] },
     write?: "content" | "other",
   ): Promise<IdentityContext> => {
     const key = refKey(ref);

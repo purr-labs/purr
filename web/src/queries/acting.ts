@@ -253,7 +253,7 @@ export const actingQuery = (
  * (`tabActing`, restored at launch) in `X-Purr-Identity`; `GET …/acting` is
  * the one PR request that goes out before the answer exists. When there is no
  * `tabActing` entry either, a tab opened from a dashboard involvement row
- * appends `?via=` (`tabRouteVia`, spec §8.1 step 3). Once an answer is cached,
+ * appends the row's `via` params (`tabRouteVia`, spec §8.1 step 3). Once an answer is cached,
  * neither is added here: the api layer names the answer's identity (unless it
  * carries an unanswered notice), and `adoptActing` has cleared `tabRouteVia`.
  */
@@ -270,7 +270,10 @@ const initialActingRequest = (
   }
   const via = tabRouteVia[key];
   return {
-    path: via === undefined ? base : `${base}?via=${encodeURIComponent(via)}`,
+    path:
+      via === undefined
+        ? base
+        : `${base}?${via.map((userId) => `via=${encodeURIComponent(userId)}`).join("&")}`,
     headers: undefined,
   };
 };
@@ -486,6 +489,17 @@ export const previousPrRevisionOf = (ref: PrRefPayload | string): string | null 
 
 /** The identity id the PR's tab names on its requests; null for an unbound PR (it names none). */
 const identityOf = (ref: PrRefPayload | string): string | null => actingOf(ref)?.userId ?? null;
+
+/**
+ * The identity a tab acts as, as the client holds it: its cached acting answer's userId, else its
+ * persisted `tabActing` entry (a restored tab whose answer is not read yet), else null. Reads the
+ * cache without observing it; the caller re-renders when an identity change moves the PR's
+ * revision (an observed answer) or `tabActing`.
+ */
+export const tabActingUserId = (
+  ref: PrRefPayload,
+  tabActing: Readonly<Record<string, string>>,
+): string | null => identityOf(ref) ?? tabActing[prKey(ref)] ?? null;
 
 /**
  * Resolves once the PR's acting answer is current: fetched when absent,

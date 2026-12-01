@@ -11,8 +11,6 @@ const toggleRecipe = cva({
     gap: "2",
     whiteSpace: "nowrap",
     font: "[inherit]",
-    paddingBlock: "2.5",
-    paddingInline: "5",
     borderRadius: "control",
     borderWidth: "1px",
     borderStyle: "solid",
@@ -23,6 +21,37 @@ const toggleRecipe = cva({
     },
   },
   variants: {
+    size: {
+      md: {
+        paddingBlock: "2.5",
+        paddingInline: "5",
+      },
+      // The dense rows' height (the dashboard's involvement group and refine toggles).
+      sm: {
+        height: "controlSm",
+        paddingBlock: "0",
+        paddingInline: "4",
+        fontSize: "caption",
+        lineHeight: "[22px]",
+        borderRadius: "sm",
+      },
+    },
+    // Joins a toggle to the control beside it (a toggle and its action): the side that touches
+    // loses its radius, and the right half drops the shared border.
+    attached: {
+      none: {},
+      left: {
+        borderTopRightRadius: "none",
+        borderBottomRightRadius: "none",
+      },
+      right: {
+        borderTopLeftRadius: "none",
+        borderBottomLeftRadius: "none",
+        borderLeftWidth: "0",
+        paddingInlineStart: "2",
+        paddingInlineEnd: "3",
+      },
+    },
     variant: {
       default: {
         borderColor: "border",
@@ -122,7 +151,22 @@ const toggleRecipe = cva({
       },
     },
   },
+  compoundVariants: [
+    // A ghost half joined to an action keeps its hairline: the action drops the shared side,
+    // so without it the pair would read as a box open on the left.
+    {
+      variant: "ghost",
+      attached: "left",
+      css: {
+        borderColor: "border",
+        "&:hover": { borderColor: "border" },
+        "&:disabled:hover": { borderColor: "border" },
+      },
+    },
+  ],
   defaultVariants: {
+    size: "md",
+    attached: "none",
     variant: "default",
     tone: "solid",
   },
@@ -132,10 +176,16 @@ export interface ToggleProps extends Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   "onChange" | "className" | "style"
 > {
-  pressed: boolean;
+  /**
+   * Omitted, the control is no toggle but an action joined to one (`attached="right"`: Load, Try
+   * again, Settings beside a source toggle): it carries no `aria-pressed` and never changes look.
+   */
+  pressed?: boolean;
   onPressedChange?: (pressed: boolean) => void;
   tone?: "solid" | "tint";
   variant?: ButtonVariant;
+  size?: "md" | "sm";
+  attached?: "none" | "left" | "right";
   children?: ReactNode;
   ref?: Ref<HTMLButtonElement>;
 }
@@ -145,6 +195,8 @@ export function Toggle({
   onPressedChange,
   tone = "solid",
   variant = "default",
+  size = "md",
+  attached = "none",
   type = "button",
   onClick,
   children,
@@ -159,10 +211,10 @@ export function Toggle({
       onClick={(e) => {
         onClick?.(e);
         if (!e.defaultPrevented) {
-          onPressedChange?.(!pressed);
+          if (pressed !== undefined) onPressedChange?.(!pressed);
         }
       }}
-      className={toggleRecipe({ variant, tone })}
+      className={toggleRecipe({ variant, tone, size, attached })}
       {...rest}
     >
       {children}

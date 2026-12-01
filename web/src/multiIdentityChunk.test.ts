@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Component, createElement, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, configure, render, screen } from "@testing-library/react";
+import { act, cleanup, configure, render, screen, waitFor } from "@testing-library/react";
 import type { Rollup } from "vite";
 import { build } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,8 @@ import {
   IdentityUiBoundary,
   setMultiIdentityImporterForTests,
 } from "./components/multiIdentityLazy.tsx";
+import { PrBrowser } from "./components/PrBrowser.tsx";
+import { OpenTabRevisionsProvider } from "./components/PrRevisionProvider.tsx";
 import { SettingsIdentities } from "./components/SettingsIdentities.tsx";
 import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
 import { resetDismissStackForTests } from "./lib/dismissStack.ts";
@@ -24,7 +26,8 @@ import { actingKey, adoptActing, installPrScope } from "./queries/acting.ts";
 import { authKey, prKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { setIdentityMenuOpenFor, settleIdentityAnswer, useUi } from "./store.ts";
-import { fixtureRef, resetUi } from "./test/fixtures.tsx";
+import { bootKey, recentPrsKey } from "./queries.ts";
+import { fixtureRef, makeAuth, resetUi, stubResizeObserver } from "./test/fixtures.tsx";
 
 const webSrcDir = dirname(fileURLToPath(import.meta.url));
 
@@ -294,6 +297,97 @@ describe("multi-identity UI lazy chunk isolation", () => {
     expect(document.querySelector("[data-open-as-needs-authorising]")).toBeNull();
     expect(document.querySelector("[data-tab-identity-notice]")).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("IdentityTag and BrowseIdentityFilter are only in the multi-identity chunk; with one identity the importer is not called on the landing", async () => {
+    // Defined in the lazy module alone: no other source declares them.
+    for (const file of walkNonTestSources(resolve(webSrcDir))) {
+      if (file.endsWith("multiIdentityUi.tsx")) continue;
+      expect(readFileSync(file, "utf8"), file).not.toMatch(
+        /\b(?:const|function)\s+(?:IdentityTag|BrowseIdentityFilter)\b/,
+      );
+    }
+    const importer = vi.fn(() => import("./components/multiIdentityUi.tsx"));
+    setMultiIdentityImporterForTests(importer);
+    stubResizeObserver();
+    const browseRow = {
+      owner: "octo",
+      repo: "purr",
+      number: 1,
+      source: "search",
+      title: "Solo row",
+      createdAt: "2026-08-01T00:00:00Z",
+      updatedAt: "2026-08-30T00:00:00Z",
+      isDraft: false,
+      headRefName: "fix-bug",
+      reviewDecision: null,
+      checks: null,
+      mergeable: "UNKNOWN",
+      state: "OPEN",
+      closedAt: null,
+      mergedAt: null,
+      baseRefName: "main",
+      commentsCount: 0,
+      labels: [],
+      reviewRequests: [],
+      latestReviews: [],
+      lastCommitAt: null,
+    };
+    let sources: unknown;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) =>
+        Promise.resolve(
+          new Response(
+            path.startsWith("/api/prs/browse")
+              ? JSON.stringify({
+                  rows: [browseRow],
+                  total: 1,
+                  viewer: "octo",
+                  remote: { status: "ok" },
+                  ...(sources === undefined ? {} : { sources }),
+                })
+              : "{}",
+          ),
+        ),
+      ),
+    );
+    queryClient.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    queryClient.setQueryData(recentPrsKey(), { prs: [] });
+    queryClient.setQueryData(authKey(), makeAuth());
+    const { unmount } = render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(OpenTabRevisionsProvider, null, createElement(PrBrowser)),
+      ),
+    );
+    await screen.findByText("Solo row");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(importer).toHaveBeenCalledTimes(0);
+    expect(document.querySelector("[data-identity-filter]")).toBeNull();
+    unmount();
+
+    // A merged answer mounts them from the chunk.
+    sources = [
+      { userId: "u-octo", status: "ok" },
+      { userId: "u-hubot", status: "ok" },
+    ];
+    queryClient.clear();
+    queryClient.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    queryClient.setQueryData(recentPrsKey(), { prs: [] });
+    render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(OpenTabRevisionsProvider, null, createElement(PrBrowser)),
+      ),
+    );
+    await screen.findByText("Solo row");
+    await waitFor(() => expect(document.querySelector("[data-identity-filter]")).not.toBeNull());
+    expect(importer).toHaveBeenCalled();
   });
 
   it("with one identity, a session error view mounts nothing from the chunk", async () => {

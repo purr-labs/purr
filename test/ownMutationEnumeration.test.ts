@@ -100,6 +100,10 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
     "POST /api/auth/identities/reach-refresh",
     "re-reads an identity's reach (Check again); touches no PR state",
   ],
+  [
+    "POST /api/auth/identities/load",
+    "loads a stored identity's context (one credential read, Load on the browse list); writes nothing on any PR",
+  ],
   ["POST /api/auth/confirm", "confirms the active identity's source; touches no PR state"],
 ];
 

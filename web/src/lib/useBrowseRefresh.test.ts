@@ -103,3 +103,38 @@ describe("browseRefetchInterval", () => {
     expect(browseRefetchInterval(true, "ok", undefined)).toBe(60_000);
   });
 });
+
+const loading = (retryAfterMs: number | undefined, userId = "u-hubot") => ({
+  userId,
+  status: "loading" as const,
+  ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+});
+
+describe("browseRefetchInterval with a merged answer's sources", () => {
+  const ok = { userId: "u-octo", status: "ok" as const };
+
+  it("re-polls at the smallest retryAfterMs among loading sources", () => {
+    expect(browseRefetchInterval(true, "ok", 4000, [ok, loading(1000)])).toBe(1000);
+    expect(browseRefetchInterval(true, "ok", 4000, [loading(5000), loading(1000, "u-carol")])).toBe(
+      1000,
+    );
+    expect(browseRefetchInterval(true, "ok", 4000, [ok, loading(5000)])).toBe(5000);
+  });
+
+  it("is today's 60s once no source is loading, and with no sources at all", () => {
+    expect(browseRefetchInterval(true, "ok", 4000, [ok])).toBe(60_000);
+    expect(browseRefetchInterval(true, "ok", 4000, undefined)).toBe(60_000);
+    expect(browseRefetchInterval(true, "ok", 4000, [{ userId: "u-hubot", status: "budget" }])).toBe(
+      60_000,
+    );
+  });
+
+  it("a loading source without a retry hint is ignored", () => {
+    expect(browseRefetchInterval(true, "ok", 4000, [loading(undefined)])).toBe(60_000);
+  });
+
+  it("never polls while the window is hidden, nor when the page itself is degraded", () => {
+    expect(browseRefetchInterval(false, "ok", 4000, [loading(1000)])).toBe(false);
+    expect(browseRefetchInterval(true, "budget", 4000, [loading(1000)])).toBe(false);
+  });
+});

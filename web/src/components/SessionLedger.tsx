@@ -79,7 +79,10 @@ import {
 import { relativeTime } from "../lib/time.ts";
 import { useListDrag } from "../lib/useListDrag.ts";
 import { useStripViewerLogin } from "../queries.ts";
-import { useYou } from "../queries/auth.ts";
+import { tabActingUserId } from "../queries/acting.ts";
+import { useCachedAuth } from "../queries/auth.ts";
+import { youOf } from "../lib/you.ts";
+import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 import { activityQuery } from "../queries/activity.ts";
 import {
   addTabsToGroup,
@@ -1374,11 +1377,13 @@ const SessionRowTip = ({
   refText,
   title,
   act,
+  actingLogin,
   identity,
 }: {
   refText: string;
   title: string | undefined;
   act: ReturnType<typeof tabActivity>;
+  actingLogin?: string | null;
   identity: PrIdentity | undefined;
 }): ReactNode => {
   const size = identity ? summarizeDiffSize(identity) : null;
@@ -1386,6 +1391,7 @@ const SessionRowTip = ({
     <div className={rowTipClass}>
       <strong>{refText}</strong>
       {title && <span>{title}</span>}
+      {actingLogin ? <span>as @{actingLogin}</span> : null}
       {size && (
         <span className={rowTipSizeClass}>
           +{size.exactAdditions} −{size.exactDeletions}
@@ -1523,6 +1529,13 @@ interface SessionLedgerRowProps {
   viewerLogin: string | null | undefined;
   /** The strip's set (`useYou`): the dot, the "since" line and the tab card's court. */
   you: readonly string[];
+  /**
+   * The identity the tab acts as; passed only while the auth answer carries `you` (two or more
+   * identities can act): null is an empty slot, absent is no slot.
+   */
+  actingUserId?: string | null;
+  /** That identity's login: named in the row tip, the tab card and the accessible name. */
+  actingLogin?: string | null;
   identity: PrIdentity | undefined;
   position: number | undefined;
   indented: boolean;
@@ -1545,6 +1558,44 @@ interface SessionLedgerRowProps {
   onClose: (tab: PrRefPayload, keyboard: boolean, index: number) => void;
 }
 
+/**
+ * A row's identity slot, drawn only with two or more identities: the tab's tag from the lazy
+ * multi-identity chunk, or an empty slot of the same width for a tab with no identity yet, so the
+ * rows stay aligned and nothing shifts when an answer arrives.
+ */
+const rowIdentitySlotClass = cva({
+  base: {
+    display: "flex",
+    flex: "none",
+    minWidth: "[0]",
+    overflow: "hidden",
+  },
+  variants: {
+    // The band has room for most of a login; the popover is as narrow as 480 px and keeps its
+    // title, so its slot is the tag's narrowest step (mark and dot) and the card names the login.
+    variant: { band: { width: "[120px]" }, popover: { width: "[44px]" } },
+  },
+});
+
+const RowIdentity = ({
+  userId,
+  variant,
+}: {
+  userId: string | null;
+  variant: "band" | "popover";
+}): ReactNode => {
+  const lazyUi = getMultiIdentityLazy();
+  return (
+    <span className={rowIdentitySlotClass({ variant })} data-session-identity="">
+      {userId !== null && (
+        <IdentityUiBoundary lazyId={lazyUi.id}>
+          <lazyUi.IdentityTags userIds={[userId]} max={1} plain markOnly={variant === "popover"} />
+        </IdentityUiBoundary>
+      )}
+    </span>
+  );
+};
+
 const SessionLedgerRow = memo(
   ({
     variant,
@@ -1558,6 +1609,8 @@ const SessionLedgerRow = memo(
     mark,
     viewerLogin,
     you,
+    actingUserId,
+    actingLogin,
     identity,
     position,
     indented,
@@ -1584,7 +1637,7 @@ const SessionLedgerRow = memo(
     const tabTitle = (isTrackedActivity(payload) ? payload?.title : undefined) ?? identity?.title;
     const state = sessionRowState(identity, payload, tabChecks);
     const fullRef = sessionTitle(tab);
-    const ariaLabel = sessionAriaLabel(tab, tabTitle, act, state, identity);
+    const ariaLabel = sessionAriaLabel(tab, tabTitle, act, state, actingLogin, identity);
 
     const mainButton = (
       <button
@@ -1607,6 +1660,7 @@ const SessionLedgerRow = memo(
             <span className={rowActiveDotClass} />
           ) : null}
         </span>
+        {actingUserId !== undefined && <RowIdentity userId={actingUserId} variant={variant} />}
         <span
           className={rowRefRecipe({ active })}
           data-session-row-ref={variant === "band" ? "band" : "popover"}
@@ -1706,6 +1760,7 @@ const SessionLedgerRow = memo(
                 viewerLogin={viewerLogin ?? null}
                 you={you}
                 active={active}
+                actingLogin={actingLogin}
               />
             }
             width="wide"
@@ -1720,7 +1775,13 @@ const SessionLedgerRow = memo(
         ) : (
           <Tooltip
             content={
-              <SessionRowTip refText={fullRef} title={tabTitle} act={act} identity={identity} />
+              <SessionRowTip
+                refText={fullRef}
+                title={tabTitle}
+                act={act}
+                actingLogin={actingLogin}
+                identity={identity}
+              />
             }
           >
             {mainButton}
@@ -1827,7 +1888,11 @@ export const SessionLedger = ({
   const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
   const lastSeen = useUi((state) => state.lastSeen);
   const viewerLogin = useStripViewerLogin(tabs, pr ? prTabKey(pr) : null);
-  const you = useYou(viewerLogin);
+  const auth = useCachedAuth();
+  const you = youOf(auth, viewerLogin);
+  const tabActing = useUi((state) => state.tabActing);
+  const multiIdentity = auth?.you !== undefined;
+  const storedIdentities = auth?.identities;
   // Read-only view of the activity poll the window already runs for every open tab.
   const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
   const activity = useQuery(activityQueryOpts).data;
@@ -2360,6 +2425,11 @@ export const SessionLedger = ({
                 const key = prTabKey(tab);
                 const index = displayTabs.indexOf(tab);
                 const position = inGroup ? identities[key]?.stack?.position : undefined;
+                const actingUserId = multiIdentity ? tabActingUserId(tab, tabActing) : undefined;
+                const actingLogin =
+                  actingUserId == null
+                    ? null
+                    : (storedIdentities?.find((i) => i.userId === actingUserId)?.login ?? null);
                 return (
                   <SessionLedgerRow
                     key={key}
@@ -2374,6 +2444,8 @@ export const SessionLedger = ({
                     mark={lastSeen[key]}
                     viewerLogin={viewerLogin}
                     you={you}
+                    actingUserId={actingUserId}
+                    actingLogin={actingLogin}
                     identity={identities[key]}
                     position={position}
                     indented={inGroup}

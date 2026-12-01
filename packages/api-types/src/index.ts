@@ -1953,6 +1953,62 @@ export const mergeSearchPrs = <T extends SearchResultPr>(...lists: T[][]): T[] =
   return [...byKey.values()];
 };
 
+/** The key `mergeBrowsePages` merges by: `owner/repo#number` exactly as spelled (`prRefKey`). */
+const browseRowKey = (row: BrowsePrRow): string => `${row.owner}/${row.repo}#${row.number}`;
+
+const sameMembers = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((entry) => b.includes(entry));
+
+/** `kept` with `other`'s identities and rank folded in; `kept` itself when nothing changes. */
+const mergeBrowseRow = (kept: BrowsePrRow, other: BrowsePrRow): BrowsePrRow => {
+  const keptAs = kept.as ?? [];
+  const added = (other.as ?? []).filter((userId) => !keptAs.includes(userId));
+  const rank =
+    other.searchRank !== undefined &&
+    (kept.searchRank === undefined || other.searchRank < kept.searchRank)
+      ? other.searchRank
+      : kept.searchRank;
+  if (added.length === 0 && rank === kept.searchRank) return kept;
+  const as = [...keptAs, ...added];
+  const { via, ...rest } = kept;
+  return {
+    ...rest,
+    as,
+    ...(rank === undefined ? {} : { searchRank: rank }),
+    ...(via !== undefined && sameMembers(via, as) ? { via } : {}),
+  };
+};
+
+/**
+ * The one browse-row merge (server per answer, client across Load-more pages).
+ * - Rows are keyed by `owner/repo#number` exactly as spelled, the rule the browse table has always used
+ *   (`prRefKey`, `web/src/lib/prRef.ts:31`). GitHub returns one spelling, so one identity is
+ *   unchanged.
+ * - The first copy's fields win; `as` lists union in first-seen order, and a merged copy keeps
+ *   the smallest `searchRank` (`mergeSearchPrs`' rule; only text answers carry one).
+ * - A row whose merged `as` differs from its `via` loses its `via`.
+ * - A row nothing merges into (or whose copies add nothing) is returned as the same object.
+ * - Pages without `sources` (one identity) dedupe by that key: a later copy
+ *   is dropped.
+ */
+export const mergeBrowsePages = (pages: readonly BrowsePage[]): BrowsePrRow[] => {
+  const merged: BrowsePrRow[] = [];
+  const at = new Map<string, number>();
+  for (const page of pages) {
+    for (const row of page.rows) {
+      const key = browseRowKey(row);
+      const index = at.get(key);
+      if (index === undefined) {
+        at.set(key, merged.length);
+        merged.push(row);
+      } else if (page.sources !== undefined) {
+        merged[index] = mergeBrowseRow(merged[index]!, row);
+      }
+    }
+  }
+  return merged;
+};
+
 const MIN_REMOTE_QUERY = 2;
 const DIGITS_ONLY = /^#?\d+$/;
 
@@ -2267,6 +2323,47 @@ export interface BrowsePrRow extends SearchResultPr {
   additions?: number;
   deletions?: number;
   changedFiles?: number;
+  /** The stored identities whose list brought this row, in stored order. Merged answers only. */
+  as?: string[];
+  /**
+   * What opening this row relays as `?via=`. Computed by the server on first-page answers only,
+   * equal to `as`, and present only when the row is complete there (every other identity's list
+   * was read now and reaches past it). Load-more rows never carry it.
+   */
+  via?: string[];
+}
+
+/**
+ * One identity's part in a merged browse answer (`BrowsePayload.sources`). Every stored
+ * identity is listed, in stored order.
+ * - "ok": answered live for this request.
+ * - "unselected": not selected by the identity filter; not ok for completeness.
+ * - "loading": still reading after the grace window, or a context whose first load has not
+ *   settled.
+ * - "not-live": no live context (Load builds one).
+ * - "signed-out": it cannot act (it needs sign-in, or its account settled signed out); listed
+ *   while two or more identities can act, never read.
+ * - Other `RemoteSearchStatus` values are its own read's: degraded (served with `lastGoodAt`
+ *   when a last good page exists), or "skipped" when GitHub was not asked (a query too short
+ *   to search remotely).
+ */
+export interface BrowseSource {
+  userId: string;
+  status: RemoteSearchStatus | "unselected" | "loading" | "not-live" | "signed-out";
+  /** When this source's page was read from GitHub (its cache entry's read time, not the answer's). */
+  readAt?: string;
+  /** When this source's rows come from its last good first page (degraded), that page's read time. */
+  lastGoodAt?: string;
+  /** With "loading": when to ask again (1000 after a grace miss; 5000 while the first load has not settled). */
+  retryAfterMs?: number;
+  remaining?: number | null;
+  resetAt?: string | null;
+}
+
+/** One answer page as the client keeps it (first page, Load-more pages, the last good page). */
+export interface BrowsePage {
+  rows: readonly BrowsePrRow[];
+  sources?: readonly BrowseSource[];
 }
 
 export type DeviceFlowState = "pending" | "denied" | "expired" | "done" | "failed";
@@ -2520,14 +2617,10 @@ export interface BrowsePayload {
   cursor?: string;
   viewer: string | null;
   remote: RemoteSearchState;
-  /**
-   * The identity whose involvement this page searched (`userId` of the
-   * default), when `filter !== "all"` and another stored identity can act now
-   * (spec §8.1 step 3); `null` on the All page when another identity can act;
-   * absent when only one identity can act (so single-identity responses stay
-   * as they were, spec §12).
-   */
-  as?: string | null;
+  /** One per stored identity, in stored order. Present only on a merged answer. */
+  sources?: BrowseSource[];
+  /** On a merged answer while some identity has more pages: `total` is an upper bound. */
+  totalExact?: false;
 }
 
 /**

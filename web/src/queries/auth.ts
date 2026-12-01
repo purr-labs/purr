@@ -47,9 +47,15 @@ export const useAuth = (): UseQueryResult<AuthPayload> => {
  * no memo of its own: `youOf` returns the same array for the same `auth.you`
  * (kept by structural sharing) or login.
  */
-export const useYou = (viewer: string | null): readonly string[] => {
+export const useYou = (viewer: string | null): readonly string[] => youOf(useCachedAuth(), viewer);
+
+/**
+ * The auth answer as cached, read through a disabled observer (see `useYou`): what a surface that
+ * only needs to know the stored identities, or whether two or more can act (`you`), reads.
+ */
+export const useCachedAuth = (): AuthPayload | undefined => {
   useAccountRevision();
-  return youOf(useQuery({ ...authQuery(), enabled: false }).data, viewer);
+  return useQuery({ ...authQuery(), enabled: false }).data;
 };
 
 /**
@@ -169,9 +175,15 @@ export const useRefreshIdentityReach = (): {
  * Keychain Try again (`POST /api/auth/keychain-retry`, the one explicit click
  * that reads the keychain again). `retry` resolves whether the retry was
  * answered; a refused-again keychain is an answer, which the auth and acting
- * answers then name. A failure to post sets `error`.
+ * answers then name. A failure to post sets `error` and calls `onError`, which
+ * reaches a caller that has unmounted by then (a toast's Try again).
  */
-export function useKeychainRetry(opts?: { onSuccess?: () => void }) {
+export function useKeychainRetry(opts?: {
+  onSuccess?: () => void;
+  /** The answer itself, for a caller that has unmounted by the time it arrives. */
+  onAnswer?: (answer: AuthPayload) => void;
+  onError?: (message: string) => void;
+}) {
   const [error, setError] = useState<string | null>(null);
   const mutation = useAuthMutation(
     () => post<AuthPayload>("/api/auth/keychain-retry"),
@@ -183,12 +195,15 @@ export function useKeychainRetry(opts?: { onSuccess?: () => void }) {
     setError(null);
     try {
       await runExclusive(authKeychainRetryKey, async () => {
-        await mutation.mutateAsync();
+        const answer = await mutation.mutateAsync();
+        opts?.onAnswer?.(answer);
         opts?.onSuccess?.();
       });
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to retry keychain access");
+      const message = err instanceof Error ? err.message : "Failed to retry keychain access";
+      setError(message);
+      opts?.onError?.(message);
       return false;
     }
   };

@@ -56,6 +56,11 @@ HIDDEN_PR="$(bun -e 'console.log(JSON.parse(process.argv[1]).hiddenPr ?? "")' "$
 if [ -n "$HIDDEN_PR" ]; then
   git -C "$CLONE" push -q origin "$HEAD_OID:refs/pull/$HIDDEN_PR/head"
 fi
+# A fixture's `pullRefs` (PR numbers) exist on the remote like #42, so opening
+# them from the Browse list can fetch their heads.
+for N in $(bun -e 'console.log((JSON.parse(process.argv[1]).pullRefs ?? []).join(" "))' "$OVERRIDES"); do
+  git -C "$CLONE" push -q origin "$HEAD_OID:refs/pull/$N/head"
+done
 git -C "$CLONE" checkout -qB main "$BASE_OID"
 
 # The fake gh's mutable state — which merge status to report, whether the merge
@@ -203,11 +208,16 @@ if (overrides.reach) {
 }
 // `dismissedHints`: discovery hints already dismissed (the chip hint, for the
 // scenarios whose sheets show the chip without it).
-if (overrides.tabActing || overrides.dismissedHints) {
+// `browseIdentities` (user ids) is the Browse identity filter persisted from an
+// earlier run; `tabGroups` the custom tab groups of the session.
+if (overrides.tabActing || overrides.dismissedHints || overrides.browseIdentities) {
   fs.mkdirSync(path.join(state, "ui"), { recursive: true });
   fs.writeFileSync(path.join(state, "ui", "ui-state.json"), JSON.stringify({
     version: 1,
-    global: overrides.dismissedHints ? { dismissedHints: overrides.dismissedHints } : {},
+    global: {
+      ...(overrides.dismissedHints ? { dismissedHints: overrides.dismissedHints } : {}),
+      ...(overrides.browseIdentities ? { browseIdentities: overrides.browseIdentities } : {}),
+    },
     prs: {},
     sessions: overrides.tabActing
       ? {
@@ -217,6 +227,7 @@ if (overrides.tabActing || overrides.dismissedHints) {
             // fixture `restoredTabs` (PR numbers) restores more tabs beside it.
             tabs: (overrides.restoredTabs ?? [42]).map((number) => ({ owner: repoOwner, repo: repoShort, number })),
             tabActing: overrides.tabActing,
+            ...(overrides.tabGroups ? { tabGroups: overrides.tabGroups } : {}),
           },
         }
       : {},

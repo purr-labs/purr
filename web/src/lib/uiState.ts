@@ -168,6 +168,11 @@ export interface GlobalUiState {
    */
   browseFilter: PrInvolvement;
   browseAuthors: readonly string[];
+  /**
+   * The browse list's identity filter (multi-identity only): the selected identities' ids.
+   * Absent or empty means every identity.
+   */
+  browseIdentities?: readonly string[];
   browseState: "open" | "closed";
   browseSortField: SortField;
   browseSortDirection: SortDirection;
@@ -571,6 +576,12 @@ const asBrowseAuthors = (value: unknown): readonly string[] | undefined => {
   return normalizeGitHubLogins(strings);
 };
 
+const asBrowseIdentities = (value: unknown): readonly string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const ids = value.filter((item): item is string => typeof item === "string" && item !== "");
+  return [...new Set(ids)];
+};
+
 const asDismissedHints = (value: unknown): DiscoveryHintId[] | undefined => {
   if (!Array.isArray(value)) return undefined;
   const seen = new Set<DiscoveryHintId>();
@@ -635,6 +646,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   }
   set(out, "browseFilter", asGuarded(raw.browseFilter, isPrInvolvement));
   set(out, "browseAuthors", asBrowseAuthors(raw.browseAuthors));
+  set(out, "browseIdentities", asBrowseIdentities(raw.browseIdentities));
   set(out, "browseState", asGuarded(raw.browseState, isBrowseState));
   set(out, "browseSortField", asGuarded(raw.browseSortField, isSortField));
   set(out, "browseSortDirection", asGuarded(raw.browseSortDirection, isSortDirection));
