@@ -17,6 +17,7 @@ import {
   replayOutbox,
   toLocalId,
   updateEntryBody,
+  OutboxSendingError,
   type ReplayDeps,
 } from "../src/outbox.ts";
 import { outboxStoreFor } from "../src/server.ts";
@@ -548,24 +549,31 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
     );
   }
 
-  // Concurrent edit while replay is in flight must not have its cleared syncError overwritten.
+  // An edit while the entry's own post is in flight is refused, never lost; once the post
+  // fails, the entry is editable again, and the edit clears the failure.
   const editDeps: ReplayDeps = {
     addReviewComment: async () => {},
     addSingleComment: async () => {},
     replyToThread: async () => {},
     addConversationComment: async () => {
-      // Simulate user editing the entry while the old body fails.
-      assert.equal(updateEntryBody("octo/smoke", 1, entry.id, "fixed body", storeDir, octo), true);
+      assert.throws(
+        () => updateEntryBody("octo/smoke", 1, entry.id, "fixed body", storeDir, octo),
+        OutboxSendingError,
+      );
       throw new Error("old body rejected by GitHub");
     },
   };
   await replayOutbox(loadOutbox("octo/smoke", 1, storeDir)!, editDeps, octo, storeDir);
-  const afterConcurrentEdit = loadOutbox("octo/smoke", 1, storeDir)?.entries[0];
+  const afterFailure = loadOutbox("octo/smoke", 1, storeDir)?.entries[0];
   assert.equal(
-    afterConcurrentEdit?.kind === "conversation" ? afterConcurrentEdit.body : "",
-    "fixed body",
+    afterFailure?.kind === "conversation" ? afterFailure.body : "",
+    "octo offline comment",
   );
-  assert.equal(afterConcurrentEdit?.syncError, undefined);
+  assert.match(afterFailure?.syncError ?? "", /old body rejected/);
+  assert.equal(updateEntryBody("octo/smoke", 1, entry.id, "fixed body", storeDir, octo), true);
+  const afterEdit = loadOutbox("octo/smoke", 1, storeDir)?.entries[0];
+  assert.equal(afterEdit?.kind === "conversation" ? afterEdit.body : "", "fixed body");
+  assert.equal(afterEdit?.syncError, undefined);
 });
 
 void test("1f: server rejects cross-identity outbox edit/delete and invalidates review after replay", async (t) => {

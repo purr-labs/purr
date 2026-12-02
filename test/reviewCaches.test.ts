@@ -1174,6 +1174,7 @@ void test("principal change keeps the shared review and drops the viewer review"
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
   const dispatch = createAppDispatchState({
+    owns: () => true,
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,

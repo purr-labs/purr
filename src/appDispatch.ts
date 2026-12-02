@@ -89,12 +89,15 @@ export const createAppDispatchState = ({
   account,
   scope,
   shared: given,
+  owns,
 }: {
   github: GitHub;
   connectivity: Connectivity;
   account: Account;
   scope: DisposerScope;
   shared?: SharedDispatch;
+  /** Whether this process holds a PR's ownership lock, by PR key (`PrOwners.holds`). */
+  owns: (key: string) => boolean;
 }): AppDispatchState => {
   const shared = given ?? createSharedDispatch({ account, scope });
   const baseChangeDeps = createBaseChangeDeps({
@@ -104,7 +107,7 @@ export const createAppDispatchState = ({
     scope,
     mergedHeadCache: shared.mergedHeadCache,
   });
-  const viewedSync = createViewedSync({ github, account, scope });
+  const viewedSync = createViewedSync({ github, account, scope, owns });
   const viewerReviews = createCache<string, ViewerReview>(
     {
       name: "viewerReviews",
@@ -160,12 +163,18 @@ const dispatchByGitHub = new WeakMap<GitHub, AppDispatchState>();
 export const getOrCreateAppDispatch = (
   github: GitHub,
   connectivity: Connectivity,
-  extra?: { account?: Account; scope?: DisposerScope; shared?: SharedDispatch },
+  extra: {
+    account?: Account;
+    scope?: DisposerScope;
+    shared?: SharedDispatch;
+    /** Whether this process holds a PR's ownership lock, by PR key (`PrOwners.holds`). */
+    owns: (key: string) => boolean;
+  },
 ): AppDispatchState => {
   const existing = dispatchByGitHub.get(github);
   if (existing) {
     // A dispatch holds its shared dispatch's caches by reference.
-    if (extra?.shared !== undefined && extra.shared.sharedReviews !== existing.sharedReviews) {
+    if (extra.shared !== undefined && extra.shared.sharedReviews !== existing.sharedReviews) {
       throw new Error("dispatch already built with another shared dispatch");
     }
     return existing;
@@ -173,9 +182,10 @@ export const getOrCreateAppDispatch = (
   const state = createAppDispatchState({
     github,
     connectivity,
-    account: extra?.account ?? github.account,
-    scope: extra?.scope ?? github.scope,
-    shared: extra?.shared,
+    account: extra.account ?? github.account,
+    scope: extra.scope ?? github.scope,
+    shared: extra.shared,
+    owns: extra.owns,
   });
   dispatchByGitHub.set(github, state);
   return state;

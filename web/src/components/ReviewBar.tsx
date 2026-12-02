@@ -282,8 +282,11 @@ export const reviewBarRecipe = sva({
       paddingBlock: "2",
       paddingInline: "3",
       textAlign: "left",
-      cursor: "pointer",
-      "&:hover": {
+      // A posted comment's refused edit renders as a span: nothing to jump to.
+      "&:is(button)": {
+        cursor: "pointer",
+      },
+      "&:is(button):hover": {
         background: "control.bg",
       },
     },
@@ -412,28 +415,42 @@ const UnsentDraftRow = ({
       </li>
     );
   }
+  const label = (
+    <>
+      <span className={reviewBarClasses.unsentDraftLoc}>
+        <PenLine size={11} aria-hidden="true" />
+        {draft.locationLabel}
+      </span>
+      <span className={reviewBarClasses.unsentDraftSnippet}>{draft.snippet}</span>
+    </>
+  );
+  // An edit refused while its comment was being posted is made on the comment itself: it opens
+  // there while the comment is queued, and once posted only Copy and Discard are left.
+  const refusedEdit = draft.entry.kind === "posting-edit";
   return (
     <li className={reviewBarClasses.unsentDraftItem}>
-      <button
-        type="button"
-        className={reviewBarClasses.unsentDraftJump}
-        onClick={() => jumpToDraft(draft)}
-      >
-        <span className={reviewBarClasses.unsentDraftLoc}>
-          <PenLine size={11} aria-hidden="true" />
-          {draft.locationLabel}
-        </span>
-        <span className={reviewBarClasses.unsentDraftSnippet}>{draft.snippet}</span>
-      </button>
-      <span className={reviewBarClasses.unsentDraftActions}>
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label={`Edit draft on ${draft.locationLabel}`}
-          onClick={() => setEditing(true)}
+      {draft.posted ? (
+        <span className={reviewBarClasses.unsentDraftJump}>{label}</span>
+      ) : (
+        <button
+          type="button"
+          className={reviewBarClasses.unsentDraftJump}
+          onClick={() => jumpToDraft(draft)}
         >
-          Edit
-        </Button>
+          {label}
+        </button>
+      )}
+      <span className={reviewBarClasses.unsentDraftActions}>
+        {!refusedEdit && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`Edit draft on ${draft.locationLabel}`}
+            onClick={() => setEditing(true)}
+          >
+            Edit
+          </Button>
+        )}
         <Tooltip content="Copy markdown">
           <IconButton
             variant="ghost"

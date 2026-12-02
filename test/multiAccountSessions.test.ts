@@ -103,7 +103,7 @@ const eventually = async (check: () => boolean, what: string): Promise<void> => 
 
 /** A client's dispatch, as the server built it (identity contexts' own, or the default's). */
 const dispatchOf = (gh: FakeGitHub, github: GitHub) =>
-  getOrCreateAppDispatch(github, gh.connectivity);
+  getOrCreateAppDispatch(github, gh.connectivity, { owns: () => true });
 
 const viewerReviewsOf = (gh: FakeGitHub, github: GitHub) => dispatchOf(gh, github).viewerReviews;
 
@@ -467,6 +467,7 @@ void test("a refresh of a bound session reads as its identity and reconciles its
     "PR_smoke1",
     [{ path: "file.txt", reviewed: true }],
     {
+      admit: () => () => {},
       sessionHeadOid: "0".repeat(40),
       fetchHeadOid: () => Promise.resolve(head.oid),
       debounceMs: 0,

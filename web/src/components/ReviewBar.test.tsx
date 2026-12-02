@@ -182,6 +182,76 @@ const withReview = (review: ReviewPayload): ReactElement => (
   </ReviewContext.Provider>
 );
 
+/* An edit refused while its queued comment is being posted (409 `outbox-sending`). */
+
+const queuedComment = (body = "as queued") =>
+  makeComment({
+    id: "local:e1",
+    pending: true,
+    local: true,
+    body,
+    viewerCanUpdate: true,
+    viewerCanDelete: true,
+  });
+const queued = makeReview({
+  threads: [makeThread({ id: "local:e1", path: "src/widget.ts", comments: [queuedComment()] })],
+});
+// The replay posted it: the refresh swaps the local row for GitHub's comment.
+const posted = makeReview({
+  threads: [
+    makeThread({
+      id: "PRRT_1",
+      path: "src/widget.ts",
+      comments: [makeComment({ id: "PRRC_1", pending: true, body: "as queued" })],
+    }),
+  ],
+});
+
+/** Answers every PATCH with `patch`, anything else with the queued review. */
+const outboxServer = (patch: () => Response): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "PATCH"
+        ? patch()
+        : new Response(JSON.stringify(queued), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+    ),
+  );
+};
+const refused = (): Response =>
+  new Response(
+    JSON.stringify({
+      error: "This comment is being posted. Try again in a moment.",
+      code: "outbox-sending",
+    }),
+    { status: 409, headers: { "content-type": "application/json" } },
+  );
+
+/** Edits the queued comment from the drawer and saves `text`; the server refuses it. */
+const editAndSave = async (text: string): Promise<void> => {
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const textarea = document.querySelector<HTMLTextAreaElement>("[data-pending-item] textarea")!;
+  fireEvent.change(textarea, { target: { value: text } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(useUi.getState().toast?.message).toBe("Being posted — try again in a moment"),
+  );
+};
+
+/** The refused edit's unsent-drafts entry, as the list resolves it. */
+const resolvedPostingEdit = () => {
+  const text = useUi.getState().drafts["posting-edit|local:e1"] ?? "";
+  return {
+    kind: "posting-edit" as const,
+    key: "posting-edit|local:e1",
+    commentId: "local:e1",
+    text,
+  };
+};
+
 describe("ReviewBar", () => {
   beforeEach(() => resetUi({ drawerOpen: true }));
   afterEach(() => {
@@ -977,6 +1047,50 @@ describe("ReviewBar", () => {
       await act(async () => view.rerender(withReview(makeReview())));
       expect(useUi.getState().drafts["edit|c1"]).toBeUndefined();
       expect(useUi.getState().drafts["reply|t1"]).toBeUndefined();
+    });
+
+    describe("an edit refused while its queued comment is being posted", () => {
+      beforeEach(() => {
+        resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
+        uninstall = installPrScope();
+        actAs("A");
+      });
+
+      it("survives the swap to the posted comment in the unsent-drafts list, with Copy and Discard", async () => {
+        outboxServer(refused);
+        const view = renderWithData(withReview(queued), { client: queryClient });
+        await editAndSave("a correction");
+
+        await act(async () => view.rerender(withReview(posted)));
+        const list = await screen.findByRole("list", { name: "Unsent draft list" });
+        expect(within(list).getByText(/a correction/)).toBeTruthy();
+        expect(within(list).getByText(/posted comment/)).toBeTruthy();
+        expect(within(list).queryByRole("button", { name: /^Edit draft/ })).toBeNull();
+        expect(within(list).getByRole("button", { name: /^Copy draft/ })).toBeTruthy();
+
+        fireEvent.click(within(list).getByRole("button", { name: /^Discard draft/ }));
+        expect(useUi.getState().drafts["posting-edit|local:e1"]).toBeUndefined();
+      });
+
+      it("opens on the comment while it is still queued, and a save clears it", async () => {
+        outboxServer(refused);
+        renderWithData(withReview(queued), { client: queryClient });
+        await editAndSave("a correction");
+        const list = await screen.findByRole("list", { name: "Unsent draft list" });
+        expect(within(list).getByText(/a correction/)).toBeTruthy();
+
+        outboxServer(
+          () =>
+            new Response(JSON.stringify(queued), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+        );
+        act(() => actions.jumpToDraft(resolvedPostingEdit()));
+        expect(useUi.getState().drafts["edit|local:e1"]).toBe("a correction");
+        await expect(actions.updateComment("local:e1", "a correction")).resolves.toBe(true);
+        expect(useUi.getState().drafts["posting-edit|local:e1"]).toBeUndefined();
+      });
     });
 
     it("saves the body as the same identity when its upload succeeds", async () => {

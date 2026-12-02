@@ -122,6 +122,18 @@ interface PrSyncState {
   record: { owner: string; paths: Map<string, number> } | null;
   /** Whether the record has been read from disk into this state yet. */
   recordLoaded: boolean;
+  /**
+   * Raised each time this process lets the PR's ownership go (`released`): the record is read
+   * again under the next ownership, and a settlement begun under an older one writes nothing.
+   */
+  ownership: number;
+  /**
+   * The ledger admissions the buffered batch holds (`QueueViewedOptions.admit`): the PR stays
+   * owned until the batch is pushed, dropped, or owed on disk.
+   */
+  holds: (() => void)[];
+  /** Each dispatched batch's admission release (idempotent), until the batch lets go. */
+  letGos: Set<() => void>;
   /** path -> the `intentSeq` of the queue's latest decision for it (buffered or enqueued). */
   decidedAt: Map<string, number>;
 }
@@ -138,10 +150,14 @@ interface PrSyncState {
  * before this record existed, or nothing owed) owes nothing. The name does not match
  * `state.SESSION_FILE`, so the session scan ignores it.
  *
- * Ownership: the controller serving the PR is the only writer of the PR's record; every
- * write or removal happens synchronously from that controller's live state for the PR, and
- * one made after an await first checks that state is still current (not forgotten, not
- * replaced by an account change). Separate processes are not coordinated.
+ * Ownership: the record is created, rewritten and removed only while this process holds the
+ * PR's ownership lock (`prOwners.ts`), the same rule as the state file; without it the disk is
+ * left alone and the owner keeps the record. Within the process, the controller serving the PR
+ * is the only writer: every write or removal happens synchronously from that controller's live
+ * state for the PR, and one made after an await first checks that state is still current (not
+ * forgotten, not replaced by an account change). No age ends a record: it keeps a local unmark
+ * from being re-imported from GitHub. The storage sweep removes only a record whose PR state
+ * file is gone.
  */
 export interface OwedRecord {
   owner: string;
@@ -228,6 +244,13 @@ export interface QueueViewedOptions {
   push?: ViewedPusher;
   /** The debounce window; injectable so tests don't wait out 500ms. */
   debounceMs?: number;
+  /**
+   * Admits the push on the PR's ledger, answering its end: called while the request still owns
+   * the PR, ended once the batch is pushed, dropped, or owed on disk, so the PR's ownership is
+   * not let go while a failure could still need writing to its owed-sync record. Throws
+   * (the ledger is closing) to send the push unheld.
+   */
+  admit: () => () => void;
 }
 
 export interface ViewedSyncOptions {
@@ -235,6 +258,11 @@ export interface ViewedSyncOptions {
   account?: Account;
   scope?: DisposerScope;
   recordFiles?: OwedRecordFiles;
+  /**
+   * Whether this process holds the PR's ownership lock (`PrOwners.holds`), by PR key: the
+   * record is written or removed only then.
+   */
+  owns: (key: string) => boolean;
 }
 
 const isStale = (state: PrSyncState): boolean => state.staleEpoch > state.reconciledEpoch;
@@ -256,9 +284,17 @@ const owedOnSwitch = (state: PrSyncState, next: Principal): boolean => {
   return dropped.some((owner) => owner !== null && !isSamePrincipal(owner, next));
 };
 
-export const createViewedSync = (options: ViewedSyncOptions = {}) => {
+/** Ends every ledger admission the PR's pushes hold, buffered or dispatched. */
+const endAdmissions = (state: PrSyncState): void => {
+  for (const end of state.holds.splice(0)) end();
+  // Each batch's release removes itself from the set; deleting while iterating is safe.
+  for (const letGo of state.letGos) letGo();
+};
+
+export const createViewedSync = (options: ViewedSyncOptions) => {
   const account = options.account ?? options.github?.account;
   const files = options.recordFiles ?? diskRecordFiles;
+  const { owns } = options;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: viewed sync state by PR key
   const statesByKey = new Map<string, PrSyncState>();
 
@@ -290,6 +326,9 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         key,
         record: null,
         recordLoaded: false,
+        ownership: 0,
+        holds: [],
+        letGos: new Set(),
         decidedAt: new Map(),
       };
       statesByKey.set(key, state);
@@ -336,6 +375,12 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
   const recordFile = (key: string): string | null =>
     account ? owedFileFor(key, account.host().host) : null;
 
+  /** Creates, replaces or removes the PR's record on disk, only while this process owns the PR. */
+  const writeOwned = (key: string, file: string, record: OwedRecord | null): void => {
+    if (!owns(key)) return;
+    files.write(file, record);
+  };
+
   /**
    * Reads the PR's record into `state` once. A record owed by an identity no longer stored is
    * removed: nobody can sync it, and the local decision simply stands.
@@ -349,7 +394,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     if (!read) return;
     if (!account?.identities().some((identity) => identity.userId === read.owner)) {
       try {
-        files.write(file, null);
+        writeOwned(state.key, file, null);
       } catch {
         // Best effort: the next load tries again
       }
@@ -364,7 +409,8 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     if (!file) return;
     const record = state.record;
     try {
-      files.write(
+      writeOwned(
+        state.key,
         file,
         record && record.paths.size > 0
           ? { owner: record.owner, paths: [...record.paths.keys()] }
@@ -395,10 +441,18 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     persistRecord(state);
   };
 
-  /** `path`'s latest intent reached GitHub as `principal`: its protection is no longer owed. */
-  const settlePath = (state: PrSyncState, path: string, principal: Principal | null): void => {
+  /**
+   * `path`'s latest intent reached GitHub as `principal`: its protection is no longer owed. A
+   * push begun under an earlier ownership (`ownership`) settles nothing under a later one.
+   */
+  const settlePath = (
+    state: PrSyncState,
+    path: string,
+    principal: Principal | null,
+    ownership: number,
+  ): void => {
     const record = state.record;
-    if (!record?.paths.has(path) || !isCurrent(state)) return;
+    if (!record?.paths.has(path) || !isCurrent(state) || state.ownership !== ownership) return;
     if (principal !== null && record.owner !== principal.userId) return;
     record.paths.delete(path);
     if (record.paths.size === 0) state.record = null;
@@ -410,10 +464,11 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
    * its owner owed here, on disk too (the switch rule). Skipped for another reason (signed
    * out, stopped), it stays owed.
    */
-  const dropIfSwitched = (state: PrSyncState, owner: Principal | null): void => {
+  const dropIfSwitched = (state: PrSyncState, owner: Principal | null, ownership: number): void => {
     const st = account?.state();
     if (owner === null || st?.kind !== "signed-in" || isSamePrincipal(st.principal, owner)) return;
     if (state.record?.owner !== owner.userId || !isCurrent(state)) return;
+    if (state.ownership !== ownership) return;
     state.record = null;
     persistRecord(state);
   };
@@ -477,6 +532,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       const intent = pathState.latest;
       const epoch = state.staleEpoch;
       const intentPrincipal = pathState.principal;
+      const ownership = state.ownership;
       const slot = await acquireSlot(state);
       try {
         if (account && options.github) {
@@ -490,7 +546,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
           });
           if (!ok) {
             state.pending.delete(path);
-            dropIfSwitched(state, intentPrincipal);
+            dropIfSwitched(state, intentPrincipal, ownership);
             return;
           }
         } else if (account) {
@@ -505,7 +561,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
           const currentPrincipal = cur.kind === "signed-in" ? cur.principal : null;
           if (intentPrincipal !== null && !isSamePrincipal(intentPrincipal, currentPrincipal)) {
             state.pending.delete(path);
-            dropIfSwitched(state, intentPrincipal);
+            dropIfSwitched(state, intentPrincipal, ownership);
             return;
           }
           await push(pullRequestId, path, intent);
@@ -515,14 +571,18 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         if (pathState.generation === generation) {
           state.failed.delete(path);
           pathState.confirmed = intent;
-          settlePath(state, path, intentPrincipal);
+          settlePath(state, path, intentPrincipal, ownership);
         }
       } catch (err: unknown) {
         if (err instanceof AccountChangedError || (account && !account.canWrite())) {
           state.pending.delete(path);
           return;
         }
-        if (pathState.generation === generation && state.staleEpoch === epoch) {
+        if (
+          pathState.generation === generation &&
+          state.staleEpoch === epoch &&
+          state.ownership === ownership
+        ) {
           state.failed.set(path, intent);
           protect(state, path, intentPrincipal);
         }
@@ -617,6 +677,13 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     }));
     state.buffered.clear();
     state.batchOptions = null;
+    const holds = state.holds;
+    state.holds = [];
+    const letGo = (): void => {
+      state.letGos.delete(letGo);
+      for (const end of holds.splice(0)) end();
+    };
+    state.letGos.add(letGo);
     const done = state.batchDone;
     state.batchDone = null;
     state.inFlightDone = done;
@@ -631,6 +698,9 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       if (state.forgotten) return;
       if (headMatches) {
         settled = pushViewedChanges(key, pullRequestId, batch, batchOpts.push);
+        // A push that waits (unconfirmed, unverified) was owed on disk as it was queued: the
+        // PR need not stay owned while it waits.
+        if (wouldDefer()) letGo();
       } else {
         state.failed.clear();
         for (const pState of state.paths.values()) pState.confirmed = undefined;
@@ -638,8 +708,12 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       }
     });
     state.dispatchChain = link;
-    await link;
-    if (settled) await settled;
+    try {
+      await link;
+      if (settled) await settled;
+    } finally {
+      letGo();
+    }
     state.inFlightDone = null;
     done?.resolve();
   };
@@ -672,6 +746,19 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       decide(state, path);
     }
     state.batchOptions = opts;
+    if (wouldDefer()) {
+      // The push will wait (unconfirmed, unverified): owed on disk now, while the request owns
+      // the PR, so a shutdown inside the debounce window does not lose the decision.
+      for (const { path } of changes) {
+        if (state.buffered.has(path)) protect(state, path, principal);
+      }
+    } else {
+      try {
+        state.holds.push(opts.admit());
+      } catch {
+        // The PR's ledger is closing: the push goes out unheld
+      }
+    }
     if (!state.batchDone) {
       let resolve!: () => void;
       let reject!: (err: Error) => void;
@@ -740,6 +827,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     const state = statesByKey.get(key);
     if (!state || !(owesReconcile(state) || owesRecordSync(state)) || state.reconciling) return;
     const epoch = state.staleEpoch;
+    const ownership = state.ownership;
     // The protections this reconciliation settles: one added or renewed while it runs stays.
     const owner = ownsRecord(state) ? state.record!.owner : null;
     const settles = new Map(owner !== null ? state.record!.paths : []);
@@ -753,7 +841,12 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         // Only `stop()` sets it, on a fresh state, so no newer drop can be lost here.
         state.owedTo = null;
         const record = state.record;
-        if (owner !== null && record?.owner === owner && isCurrent(state)) {
+        if (
+          owner !== null &&
+          record?.owner === owner &&
+          isCurrent(state) &&
+          state.ownership === ownership
+        ) {
           for (const [path, seq] of settles) {
             if (record.paths.get(path) === seq && !leftToQueue(path)) record.paths.delete(path);
           }
@@ -817,6 +910,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         clearTimeout(state.batchTimer);
         state.batchTimer = null;
       }
+      endAdmissions(state);
       state.batchDone?.reject(new AccountChangedError("account changed"));
       state.batchDone = null;
       state.inFlightDone?.reject(new AccountChangedError("account changed"));
@@ -847,7 +941,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       if (owner === own) {
         if (state) state.record = null;
         try {
-          files.write(file, null);
+          writeOwned(key, file, null);
         } catch {
           // Best effort
         }
@@ -860,6 +954,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       clearTimeout(state.batchTimer);
       state.batchTimer = null;
     }
+    endAdmissions(state);
     state.batchDone?.reject(new AccountChangedError("account changed"));
     state.batchDone = null;
     state.inFlightDone?.reject(new AccountChangedError("account changed"));
@@ -869,6 +964,26 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       if (waiter.state !== state) continue;
       pushWaiters.splice(i, 1);
       waiter.reject(new AccountChangedError("account changed"));
+    }
+  };
+
+  /**
+   * This process let the PR's ownership go (its lock is being released): the record in memory
+   * may no longer be what is on disk, as another process may own the PR next. It is read again
+   * under the next ownership, and work begun before now writes nothing. Failed pushes and idle
+   * paths' retry intents go too: under the next ownership, owed work comes only from the record
+   * read again from disk.
+   */
+  const released = (key: string): void => {
+    const state = statesByKey.get(key);
+    if (!state) return;
+    endAdmissions(state);
+    state.record = null;
+    state.recordLoaded = false;
+    state.ownership += 1;
+    state.failed.clear();
+    for (const path of state.paths.keys()) {
+      if (!state.pending.has(path)) state.paths.delete(path);
     }
   };
 
@@ -928,6 +1043,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     forget,
     willOweOnSwitch,
     markOwed,
+    released,
     recordConfirmed,
     resetForTests,
   };
@@ -935,7 +1051,8 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
 
 export type ViewedSync = ReturnType<typeof createViewedSync>;
 
-export const defaultViewedSync = createViewedSync();
+// No account: it keeps no owed-sync records at all.
+export const defaultViewedSync = createViewedSync({ owns: () => false });
 
 export const syncStatus = (key: string): SyncStatusPayload => defaultViewedSync.syncStatus(key);
 

@@ -170,6 +170,18 @@ describe("multi-identity UI lazy chunk isolation", () => {
       ).not.toMatch(staticImportRe);
     }
 
+    // Identity-only editors (Settings' label/colour editor) ship in the lazy chunk too: their
+    // markers are in it and in no other chunk, the entry included.
+    for (const marker of ["data-identity-swatch", "Identity label", "Identity color"]) {
+      expect(multiChunk!.code.includes(marker), `${multiFileName} must carry ${marker}`).toBe(true);
+      for (const chunk of chunks) {
+        if (chunk.fileName === multiFileName) continue;
+        expect(chunk.code.includes(marker), `${chunk.fileName} must not carry ${marker}`).toBe(
+          false,
+        );
+      }
+    }
+
     const dynamicImporters = chunks.filter((chunk) => chunk.dynamicImports.includes(multiFileName));
     expect(dynamicImporters.length).toBeGreaterThan(0);
 
@@ -299,12 +311,12 @@ describe("multi-identity UI lazy chunk isolation", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
-  it("IdentityTag and BrowseIdentityFilter are only in the multi-identity chunk; with one identity the importer is not called on the landing", async () => {
+  it("IdentityTag, BrowseIdentityFilter and IdentityCustomizeForm are only in the multi-identity chunk; with one identity the importer is not called on the landing", async () => {
     // Defined in the lazy module alone: no other source declares them.
     for (const file of walkNonTestSources(resolve(webSrcDir))) {
       if (file.endsWith("multiIdentityUi.tsx")) continue;
       expect(readFileSync(file, "utf8"), file).not.toMatch(
-        /\b(?:const|function)\s+(?:IdentityTag|BrowseIdentityFilter)\b/,
+        /\b(?:const|function)\s+(?:IdentityTag|BrowseIdentityFilter|IdentityCustomizeForm)\b/,
       );
     }
     const importer = vi.fn(() => import("./components/multiIdentityUi.tsx"));

@@ -243,8 +243,8 @@ void test("isolation: viewed dispatch queues and stop() are isolated between two
   const fakeA = fakeGitHub(t);
   const fakeB = fakeGitHub(t);
 
-  const dispatchA = getOrCreateAppDispatch(fakeA.github, fakeA.connectivity);
-  const dispatchB = getOrCreateAppDispatch(fakeB.github, fakeB.connectivity);
+  const dispatchA = getOrCreateAppDispatch(fakeA.github, fakeA.connectivity, { owns: () => true });
+  const dispatchB = getOrCreateAppDispatch(fakeB.github, fakeB.connectivity, { owns: () => true });
 
   assert.notEqual(dispatchA.viewedSync, dispatchB.viewedSync);
 
@@ -254,6 +254,7 @@ void test("isolation: viewed dispatch queues and stop() are isolated between two
     "PR_1",
     [{ path: "a.ts", reviewed: true }],
     {
+      admit: () => () => {},
       sessionHeadOid: "head1",
       fetchHeadOid: async () => "head1",
       debounceMs: 10_000,
@@ -265,6 +266,7 @@ void test("isolation: viewed dispatch queues and stop() are isolated between two
     "PR_1",
     [{ path: "b.ts", reviewed: true }],
     {
+      admit: () => () => {},
       sessionHeadOid: "head1",
       fetchHeadOid: async () => "head1",
       debounceMs: 10_000,
@@ -294,8 +296,8 @@ void test("isolation: same-PR discards and merges are isolated between two conte
   const fakeA = fakeGitHub(t);
   const fakeB = fakeGitHub(t);
 
-  const dispatchA = getOrCreateAppDispatch(fakeA.github, fakeA.connectivity);
-  const dispatchB = getOrCreateAppDispatch(fakeB.github, fakeB.connectivity);
+  const dispatchA = getOrCreateAppDispatch(fakeA.github, fakeA.connectivity, { owns: () => true });
+  const dispatchB = getOrCreateAppDispatch(fakeB.github, fakeB.connectivity, { owns: () => true });
 
   // 1. Discards isolation
   recordPendingDiscard("octo/repo#1", Date.now(), dispatchA.pendingDiscards);
@@ -623,8 +625,9 @@ void test("two clients' dispatches share the shared reviews and keep their own v
   const ctx = gh.identities.contextFor({ userId: hubot.userId });
   await ctx.account.ready;
   const shared = createSharedDispatch({ account: gh.account, scope: gh.scope });
-  const mine = getOrCreateAppDispatch(gh.github, gh.connectivity, { shared });
+  const mine = getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true, shared });
   const theirs = getOrCreateAppDispatch(ctx.github, gh.connectivity, {
+    owns: () => true,
     account: ctx.account,
     scope: ctx.scope,
     shared,
@@ -635,7 +638,10 @@ void test("two clients' dispatches share the shared reviews and keep their own v
     shared.stop();
   });
 
-  assert.equal(getOrCreateAppDispatch(gh.github, gh.connectivity, { shared }), mine);
+  assert.equal(
+    getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true, shared }),
+    mine,
+  );
   for (const dispatch of [mine, theirs]) {
     assert.equal(dispatch.sharedReviews, shared.sharedReviews);
     assert.equal(dispatch.mergedHeadCache, shared.mergedHeadCache);
@@ -680,12 +686,18 @@ void test("a second dispatch request with another shared dispatch throws", async
   const gh = fakeGitHub(t);
   await gh.account.ready;
   const shared = createSharedDispatch({ account: gh.account, scope: gh.scope });
-  const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity, { shared });
+  const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true, shared });
   t.after(() => dispatch.stop());
-  assert.equal(getOrCreateAppDispatch(gh.github, gh.connectivity), dispatch);
-  assert.equal(getOrCreateAppDispatch(gh.github, gh.connectivity, { shared }), dispatch);
+  assert.equal(getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true }), dispatch);
+  assert.equal(
+    getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true, shared }),
+    dispatch,
+  );
   const other = createSharedDispatch({ account: gh.account, scope: gh.scope });
-  assert.throws(() => getOrCreateAppDispatch(gh.github, gh.connectivity, { shared: other }), {
-    message: "dispatch already built with another shared dispatch",
-  });
+  assert.throws(
+    () => getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true, shared: other }),
+    {
+      message: "dispatch already built with another shared dispatch",
+    },
+  );
 });

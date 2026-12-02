@@ -1,7 +1,7 @@
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
 import { isDeepStrictEqual } from "node:util";
-import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
+import { ledgerKey, NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
   createPrOwners,
   OwnedElsewhereError,
@@ -3683,6 +3683,8 @@ export interface SessionIdentitiesHook {
   contextOf(ref: PrRef): IdentityContext;
   /** A window's tab identities, as an accepted presence hands them over. */
   noteRemembered(window: string, acting: ReadonlyMap<string, string>): void;
+  /** The PRs bound, and those with a served record on a live context (S4-05's registries). */
+  retained(): { bound: PrRef[]; served: PrRef[] };
   /**
    * The deps an open of `ref` builds with: its recorded context's. A PR no request has
    * resolved yet is recorded first, as a header-less request would record it.
@@ -4340,6 +4342,8 @@ export const startServer = async ({
       changed: publishPrActing,
       // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
       shown: (ref) => owners.leased(refKey(ref)),
+      // A session open or opening keeps its PR's binding (S4-05).
+      sessionKeys: () => new Set(sessions.openRefs().map(refKey)),
       windowLive: (window) => owners.windowLive(window),
       // The one re-read signal for a PR whose background context moved: what the poller holds
       // for it goes, it is read again as its new identity (one batch per identity, through the
@@ -4369,9 +4373,12 @@ export const startServer = async ({
   // createGitHubContext): requests must not race the initial verification
   // and observe a transient unverified state.
   await account.ready;
+  // Owed-Viewed records are written only while this process owns the PR (`owners`, below).
+  const ownsPr = (key: string): boolean => owners.holds(key);
   const dispatch = getOrCreateAppDispatch(unadmittedRootGithub, connectivity, {
     account,
     scope: serverDisposerScope,
+    owns: ownsPr,
   });
   // Shared answers exist once, in the default dispatch's shared part; each identity context
   // has its own viewer dispatch (spec §5.1).
@@ -4381,6 +4388,7 @@ export const startServer = async ({
       account: ctx.account,
       scope: ctx.scope,
       shared: sharedDispatch,
+      owns: ownsPr,
     });
     // The default context's dispatch is stopped with the server below; a pinned one also
     // when its context retires.
@@ -5495,6 +5503,8 @@ export const startServer = async ({
       onReviewAdopted: (session, payload) => rememberReview(session, ref, payload),
     });
   };
+  /** Replays a freshly acquired PR's outbox (set with the replay machinery below). */
+  let replayAcquired: ((ledger: Ledger, host: string) => void) | undefined;
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again.
   const stopOwnerReleases = owners.onRelease((ledger) => {
@@ -5502,8 +5512,12 @@ export const startServer = async ({
     const ref: PrRef = { owner, repo, number: ledger.number };
     sessions.drop(ref);
     forgetViewerReviews(ref);
+    // Another process may own the PR next: owed-Viewed records are read again on reacquiring.
+    for (const ctx of identities.live()) perIdentity(ctx).dispatch.viewedSync.released(refKey(ref));
+    // Its session gone, a binding no window shows goes too, memory only (S4-05).
+    bindings.evictIdle([ref]);
   });
-  const stopOwnerAcquires = owners.onAcquire((ledger) => {
+  const stopOwnerAcquires = owners.onAcquire((ledger, host) => {
     const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
     const ref: PrRef = { owner, repo, number: ledger.number };
     ledger.onPublish((stamp) => {
@@ -5516,6 +5530,14 @@ export const startServer = async ({
       const current = sessions.peek(ref);
       if (current) startCarryOver(ref, current);
     });
+    try {
+      // A fresh acquisition: no live process is posting this PR's outbox, so a `sending`
+      // mark left here is a crashed process's.
+      outbox.clearSendingMarks(ledger.repo, ledger.number, hostStateDir(host));
+    } catch (error) {
+      console.error(`purr: clearing ${ledger.key}'s outbox marks failed`, error);
+    }
+    replayAcquired?.(ledger, host);
   });
   // Storage's own methods read this reference lazily (at call time), so
   // attaching it here — before `sessions.open` can run for the very first
@@ -6422,6 +6444,9 @@ export const startServer = async ({
     if (changes.length === 0) return;
     servedAs(session)
       .dispatch.viewedSync.queueViewedChanges(refKey(ref), session.pr.id, changes, {
+        // Admitted on the PR's ledger until pushed or owed on disk: the owed-sync record is
+        // written only while this process owns the PR.
+        admit: () => session.ledger.admit(),
         sessionHeadOid: session.pr.headRefOid,
         fetchHeadOid: () => poller.currentHeadOid(ref),
         ...(skipIfAlreadyPushed ? { skipIfAlreadyPushed } : {}),
@@ -6679,9 +6704,12 @@ export const startServer = async ({
   // do not abort server startup on auth/not-found errors so launching a private
   // PR whose owning identity is pinned still opens the UI cleanly.
   const refused: { message?: string } = {};
+  // The pre-open holds the PR's binding until its session is opening (S4-05).
+  const releaseInitial = initial ? bindings.hold(initial) : null;
   const initialEntry = initial
     ? await sessions
         .open(initial, boundDepsOf(await bindings.resolve(initial)))
+        .finally(() => releaseInitial?.())
         .catch((error: unknown) => {
           if (
             error instanceof OwnedElsewhereError ||
@@ -6735,6 +6763,8 @@ export const startServer = async ({
           currentInitialPr = resolved;
           pendingLaunchTarget = null;
           void (async () => {
+            // The pre-open holds the PR's binding until its session is opening (S4-05).
+            const release = bindings.hold(resolved);
             try {
               const ctx = await bindings.resolve(
                 resolved,
@@ -6746,6 +6776,8 @@ export const startServer = async ({
               startCarryOver(resolved, entry.session);
             } catch {
               // best-effort pre-open after sign-in
+            } finally {
+              release();
             }
           })();
         }
@@ -6988,6 +7020,14 @@ export const startServer = async ({
   };
 
   const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => ({
+    ownerCanSend: (owner) => {
+      const current = ctx.account.state();
+      return (
+        current.kind === "signed-in" &&
+        isSamePrincipal(current.principal, owner) &&
+        ctx.account.confirmed()
+      );
+    },
     addReviewComment: (repo, number, pullRequestId, input) =>
       addPendingReviewComment(repo, number, pullRequestId, input, gh),
     addSingleComment: (target, commitId, input) => gh.createSingleComment(target, commitId, input),
@@ -9910,6 +9950,9 @@ export const startServer = async ({
           census().severalStored ? new Map(Object.entries(acting ?? {})) : new Map(),
         );
       }
+      // Any presence update: bindings no window shows, with no session and no flight, go,
+      // memory only (S4-05). A lease that lapsed without an update is caught here too.
+      bindings.evictIdle();
       return { ok: true };
     },
 
@@ -10262,6 +10305,11 @@ export const startServer = async ({
     let servedGeneration = 0;
     let unservedError: unknown = null;
     if (scoped) {
+      // The request uses the PR's binding until its response ends: no eviction drops it (or
+      // the notice a write must ask about) between the resolve and the route (S4-05).
+      const release = bindings.hold(scoped.ref);
+      if (res.closed || res.destroyed) release();
+      else res.on("close", release);
       try {
         // A request naming another identity than its PR's binding is refused here, before
         // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
@@ -11531,6 +11579,9 @@ export const startServer = async ({
       if (error instanceof OutboxConflictError) {
         return sendJson(res, 409, { error: message, code: "outbox-conflict" });
       }
+      if (error instanceof outbox.OutboxSendingError) {
+        return sendJson(res, 409, { error: message, code: error.code });
+      }
       if (error instanceof CommittedError) {
         return sendJson(res, 500, { error: message, committed: error.committed });
       }
@@ -11684,18 +11735,102 @@ export const startServer = async ({
   // the normal mutations — single-flighted per principal inside
   // `replayAllOutboxes`, so a burst of concurrent successes still replays
   // exactly once. Each identity replays the entries it owns, as itself.
-  const runReplayFor = async (ctx: IdentityContext) => {
+  // Replay runs in each PR's owner process: it takes the PR's lock when no live process
+  // holds it (a closed tab, after a restart), without building a session, and admits its
+  // work on the PR's ledger until the last removal is on disk, so the PR is never released
+  // mid-dispatch; a lock it took for the replay alone is released once that settles. A PR
+  // another live process owns is left to that process.
+  /** PR keys whose lock a replay is taking: that acquisition must not trigger another replay. */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR locks being taken by a replay
+  const replayClaims = new Map<string, number>();
+  const claimForReplay =
+    (host: string) =>
+    async (box: outbox.Outbox): Promise<(() => void) | null> => {
+      const repo = box.repo.toLowerCase();
+      const key = ledgerKey(repo, box.number);
+      // Taken only for this replay: given back once it settles, so another purr window can
+      // open the PR (a held PR answers it `owned_elsewhere`).
+      const fresh = owners.get(repo, box.number) === undefined;
+      replayClaims.set(key, (replayClaims.get(key) ?? 0) + 1);
+      let ledger: Ledger;
+      try {
+        ledger = await owners.acquire(repo, box.number, host);
+      } catch (error) {
+        if (
+          error instanceof OwnedElsewhereError ||
+          error instanceof NotOwnerError ||
+          error instanceof OwnerBudgetError
+        ) {
+          return null;
+        }
+        throw error;
+      } finally {
+        const left = (replayClaims.get(key) ?? 1) - 1;
+        if (left === 0) replayClaims.delete(key);
+        else replayClaims.set(key, left);
+      }
+      let end: () => void;
+      try {
+        end = ledger.admit();
+      } catch (error) {
+        if (error instanceof NotOwnerError) return null;
+        throw error;
+      }
+      return () => {
+        end();
+        if (!fresh) return;
+        // A tab that opened the PR meanwhile (a session, or one still building) keeps it.
+        const [owner = "", name = ""] = repo.split("/");
+        const ref: PrRef = { owner, repo: name, number: box.number };
+        const opened = sessions.openRefs().some((other) => refKey(other) === refKey(ref));
+        if (opened || ledger.admitted > 0 || owners.leased(key)) return;
+        void owners.release(key);
+      };
+    };
+  const runReplayFor = async (ctx: IdentityContext, only?: { repo: string; number: number }) => {
     if (!connectivity.isOnline()) return;
+    const host = ctx.account.host().host;
     await withWriteLease(ctx.account, ctx.github, null, async (gh, lease) => {
       const activeReplayDeps = makeReplayDeps(gh, ctx);
       await outbox.replayAllOutboxes(activeReplayDeps, {
-        stateDir: hostStateDir(ctx.account.host().host),
+        stateDir: hostStateDir(host),
         currentPrincipal: lease.principal,
+        claim: claimForReplay(host),
+        ...(only ? { only } : {}),
         onSyncResult: (res) => {
           dispatch.setLastSync(res);
         },
       });
     });
+  };
+  /** The context of a signed-in identity owning queued entries, or null when it's gone. */
+  const replayContextOf = (owner: Principal): IdentityContext | null => {
+    try {
+      return identities.contextFor({ userId: owner.userId });
+    } catch (error) {
+      // Removed since the queue was read (its entries are held now), or the server is
+      // closing.
+      if (error instanceof UnknownIdentityError || error instanceof DisposedError) return null;
+      throw error;
+    }
+  };
+  // A fresh acquisition replays the PR's queued entries: a PR whose owner exited is replayed
+  // by the next process to take it, even one that stays online.
+  replayAcquired = (ledger, host) => {
+    if (replayClaims.has(ledger.key) || !connectivity.isOnline()) return;
+    const box = outbox.loadOutbox(ledger.repo, ledger.number, hostStateDir(host));
+    if (!box) return;
+    const only = { repo: box.repo, number: box.number };
+    for (const owner of outbox.queuedOwnersOf(box, identities.signedIn)) {
+      const ctx = replayContextOf(owner);
+      if (!ctx) continue;
+      void (async () => {
+        await ctx.account.ready;
+        await runReplayFor(ctx, only);
+      })().catch((error: unknown) => {
+        console.error(`purr: replaying ${ledger.key}'s outbox failed`, error);
+      });
+    }
   };
   /**
    * Every live context replays, and so does every signed-in identity owning a queued entry on
@@ -11708,19 +11843,12 @@ export const startServer = async ({
     const live = identities.live();
     const onDemand: IdentityContext[] = [];
     for (const owner of outbox.queuedOwners(hostStateDir(), identities.signedIn)) {
-      let ctx: IdentityContext;
-      try {
-        ctx = identities.contextFor({ userId: owner.userId });
-      } catch (error) {
-        // Removed since the queue was read (its entries are held now), or the server is
-        // closing.
-        if (error instanceof UnknownIdentityError || error instanceof DisposedError) continue;
-        throw error;
-      }
+      const ctx = replayContextOf(owner);
+      if (!ctx) continue;
       if (!live.includes(ctx) && !onDemand.includes(ctx)) onDemand.push(ctx);
     }
     await Promise.all([
-      ...live.map(runReplayFor),
+      ...live.map((ctx) => runReplayFor(ctx)),
       ...onDemand.map(async (ctx) => {
         await ctx.account.ready;
         await runReplayFor(ctx);
@@ -11842,12 +11970,22 @@ export const startServer = async ({
     identityOf: (ref) => bindings.identityOf(ref),
     bind: (ref, identity) => bindings.bind(ref, identity),
     rebind: async (ref, identity) => {
-      await bindings.rebind(ref, identity);
+      // As `PUT …/acting` does: its request holds the binding while it rebinds.
+      const release = bindings.hold(ref);
+      try {
+        await bindings.rebind(ref, identity);
+      } finally {
+        release();
+      }
     },
     notice: (ref) => bindings.notice(ref),
     servedBy: (ref) => bindings.servedBy(ref),
     contextOf: (ref) => bindings.contextOf(ref),
     noteRemembered: (window, acting) => bindings.noteRemembered(window, acting),
+    retained: () => ({
+      bound: bindings.boundRefs(),
+      served: identities.live().flatMap((ctx) => bindings.servedRefs(ctx)),
+    }),
     boundDepsOf: (ref) => {
       const served = bindings.servedBy(ref);
       if (served) return boundDepsOf(served);

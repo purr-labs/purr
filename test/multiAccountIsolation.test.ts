@@ -39,7 +39,7 @@ const isViewedMutation = (request: FakeRecordedRequest): boolean =>
   /markFileAsViewed|unmarkFileAsViewed/.test(queryOf(request));
 
 const viewerReviewsOf = (gh: FakeGitHub, github: GitHub) =>
-  getOrCreateAppDispatch(github, gh.connectivity).viewerReviews;
+  getOrCreateAppDispatch(github, gh.connectivity, { owns: () => true }).viewerReviews;
 
 const checkRun = (status: string, conclusion?: string): StatusCheckRollupItem => ({
   __typename: "CheckRun",
@@ -79,14 +79,16 @@ void test("removing the pinned identity resets only its sessions", async (t) => 
   const { gh, sessions, hubotCtx, ref1, pr2, head } = s;
   const entry1 = sessions.peekEntry(ref1);
   assert.ok(entry1?.reviewPayload);
-  const hubotDispatch = getOrCreateAppDispatch(hubotCtx.github, gh.connectivity);
+  const hubotDispatch = getOrCreateAppDispatch(hubotCtx.github, gh.connectivity, {
+    owns: () => true,
+  });
 
   await gh.account.removeIdentity(hubot.userId);
   await assert.rejects(hubotCtx.account.lease());
 
   assert.equal(sessions.peekEntry(ref2), undefined, "PR 2 is dropped from memory");
   assert.notEqual(
-    getOrCreateAppDispatch(hubotCtx.github, gh.connectivity),
+    getOrCreateAppDispatch(hubotCtx.github, gh.connectivity, { owns: () => true }),
     hubotDispatch,
     "hubot's dispatch was stopped with its context",
   );

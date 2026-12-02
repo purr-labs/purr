@@ -108,7 +108,7 @@ const prRef = (number: number): PrRef => ({ owner: "octo", repo: "smoke", number
 const named = (userId: string): RequestInit => ({ headers: { "x-purr-identity": userId } });
 
 const viewerReviewsOf = (gh: FakeGitHub, ctx: IdentityContext) =>
-  getOrCreateAppDispatch(ctx.github, gh.connectivity).viewerReviews;
+  getOrCreateAppDispatch(ctx.github, gh.connectivity, { owns: () => true }).viewerReviews;
 
 // One identity -----------------------------------------------------------------------------
 

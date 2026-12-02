@@ -15,6 +15,7 @@ import {
   draftUpkeep,
   parseDraftKey,
   placeLineDrafts,
+  postingEditDraftKey,
   replyDraftKey,
   resolveDraftScopePath,
   resolveDrafts,
@@ -248,6 +249,17 @@ describe("drafts key parsing, metadata, rename chains, blob placement, and orpha
     // ReviewBar location label formats cross-side as L20–R120
     const resolved = resolveDrafts(drafts, undefined, session, "head", meta);
     expect(resolved.find((r) => r.key === crossKey)?.locationLabel).toBe("docs/guide.md:L20–R120");
+  });
+
+  it("keeps a refused-while-posting edit across a reload and after its comment is gone", () => {
+    const key = postingEditDraftKey("local:e1");
+    expect(asDrafts({ [key]: "a correction" })).toEqual({ [key]: "a correction" });
+    const drafts = { [key]: "a correction" };
+    const meta = { [key]: { owner: "A" } };
+    // Its comment was posted: the local row is gone, and the draft is neither orphaned nor hidden.
+    expect(draftUpkeep(drafts, meta, makeReview(), "A")).toEqual({ orphaned: [], unowned: [] });
+    const [resolved] = resolveDrafts(drafts, makeReview(), makeSession(), "head", meta);
+    expect(resolved).toMatchObject({ key, posted: true, locationLabel: "Edit · posted comment" });
   });
 
   it("resolves timeline review edits, ignores non-editable comments, and identifies orphaned reply/edit keys", () => {

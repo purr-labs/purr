@@ -936,7 +936,9 @@ const InboxDraftItem = ({
   const cardRef = useInboxActiveScroll(active);
   const cursorId = draftCursorId(draft.key);
   const jumpLabel =
-    draft.entry.kind === "conversation" || (draft.entry.kind === "edit" && draft.scopePath === null)
+    draft.entry.kind === "conversation" ||
+    ((draft.entry.kind === "edit" || draft.entry.kind === "posting-edit") &&
+      draft.scopePath === null)
       ? "Open in conversation"
       : "Open in diff";
   return (
@@ -960,15 +962,17 @@ const InboxDraftItem = ({
         </button>
         {!active && (
           <span className={inboxClasses.draftActions}>
-            <Tooltip content={jumpLabel}>
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon={<CornerUpRight size={13} aria-hidden="true" />}
-                aria-label={`${jumpLabel} (${draft.locationLabel})`}
-                onClick={() => jumpToDraft(draft)}
-              />
-            </Tooltip>
+            {!draft.posted && (
+              <Tooltip content={jumpLabel}>
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  icon={<CornerUpRight size={13} aria-hidden="true" />}
+                  aria-label={`${jumpLabel} (${draft.locationLabel})`}
+                  onClick={() => jumpToDraft(draft)}
+                />
+              </Tooltip>
+            )}
             <Tooltip content="Copy markdown">
               <IconButton
                 variant="ghost"

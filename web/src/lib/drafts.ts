@@ -45,6 +45,14 @@ export const replyDraftKey = (threadId: string): string => `reply|${threadId}`;
 /** The draft key of an edit to one comment (review or conversation), from any surface. */
 export const editDraftKey = (commentId: string): string => `edit|${commentId}`;
 
+/**
+ * The draft key of an edit the server refused because its queued comment was being posted
+ * (409 `outbox-sending`). Keyed apart from `editDraftKey` so it outlives the comment row: the
+ * refresh that swaps `local:<id>` for the posted comment unmounts the editor and orphans the
+ * `edit|` draft, but this one stays in the unsent-drafts list until it is saved or discarded.
+ */
+export const postingEditDraftKey = (commentId: string): string => `posting-edit|${commentId}`;
+
 /** The draft key of a conversation comment. */
 export const conversationDraftKey = (): string => "conversation";
 
@@ -114,6 +122,11 @@ export type ParsedDraftKey =
       readonly commentId: string;
     }
   | {
+      readonly kind: "posting-edit";
+      readonly key: string;
+      readonly commentId: string;
+    }
+  | {
       readonly kind: "conversation";
       readonly key: string;
     }
@@ -141,6 +154,10 @@ export type EditDraftEntry = Extract<ParsedDraftKey, { kind: "edit" }> & {
   readonly text: string;
 };
 
+export type PostingEditDraftEntry = Extract<ParsedDraftKey, { kind: "posting-edit" }> & {
+  readonly text: string;
+};
+
 export type ConversationDraftEntry = Extract<ParsedDraftKey, { kind: "conversation" }> & {
   readonly text: string;
 };
@@ -150,6 +167,7 @@ export type DraftEntry =
   | FileDraftEntry
   | ReplyDraftEntry
   | EditDraftEntry
+  | PostingEditDraftEntry
   | ConversationDraftEntry;
 
 export const parseDraftKey = (key: string): ParsedDraftKey | null => {
@@ -200,6 +218,11 @@ export const parseDraftKey = (key: string): ParsedDraftKey | null => {
     const commentId = key.slice(5);
     if (!commentId) return null;
     return { kind: "edit", key, commentId };
+  }
+  if (key.startsWith("posting-edit|")) {
+    const commentId = key.slice(13);
+    if (!commentId) return null;
+    return { kind: "posting-edit", key, commentId };
   }
   if (key.startsWith("review-body|")) {
     const owner = key.slice(12);
@@ -424,6 +447,10 @@ export const draftIndex = (
         const entry: EditDraftEntry = { ...parsed, text: rawText };
         all.push(entry);
         editByCommentId.set(entry.commentId, entry);
+        break;
+      }
+      case "posting-edit": {
+        all.push({ ...parsed, text: rawText });
         break;
       }
       case "conversation": {
@@ -887,6 +914,11 @@ export interface ResolvedDraft {
   readonly locationLabel: string;
   /** One-line truncated body preview. */
   readonly snippet: string;
+  /**
+   * A `posting-edit` draft whose comment is no longer in the review as editable (it was
+   * posted): the text is offered to copy onto the posted comment, never saved by purr.
+   */
+  readonly posted?: boolean;
 }
 
 export const lineDraftShortAnchor = (
@@ -1110,6 +1142,32 @@ export const resolveDrafts = (
           shortAnchor,
           locationLabel,
           snippet,
+        });
+        break;
+      }
+      case "posting-edit": {
+        // While an edit of the same comment is open, that editor carries this text.
+        if (idx.editByCommentId.has(entry.commentId)) break;
+        const target = review
+          ? findEditableCommentTarget(entry.commentId, review, session, scope)
+          : null;
+        const queued = target !== null && target.viewerCanUpdate;
+        const threadPath = queued && target.kind === "thread" ? target.scopePath : null;
+        const line = queued && target.kind === "thread" ? target.line : null;
+        out.push({
+          entry,
+          key: entry.key,
+          scopePath: threadPath,
+          shortAnchor: "edit",
+          locationLabel: !queued
+            ? "Edit · posted comment"
+            : threadPath === null
+              ? "Edit · Conversation"
+              : line === null
+                ? `Edit · ${threadPath}`
+                : `Edit · ${threadPath}:${line}`,
+          snippet,
+          ...(queued ? {} : { posted: true }),
         });
         break;
       }

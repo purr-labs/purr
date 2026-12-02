@@ -2592,8 +2592,8 @@ export const useComposerDraft = (
 /**
  * Whether a comment's editor is open, starting open when an edit draft exists:
  * an editor that unmounted mid-edit (its thread collapsed, its row scrolled out
- * of a virtualized diff) comes back as it was left. `CommentEditor` keeps the
- * draft itself.
+ * of a virtualized diff) comes back as it was left, and one seeded while the
+ * comment shows opens. `CommentEditor` keeps the draft itself.
  */
 export const useEditing = (commentId: string): [boolean, (editing: boolean) => void] => {
   const key = editDraftKey(commentId);
@@ -2603,6 +2603,9 @@ export const useEditing = (commentId: string): [boolean, (editing: boolean) => v
       useUi.subscribe((state, prev) => {
         if (prev.drafts[key] !== undefined && state.drafts[key] === undefined) {
           setEditing(false);
+        } else if (prev.drafts[key] === undefined && state.drafts[key] !== undefined) {
+          // Seeded from elsewhere (a refused edit opened on its queued comment).
+          setEditing(true);
         }
       }),
     [key],

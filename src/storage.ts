@@ -17,6 +17,7 @@ import {
   renameSync,
   rmSync,
   realpathSync,
+  existsSync,
 } from "node:fs";
 import type { Dirent } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -40,6 +41,7 @@ import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import { hasLegacyData } from "./hostStorage.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
+import { tryLock } from "./prLock.ts";
 
 /** The wire shape (see `@purr/api-types`) IS the policy shape — no server-only fields to add. */
 export type { StoragePolicy };
@@ -905,8 +907,8 @@ const OUTBOX_SUFFIX = ".outbox.json";
 /**
  * Byte/file counts under the state dir, for Settings → Storage's "Review
  * state: N PRs · X KB — kept forever" line (design §5). Read-only, and
- * NEVER a decision input for a deletion — the janitor has no code path
- * that enumerates the state dir for THAT (§2.1); this is display only.
+ * NEVER a decision input for a deletion — the janitor's one state-dir
+ * deletion is `sweepOrphanViewedRecords`'s; this is display only.
  */
 export const scanState = (deps: ScanStateDeps = defaultScanStateDeps): StateStats => {
   let files = 0;
@@ -927,6 +929,50 @@ export const scanState = (deps: ScanStateDeps = defaultScanStateDeps): StateStat
   };
   walk(deps.stateDir());
   return { files, bytes, outboxFiles };
+};
+
+const OWED_VIEWED_SUFFIX = ".viewed.json";
+
+/**
+ * Removes owed-Viewed records (`<pr>.viewed.json`, `viewedSync.ts`) whose PR state file is
+ * gone: the user cleared that PR's progress, so there is no local decision left for the record
+ * to protect. The janitor's only deletion under the state dir. A record is never removed for its
+ * age: it keeps a local unmark from being re-imported from GitHub. Each removal holds the PR's
+ * ownership lock (`prLock.ts`), the rule every record write follows; a PR another process owns
+ * is left to it. Looks at the state dir and its per-host subdirectories only. Answers how many
+ * records were removed.
+ */
+export const sweepOrphanViewedRecords = async (): Promise<number> => {
+  const root = stateDir();
+  const dirs = [
+    root,
+    ...readdirSafe(root)
+      .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+      .map((entry) => join(root, entry.name)),
+  ];
+  let removed = 0;
+  for (const dir of dirs) {
+    for (const entry of readdirSafe(dir)) {
+      if (!entry.isFile() || !entry.name.endsWith(OWED_VIEWED_SUFFIX)) continue;
+      const base = join(dir, entry.name.slice(0, -OWED_VIEWED_SUFFIX.length));
+      if (existsSync(`${base}.json`)) continue;
+      try {
+        const lock = await tryLock(`${base}.lock`);
+        if (!lock) continue;
+        try {
+          // Checked again under the lock: an owner acquiring the PR writes its state file first.
+          if (existsSync(`${base}.json`)) continue;
+          rmSync(join(dir, entry.name), { force: true });
+          removed += 1;
+        } finally {
+          lock.close();
+        }
+      } catch (error) {
+        console.error(`purr: could not remove ${entry.name}: ${errorMessage(error)}`);
+      }
+    }
+  }
+  return removed;
 };
 
 /* ---------------------------------------------------------------- janitor */
@@ -1211,6 +1257,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions): StorageJan
     // below, not thrown, so it can never block planning/evicting every
     // OTHER repo in the cache.
     const reapFailed = reapEvicting();
+    if (!gcOptions.dryRun) await sweepOrphanViewedRecords();
     const inventory = scanCache();
     const protectedDirs = getProtectedDirs();
     const plan = gcOptions.all

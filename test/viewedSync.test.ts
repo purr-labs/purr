@@ -323,6 +323,7 @@ void test("a head-matched batch dispatches after the debounce window, verified e
   const { pusher, calls } = recordingPusher();
   const head = headSource(SESSION_HEAD);
   await queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -343,6 +344,7 @@ void test("rapid marks inside the window coalesce into one verification and one 
   const { pusher, calls } = recordingPusher();
   const head = headSource(SESSION_HEAD);
   const options = {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -377,6 +379,7 @@ void test("a newer intent for the same path within the window replaces the older
   const { pusher, calls } = recordingPusher();
   const head = headSource(SESSION_HEAD);
   const options = {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -393,6 +396,7 @@ void test("a moved head drops the whole batch: nothing pushed, nothing retried, 
   const { pusher, calls } = recordingPusher();
   const head = headSource("bbbb222"); // the PR gained commits upstream
   const options = {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -434,6 +438,7 @@ void test("a stale skip also drops failed-retry paths — their verdicts are jus
   const { pusher: nextPusher, calls } = recordingPusher();
   const head = headSource("bbbb222");
   await queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: nextPusher,
@@ -453,6 +458,7 @@ void test("an unverifiable head (gh offline) pushes anyway — the guard is best
   const { pusher, calls } = recordingPusher();
   const head = headSource(new Error("gh: rate limited"));
   await queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -474,6 +480,7 @@ const causeStaleSkip = async (key: string): Promise<void> => {
   const { pusher } = recordingPusher();
   const head = headSource("moved00");
   await queueViewedChanges(key, "PR_id", [{ path: "a.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -554,6 +561,7 @@ void test("a batch straddling a refresh is verified against ITS OWN session head
   const head = headSource("bbbb222");
   // An old-session mark, still waiting out a long window when the refresh lands.
   const oldBatch = queueViewedChanges("o/r#1", "PR_id", [{ path: "old.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -563,6 +571,7 @@ void test("a batch straddling a refresh is verified against ITS OWN session head
   // must not adopt the old buffer: verifying old.ts against head B would
   // "match" and push a verdict computed against head A.
   const newBatch = queueViewedChanges("o/r#1", "PR_id", [{ path: "new.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: "bbbb222",
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -578,6 +587,7 @@ void test("an in-flight push that fails AFTER a stale drop never resurrects into
   const { pusher, calls } = controllablePusher();
   const head = headSource(SESSION_HEAD);
   const options = {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -620,7 +630,13 @@ void test("batch dispatch is serialized: a slow verification cannot let a newer 
     new Promise<string>((resolve) => {
       fetches.push(resolve);
     });
-  const options = { sessionHeadOid: SESSION_HEAD, fetchHeadOid, push: pusher, debounceMs: 1 };
+  const options = {
+    admit: () => () => {},
+    sessionHeadOid: SESSION_HEAD,
+    fetchHeadOid,
+    push: pusher,
+    debounceMs: 1,
+  };
 
   // Batch 1 (mark) dispatches; its verification fetch is held open.
   const first = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], options);
@@ -682,6 +698,7 @@ void test("keepsLocalDecision reports true for buffered, pending, and failed unm
   // 1. Buffered unmark
   const { pusher, calls } = controllablePusher();
   const unmarkPromise = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -692,6 +709,7 @@ void test("keepsLocalDecision reports true for buffered, pending, and failed unm
 
   // Buffered mark (not unmark)
   void queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -723,6 +741,7 @@ void test("queueViewedChanges skipIfAlreadyPushed skips redundant true pushes ba
   const { pusher, calls } = recordingPusher();
   const head = headSource(SESSION_HEAD);
   const options = {
+    admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
     push: pusher,
@@ -770,7 +789,7 @@ void test("queueViewedChanges skipIfAlreadyPushed skips redundant true pushes ba
 });
 
 void test("stop() isolates active push count so in-flight releases do not drive concurrency negative", async (t) => {
-  const sync = createViewedSync();
+  const sync = createViewedSync({ owns: () => true });
   t.after(() => sync.stop());
 
   let releaseInFlight!: () => void;
@@ -843,7 +862,7 @@ void test("stop() isolates active push count so in-flight releases do not drive 
 void test("Viewed queue: a gh token for another user discovered at dispatch does not mark as B", async (t) => {
   const gh = fakeGitHub(t);
   await gh.account.ready;
-  const sync = createViewedSync({ github: gh.github });
+  const sync = createViewedSync({ owns: () => true, github: gh.github });
   t.after(() => sync.stop());
   gh.account.onChange(() => sync.stop());
   gh.respondWhen(
@@ -886,7 +905,7 @@ const markRequestsOf = (gh: ReturnType<typeof fakeGitHub>) =>
 void test("a Viewed push queued while unconfirmed waits as pending and is sent after confirm", async (t) => {
   const gh = unconfirmedWithB(t);
   await gh.account.ready;
-  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  const sync = createViewedSync({ owns: () => true, github: gh.github, scope: gh.scope });
   t.after(() => sync.stop());
 
   const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
@@ -909,7 +928,7 @@ void test("a Viewed push queued while unconfirmed waits as pending and is sent a
 void test("a push waiting for confirmation when its PR is forgotten is not sent once confirmed", async (t) => {
   const gh = unconfirmedWithB(t);
   await gh.account.ready;
-  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  const sync = createViewedSync({ owns: () => true, github: gh.github, scope: gh.scope });
   t.after(() => sync.stop());
 
   const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
@@ -925,7 +944,7 @@ void test("a push waiting for confirmation when its PR is forgotten is not sent 
 void test("pushes an identity change drops leave their PR owing a reconciliation, not an upstream-change notice", async (t) => {
   const gh = unconfirmedWithB(t);
   await gh.account.ready;
-  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  const sync = createViewedSync({ owns: () => true, github: gh.github, scope: gh.scope });
   t.after(() => sync.stop());
   // As the server does: a second stop from its onChange handler, after the scoped reset.
   gh.account.onChange(() => sync.stop());
@@ -966,7 +985,7 @@ void test("a sign-out drops deferred pushes without leaving anything owed", asyn
     JSON.stringify({ data: { markFileAsViewed: { pullRequest: { id: "PR" } } } }),
   );
   await gh.account.ready;
-  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  const sync = createViewedSync({ owns: () => true, github: gh.github, scope: gh.scope });
   t.after(() => sync.stop());
   gh.account.onChange(() => sync.stop());
 
@@ -986,9 +1005,10 @@ void test("a sign-out drops deferred pushes without leaving anything owed", asyn
 void test("a stale skip owed under one identity is not carried to another", async (t) => {
   const gh = unconfirmedWithB(t);
   await gh.account.confirm("U_octocat");
-  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  const sync = createViewedSync({ owns: () => true, github: gh.github, scope: gh.scope });
   t.after(() => sync.stop());
   await sync.queueViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: "old",
     fetchHeadOid: async () => "new",
     debounceMs: 0,
@@ -1200,7 +1220,7 @@ void test("Choose another that leaves the tab on its identity pushes nothing int
 });
 
 void test("forget drops one PR's pushes only", async (t) => {
-  const sync = createViewedSync();
+  const sync = createViewedSync({ owns: () => true });
   t.after(() => sync.stop());
   const gate = Promise.withResolvers<void>();
   const sent: [string, string, boolean][] = [];
@@ -1235,6 +1255,7 @@ void test("forget drops one PR's pushes only", async (t) => {
   // PR 1's first batch is verifying GitHub's head; its next is still in its debounce window.
   const headRead = Promise.withResolvers<string>();
   const verifying = sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "d.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: "head",
     fetchHeadOid: () => headRead.promise,
     push: gated,
@@ -1242,6 +1263,7 @@ void test("forget drops one PR's pushes only", async (t) => {
   });
   await new Promise((resolve) => setTimeout(resolve, 5));
   const buffered = sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "c.ts", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: "head",
     fetchHeadOid: async () => "head",
     push: gated,
@@ -1409,11 +1431,11 @@ const CLEAN: SyncStatusPayload = { pending: [], failed: [], staleSkipped: false,
 
 void test("an unmark waiting for confirmation survives a restart and is settled once, as its identity", async (t) => {
   const f = await restartFixture(t, [ghIdentity("octocat", { confirmed: false })], "U_octocat");
-  const before = createViewedSync({ github: f.gh.github });
+  const before = createViewedSync({ owns: () => true, github: f.gh.github });
   await f.uncheckWhileDeferred(before);
 
   // A new process: the saved state and a fresh controller.
-  const after = createViewedSync({ github: f.gh.github });
+  const after = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => after.resetForTests());
   const restarted = f.make(after);
   assert.equal(await f.reviewed(restarted), false, "the uncheck was saved");
@@ -1431,7 +1453,7 @@ void test("an unmark waiting for confirmation survives a restart and is settled 
   assert.deepEqual(f.records(), [], "settled: the record is gone");
 
   // A further restart owes nothing and sends nothing.
-  const again = createViewedSync({ github: f.gh.github });
+  const again = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => again.resetForTests());
   await importViewedStates(f.make(again));
   await settleTick();
@@ -1447,7 +1469,7 @@ const restartedWithHeldRead = async (
   f: Awaited<ReturnType<typeof restartFixture>>,
   t: TestContext,
 ) => {
-  await f.uncheckWhileDeferred(createViewedSync({ github: f.gh.github }));
+  await f.uncheckWhileDeferred(createViewedSync({ owns: () => true, github: f.gh.github }));
   const held = Promise.withResolvers<void>();
   const heldGithub: GitHub = {
     ...f.gh.github,
@@ -1462,7 +1484,7 @@ const restartedWithHeldRead = async (
       };
     },
   };
-  const sync = createViewedSync({ github: f.gh.github });
+  const sync = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => sync.resetForTests());
   const made = f.make(sync);
   assert.ok(made.deps);
@@ -1475,6 +1497,7 @@ const restartedWithHeldRead = async (
       "PR_1",
       [{ path: "file.txt", reviewed: true }],
       {
+        admit: () => () => {},
         sessionHeadOid: f.head,
         fetchHeadOid: async () => f.github.head,
         debounceMs: 0,
@@ -1533,9 +1556,9 @@ void test("a recheck pushed while the settlement compares is never followed by t
 
 void test("a reconciliation leaves the protection of a path the queue decided meanwhile until that push lands", async (t) => {
   const f = await restartFixture(t, [ghIdentity("octocat", { confirmed: false })], "U_octocat");
-  await f.uncheckWhileDeferred(createViewedSync({ github: f.gh.github }));
+  await f.uncheckWhileDeferred(createViewedSync({ owns: () => true, github: f.gh.github }));
   await f.gh.account.confirm("U_octocat");
-  const sync = createViewedSync({ github: f.gh.github });
+  const sync = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => sync.resetForTests());
   sync.loadOwed("o/r#1");
 
@@ -1557,7 +1580,7 @@ void test("a reconciliation leaves the protection of a path the queue decided me
 
 void test("a mark owed at one head is not sent after the file changes upstream", async (t) => {
   const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat", false);
-  const before = createViewedSync({ github: f.gh.github });
+  const before = createViewedSync({ owns: () => true, github: f.gh.github });
   const old = f.make(before);
   await writeReviewed(old, true);
   await before.pushViewedChanges(
@@ -1573,7 +1596,7 @@ void test("a mark owed at one head is not sent after the file changes upstream",
   // While purr is closed, the author changes the file.
   const newHead = commitFile(f.dir, "file.txt", "one\ntwo\nthree\n", "change").oid;
   f.github.head = newHead;
-  const after = createViewedSync({ github: f.gh.github });
+  const after = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => after.resetForTests());
   const reopened = f.make(after, newHead);
   assert.equal(await f.reviewed(reopened), false, "the new contents were never read");
@@ -1590,7 +1613,7 @@ void test("a mark owed at one head is not sent after the file changes upstream",
 
 void test("a session opened at an older head than GitHub's leaves the owed sync pending", async (t) => {
   const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat", false);
-  const before = createViewedSync({ github: f.gh.github });
+  const before = createViewedSync({ owns: () => true, github: f.gh.github });
   await writeReviewed(f.make(before), true);
   await before.pushViewedChanges(
     "o/r#1",
@@ -1603,7 +1626,7 @@ void test("a session opened at an older head than GitHub's leaves the owed sync 
   f.github.head = commitFile(f.dir, "file.txt", "one\ntwo\nthree\n", "change").oid;
 
   // Restored at the old head (as from the session cache) while GitHub has moved on.
-  const after = createViewedSync({ github: f.gh.github });
+  const after = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => after.resetForTests());
   await importViewedStates(f.make(after, f.head));
   await settleTick();
@@ -1615,7 +1638,7 @@ void test("a session opened at an older head than GitHub's leaves the owed sync 
 
 void test("a recheck reconciled after a failed uncheck leaves nothing owed for a restart", async (t) => {
   const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat");
-  const sync = createViewedSync({ github: f.gh.github });
+  const sync = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => sync.resetForTests());
   const session = f.make(sync);
   await importViewedStates(session);
@@ -1637,6 +1660,7 @@ void test("a recheck reconciled after a failed uncheck leaves nothing owed for a
   const newHead = commitFile(f.dir, "other.txt", "unrelated\n", "elsewhere").oid;
   f.github.head = newHead;
   await sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "file.txt", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: f.head,
     fetchHeadOid: async () => newHead,
     debounceMs: 0,
@@ -1647,7 +1671,7 @@ void test("a recheck reconciled after a failed uncheck leaves nothing owed for a
   assert.equal(sync.needsReconcile("o/r#1"), false);
   assert.deepEqual(f.records(), [], "the reconciliation settled the owed sync");
 
-  const later = createViewedSync({ github: f.gh.github });
+  const later = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => later.resetForTests());
   await importViewedStates(f.make(later, newHead));
   await settleTick();
@@ -1657,7 +1681,7 @@ void test("a recheck reconciled after a failed uncheck leaves nothing owed for a
 
 void test("a push failing after its PR was forgotten records nothing for a restart", async (t) => {
   const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat");
-  const sync = createViewedSync({ github: f.gh.github });
+  const sync = createViewedSync({ owns: () => true, github: f.gh.github });
   const session = f.make(sync);
   await importViewedStates(session);
   await writeReviewed(session, false);
@@ -1679,7 +1703,7 @@ void test("a push failing after its PR was forgotten records nothing for a resta
   await inFlight;
   assert.deepEqual(f.records(), [], "the late failure does not bring the push back");
 
-  const later = createViewedSync({ github: f.gh.github });
+  const later = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => later.resetForTests());
   await importViewedStates(f.make(later));
   await settleTick();
@@ -1692,11 +1716,11 @@ void test("a sync owed by an identity no longer stored is dropped on restart; th
     [ghIdentity("octocat", { confirmed: false }), ghIdentity("hubot")],
     "U_octocat",
   );
-  const before = createViewedSync({ github: f.gh.github });
+  const before = createViewedSync({ owns: () => true, github: f.gh.github });
   await f.uncheckWhileDeferred(before);
   await f.gh.account.removeIdentity("U_octocat");
 
-  const after = createViewedSync({ github: f.gh.github });
+  const after = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => after.resetForTests());
   after.loadOwed("o/r#1");
   assert.deepEqual(after.syncStatus("o/r#1").pending, [], "the dropped sync is not reported");
@@ -1711,7 +1735,7 @@ void test("a sync owed by an identity no longer stored is dropped on restart; th
 
 void test("state written without an owed-sync record owes nothing", async (t) => {
   const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat");
-  const sync = createViewedSync({ github: f.gh.github });
+  const sync = createViewedSync({ owns: () => true, github: f.gh.github });
   t.after(() => sync.resetForTests());
   const session = f.make(sync, f.head, { collapsed: [], notes: [], marks: [], acks: [] });
   await importViewedStates(session);
@@ -1726,6 +1750,7 @@ void test("a confirmed identity's successful push touches no owed-sync file", as
   const f = await restartFixture(t, [ghIdentity("octocat")], "U_octocat");
   const accessed: string[] = [];
   const sync = createViewedSync({
+    owns: () => true,
     github: f.gh.github,
     recordFiles: {
       read: () => {
@@ -1739,6 +1764,7 @@ void test("a confirmed identity's successful push touches no owed-sync file", as
   });
   t.after(() => sync.resetForTests());
   await sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "file.txt", reviewed: true }], {
+    admit: () => () => {},
     sessionHeadOid: f.head,
     fetchHeadOid: async () => f.head,
     debounceMs: 0,

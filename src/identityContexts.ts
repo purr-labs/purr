@@ -631,6 +631,22 @@ export interface SessionBindings {
    * this caller leaves behind (tests reproduce races with it).
    */
   bind(ref: PrRefPayload, identity: SessionIdentity): void;
+  /**
+   * A use of the PR's binding outside its resolution chain: a request served as what `resolve`
+   * answered, from the resolve until its response ends. It counts as a flight in progress, so
+   * no eviction drops the binding (and its notice) between the resolve and what the request
+   * does with it. Answers the release; releasing evicts nothing (the next moment does).
+   */
+  hold(ref: PrRefPayload): () => void;
+  /**
+   * Evicts, memory only, each PR in `refs` (default: every PR held here) that is evictable now:
+   * no window shows it (`hooks.shown`), it has no session (`hooks.sessionKeys`) and no flight is
+   * in progress (`resolve`, `rebind`, `forget`, a settle, a `hold`). Its binding, record and
+   * unanswered notice go; nothing else does (no `leave`: its per-PR state, owed Viewed records
+   * included, stays). A reopen binds it again as at boot. Also run at each flight's end.
+   * Answers the PRs evicted.
+   */
+  evictIdle(refs?: Iterable<PrRefPayload>): PrRefPayload[];
 }
 
 export interface SessionBindingsHooks {
@@ -650,6 +666,12 @@ export interface SessionBindingsHooks {
    * PR counts as shown, so a remembered choice never drops a binding.
    */
   shown?(ref: PrRefPayload): boolean;
+  /**
+   * The keys (`refKey`) of the PRs with a session, open or opening (the server: its session
+   * manager's). Read once per eviction sweep. Absent: every PR counts as having one, so nothing
+   * is ever evicted.
+   */
+  sessionKeys?(): ReadonlySet<string>;
   /**
    * These PRs' `contextOf` changed (before ≠ after) where `leave` did not already cover it: a
    * first bind, an unrecorded binding dropped, a hint change, or the creation or retirement of
@@ -699,6 +721,8 @@ export const createSessionBindings = (
   const notices = new Map<string, TabNotice>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's resolution chain (single-flight)
   const flights = new Map<string, Promise<unknown>>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's uses held outside its flights (`hold`), counted
+  const holds = new Map<string, number>();
   /**
    * Each window's latest tab identities (PR key → the PR and the user its tab names), by window
    * id in update order: an update re-inserts its window, so the most recent one is last. Kept
@@ -1255,9 +1279,61 @@ export const createSessionBindings = (
     );
     flights.set(key, settled);
     void settled.then(() => {
-      if (flights.get(key) === settled) flights.delete(key);
+      if (flights.get(key) !== settled) return;
+      flights.delete(key);
+      evictIfIdle(key);
     });
     return run;
+  };
+
+  /**
+   * Whether the PR's binding can go (spec S4-05): no window shows it, it has no session, and no
+   * flight (nor held use) is in progress.
+   */
+  const evictable = (
+    key: string,
+    ref: PrRefPayload,
+    sessionKeys: () => ReadonlySet<string> | undefined,
+  ): boolean =>
+    !flights.has(key) &&
+    !holds.has(key) &&
+    !(hooks.shown?.(ref) ?? true) &&
+    !(sessionKeys()?.has(key) ?? true);
+
+  /** The session keys read at most once, and only when a PR gets that far. */
+  const sessionKeysOnce = (): (() => ReadonlySet<string> | undefined) => {
+    let keys: ReadonlySet<string> | undefined;
+    let read = false;
+    return () => {
+      if (!read) {
+        keys = hooks.sessionKeys?.();
+        read = true;
+      }
+      return keys;
+    };
+  };
+
+  /**
+   * Forgets the PR's binding, record and unanswered notice: memory only. Never `drop` or
+   * `leaveRecord`, whose `leave` resets the PR's per-PR state (owed Viewed records go with it).
+   * Its next resolution binds it as at boot: a guess is routed and asked about again.
+   */
+  const evict = (key: string): PrRefPayload | null => {
+    const ref = bound.get(key)?.ref ?? records.get(key)?.ref ?? null;
+    if (ref === null) return null;
+    const before = tracking ? contextNow(ref) : null;
+    bound.delete(key);
+    records.delete(key);
+    notices.delete(key);
+    if (tracking) reportMoves([ref], [before]);
+    // As after a drop: a client still holding its answer re-reads it.
+    hooks.changed?.(ref);
+    return ref;
+  };
+
+  const evictIfIdle = (key: string, sessionKeys = sessionKeysOnce()): PrRefPayload | null => {
+    const ref = bound.get(key)?.ref ?? records.get(key)?.ref;
+    return ref !== undefined && evictable(key, ref, sessionKeys) ? evict(key) : null;
   };
 
   /**
@@ -1445,6 +1521,32 @@ export const createSessionBindings = (
         setBinding(ref, identity.userId, false);
         record(ref, ctx);
       });
+    },
+    hold(ref) {
+      const key = refKey(ref);
+      holds.set(key, (holds.get(key) ?? 0) + 1);
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        const left = (holds.get(key) ?? 1) - 1;
+        if (left > 0) holds.set(key, left);
+        else holds.delete(key);
+      };
+    },
+    evictIdle(refs) {
+      const keys =
+        refs === undefined
+          ? new Set([...bound.keys(), ...records.keys()])
+          : new Set([...refs].map(refKey));
+      const evicted: PrRefPayload[] = [];
+      // One read of the sessions per sweep (evicting a binding opens or drops none).
+      const sessionKeys = sessionKeysOnce();
+      for (const key of keys) {
+        const ref = evictIfIdle(key, sessionKeys);
+        if (ref !== null) evicted.push(ref);
+      }
+      return evicted;
     },
     noteRemembered(window, acting) {
       const next = new Map<string, { ref: PrRefPayload; userId: string }>();

@@ -487,7 +487,13 @@ void test("a retiring pinned context's served PRs are forgotten", async (t) => {
   const hubotCtx = await hubotLive(s);
   assert.equal(await stripTitle(s, 2), "PR 2 as hubot");
   assert.equal(s.hook.servedBy(ref2), hubotCtx);
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  // PR 2's tab is shown too, so the presence keeps its binding (S4-05).
+  await putPresence(s, {
+    window: "w1",
+    seq: 1,
+    prs: ["octo/smoke#2", KEY3],
+    acting: { [KEY3]: hubot.userId },
+  });
   assert.equal(await stripTitle(s, 3), "PR 3 as hubot");
   const published = prActingFor(events, 3);
 

@@ -18,6 +18,7 @@ import {
   findEditableCommentTarget,
   type ConversationDraftEntry,
   type EditDraftEntry,
+  type PostingEditDraftEntry,
   type ReplyDraftEntry,
   type ResolvedDraft,
 } from "../lib/drafts.ts";
@@ -85,7 +86,8 @@ const SurfaceDraftHeader = ({
   draftKey: string;
   busy: boolean;
   onCopy: () => void;
-  onJump: () => void;
+  /** Absent when the draft has nowhere to open (a refused edit whose comment was posted). */
+  onJump?: () => void;
   onDelete: () => void;
 }): ReactNode => (
   <header className={draftSurfaceClasses.header}>
@@ -93,15 +95,17 @@ const SurfaceDraftHeader = ({
       {label}
     </Text>
     <HStack gap="2" justify="end">
-      <Tooltip content={jumpLabel}>
-        <IconButton
-          variant="ghost"
-          size="sm"
-          icon={<CornerUpRight size={13} aria-hidden="true" />}
-          aria-label={jumpLabel}
-          onClick={onJump}
-        />
-      </Tooltip>
+      {onJump && (
+        <Tooltip content={jumpLabel}>
+          <IconButton
+            variant="ghost"
+            size="sm"
+            icon={<CornerUpRight size={13} aria-hidden="true" />}
+            aria-label={jumpLabel}
+            onClick={onJump}
+          />
+        </Tooltip>
+      )}
       <Tooltip content="Copy markdown">
         <IconButton
           variant="ghost"
@@ -433,6 +437,36 @@ const ConversationSurfaceDraftEditor = ({
   );
 };
 
+/**
+ * An edit refused while its comment was being posted: not edited here. While the comment is
+ * still queued it opens on the comment; once posted, its text is offered to copy.
+ */
+const PostingEditDraftCard = ({
+  resolved,
+  entry,
+  onClose,
+}: {
+  resolved: ResolvedDraft;
+  entry: PostingEditDraftEntry;
+  onClose: () => void;
+}): ReactNode => (
+  <div data-draft-editor="" className={draftSurfaceClasses.card}>
+    <SurfaceDraftHeader
+      label={resolved.locationLabel}
+      jumpLabel="Open on the comment"
+      draftKey={entry.key}
+      busy={false}
+      onCopy={() => copyCommentMarkdown(entry.text)}
+      {...(resolved.posted ? {} : { onJump: () => jumpToDraft(resolved) })}
+      onDelete={() => {
+        discardDraft(entry.key);
+        onClose();
+      }}
+    />
+    <Text size="small">{entry.text}</Text>
+  </div>
+);
+
 export const DraftSurfaceEditor = ({
   resolved,
   fromInbox,
@@ -495,6 +529,8 @@ export const DraftSurfaceEditor = ({
       );
     case "edit":
       return <EditSurfaceDraftEditor resolved={resolved} entry={entry} onClose={onClose} />;
+    case "posting-edit":
+      return <PostingEditDraftCard resolved={resolved} entry={entry} onClose={onClose} />;
     default:
       return <ConversationSurfaceDraftEditor resolved={resolved} entry={entry} onClose={onClose} />;
   }

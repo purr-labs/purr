@@ -264,7 +264,7 @@ void test("remembering clears the guess of other open tabs in scope bound to tha
   // PRs 1 and 3 of octo/smoke and octo/other#1: only octocat may write, an octocat guess each.
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [], permission: "WRITE" });
   answerPermissionAs(s.gh, hubot.login, "READ");
-  for (const ref of [ref1, ref3, other, otherClosed]) {
+  for (const ref of [ref1, ref3, other]) {
     const acting = await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, ref)));
     assert.equal(acting.userId, octocat.userId);
     assert.deepEqual(acting.notice, { reason: "write-access", from: null });
@@ -275,6 +275,10 @@ void test("remembering clears the guess of other open tabs in scope bound to tha
     hubot.userId,
   );
   await showTabs(s.pr, "w1", 1, [ref1, ref3, ref4, ref5, other]);
+  // A tab of another repo opened and closed with no presence since: still bound (S4-05).
+  const closed = await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, otherClosed)));
+  assert.equal(closed.userId, octocat.userId);
+  assert.deepEqual(closed.notice, { reason: "write-access", from: null });
   const events = await openEvents(new URL(s.pr).origin);
   t.after(() => events.close());
 
@@ -350,9 +354,11 @@ void test("forget removes the remembered choice and the acting answer shows none
   assert.deepEqual(s.hook.identityOf(ref3), { userId: octocat.userId }, "an open tab never moves");
   const otherActing = await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, other)));
   assert.equal(otherActing.userId, hubot.userId);
-  // PR 3's tab closes; octo/other's stays open.
-  await showTabs(s.pr, "w1", 2, [s.ref, other]);
+  // PR 3's tab closes; octo/other's stays open. Shown nowhere, with no session, PR 3's guessed
+  // binding is evicted at that presence (S4-05), and its clients re-read.
   events.events.length = 0;
+  await showTabs(s.pr, "w1", 2, [s.ref, other]);
+  await eventually(() => s.hook.identityOf(ref3) === undefined, "PR 3 evicted");
 
   const forgotten = await bodyOf<PrActingPayload>(
     await forgetActing(s.pr, { scope: "owner", userId: hubot.userId }),
@@ -364,7 +370,7 @@ void test("forget removes the remembered choice and the acting answer shows none
     (await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, other)))).remembered,
     null,
   );
-  // Every bound PR in the owner's scope re-reads; the closed guessed PR 3 is dropped.
+  // Every bound PR in the owner's scope re-reads; the closed guessed PR 3 is gone.
   await eventually(() => actingEventsFor(events, other).length > 0, "octo/other's pr-acting");
   await eventually(() => actingEventsFor(events, ref3).length > 0, "PR 3's pr-acting");
   await eventually(() => s.hook.identityOf(ref3) === undefined, "PR 3 dropped");
@@ -474,6 +480,8 @@ void test("a newer choices file is not overwritten and the switch still lands", 
 void test("a dropped binding tells clients to re-read", async (t) => {
   const s = await startGuessed(t, "purr-remember-dropped-");
   const ref3 = refOf("octo", "smoke", 3);
+  // The window shows PR 1 only, before PR 3 is bound: no later presence evicts PR 3 (S4-05).
+  await showTabs(s.pr, "w1", 1, [s.ref]);
   assert.deepEqual((await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, ref3)))).notice, {
     reason: "write-access",
     from: null,
@@ -483,7 +491,6 @@ void test("a dropped binding tells clients to re-read", async (t) => {
   await moveDefault(s.gh, "monalisa");
   await eventually(() => s.hook.servedBy(ref3) === null, "PR 3 left the default");
   assert.deepEqual(s.hook.notice(ref3), { reason: "write-access", from: null });
-  await showTabs(s.pr, "w1", 1, [s.ref]);
   const events = await openEvents(new URL(s.pr).origin);
   t.after(() => events.close());
 

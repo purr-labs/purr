@@ -656,7 +656,7 @@ export const createAccount = (deps: {
     if (entry === null || entry.source === "gh") rememberLoaded(entry);
     if (entry === null) return;
     if (entry.source === "gh") {
-      await handleGhRead(await readGhPinned(entry.ghAccount ?? null), entry);
+      await handleGhRead(await readGhEntry(entry), entry);
     } else {
       await loadStoredAppCredential();
     }
@@ -1195,8 +1195,9 @@ export const createAccount = (deps: {
   }
 
   /**
-   * Records a legacy gh install's identity under the login. gh's own spelling of the account
-   * name is looked up afterwards, off the boot path: `gh auth status` checks tokens online.
+   * Records a legacy gh install's identity under the verified login, which names gh's account
+   * too (both come from GitHub). Nothing is listed: `gh auth status` checks every token online,
+   * and only an account-selection action (`ghAccounts`) asks for the list.
    */
   async function completeLegacyGh(principal: Principal): Promise<void> {
     const gen = currentGeneration;
@@ -1243,33 +1244,6 @@ export const createAccount = (deps: {
       console.error("purr: could not record the GitHub CLI identity:", error);
       return;
     }
-    if (ghAccount === principal.login) void nameLegacyGhAccount(principal);
-  }
-
-  /** Replaces a migrated entry's login-as-name with gh's own spelling, when gh lists one. */
-  async function nameLegacyGhAccount(principal: Principal): Promise<void> {
-    let name: string | undefined;
-    try {
-      const listed = await deps.listGhAccounts?.(profile.host);
-      name = listed?.accounts.find(
-        (a) => a.name.toLowerCase() === principal.login.toLowerCase(),
-      )?.name;
-    } catch {
-      return; // the login names the gh account
-    }
-    if (name === undefined || name === principal.login) return;
-    const ghAccount = name;
-    try {
-      await secretStore.exclusive(async () => {
-        const saved = settingsStore.get();
-        const entry = saved.identities?.find((i) => i.userId === principal.userId);
-        // Only the entry the migration wrote, still unnamed.
-        if (entry?.source !== "gh" || entry.ghAccount !== principal.login) return;
-        settingsStore.set(upsertIdentity(saved, { ...entry, ghAccount }).data);
-      });
-    } catch (error) {
-      console.error("purr: could not record GitHub CLI's account name:", error);
-    }
   }
 
   async function completeLegacyExplicit(principal: Principal): Promise<void> {
@@ -1310,6 +1284,71 @@ export const createAccount = (deps: {
     } catch (error) {
       console.error("purr: could not record the GitHub identity:", error);
     }
+  }
+
+  /**
+   * The gh account names already looked up for an entry's spelling (`userId` and the name that
+   * missed): gh is listed at most once per miss, never at boot.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: gh spellings already looked up
+  const spellingsLookedUp = new Set<string>();
+
+  /**
+   * gh's own spelling of a stored gh identity's account, when its pinned read found no account
+   * by the stored name: gh is listed once, the account matching the login case-insensitively
+   * is taken, and its exact spelling is saved on the entry. Null when gh lists no other spelling.
+   * A migration stores the login as the name; gh keeps the spelling it was signed in with.
+   */
+  async function respellGhAccount(entry: StoredIdentity, missed: string): Promise<string | null> {
+    const memo = `${entry.userId}\n${missed}`;
+    if (spellingsLookedUp.has(memo)) return null;
+    spellingsLookedUp.add(memo);
+    let name: string | undefined;
+    try {
+      const listed = await deps.listGhAccounts?.(profile.host);
+      name = listed?.accounts.find(
+        (a) => a.name !== missed && a.name.toLowerCase() === entry.login.toLowerCase(),
+      )?.name;
+    } catch {
+      return null;
+    }
+    if (name === undefined) return null;
+    const spelled = name;
+    try {
+      await secretStore.exclusive(async () => {
+        const saved = settingsStore.get();
+        const current = saved.identities?.find((i) => i.userId === entry.userId);
+        if (current?.source !== "gh" || current.ghAccount !== missed) return;
+        const next = { ...current, ghAccount: spelled };
+        settingsStore.set(upsertIdentity(saved, next).data);
+        // The loaded entry follows: a respelling is not another identity to reload.
+        if (loadedFrom?.userId === entry.userId && loadedFrom.ghAccount === missed) {
+          loadedFrom = { ...loadedFrom, ghAccount: spelled };
+        }
+      });
+    } catch (error) {
+      console.error("purr: could not record GitHub CLI's account name:", error);
+    }
+    return spelled;
+  }
+
+  /**
+   * gh read for a stored gh identity: pinned to its account name. A name gh does not know is
+   * looked up once in gh's list (`respellGhAccount`) and read again under gh's spelling; then,
+   * as for any failed pinned read, one unpinned read, marked.
+   */
+  async function readGhEntry(entry: StoredIdentity): Promise<GhRead | null> {
+    const ghAccount = entry.ghAccount ?? null;
+    if (ghAccount === null) return await readGhPinned(null);
+    const pinned = await deps.readGhToken(profile.host, ghAccount);
+    if (pinned !== null) return { token: pinned, pinnedFallback: false };
+    const spelled = await respellGhAccount(entry, ghAccount);
+    if (spelled !== null) {
+      const respelled = await deps.readGhToken(profile.host, spelled);
+      if (respelled !== null) return { token: respelled, pinnedFallback: false };
+    }
+    const unpinned = await deps.readGhToken(profile.host, null);
+    return unpinned === null ? null : { token: unpinned, pinnedFallback: true };
   }
 
   /** gh read for a pinned identity: when the pinned read fails, one unpinned read, marked. */
@@ -1537,7 +1576,7 @@ export const createAccount = (deps: {
       // Settings with identities: load the served identity's credential.
       if (entry.source === "gh") {
         rememberLoaded(entry);
-        await handleGhRead(await readGhPinned(entry.ghAccount ?? null), entry, { boot: true });
+        await handleGhRead(await readGhEntry(entry), entry, { boot: true });
       } else {
         await loadStoredAppCredential({ boot: true });
       }
@@ -1601,7 +1640,7 @@ export const createAccount = (deps: {
     lastReadTime = deps.now();
 
     if (entry) {
-      await handleGhRead(await readGhPinned(entry.ghAccount ?? null), entry);
+      await handleGhRead(await readGhEntry(entry), entry);
       return;
     }
 
@@ -1986,7 +2025,7 @@ export const createAccount = (deps: {
     // This token was refused; it stays only until a verified rotation replaces it.
     rejectedFingerprints.add(fingerprint(currentToken));
     lastReadTime = deps.now();
-    const read = await readGhPinned(entry.ghAccount ?? null);
+    const read = await readGhEntry(entry);
     if (!isCurrent(lease)) return false;
     if (read !== null && read.token === currentToken) {
       rejectCurrent();
@@ -2255,7 +2294,7 @@ export const createAccount = (deps: {
     opts?: { tolerateOffline?: boolean },
   ): Promise<Loaded> {
     if (entry.source === "gh") {
-      const read = await readGhPinned(entry.ghAccount ?? null);
+      const read = await readGhEntry(entry);
       if (!read) {
         throw new SignedOutError(
           `GitHub CLI has no sign-in for ${entry.ghAccount ?? entry.login} on ${profile.host}`,

@@ -2831,7 +2831,7 @@ void test("after a principal change the review route serves no previous viewer f
   await gh.account.lease();
   gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
 
-  const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity);
+  const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true });
   assert.ok(dispatch.sharedReviews.peek("octo/smoke#1"), "the shared review is kept");
   assert.equal(dispatch.viewerReviews.peek("octo/smoke#1"), undefined);
 

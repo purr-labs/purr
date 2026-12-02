@@ -91,6 +91,12 @@ interface OutboxEntryBase {
   owner?: { host: string; userId: string; login: string };
   /** Host this legacy entry was imported into from the unqualified namespace. */
   importedTo?: string;
+  /**
+   * Set on disk while a replay dispatches this entry. Edits and deletes are refused meanwhile
+   * (`OutboxSendingError`). Cleared when the attempt settles unsuccessfully; a crash's leftover
+   * is cleared by the next fresh acquisition of the PR's lock (`clearSendingMarks`).
+   */
+  sending?: true;
 }
 
 /** What each mutation queues — an entry minus the outbox-assigned id/createdAt. */
@@ -113,6 +119,18 @@ export interface Outbox {
   entries: OutboxEntry[];
   host?: string;
 }
+
+/** An edit or delete of the entry a replay is posting right now: answered 409 `outbox-sending`. */
+export class OutboxSendingError extends Error {
+  readonly code = "outbox-sending";
+  constructor() {
+    super("This comment is being posted. Try again in a moment.");
+    this.name = "OutboxSendingError";
+  }
+}
+
+const bodyOf = (entry: OutboxEntry): string =>
+  entry.kind === "comment" ? entry.comment.body : entry.body;
 
 /* ------------------------------------------------------------ local ids */
 
@@ -218,9 +236,16 @@ export const outboxCount = (store: string, signedIn: SignedInSet): number =>
  * The signed-in owners with at least one queued entry across every PR, once each: the
  * identities a replay runs for besides the live ones (spec §8.3).
  */
-export const queuedOwners = (store: string, signedIn: SignedInSet): Principal[] => {
+export const queuedOwners = (store: string, signedIn: SignedInSet): Principal[] =>
+  ownersOf(listOutboxes(store), signedIn);
+
+/** The signed-in owners with at least one queued entry in one PR's outbox, once each. */
+export const queuedOwnersOf = (outbox: Outbox, signedIn: SignedInSet): Principal[] =>
+  ownersOf([outbox], signedIn);
+
+const ownersOf = (outboxes: readonly Outbox[], signedIn: SignedInSet): Principal[] => {
   const owners = new Map<string, Principal>();
-  for (const outbox of listOutboxes(store)) {
+  for (const outbox of outboxes) {
     for (const entry of outbox.entries) {
       if (!isQueued(entry, signedIn)) continue;
       const key = `${entry.owner.host}:${entry.owner.userId}`;
@@ -271,7 +296,10 @@ export const addEntry = (
   return stored;
 };
 
-/** Removes one entry by its outbox id. When `currentPrincipal` is given, refuses another owner's entry. */
+/**
+ * Removes one entry by its outbox id. When `currentPrincipal` is given, refuses another owner's
+ * entry. Throws `OutboxSendingError` while a replay is posting it.
+ */
 export const removeEntry = (
   repo: string,
   number: number,
@@ -291,6 +319,7 @@ export const removeEntry = (
   ) {
     return false;
   }
+  if (entry.sending) throw new OutboxSendingError();
   outbox.entries.splice(index, 1);
   saveOutbox(outbox, store);
   return true;
@@ -302,7 +331,8 @@ export const removeEntry = (
  * also clears any previous `syncError`: the failure belonged to the old
  * body, and the edited entry deserves a fresh replay attempt.
  * When `currentPrincipal` is given, refuses another owner's entry so one
- * identity cannot rewrite text that will post as another.
+ * identity cannot rewrite text that will post as another. Throws `OutboxSendingError` while
+ * a replay is posting it.
  */
 export const updateEntryBody = (
   repo: string,
@@ -322,11 +352,56 @@ export const updateEntryBody = (
   ) {
     return false;
   }
+  if (entry.sending) throw new OutboxSendingError();
   if (entry.kind === "comment") entry.comment.body = body;
   else entry.body = body;
   delete entry.syncError;
   saveOutbox(outbox, store);
   return true;
+};
+
+/**
+ * Clears the `sending` marks a crashed process left in the PR's outbox. Called only on a fresh
+ * acquisition of the PR's lock: no live process can be posting them then.
+ */
+export const clearSendingMarks = (
+  repo: string,
+  number: number,
+  store: string = stateDir(),
+): void => {
+  const outbox = loadOutbox(repo, number, store);
+  if (!outbox?.entries.some((entry) => entry.sending)) return;
+  for (const entry of outbox.entries) delete entry.sending;
+  saveOutbox(outbox, store);
+};
+
+/**
+ * Settles the replay's mark on one entry, on a fresh disk read: `sent` removes it when its body
+ * is still `sentBody`; otherwise the mark is cleared, with `syncError` recorded when the body
+ * is unchanged.
+ */
+const settleSending = (
+  repo: string,
+  number: number,
+  entryId: string,
+  sentBody: string,
+  outcome: { sent: true } | { sent: false; syncError?: string },
+  store: string,
+): void => {
+  const outbox = loadOutbox(repo, number, store);
+  const index = outbox?.entries.findIndex((candidate) => candidate.id === entryId) ?? -1;
+  if (!outbox || index === -1) return;
+  const entry = outbox.entries[index]!;
+  const unchanged = bodyOf(entry) === sentBody;
+  if (outcome.sent && unchanged) {
+    outbox.entries.splice(index, 1);
+  } else {
+    delete entry.sending;
+    if (!outcome.sent && outcome.syncError !== undefined && unchanged) {
+      entry.syncError = outcome.syncError;
+    }
+  }
+  saveOutbox(outbox, store);
 };
 
 /* ---------------------------------------------------- merge into payload */
@@ -574,6 +649,11 @@ export interface ReplayDeps {
    * Best-effort; never fails the replay.
    */
   onReviewPublished?: (repo: string, number: number) => Promise<void>;
+  /**
+   * Whether `owner` can post now (signed in and confirmed), checked before each dispatch. An
+   * entry whose owner can't stays held: never reassigned, never sent as anyone else.
+   */
+  ownerCanSend?: (owner: Principal) => boolean;
   /** Called after one PR's outbox finishes syncing >= 1 entries so open sessions refresh. */
   onPrSynced?: (repo: string, number: number, synced: number) => void;
 }
@@ -658,17 +738,26 @@ export interface ReplayOutcome {
   aborted: boolean;
 }
 
+/** Errors that stop a replay: GitHub went away, or the account changed under it. */
+const stopsReplay = (error: unknown): boolean =>
+  isNetworkError(error) ||
+  error instanceof AccountChangedError ||
+  error instanceof SignedOutError ||
+  error instanceof AccountNotWritableError;
+
 /**
- * Replays one PR's outbox in order. Each success removes its entry, persisted
- * immediately — so a crash mid-replay at worst re-posts the ONE comment whose
- * gh mutation landed but whose removal hadn't hit disk yet (accepted risk: the
- * mutations carry no idempotency keys, and `writeFileSync` here isn't
- * tmp+rename atomic either — a crash mid-write can corrupt the file, which
- * loadOutbox treats as empty). A real API failure marks the entry's
- * `syncError` and moves on (entries are independent comments); a network
- * failure aborts — GitHub went away again, and the connectivity tracker has
- * already flipped offline via the gh reporting seam, so the next reconnect
- * replays the remainder.
+ * Replays one PR's outbox in order. Runs in the PR's owner process (the caller holds its lock
+ * and an admission on its ledger), where every write to this outbox also happens.
+ *
+ * Each entry is re-read from disk just before its dispatch: one removed since is skipped, and
+ * the current body is sent. One whose owner can no longer send (signed out, unconfirmed) stops
+ * the replay and stays held. The entry in flight is marked `sending` on disk first, so an edit
+ * or delete meanwhile is refused rather than lost. A success removes the entry if its body is
+ * still the one sent; a real API failure clears the mark and records `syncError` (entries are
+ * independent comments); a network failure or account change clears the mark and aborts — the
+ * next trigger replays the remainder. A crash mid-dispatch leaves the mark for the next fresh
+ * lock acquisition to clear, and at worst re-posts that one comment (the mutations carry no
+ * idempotency keys).
  */
 export const replayOutbox = async (
   outbox: Outbox,
@@ -677,45 +766,50 @@ export const replayOutbox = async (
   store: string = stateDir(),
 ): Promise<ReplayOutcome> => {
   const outcome: ReplayOutcome = { synced: 0, failed: 0, aborted: false };
+  const { repo, number } = outbox;
   // Replay runs only for entries owned by the current principal while writable.
   // Other owners' entries are kept for their own runs; legacy (no owner) entries are never
   // auto-replayed.
-  const entriesToReplay = outbox.entries.filter((entry) => isOwnedBy(entry, currentPrincipal));
-
-  // `removeEntry`/`saveOutbox` below work on fresh disk loads, never on this
-  // array — iterating it directly is safe.
+  const ids = (loadOutbox(repo, number, store) ?? outbox).entries
+    .filter((entry) => isOwnedBy(entry, currentPrincipal))
+    .map((entry) => entry.id);
   try {
-    for (const entry of entriesToReplay) {
-      const sentBody = entry.kind === "comment" ? entry.comment.body : entry.body;
+    for (const id of ids) {
+      const current = loadOutbox(repo, number, store);
+      const entry = current?.entries.find((candidate) => candidate.id === id);
+      if (!current || !entry || !isOwnedBy(entry, currentPrincipal)) continue;
+      if (entry.owner && deps.ownerCanSend && !deps.ownerCanSend(entry.owner)) {
+        outcome.aborted = true;
+        return outcome;
+      }
+      const sentBody = bodyOf(entry);
+      entry.sending = true;
+      saveOutbox(current, store);
       try {
-        await dispatchEntry(outbox, entry, deps);
-        removeEntry(outbox.repo, outbox.number, entry.id, store);
-        outcome.synced += 1;
+        await dispatchEntry(current, entry, deps);
       } catch (error) {
-        if (
-          isNetworkError(error) ||
-          error instanceof AccountChangedError ||
-          error instanceof SignedOutError ||
-          error instanceof AccountNotWritableError
-        ) {
+        const stop = stopsReplay(error);
+        settleSending(
+          repo,
+          number,
+          id,
+          sentBody,
+          stop ? { sent: false } : { sent: false, syncError: failureText(error) },
+          store,
+        );
+        if (stop) {
           outcome.aborted = true;
           return outcome;
         }
-        const stored = loadOutbox(outbox.repo, outbox.number, store);
-        const kept = stored?.entries.find((candidate) => candidate.id === entry.id);
-        if (stored && kept) {
-          const keptBody = kept.kind === "comment" ? kept.comment.body : kept.body;
-          if (keptBody === sentBody) {
-            kept.syncError = failureText(error);
-            saveOutbox(stored, store);
-          }
-        }
         outcome.failed += 1;
+        continue;
       }
+      settleSending(repo, number, id, sentBody, { sent: true }, store);
+      outcome.synced += 1;
     }
   } finally {
     if (outcome.synced > 0) {
-      deps.onPrSynced?.(outbox.repo, outbox.number, outcome.synced);
+      deps.onPrSynced?.(repo, number, outcome.synced);
     }
   }
   return outcome;
@@ -728,10 +822,10 @@ export const lastSyncResult = (): OutboxSyncResult | null => lastSync;
 
 /**
  * In-flight `replayAllOutboxes` runs: per store (canonical realpath path), the principals
- * (`host:userId`) whose run is running or queued — the single-flight guard.
+ * (`host:userId`) whose run is running or queued, with that run — the single-flight guard.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: active outbox replay principals per store
-const replayingStores = new Map<string, Set<string>>();
+const replayingStores = new Map<string, Map<string, Promise<void>>>();
 /**
  * Per store, the last run's settlement. Two principals' runs on one store go one after the
  * other: each rewrites the same outbox files, which single-flight per principal alone would
@@ -755,6 +849,14 @@ export interface ReplayAllOptions {
   stateDir?: string;
   currentPrincipal: Principal | null;
   onSyncResult?: (result: OutboxSyncResult) => void;
+  /** Replays only this PR's outbox (a fresh acquisition of its lock). */
+  only?: { repo: string; number: number };
+  /**
+   * Takes the PR's ownership for its replay: answers the release of an admission on its ledger,
+   * held until the last entry's removal is on disk, or null when another live process owns the
+   * PR (that process replays it). Without it, every PR is replayed.
+   */
+  claim?: (outbox: Outbox) => Promise<(() => void) | null>;
 }
 
 const principalKey = (principal: Principal | null): string =>
@@ -764,7 +866,9 @@ const principalKey = (principal: Principal | null): string =>
  * Replays every PR's outbox for `options.currentPrincipal`, single-flight per store and
  * principal: the reconnect transition, the startup sweep, and any overlapping trigger for
  * the same principal share one run — a comment must never be dispatched twice because two
- * triggers raced. Another principal's run on the same store waits for the running one.
+ * triggers raced. A trigger for one PR (`only`) that meets a running run waits for it and then
+ * replays that PR: the running run may have passed it while another process owned it.
+ * Another principal's run on the same store waits for the running one.
  * Records the combined outcome (unless the principal owned nothing) for `GET /api/connectivity`.
  */
 export const replayAllOutboxes = async (
@@ -774,15 +878,20 @@ export const replayAllOutboxes = async (
   const store = options.stateDir ?? stateDir();
   const canonical = canonicalStore(store);
   const principal = principalKey(options.currentPrincipal);
-  const running = replayingStores.get(canonical) ?? new Set<string>();
-  if (running.has(principal)) return;
-  running.add(principal);
-  replayingStores.set(canonical, running);
+  const running = replayingStores.get(canonical) ?? new Map<string, Promise<void>>();
+  const current = running.get(principal);
+  if (current) {
+    if (!options.only) return;
+    await current;
+    return replayAllOutboxes(deps, options);
+  }
   const previous = storeTails.get(canonical);
   const run = previous
     ? previous.then(() => replayStore(deps, options, canonical))
     : replayStore(deps, options, canonical);
   const tail = run.catch(() => {});
+  running.set(principal, tail);
+  replayingStores.set(canonical, running);
   storeTails.set(canonical, tail);
   try {
     await run;
@@ -798,7 +907,15 @@ const replayStore = async (
   options: ReplayAllOptions,
   canonical: string,
 ): Promise<void> => {
-  const outboxes = listOutboxes(canonical);
+  const only = options.only;
+  // A one-PR replay reads that PR's file alone, never every outbox on the store.
+  const named = only === undefined ? null : loadOutbox(only.repo, only.number, canonical);
+  const outboxes =
+    only === undefined
+      ? listOutboxes(canonical)
+      : named !== null && Array.isArray(named.entries) && named.entries.length > 0
+        ? [named]
+        : [];
   // A run that owns nothing has nothing to report: it must not overwrite the result of the
   // run that did (another identity's, on the same store).
   const owned = outboxes.some((outbox) =>
@@ -809,7 +926,15 @@ const replayStore = async (
   let failed = 0;
   let aborted = false;
   for (const outbox of outboxes) {
-    const outcome = await replayOutbox(outbox, deps, options.currentPrincipal, canonical);
+    if (!outbox.entries.some((entry) => isOwnedBy(entry, options.currentPrincipal))) continue;
+    const release = options.claim ? await options.claim(outbox) : () => {};
+    if (release === null) continue;
+    let outcome: ReplayOutcome;
+    try {
+      outcome = await replayOutbox(outbox, deps, options.currentPrincipal, canonical);
+    } finally {
+      release();
+    }
     synced += outcome.synced;
     failed += outcome.failed;
     if (outcome.aborted) {

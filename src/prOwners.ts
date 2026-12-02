@@ -52,8 +52,8 @@ export interface PrOwnersOptions {
   info?: () => { port: number | null; cwd: string };
   /** After a ledger is closed and drained, before its lock closes: drop what holds it. */
   onRelease?: (ledger: Ledger) => void;
-  /** After a ledger's lock is acquired and held: notified with the new ledger. */
-  onAcquire?: (ledger: Ledger) => void;
+  /** After a ledger's lock is acquired and held: notified with the new ledger and its host. */
+  onAcquire?: (ledger: Ledger, host: string) => void;
   host?: string | (() => string);
 }
 
@@ -64,6 +64,8 @@ export interface PrOwners {
   get(repo: string, number: number): Ledger | undefined;
   /** Keys of the PRs whose locks are held (closing ones included). */
   held(): string[];
+  /** Whether this process holds the PR's lock now (closing included), by `ledgerKey`. */
+  holds(key: string): boolean;
   /** A window's event stream opened; call the answer when it closes. */
   connect(window: string): () => void;
   /**
@@ -83,8 +85,11 @@ export interface PrOwners {
   setPort(port: number): void;
   /** Also calls `listener` where `onRelease` is called; answers the unsubscribe. */
   onRelease(listener: (ledger: Ledger) => void): () => void;
-  /** Calls `listener` each time a ledger is acquired; answers the unsubscribe. */
-  onAcquire(listener: (ledger: Ledger) => void): () => void;
+  /**
+   * Calls `listener` each time a lock is freshly acquired (never when `acquire` answers a held
+   * ledger), with the PR's storage host; answers the unsubscribe.
+   */
+  onAcquire(listener: (ledger: Ledger, host: string) => void): () => void;
 }
 
 /** The owner file of a PR, as a process the lock refused reads it. */
@@ -146,7 +151,7 @@ export const createPrOwners = ({
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: PR lock release listeners
   const releaseListeners = new Set<(ledger: Ledger) => void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: PR lock acquire listeners
-  const acquireListeners = new Set<(ledger: Ledger) => void>();
+  const acquireListeners = new Set<(ledger: Ledger, host: string) => void>();
   let port: number | null = null;
   /** Set by `closeAll`: no acquisition lands after it. */
   let closed = false;
@@ -314,8 +319,8 @@ export const createPrOwners = ({
       held.set(key, { ledger, lock, lastUsed, host: resolvedHost });
       onHeld();
       writeOwner(ledger, resolvedHost);
-      onAcquire?.(ledger);
-      for (const listener of acquireListeners) listener(ledger);
+      onAcquire?.(ledger, resolvedHost);
+      for (const listener of acquireListeners) listener(ledger, resolvedHost);
       return ledger;
     } catch (error) {
       lock.close();
@@ -344,6 +349,7 @@ export const createPrOwners = ({
       return h && !h.releasing ? h.ledger : undefined;
     },
     held: () => [...held.keys()],
+    holds: (key) => held.has(key),
     connect: (window) => {
       prune();
       const w = windows.get(window) ?? { streams: 0, seq: -1, prs: new Set(), lapsesAt: null };

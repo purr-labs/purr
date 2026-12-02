@@ -1708,6 +1708,7 @@ void test("importViewedStates does not resurrect a file with a pending unmark in
   // Buffer a pending unmark for stable.ts via viewedSync
   const sessionKey = `${session.repo}#${session.pr.number}`.toLowerCase();
   void queueViewedChanges(sessionKey, session.pr.id, [{ path: "stable.ts", reviewed: false }], {
+    admit: () => () => {},
     sessionHeadOid: head,
     fetchHeadOid: async () => head,
     push: async () => {},

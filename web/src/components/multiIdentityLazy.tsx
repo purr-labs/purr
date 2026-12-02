@@ -4,7 +4,8 @@
 //
 // `React.lazy` caches a rejected `import()` permanently on its wrapper, and an
 // uncaught error in `IdentityChip`, `TabIdentityNotice`, `OpenAsChoices`,
-// `IdentityWriteQuestion` or Settings' needs-authorising actions would unmount
+// `IdentityWriteQuestion`, Settings' needs-authorising actions or its identity
+// label/colour editor would unmount
 // the app root (for example when a self-update swaps `web/dist` under a
 // running window). `IdentityUiBoundary` wraps every lazy mount: on failure it
 // renders the caller's fallback (`null`, or `children` for `OpenAsChoices`),
@@ -33,6 +34,7 @@ export interface MultiIdentityLazySet {
   readonly OpenAsChoicesInner: LazyExoticComponent<MultiIdentityModule["OpenAsChoicesInner"]>;
   readonly IdentityWriteSheet: LazyExoticComponent<MultiIdentityModule["IdentityWriteSheet"]>;
   readonly IdentityReachActions: LazyExoticComponent<MultiIdentityModule["IdentityReachActions"]>;
+  readonly IdentityCustomizeForm: LazyExoticComponent<MultiIdentityModule["IdentityCustomizeForm"]>;
   readonly IdentityTags: LazyExoticComponent<MultiIdentityModule["IdentityTags"]>;
   readonly BrowseIdentityFilter: LazyExoticComponent<MultiIdentityModule["BrowseIdentityFilter"]>;
   readonly BrowseIdentityPrompt: LazyExoticComponent<MultiIdentityModule["BrowseIdentityPrompt"]>;
@@ -72,6 +74,9 @@ const createLazySet = (): MultiIdentityLazySet => ({
   OpenAsChoicesInner: lazy(() => loadModule().then((m) => ({ default: m.OpenAsChoicesInner }))),
   IdentityWriteSheet: lazy(() => loadModule().then((m) => ({ default: m.IdentityWriteSheet }))),
   IdentityReachActions: lazy(() => loadModule().then((m) => ({ default: m.IdentityReachActions }))),
+  IdentityCustomizeForm: lazy(() =>
+    loadModule().then((m) => ({ default: m.IdentityCustomizeForm })),
+  ),
   IdentityTags: lazy(() => loadModule().then((m) => ({ default: m.IdentityTags }))),
   BrowseIdentityFilter: lazy(() => loadModule().then((m) => ({ default: m.BrowseIdentityFilter }))),
   BrowseIdentityPrompt: lazy(() => loadModule().then((m) => ({ default: m.BrowseIdentityPrompt }))),

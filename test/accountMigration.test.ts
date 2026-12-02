@@ -9,7 +9,6 @@ import { AccountUnconfirmedError } from "../src/githubTransport.ts";
 import { addEntry, loadOutbox, replayOutbox, type ReplayDeps } from "../src/outbox.ts";
 import { withWriteLease } from "../src/writeLease.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
-import type { GhAccountList } from "../src/account/ghSource.ts";
 import {
   createInMemoryFingerprintStore,
   createInMemorySecretStore,
@@ -123,12 +122,12 @@ void test("activeUserId without its identity entry (a filtered entry) loads from
   );
 });
 
-void test('a legacy {source:"gh"} file reads gh unpinned once, records an unconfirmed identity pinned to gh\'s account name, and reads pinned from then on', async () => {
+void test('a legacy {source:"gh"} file reads gh unpinned once, records an unconfirmed identity pinned to the verified login, and reads pinned from then on', async () => {
   const h = identityHarness({
     settings: { mode: { source: "gh" } },
     seed: (f) => {
-      f.gh.set("Jane", "tok_jane"); // gh's own spelling of the account name
-      f.ghActive.name = "Jane";
+      f.gh.set("jane", "tok_jane");
+      f.ghActive.name = "jane";
       f.viewers.set("tok_jane", viewerOf("jane"));
     },
   });
@@ -140,7 +139,7 @@ void test('a legacy {source:"gh"} file reads gh unpinned once, records an unconf
     {
       userId: "U_jane",
       login: "jane",
-      ghAccount: "Jane",
+      ghAccount: "jane",
       source: "gh",
       confirmed: false,
       addedAt: new Date(1_000_000).toISOString(),
@@ -152,7 +151,7 @@ void test('a legacy {source:"gh"} file reads gh unpinned once, records an unconf
 
   h.advance(60_000);
   await h.account.lease();
-  assert.deepEqual(h.ghReads, [null, "Jane"], "after migration, reads are pinned");
+  assert.deepEqual(h.ghReads, [null, "jane"], "after migration, reads are pinned");
 });
 
 void test("legacy auto boots offline from the fingerprint principal", async () => {
@@ -178,6 +177,38 @@ void test("legacy auto boots offline from the fingerprint principal", async () =
     h.account.identities().map((i) => [i.login, i.ghAccount, i.source, i.confirmed]),
     [["jane", "jane", "gh", false]],
   );
+});
+
+void test("a known-fingerprint legacy gh boot whose login names gh's account lists no gh accounts", async () => {
+  let lists = 0;
+  const h = identityHarness({
+    settings: { mode: "auto" },
+    hasPriorState: true,
+    listGhAccounts: async () => {
+      lists++; // `gh auth status` checks every token with GitHub
+      return { supported: true, installed: true, accounts: [{ name: "jane", active: true }] };
+    },
+    seed: (f) => {
+      f.gh.set("jane", "tok_jane");
+      f.ghActive.name = "jane";
+      f.know("tok_jane", "jane");
+    },
+  });
+  await h.account.ready;
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+
+  assert.deepEqual(h.ghReads, [null], "one unpinned read, no other credential read");
+  assert.equal((await h.account.lease()).principal?.login, "jane");
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.login, i.ghAccount]),
+    [["jane", "jane"]],
+  );
+  assert.deepEqual(h.viewerCalls, []);
+  assert.deepEqual({ lists }, { lists: 0 });
+
+  // Choosing an account still asks gh for its list.
+  await h.account.ghAccounts();
+  assert.deepEqual({ lists }, { lists: 1 });
 });
 
 void test("legacy auto with an unknown fingerprint verifies, and names the gh account by the login when gh does not list it", async () => {
@@ -379,33 +410,51 @@ void test("a legacy entry is not written for a principal the state left while it
   );
 });
 
-void test("a gh account lister that hangs does not hold up boot; gh's spelling is recorded once it answers", async () => {
-  const listed = Promise.withResolvers<GhAccountList>();
+void test("a viewer-verified legacy gh migration lists no gh accounts and keeps the verified login", async () => {
+  let lists = 0;
   const h = identityHarness({
-    settings: { mode: "auto" },
-    hasPriorState: true,
-    listGhAccounts: () => listed.promise, // `gh auth status` stalled on the network
+    settings: { mode: { source: "gh" } },
+    listGhAccounts: async () => {
+      lists++;
+      return { supported: true, installed: true, accounts: [{ name: "Jane", active: true }] };
+    },
     seed: (f) => {
-      f.gh.set("Jane", "tok_jane");
+      f.gh.set("Jane", "tok_jane"); // gh spelling the name differently: the failure path's case
       f.ghActive.name = "Jane";
-      f.know("tok_jane", "jane");
+      f.viewers.set("tok_jane", viewerOf("jane"));
     },
   });
   await h.account.ready;
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
 
-  assert.equal((await h.account.lease()).principal?.login, "jane", "leases are served");
+  assert.deepEqual(h.viewerCalls, ["tok_jane"]);
+  assert.deepEqual(h.ghReads, [null]);
+  assert.deepEqual({ lists }, { lists: 0 });
   assert.deepEqual(
     h.account.identities().map((i) => [i.login, i.ghAccount, i.confirmed]),
     [["jane", "jane", false]],
-    "recorded under the login until gh answers",
   );
 
-  listed.resolve({ supported: true, installed: true, accounts: [{ name: "Jane", active: true }] });
+  // gh's active account moves to bob; the next refresh's pinned read misses "jane".
+  h.gh.set("bob", "tok_bob");
+  h.ghActive.name = "bob";
+  h.viewers.set("tok_bob", viewerOf("bob"));
+  h.advance(60_000);
+  assert.equal((await h.account.lease()).principal?.login, "jane", "still jane, not bob");
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.deepEqual({ lists }, { lists: 1 }, "gh listed once, at the miss");
+  assert.deepEqual(h.ghReads, [null, "jane", "Jane"], "read again under gh's spelling");
   assert.deepEqual(
-    h.account.identities().map((i) => [i.login, i.ghAccount, i.confirmed]),
-    [["jane", "Jane", false]],
+    h.account.identities().map((i) => [i.login, i.ghAccount]),
+    [["jane", "Jane"]],
+    "gh's spelling is saved",
   );
+
+  h.advance(60_000);
+  assert.equal((await h.account.lease()).principal?.login, "jane");
+  assert.deepEqual({ lists }, { lists: 1 }, "later refreshes list nothing");
+  assert.deepEqual(h.ghReads, [null, "jane", "Jane", "Jane"]);
 });
 
 for (const source of ["token", "gh"] as const) {

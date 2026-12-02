@@ -41,6 +41,9 @@
 //   `KeychainRefusedActions` ("Try again", `useKeychainRetry`): in a row of its
 //   own above the notice banner, in place of the chip hint, or in the PR
 //   error view before "Open as @x" when that view offers it.
+// - `IdentityCustomizeForm`: Settings → Identities' label/colour editor. Shown
+//   with any number of identities, so this module loads when a Customize
+//   popover first opens, never at launch.
 // - Failure reporting (`onFailure`) is injected by the thin wrappers in
 //   `App-*.js` rather than importing `../actions.ts` here, avoiding the
 //   `actions.ts` dependency edge and the ~446 kB shared chunk Rolldown would
@@ -55,6 +58,7 @@ import {
 import {
   DEGRADED_REMOTE_STATUSES,
   IDENTITY_TONES,
+  MAX_IDENTITY_LABEL_LENGTH,
   type ActingChoice,
   type ActingNeedsAuthorisingPayload,
   type AuthPayload,
@@ -76,6 +80,7 @@ import {
   Button,
   Chip,
   Flex,
+  HStack,
   IconButton,
   MenuGroup,
   MenuGroupLabel,
@@ -92,8 +97,10 @@ import {
   Segmented,
   Sheet,
   SheetHead,
+  Spacer,
   Stack,
   Text,
+  TextInput,
   Toggle,
   Tooltip,
   type ButtonSize,
@@ -107,6 +114,7 @@ import { BUDGET_FLOOR } from "../lib/useBrowseRefresh.ts";
 import { DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import {
   CachedAuthContext,
+  useAuthMutation,
   useCachedAuth,
   useKeychainRetry,
   useRefreshIdentityReach,
@@ -1074,6 +1082,151 @@ export const IdentityReachActions = ({ identity }: { identity: IdentityPayload }
           {error}
         </Text>
       )}
+    </Stack>
+  );
+};
+
+const TONE_LABELS: Record<IdentityTone, string> = {
+  purple: "Purple",
+  teal: "Teal",
+  pink: "Pink",
+  amber: "Amber",
+  coral: "Coral",
+  blue: "Blue",
+};
+
+const swatchRecipe = cva({
+  base: {
+    width: "[20px]",
+    height: "[20px]",
+    borderRadius: "full",
+    border: "[2px solid transparent]",
+    cursor: "pointer",
+    padding: "0",
+    flex: "none",
+    transition: "[transform 120ms ease, box-shadow 120ms ease]",
+    "&:hover": {
+      transform: "scale(1.1)",
+    },
+    "&:focus-visible": {
+      outline: "[2px solid {colors.accent}]",
+      outlineOffset: "1",
+    },
+  },
+  variants: {
+    tone: {
+      blue: { background: "tabGroup.blue" },
+      purple: { background: "tabGroup.purple" },
+      teal: { background: "tabGroup.teal" },
+      amber: { background: "tabGroup.amber" },
+      coral: { background: "tabGroup.coral" },
+      pink: { background: "tabGroup.pink" },
+    },
+    selected: {
+      true: {
+        boxShadow: "[0 0 0 2px {colors.bg.sunken}, 0 0 0 3.5px {colors.text}]",
+      },
+      false: {},
+    },
+  },
+});
+
+/**
+ * Settings → Identities' label and colour editor, inside the Customize popover. Mounted afresh
+ * on each opening, so it starts from the identity's saved values.
+ */
+export const IdentityCustomizeForm = ({
+  identity,
+  onClose,
+  onError,
+}: {
+  identity: IdentityPayload;
+  onClose: () => void;
+  onError: (msg: string) => void;
+}): ReactNode => {
+  const [labelDraft, setLabelDraft] = useState(identity.label ?? "");
+  const [colorDraft, setColorDraft] = useState<IdentityTone>(identity.color ?? "purple");
+  const [busy, setBusy] = useState(false);
+
+  const saveProfile = useAuthMutation(
+    () =>
+      post<AuthPayload>("/api/auth/identities/profile", {
+        userId: identity.userId,
+        label: labelDraft.trim() || null,
+        color: colorDraft,
+      }),
+    (_previous, data) => data,
+  );
+
+  const handleSave = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await saveProfile.mutateAsync();
+      await rereadActing();
+      onClose();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to save identity customization");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Stack gap="4">
+      <Stack gap="1">
+        <Text as="span" size="caption" weight="medium" tone="muted">
+          Label
+        </Text>
+        <TextInput
+          size="sm"
+          aria-label="Identity label"
+          placeholder="e.g. Work, Personal"
+          maxLength={MAX_IDENTITY_LABEL_LENGTH}
+          value={labelDraft}
+          onChange={(e) => setLabelDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void handleSave();
+            }
+          }}
+        />
+      </Stack>
+      <Stack gap="2">
+        <Text as="span" size="caption" weight="medium" tone="muted">
+          Color
+        </Text>
+        <HStack gap="3" role="radiogroup" aria-label="Identity color">
+          {IDENTITY_TONES.map((tone) => (
+            <button
+              key={tone}
+              type="button"
+              role="radio"
+              aria-checked={colorDraft === tone}
+              aria-label={TONE_LABELS[tone]}
+              data-identity-swatch={tone}
+              className={swatchRecipe({ tone, selected: colorDraft === tone })}
+              onClick={() => setColorDraft(tone)}
+            />
+          ))}
+        </HStack>
+      </Stack>
+      <HStack gap="2">
+        <Spacer />
+        <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          aria-busy={busy || undefined}
+          disabled={busy}
+          onClick={() => void handleSave()}
+        >
+          <ButtonProgress busy={busy} idleLabel="Save" busyLabel="Saving…" />
+        </Button>
+      </HStack>
     </Stack>
   );
 };

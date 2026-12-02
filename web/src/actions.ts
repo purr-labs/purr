@@ -256,8 +256,10 @@ import {
   fileDraftForScopePath,
   flushActiveDrafts,
   draftUpkeep,
+  findEditableCommentTarget,
   parseDraftKey,
   pinnedDraftPathsInScope,
+  postingEditDraftKey,
   resolveDraftScopePath,
   restoreMountedDraftDom,
   reviewBodyDraftKey,
@@ -390,6 +392,36 @@ export const failureText = (prefix: string, error: unknown): string =>
 
 export const failureToast = (prefix: string, error: unknown, action?: ToastAction): void => {
   toast(failureText(prefix, error), action);
+};
+
+/** The server refused an edit or delete of a queued comment while it is being posted. */
+const OUTBOX_SENDING_TOAST = "Being posted — try again in a moment";
+
+const isOutboxSending = (error: unknown): boolean =>
+  error instanceof ApiError && error.code === "outbox-sending";
+
+/**
+ * An edit of comment `id` the server answered: saved, its refused-while-posting draft is done;
+ * refused because the comment is being posted, the text moves from the comment's editor
+ * (which the posted comment's refresh will unmount) to a `posting-edit` draft in the
+ * unsent-drafts list. Answers whether the refusal was that one.
+ */
+const settleCommentEdit = (
+  pr: PrRefPayload,
+  id: string,
+  body: string,
+  error?: unknown,
+): boolean => {
+  if (error === undefined) {
+    saveDraftFor(pr, postingEditDraftKey(id), "");
+    return false;
+  }
+  if (!isOutboxSending(error)) return false;
+  saveDraftFor(pr, postingEditDraftKey(id), body);
+  clearMountedDraftDom(editDraftKey(id), prTabKey(pr));
+  saveDraftFor(pr, editDraftKey(id), "");
+  toast(OUTBOX_SENDING_TOAST);
+  return true;
 };
 
 /**
@@ -3111,9 +3143,10 @@ export const updateComment = (id: string, body: string): Promise<boolean> => {
         `comment:${id}`,
         { kind: "comment-change", id, body },
       );
+      settleCommentEdit(pr, id, body);
       return true;
     } catch (error) {
-      failureToast("Edit failed", error);
+      if (!settleCommentEdit(pr, id, body, error)) failureToast("Edit failed", error);
       return false;
     }
   });
@@ -3133,7 +3166,8 @@ export const deleteComment = (id: string): Promise<void> => {
       clearMountedDraftDom(editDraftKey(id), prTabKey(pr));
       saveDraftFor(pr, editDraftKey(id), "");
     } catch (error) {
-      failureToast("Delete failed", error);
+      if (isOutboxSending(error)) toast(OUTBOX_SENDING_TOAST);
+      else failureToast("Delete failed", error);
     }
   });
 };
@@ -4076,9 +4110,10 @@ export const updateConversationComment = (id: string, body: string): Promise<boo
         `comment:${id}`,
         { kind: "comment-change", id, body },
       );
+      settleCommentEdit(pr, id, body);
       return true;
     } catch (error) {
-      failureToast("Edit failed", error);
+      if (!settleCommentEdit(pr, id, body, error)) failureToast("Edit failed", error);
       return false;
     }
   });
@@ -4119,7 +4154,8 @@ export const deleteConversationComment = (id: string): Promise<void> => {
       clearMountedDraftDom(editDraftKey(id), prTabKey(pr));
       saveDraftFor(pr, editDraftKey(id), "");
     } catch (error) {
-      failureToast("Delete failed", error);
+      if (isOutboxSending(error)) toast(OUTBOX_SENDING_TOAST);
+      else failureToast("Delete failed", error);
     }
   });
 };
@@ -5266,11 +5302,21 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
           ? { ...dest, afterSelect: () => useUi.setState({ replyTo: thread.id }) }
           : dest;
       }
-      case "edit": {
+      case "edit":
+      case "posting-edit": {
         const pr = useUi.getState().pr;
         const review = pr ? getReviewFor(pr) : undefined;
+        const comment = review
+          ? findEditableCommentTarget(entry.commentId, review, undefined, "head")
+          : null;
+        // A refused edit opens on its comment while that is still queued; once posted, the
+        // unsent-drafts row offers only Copy and Discard.
+        if (entry.kind === "posting-edit") {
+          if (!pr || !comment?.viewerCanUpdate) return null;
+          saveDraftFor(pr, editDraftKey(entry.commentId), entry.text);
+        }
         const thread = review?.threads.find((candidate) =>
-          candidate.comments.some((comment) => comment.id === entry.commentId),
+          candidate.comments.some((c) => c.id === entry.commentId),
         );
         if (thread) return resolveThreadJump(thread);
         setInspectorTab("convo");

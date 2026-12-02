@@ -110,9 +110,7 @@ void test("unverified → reads run, writes wait", async (t) => {
 
   // 2. Writes wait: viewedSync writes and deepen fetches wait on account.whenWritable()
   let pushed = false;
-  const vs = createViewedSync({
-    account,
-  });
+  const vs = createViewedSync({ owns: () => true, account });
 
   const pushPromise = vs.pushViewedChanges(
     "octo/smoke#1",
@@ -286,7 +284,7 @@ void test("viewedSync.drive drops intent when switched to a different principal 
   assert.equal(account.state().kind, "signed-in");
 
   let pushed = false;
-  const vs = createViewedSync({ account });
+  const vs = createViewedSync({ owns: () => true, account });
 
   // Disconnecting user_a while offline: user_b becomes active, unverified
   await account.removeIdentity("U_user_a");
@@ -394,7 +392,7 @@ void test("deepen waits while signed out (no anonymous fetch); resumes on sign-i
 });
 
 void test("viewedSync.stop() drops queued waiters whose promises never settle — make stop() settle (reject with AccountChangedError) every pending waiter and batchDone", async () => {
-  const vs = createViewedSync();
+  const vs = createViewedSync({ owns: () => true });
 
   // 1. Queue a debounced batch whose batchDone is pending
   let batchError: unknown = null;
@@ -403,6 +401,7 @@ void test("viewedSync.stop() drops queued waiters whose promises never settle �
     "PR_1",
     [{ path: "a.ts", reviewed: true }],
     {
+      admit: () => () => {},
       sessionHeadOid: "111",
       fetchHeadOid: async () => "111",
       debounceMs: 5000,

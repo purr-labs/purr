@@ -432,7 +432,7 @@ const fencedManager = (
 ) => {
   const gh = fakeGitHub(t);
   gh.respondAlways("viewerViewedState", "!error");
-  const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity);
+  const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity, { owns: () => true });
   const bound: BoundDeps = {
     youLogins: () => undefined,
     account: gh.account,
