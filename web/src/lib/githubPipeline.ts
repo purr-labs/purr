@@ -15,6 +15,7 @@
 // the fragile stash-and-restore delimiter machinery from the retired regex renderer.
 
 import type { MarkdownIt, StateCore, Token } from "markdown-it";
+import { isValidUsername, USERNAME_SOURCE } from "@purr/github-refs";
 
 const linkedTextTokens = new WeakSet<Token>();
 
@@ -212,7 +213,8 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
   // Push rule to the end of core ruler so it executes after inline and linkify
   md.core.ruler.push("github_pipeline", (state: StateCore): void => {
     // Regular expression matching GitHub reference patterns:
-    //   1. Mentions: (^|[^\w@])@([A-Za-z0-9-]+)
+    //   1. Mentions: (^|[^\w@])@(<username>), GitHub's username grammar
+    //      (`USERNAME_SOURCE`), never cut short inside a managed user's shortcode
     //      Must be preceded by non-word/non-@ or start of line to avoid matching email addresses
     //      like `foo@bar.com` or mid-word `@`.
     //   2. Cross-repository references: (^|[^\w/])(owner/repo)#(\d+)(?!\w)
@@ -226,8 +228,8 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
       isFileMode
         ? String.raw`(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`
         : hasRepo
-          ? String.raw`(?:(^|[^\w@])@([A-Za-z0-9-]+))|(?:(^|[^\w/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#(\d+)(?!\w))|(?:(^|[^\w])(?:GH|gh)-(\d+)(?!\w))|(?:(^|[^\w])#(\d+)(?!\w))|(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`
-          : String.raw`(?:(^|[^\w@])@([A-Za-z0-9-]+))|(?:(^|[^\w/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#(\d+)(?!\w))|(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`,
+          ? String.raw`(?:(^|[^\w@])@(${USERNAME_SOURCE})(?![A-Za-z0-9]))|(?:(^|[^\w/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#(\d+)(?!\w))|(?:(^|[^\w])(?:GH|gh)-(\d+)(?!\w))|(?:(^|[^\w])#(\d+)(?!\w))|(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`
+          : String.raw`(?:(^|[^\w@])@(${USERNAME_SOURCE})(?![A-Za-z0-9]))|(?:(^|[^\w/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#(\d+)(?!\w))|(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`,
       "g",
     );
 
@@ -425,6 +427,16 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             // `sanitizeHtml`'s per-element hook, and link safety attributes are
             // set by sanitizeHtml's hook.
             const login = match[2];
+            // The grammar has no length cap: a "login" past GitHub's 39
+            // characters is ordinary text, never a link to no one.
+            if (!isValidUsername(login)) {
+              const plain = new state.Token("text", "", 0);
+              plain.content = linkText;
+              plain.level = token.level;
+              newChildren.push(plain);
+              lastPos = linkEnd;
+              continue;
+            }
             const href = resolveMention(login);
             const open = new state.Token("link_open", "a", 1);
             open.attrs = [["href", href]];

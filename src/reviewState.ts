@@ -90,6 +90,7 @@ export const computeReviewers = (
     const reviewedCommitOid = review.commit?.oid || null;
     byLogin.set(login, {
       login,
+      ...(review.author?.is_bot === true ? { isBot: true } : {}),
       state: normalizeReviewState(review.state),
       reviewedCommitOid,
       stale: reviewedCommitOid !== null && reviewedCommitOid !== headOid,

@@ -1308,6 +1308,29 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
     }
   });
 
+  it("a rate-limited open keeps the tab: a rate limit is no verdict on the PR", async () => {
+    const fetchSpy = vi.fn((_url: string) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ error: "GitHub's rate limit is reached", code: "rate-limited" }),
+          { status: 429, headers: { "content-type": "application/json", "retry-after": "60" } },
+        ),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() =>
+        expect(fetchSpy.mock.calls.some(([url]) => url.includes("/session"))).toBe(true),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("a permanent failure still closes the tab — the cascade guard is not a blanket", async () => {
     vi.stubGlobal(
       "fetch",

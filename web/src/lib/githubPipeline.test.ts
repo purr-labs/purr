@@ -135,6 +135,22 @@ describe("githubPipeline", () => {
       expect(link?.getAttribute("href")).toBe("https://github.com/octocat");
     });
 
+    it("links an Enterprise Managed User's whole login, shortcode included", () => {
+      const host = render("cc @mona-cat_octo, thanks", {
+        resolveMentionUrl: (l) => `https://acme.ghe.com/${l}`,
+      });
+      const link = host.querySelector("a");
+      expect(link?.textContent).toBe("@mona-cat_octo");
+      expect(link?.getAttribute("href")).toBe("https://acme.ghe.com/mona-cat_octo");
+    });
+
+    it("never cuts a mention inside a run that is no shortcode", () => {
+      const host = render("cc @foo_bar1234567890", {
+        resolveMentionUrl: (l) => `https://github.com/${l}`,
+      });
+      expect(host.querySelector("a")?.textContent).toBe("@foo");
+    });
+
     it("honors resolveMentionUrl rather than assuming github.com/<login>", () => {
       // A GitHub App's real profile is /apps/<slug>; the plain guess 404s.
       const host = render("cc @copilot-pull-request-reviewer", {

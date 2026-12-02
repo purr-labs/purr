@@ -707,6 +707,8 @@ export type ReviewerState =
 
 export interface ReviewerStatusPayload {
   login: string;
+  /** The reviewer is a GitHub App (GraphQL's `__typename === "Bot"`), from its latest review. */
+  isBot?: boolean;
   state: ReviewerState;
   reviewedCommitOid: string | null;
   stale: boolean;
@@ -1504,10 +1506,9 @@ export interface PendingReviewPayload {
  * so every event type that requests `actor{login __typename url}` in
  * `TIMELINE_QUERY` (src/github.ts) gets them for free — see
  * `ReviewCommentPayload.authorIsBot`'s own doc for what they mean and why
- * they can never be guessed from the login string. Absent (not populated)
- * for the few event types whose query still asks for `actor{login}` alone
- * (`PullRequestCommit`'s commit author, `HeadRefForcePushedEvent`,
- * `RenamedTitleEvent`) — same "absent means unknown, not false" convention.
+ * they can never be guessed from the login string. Absent for
+ * `PullRequestCommit`, whose "actor" is a commit author (a git identity,
+ * not a GitHub actor) — same "absent means unknown, not false" convention.
  */
 interface TimelineEventBase {
   /** GraphQL node id (or a synthesized id for grouped commit-push runs). */

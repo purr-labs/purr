@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createProductionQueryClient } from "./queryClient.ts";
 import {
   ApiError,
   DiscardedResponseError,
+  isQuickRetryable,
+  isTransientError,
   SnapshotChangedError,
   api,
   apiBytes,
@@ -762,5 +765,20 @@ describe("api transport", () => {
         }
       }).rejects.toThrowError("Response discarded: account revision mismatch");
     });
+  });
+});
+
+describe("rate limits", () => {
+  const rateLimited = new ApiError("GitHub's rate limit is reached", 429, "rate-limited");
+
+  it("are transient: never a verdict on what was asked for", () => {
+    expect(isTransientError(rateLimited)).toBe(true);
+  });
+
+  it("are never retried at once, by the app's query client or a defined query", () => {
+    expect(isQuickRetryable(rateLimited)).toBe(false);
+    expect(isQuickRetryable(new ApiError("bad gateway", 502))).toBe(true);
+    const retry = createProductionQueryClient().getDefaultOptions().queries?.retry;
+    expect(typeof retry === "function" && retry(0, rateLimited)).toBe(false);
   });
 });

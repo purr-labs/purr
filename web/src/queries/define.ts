@@ -5,7 +5,7 @@ import {
   type UndefinedInitialDataOptions,
 } from "@tanstack/react-query";
 import { SNAPSHOT_BINDING_ROUTES } from "@purr/api-types";
-import { isTransientError } from "../api.ts";
+import { isQuickRetryable, isTransientError } from "../api.ts";
 import {
   type BaseDefineQueryOptions,
   type PlainDefineQueryOptions,
@@ -107,7 +107,7 @@ export function defineQuery(
   const customRetry = restDef.retry;
   const retry = (count: number, error: DefaultError): boolean =>
     (typeof customRetry === "function" && !isTransientError(error) && customRetry(count, error)) ||
-    (count < QUICK_RETRY_COUNT && isTransientError(error) && !terminal(error));
+    (count < QUICK_RETRY_COUNT && isQuickRetryable(error) && !terminal(error));
 
   const resolved: UndefinedInitialDataOptions<unknown, DefaultError, unknown> = {
     refetchInterval: defaultRefetchInterval,

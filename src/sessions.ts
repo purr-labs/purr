@@ -132,6 +132,7 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
     : null;
 
 import { storageRoot, cacheDir } from "./hostStorage.ts";
+import { refuseDuringCooldown } from "./githubBudget.ts";
 export { cacheDir } from "./hostStorage.ts";
 
 /** Where the bare auto-clone of `owner/repo` lives. */
@@ -1165,6 +1166,10 @@ export const createSessionManager = (
       }
       // cached.outcome === "no-file": falls through to fresh build!
     }
+    // A fresh build asks GitHub: during the identity's rate-limit cooldown it is refused at
+    // once, naming the deadline (a joined or restored open asked nothing, so got this far).
+    const github = bound?.github ?? deps?.github;
+    if (github) refuseDuringCooldown(github.budget);
     const session = owned(await openFn(ref, ledger, undefined, undefined, bound), ledger);
     if (deps) {
       session.deps = { ...deps, ...session.deps };

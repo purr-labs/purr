@@ -433,6 +433,45 @@ void test("mapGhPullRequest: review with null author and null commit maps to val
   assert.deepEqual(exported.latestReviews?.[0]?.commit, { oid: "" });
 });
 
+void test("PR queries ask for a latest review author's __typename", () => {
+  for (const query of [PR_QUERY, PR_STATUS_QUERY]) {
+    assert.match(
+      query,
+      /latestReviews\(first: 100\) \{\s*nodes \{\s*id\s*author \{\s*__typename\s*login/,
+    );
+  }
+});
+
+void test("mapGhPullRequest: a latest review by a Bot carries is_bot from its real __typename", () => {
+  const raw = minimalRawPr();
+  raw.latestReviews = {
+    nodes: [
+      {
+        author: { __typename: "Bot", login: "copilot-pull-request-reviewer" },
+        authorAssociation: "NONE",
+        submittedAt: "2026-10-01T13:00:00Z",
+        body: "",
+        state: "COMMENTED",
+        commit: null,
+      },
+      {
+        author: { __typename: "User", login: "alice" },
+        authorAssociation: "MEMBER",
+        submittedAt: "2026-10-01T13:00:00Z",
+        body: "",
+        state: "APPROVED",
+        commit: null,
+      },
+    ],
+  };
+  const exported = mapGhPullRequest(asEnvelope(raw));
+  assert.deepEqual(exported.latestReviews?.[0]?.author, {
+    login: "copilot-pull-request-reviewer",
+    is_bot: true,
+  });
+  assert.deepEqual(exported.latestReviews?.[1]?.author, { login: "alice" });
+});
+
 void test("mapGhPullRequest: reviewDecision defaults to empty string when null", () => {
   const raw = minimalRawPr();
   raw.reviewDecision = null;

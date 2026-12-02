@@ -486,3 +486,64 @@ void test("a window that has reset does not lift a secondary-limit cooldown", ()
   clock = 60_000;
   assert.equal(budget.reserveFor("core").ok, false);
 });
+
+void test("a refusal names the deadline the budget enforces: the later of two secondary limits", () => {
+  let clock = 1_000_000;
+  const budget = createGitHubBudget({ now: () => clock });
+  budget.recordHeaders("core", new Headers({ "retry-after": "120" }), 1, 429);
+  budget.recordHeaders("core", new Headers({ "retry-after": "5" }), 1, 429);
+  const refusal = budget.reserveFor("core", 1);
+  assert.equal(refusal.ok, false);
+  assert.equal(refusal.ok ? null : refusal.resetAt, new Date(1_000_000 + 120_000).toISOString());
+  assert.equal(budget.snapshot("core").exhaustedUntil, new Date(1_000_000 + 120_000).toISOString());
+  clock += 121_000;
+  assert.equal(budget.reserveFor("core", 1).ok, true);
+});
+
+void test("a refusal names the fallback minute, not an older window's reset, when GitHub names none", () => {
+  const clock = 1_000_000;
+  const budget = createGitHubBudget({ now: () => clock });
+  // A healthy answer first records a reset an hour away…
+  const hourAway = Math.floor((clock + 3_600_000) / 1000);
+  budget.recordHeaders(
+    "core",
+    new Headers({ "x-ratelimit-remaining": "4000", "x-ratelimit-reset": String(hourAway) }),
+    1,
+    200,
+  );
+  // …then an exhausted one names no reset: the budget refuses for a minute.
+  budget.recordHeaders("core", new Headers({ "x-ratelimit-remaining": "0" }), 1, 403);
+  const refusal = budget.reserveFor("core", 1);
+  assert.equal(refusal.ok ? null : refusal.resetAt, new Date(clock + 60_000).toISOString());
+});
+
+void test("a low balance GitHub named no reset for refuses for a bounded time, not for good", () => {
+  let clock = 1_000_000;
+  const budget = createGitHubBudget({ now: () => clock });
+  budget.recordHeaders("core", new Headers({ "x-ratelimit-remaining": "50" }), 1, 200);
+  assert.equal(budget.reserveFor("core", 1).ok, false, "below the reserve");
+  clock += 61_000;
+  assert.equal(
+    budget.reserveFor("core", 1).ok,
+    true,
+    "the reading lapsed after the fallback minute",
+  );
+  // A fresh low reading, again with no reset, holds for a fresh minute.
+  budget.recordHeaders("core", new Headers({ "x-ratelimit-remaining": "50" }), 1, 200);
+  assert.equal(budget.reserveFor("core", 1).ok, false, "the fresh reading counts");
+});
+
+void test("a secondary cooldown over a balance below the reserve names the reserve's later deadline", () => {
+  const clock = 1_000_000;
+  const budget = createGitHubBudget({ now: () => clock });
+  const reset = Math.floor((clock + 120_000) / 1000);
+  budget.recordHeaders(
+    "core",
+    new Headers({ "x-ratelimit-remaining": "1", "x-ratelimit-reset": String(reset) }),
+    1,
+    200,
+  );
+  budget.recordHeaders("core", new Headers({ "retry-after": "1" }), 1, 429);
+  const refusal = budget.reserveFor("core", 1);
+  assert.equal(refusal.ok ? null : refusal.resetAt, new Date(reset * 1000).toISOString());
+});

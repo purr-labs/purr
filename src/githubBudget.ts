@@ -20,6 +20,7 @@
 import {
   type GitHubApiError,
   classifyRateLimit as classifyApiRateLimit,
+  RateLimitedError,
   type RateLimitClass,
 } from "./githubErrors.ts";
 
@@ -110,6 +111,12 @@ export type Reservation =
       resetAt?: string;
     };
 
+/**
+ * How long to back off when GitHub names no deadline: no endpoint reports a
+ * secondary limit's, and GitHub's own advice is about a minute.
+ */
+const RATE_LIMIT_FALLBACK_MS = 60_000;
+
 /** A bucket's current accounting, for status payloads and tests. */
 export interface BucketSnapshot {
   /** Null until GitHub has reported once. */
@@ -132,6 +139,11 @@ export interface GitHubBudget {
    * responses land; the next `record` overwrites the estimate with the truth.
    */
   reserveFor: (bucket: GitHubBucket, points?: number) => Reservation;
+  /**
+   * What `reserveFor` would answer for `points`, spending nothing: a refusal and its
+   * deadline, or `{ ok: true }`.
+   */
+  refusalFor: (bucket: GitHubBucket, points?: number) => Reservation;
   /** Refuses everything in `bucket` until `resetAt` (ISO). */
   markExhausted: (bucket: GitHubBucket, resetAt: string, generation?: number) => void;
   /**
@@ -170,9 +182,6 @@ export interface GitHubBudget {
    */
   resetForGeneration: (generation: number) => void;
 }
-
-/** Secondary limits are reported by no endpoint; GitHub's own advice is ~1 min. */
-const SECONDARY_BACKOFF_MS = 60_000;
 
 export interface GitHubBudgetDeps {
   now?: () => number;
@@ -256,10 +265,49 @@ export function createGitHubBudget({
     }
   };
 
+  /**
+   * When `bucket` stops refusing, as ISO 8601, or null while it is spendable:
+   * the later of its own exhaustion and the global secondary cooldown. The one
+   * deadline every refusal and every rate-limit error names.
+   */
+  const refusedUntil = (bucket: string): string | null => {
+    const secondary = isSecondaryActive() ? secondaryUntil : null;
+    const state = getBucket(bucket);
+    expire(state);
+    const until = Math.max(state.exhaustedUntil ?? 0, secondary ?? 0);
+    return until > 0 ? new Date(until).toISOString() : null;
+  };
+
+  /** `reserveFor`'s answer for `points`, spending nothing. */
+  const refusalOf = (bucket: string, points: number): Reservation => {
+    const until = refusedUntil(bucket);
+    const state = getBucket(bucket);
+    const reserve = effectiveReserve(bucket, state);
+    const belowReserve = state.remaining !== null && state.remaining - points < reserve;
+    if (until !== null) {
+      // A secondary cooldown over a balance below the reserve: the reserve outlasts it, so
+      // name the later deadline. (An exhausted bucket's count is dropped when it lapses.)
+      const reserveUntil = belowReserve && state.exhaustedUntil === null ? state.resetAt : null;
+      const later =
+        reserveUntil !== null && Date.parse(reserveUntil) > Date.parse(until)
+          ? reserveUntil
+          : until;
+      return { ok: false, reason: "rate-limited", resetAt: later };
+    }
+    if (belowReserve) {
+      return {
+        ok: false,
+        reason: "budget",
+        ...(state.resetAt === null ? {} : { resetAt: state.resetAt }),
+      };
+    }
+    return { ok: true };
+  };
+
   const exhaust = (bucket: string, resetAt: string): void => {
     const state = getBucket(bucket);
     const at = Date.parse(resetAt);
-    state.exhaustedUntil = Number.isNaN(at) ? now() + SECONDARY_BACKOFF_MS : at;
+    state.exhaustedUntil = Number.isNaN(at) ? now() + RATE_LIMIT_FALLBACK_MS : at;
     state.resetAt = new Date(state.exhaustedUntil).toISOString();
     state.remaining = 0;
   };
@@ -277,43 +325,12 @@ export function createGitHubBudget({
       if (report.remaining > reserve) state.exhaustedUntil = null;
     },
 
+    refusalFor: (bucket, points = 1) => refusalOf(bucket, points),
+
     reserveFor: (bucket, points = 1) => {
-      const secondary = isSecondaryActive();
+      const refusal = refusalOf(bucket, points);
+      if (!refusal.ok) return refusal;
       const state = getBucket(bucket);
-      expire(state);
-
-      if (secondary && secondaryUntil !== null) {
-        if (state.exhaustedUntil !== null && state.exhaustedUntil > secondaryUntil) {
-          return {
-            ok: false,
-            reason: "rate-limited",
-            ...(state.resetAt === null ? {} : { resetAt: state.resetAt }),
-          };
-        }
-        return {
-          ok: false,
-          reason: "rate-limited",
-          resetAt: new Date(secondaryUntil).toISOString(),
-        };
-      }
-
-      if (state.exhaustedUntil !== null) {
-        return {
-          ok: false,
-          reason: "rate-limited",
-          ...(state.resetAt === null ? {} : { resetAt: state.resetAt }),
-        };
-      }
-
-      const reserve = effectiveReserve(bucket, state);
-      if (state.remaining !== null && state.remaining - points < reserve) {
-        return {
-          ok: false,
-          reason: "budget",
-          ...(state.resetAt === null ? {} : { resetAt: state.resetAt }),
-        };
-      }
-
       if (state.remaining !== null) state.remaining -= points;
       return { ok: true };
     },
@@ -331,26 +348,13 @@ export function createGitHubBudget({
       // it lifts, so a lookup would only mislead (it answers with the primary
       // bucket's far-off reset).
       const resetAt = verdict.secondary ? null : (inBandResetAt ?? (await lookupResetAt(bucket)));
-      exhaust(bucket, resetAt ?? new Date(now() + SECONDARY_BACKOFF_MS).toISOString());
+      exhaust(bucket, resetAt ?? new Date(now() + RATE_LIMIT_FALLBACK_MS).toISOString());
       return verdict;
     },
 
     snapshot: (bucket) => {
-      const secondary = isSecondaryActive();
+      const effectiveExhausted = refusedUntil(bucket);
       const state = getBucket(bucket);
-      expire(state);
-
-      let effectiveExhausted: string | null = null;
-      if (secondary && secondaryUntil !== null) {
-        const until =
-          state.exhaustedUntil !== null
-            ? Math.max(state.exhaustedUntil, secondaryUntil)
-            : secondaryUntil;
-        effectiveExhausted = new Date(until).toISOString();
-      } else if (state.exhaustedUntil !== null) {
-        effectiveExhausted = new Date(state.exhaustedUntil).toISOString();
-      }
-
       return {
         remaining: state.remaining,
         resetAt: state.resetAt,
@@ -410,11 +414,15 @@ export function createGitHubBudget({
           state.remaining = remaining;
           if (resetAtIso !== null) {
             state.resetAt = resetAtIso;
+          } else if (state.resetAt === null || Date.parse(state.resetAt) <= now()) {
+            // No reset named (or only one already passed): the reading lasts the fallback
+            // minute, so a low balance never refuses for good (expire drops it after).
+            state.resetAt = new Date(now() + RATE_LIMIT_FALLBACK_MS).toISOString();
           }
 
           const reserve = effectiveReserve(bucketName, state);
           if (remaining === 0) {
-            state.exhaustedUntil = resetAtMs ?? now() + SECONDARY_BACKOFF_MS;
+            state.exhaustedUntil = resetAtMs ?? now() + RATE_LIMIT_FALLBACK_MS;
             if (state.resetAt === null) {
               state.resetAt = new Date(state.exhaustedUntil).toISOString();
             }
@@ -458,7 +466,7 @@ export function createGitHubBudget({
         }
       }
 
-      exhaust(bucketName, resetAtIso ?? new Date(now() + SECONDARY_BACKOFF_MS).toISOString());
+      exhaust(bucketName, resetAtIso ?? new Date(now() + RATE_LIMIT_FALLBACK_MS).toISOString());
       return classification;
     },
 
@@ -470,3 +478,20 @@ export function createGitHubBudget({
     },
   };
 }
+
+/**
+ * Refuses a call to GitHub while `budget` is in a rate-limit cooldown, naming its deadline.
+ * For foreground work: purr's reserve does not apply, only the limit itself.
+ */
+export const refuseDuringCooldown = (
+  budget: GitHubBudget,
+  bucket: GitHubBucket = "graphql",
+): void => {
+  const until = budget.snapshot(bucket).exhaustedUntil;
+  if (until !== null) {
+    throw new RateLimitedError("GitHub's rate limit is reached; try again later", {
+      resetAt: until,
+      secondary: false,
+    });
+  }
+};

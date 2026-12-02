@@ -79,7 +79,28 @@ export const splitRepoName = (nameWithOwner: string): { owner: string; repo: str
   return { owner: owner.toLowerCase(), repo: repo.toLowerCase() };
 };
 
-const GITHUB_LOGIN_BASE = /^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/;
+/**
+ * GitHub's username grammar, unanchored, for every parser that looks for a
+ * login (validation here, the mention linkifier): alphanumerics and single
+ * inner hyphens, optionally followed by an Enterprise Managed User's `_` and
+ * 3-8 character alphanumeric shortcode (`mona-cat_octo`). Non-capturing only.
+ * The 39-character limit, shortcode included, is checked by `isValidUsername`.
+ */
+export const USERNAME_SOURCE = String.raw`[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9]))*(?:_[A-Za-z0-9]{3,8})?`;
+
+const USERNAME_RE = new RegExp(`^${USERNAME_SOURCE}$`);
+
+/** A whole username: the grammar, 39 characters at most. */
+export const isValidUsername = (name: string): boolean =>
+  name.length <= 39 && USERNAME_RE.test(name);
+
+/**
+ * Text that a username could still grow from, for a mention being typed:
+ * nothing yet, or a handle so far (it starts with a letter or digit),
+ * optionally with a managed user's `_` and part of a shortcode.
+ */
+export const isUsernamePrefix = (text: string): boolean =>
+  /^(?:[A-Za-z0-9][A-Za-z0-9-]*(?:_[A-Za-z0-9]{0,8})?)?$/.test(text);
 const BOT_LOGIN_PREFIX = /^app\//i;
 const BOT_LOGIN_SUFFIX = /\[bot\]$/i;
 
@@ -90,10 +111,9 @@ export const isBotLogin = (login: string): boolean => BOT_LOGIN_SUFFIX.test(logi
 export const MAX_BROWSE_AUTHORS = 10;
 
 /**
- * Validates and canonicalizes a single GitHub username/login: 1–39 ASCII
- * alphanumerics or single internal hyphens (never leading, trailing, or
- * consecutive), with an optional `app/` prefix or `[bot]` suffix for GitHub
- * App bot accounts. Both bot spellings canonicalize to `<slug>[bot]`; invalid
+ * Validates and canonicalizes a single GitHub username/login (see
+ * `USERNAME_SOURCE`), with an optional `app/` prefix or `[bot]` suffix for
+ * GitHub App bot accounts. Both bot spellings canonicalize to `<slug>[bot]`; invalid
  * inputs return `null`.
  */
 export const normalizeGitHubLogin = (login: string): string | null => {
@@ -103,13 +123,13 @@ export const normalizeGitHubLogin = (login: string): string | null => {
   if (hasPrefix && hasSuffix) return null;
   if (hasPrefix) {
     const base = trimmed.slice("app/".length);
-    return GITHUB_LOGIN_BASE.test(base) ? `${base}[bot]` : null;
+    return isValidUsername(base) ? `${base}[bot]` : null;
   }
   if (hasSuffix) {
     const base = trimmed.slice(0, -"[bot]".length);
-    return GITHUB_LOGIN_BASE.test(base) ? `${base}[bot]` : null;
+    return isValidUsername(base) ? `${base}[bot]` : null;
   }
-  return GITHUB_LOGIN_BASE.test(trimmed) ? trimmed : null;
+  return isValidUsername(trimmed) ? trimmed : null;
 };
 
 /**
@@ -374,20 +394,12 @@ export const parseGithubLink = (href: string): GithubLink | null => {
 };
 
 /**
- * A GitHub login, the one rule the server and the web client both apply
- * before a login reaches `gh` or an `<img src>`. A username is 1-39
- * characters: alphanumerics and single inner hyphens, optionally followed by
- * an Enterprise Managed User's `_` and 3-8 character alphanumeric shortcode
- * (`mona-cat_octo`; the 39 includes it), optionally followed by GitHub's own
- * `[bot]` suffix for a GitHub App actor (`dependabot[bot]`).
+ * A login, the one rule the server and the web client both apply before a
+ * login reaches `gh` or an `<img src>`: a username, optionally followed by
+ * GitHub's own `[bot]` suffix for a GitHub App actor (`dependabot[bot]`).
  */
-const LOGIN_RE =
-  /^([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9]))*(?:_[A-Za-z0-9]{3,8})?)(?:\[bot\])?$/;
-
-export const isValidLogin = (login: string): boolean => {
-  const base = LOGIN_RE.exec(login)?.[1];
-  return base !== undefined && base.length <= 39;
-};
+export const isValidLogin = (login: string): boolean =>
+  isValidUsername(login.endsWith("[bot]") ? login.slice(0, -"[bot]".length) : login);
 
 /**
  * Resolves the effective host from a repository or API URL.

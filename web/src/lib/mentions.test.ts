@@ -22,6 +22,18 @@ describe("findMentionTrigger", () => {
     expect(findMentionTrigger("hi @octo and more", 6)).toEqual({ start: 3, end: 6, query: "oc" });
   });
 
+  it("stays open through an Enterprise Managed User's `_` and partial shortcode", () => {
+    expect(findMentionTrigger("hi @mona-cat_oc", 15)).toEqual({
+      start: 3,
+      end: 15,
+      query: "mona-cat_oc",
+    });
+  });
+
+  it("is null for a `_` with no handle before it", () => {
+    expect(findMentionTrigger("hi @_", 5)).toBeNull();
+  });
+
   it("is null with no @ at all", () => {
     expect(findMentionTrigger("hello there", 5)).toBeNull();
   });

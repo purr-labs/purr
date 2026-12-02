@@ -51,6 +51,19 @@ void test("computeReviewers reports an approval at the current head as not stale
   ]);
 });
 
+void test("computeReviewers flags a reviewer that is a GitHub App, and only that one", () => {
+  const reviewers = computeReviewers(
+    [],
+    [
+      review({ author: { login: "copilot-pull-request-reviewer", is_bot: true } }),
+      review({ author: { login: "alice" } }),
+    ],
+    "head1",
+  );
+  assert.equal(reviewers.find((r) => r.login === "copilot-pull-request-reviewer")?.isBot, true);
+  assert.equal(reviewers.find((r) => r.login === "alice")?.isBot, undefined);
+});
+
 void test("computeReviewers marks a review submitted at an older commit as stale", () => {
   assert.equal(
     computeReviewers([], [review({ commit: { oid: "head0" } })], "head1")[0]!.stale,

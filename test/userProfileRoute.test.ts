@@ -178,3 +178,100 @@ void test("userProfile: a signed-out answer is not served after sign-in", async 
   const res2 = await fetch(`${base}/api/user/testuser`);
   assert.equal(res2.status, 200, "signed-out error must not outlive sign-in");
 });
+
+void test("GET /api/user/:login answers a rate limit with 429 and Retry-After, and asks GitHub nothing during the cooldown", async (t) => {
+  const gh = fakeGitHub(t);
+  const resetSeconds = Math.floor(Date.now() / 1000) + 120;
+  gh.respond({
+    status: 429,
+    body: { message: "API rate limit exceeded" },
+    headers: {
+      "retry-after": "5",
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": String(resetSeconds),
+      "x-ratelimit-resource": "core",
+    },
+  });
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const first = await fetch(`${base}/api/user/dependabot%5Bbot%5D`);
+  assert.equal(first.status, 429);
+  // Retry-After says 120 s, but the window is exhausted for longer: the
+  // answer names the later deadline, the one the budget refuses until.
+  assert.equal((await json<{ code?: string }>(first)).code, "rate-limited");
+  assert.ok(
+    Number(first.headers.get("retry-after")) > 60,
+    "the first answer names the window's end",
+  );
+  const before = gh.requests().length;
+
+  const second = await fetch(`${base}/api/user/renovate%5Bbot%5D`);
+  assert.equal(second.status, 429);
+  assert.ok(Number(second.headers.get("retry-after")) >= 1);
+  assert.equal(gh.requests().length, before, "no request reaches GitHub during the cooldown");
+});
+
+void test("GET /api/user/:login names the fallback window, not a shorter Retry-After, when GitHub omits its reset", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond({
+    status: 429,
+    body: { message: "API rate limit exceeded" },
+    headers: { "retry-after": "5", "x-ratelimit-remaining": "0", "x-ratelimit-resource": "core" },
+  });
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const first = await fetch(`${base}/api/user/dependabot%5Bbot%5D`);
+  assert.equal(first.status, 429);
+  assert.ok(
+    Number(first.headers.get("retry-after")) > 30,
+    "the first answer names the budget's window",
+  );
+});
+
+void test("GET /api/user/:login's first 429 names the reserve's deadline when it outlasts a secondary limit", async (t) => {
+  const gh = fakeGitHub(t);
+  const resetSeconds = Math.floor(Date.now() / 1000) + 120;
+  gh.respond({
+    status: 429,
+    body: { message: "secondary rate limit" },
+    headers: {
+      "retry-after": "5",
+      "x-ratelimit-remaining": "1",
+      "x-ratelimit-reset": String(resetSeconds),
+      "x-ratelimit-resource": "core",
+    },
+  });
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const first = await fetch(`${base}/api/user/dependabot%5Bbot%5D`);
+  assert.equal(first.status, 429);
+  assert.ok(Number(first.headers.get("retry-after")) > 60, "names the reserve's 120 s, not 5 s");
+});
+
+void test("GET /api/user/:login's first 429 names the reserve's deadline at a balance equal to the reserve", async (t) => {
+  const gh = fakeGitHub(t);
+  const resetSeconds = Math.floor(Date.now() / 1000) + 120;
+  gh.respond({
+    status: 429,
+    body: { message: "secondary rate limit" },
+    headers: {
+      "retry-after": "5",
+      "x-ratelimit-remaining": "100",
+      "x-ratelimit-reset": String(resetSeconds),
+      "x-ratelimit-resource": "core",
+    },
+  });
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const first = await fetch(`${base}/api/user/dependabot%5Bbot%5D`);
+  assert.equal(first.status, 429);
+  const second = await fetch(`${base}/api/user/renovate%5Bbot%5D`);
+  assert.equal(second.status, 429);
+  // The next lookup needs a point the reserve keeps: both answers name the reserve's 120 s.
+  assert.ok(Number(first.headers.get("retry-after")) > 60, "the first answer");
+  assert.ok(Number(second.headers.get("retry-after")) > 60, "the next refusal");
+});

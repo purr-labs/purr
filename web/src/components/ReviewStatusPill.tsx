@@ -423,9 +423,12 @@ const ReviewerRow = ({
   // and an enabled button on the viewer's own row is a broken affordance
   // (GitHub 422s a self-re-request). The rows stay informative read-only;
   // the buttons come back when a refresh resolves the viewer.
+  // Never for a GitHub App: re-requesting resolves the login as a USER, and a
+  // human account sharing the App's login would be asked instead.
   const requestable =
     !locked &&
     viewerLogin !== null &&
+    reviewer.isBot !== true &&
     hasCompletedReview(reviewer) &&
     !sameLogin(reviewer.login, viewerLogin);
   const removable = !locked && isPendingRequest(reviewer);
@@ -445,7 +448,7 @@ const ReviewerRow = ({
         {STATUS_MARK_ICON[STATE_MARK[reviewer.state]]}
       </span>
       <span className={reviewerRowLoginClass}>
-        <Avatar login={reviewer.login} size={16} />
+        <Avatar login={reviewer.login} bot={reviewer.isBot} size={16} />
         <span className={reviewerRowLoginTextClass}>
           {reviewer.login}
           {sameLogin(reviewer.login, viewerLogin) ? " (you)" : ""}

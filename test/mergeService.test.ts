@@ -210,7 +210,9 @@ void test("rate-limited pre-dispatch settles the claim as rejected with code rat
   respondStatusRefetches(gh, headOid);
 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
-  assert.equal(res.status, 500);
+  // 429 with the code the merge box's toast names, never a 500.
+  assert.equal(res.status, 429);
+  assert.match(await res.text(), /"code":"rate-limited"/);
 
   const store = fixtureStore();
   const ops = await store.list("octo/smoke#1");

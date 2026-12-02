@@ -148,6 +148,45 @@ void test("listTimeline tags a Bot reviewer's actorIsBot/actorUrl from its real 
   assert.equal(event.actorUrl, "https://github.com/apps/copilot-pull-request-reviewer");
 });
 
+void test("listTimeline tags a Bot force-push and title-change actor from its real __typename/url", async (t) => {
+  const gh = fakeGitHub(t);
+  const bot = {
+    login: "renovate",
+    __typename: "Bot",
+    url: "https://github.com/apps/renovate",
+  };
+  gh.respond(
+    ...timelinePages([
+      {
+        __typename: "HeadRefForcePushedEvent",
+        id: "HRFPE_9",
+        createdAt: "2026-01-01T00:00:00Z",
+        actor: bot,
+        beforeCommit: { oid: "a".repeat(40), abbreviatedOid: "aaaaaaa" },
+        afterCommit: { oid: "b".repeat(40), abbreviatedOid: "bbbbbbb" },
+      },
+      {
+        __typename: "RenamedTitleEvent",
+        id: "RTE_9",
+        createdAt: "2026-01-02T00:00:00Z",
+        actor: bot,
+        previousTitle: "old",
+        currentTitle: "new",
+      },
+    ]),
+  );
+  const events = await gh.github.listTimeline("octo/widgets", 7);
+  // The query asks for the actor's type: without it a Bot reads as unknown.
+  const query = JSON.stringify(gh.requests()[0]?.body ?? "");
+  assert.match(query, /HeadRefForcePushedEvent\{[^}]*actor\{login __typename url\}/);
+  assert.match(query, /RenamedTitleEvent\{[^}]*actor\{login __typename url\}/);
+  for (const type of ["force_pushed", "renamed_title"]) {
+    const event = events.find((e) => e.type === type);
+    assert.equal(event?.actorIsBot, true, type);
+    assert.equal(event?.actorUrl, "https://github.com/apps/renovate", type);
+  }
+});
+
 void test("listTimeline sanitizes a review's url to the github.com trust boundary", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond(
@@ -439,6 +478,7 @@ void test("listTimeline maps a force-push with before/after commits", async (t) 
     id: "HRFP_1",
     at: "2026-01-07T00:00:00Z",
     actor: "pr-author",
+    actorIsBot: false,
     beforeCommit: { oid: "beforeoid1234", short: "beforeo" },
     afterCommit: { oid: "afteroid1234", short: "afteroi" },
   });
@@ -585,6 +625,7 @@ void test("listTimeline maps RenamedTitleEvent", async (t) => {
     id: "RTE_1",
     at: "t1",
     actor: "a",
+    actorIsBot: false,
     previousTitle: "old title",
     currentTitle: "new title",
   });

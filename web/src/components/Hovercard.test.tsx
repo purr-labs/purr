@@ -345,6 +345,33 @@ describe("useMentionHovercards", () => {
     vi.unstubAllGlobals();
   });
 
+  it("a mention linking to an Enterprise server's /apps/<slug> opens a GitHub App card too", () => {
+    const client = clientWith([]);
+    const fetchStub = vi.fn((_url: string) => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchStub);
+    render(
+      <QueryClientProvider client={client}>
+        <MentionHarness
+          mentionHtml={
+            'cc <a class="mention-link" href="https://acme.ghe.com/apps/dependabot">@dependabot</a>'
+          }
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.mouseOver(screen.getByText("@dependabot"));
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    const card = screen.getByRole("tooltip");
+    expect(card.textContent).toContain("GitHub App");
+    expect(card.querySelector("a[data-hovercard-login]")?.getAttribute("href")).toBe(
+      "https://acme.ghe.com/apps/dependabot",
+    );
+    const urls = fetchStub.mock.calls.map((call) => call[0]);
+    expect(urls.every((url) => url === "/api/user/dependabot%5Bbot%5D")).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
   it("a plain (non-bot) mention is unchanged — still fetches the profile as before", () => {
     renderWithClient(<MentionHarness />);
     fireEvent.focusIn(screen.getByText("@octocat"));

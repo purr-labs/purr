@@ -907,7 +907,12 @@ const TimelineForcePushed = ({
       glyph={TIMELINE_ICON.forcePushed}
       summary={
         <>
-          <TimelineActor actor={event.actor} /> force-pushed
+          <TimelineActor
+            actor={event.actor}
+            actorIsBot={event.actorIsBot}
+            actorUrl={event.actorUrl}
+          />{" "}
+          force-pushed
           {event.beforeCommit && event.afterCommit && (
             <>
               {" "}
@@ -989,10 +994,6 @@ const TimelineSimple = ({
 }: {
   glyph: ReactNode;
   verb: ReactNode;
-  // `actorIsBot`/`actorUrl` are absent for `renamed_title` (its query still
-  // asks for `actor{login}` alone — out of scope, see `TIMELINE_QUERY`'s own
-  // doc) — `TimelineActor` renders a plain (non-bot) trigger for that case,
-  // same as before this type gained the two fields.
   event: { at: string; actor?: string; actorIsBot?: boolean; actorUrl?: string };
 }): ReactNode => (
   <TimelineRow

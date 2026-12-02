@@ -1,5 +1,5 @@
 import { QueryClient, type QueryClientConfig } from "@tanstack/react-query";
-import { isTransientError } from "./api.ts";
+import { isQuickRetryable } from "./api.ts";
 import { QUICK_RETRY_COUNT } from "./queries/defineTypes.ts";
 
 const getPerfGcMs = (): number | undefined => {
@@ -29,7 +29,7 @@ export const createProductionQueryClient = (config?: QueryClientConfig): QueryCl
         refetchOnMount: true,
         refetchOnWindowFocus: true,
         refetchOnReconnect: true,
-        retry: (n, error) => isTransientError(error) && n < QUICK_RETRY_COUNT,
+        retry: (n, error) => isQuickRetryable(error) && n < QUICK_RETRY_COUNT,
         ...config?.defaultOptions?.queries,
       },
     },

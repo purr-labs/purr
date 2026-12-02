@@ -17,6 +17,7 @@ import { exactTime } from "../lib/time.ts";
 import { checksKey, mentionableKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { projectChecks } from "../queries/checksMutations.ts";
+import { userProfileKey } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
 import { iconText } from "../test/iconText.ts";
@@ -436,6 +437,28 @@ describe("ReviewStatusPill", () => {
       const popover = openPopover(container);
       const row = popover.querySelector("[data-reviewer-row]")!;
       expect(row.textContent).toContain("(you)");
+      expect(row.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
+    });
+
+    it("shows a GitHub App reviewer's own avatar, looked up by its [bot] login", () => {
+      queryClient.setQueryData(userProfileKey("copilot-pull-request-reviewer[bot]"), {
+        login: "Copilot",
+        avatarUrl: "https://avatars.githubusercontent.com/in/946600?v=4",
+      });
+      const { container } = render(
+        <ReviewStatusPill
+          review={reviewWith([
+            reviewer({ login: "copilot-pull-request-reviewer", isBot: true, state: "COMMENTED" }),
+          ])}
+          viewerLogin="octouser"
+        />,
+      );
+      const row = openPopover(container).querySelector("[data-reviewer-row]")!;
+      expect(row.querySelector("img")?.getAttribute("src")).toBe(
+        "https://avatars.githubusercontent.com/in/946600?v=4&s=32",
+      );
+      // Re-requesting resolves a USER by login, which could ask a human
+      // sharing the App's login: the action is withheld for a bot.
       expect(row.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
     });
 

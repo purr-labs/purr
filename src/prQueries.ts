@@ -173,7 +173,7 @@ export interface RawPullRequest {
   latestReviews?: {
     nodes?: Array<{
       id?: string;
-      author?: { login: string } | null;
+      author?: { __typename?: string; login: string } | null;
       authorAssociation?: string;
       submittedAt?: string | null;
       body?: string;
@@ -356,6 +356,7 @@ query PurrPullRequest($owner: String!, $repo: String!, $number: Int!) {
         nodes {
           id
           author {
+            __typename
             login
           }
           authorAssociation
@@ -494,6 +495,7 @@ query PurrPullRequestStatus($owner: String!, $repo: String!, $number: Int!) {
         nodes {
           id
           author {
+            __typename
             login
           }
           authorAssociation
@@ -885,7 +887,13 @@ const mapGhLatestReviews = (
   if (!reviewsNode?.nodes) return [];
   return reviewsNode.nodes.map((node) => ({
     id: node.id ?? "",
-    author: { login: node.author?.login ?? "" },
+    author: {
+      login: node.author?.login ?? "",
+      // GraphQL's own actor type, never guessed from the login: a reviewer
+      // that is a GitHub App (Copilot's reviewer) shows its own avatar.
+      // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field
+      ...(node.author?.__typename === "Bot" ? { is_bot: true } : {}),
+    },
     authorAssociation: node.authorAssociation ?? "",
     submittedAt: node.submittedAt ?? null,
     body: node.body ?? "",

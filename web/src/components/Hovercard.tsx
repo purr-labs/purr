@@ -594,18 +594,27 @@ const loginOf = (anchor: HTMLAnchorElement): string | null => {
  * resolves every mention's `href` via `resolveMentionUrl`/`resolveUrl`
  * (this PR's own confirmed participant data first, the well-known-bots
  * list otherwise — see `lib/mentionLinks.ts`), and a `Bot`'s `href` there
- * is ALWAYS `https://github.com/apps/<slug>` (GitHub's own `Bot.url`
- * convention for every GitHub App) — never true for a plain `User`'s
- * `https://github.com/<login>` default. Reusing that already-correct href
+ * is ALWAYS `https://<server>/apps/<slug>` (GitHub's own `Bot.url`
+ * convention for every GitHub App, on github.com and Enterprise servers
+ * alike) — never true for a plain `User`'s `https://<server>/<login>`. Reusing that already-correct href
  * as the bot signal keeps this in lockstep with the linkifier by
  * construction, rather than re-deriving "is this a bot" a second way that
  * could drift from it.
  */
+const isAppUrl = (href: string): boolean => {
+  try {
+    const url = new URL(href);
+    return url.protocol === "https:" && /^\/apps\/[^/]+\/?$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+};
+
 const subjectOf = (anchor: HTMLAnchorElement): HoverSubject | null => {
   const login = loginOf(anchor);
   if (!login) return null;
   const href = anchor.getAttribute("href") ?? "";
-  if (href.startsWith("https://github.com/apps/")) return { login, kind: "bot", url: href };
+  if (isAppUrl(href)) return { login, kind: "bot", url: href };
   return { login };
 };
 

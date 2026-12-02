@@ -5,7 +5,7 @@ import {
   type QueryKeyWithDataTag,
   type UndefinedInitialDataOptions,
 } from "@tanstack/react-query";
-import { ApiError, isTransientError } from "../api.ts";
+import { ApiError, isRateLimitActive, isRateLimitedError, isTransientError } from "../api.ts";
 
 export type QueryClass = "snapshot" | "resolution" | "live" | "on-demand";
 export type QueryAccount = "viewer" | "github" | "local";
@@ -103,6 +103,9 @@ export type DefineQueryOptions<
   | PlainDefineQueryOptions<TQueryFnData, TKey, TAttempt>;
 
 export const isTerminalError = (error: unknown): boolean => {
+  // A rate limit is terminal only while in force: once its deadline passes,
+  // focus and remount may ask again. Quick retries skip it regardless.
+  if (isRateLimitedError(error)) return isRateLimitActive(error);
   if (error instanceof ApiError) {
     if (error.status >= 400 && error.status < 500) {
       return true;

@@ -6,6 +6,12 @@ import { createProductionQueryClient, queryClient } from "../queryClient.ts";
 import { defineQuery, isTerminalError } from "./define.ts";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
 
+/** A rate-limited answer whose limit lifts at `resetAt`. */
+const limited = (resetAt: string): ApiError =>
+  new ApiError("GitHub's rate limit is reached", 429, "rate-limited", undefined, undefined, {
+    resetAt,
+  });
+
 describe("defineQuery & production defaults factory", () => {
   it("each class derives its options", () => {
     const snapshot = defineQuery({
@@ -60,6 +66,31 @@ describe("defineQuery & production defaults factory", () => {
     });
     expect(overridden.staleTime).toBe(1000);
     expect(overridden.refetchOnWindowFocus).toBe(true);
+  });
+
+  it("a rate limit holds focus and remount back until its deadline, never a quick retry", () => {
+    const inForce = limited(new Date(Date.now() + 120_000).toISOString());
+    expect(isTerminalError(inForce)).toBe(true);
+    const rateLimited = limited(new Date(Date.now() - 1_000).toISOString());
+    expect(isTerminalError(rateLimited)).toBe(false);
+    const snapshot = defineQuery({
+      class: "snapshot",
+      account: "local",
+      queryKey: ["test", "rate-limited"] as const,
+      queryFn: () => Promise.resolve("snap"),
+    });
+    expect(typeof snapshot.retry === "function" && snapshot.retry(0, rateLimited)).toBe(false);
+    const failed = { state: { status: "error", error: rateLimited }, meta: undefined, options: {} };
+    const onFocus = snapshot.refetchOnWindowFocus;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the slice of Query the predicate reads
+    const query = failed as unknown as Parameters<Extract<typeof onFocus, Function>>[0];
+    expect(typeof onFocus === "function" && onFocus(query)).toBe(true);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+    const early = {
+      ...failed,
+      state: { status: "error", error: inForce },
+    } as unknown as typeof query;
+    expect(typeof onFocus === "function" && onFocus(early)).toBe(false);
   });
 
   it("terminal defaults include snapshot-changed", () => {

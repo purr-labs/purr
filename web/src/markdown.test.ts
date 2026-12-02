@@ -92,6 +92,17 @@ describe("markdown", () => {
     );
   });
 
+  it("links an Enterprise Managed User's whole login, as a mention the hovercard opens on", () => {
+    expect(markdown("cc @mona-cat_octo").html).toBe(
+      '<p>cc <a href="https://github.com/mona-cat_octo" class="mention-link" target="_blank" rel="nofollow noreferrer">@mona-cat_octo</a></p>',
+    );
+  });
+
+  it("leaves a would-be login past GitHub's 39 characters as text", () => {
+    const tooLong = `${"x".repeat(35)}_octo`;
+    expect(markdown(`cc @${tooLong}`).html).toBe(`<p>cc @${tooLong}</p>`);
+  });
+
   it("links a hyphenated login", () => {
     expect(markdown("cc @some-user").html).toBe(
       '<p>cc <a href="https://github.com/some-user" class="mention-link" target="_blank" rel="nofollow noreferrer">@some-user</a></p>',

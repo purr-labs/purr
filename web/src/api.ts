@@ -133,10 +133,35 @@ export const isOwnershipError = (error: unknown): boolean =>
 export const isOwnerChanged = (error: unknown): boolean =>
   error instanceof ApiError && error.code === "owner_changed";
 
+/**
+ * GitHub's rate limit, or purr's own budget during its cooldown (429): a
+ * temporary condition, never a verdict on what was asked for, but one that
+ * asking again at once cannot lift.
+ */
+export const isRateLimitedError = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 429;
+
 export const isTransientError = (error: unknown): boolean =>
   error instanceof OfflineError ||
   error instanceof NetworkError ||
+  isRateLimitedError(error) ||
   (error instanceof ApiError && error.status >= 500);
+
+/**
+ * Whether a rate limit is still in force: until the `resetAt` the server
+ * named (the deadline its budget enforces). False once it has passed, or
+ * when none was named.
+ */
+export const isRateLimitActive = (error: unknown, nowMs: number = Date.now()): boolean => {
+  if (!(error instanceof ApiError) || !isRateLimitedError(error)) return false;
+  const resetAt = error.payload.resetAt;
+  const liftsAt = typeof resetAt === "string" ? Date.parse(resetAt) : Number.NaN;
+  return Number.isFinite(liftsAt) && nowMs < liftsAt;
+};
+
+/** A failed read worth asking again straight away: transient, but not a rate limit. */
+export const isQuickRetryable = (error: unknown): boolean =>
+  isTransientError(error) && !isRateLimitedError(error);
 
 export class DiscardedResponseError extends Error {
   constructor(message = "Response discarded: account revision mismatch") {

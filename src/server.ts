@@ -139,6 +139,7 @@ import {
   isMissingBodyQuirk,
   isNotFoundOrInaccessible,
   isSamlForbidden,
+  RateLimitedError,
   isUnauthorized,
   ssoAuthoriseUrl,
   ssoOrgFromError,
@@ -11589,6 +11590,20 @@ export const startServer = async ({
       }
       if (error instanceof UnmanagedCloneError) {
         return sendJson(res, 409, { error: message, code: error.code });
+      }
+      // GitHub's rate limit, or purr's own budget refusing a call during the
+      // cooldown: 429 with when to try again, never a 500 the client would
+      // retry at once (it retries only 5xx).
+      if (error instanceof RateLimitedError) {
+        const resetMs = error.resetAt === undefined ? Number.NaN : Date.parse(error.resetAt);
+        if (Number.isFinite(resetMs)) {
+          res.setHeader("retry-after", String(Math.max(1, Math.ceil((resetMs - now()) / 1000))));
+        }
+        return sendJson(res, 429, {
+          error: message,
+          code: "rate-limited",
+          ...(error.resetAt !== undefined && { resetAt: error.resetAt }),
+        });
       }
       // Network-shaped failures — a guarded route's fast OfflineError, or a
       // gh/git call that just discovered the network is gone — all map to one

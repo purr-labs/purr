@@ -4,6 +4,7 @@
 // (native DOM listeners) and renders the popup.
 
 import type { MentionableUser } from "@purr/api-types";
+import { isUsernamePrefix } from "@purr/github-refs";
 
 /** One active `@fragment` under the caret, ready to be shown or accepted. */
 export interface MentionTrigger {
@@ -15,9 +16,6 @@ export interface MentionTrigger {
   query: string;
 }
 
-/** A GitHub login is letters, digits, and hyphens — never at the very edges, but that's GitHub's rule to enforce, not this popup's. */
-const VALID_FRAGMENT = /^[A-Za-z0-9-]*$/;
-
 /**
  * The `@fragment` immediately before `caret` in `value`, or null when there
  * isn't one. Deliberately narrow, to dodge the common false positives:
@@ -27,8 +25,8 @@ const VALID_FRAGMENT = /^[A-Za-z0-9-]*$/;
  *  - the fragment has moved on: once whitespace appears between the `@` and
  *    the caret, the mention is "closed" (the user kept typing past it) — the
  *    nearest earlier `@` no longer counts as active.
- *  - non-username characters (anything but `[A-Za-z0-9-]`) in the fragment
- *    also close it out, same reasoning.
+ *  - anything a username could not grow into (`isUsernamePrefix`: a handle,
+ *    and a managed user's `_shortcode`) also closes it out, same reasoning.
  * Code-fence/inline-code awareness is deliberately NOT applied here — an `@`
  * inside a code span is still a fine place to trigger the editor's popup;
  * only rendered *output* (see `markdown.ts`) needs to skip those.
@@ -39,7 +37,7 @@ export const findMentionTrigger = (value: string, caret: number): MentionTrigger
   const at = upToCaret.lastIndexOf("@");
   if (at === -1) return null;
   const query = upToCaret.slice(at + 1);
-  if (!VALID_FRAGMENT.test(query)) return null;
+  if (!isUsernamePrefix(query)) return null;
   const before = at > 0 ? upToCaret[at - 1] : undefined;
   if (before !== undefined && /[A-Za-z0-9_]/.test(before)) return null;
   return { start: at, end: caret, query };

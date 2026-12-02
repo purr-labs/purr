@@ -2067,16 +2067,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     res: GitHubResponse,
     lease: Lease,
     bucket: GitHubBucket,
-  ): Promise<{ apiError: GitHubApiError; rateClass: RateLimitClass | null }> => {
-    budget.recordHeaders(
-      res.headers.get("x-ratelimit-resource") || bucket,
-      res.headers,
-      lease.generation,
-      res.status,
-    );
+  ): Promise<{
+    apiError: GitHubApiError;
+    rateClass: RateLimitClass | null;
+    /** The budget's deadline once it has recorded this answer (null while spendable). */
+    refusedUntil: string | null;
+  }> => {
+    const resource = res.headers.get("x-ratelimit-resource") || bucket;
+    budget.recordHeaders(resource, res.headers, lease.generation, res.status);
     const apiError = apiErrorFrom(res);
     const rateClass = await budget.noteApiFailure(apiError, lease.generation, bucket);
-    return { apiError, rateClass };
+    return { apiError, rateClass, refusedUntil: budget.snapshot(resource).exhaustedUntil };
   };
 
   // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- generic REST response json
@@ -2099,9 +2100,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     };
 
     const res = await trackedHttp(lease, req);
-    const { apiError, rateClass } = await settle(res, lease, o?.bucket ?? "core");
+    const { apiError, rateClass, refusedUntil } = await settle(res, lease, o?.bucket ?? "core");
     if (rateClass && o?.answers !== "all") {
-      throw toRateLimitedError(apiError, rateClass);
+      throw toRateLimitedError(apiError, rateClass, refusedUntil);
     }
 
     let json: T;
@@ -2184,9 +2185,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       ),
     });
 
-    const { apiError, rateClass } = await settle(res, lease, "graphql");
+    const { apiError, rateClass, refusedUntil } = await settle(res, lease, "graphql");
     if (rateClass) {
-      throw toRateLimitedError(apiError, rateClass);
+      throw toRateLimitedError(apiError, rateClass, refusedUntil);
     }
 
     if (res.status < 200 || res.status >= 300) {
@@ -4160,14 +4161,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             id commit{oid abbreviatedOid messageHeadline committedDate author{user{login} name}}
           }
           ... on HeadRefForcePushedEvent{
-            id createdAt actor{login} beforeCommit{oid abbreviatedOid} afterCommit{oid abbreviatedOid}
+            id createdAt actor{login __typename url} beforeCommit{oid abbreviatedOid} afterCommit{oid abbreviatedOid}
           }
           ... on ReadyForReviewEvent{ id createdAt actor{login __typename url} }
           ... on ConvertToDraftEvent{ id createdAt actor{login __typename url} }
           ... on MergedEvent{ id createdAt actor{login __typename url} mergeRefName mergeCommit: commit{oid abbreviatedOid} }
           ... on ClosedEvent{ id createdAt actor{login __typename url} }
           ... on ReopenedEvent{ id createdAt actor{login __typename url} }
-          ... on RenamedTitleEvent{ id createdAt actor{login} previousTitle currentTitle }
+          ... on RenamedTitleEvent{ id createdAt actor{login __typename url} previousTitle currentTitle }
         }
       }
     }
@@ -4249,6 +4250,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             id: node.id,
             at: node.createdAt,
             actor: node.actor?.login,
+            ...actorBotFields(node.actor),
             beforeCommit: node.beforeCommit
               ? { oid: node.beforeCommit.oid, short: node.beforeCommit.abbreviatedOid }
               : null,
@@ -4312,6 +4314,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             id: node.id,
             at: node.createdAt,
             actor: node.actor?.login,
+            ...actorBotFields(node.actor),
             previousTitle: node.previousTitle ?? "",
             currentTitle: node.currentTitle ?? "",
           };
@@ -5919,8 +5922,42 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   }
 }`;
 
+    /**
+     * A one-point discretionary call's refusal: the budget's answer for it (the reserve
+     * included), as the typed error with the deadline it enforces. `spend`: reserve the
+     * point (before asking); else only check, as the next such call would be answered.
+     */
+    const discretionaryRefusal = (
+      bucket: GitHubBucket,
+      spend: boolean,
+    ): RateLimitedError | null => {
+      const reservation = spend ? budget.reserveFor(bucket, 1) : budget.refusalFor(bucket, 1);
+      if (reservation.ok) return null;
+      return new RateLimitedError("GitHub's rate limit is reached; try again later", {
+        ...(reservation.resetAt !== undefined ? { resetAt: reservation.resetAt } : {}),
+        secondary: false,
+      });
+    };
+
     /** A GitHub user's public profile, or null when no such login exists. */
     const getUserProfile = async (login: string): Promise<UserProfilePayload | null> => {
+      // Gated like every other discretionary call: during a rate-limit cooldown
+      // (or below purr's reserve) nothing reaches GitHub, and the typed error
+      // carries when to try again.
+      const bucket = login.endsWith("[bot]") ? "core" : "graphql";
+      const refused = discretionaryRefusal(bucket, true);
+      if (refused) throw refused;
+      try {
+        return await lookUpProfile(login);
+      } catch (error) {
+        // GitHub's own refusal names when its limit lifts; for a discretionary lookup the
+        // budget's deadline (the reserve included) is when asking again can succeed.
+        if (error instanceof RateLimitedError) throw discretionaryRefusal(bucket, false) ?? error;
+        throw error;
+      }
+    };
+
+    const lookUpProfile = async (login: string): Promise<UserProfilePayload | null> => {
       const lease = await getLease();
       // A GitHub App's actor (`dependabot[bot]`): GraphQL's `user(login:)`
       // resolves only Users, and the bare login (`dependabot`) is often an

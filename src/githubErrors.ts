@@ -269,13 +269,23 @@ export const classifyRateLimit = (e: GitHubApiError): RateLimitClass | null => {
   return null;
 };
 
-export const toRateLimitedError = (e: GitHubApiError, c: RateLimitClass): RateLimitedError => {
+/**
+ * `refusedUntil`: the budget's own deadline once it has recorded this
+ * failure (`GitHubBudget.snapshot(...).exhaustedUntil`), which every caller
+ * that has a budget passes, so the error names what the budget enforces.
+ */
+export const toRateLimitedError = (
+  e: GitHubApiError,
+  c: RateLimitClass,
+  refusedUntil?: string | null,
+): RateLimitedError => {
   const resetAt =
-    c.kind === "primary" && c.resetAt !== null
+    refusedUntil ??
+    (c.kind === "primary" && c.resetAt !== null
       ? new Date(c.resetAt).toISOString()
       : c.kind === "secondary"
         ? new Date(Date.now() + c.retryAfterMs).toISOString()
-        : undefined;
+        : undefined);
 
   const err = new RateLimitedError(e.message, {
     resetAt,

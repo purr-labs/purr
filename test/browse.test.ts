@@ -577,6 +577,10 @@ void test("bot authors accept [bot] and app/ forms, deduplicate, and emit author
   assert.equal(githubAuthorQualifier("dependabot[bot]"), "author:app/dependabot");
   assert.equal(githubAuthorQualifier("app/renovate"), "author:app/renovate");
   assert.equal(githubAuthorQualifier("app/bad[bot]"), null);
+  // An Enterprise Managed User's login keeps its `_shortcode` (one username
+  // grammar with isValidLogin and the mention linkifier).
+  assert.equal(githubAuthorQualifier("mona-cat_octo"), "author:mona-cat_octo");
+  assert.equal(githubAuthorQualifier("mona_ab"), null);
   assert.equal(githubAuthorQualifier("bad input"), null);
   assert.equal(githubAuthorQualifier("app/"), null);
 

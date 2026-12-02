@@ -38,6 +38,7 @@ if (typeof DOMPurify.addHook === "function") {
   });
 }
 
+import { isValidUsername } from "@purr/github-refs";
 import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
 import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
@@ -726,9 +727,8 @@ const decorateRawElement = (
   } else if (tag === "a") {
     if (resolveMention) {
       const text = element.textContent ?? "";
-      const match = /^@([A-Za-z0-9-]+)$/.exec(text);
-      if (match && element.children.length === 0) {
-        const login = match[1]!;
+      const login = text.slice(1);
+      if (text.startsWith("@") && isValidUsername(login) && element.children.length === 0) {
         if (element.getAttribute("href") === resolveMention(login)) {
           element.classList.add("mention-link");
         }

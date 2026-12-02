@@ -298,6 +298,34 @@ void test("getUserProfile keeps a [bot] lookup's rate limit as the typed error p
   await assert.rejects(gh.github.getUserProfile("dependabot[bot]"), RateLimitedError);
 });
 
+void test("getUserProfile's rate-limit errors name the deadline the budget enforces, the later of two", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen("/users/dependabot", {
+    status: 429,
+    body: { message: "secondary rate limit" },
+    headers: { "retry-after": "120" },
+  });
+  gh.respondWhen("/users/renovate", {
+    status: 429,
+    body: { message: "secondary rate limit" },
+    headers: { "retry-after": "5" },
+  });
+  const before = Date.now();
+  const errors = await Promise.all(
+    ["dependabot[bot]", "renovate[bot]"].map((login) =>
+      gh.github.getUserProfile(login).then(
+        () => assert.fail("expected a rate limit"),
+        (error: unknown) => error,
+      ),
+    ),
+  );
+  for (const error of errors) {
+    assert.ok(error instanceof RateLimitedError);
+    const resetMs = Date.parse(error.resetAt ?? "");
+    assert.ok(resetMs - before >= 100_000, `${error.resetAt} names the 120 s deadline`);
+  }
+});
+
 void test("getUserProfile fails, rather than answering no bot, on a [bot] server error", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond({ status: 502, body: { message: "Bad Gateway" } });
