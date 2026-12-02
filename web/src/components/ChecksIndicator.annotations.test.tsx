@@ -10,6 +10,7 @@ import type {
 import * as actions from "../actions.ts";
 import { checkAnnotationsKey } from "../queries.ts";
 import {
+  clientOnOrigin,
   fixtureRef,
   makeCheckStatus,
   makeSession,
@@ -470,6 +471,105 @@ describe("ChecksIndicator annotations", () => {
     expect(screen.getByText("3 tests failed")).toBeTruthy();
     // Verified rendered as strong tag
     expect(detailsEl?.querySelector("strong")?.textContent).toBe("3 tests failed");
+  });
+
+  it("builds a CI summary's mentions on the Enterprise origin, and renders them as text with none", () => {
+    for (const [origin, href] of [
+      ["https://ghe.example:8443", "https://ghe.example:8443/octocat"],
+      [undefined, null],
+    ] as const) {
+      const client = clientOnOrigin(origin);
+      const session = makeTestSession();
+      const annotationsPayload: CheckAnnotationsPayload = {
+        scope: "head",
+        view: HEAD,
+        head: HEAD,
+        items: [],
+        runs: [
+          {
+            checkKey: "CI / lint",
+            checkName: "CI / lint",
+            workflowName: null,
+            checkUrl: null,
+            conclusion: "FAILURE",
+            title: "Run output",
+            summary: "Ping @octocat",
+            text: null,
+            annotationCount: 0,
+          },
+        ],
+        truncated: [],
+        loading: false,
+      };
+      client.setQueryData(
+        checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+        annotationsPayload,
+      );
+      const { container, unmount } = renderWithData(
+        <ChecksIndicator
+          rollup={defaultRollup}
+          session={session}
+          annotationsData={annotationsPayload}
+        />,
+        { client, session },
+      );
+      fireEvent.mouseEnter(container.querySelector<HTMLElement>("[data-checks-chip]")!);
+      const details = container.querySelector("details");
+      expect(details?.textContent).toContain("Ping @octocat");
+      expect(details?.querySelector("a")?.getAttribute("href") ?? null).toBe(href);
+      unmount();
+    }
+  });
+
+  it("resolves a CI summary's mention of a confirmed App to the URL GitHub supplied", () => {
+    const client = clientOnOrigin("https://ghe.example:8443");
+    const base = makeTestSession();
+    const session = {
+      ...base,
+      pr: {
+        ...base.pr,
+        author: "ci-bot",
+        authorIsBot: true,
+        authorUrl: "https://ghe.example:8443/apps/acme-ci",
+      },
+    };
+    const annotationsPayload: CheckAnnotationsPayload = {
+      scope: "head",
+      view: HEAD,
+      head: HEAD,
+      items: [],
+      runs: [
+        {
+          checkKey: "CI / lint",
+          checkName: "CI / lint",
+          workflowName: null,
+          checkUrl: null,
+          conclusion: "FAILURE",
+          title: "Run output",
+          summary: "Ping @ci-bot",
+          text: null,
+          annotationCount: 0,
+        },
+      ],
+      truncated: [],
+      loading: false,
+    };
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      annotationsPayload,
+    );
+    const { container } = renderWithData(
+      <ChecksIndicator
+        rollup={defaultRollup}
+        session={session}
+        annotationsData={annotationsPayload}
+      />,
+      { client, session },
+    );
+    fireEvent.mouseEnter(container.querySelector<HTMLElement>("[data-checks-chip]")!);
+    expect(container.querySelector("details a")?.getAttribute("href")).toBe(
+      "https://ghe.example:8443/apps/acme-ci",
+    );
   });
 
   it("renders no Details disclosure when summary and text are null", () => {

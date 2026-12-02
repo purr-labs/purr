@@ -89,10 +89,12 @@ import {
   useSession,
   useStatus,
 } from "../queries.ts";
+import { useWebUrl } from "../queries/auth.ts";
 import { useUi } from "../store.ts";
 import { useGithubReachable } from "./OfflineIndicator.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
+import { prPagePath } from "../lib/prRef.ts";
 
 const mergeBoxRecipe = sva({
   slots: [
@@ -899,7 +901,14 @@ const MergeOperationNoticeView = ({
 export const MergeOperationsWithoutSession = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const query = useMergeOperations({ open: true });
-  const notice = pr === null ? null : operationNotices(query.data?.operations ?? NO_OPERATIONS, pr);
+  const webUrl = useWebUrl();
+  const notice =
+    pr === null
+      ? null
+      : operationNotices(query.data?.operations ?? NO_OPERATIONS, {
+          ...pr,
+          url: webUrl?.(prPagePath(pr)) ?? null,
+        });
   if (pr === null || notice === null) return null;
   const standaloneClasses = mergeBoxRecipe({ standalone: true });
   return (
@@ -919,6 +928,9 @@ export const MergeBox = (): ReactNode => {
   const conversationOpen = useUi((state) => state.conversationOpen);
   const drawerOpen = useUi((state) => state.drawerOpen);
   const session = useSession().data;
+  const webUrl = useWebUrl();
+  // GitHub's own URL for the PR first; built on the host's origin otherwise; null while unknown.
+  const prUrl = pr === null ? null : session?.pr.url || webUrl?.(prPagePath(pr)) || null;
   const status = useStatus().data;
   const checks = useChecks().data;
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
@@ -1056,10 +1068,11 @@ export const MergeBox = (): ReactNode => {
               number: pr.number,
               commitCount: session.commits.length,
               queueEstimateSeconds: status?.queueEstimateSeconds ?? null,
+              url: prUrl,
             },
             operations,
           ),
-    [payload, session, pr, ui, operations],
+    [payload, session, pr, ui, operations, prUrl],
   );
 
   // When a running op's notice replaces the start button the user was on, focus
@@ -1082,7 +1095,7 @@ export const MergeBox = (): ReactNode => {
     // `boxError` — says so with Retry. A merged/closed PR whose box query is
     // disabled gets nothing here: its strip comes from the timeline and the
     // header chip, and a half box would be worse than none.
-    const notice = pr === null ? null : operationNotices(operations, pr);
+    const notice = pr === null ? null : operationNotices(operations, { ...pr, url: prUrl });
     const boxError = query.data?.boxError?.error ?? null;
     const failure =
       boxError ?? (query.error ? (query.error instanceof Error ? query.error.message : "") : null);

@@ -1,9 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { escapeHtml } from "@purr/highlight";
 
-import { markdown, markdownFile } from "./markdown.ts";
+import { webUrl } from "@purr/github-refs";
+
+import { markdown as renderMarkdown, markdownFile } from "./markdown.ts";
 import { parseHash } from "./lib/hash.ts";
 import { useUi } from "./store.ts";
+
+const GITHUB = (path: string): string => webUrl("https://github.com", path);
+const ENTERPRISE = (path: string): string => webUrl("https://ghe.example:8443", path);
+
+/** `markdown()` on github.com's web origin, which these cases were written against. */
+const markdown = (
+  text: string,
+  resolveUrl?: (login: string) => string | undefined,
+  resolveImageUrl?: (url: string) => string,
+  repo?: { owner: string; repo: string },
+) => renderMarkdown(text, resolveUrl, resolveImageUrl, repo, GITHUB);
+
+/** Every anchor's `href` in rendered HTML, in order. */
+const hrefs = (html: string): (string | null)[] => {
+  const host = document.createElement("div");
+  host.innerHTML = html;
+  return [...host.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+};
 
 /** Renders a comment body and hands back the parsed DOM to assert against. */
 const parse = (source: string): HTMLElement => {
@@ -741,6 +761,53 @@ describe("markdown", () => {
 
     it("returns empty html and empty fences for empty input", () => {
       expect(markdown("")).toEqual({ html: "", fences: [] });
+    });
+  });
+
+  describe("the host's web origin", () => {
+    const body = "@octocat fixed #187 (cli/cli#9) via [docs](https://x.test/a), see [top](#top)";
+    const repo = { owner: "o", repo: "r" };
+
+    it("builds generated links on an Enterprise origin", () => {
+      expect(hrefs(renderMarkdown(body, undefined, undefined, repo, ENTERPRISE).html)).toEqual([
+        "https://ghe.example:8443/octocat",
+        "https://ghe.example:8443/o/r/issues/187",
+        "https://ghe.example:8443/cli/cli/issues/9",
+        "https://x.test/a",
+        "#top",
+      ]);
+      // A built-in catalog app nothing on this PR confirmed: text, not a mention to hover.
+      expect(renderMarkdown("cc @copilot", undefined, undefined, repo, ENTERPRISE).html).toBe(
+        "<p>cc @copilot</p>",
+      );
+    });
+
+    it("decorates a raw anchor as a mention only when it has a real destination", () => {
+      // Authored anchors pointing where a mention would, for a mention with no destination.
+      const html = renderMarkdown(
+        '<a href="https://ghe.example:8443/apps/copilot">@copilot</a> <a>@octocat</a>',
+        undefined,
+        undefined,
+        repo,
+        ENTERPRISE,
+      ).html;
+      expect(html).not.toContain("mention-link");
+      expect(
+        renderMarkdown(
+          '<a href="https://ghe.example:8443/octocat">@octocat</a>',
+          undefined,
+          undefined,
+          repo,
+          ENTERPRISE,
+        ).html,
+      ).toContain("mention-link");
+    });
+
+    it("renders generated links as text with no origin, and keeps authored ones", () => {
+      const { html } = renderMarkdown(body, undefined, undefined, repo);
+      expect(hrefs(html)).toEqual(["https://x.test/a", "#top"]);
+      expect(html).toContain("@octocat fixed #187 (cli/cli#9)");
+      expect(html).not.toContain("mention-link");
     });
   });
 });

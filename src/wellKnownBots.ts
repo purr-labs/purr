@@ -18,8 +18,8 @@
 // This module closes that gap with a static, always-merged list — see
 // `alwaysAvailable` on `MentionableDeps` (src/mentions.ts).
 //
-// Each entry's `url` is `https://github.com/apps/<login>` — NOT
-// `https://github.com/<login>`, which is what the mention-link renderer
+// Each entry's `url` is `<origin>/apps/<login>` on the configured host's web
+// origin — NOT `<origin>/<login>`, which is what the mention-link renderer
 // (`web/src/markdown.ts`) falls back to for everyone else. Verified live,
 // 2026-09-02: `gh api users/<login>` for every login below is either a 404
 // (`copilot`, `github-actions`) or a real but UNRELATED account (`claude` is
@@ -63,42 +63,34 @@ import { join } from "node:path";
 import type { MentionableUser } from "@purr/api-types";
 
 import { stateDir } from "./state.ts";
-import { isValidLogin } from "@purr/github-refs";
+import { canonicalWebOrigin, isValidLogin, webUrl } from "@purr/github-refs";
 
-/** `https://github.com/apps/<login>` — see the module doc above. */
-const appUrl = (login: string): string => `https://github.com/apps/${login}`;
+/** `<origin>/apps/<login>` on the configured host's web origin — see the module doc above. */
+const appUrl = (origin: string, login: string): string => webUrl(origin, `/apps/${login}`);
 
 /**
- * Built-in well-known mentionable GitHub Apps. Extend via the state-dir file
- * documented above, not by editing this array — that keeps the "always
+ * Built-in well-known mentionable GitHub Apps, by login and display name. Extend via the
+ * state-dir file documented above, not by editing this array — that keeps the "always
  * mentionable" set correct even for someone who never touches purr's source.
  */
-export const WELL_KNOWN_BOTS: readonly MentionableUser[] = [
-  { login: "copilot", name: "Copilot", kind: "bot", url: appUrl("copilot"), unconfirmed: true },
-  {
-    login: "copilot-pull-request-reviewer",
-    name: "Copilot",
-    kind: "bot",
-    url: appUrl("copilot-pull-request-reviewer"),
-    unconfirmed: true,
-  },
-  { login: "claude", name: "Claude", kind: "bot", url: appUrl("claude"), unconfirmed: true },
-  {
-    login: "dependabot",
-    name: "Dependabot",
-    kind: "bot",
-    url: appUrl("dependabot"),
-    unconfirmed: true,
-  },
-  {
-    login: "github-actions",
-    name: "GitHub Actions",
-    kind: "bot",
-    url: appUrl("github-actions"),
-    unconfirmed: true,
-  },
-  { login: "codecov", name: "Codecov", kind: "bot", url: appUrl("codecov"), unconfirmed: true },
+const WELL_KNOWN_BOT_NAMES: readonly { login: string; name: string }[] = [
+  { login: "copilot", name: "Copilot" },
+  { login: "copilot-pull-request-reviewer", name: "Copilot" },
+  { login: "claude", name: "Claude" },
+  { login: "dependabot", name: "Dependabot" },
+  { login: "github-actions", name: "GitHub Actions" },
+  { login: "codecov", name: "Codecov" },
 ];
+
+/** The built-in apps as mention candidates, their app pages on `origin` (a canonical web origin). */
+export const wellKnownBots = (origin: string): MentionableUser[] =>
+  WELL_KNOWN_BOT_NAMES.map(({ login, name }) => ({
+    login,
+    name,
+    kind: "bot" as const,
+    url: appUrl(origin, login),
+    unconfirmed: true as const,
+  }));
 
 const EXTRA_BOTS_FILE = "mentionable-bots.txt";
 
@@ -145,13 +137,17 @@ const parseExtraLogins = (text: string): string[] => {
  * state-dir file (deduped by login, case-insensitively — a built-in always
  * wins a collision). A missing or unreadable file degrades silently to
  * "no extras", same tolerance `state.ts`/`uiState.ts` give a missing bucket.
- * An extra's `url` is only a best-effort GUESS (`https://github.com/apps/<login>`,
+ * An extra's `url` is only a best-effort GUESS (`<origin>/apps/<login>`,
  * same slug-equals-login assumption verified for the six built-ins) — the
  * popup marks it accordingly (see `MentionAutocomplete.tsx`'s "may not be
  * installed here" hint), since purr has no way to confirm a self-declared
  * extra is actually installed on this repo.
  */
-export const loadWellKnownBots = (): MentionableUser[] => {
+export const loadWellKnownBots = (web: string): MentionableUser[] => {
+  // The host profile's `web`, canonical (`ghe.example:443` is `https://ghe.example`). A host
+  // with no valid web origin offers no app pages at all.
+  const origin = canonicalWebOrigin(web);
+  if (origin === null) return [];
   const path = join(stateDir(), EXTRA_BOTS_FILE);
   let extraLogins: string[] = [];
   if (existsSync(path)) {
@@ -161,14 +157,14 @@ export const loadWellKnownBots = (): MentionableUser[] => {
       extraLogins = [];
     }
   }
-  const builtinLogins = new Set(WELL_KNOWN_BOTS.map((bot) => bot.login.toLowerCase()));
+  const builtinLogins = new Set(WELL_KNOWN_BOT_NAMES.map((bot) => bot.login.toLowerCase()));
   const extras: MentionableUser[] = extraLogins
     .filter((login) => !builtinLogins.has(login.toLowerCase()))
     .map((login) => ({
       login,
       kind: "bot" as const,
-      url: appUrl(login),
+      url: appUrl(origin, login),
       unconfirmed: true as const,
     }));
-  return [...WELL_KNOWN_BOTS, ...extras];
+  return [...wellKnownBots(origin), ...extras];
 };

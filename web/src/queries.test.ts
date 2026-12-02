@@ -13,7 +13,15 @@ import { need, resetReviewDemandForTests, reviewGeneration } from "./lib/reviewD
 import { elsewhere, markElsewhere } from "./queries/snapshot.ts";
 import { resetReviewOwners, seeEpoch } from "./lib/reviewOwners.ts";
 
-import { makeRangeView, makeSearchResponse, makeSession, resetUi } from "./test/fixtures.tsx";
+import {
+  makeAuth,
+  makeRangeView,
+  makeSearchResponse,
+  makeSession,
+  resetUi,
+} from "./test/fixtures.tsx";
+import { authKey } from "./queries/keys.ts";
+import { PrRevisionProvider } from "./components/PrRevisionProvider.tsx";
 import {
   bootKey,
   diffKey,
@@ -409,9 +417,19 @@ describe("diffQueryOptions", () => {
 const queryClientWrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: queryClient }, children);
 
+/** The shared client under the app root's providers (its cached auth answer included). */
+const appRootWrapper = ({ children }: { children: ReactNode }) =>
+  createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    createElement(PrRevisionProvider, null, children),
+  );
+
 describe("useImageUrlResolver", () => {
   beforeEach(() => {
     queryClient.clear();
+    // The routed PR the proxy URLs name (`&pr=`), set here so the block runs alone too.
+    resetUi({ pr: prA, scope: "head", routeSettled: true });
   });
 
   it("routes GitHub attachment and user-content hosts to proxy, but rejects subdomains of github.com", () => {
@@ -426,6 +444,55 @@ describe("useImageUrlResolver", () => {
     );
     expect(resolve("https://private-user-images.githubusercontent.com/x")).toBe(
       "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx&pr=octo%2Fpurr%23105",
+    );
+    // No host known yet: none is guessed, so a tenant's attachment waits for its host.
+    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
+      "https://acme.ghe.com/user-attachments/assets/x",
+    );
+  });
+
+  it("reads the configured host from the cached auth answer when there is no boot answer", () => {
+    // No boot payload at all: the auth answer the app root observes names the host.
+    queryClient.setQueryData(
+      authKey(),
+      makeAuth({ host: "acme.ghe.com", webOrigin: "https://acme.ghe.com" }),
+    );
+    const resolve = renderHook(() => useImageUrlResolver(), { wrapper: appRootWrapper }).result
+      .current;
+    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
+      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
+    );
+  });
+
+  it("decides by the configured host, never the web origin, and leaves a :8443 attachment unproxied", () => {
+    queryClient.setQueryData(bootKey(), {
+      initialPr: null,
+      currentRepo: null,
+      viewer: "octocat",
+      historyPolicy: "eager",
+      host: "acme.ghe.com",
+      webOrigin: "https://acme.ghe.com",
+    });
+    const resolve = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper }).result
+      .current;
+    // A standard-HTTPS tenant attachment on the account's host stays eligible.
+    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
+      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
+    );
+
+    queryClient.setQueryData(bootKey(), {
+      initialPr: null,
+      currentRepo: null,
+      viewer: "octocat",
+      historyPolicy: "eager",
+      host: "ghe.example:8443",
+      webOrigin: "https://ghe.example:8443",
+    });
+    const onPort = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper }).result
+      .current;
+    // Navigable on the origin, but never proxied: not plain HTTPS.
+    expect(onPort("https://ghe.example:8443/user-attachments/assets/x")).toBe(
+      "https://ghe.example:8443/user-attachments/assets/x",
     );
   });
 

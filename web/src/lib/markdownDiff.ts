@@ -17,7 +17,7 @@ export interface MarkdownSideContext {
   filePath: string;
   rev: string;
   resolveImageUrl?: (repoRelativeOrRawUrl: string) => string;
-  resolveLinkUrl?: (repoRelativePath: string, hash: string) => string;
+  resolveLinkUrl?: (repoRelativePath: string, hash: string) => string | null;
 }
 
 export type MarkdownBlockKind =

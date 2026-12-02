@@ -39,7 +39,14 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assetProxyEntry, canonicalPrRef, isPlainHttps, isValidLogin } from "@purr/github-refs";
+import {
+  assetProxyEntry,
+  canonicalPrRef,
+  canonicalWebOrigin,
+  isPlainHttps,
+  isUrlShaped,
+  isValidLogin,
+} from "@purr/github-refs";
 
 import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
@@ -1907,15 +1914,21 @@ const serveStatic = async (
 };
 
 /** The subset of `Session.pr` the client reads. */
-const prInfo = (session: Session): PrInfo => ({
+export const prInfo = (session: Session): PrInfo => ({
   number: session.pr.number,
   title: session.pr.title,
   body: session.pr.body,
   url: session.pr.url,
   author: session.pr.author?.login,
-  // Omitted (not set to an explicit `undefined`) when the author isn't a
-  // bot — same "no spurious own key" care as `dedupeMentionable` takes.
-  ...(session.pr.author?.is_bot ? { authorIsBot: true, authorUrl: session.pr.author.url } : {}),
+  // The author's kind whenever it is known (a person's `false` too, so a person whose login
+  // matches a catalog App keeps a personal link); omitted while unknown (a legacy stored
+  // author without `is_bot`), and `authorUrl` only for a bot GitHub gave one for.
+  ...(typeof session.pr.author?.is_bot === "boolean"
+    ? { authorIsBot: session.pr.author.is_bot }
+    : {}),
+  ...(session.pr.author?.is_bot && session.pr.author.url !== undefined
+    ? { authorUrl: session.pr.author.url }
+    : {}),
   baseRefName: session.pr.baseRefName,
   headRefName: session.pr.headRefName,
   isDraft: session.pr.isDraft,
@@ -2382,7 +2395,7 @@ export const MAX_PR_KEYS = 64;
  * parse at all IS a 400: that can only be a client bug, and silently ignoring
  * it would hide it. Exported for direct unit-testing.
  */
-export const parsePrKeys = (raw: string | null): { key: string; ref: PrRef }[] => {
+export const parsePrKeys = (raw: string | null, origin: string): { key: string; ref: PrRef }[] => {
   if (!raw) return [];
   const parsed: { key: string; ref: PrRef }[] = [];
   const seen = new Set<string>();
@@ -2391,7 +2404,7 @@ export const parsePrKeys = (raw: string | null): { key: string; ref: PrRef }[] =
     if (!key || seen.has(key)) continue;
     seen.add(key);
     if (seen.size > MAX_PR_KEYS) break;
-    const ref = parsePrRef(key);
+    const ref = parsePrRef(key, { origin });
     if (!ref) throw new BadRequest(`invalid PR key: ${key}`);
     parsed.push({ key, ref });
   }
@@ -3913,7 +3926,10 @@ const identitiesPayload = (acct: Account): IdentityPayload[] =>
 const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
   const state = acct.state();
   const revision = acct.revision();
-  const host = acct.host().host;
+  const profile = acct.host();
+  const host = profile.host;
+  // Navigation only; `host` stays what storage, accounts and the asset proxy key on.
+  const webOrigin = canonicalWebOrigin(profile.web);
   const credentialStorage = acct.credentialStorage();
   const device = df ? df.snapshot() : null;
   const appAvailable = df ? df.appAvailable() : false;
@@ -3931,6 +3947,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
       // The configured host, validated at startup, as every other state reports: the client builds
       // avatar URLs from it, so a saved principal naming another host must not redirect them.
       host,
+      webOrigin,
       login: state.principal.login,
       credentialStorage,
       device,
@@ -3946,6 +3963,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
       reason: null,
       source: state.source,
       host,
+      webOrigin,
       login: null,
       credentialStorage,
       device,
@@ -3962,6 +3980,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
     ...(state.keychainRetry ? { keychainRetry: true as const } : {}),
     source: null,
     host,
+    webOrigin,
     login: null,
     credentialStorage,
     device,
@@ -6616,7 +6635,7 @@ export const startServer = async ({
     // ALREADY acted on this PR) nor `listMentionableUsers` (GitHub's own
     // `mentionableUsers` connection resolves `User` nodes only, never `Bot`)
     // can ever surface one that hasn't. See `src/wellKnownBots.ts`.
-    alwaysAvailable: loadWellKnownBots,
+    alwaysAvailable: () => loadWellKnownBots(account.host().web),
     account,
     accountOf: (session) => ctxOf(session).account,
     scope: serverDisposerScope,
@@ -6755,7 +6774,9 @@ export const startServer = async ({
     let promise!: Promise<PrRef | null>;
     promise = (async () => {
       try {
-        const resolved = await resolveLaunchTarget(unadmittedRootGithub, targetToResolve);
+        const resolved = await resolveLaunchTarget(unadmittedRootGithub, targetToResolve, {
+          origin: account.host().web,
+        });
         if (account.generation() !== curGen || account.state().kind !== "signed-in") {
           return null;
         }
@@ -6793,7 +6814,12 @@ export const startServer = async ({
         }
         pendingLaunchTarget = null;
         const message = err instanceof Error ? err.message : String(err);
-        launchError = { target: targetToResolve, message };
+        // A URL-shaped target is never echoed (it can carry credentials): the boot payload
+        // names it generically.
+        launchError = {
+          target: isUrlShaped(targetToResolve) ? "the PR URL given" : targetToResolve,
+          message,
+        };
         return null;
       } finally {
         if (pendingResolution?.promise === promise) {
@@ -10148,14 +10174,14 @@ export const startServer = async ({
      * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
     "GET /api/activity": (url): Record<string, PrActivityPayload> => {
-      const prs = parsePrKeys(url.searchParams.get("prs"));
+      const prs = parsePrKeys(url.searchParams.get("prs"), account.host().web);
       poller.noteOpen(prs.map(({ ref }) => ref));
       if (url.searchParams.has("active")) {
         const rawActive = url.searchParams.get("active");
         if (!rawActive) {
           poller.noteActivity(null);
         } else {
-          const activeRef = parsePrRef(rawActive.trim());
+          const activeRef = parsePrRef(rawActive.trim(), { origin: account.host().web });
           if (!activeRef) throw new BadRequest(`invalid active PR key: ${rawActive}`);
           poller.noteActivity(activeRef);
         }
@@ -10185,7 +10211,7 @@ export const startServer = async ({
      * `remote.status` that says why (`src/prIdentity.ts`).
      */
     "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
-      const prs = parsePrKeys(url.searchParams.get("prs"));
+      const prs = parsePrKeys(url.searchParams.get("prs"), account.host().web);
       poller.noteOpen(prs.map(({ ref }) => ref));
       return prIdentities(prs.map(({ ref }) => ref));
     },
@@ -10201,7 +10227,11 @@ export const startServer = async ({
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
-      const ref = parsePrRef(text, await unadmittedRootGithub.currentRepoOrNull());
+      // A URL opens only when it is on the configured host's web origin.
+      const ref = parsePrRef(text, {
+        origin: account.host().web,
+        currentRepo: await unadmittedRootGithub.currentRepoOrNull(),
+      });
       if (!ref) {
         // A bare number parses fine — it just has nothing to scope to here.
         // "cannot parse: 42" sent users chasing the wrong problem.
@@ -10510,7 +10540,7 @@ export const startServer = async ({
         // When a PR (or X-Purr-Identity) is named, lease from its live context without
         // building new contexts or triggering credential reads.
         const prParam = url.searchParams.get("pr");
-        const prRef = prParam ? parsePrRef(prParam.trim()) : null;
+        const prRef = prParam ? parsePrRef(prParam.trim(), { origin: account.host().web }) : null;
         const namedIdentity = namedIdentityOf(req);
         const proxyCtx =
           (prRef ? bindings.heldBy(prRef) : null) ??

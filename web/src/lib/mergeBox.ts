@@ -379,7 +379,13 @@ const ACTIVE_STATES: ReadonlySet<MergeOperationView["state"]> = new Set(["submit
  */
 export const operationNotices = (
   operations: MergeOperationView[],
-  pr: { number: number; owner: string; repo: string },
+  pr: {
+    number: number;
+    owner: string;
+    repo: string;
+    /** The PR's page (GitHub's own URL, else one built on the host's origin); null while unknown. */
+    url?: string | null;
+  },
 ): MergeOperationNotice | null => {
   const prKey = `${pr.owner}/${pr.repo}#${pr.number}`;
   const mine = operations.filter((op) => op.prKey === prKey && op.origin !== "observed");
@@ -426,7 +432,7 @@ export const operationNotices = (
     text: outcomeUnknown(pr.number),
     lines: [],
     dismissible: true,
-    link: `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`,
+    link: pr.url ?? null,
     role: "alert",
   };
 };
@@ -570,6 +576,8 @@ export const mergeBoxView = (
     commitCount: number;
     /** The poller's estimate for this PR's queue entry, in seconds (§3.10). */
     queueEstimateSeconds?: number | null;
+    /** The PR's page, for an unknown outcome's link (`operationNotices`). */
+    url?: string | null;
   },
   operations: MergeOperationView[] = [],
 ): MergeBoxView => {

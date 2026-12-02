@@ -25,6 +25,7 @@ const auth = (over: Partial<AuthPayload>): AuthPayload => ({
   reason: null,
   source: "gh",
   host: "github.com",
+  webOrigin: "https://github.com",
   login: "jane",
   credentialStorage: null,
   device: null,

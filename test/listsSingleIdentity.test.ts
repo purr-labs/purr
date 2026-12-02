@@ -113,6 +113,7 @@ const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Pro
     "revision",
     "source",
     "state",
+    "webOrigin",
     ...(addSecond ? ["you"] : []),
   ].toSorted();
   assert.deepEqual(Object.keys(auth.body).toSorted(), expectedKeys);

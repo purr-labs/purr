@@ -7,12 +7,17 @@
 // repo, known commit within the PR, modified file in the diff) are intercepted.
 //
 // Returning null is always the safe, default fallback — it signals to the click
-// handler not to preventDefault, allowing the browser to follow the real github.com
-// link to external navigation.
+// handler not to preventDefault, allowing the browser to follow the real link
+// to external navigation.
 
 import { parseGithubLink } from "@purr/github-refs";
 
 export interface CommentLinkContext {
+  /**
+   * The configured host's web origin (`AuthPayload.webOrigin`): only a link on it can open in
+   * purr; a link to any other host is external. Undefined while unknown: every link is.
+   */
+  origin?: string;
   /** Owner/repo of the routed PR, or undefined when none is routed. */
   repo?: { owner: string; repo: string };
   /** Number of the routed PR, or undefined when none is routed. */
@@ -53,11 +58,13 @@ export const resolveCommentLink = (
 ): CommentLinkTarget | null => {
   // Gate 1: URL parser gate.
   // Comment bodies contain untrusted user text that may contain arbitrary URLs.
-  // `parseGithubLink` enforces HTTPS, valid github.com domains, rejects traversal
-  // attempts, non-standard ports, embedded credentials, and unsupported routes
-  // (such as issues, commits, actions, or releases). If the link cannot be parsed
-  // as a supported GitHub URL, bail out and leave it external.
-  const parsed = parseGithubLink(href);
+  // `parseGithubLink` accepts only a link on the configured host's web origin
+  // (another host, `www.github.com`, plain `http`, credentials: external),
+  // rejects traversal attempts and unsupported routes (such as commits,
+  // actions, or releases). If the link cannot be parsed as a supported link on
+  // this purr's host, bail out and leave it external.
+  if (context.origin === undefined) return null;
+  const parsed = parseGithubLink(href, context.origin);
   if (!parsed) {
     return null;
   }

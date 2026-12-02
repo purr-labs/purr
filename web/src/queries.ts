@@ -17,14 +17,16 @@ import type {
 } from "@purr/api-types";
 import { prApiPath } from "@purr/api-types";
 
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useContext, useEffect, useMemo } from "react";
 
 import { assetProxyEntry } from "@purr/github-refs";
 
 import { api } from "./api.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
-import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
+import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
+import { MentionParticipantsContext } from "./queries/participants.ts";
+import { DiffSurfaceContext } from "./lib/diffSurface.ts";
 import { prRefKey } from "./lib/prRef.ts";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
@@ -175,7 +177,13 @@ import {
   CLONE_POLL_INTERVAL_MS,
 } from "./queries/clone.ts";
 import { storageQuery, useStorage } from "./queries/storage.ts";
-import { authQuery, useAuth } from "./queries/auth.ts";
+import {
+  authQuery,
+  CachedAuthContext,
+  useAuth,
+  useWebUrl,
+  WebOriginContext,
+} from "./queries/auth.ts";
 import { bootQuery } from "./queries/boot.ts";
 
 export {
@@ -385,18 +393,20 @@ export const useCommentLinkContext = (): CommentLinkContext => {
   const repo = useCommentRepo();
   const pr = useRoutedPr();
   const session = useSession();
+  const origin = useContext(WebOriginContext) ?? undefined;
   const commits = session.data?.commits;
   const headFiles = session.data?.headFiles;
   const confirmedPulls = useConfirmedPulls(repo);
   return useMemo(
     () => ({
+      origin,
       repo,
       number: pr?.number,
       revs: commits?.map((commit) => commit.oid) ?? [],
       paths: headFiles?.map((file) => file.path) ?? [],
       confirmedPulls,
     }),
-    [repo, pr?.number, commits, headFiles, confirmedPulls],
+    [origin, repo, pr?.number, commits, headFiles, confirmedPulls],
   );
 };
 
@@ -502,19 +512,23 @@ export const serverCachedSession = (
 };
 
 /**
- * A `markdown()`-ready `resolveUrl`, aware of THIS PR's own confirmed actor
- * data (`useReview()` — no extra request, that data is already fetched for
- * any PR view). Every comment/PR-body render call site should pass this
- * rather than relying on `markdown()`'s own well-known-bots-only default —
- * see `lib/mentionLinks.ts`'s module doc for why the difference matters (a
- * real human/org account whose login collides with a well-known bot's).
+ * A `markdown()`-ready `resolveUrl`, aware of THIS PR's own confirmed actor data
+ * (`MentionParticipantsContext`, derived once at the app's root from the cached review and
+ * session — no observer here). Every comment, PR body, preview and CI summary passes this
+ * rather than relying on `markdown()`'s own well-known-bots-only default — see
+ * `lib/mentionLinks.ts`'s module doc for why the difference matters (a real human/org
+ * account whose login collides with a well-known bot's). A commit surface reads no PR's
+ * participants.
  */
-export const useMentionUrlResolver = (): ((login: string) => string) => {
-  const review = useReview().data;
-  const participantKinds = useMemo(() => buildParticipantKinds(review), [review]);
+export const useMentionUrlResolver = (): ((login: string) => string | undefined) => {
+  const shared = useContext(MentionParticipantsContext);
+  const surface = useContext(DiffSurfaceContext);
+  const participantKinds =
+    shared === null || surface.kind === "commit" ? NO_PARTICIPANT_KINDS : shared;
+  const webUrl = useWebUrl();
   return useCallback(
-    (login: string) => resolveMentionUrl(login, participantKinds),
-    [participantKinds],
+    (login: string) => resolveMentionUrl(login, participantKinds, webUrl),
+    [participantKinds, webUrl],
   );
 };
 
@@ -640,7 +654,13 @@ const PENDING_IMAGE_URL =
 export const useImageUrlResolver = (): ((url: string) => string) => {
   const pr = useRoutedPr();
   const boot = useQuery({ ...bootQuery(), enabled: false });
-  const accountHost = boot.data?.host ?? "github.com";
+  // The app root's auth answer (no observer of its own here).
+  const auth = useContext(CachedAuthContext);
+  // The configured host as spelled (`AuthPayload.host`), never the navigation origin: the
+  // proxy's eligibility is decided by host. From the auth answer, else boot (which extends
+  // it); with neither nothing is guessed: github.com and user-content attachments stay
+  // eligible, a tenant's waits for its host.
+  const accountHost = auth?.host ?? boot.data?.host ?? "";
   const snapshotId = useSnapshotId(pr, { enabled: false });
   return useCallback(
     (url: string) => {

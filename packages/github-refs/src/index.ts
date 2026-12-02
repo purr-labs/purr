@@ -190,37 +190,145 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
     ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
     : null;
 
-const REF_PATTERNS: RegExp[] = [
-  /^([\w.-]+)\/([\w.-]+)#(\d+)$/, // owner/repo#N
-  /^https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/, // PR URL
-];
+const QUALIFIED_REF = /^([\w.-]+)\/([\w.-]+)#(\d+)$/; // owner/repo#N
 
 /**
- * Parses a PR reference: a bare number (resolved against `currentRepo`, when
- * known), a GitHub PR URL, or `owner/repo#N`. Returns null when unparseable.
+ * The PR a web URL names on `origin`: a pull link `parseGithubLink` accepts
+ * (on the origin, `/<owner>/<repo>/pull/<n>` with anything after it), else null.
  */
-export const parsePrRef = (input: string, currentRepo?: string | null): PrRef | null => {
+const prFromUrl = (text: string, origin: string): PrRef | null => {
+  const link = parseGithubLink(text, origin);
+  return link?.kind === "pull" ? { owner: link.owner, repo: link.repo, number: link.number } : null;
+};
+
+/**
+ * Schemes people paste as links. A `<scheme>:` token with one of these is a
+ * link whatever follows the colon (`mailto:a@b.c`, `tel:5550100`,
+ * `https:host/path`).
+ */
+const KNOWN_LINK_SCHEMES = new Set(
+  [
+    "http https ws wss ftp ftps sftp ssh git svn file",
+    "mailto tel sms magnet data blob javascript vbscript about",
+    "urn news nntp irc ircs xmpp geo webcal",
+    "chrome edge vscode slack zoommtg market intent itms-apps",
+    "sip sips h323 facetime skype callto whatsapp signal tg msteams zoomus",
+    "bitcoin ethereum spotify steam maps",
+  ]
+    .join(" ")
+    .split(" "),
+);
+
+/** A character that cannot be part of a URI scheme: where a scheme may begin. */
+const SCHEME_BOUNDARY = "(?:^|[^a-z0-9+.-])";
+
+/** Where a scheme-relative link (`//host/…`) may begin: the start, whitespace or an opener. */
+const RELATIVE_LINK_START = "(?:^|[\\s<(\\[{\"'`“‘«〔*])";
+
+/**
+ * Input that contains a link anywhere, by one case-insensitive pattern:
+ * - `<scheme>:` followed by `//` or a backslash spelling (`\\`, `/\`, `\/`),
+ *   whatever precedes it (`+https://…` in a diff line);
+ * - a known link scheme, starting a word, followed by `:` and a character that
+ *   is neither `:` nor whitespace (`mailto:a@b.c`, `tel:5550100`);
+ * - a scheme-relative `//host` (or `\\host`) at the start, after whitespace or
+ *   after an opening wrapper.
+ * Wrappers do not hide a link (`**https://…**`, `“https://…”`). Other colons
+ * are text: `is:open`, `repo:a/b`, `owner:branch`, `fork-git:x`,
+ * `std::vector`, `http::StatusCode`, `git: fix`, `TypeError:`, `// TODO`.
+ */
+const LINK_PATTERN = new RegExp(
+  [
+    "[a-z][a-z0-9+.-]*:[/\\\\][/\\\\]",
+    `${SCHEME_BOUNDARY}(?:${[...KNOWN_LINK_SCHEMES].join("|")}):[^:\\s]`,
+    `${RELATIVE_LINK_START}[/\\\\][/\\\\][a-z0-9[]`,
+  ].join("|"),
+  "i",
+);
+
+/** What input is: ordinary text, a usable web link, or a link purr refuses. */
+export type UrlInput =
+  /** No token is a link: search text, a ref, a qualifier, `owner:branch`. */
+  | { kind: "text" }
+  /** One token: a well-formed `http(s)://authority…` URL without credentials (any case). */
+  | { kind: "web"; url: URL }
+  /**
+   * A link purr never acts on: malformed, credential-bearing, not a web scheme, or a link
+   * inside longer input. Never searched, never looked up as a branch, never echoed.
+   */
+  | { kind: "unusable" };
+
+const TEXT_INPUT: UrlInput = { kind: "text" };
+const UNUSABLE_INPUT: UrlInput = { kind: "unusable" };
+
+/**
+ * The one rule for "is this input a URL?", shared by the finder, the
+ * dashboard filter, the CLI and the branch lookup. Input that contains a link
+ * anywhere (`LINK_PATTERN`) is a link; it is usable only when the whole
+ * trimmed input is one bare, well-formed http(s) URL: an authority right after
+ * `//` that is non-empty and starts with neither `/` nor `\`, no credentials,
+ * no whitespace, and no trailing sentence punctuation. Every other link is
+ * unusable (held, never searched, never echoed). Input with no link is text.
+ */
+export const urlInput = (raw: string): UrlInput => {
+  const text = raw.trim();
+  if (!LINK_PATTERN.test(text)) return TEXT_INPUT;
+  if (/\s/.test(text) || /[.,;:!?]$/.test(text) || !/^https?:\/\/[^/\\]/i.test(text)) {
+    return UNUSABLE_INPUT;
+  }
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return UNUSABLE_INPUT;
+  }
+  if (url.username !== "" || url.password !== "" || url.hostname === "") return UNUSABLE_INPUT;
+  return { kind: "web", url };
+};
+
+/**
+ * The authority of a web URL exactly as written (`acme.ghe.com:443` keeps its
+ * port), lowercased; null unless `urlInput` finds a usable web URL. The URL
+ * parser drops a default port, which would change which host profile a host
+ * spelling selects.
+ */
+export const writtenAuthority = (raw: string): string | null => {
+  if (urlInput(raw).kind !== "web") return null;
+  return /^https?:\/\/([^/?#]+)/i.exec(raw.trim())?.[1]?.toLowerCase() ?? null;
+};
+
+/**
+ * Input that is a link (`urlInput`): never search text, never a branch name.
+ * One `parsePrRef` refuses is refused outright, not handed to a branch lookup
+ * (which would read it as `owner:branch` at the scheme's colon).
+ */
+export const isUrlShaped = (text: string): boolean => urlInput(text).kind !== "text";
+
+/**
+ * Parses a PR reference: a bare number or `#N` (resolved against
+ * `currentRepo`, when known), `owner/repo#N`, or a PR URL on `origin` (the
+ * configured host's web origin). A URL on any other host, or with no origin
+ * known, is not a reference to this purr's PRs. Returns null when unparseable.
+ */
+export const parsePrRef = (
+  input: string,
+  options: { origin?: string | null; currentRepo?: string | null } = {},
+): PrRef | null => {
   const text = input.trim();
   if (/^#?\d+$/.test(text)) {
+    const currentRepo = options.currentRepo;
     if (!currentRepo) return null;
     const [owner, repo] = currentRepo.split("/");
     if (!owner || !repo) return null;
     return makePrRef(owner, repo, Number(text.replace("#", "")));
   }
-  for (const pattern of REF_PATTERNS) {
-    const match = pattern.exec(text);
-    if (match?.[1] && match[2] && match[3]) {
-      return makePrRef(match[1], match[2], Number(match[3]));
-    }
+  const qualified = QUALIFIED_REF.exec(text);
+  if (qualified?.[1] && qualified[2] && qualified[3]) {
+    return makePrRef(qualified[1], qualified[2], Number(qualified[3]));
   }
-  return null;
+  const link = urlInput(text);
+  return link.kind === "web" && options.origin ? prFromUrl(link.url.href, options.origin) : null;
 };
-
-/**
- * Allowed GitHub hostnames. GitHub serves web content on github.com and its
- * www subdomain; all other domains or subdomains (such as gist.github.com) are rejected.
- */
-const ALLOWED_HOSTS = new Set(["github.com", "www.github.com"]);
 
 /**
  * Matches GitHub line anchors such as `#L42` or `#L10-L20`.
@@ -266,39 +374,18 @@ const parseLineAnchor = (hash: string): { startLine: number | null; endLine: num
  * Parses a URL string to determine whether it represents a GitHub pull request
  * or blob permalink that purr can navigate to internally.
  *
+ * Only a URL on `origin` (the configured host's web origin, compared by
+ * `isOnOrigin`: https, no credentials, same host and port) is one: a link to
+ * any other host, `www.github.com` and plain `http` included, is external.
+ *
  * Returns a discriminated `GithubLink` descriptor on success, or `null` if the
  * URL does not strictly match a supported shape. A `null` return directs the click
  * handler to fall through and let the browser navigate externally.
  */
-export const parseGithubLink = (href: string): GithubLink | null => {
-  if (!href) return null;
+export const parseGithubLink = (href: string, origin: string): GithubLink | null => {
+  if (!href || !isOnOrigin(href, origin)) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  // Enforce secure HTTPS protocol. Plain HTTP, javascript: URLs, and data: URIs
-  // must never be treated as application-navigable targets.
-  if (url.protocol !== "https:") {
-    return null;
-  }
-
-  // Exact hostname check. The URL parser extracts the canonical hostname after
-  // handling userinfo and authority delimiters. This ensures lookalike hostnames
-  // like `github.com.evil.test` or credential spoofing like `github.com@evil.test`
-  // evaluate to their real destination hosts and are rejected here.
-  if (!ALLOWED_HOSTS.has(url.hostname)) {
-    return null;
-  }
-
-  // GitHub serves web routes exclusively on standard HTTPS (port 443). Reject any
-  // URL specifying an explicit non-standard port or containing embedded credentials.
-  if (url.port !== "" || url.username !== "" || url.password !== "") {
-    return null;
-  }
+  const url = new URL(href);
 
   // Path segments: url.pathname always begins with a leading `/`, making segments[0]
   // an empty string. A valid target requires at least:
@@ -447,3 +534,42 @@ export const assetProxyEntry = (url: URL, accountHost: string): { sendToken: boo
   if (host.endsWith(".githubusercontent.com")) return { sendToken: false };
   return null;
 };
+
+/**
+ * The one spelling of a web origin purr compares and builds links from:
+ * `https://<host>[:port]`, the host lowercased and the default port dropped
+ * (`:443` is no port; `:8443` stays). Only an https URL without userinfo has
+ * one; anything else (plain http, credentials, another scheme, unparseable)
+ * is null. Path, query and fragment are not part of it.
+ */
+export const canonicalWebOrigin = (input: string): string | null => {
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return null;
+  if (url.hostname === "") return null;
+  return url.origin;
+};
+
+/**
+ * Whether `href` is on `origin`, compared canonically (`canonicalWebOrigin`
+ * on both sides): the one rule for "this purr's host". False when either has
+ * no canonical origin.
+ */
+export const isOnOrigin = (href: string, origin: string): boolean => {
+  const expected = canonicalWebOrigin(origin);
+  return expected !== null && canonicalWebOrigin(href) === expected;
+};
+
+/**
+ * A web URL on `origin` (a canonical origin, `AuthPayload.webOrigin`):
+ * `path` is absolute and already encoded (`/owner/repo/pull/1`).
+ */
+export const webUrl = (origin: string, path: string): string =>
+  `${origin.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
+
+/** `webUrl` bound to one origin: what link builders on the client take. */
+export type WebUrlBuilder = (path: string) => string;

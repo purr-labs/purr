@@ -531,6 +531,24 @@ void test("mapGhPullRequestStatus: maps exact PR_STATUS_FIELDS shape", () => {
   assert.equal(anyExported["changedFiles"], undefined);
 });
 
+void test("PR_QUERY selects the PR author's url; PR_STATUS_QUERY has no author to select", () => {
+  assert.match(PR_QUERY, /\n {6}author \{\s*login\s*url\s*\.\.\. on User/);
+  assert.doesNotMatch(PR_STATUS_QUERY, /\n {6}author \{/);
+});
+
+void test("mapGhPullRequest keeps a bot author's url exactly as GitHub supplied it", () => {
+  const raw = minimalRawPr();
+  // On Enterprise an app's slug can differ from its display login.
+  raw.author = { login: "ci", url: "https://ghe.example:8443/apps/acme-ci" };
+  assert.deepEqual(mapGhPullRequest(asEnvelope(raw)).author, {
+    is_bot: true,
+    login: "app/ci",
+    url: "https://ghe.example:8443/apps/acme-ci",
+  });
+  raw.author = { login: "ci" };
+  assert.deepEqual(mapGhPullRequest(asEnvelope(raw)).author, { is_bot: true, login: "app/ci" });
+});
+
 void test("query strings and follow-up query helpers generate expected structures", () => {
   assert.ok(PR_QUERY.includes("commits(first: 100)"));
   assert.ok(PR_QUERY.includes("totalCount"));

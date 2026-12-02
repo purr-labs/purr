@@ -4,21 +4,19 @@ import { fireEvent, render as rtlRender, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { Avatar } from "./Avatar.tsx";
-import { authQuery, CachedAuthContext } from "../queries/auth.ts";
+import { authQuery, CachedAuthContext, WebOriginContext } from "../queries/auth.ts";
 import { userProfileKey } from "../queries/keys.ts";
 import { makeAuth } from "../test/fixtures.tsx";
 
-/** Renders inside the app root's auth context, as every in-app avatar is. */
-const renderOnHost = (ui: ReactNode, host: string | undefined) => {
-  const auth = host === undefined ? undefined : makeAuth({ host });
-  return rtlRender(ui, {
+/** Renders inside the app root's web origin context, as every in-app avatar is. */
+const renderOnHost = (ui: ReactNode, origin: string | undefined) =>
+  rtlRender(ui, {
     wrapper: ({ children }) => (
-      <CachedAuthContext.Provider value={auth}>{children}</CachedAuthContext.Provider>
+      <WebOriginContext.Provider value={origin}>{children}</WebOriginContext.Provider>
     ),
   });
-};
 
-const render = (ui: ReactNode) => renderOnHost(ui, "github.com");
+const render = (ui: ReactNode) => renderOnHost(ui, "https://github.com");
 
 /** Renders with a query client holding the given bots' profiles (login → avatarUrl). */
 const renderBot = (ui: ReactNode, profiles: Record<string, string> = {}) => {
@@ -51,7 +49,10 @@ describe("Avatar", () => {
     });
 
     it("asks the account's own server, never github.com", () => {
-      const { container } = renderOnHost(<Avatar login="octocat" size={20} />, "ghe.example");
+      const { container } = renderOnHost(
+        <Avatar login="octocat" size={20} />,
+        "https://ghe.example",
+      );
       expect(container.querySelector("img")?.getAttribute("src")).toBe(
         "https://ghe.example/octocat.png?size=40",
       );
@@ -60,7 +61,7 @@ describe("Avatar", () => {
     it("shows an Enterprise Managed User's avatar from their tenant", () => {
       const { container } = renderOnHost(
         <Avatar login="mona-cat_octo" size={20} />,
-        "acme.ghe.com",
+        "https://acme.ghe.com",
       );
       expect(container.querySelector("img")?.getAttribute("src")).toBe(
         "https://acme.ghe.com/mona-cat_octo.png?size=40",
@@ -68,7 +69,10 @@ describe("Avatar", () => {
     });
 
     it("keeps the server's port", () => {
-      const { container } = renderOnHost(<Avatar login="octocat" size={20} />, "ghe.example:8443");
+      const { container } = renderOnHost(
+        <Avatar login="octocat" size={20} />,
+        "https://ghe.example:8443",
+      );
       expect(container.querySelector("img")?.getAttribute("src")).toBe(
         "https://ghe.example:8443/octocat.png?size=40",
       );
@@ -105,7 +109,11 @@ describe("Avatar", () => {
         expect(container.querySelector("img")).toBeNull();
         expect(container.querySelector("[data-avatar-fallback]")?.textContent).toBe("O");
 
-        client.setQueryData(authQuery().queryKey, makeAuth({ host: "ghe.example" }));
+        // The origin, not the host as spelled: `ghe.example:443` is `https://ghe.example`.
+        client.setQueryData(
+          authQuery().queryKey,
+          makeAuth({ host: "ghe.example:443", webOrigin: "https://ghe.example" }),
+        );
         await waitFor(() =>
           expect(container.querySelector("img")?.getAttribute("src")).toBe(
             "https://ghe.example/octocat.png?size=40",

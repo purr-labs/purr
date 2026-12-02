@@ -8,11 +8,13 @@
 // then does nothing, and the browser follows the real github.com link.
 
 import { describe, expect, it } from "vitest";
+import { webUrl } from "@purr/github-refs";
 
 import { markdown } from "../markdown.ts";
 import { resolveCommentLink, type CommentLinkContext } from "./commentLinkTarget.ts";
 
 const ctx = (overrides: Partial<CommentLinkContext> = {}): CommentLinkContext => ({
+  origin: "https://github.com",
   repo: { owner: "faux-org", repo: "demo" },
   number: 194,
   revs: ["aaa1110000000000000000000000000000000000", "bbb2220000000000000000000000000000000000"],
@@ -32,9 +34,15 @@ const url = {
 const issue = (n: number, owner = "faux-org", repo = "demo"): string =>
   `https://github.com/${owner}/${repo}/issues/${String(n)}`;
 
-/** The href purr's real renderer produces for `body`. */
+/** The href purr's real renderer produces for `body`, on github.com's web origin. */
 const hrefFor = (body: string): string => {
-  const { html } = markdown(body, undefined, undefined, { owner: "faux-org", repo: "demo" });
+  const { html } = markdown(
+    body,
+    undefined,
+    undefined,
+    { owner: "faux-org", repo: "demo" },
+    (path) => webUrl("https://github.com", path),
+  );
   return /href="([^"]*)"/.exec(html)?.[1] ?? "";
 };
 
@@ -200,6 +208,41 @@ describe("resolveCommentLink", () => {
 
     it("leaves that same reference alone while it is unconfirmed", () => {
       expect(resolveCommentLink(hrefFor("Stack on #1005."), ctx())).toBeNull();
+    });
+  });
+
+  describe("on the configured web origin only", () => {
+    const ENTERPRISE = "https://ghe.example:8443";
+    const onEnterprise = (overrides: Partial<CommentLinkContext> = {}) =>
+      ctx({ origin: ENTERPRISE, ...overrides });
+
+    it("opens an origin PR link in purr", () => {
+      expect(resolveCommentLink(`${ENTERPRISE}/faux-org/demo/pull/12`, onEnterprise())).toEqual({
+        kind: "pr",
+        ref: { owner: "faux-org", repo: "demo", number: 12 },
+      });
+      expect(
+        resolveCommentLink(`${ENTERPRISE}/faux-org/demo/blob/aaa1110/src/a.ts#L3`, onEnterprise()),
+      ).toEqual({ kind: "file", path: "src/a.ts", line: 3 });
+    });
+
+    it("leaves an origin issue and an origin blob outside the diff to the browser", () => {
+      expect(
+        resolveCommentLink(`${ENTERPRISE}/faux-org/demo/issues/12`, onEnterprise()),
+      ).toBeNull();
+      expect(
+        resolveCommentLink(`${ENTERPRISE}/faux-org/demo/blob/aaa1110/src/never.ts`, onEnterprise()),
+      ).toBeNull();
+    });
+
+    it("never opens a link to another host as a local PR with the same coordinates", () => {
+      // A github.com link on an Enterprise origin, and an Enterprise link on github.com.
+      expect(resolveCommentLink(url.pull(12), onEnterprise())).toBeNull();
+      expect(resolveCommentLink(`${ENTERPRISE}/faux-org/demo/pull/12`, ctx())).toBeNull();
+    });
+
+    it("leaves every link to the browser while the origin is unknown", () => {
+      expect(resolveCommentLink(url.pull(12), ctx({ origin: undefined }))).toBeNull();
     });
   });
 

@@ -173,7 +173,7 @@ const selectSnapshotId = (s: SessionPayload): string => s.snapshotId ?? "unbound
 
 const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
 
-const DISABLED_SESSION_QUERY_OPTIONS = {
+export const DISABLED_SESSION_QUERY_OPTIONS = {
   queryKey: sessionDisabledKey(),
   queryFn: (): Promise<SessionPayload> => Promise.reject(new Error("no PR open")),
   enabled: false,

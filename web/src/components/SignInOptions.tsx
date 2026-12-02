@@ -17,6 +17,7 @@ import {
   useInflight,
 } from "../lib/inflight.ts";
 import { ButtonProgress } from "./Spinner.tsx";
+import { openInBrowser } from "../lib/openInBrowser.ts";
 
 const sectionClass = css({
   display: "flex",
@@ -234,7 +235,7 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
         setStatusAnnouncement(`Code ready: ${data.userCode}. Open verification page to approve.`);
         if (typeof window !== "undefined" && data.verificationUri) {
           try {
-            window.open(data.verificationUri, "_blank", "noopener,noreferrer");
+            openInBrowser(data.verificationUri);
           } catch {
             // Popup blocked or not implemented
           }

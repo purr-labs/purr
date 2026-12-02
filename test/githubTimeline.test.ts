@@ -208,6 +208,32 @@ void test("listTimeline sanitizes a review's url to the github.com trust boundar
   assert.equal(event.url, null);
 });
 
+void test("listTimeline keeps a review permalink on an Enterprise origin and drops a github.com one", async (t) => {
+  for (const [url, kept] of [
+    ["https://ghe.example:8443/octo/widgets/pull/7#pullrequestreview-3", true],
+    ["https://github.com/octo/widgets/pull/7#pullrequestreview-3", false],
+  ] as const) {
+    const gh = fakeGitHub(t, { host: "ghe.example:8443" });
+    gh.respond(
+      ...timelinePages([
+        {
+          __typename: "PullRequestReview",
+          id: "PRR_3",
+          state: "APPROVED",
+          body: "",
+          url,
+          submittedAt: "2026-01-01T00:00:00Z",
+          author: { login: "reviewer1" },
+          comments: { totalCount: 0 },
+        },
+      ]),
+    );
+    const [event] = await gh.github.listTimeline("octo/widgets", 7);
+    if (event?.type !== "review") throw new Error("expected a review event");
+    assert.equal(event.url, kept ? url : null, url);
+  }
+});
+
 void test("listTimeline maps ReviewDismissedEvent", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond(

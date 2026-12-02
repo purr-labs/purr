@@ -15,7 +15,7 @@
 // the fragile stash-and-restore delimiter machinery from the retired regex renderer.
 
 import type { MarkdownIt, StateCore, Token } from "markdown-it";
-import { isValidUsername, USERNAME_SOURCE } from "@purr/github-refs";
+import { isValidUsername, USERNAME_SOURCE, type WebUrlBuilder } from "@purr/github-refs";
 
 const linkedTextTokens = new WeakSet<Token>();
 
@@ -37,14 +37,21 @@ export interface GithubPipelineOptions {
   };
 
   /**
-   * Resolves a GitHub login into a profile URL.
-   *
-   * While human users live at `https://github.com/<login>`, GitHub Apps and bot accounts
-   * live at `https://github.com/apps/<slug>`. Callers pass `resolveMentionUrl` from
-   * `queries.ts` / `mentionLinks.ts` to route verified bot participants correctly.
-   * Defaults to `https://github.com/<login>` when omitted.
+   * Builds links on the host's web origin (`useWebUrl`). Without it, issue/PR references
+   * and (with no `resolveMentionUrl`) mentions render as text: no host is guessed.
    */
-  resolveMentionUrl?: (login: string) => string;
+  webUrl?: WebUrlBuilder;
+
+  /**
+   * Resolves a GitHub login into a profile URL, or `undefined` for none (the mention
+   * renders as text).
+   *
+   * While human users live at `<origin>/<login>`, GitHub Apps and bot accounts live at
+   * `<origin>/apps/<slug>`. Callers pass `resolveMentionUrl` from `queries.ts` /
+   * `mentionLinks.ts` to route verified bot participants correctly. Defaults to
+   * `<origin>/<login>` through `webUrl` when omitted.
+   */
+  resolveMentionUrl?: (login: string) => string | undefined;
 
   /**
    * Defaults to "comment". In "file" mode, @mentions and issue/PR refs (#123, GH-123,
@@ -201,8 +208,8 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
   const repo = options.repo;
   const hasRepo = Boolean(repo?.owner?.trim() && repo?.repo?.trim());
   const isFileMode = options.mode === "file";
-  const resolveMention =
-    options.resolveMentionUrl ?? ((login: string) => `https://github.com/${login}`);
+  const webUrl = options.webUrl;
+  const resolveMention = options.resolveMentionUrl ?? ((login: string) => webUrl?.(`/${login}`));
 
   // This plugin owns scheme-less autolinking, so linkify-it's competing fuzzy
   // matching is switched off here rather than at the call site — otherwise it
@@ -420,6 +427,33 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             continue;
           }
 
+          // A generated link (mention or issue/PR reference) to `href`, or the
+          // matched text as plain text when there is no destination: with no
+          // web origin known, purr never guesses a host.
+          const pushReference = (href: string | undefined): void => {
+            if (href === undefined) {
+              const plain = new state.Token("text", "", 0);
+              plain.content = linkText;
+              plain.level = token.level;
+              newChildren.push(plain);
+              return;
+            }
+            const open = new state.Token("link_open", "a", 1);
+            open.attrs = [["href", href]];
+            open.level = token.level;
+            newChildren.push(open);
+
+            const content = new state.Token("text", "", 0);
+            content.content = linkText;
+            content.level = token.level + 1;
+            linkedTextTokens.add(content);
+            newChildren.push(content);
+
+            const close = new state.Token("link_close", "a", -1);
+            close.level = token.level;
+            newChildren.push(close);
+          };
+
           if (match[2]) {
             // @mention
             // The pipeline emits an anchor with only href; the `mention-link` class
@@ -429,85 +463,16 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const login = match[2];
             // The grammar has no length cap: a "login" past GitHub's 39
             // characters is ordinary text, never a link to no one.
-            if (!isValidUsername(login)) {
-              const plain = new state.Token("text", "", 0);
-              plain.content = linkText;
-              plain.level = token.level;
-              newChildren.push(plain);
-              lastPos = linkEnd;
-              continue;
-            }
-            const href = resolveMention(login);
-            const open = new state.Token("link_open", "a", 1);
-            open.attrs = [["href", href]];
-            open.level = token.level;
-            newChildren.push(open);
-
-            const content = new state.Token("text", "", 0);
-            content.content = linkText;
-            content.level = token.level + 1;
-            linkedTextTokens.add(content);
-            newChildren.push(content);
-
-            const close = new state.Token("link_close", "a", -1);
-            close.level = token.level;
-            newChildren.push(close);
+            pushReference(isValidUsername(login) ? resolveMention(login) : undefined);
           } else if (match[4] && match[5] && match[6]) {
             // Cross-repository reference: owner/repo#123
-            const owner = match[4];
-            const repoName = match[5];
-            const num = match[6];
-            const href = `https://github.com/${owner}/${repoName}/issues/${num}`;
-            const open = new state.Token("link_open", "a", 1);
-            open.attrs = [["href", href]];
-            open.level = token.level;
-            newChildren.push(open);
-
-            const content = new state.Token("text", "", 0);
-            content.content = linkText;
-            content.level = token.level + 1;
-            linkedTextTokens.add(content);
-            newChildren.push(content);
-
-            const close = new state.Token("link_close", "a", -1);
-            close.level = token.level;
-            newChildren.push(close);
+            pushReference(webUrl?.(`/${match[4]}/${match[5]}/issues/${match[6]}`));
           } else if (match[8] && repo) {
             // GH-123 reference against repository context
-            const num = match[8];
-            const href = `https://github.com/${repo.owner}/${repo.repo}/issues/${num}`;
-            const open = new state.Token("link_open", "a", 1);
-            open.attrs = [["href", href]];
-            open.level = token.level;
-            newChildren.push(open);
-
-            const content = new state.Token("text", "", 0);
-            content.content = linkText;
-            content.level = token.level + 1;
-            linkedTextTokens.add(content);
-            newChildren.push(content);
-
-            const close = new state.Token("link_close", "a", -1);
-            close.level = token.level;
-            newChildren.push(close);
+            pushReference(webUrl?.(`/${repo.owner}/${repo.repo}/issues/${match[8]}`));
           } else if (match[10] && repo) {
             // Bare #123 reference against repository context
-            const num = match[10];
-            const href = `https://github.com/${repo.owner}/${repo.repo}/issues/${num}`;
-            const open = new state.Token("link_open", "a", 1);
-            open.attrs = [["href", href]];
-            open.level = token.level;
-            newChildren.push(open);
-
-            const content = new state.Token("text", "", 0);
-            content.content = linkText;
-            content.level = token.level + 1;
-            linkedTextTokens.add(content);
-            newChildren.push(content);
-
-            const close = new state.Token("link_close", "a", -1);
-            close.level = token.level;
-            newChildren.push(close);
+            pushReference(webUrl?.(`/${repo.owner}/${repo.repo}/issues/${match[10]}`));
           }
 
           lastPos = linkEnd;

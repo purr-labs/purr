@@ -38,7 +38,7 @@ if (typeof DOMPurify.addHook === "function") {
   });
 }
 
-import { isValidUsername } from "@purr/github-refs";
+import { isValidUsername, type WebUrlBuilder } from "@purr/github-refs";
 import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
 import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
@@ -63,8 +63,13 @@ export interface MarkdownFileOptions {
   theme?: "light" | "dark";
   /** Resolves a repo-relative image path (already normalized relative to filePath) or raw URL. */
   resolveImageUrl?: (repoRelativeOrRawUrl: string) => string;
-  /** Resolves a repo-relative file link (path normalized relative to filePath + optional #hash). */
-  resolveLinkUrl?: (repoRelativePath: string, hash: string) => string;
+  /**
+   * Resolves a repo-relative file link (path normalized relative to filePath + optional #hash)
+   * to its page on the host, or null when there is none yet (no web origin known). Without it,
+   * or on null, a relative link loses its `href`: it must never resolve against purr's own
+   * local server.
+   */
+  resolveLinkUrl?: (repoRelativePath: string, hash: string) => string | null;
 }
 
 export const slugifyHeading = (text: string, used?: Set<string>): string => {
@@ -649,7 +654,7 @@ const resolveSrcsetValue = (
 const decorateRawElement = (
   element: Element,
   resolveImageUrl?: (url: string) => string | null,
-  resolveMention?: (login: string) => string,
+  resolveMention?: (login: string) => string | undefined,
   fileOptions?: MarkdownFileOptions,
   isFileMode = false,
 ): void => {
@@ -729,7 +734,9 @@ const decorateRawElement = (
       const text = element.textContent ?? "";
       const login = text.slice(1);
       if (text.startsWith("@") && isValidUsername(login) && element.children.length === 0) {
-        if (element.getAttribute("href") === resolveMention(login)) {
+        // A mention only with a real destination: one with none is text, never a hover trigger.
+        const destination = resolveMention(login);
+        if (destination !== undefined && element.getAttribute("href") === destination) {
           element.classList.add("mention-link");
         }
       }
@@ -740,17 +747,16 @@ const decorateRawElement = (
         const trimmedHref = href.trim();
         if (!trimmedHref.startsWith("#") && !isExternalSchemeUrl(trimmedHref)) {
           const resolvedPath = resolveRepoRelativePath(fileOptions?.filePath ?? "", trimmedHref);
-          if (resolvedPath === null) {
+          const hashIndex = trimmedHref.indexOf("#");
+          const hash = hashIndex >= 0 ? trimmedHref.slice(hashIndex) : "";
+          const nextHref =
+            resolvedPath === null
+              ? null
+              : (fileOptions?.resolveLinkUrl?.(resolvedPath, hash) ?? null);
+          if (nextHref !== null && isAllowedScheme(nextHref)) {
+            element.setAttribute("href", nextHref);
+          } else {
             element.removeAttribute("href");
-          } else if (fileOptions?.resolveLinkUrl) {
-            const hashIndex = trimmedHref.indexOf("#");
-            const hash = hashIndex >= 0 ? trimmedHref.slice(hashIndex) : "";
-            const nextHref = fileOptions.resolveLinkUrl(resolvedPath, hash);
-            if (isAllowedScheme(nextHref)) {
-              element.setAttribute("href", nextHref);
-            } else {
-              element.removeAttribute("href");
-            }
           }
         }
       }
@@ -760,7 +766,8 @@ const decorateRawElement = (
 
 interface MarkdownParserOptions {
   mode: "comment" | "file";
-  resolveMention?: (login: string) => string;
+  webUrl?: WebUrlBuilder;
+  resolveMention?: (login: string) => string | undefined;
   repo?: { owner: string; repo: string };
 }
 
@@ -854,6 +861,7 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
   md.use(githubPipeline, {
     mode: options.mode,
     repo: options.repo,
+    webUrl: options.webUrl,
     resolveMentionUrl: options.resolveMention,
   });
 
@@ -874,15 +882,20 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
  */
 export const markdown = (
   text: string,
-  resolveUrl: (login: string) => string = (login) => resolveMentionUrl(login, NO_PARTICIPANT_KINDS),
+  resolveUrl?: (login: string) => string | undefined,
   resolveImageUrl?: (url: string) => string,
   repo?: { owner: string; repo: string },
+  webUrl?: WebUrlBuilder,
 ): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };
 
+  // Generated links (mentions, issue/PR references) are built on the host's web origin
+  // (`webUrl`); without one they render as text. Authored links are left as written.
+  const resolveMention =
+    resolveUrl ?? ((login: string) => resolveMentionUrl(login, NO_PARTICIPANT_KINDS, webUrl));
   const fences: MarkdownFence[] = [];
   const imgNonce = `${++parserImgNonceSeq}-${Math.random().toString(36).slice(2)}`;
-  const md = createMarkdownParser({ mode: "comment", resolveMention: resolveUrl, repo });
+  const md = createMarkdownParser({ mode: "comment", webUrl, resolveMention, repo });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
   const untrustedHtml = md.render(text, { resolveImageUrl, fences, imgNonce });
@@ -893,7 +906,7 @@ export const markdown = (
     // the caller injects it into — visible as a trailing blank in `textContent`
     // and as an extra space where a comment abuts adjacent chrome.
     const html = sanitizeHtml(untrustedHtml, (element) =>
-      decorateRawElement(element, resolveImageUrl, resolveUrl, undefined, false),
+      decorateRawElement(element, resolveImageUrl, resolveMention, undefined, false),
     ).trim();
     return { html, fences };
   } finally {

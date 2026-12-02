@@ -85,6 +85,8 @@ export interface RawPullRequest {
   url?: string;
   author?: {
     login: string;
+    /** GitHub's own profile URL for the actor (`Actor.url`); selected by `PR_QUERY` only. */
+    url?: string | null;
     id?: string;
     name?: string | null;
   } | null;
@@ -265,6 +267,7 @@ query PurrPullRequest($owner: String!, $repo: String!, $number: Int!) {
       url
       author {
         login
+        url
         ... on User {
           id
           name
@@ -748,11 +751,15 @@ export const unwrapPr = (raw: unknown): RawPullRequest => {
  * Maps author / mergedBy actor to GhUser shape.
  * cli/cli api/queries_issue.go:276-291:
  * - User actor with id: { id, is_bot: false, login, name }
- * - Bot actor without id: { is_bot: true, login: "app/" + login }
+ * - Bot actor without id: { is_bot: true, login: "app/" + login }, plus GitHub's `url` when
+ *   the query selected it (purr's addition: `PR_QUERY` only)
  * - Deleted / null actor: null
  */
 const mapGhAuthor = (
-  author: { id?: string | null; login?: string | null; name?: string | null } | null | undefined,
+  author:
+    | { id?: string | null; login?: string | null; name?: string | null; url?: string | null }
+    | null
+    | undefined,
 ): GhUser | null => {
   if (!author || typeof author.login !== "string") return null;
   if (author.id) {
@@ -764,9 +771,12 @@ const mapGhAuthor = (
     };
   }
   const login = author.login.startsWith("app/") ? author.login : `app/${author.login}`;
+  // A bot's profile as GitHub gives it (`Bot.url`): its app slug can differ from its login
+  // on Enterprise, so it is never rebuilt from the login.
   return {
     is_bot: true,
     login,
+    ...(typeof author.url === "string" && author.url !== "" ? { url: author.url } : {}),
   };
 };
 

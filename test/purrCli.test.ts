@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -777,4 +777,131 @@ void test("purr --version and -v print the version without needing a repo or Git
     });
     assert.match(out.trim(), /^purr \d+\.\d+\.\d+/);
   }
+});
+
+const ENTERPRISE_PR_URL = "https://ghe.example:8443/o/r/pull/1";
+
+/** A server on an Enterprise host on :8443, run from a directory that is not a clone. */
+const startEnterpriseServer = async (t: TestContext, launchTarget: string | null) => {
+  const outside = tmpDir(t, "purr-cli-ghe-outside-");
+  const prevCwd = process.cwd();
+  process.chdir(outside);
+  t.after(() => process.chdir(prevCwd));
+  const gh = fakeGitHub(t, { host: "ghe.example:8443" });
+  const server = await startServer({
+    initial: null,
+    launchTarget,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+  });
+  t.after(() => void server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  return { gh, base: `http://127.0.0.1:${addr.port}` };
+};
+
+void test("an Enterprise PR URL on :8443 opens through the deferred launch, outside a clone", async (t) => {
+  const { base } = await startEnterpriseServer(t, ENTERPRISE_PR_URL);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const boot = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
+  assert.deepEqual(boot.initialPr, { owner: "o", repo: "r", number: 1 });
+  assert.equal(boot.launchError ?? null, null);
+});
+
+void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses another host's", async (t) => {
+  const { gh, base } = await startEnterpriseServer(t, null);
+  const open = (ref: string) =>
+    fetch(`${base}/api/pr/open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Purr-Account": gh.account.revision() },
+      body: JSON.stringify({ ref }),
+    });
+  const res = await open(ENTERPRISE_PR_URL);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ref: { owner: "o", repo: "r", number: 1 } });
+  for (const foreign of ["https://github.com/o/r/pull/1", "https://ghe.example/o/r/pull/1"]) {
+    assert.equal((await open(foreign)).status, 400, foreign);
+  }
+});
+
+/** Runs the CLI with `args` outside any clone; returns its exit status and stderr. */
+const runCli = (
+  t: TestContext,
+  args: string[],
+  env: Record<string, string> = {},
+): { status: number; stderr: string } => {
+  const root = tmpDir(t, "purr-cli-url-");
+  const fakeBin = installNoTokenGh(root);
+  try {
+    execFileSync(process.execPath, [BIN_PATH, ...args], {
+      cwd: root,
+      env: {
+        ...process.env,
+        GH_HOST: "",
+        GH_REPO: "",
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        PURR_STATE_DIR: tmpDir(t, "purr-state-"),
+        PURR_CACHE_DIR: tmpDir(t, "purr-cache-"),
+        ...env,
+      },
+      stdio: "pipe",
+      timeout: 10_000,
+    });
+    return { status: 0, stderr: "" };
+  } catch (err: unknown) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const error = err as { status?: number; stderr?: Buffer | string };
+    return { status: error.status ?? -1, stderr: String(error.stderr ?? "") };
+  }
+};
+
+void test("the CLI refuses an unusable explicit URL at entry, without echoing its credentials", (t) => {
+  for (const target of [
+    "https://alice:PURR-SECRET-PW@ghe.example/o/r/pull/1",
+    "https://alice@example.test:secret@host.test/o/r",
+    "https://u:secret@host.test/private report",
+    "tel:5550100",
+    "https://\\github.com/o/r/pull/4",
+    "https://ghe.example:99999/o/r/pull/1",
+    "mailto:team@example.test?subject=private",
+    "magnet:?xt=urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a",
+    "https:/private.example/o/r/pull/7",
+    "https:///github.com/o/r/pull/4",
+  ]) {
+    const { status, stderr } = runCli(t, ["status", target]);
+    assert.equal(status, 1, target);
+    assert.match(stderr, /the PR URL given is not usable/, target);
+    assert.doesNotMatch(stderr, /PURR-SECRET-PW|secret/, target);
+  }
+});
+
+void test("the CLI refuses an explicit PR URL whose host purr cannot use, never defaulting to github.com", (t) => {
+  const { status, stderr } = runCli(t, ["status", "https://[::1]/o/r/pull/4"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /the PR URL given names a host purr cannot use/);
+});
+
+void test("the CLI reads the host of an upper-case HTTPS:// positional: a GH_HOST conflict is refused", (t) => {
+  const { status, stderr } = runCli(t, ["status", "HTTPS://ghe.example/o/r/pull/1"], {
+    GH_HOST: "other.example",
+  });
+  assert.equal(status, 1);
+  assert.match(stderr, /other\.example/);
+  assert.match(stderr, /ghe\.example/);
+});
+
+void test("the deferred launch never echoes a refused target's credentials in /api/boot", async (t) => {
+  const { base } = await startEnterpriseServer(
+    t,
+    "https://alice@example.test:secret@host.test/o/r",
+  );
+  const text = await (await fetch(`${base}/api/boot`)).text();
+  assert.doesNotMatch(text, /secret/);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const boot = JSON.parse(text) as { launchError?: { target: string; message: string } | null };
+  assert.equal(boot.launchError?.target, "the PR URL given");
+  assert.match(boot.launchError?.message ?? "", /is not a pull request on/);
 });

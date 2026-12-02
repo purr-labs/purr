@@ -16,6 +16,7 @@ const signedOutAuth: AuthPayload = {
   reason: "user",
   source: null,
   host: "github.com",
+  webOrigin: "https://github.com",
   login: null,
   credentialStorage: null,
   device: null,

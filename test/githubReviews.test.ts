@@ -1400,6 +1400,52 @@ void test("listReviewThreads drops a comment url that isn't a github.com link", 
   assert.equal(threads[0]!.comments[0]!.url, null);
 });
 
+const conversationPage = (url: string): string =>
+  JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          comments: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                id: "IC_3",
+                databaseId: 7,
+                body: "hi",
+                createdAt: "2026-08-31T00:00:00Z",
+                url,
+                viewerCanUpdate: false,
+                viewerCanDelete: false,
+                author: { login: "octocat" },
+                reactionGroups: [],
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+void test("on an Enterprise host, comment permalinks on its web origin are kept and any other dropped", async (t) => {
+  for (const [url, kept] of [
+    ["https://ghe.example:8443/octo/widgets/pull/7#issuecomment-7", true],
+    ["https://GHE.example:8443/octo/widgets/pull/7#issuecomment-7", true],
+    ["https://github.com/octo/widgets/pull/7#issuecomment-7", false],
+    ["https://ghe.example/octo/widgets/pull/7#issuecomment-7", false],
+    ["http://ghe.example:8443/octo/widgets/pull/7#issuecomment-7", false],
+  ] as const) {
+    const gh = fakeGitHub(t, { host: "ghe.example:8443" });
+    gh.respond(conversationPage(url));
+    const comments = await gh.github.listConversationComments("octo/widgets", 7);
+    assert.equal(comments[0]!.url, kept ? url : null, url);
+
+    const threads = fakeGitHub(t, { host: "ghe.example:8443" });
+    threads.respond(threadsPage({ nodes: [{ ...wireComment("c1"), url }] }));
+    const listed = await threads.github.listReviewThreads("octo/widgets", 7);
+    assert.equal(listed[0]!.comments[0]!.url, kept ? url : null, url);
+  }
+});
+
 void test("updateIssueComment edits a conversation comment by node id", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond("{}");

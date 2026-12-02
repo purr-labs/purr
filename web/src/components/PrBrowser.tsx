@@ -59,7 +59,12 @@ import {
   type PrInvolvement,
   type RemoteSearchState,
 } from "@purr/api-types";
-import { formatGitHubAuthor, normalizeGitHubLogin, normalizeGitHubLogins } from "@purr/github-refs";
+import {
+  formatGitHubAuthor,
+  normalizeGitHubLogin,
+  normalizeGitHubLogins,
+  type WebUrlBuilder,
+} from "@purr/github-refs";
 import {
   ArrowDown,
   ArrowUp,
@@ -75,7 +80,7 @@ import {
   X,
 } from "lucide-react";
 import { css, cva, sva } from "styled-system/css";
-import { Chip, Kbd, Menu, Tooltip } from "@/ui";
+import { Button, Chip, Kbd, Menu, Tooltip } from "@/ui";
 
 import { openPr, openPrBackground } from "../actions.ts";
 import { api, ApiError } from "../api.ts";
@@ -119,9 +124,16 @@ import {
 import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
 import { isYou } from "../lib/you.ts";
 import { youOf } from "../lib/you.ts";
-import { useCachedAuth } from "../queries/auth.ts";
+import { useCachedAuth, useWebUrl } from "../queries/auth.ts";
 import type { CourtVerdict } from "../lib/court.ts";
 import { isSortDirection, type SortDirection } from "../lib/files.ts";
+import {
+  classifyFinderInput,
+  isUrlInput,
+  searchable,
+  type FinderInput,
+} from "../lib/finderInput.ts";
+import { openInBrowser } from "../lib/openInBrowser.ts";
 import { computeBrowseGroupStatusCounts } from "../lib/groupStatus.ts";
 import {
   initialScope,
@@ -130,6 +142,7 @@ import {
   scopeLabel,
   scopeMenuChoices,
   scopeParam,
+  scopeRepo,
   widen,
 } from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
@@ -151,7 +164,7 @@ import {
 } from "../lib/prFilters.ts";
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { sumDiffSizes } from "../lib/diffSize.ts";
-import { prRefKey } from "../lib/prRef.ts";
+import { prPagePath, prRefKey } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
 import { browseRowState, sessionSince } from "../lib/sessionRow.ts";
 import { groupByStack, type StackGroupKey } from "../lib/stackGrouping.ts";
@@ -1290,8 +1303,9 @@ const inlineIconClass = css({
   verticalAlign: "[-0.125em]",
 });
 
-const prUrl = (pr: BrowsePrRow): string =>
-  `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
+/** The PR's page on the host's web origin; `undefined` while the origin is unknown. */
+const prUrl = (webUrl: WebUrlBuilder | undefined, pr: BrowsePrRow): string | undefined =>
+  webUrl?.(prPagePath(pr));
 
 /** Same guarded-clipboard shape as `DiffPane.tsx`'s `copyCommentLink`. */
 const copyText = (value: string, successToast: string, failureToast = "Could not copy"): void => {
@@ -1311,12 +1325,7 @@ const copyText = (value: string, successToast: string, failureToast = "Could not
     .catch(() => toast(failureToast));
 };
 
-const copyPrUrl = (pr: BrowsePrRow): void =>
-  copyText(prUrl(pr), "Link copied", "Could not copy link");
-
-const openOnGithub = (pr: BrowsePrRow): void => {
-  window.open(prUrl(pr), "_blank", "noopener");
-};
+const copyPrUrl = (url: string): void => copyText(url, "Link copied", "Could not copy link");
 
 const pluralPr = (n: number): string => `${n} pull request${n === 1 ? "" : "s"}`;
 
@@ -2097,6 +2106,7 @@ const Row = ({
 }): ReactNode => {
   const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, you);
   const role = yourRole(pr, you, filter);
+  const url = prUrl(useWebUrl(), pr);
   const tabGroups = useUi((state) => state.tabGroups);
   const key = keyOf(pr);
   const ref = `${pr.owner}/${pr.repo}#${pr.number}`;
@@ -2326,9 +2336,10 @@ const Row = ({
             <button
               type="button"
               aria-label={`Copy link to ${ref}`}
+              disabled={url === undefined}
               onClick={(event) => {
                 event.stopPropagation();
-                copyPrUrl(pr);
+                if (url !== undefined) copyPrUrl(url);
               }}
             >
               <Kbd variant="plain">{shortcutText("browse.copyLink")}</Kbd>
@@ -2338,9 +2349,10 @@ const Row = ({
             <button
               type="button"
               aria-label={`Open ${ref} on GitHub`}
+              disabled={url === undefined}
               onClick={(event) => {
                 event.stopPropagation();
-                openOnGithub(pr);
+                if (url !== undefined) openInBrowser(url);
               }}
             >
               <ExternalLink size={12} aria-hidden="true" />
@@ -2460,6 +2472,7 @@ export const PrBrowser = (): ReactNode => {
   // answer is) for every consumer below.
   const auth = useCachedAuth();
   const you = youOf(auth, viewer);
+  const webUrl = useWebUrl();
   const recents = useRecentPrs();
   const tabs = useUi((state) => state.tabs);
   const tabGroups = useUi((state) => state.tabGroups);
@@ -2916,7 +2929,17 @@ export const PrBrowser = (): ReactNode => {
   const rowsAt = browse.dataUpdatedAt;
 
   const trimmedSearch = searchText.trim();
+  // What the filter text is, decided before anything is debounced or sent
+  // (`classifyFinderInput`): a pasted URL never reaches GitHub's search. The debounced value
+  // is classified again, so a pasted link replaced by text is never sent.
+  const classifySearch = (text: string): FinderInput =>
+    classifyFinderInput(text, {
+      origin: auth?.webOrigin,
+      repo: scopeRepo(scope) ?? currentRepo,
+    });
+  const classifiedSearch = classifySearch(trimmedSearch);
   const debouncedSearch = useDebouncedValue(trimmedSearch, 300);
+  const sendableSearch = searchable(classifySearch(debouncedSearch)) ? debouncedSearch : "";
   // The current view's own first page has answered. Not `!isFetching`: a
   // background poll flips that, and re-enabling the text query afterwards
   // refetched it (a second GitHub call per poll). A placeholder from the
@@ -2931,8 +2954,11 @@ export const PrBrowser = (): ReactNode => {
       : cursor !== undefined;
   const scopeIncomplete = firstPageSettled && moreRowsExist;
   const remoteSearchEnabled =
-    scopeIncomplete && isRemoteSearchable(trimmedSearch) && isRemoteSearchable(debouncedSearch);
-  const remoteSearch = useBrowsePrsSearch(browseParams, debouncedSearch, remoteSearchEnabled);
+    scopeIncomplete &&
+    searchable(classifiedSearch) &&
+    isRemoteSearchable(trimmedSearch) &&
+    isRemoteSearchable(sendableSearch);
+  const remoteSearch = useBrowsePrsSearch(browseParams, sendableSearch, remoteSearchEnabled);
   const candidateRows = useMemo(() => {
     const merged =
       !remoteSearchEnabled || !remoteSearch.data?.rows.length
@@ -2957,6 +2983,7 @@ export const PrBrowser = (): ReactNode => {
 
   const textSearching =
     scopeIncomplete &&
+    searchable(classifiedSearch) &&
     isRemoteSearchable(trimmedSearch) &&
     (trimmedSearch !== debouncedSearch || remoteSearch.isFetching);
   const textRemote: RemoteSearchState | undefined =
@@ -3222,6 +3249,16 @@ export const PrBrowser = (): ReactNode => {
       return;
     }
 
+    // Enter on a URL in the filter acts on the URL before any row shortcut: an origin PR link
+    // opens that PR, another host's link opens in the browser, and held input does nothing —
+    // never the highlighted row. Typed text keeps the row shortcuts.
+    if (typingInSearch && event.key === "Enter" && isUrlInput(classifiedSearch)) {
+      event.preventDefault();
+      if (classifiedSearch.kind === "external") openInBrowser(classifiedSearch.url);
+      else if (classifiedSearch.kind === "pr") openPr(classifiedSearch.ref);
+      return;
+    }
+
     if (event.key === "Escape" && !typingInSearch && activeSelectedKeys.size > 0) {
       event.preventDefault();
       clearSelection();
@@ -3280,9 +3317,10 @@ export const PrBrowser = (): ReactNode => {
       openPr(refOf(activeRow), identityFromBrowseRow(activeRow, rowsAt), activeRow.via);
       return;
     }
-    if (!typingInSearch && matchesShortcut(event, "browse.copyLink") && activeRow) {
+    const activeUrl = activeRow ? prUrl(webUrl, activeRow) : undefined;
+    if (!typingInSearch && matchesShortcut(event, "browse.copyLink") && activeUrl !== undefined) {
       event.preventDefault();
-      copyPrUrl(activeRow);
+      copyPrUrl(activeUrl);
     }
   });
 
@@ -3882,6 +3920,11 @@ export const PrBrowser = (): ReactNode => {
           value={searchText}
           onChange={(event) => setSearchText(event.target.value)}
         />
+        {classifiedSearch.kind === "external" && (
+          <Button variant="ghost" size="sm" onClick={() => openInBrowser(classifiedSearch.url)}>
+            Open in browser
+          </Button>
+        )}
       </div>
       {textSearching ? (
         <LoadingLine

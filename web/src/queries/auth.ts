@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { useAccountRevision } from "./account.ts";
 import {
   useMutation,
@@ -7,6 +7,7 @@ import {
   type DefaultError,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { webUrl, type WebUrlBuilder } from "@purr/github-refs";
 import type {
   AuthPayload,
   GhAccountsPayload,
@@ -69,6 +70,28 @@ export const useCachedAuth = (): AuthPayload | undefined => {
  * its own. `null` outside the provider; `undefined` while nothing is cached.
  */
 export const CachedAuthContext = createContext<AuthPayload | undefined | null>(null);
+
+/**
+ * The host's web origin (`AuthPayload.webOrigin`), what links are built from and compared
+ * against: provided once at the app's root by `PrRevisionProvider` from the same cached auth
+ * answer as `CachedAuthContext` (a row adds no observer). `undefined` while unknown (never
+ * github.com); `null` outside the provider.
+ */
+export const WebOriginContext = createContext<string | undefined | null>(null);
+
+/**
+ * Builds web links on the host's origin (`WebOriginContext`): stable while the origin is, and
+ * `undefined` while it is unknown, so a caller renders text or offers no action instead of
+ * guessing a host. Reads the context only (no observer); outside the app's root (no provider)
+ * it is `undefined`.
+ */
+export const useWebUrl = (): WebUrlBuilder | undefined => {
+  const origin = useContext(WebOriginContext) ?? undefined;
+  return useMemo(
+    () => (origin === undefined ? undefined : (path: string) => webUrl(origin, path)),
+    [origin],
+  );
+};
 
 /**
  * Whether the server serves the PR as another identity than the default

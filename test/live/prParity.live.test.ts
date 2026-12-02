@@ -8,6 +8,16 @@ import { mapGhPullRequest, mapGhPullRequestStatus } from "../../src/prQueries.ts
 import { normalizePullRequest, normalizePullRequestStatus } from "../../src/github.ts";
 import { tmpDir } from "../helpers/tmp.ts";
 
+/**
+ * The fields both sides have: `gh pr view --json author` carries no `url`, which purr adds
+ * from `PR_QUERY` (a bot author's GitHub-supplied profile), so it is left out of the match.
+ */
+const overlapping = <T extends { author?: { url?: string } | null }>(pr: T): T => {
+  if (!pr.author || pr.author.url === undefined) return pr;
+  const { url: _purrOnly, ...author } = pr.author;
+  return { ...pr, author };
+};
+
 void test("pr parity live test against real GitHub", async (t) => {
   const envRefs = process.env.PURR_PARITY_REFS;
   if (!envRefs || envRefs.trim() === "") {
@@ -32,7 +42,7 @@ void test("pr parity live test against real GitHub", async (t) => {
     const mappedStatus = mapGhPullRequestStatus(rawStatus);
 
     assert.deepEqual(
-      mappedFull,
+      overlapping(mappedFull),
       ghFull,
       `mapGhPullRequest(raw) did not match gh full json for ${ref.ref}`,
     );
@@ -44,7 +54,7 @@ void test("pr parity live test against real GitHub", async (t) => {
 
     // Assert normalizer equality
     assert.deepEqual(
-      normalizePullRequest(mappedFull),
+      overlapping(normalizePullRequest(mappedFull)),
       normalizePullRequest(ghFull),
       `normalizePullRequest did not match gh normalizer for ${ref.ref}`,
     );

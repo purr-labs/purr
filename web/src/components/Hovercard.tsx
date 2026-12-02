@@ -34,6 +34,7 @@ import { createPortal } from "react-dom";
 import { css, cva, cx } from "styled-system/css";
 
 import { useUserProfile } from "../queries.ts";
+import { useWebUrl } from "../queries/auth.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { placeTooltip, VIEWPORT_MARGIN } from "../lib/useTooltip.ts";
 import { Surface } from "@/ui";
@@ -406,28 +407,34 @@ export const HoverSurface = ({
  * route, but always for the `[bot]` login, which the server resolves through
  * REST as the bot itself.
  */
-const BotHovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => (
-  <div className={hovercardHeadClass}>
-    <Avatar login={subject.login} bot size={40} className={hovercardAvatarClass} />
-    <div className={hovercardIdentityClass}>
-      <div data-hovercard-app-label="" className={hovercardAppLabelClass}>
-        GitHub App
+const BotHovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => {
+  const webUrl = useWebUrl();
+  // The URL GitHub supplied first; built on the host's origin otherwise; none while unknown.
+  const href = subject.url ?? webUrl?.(`/apps/${encodeURIComponent(subject.login)}`);
+  return (
+    <div className={hovercardHeadClass}>
+      <Avatar login={subject.login} bot size={40} className={hovercardAvatarClass} />
+      <div className={hovercardIdentityClass}>
+        <div data-hovercard-app-label="" className={hovercardAppLabelClass}>
+          GitHub App
+        </div>
+        <a
+          data-hovercard-login=""
+          className={hovercardLoginClass}
+          href={href}
+          target="_blank"
+          rel="noreferrer"
+        >
+          @{subject.login}
+        </a>
       </div>
-      <a
-        data-hovercard-login=""
-        className={hovercardLoginClass}
-        href={subject.url ?? `https://github.com/apps/${subject.login}`}
-        target="_blank"
-        rel="noreferrer"
-      >
-        @{subject.login}
-      </a>
     </div>
-  </div>
-);
+  );
+};
 
 export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => {
   const isBot = subject.kind === "bot";
+  const webUrl = useWebUrl();
   // `null` (never the bot's login) keeps `useUserProfile`'s own `enabled`
   // gate off for a confirmed bot — the hook is still CALLED (React's rules
   // require that), but its query never fires, so hovering a bot's byline or
@@ -467,7 +474,7 @@ export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode
           <a
             data-hovercard-login=""
             className={hovercardLoginClass}
-            href={`https://github.com/${data.login}`}
+            href={webUrl?.(`/${encodeURIComponent(data.login)}`)}
             target="_blank"
             rel="noreferrer"
           >

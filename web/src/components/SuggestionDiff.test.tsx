@@ -10,6 +10,7 @@ import { queryClient } from "../queryClient.ts";
 import { highlightKey, highlightSnippetKey } from "../queries/keys.ts";
 import { SuggestionBody, SuggestionDiff, suggestionRecipe } from "./SuggestionDiff.tsx";
 import {
+  clientOnOrigin,
   fixtureRef,
   makeConversationComment,
   makeReview,
@@ -92,7 +93,7 @@ describe("SuggestionDiff", () => {
     );
     // Applying a suggestion has no public API — purr never pretends it can.
     expect(screen.queryByText(/Commit suggestion/)).toBeNull();
-    const link = screen.getByRole("link", { name: "Apply on github.com" });
+    const link = screen.getByRole("link", { name: "Apply on GitHub" });
     expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/1#d_r1");
   });
 
@@ -236,6 +237,31 @@ describe("SuggestionBody", () => {
   // own profile, not the bot's `apps/claude` page. Removing the argument
   // from `SuggestionDiff.tsx`'s `ProseSegment` would fall back to the
   // well-known static list alone and wrongly produce `apps/claude` here.
+  it("builds prose mentions and references on the Enterprise origin, and renders them as text with none", () => {
+    for (const [origin, hrefs] of [
+      [
+        "https://ghe.example:8443",
+        ["https://ghe.example:8443/octocat", "https://ghe.example:8443/cli/cli/issues/9"],
+      ],
+      [undefined, []],
+    ] as const) {
+      resetUi();
+      const { unmount } = renderWithData(
+        <SuggestionBody
+          text={"cc @octocat, see cli/cli#9\n```suggestion\nz\n```"}
+          anchor={{ lines: ["y"], firstLine: 1 }}
+        />,
+        { client: clientOnOrigin(origin) },
+      );
+      const prose = document.querySelector("[data-suggestion-prose]");
+      expect(prose?.textContent).toContain("cc @octocat, see cli/cli#9");
+      expect([...(prose?.querySelectorAll("a") ?? [])].map((a) => a.getAttribute("href"))).toEqual(
+        hrefs,
+      );
+      unmount();
+    }
+  });
+
   it("resolves a prose mention using THIS PR's own participant data, not just the well-known-bots list", () => {
     resetUi();
     renderWithData(

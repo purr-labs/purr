@@ -8,7 +8,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { mentionParticipants, reviewPayload } from "../src/server.ts";
+import type { PrInfo } from "@purr/api-types";
+import { mentionParticipants, prInfo, reviewPayload } from "../src/server.ts";
+import { normalizePullRequest } from "../src/github.ts";
+import { mapGhPullRequest } from "../src/prQueries.ts";
+import { rawPr, type RawPrInput } from "./helpers/rawPrFixture.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
 import type { Session } from "../src/review.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -301,4 +305,25 @@ void test("mentionParticipants degrades to just the author when the review paylo
     kind: "failure",
     value: [{ login: "pr-author" }],
   });
+});
+
+/** The client-facing PR info of a session whose PR has `author`, as the session route sends it. */
+const prInfoWithAuthor = (author: RawPrInput["author"]): PrInfo =>
+  prInfo(
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- prInfo reads `pr` only
+    { pr: normalizePullRequest(mapGhPullRequest(rawPr({ author }))) } as unknown as Session,
+  );
+
+void test("prInfo sends the PR author's known kind: a person's false too, a bot's own URL", () => {
+  const person = prInfoWithAuthor({ login: "copilot", id: "U_copilot", name: "A person" });
+  assert.equal(person.author, "copilot");
+  assert.equal(person.authorIsBot, false);
+  assert.ok(!("authorUrl" in person));
+  const bot = prInfoWithAuthor({
+    login: "app/ci",
+    is_bot: true,
+    url: "https://ghe.example:8443/apps/acme-ci",
+  });
+  assert.equal(bot.authorIsBot, true);
+  assert.equal(bot.authorUrl, "https://ghe.example:8443/apps/acme-ci");
 });

@@ -1,0 +1,67 @@
+// What text typed or pasted into the PR finder (or the dashboard's filter) is,
+// decided before anything happens with it: a PR purr opens, a link to open in
+// the browser, input held back, or search text. Only search text is ever sent
+// to GitHub's search, so a pasted link the parser refuses never travels as a
+// query. The URL rules are the shared ones (`urlInput`, `parsePrRef`), never a
+// second copy.
+
+import type { PrRefPayload } from "@purr/api-types";
+import { parsePrRef, urlInput } from "@purr/github-refs";
+
+export type FinderInput =
+  /**
+   * A PR reference purr opens itself: a PR URL on the origin (`fromUrl`), or typed
+   * `owner/repo#N`, `#N` or `N`.
+   */
+  | { kind: "pr"; ref: PrRefPayload; fromUrl: boolean }
+  /**
+   * A well-formed http(s) link that is not a PR on the origin (another host, or a page that
+   * is not a PR): offered as Open in browser.
+   */
+  | { kind: "external"; url: string }
+  /**
+   * A URL purr cannot act on: malformed, carrying credentials, not a web scheme (`mailto:`,
+   * `javascript:`), or any URL while the origin is unknown. Neither searched nor opened.
+   */
+  | { kind: "held" }
+  /** Ordinary text (search qualifiers and `owner:branch` included): the search query. */
+  | { kind: "search" };
+
+const SEARCH: FinderInput = { kind: "search" };
+const HELD: FinderInput = { kind: "held" };
+
+/**
+ * Classifies finder text. `origin` is the host's web origin (unknown: `undefined`); `repo`
+ * is the repository a bare `#N` or `N` resolves against (the scope chip's, else the boot
+ * repository's). Qualified refs classify as `pr` even before the origin is known.
+ */
+export const classifyFinderInput = (
+  text: string,
+  { origin, repo }: { origin: string | null | undefined; repo: string | null | undefined },
+): FinderInput => {
+  const trimmed = text.trim();
+  const link = urlInput(trimmed);
+  if (link.kind === "text") {
+    const ref = parsePrRef(trimmed, { currentRepo: repo });
+    return ref ? { kind: "pr", ref, fromUrl: false } : SEARCH;
+  }
+  // A URL: never search text.
+  if (link.kind === "unusable" || !origin) return HELD;
+  const ref = parsePrRef(trimmed, { origin });
+  return ref ? { kind: "pr", ref, fromUrl: true } : { kind: "external", url: link.url.href };
+};
+
+/**
+ * Whether the text may still go to GitHub's search: anything typed that is not a URL (a
+ * typed PR reference too, as before). A URL never does: the classification exists to keep
+ * pasted links out of search queries, not to change ordinary typing.
+ */
+export const searchable = (input: FinderInput): boolean =>
+  input.kind === "search" || (input.kind === "pr" && !input.fromUrl);
+
+/**
+ * Whether the input is a URL the surface acts on itself (an origin PR link, another host's
+ * link, held input), ahead of whatever it would do with typed text.
+ */
+export const isUrlInput = (input: FinderInput): boolean =>
+  input.kind === "external" || input.kind === "held" || (input.kind === "pr" && input.fromUrl);

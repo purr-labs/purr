@@ -48,6 +48,7 @@ import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../q
 import { openLightbox } from "../store.ts";
 import { SuggestionBody, useSuggestionAnchor } from "./SuggestionDiff.tsx";
 import { matchesShortcut, withShortcut, type ShortcutId } from "../lib/shortcuts.ts";
+import { useWebUrl } from "../queries/auth.ts";
 
 type Tab = "write" | "preview";
 
@@ -308,6 +309,7 @@ export const MarkdownEditor = ({
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
+  const webUrl = useWebUrl();
   const anchor = useSuggestionAnchor();
   const [tab, setTab] = useState<Tab>("write");
   const classes = mdEditorRecipe({ editorSize, previewing: tab === "preview" });
@@ -348,9 +350,9 @@ export const MarkdownEditor = ({
   const renderedPreview = useMemo(
     () =>
       isPlainPreview
-        ? markdown(liveText, resolveMentionUrl, resolveImageUrl, repo)
+        ? markdown(liveText, resolveMentionUrl, resolveImageUrl, repo, webUrl)
         : { html: "", fences: EMPTY_FENCES },
-    [isPlainPreview, liveText, resolveMentionUrl, resolveImageUrl, repo],
+    [isPlainPreview, liveText, resolveMentionUrl, resolveImageUrl, repo, webUrl],
   );
   const previewHtml = useMemo(() => ({ __html: renderedPreview.html }), [renderedPreview.html]);
   const fenceHighlighters = useFenceHighlight(previewRef, renderedPreview.fences, previewHtml, {

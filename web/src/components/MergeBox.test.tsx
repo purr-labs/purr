@@ -23,6 +23,7 @@ import { mergeBoxView } from "../lib/mergeBox.ts";
 import { BYPASS_BUTTON, BYPASS_CHECKBOX, TARGET_CHANGED_NOTICE } from "../lib/mergeCopy.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import {
+  clientOnOrigin,
   emptyReview,
   unchangedStatus,
   fixtureRef,
@@ -1052,6 +1053,22 @@ describe("offers, bypass consent and operation notices", () => {
     );
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /merge/i })).toBeNull();
+  });
+
+  it("an empty stored PR URL does not suppress the link built on the web origin", () => {
+    const own = clientOnOrigin("https://ghe.example:8443");
+    own.setQueryData(mergeBoxKey(fixtureRef), {
+      box: null,
+      boxError: { error: "GitHub is unreachable", code: "offline" },
+      operations: [makeMergeOperation({ state: "outcome_unknown", result: undefined })],
+    });
+    renderWithData(<MergeBox />, {
+      client: own,
+      session: makeSession({ pr: { ...makeSession().pr, url: "" } }),
+    });
+    expect(screen.getByRole("link").getAttribute("href")).toBe(
+      "https://ghe.example:8443/octo/purr/pull/7",
+    );
   });
 
   it("on a queued target, checking bypass reveals the danger button and sends bypass_merge", async () => {

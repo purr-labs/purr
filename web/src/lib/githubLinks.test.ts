@@ -9,7 +9,13 @@
 
 import { describe, expect, it } from "vitest";
 
-import { parseGithubLink } from "@purr/github-refs";
+import { parseGithubLink as parseOn } from "@purr/github-refs";
+
+const GITHUB = "https://github.com";
+const ENTERPRISE = "https://ghe.example:8443";
+
+/** The cases below were written for github.com's web origin. */
+const parseGithubLink = (href: string) => parseOn(href, GITHUB);
 
 describe("parseGithubLink", () => {
   describe("pull request URLs", () => {
@@ -127,7 +133,7 @@ describe("parseGithubLink", () => {
     });
   });
 
-  describe("refuses anything that is not a github.com URL", () => {
+  describe("refuses anything that is not a URL on the origin", () => {
     it.each([
       ["a look-alike host", "https://github.com.evil.test/o/r/pull/1"],
       ["a subdomain", "https://gist.github.com/o/r/pull/1"],
@@ -142,8 +148,37 @@ describe("parseGithubLink", () => {
       expect(parseGithubLink(url)).toBeNull();
     });
 
-    it("accepts the www. host, which GitHub also serves", () => {
-      expect(parseGithubLink("https://www.github.com/o/r/pull/1")).toMatchObject({ kind: "pull" });
+    it("refuses the www. host: only the configured origin opens in purr", () => {
+      // GitHub serves github.com on www. too, but a link is this purr's host only when it is
+      // on the configured web origin (`isOnOrigin`, the one comparison rule); www. is another
+      // host spelling, so it opens in the browser, where GitHub redirects it.
+      expect(parseGithubLink("https://www.github.com/o/r/pull/1")).toBeNull();
+    });
+  });
+
+  describe("on an Enterprise origin", () => {
+    it("parses its own pull, issue and blob links", () => {
+      expect(parseOn(`${ENTERPRISE}/o/r/pull/3`, ENTERPRISE)).toMatchObject({
+        kind: "pull",
+        number: 3,
+      });
+      expect(parseOn(`${ENTERPRISE}/o/r/issues/4`, ENTERPRISE)).toMatchObject({ kind: "issue" });
+      expect(parseOn(`${ENTERPRISE}/o/r/blob/abc/f.ts#L2`, ENTERPRISE)).toMatchObject({
+        kind: "blob",
+        startLine: 2,
+      });
+    });
+
+    it("treats a github.com link as external, and an Enterprise link on github.com too", () => {
+      expect(parseOn("https://github.com/o/r/pull/3", ENTERPRISE)).toBeNull();
+      expect(parseOn(`${ENTERPRISE}/o/r/pull/3`, GITHUB)).toBeNull();
+      // Same host, another port: another origin.
+      expect(parseOn("https://ghe.example/o/r/pull/3", ENTERPRISE)).toBeNull();
+    });
+
+    it("refuses credentials and plain http on the origin's own host", () => {
+      expect(parseOn("https://u:p@ghe.example:8443/o/r/pull/3", ENTERPRISE)).toBeNull();
+      expect(parseOn("http://ghe.example:8443/o/r/pull/3", ENTERPRISE)).toBeNull();
     });
   });
 

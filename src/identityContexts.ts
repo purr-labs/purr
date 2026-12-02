@@ -1551,7 +1551,7 @@ export const createSessionBindings = (
     noteRemembered(window, acting) {
       const next = new Map<string, { ref: PrRefPayload; userId: string }>();
       for (const [key, userId] of acting) {
-        const ref = parsePrRef(key);
+        const ref = parsePrRef(key, { origin: contexts.default.account.host().web });
         if (ref !== null) next.set(refKey(ref), { ref, userId });
       }
       // An unchanged map (the 30-second resend) keeps the window's place: re-inserting it

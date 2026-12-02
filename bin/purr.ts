@@ -13,6 +13,7 @@ import * as review from "../src/review.ts";
 import { createGitHubContext } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { selectHost } from "../src/account/hostSelection.ts";
+import { urlInput } from "@purr/github-refs";
 import type { Account } from "../src/account/account.ts";
 import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../src/git.ts";
 import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
@@ -184,12 +185,18 @@ const main = async () => {
     return;
   }
 
+  // The positional is classified once, with the one URL rule (`urlInput`): a usable web URL
+  // names the host; any other link (malformed, credentials, a non-web scheme) is an error
+  // here, never a branch name or a silent github.com default. Ordinary text is a ref or branch.
+  const targetLink = target === undefined ? null : urlInput(target);
+  if (targetLink?.kind === "unusable") {
+    // Never echoed: a refused URL can carry credentials.
+    console.error("purr: the PR URL given is not usable: pass an http(s) link without credentials");
+    process.exit(1);
+  }
   const hostSelection = selectHost({
     env: process.env,
-    prUrl:
-      target && (target.startsWith("http://") || target.startsWith("https://"))
-        ? target
-        : undefined,
+    prUrl: targetLink?.kind === "web" ? target : undefined,
   });
   if ("error" in hostSelection) {
     console.error(`purr: ${terminalSafe(hostSelection.error)}`);
@@ -322,7 +329,9 @@ const main = async () => {
         if (acctState.kind === "signed-in") {
           // Signed in at startup: resolve immediately via resolveLaunchTarget.
           // If target was passed and resolution fails, it throws, aborting startup with non-zero exit!
-          initial = await resolveLaunchTarget(context.github, target);
+          initial = await resolveLaunchTarget(context.github, target, {
+            origin: context.account.host().web,
+          });
         } else {
           // Not signed in at startup (signed-out OR unverified):
           // Keep raw target as pending launch intent; do NOT attempt resolution yet.

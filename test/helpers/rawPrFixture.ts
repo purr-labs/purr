@@ -15,7 +15,7 @@ export interface RawPrInput {
   title?: string;
   body?: string;
   url?: string;
-  author?: { login: string; id?: string; name?: string; is_bot?: boolean } | null;
+  author?: { login: string; id?: string; name?: string; is_bot?: boolean; url?: string } | null;
   baseRefName?: string;
   baseTip?: string | null;
   headRefName?: string;
@@ -81,12 +81,20 @@ export const rawPr = (
     if (input.author === null) {
       pr.author = null;
     } else if (typeof input.author === "object") {
-      const a = input.author as { login?: string; id?: string; name?: string; is_bot?: boolean };
+      const a = input.author as {
+        login?: string;
+        id?: string;
+        name?: string;
+        is_bot?: boolean;
+        url?: string;
+      };
       const login = (a.login ?? "").replace(/^app\//, "");
       const isBot =
         a.is_bot === true || (typeof a.login === "string" && a.login.startsWith("app/"));
       if (isBot) {
-        pr.author = { login };
+        // GitHub always gives a Bot its `url` (`PR_QUERY` selects it); a caller may name one
+        // whose app slug differs from the login, as on Enterprise.
+        pr.author = { login, url: a.url ?? `https://github.com/apps/${login}` };
       } else {
         pr.author = {
           login,

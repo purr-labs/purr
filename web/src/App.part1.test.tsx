@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type {
+  AuthPayload,
   BootPayload,
   NotesPayload,
   MergeBoxPayload,
@@ -14,6 +15,7 @@ import { openInSplit, openPr } from "./actions.ts";
 import {
   emptyReview,
   fixtureRef,
+  makeAuth,
   makeFile,
   makeMergeBox,
   makeRangeView,
@@ -28,6 +30,7 @@ import { resetDismissStackForTests } from "./lib/dismissStack.ts";
 import { parseHash } from "./lib/hash.ts";
 import { resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
 import {
+  authKey,
   bootKey,
   connectivityKey,
   notesKey,
@@ -82,10 +85,13 @@ const renderApp = (
   /** Seeds `GET .../merge` for the fixture PR — omit and the merge box (the
    * Conversation pane's sticky footer) renders nothing, unaffected. */
   mergeBox?: MergeBoxPayload,
+  /** A cached auth answer (its web origin decides which pasted URLs are PRs here). */
+  auth?: AuthPayload,
 ): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
+  if (auth) client.setQueryData(authKey(), auth);
   client.setQueryData(bootKey(), {
     currentRepo: null,
     viewer: null,
@@ -177,7 +183,8 @@ describe("non-blocking open", () => {
     const fetchMock = vi.fn(() => new Promise(() => {}));
     vi.stubGlobal("fetch", fetchMock);
     try {
-      renderApp({ initialPr: null });
+      // Signed in on github.com: a pasted URL on that origin is a PR reference.
+      renderApp({ initialPr: null }, emptyReview, undefined, makeAuth());
       await waitFor(() => expect(onLanding()).toBeDefined());
       // The finder is a modal now — open it (⌘K), then paste a PR URL and
       // let Enter take the Open row. Named, not the bare role query: the

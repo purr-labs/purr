@@ -307,7 +307,7 @@ void test("pullRequestFor leaves every array field alone when gh's response is f
  * `gh pr view --json author`'s OWN convention for a bot author: `login`
  * comes back prefixed `app/<login>` (verified live: a Dependabot-authored
  * PR gives `{"is_bot":true,"login":"app/dependabot"}`) — `normalizeGhAuthor`
- * (src/github.ts) strips it and synthesizes an `apps/<slug>` url, so a
+ * (src/github.ts) strips it and keeps GitHub's own `url` (`PR_QUERY` selects it), so a
  * bot-authored PR's byline never shows the raw `app/dependabot` form, and
  * `mentionParticipants`'s author entry gets the same real `kind`/`url` a
  * bot commenter/reviewer already does.
@@ -319,14 +319,25 @@ const fullPrJsonWithAuthor = (author: unknown): string => {
   return JSON.stringify(raw);
 };
 
-void test("pullRequestFor strips the app/ prefix from a bot author's login and synthesizes its apps/<slug> url", async (t) => {
-  const gh = fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: true, login: "app/dependabot" }));
+void test("pullRequestFor strips the app/ prefix from a bot author's login and keeps exactly the url GitHub supplied", async (t) => {
+  // An Enterprise app whose slug differs from its display login: the URL is GitHub's, never
+  // rebuilt from the login.
+  const json = fullPrJsonWithAuthor({
+    is_bot: true,
+    login: "app/ci",
+    url: "https://ghe.example:8443/apps/acme-ci",
+  });
+  const gh = fakeGhPrView(t, json);
   const pr = await gh.github.pullRequestFor("o/r", 1);
   assert.deepEqual(pr.author, {
     is_bot: true,
-    login: "dependabot",
-    url: "https://github.com/apps/dependabot",
+    login: "ci",
+    url: "https://ghe.example:8443/apps/acme-ci",
   });
+  // Again after a refresh: the same answer, the same URL.
+  gh.respondWhen("PurrPullRequest", rawPrResponse(json));
+  const again = await gh.github.pullRequestFor("o/r", 1);
+  assert.equal(again.author?.url, "https://ghe.example:8443/apps/acme-ci");
 });
 
 void test("pullRequestFor leaves a human author untouched (no prefix, no synthesized url)", async (t) => {

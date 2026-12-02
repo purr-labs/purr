@@ -64,7 +64,8 @@ import {
   highlightSnippetQuery,
   type CachedHighlightSnippet,
 } from "../queries/highlightSnippets.ts";
-import { useBoot, useCommentLinkContext, useConsumerSession } from "../queries.ts";
+import { useCommentLinkContext, useConsumerSession } from "../queries.ts";
+import { useWebUrl } from "../queries/auth.ts";
 import type { DraftPlacements, PlacedLineDraft } from "../lib/drafts.ts";
 import { inSelection } from "../lib/lineSelection.ts";
 import { focusOn, lineDraftKey, useUi, type RenderedDiffViewMode } from "../store.ts";
@@ -1918,20 +1919,18 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   const view = useUi((state) => state.view);
   const theme = useTheme((state) => state.effective);
   const session = useConsumerSession();
-  const boot = useBoot(false).data;
+  const webUrl = useWebUrl();
   const owner = surface.kind === "commit" ? surface.owner : (pr?.owner ?? "");
   const repo = surface.kind === "commit" ? surface.repo : (pr?.repo ?? "");
   const prNumber = surface.kind === "commit" ? 0 : (pr?.number ?? 0);
 
+  // The PR's own URL (GitHub supplied it), else built on the host's web origin; null while
+  // neither is known, and file links then carry no `href`.
   const repoBaseUrl = useMemo(() => {
     const fromPrUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "");
     if (fromPrUrl) return fromPrUrl;
-    const host =
-      (pr && "host" in pr && typeof pr.host === "string" ? pr.host : undefined) ??
-      boot?.host ??
-      "github.com";
-    return `https://${host}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  }, [session?.pr.url, pr, boot?.host, owner, repo]);
+    return webUrl?.(`/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`) ?? null;
+  }, [session?.pr.url, webUrl, owner, repo]);
 
   const hasBefore = file.status !== "added" && Boolean(file.oldPath);
   const hasAfter = file.status !== "removed" && Boolean(file.path);
@@ -1983,8 +1982,10 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
           ? `${prApiPath({ owner, repo, number: prNumber })}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
           : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
-      resolveLinkUrl: (p: string, hash: string): string =>
-        `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
+      resolveLinkUrl: (p: string, hash: string): string | null =>
+        repoBaseUrl === null
+          ? null
+          : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
     };
   }, [file.oldPath, revs.left, owner, repo, prNumber, repoBaseUrl]);
 
@@ -2001,8 +2002,10 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
           ? `${prApiPath({ owner, repo, number: prNumber })}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
           : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
-      resolveLinkUrl: (p: string, hash: string): string =>
-        `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
+      resolveLinkUrl: (p: string, hash: string): string | null =>
+        repoBaseUrl === null
+          ? null
+          : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
     };
   }, [file.path, revs.right, owner, repo, prNumber, repoBaseUrl]);
 

@@ -92,40 +92,83 @@ function adopt(session: Session, ledger: Ledger): Session {
 
 /* ---------------------------------------------------------- PR ref parsing */
 
-void test("parsePrRef reads owner/repo#N, URLs, and bare numbers", () => {
+const GITHUB = { origin: "https://github.com" };
+
+void test("parsePrRef reads owner/repo#N, URLs on the origin, and bare numbers", () => {
   assert.deepEqual(parsePrRef("faux-org/demo#7"), { owner: "faux-org", repo: "demo", number: 7 });
-  assert.deepEqual(parsePrRef("https://github.com/faux-org/demo/pull/7"), {
+  assert.deepEqual(parsePrRef("https://github.com/faux-org/demo/pull/7", GITHUB), {
     owner: "faux-org",
     repo: "demo",
     number: 7,
   });
-  assert.deepEqual(parsePrRef("https://github.com/o/r/pull/12/files#diff-x"), {
+  assert.deepEqual(parsePrRef("https://github.com/o/r/pull/12/files#diff-x", GITHUB), {
     owner: "o",
     repo: "r",
     number: 12,
   });
-  assert.deepEqual(parsePrRef(" 42 ", "faux-org/demo"), {
+  assert.deepEqual(parsePrRef(" 42 ", { currentRepo: "faux-org/demo" }), {
     owner: "faux-org",
     repo: "demo",
     number: 42,
   });
-  assert.deepEqual(parsePrRef("#42", "o/r"), { owner: "o", repo: "r", number: 42 });
+  assert.deepEqual(parsePrRef("#42", { currentRepo: "o/r" }), {
+    owner: "o",
+    repo: "r",
+    number: 42,
+  });
+});
+
+void test("parsePrRef reads a URL only on the configured web origin", () => {
+  const enterprise = { origin: "https://ghe.example:8443" };
+  assert.deepEqual(parsePrRef("https://ghe.example:8443/o/r/pull/1", enterprise), {
+    owner: "o",
+    repo: "r",
+    number: 1,
+  });
+  assert.deepEqual(
+    parsePrRef("https://ghe.example/o/r/pull/1", { origin: "https://ghe.example:443" }),
+    {
+      owner: "o",
+      repo: "r",
+      number: 1,
+    },
+  );
+  for (const url of [
+    "https://github.com/o/r/pull/1",
+    "https://ghe.example/o/r/pull/1",
+    "https://user:pw@ghe.example:8443/o/r/pull/1",
+    "http://ghe.example:8443/o/r/pull/1",
+    "ftp://ghe.example:8443/o/r/pull/1",
+  ]) {
+    assert.equal(parsePrRef(url, enterprise), null, url);
+  }
+  // github.com's own aliases are other hosts now: `www.` and plain http are not this origin.
+  assert.equal(parsePrRef("https://www.github.com/o/r/pull/1", GITHUB), null);
+  assert.equal(parsePrRef("http://github.com/o/r/pull/1", GITHUB), null);
+  // No origin known: no URL is a reference.
+  assert.equal(parsePrRef("https://github.com/o/r/pull/1"), null);
+  // Refs and numbers do not depend on the origin.
+  assert.deepEqual(parsePrRef("o/r#3", enterprise), { owner: "o", repo: "r", number: 3 });
 });
 
 void test("parsePrRef rejects what it cannot resolve", () => {
   assert.equal(parsePrRef("42"), null, "a bare number needs a current repo");
-  assert.equal(parsePrRef("42", null), null);
+  assert.equal(parsePrRef("42", { currentRepo: null }), null);
   assert.equal(parsePrRef("not a pr"), null);
   assert.equal(parsePrRef("owner/repo"), null, "a repo without a number is not a PR");
-  assert.equal(parsePrRef("https://github.com/o/r/issues/3"), null);
+  assert.equal(parsePrRef("https://github.com/o/r/issues/3", GITHUB), null);
 });
 
 void test("parsePrRef rejects traversal and flag-looking segments", () => {
   assert.equal(parsePrRef("../..#1"), null, "dot-dot must never reach the cache path join");
   assert.equal(parsePrRef("./.#1"), null);
   assert.equal(parsePrRef("-x/-y#1"), null, "leading dashes must never reach gh argv");
-  assert.equal(parsePrRef("https://github.com/-x/r/pull/1"), null);
-  assert.equal(parsePrRef("1", "../.."), null, "a hostile currentRepo is rejected too");
+  assert.equal(parsePrRef("https://github.com/-x/r/pull/1", GITHUB), null);
+  assert.equal(
+    parsePrRef("1", { currentRepo: "../.." }),
+    null,
+    "a hostile currentRepo is rejected too",
+  );
 });
 
 void test("refKey canonicalizes to owner/repo#number", () => {
@@ -134,12 +177,12 @@ void test("refKey canonicalizes to owner/repo#number", () => {
 
 void test("refs canonicalize case: GitHub names are case-insensitive", () => {
   assert.deepEqual(parsePrRef("Faux-Org/Demo#1"), { owner: "faux-org", repo: "demo", number: 1 });
-  assert.deepEqual(parsePrRef("https://github.com/Faux-Org/Demo/pull/2"), {
+  assert.deepEqual(parsePrRef("https://github.com/Faux-Org/Demo/pull/2", GITHUB), {
     owner: "faux-org",
     repo: "demo",
     number: 2,
   });
-  assert.deepEqual(parsePrRef("3", "Faux-Org/Demo"), {
+  assert.deepEqual(parsePrRef("3", { currentRepo: "Faux-Org/Demo" }), {
     owner: "faux-org",
     repo: "demo",
     number: 3,

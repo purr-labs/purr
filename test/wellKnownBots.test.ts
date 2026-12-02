@@ -9,7 +9,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 
-import { loadWellKnownBots, WELL_KNOWN_BOTS } from "../src/wellKnownBots.ts";
+import { loadWellKnownBots, wellKnownBots } from "../src/wellKnownBots.ts";
+
+const GITHUB = "https://github.com";
+const WELL_KNOWN_BOTS = wellKnownBots(GITHUB);
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -33,7 +36,7 @@ const isolateState = (t: TestContext): string => {
 
 void test('returns the built-in list, every entry kind: "bot", unconfirmed, with an apps/<slug> url, when there is no extras file', (t) => {
   isolateState(t);
-  const bots = loadWellKnownBots();
+  const bots = loadWellKnownBots(GITHUB);
   assert.deepEqual(bots, WELL_KNOWN_BOTS);
   assert.ok(bots.length > 0);
   for (const bot of bots) {
@@ -56,7 +59,7 @@ void test('returns the built-in list, every entry kind: "bot", unconfirmed, with
 void test("adds extra logins from <stateDir>/mentionable-bots.txt, one per line, with a best-effort apps/<slug> url, also unconfirmed", (t) => {
   const dir = isolateState(t);
   writeFileSync(join(dir, "mentionable-bots.txt"), "org-lint-bot\nsecond-bot\n");
-  const bots = loadWellKnownBots();
+  const bots = loadWellKnownBots(GITHUB);
   const logins = bots.map((bot) => bot.login);
   assert.ok(logins.includes("org-lint-bot"));
   assert.ok(logins.includes("second-bot"));
@@ -80,7 +83,7 @@ void test("adds extra logins from <stateDir>/mentionable-bots.txt, one per line,
 void test("accepts an extras-file login carrying GitHub's own trailing [bot] suffix", (t) => {
   const dir = isolateState(t);
   writeFileSync(join(dir, "mentionable-bots.txt"), "custom-app[bot]\n");
-  const bots = loadWellKnownBots();
+  const bots = loadWellKnownBots(GITHUB);
   const logins = bots.map((bot) => bot.login);
   assert.ok(logins.includes("custom-app[bot]"));
   assert.equal(bots.length, WELL_KNOWN_BOTS.length + 1);
@@ -92,7 +95,7 @@ void test("ignores blank lines and #-comment lines in the extras file", (t) => {
     join(dir, "mentionable-bots.txt"),
     "# extra bots for this repo\n\nreal-bot\n  \n# another comment\n",
   );
-  const bots = loadWellKnownBots();
+  const bots = loadWellKnownBots(GITHUB);
   assert.deepEqual(bots.slice(WELL_KNOWN_BOTS.length), [
     { login: "real-bot", kind: "bot", url: "https://github.com/apps/real-bot", unconfirmed: true },
   ]);
@@ -108,7 +111,7 @@ void test("rejects an invalid-charset line and a line past the cap, logging and 
     console.error = previousError;
   });
   writeFileSync(join(dir, "mentionable-bots.txt"), `not a valid login!\nspaced out\n${tooMany}\n`);
-  const bots = loadWellKnownBots();
+  const bots = loadWellKnownBots(GITHUB);
   const extras = bots.slice(WELL_KNOWN_BOTS.length);
   // 70 candidate lines, capped at MAX_EXTRA_BOTS (64) — the two invalid
   // lines never counted against the cap at all, they're just gone.
@@ -120,11 +123,25 @@ void test("rejects an invalid-charset line and a line past the cap, logging and 
 void test("an extras-file login that duplicates a built-in is a no-op, not a second row", (t) => {
   const dir = isolateState(t);
   writeFileSync(join(dir, "mentionable-bots.txt"), "Copilot\ncopilot\nCLAUDE\n");
-  const bots = loadWellKnownBots();
+  const bots = loadWellKnownBots(GITHUB);
   assert.equal(bots.length, WELL_KNOWN_BOTS.length, "no new entries — both are already built in");
 });
 
 void test("a missing extras file degrades to the built-in list alone, no throw", (t) => {
   isolateState(t); // fresh empty dir — mentionable-bots.txt never created
-  assert.deepEqual(loadWellKnownBots(), WELL_KNOWN_BOTS);
+  assert.deepEqual(loadWellKnownBots(GITHUB), WELL_KNOWN_BOTS);
+});
+
+void test("builds every app page, built-in and extra, on the configured host's web origin", (t) => {
+  const dir = isolateState(t);
+  writeFileSync(join(dir, "mentionable-bots.txt"), "org-lint-bot\n");
+  const bots = loadWellKnownBots("https://ghe.example:8443");
+  assert.ok(bots.length > 1);
+  for (const bot of bots) {
+    assert.equal(bot.url, `https://ghe.example:8443/apps/${bot.login}`);
+  }
+  // The host profile's `web` as spelled is made canonical first.
+  for (const bot of loadWellKnownBots("https://GHE.example:443")) {
+    assert.equal(bot.url, `https://ghe.example/apps/${bot.login}`);
+  }
 });

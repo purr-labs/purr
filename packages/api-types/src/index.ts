@@ -801,9 +801,9 @@ export interface PrInfo {
   body: string;
   url: string;
   author?: string;
-  /** True when `gh pr view --json author`'s `is_bot` says the PR's author is a GitHub App (e.g. a Dependabot-opened PR) — see `ReviewCommentPayload.authorIsBot`'s own doc for why this can never be guessed from the login string. */
+  /** Whether the PR's author is a GitHub App (e.g. a Dependabot-opened PR) or a person, from GitHub's own actor type — see `ReviewCommentPayload.authorIsBot`'s own doc for why this can never be guessed from the login string. Absent while unknown. */
   authorIsBot?: boolean;
-  /** The bot author's real profile — only meaningful (and only ever set) alongside `authorIsBot`. */
+  /** The bot author's real profile — only meaningful (and only ever set) alongside `authorIsBot: true`. */
   authorUrl?: string;
   baseRefName: string;
   headRefName: string;
@@ -2657,7 +2657,17 @@ export interface AuthPayload {
   warning?: string;
   keychainRetry?: true;
   source: "gh" | "app" | "token" | null;
+  /**
+   * The configured host as spelled (`ghe.example:443` stays as is): what storage, the keychain,
+   * accounts and the asset proxy key on. Never a link's origin: see `webOrigin`.
+   */
   host: string;
+  /**
+   * The host's web origin, canonical (`canonicalWebOrigin`: `https://ghe.example:8443`, a `:443`
+   * dropped): what links are built from and compared against, for navigation only. Null only
+   * when the configured host has no valid web origin.
+   */
+  webOrigin: string | null;
   login: string | null;
   credentialStorage: "keychain" | "file" | null;
   device: DeviceAuthPayload | null;

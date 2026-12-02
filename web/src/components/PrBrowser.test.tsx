@@ -35,6 +35,7 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { activityQuery } from "../queries/activity.ts";
+import { WebOriginContext } from "../queries/auth.ts";
 import { authKey } from "../queries/keys.ts";
 import { sortRows } from "../lib/prSort.ts";
 import { dismissToast, useUi } from "../store.ts";
@@ -112,6 +113,12 @@ const stubBrowseFetch = (answerFor: (filter: string) => BrowsePayload): { calls:
   return { calls };
 };
 
+/** The dashboard's filter box. */
+const filterBox = (): HTMLElement => screen.getByLabelText("Filter visible pull requests");
+
+/** The browse requests that carry search text. */
+const searchTextCalls = (calls: string[]): string[] => calls.filter((url) => url.includes("q="));
+
 const renderBrowser = (
   viewer: string | null = "octo",
 ): { client: QueryClient; container: HTMLElement } => {
@@ -125,7 +132,10 @@ const renderBrowser = (
   const { container } = render(
     <QueryClientProvider client={client}>
       <OpenTabRevisionsProvider>
-        <PrBrowser />
+        {/* The app root's web origin, from the auth answer seeded above (none: unknown). */}
+        <WebOriginContext.Provider value={viewer !== null ? "https://github.com" : undefined}>
+          <PrBrowser />
+        </WebOriginContext.Provider>
       </OpenTabRevisionsProvider>
     </QueryClientProvider>,
   );
@@ -200,6 +210,64 @@ describe("PrBrowser", () => {
     expect(document.activeElement).toBe(browser);
     fireEvent.keyDown(document.activeElement!, { key: "Enter" });
     expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 });
+  });
+
+  it("copies and opens the row's link on the Enterprise origin, by button and by shortcut", async () => {
+    stubBrowseFetch(() => okPayload([row()]));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(recentPrsKey(), { prs: [] });
+    client.setQueryData(
+      authKey(),
+      makeAuth({ login: "octo", host: "ghe.example:8443", webOrigin: "https://ghe.example:8443" }),
+    );
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <WebOriginContext.Provider value="https://ghe.example:8443">
+          <PrBrowser />
+        </WebOriginContext.Provider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const url = "https://ghe.example:8443/octo/purr/pull/1";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const openSpy = vi.fn();
+    vi.stubGlobal("open", openSpy);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Copy link to octo/purr#1" }));
+      fireEvent.keyDown(container.querySelector("[data-pr-browser]")!, { key: "y" });
+      expect(writeText.mock.calls).toEqual([[url], [url]]);
+      fireEvent.click(screen.getByRole("button", { name: "Open octo/purr#1 on GitHub" }));
+      expect(openSpy).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("offers no Open or Copy link while the web origin is unknown, by button or shortcut", async () => {
+    stubBrowseFetch(() => okPayload([row()]));
+    const { container } = renderBrowser(null);
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const openSpy = vi.fn();
+    vi.stubGlobal("open", openSpy);
+    try {
+      const copy = screen.getByRole("button", { name: "Copy link to octo/purr#1" });
+      const open = screen.getByRole("button", { name: "Open octo/purr#1 on GitHub" });
+      expect(copy).toHaveProperty("disabled", true);
+      expect(open).toHaveProperty("disabled", true);
+      fireEvent.click(copy);
+      fireEvent.click(open);
+      fireEvent.keyDown(container.querySelector("[data-pr-browser]")!, { key: "y" });
+      expect(writeText).not.toHaveBeenCalled();
+      expect(openSpy).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("claims focus on mount without scrolling the page to the table", async () => {
@@ -1927,6 +1995,160 @@ describe("PrBrowser author filter and remote typed search", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(calls.filter((u) => !u.includes("q=")).length).toBeGreaterThan(pagesBefore);
     expect(textCalls()).toBe(1);
+  });
+
+  describe("pasted links in the filter (an incomplete page, where remote search would run)", () => {
+    const incomplete = () =>
+      stubBrowseFetch(() => okPayload([row({ number: 1, title: "Fix the bug" })], 250));
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("offers another host's link in the browser, sends no request with it, and Enter never opens the highlighted row", async () => {
+      const { calls } = incomplete();
+      const openSpy = vi.fn();
+      vi.stubGlobal("open", openSpy);
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), { target: { value: "https://evil.example/o/r/pull/1" } });
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(searchTextCalls(calls)).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+      fireEvent.keyDown(filterBox(), { key: "Enter" });
+      expect(openSpy.mock.calls).toEqual([
+        ["https://evil.example/o/r/pull/1", "_blank", "noopener,noreferrer"],
+        ["https://evil.example/o/r/pull/1", "_blank", "noopener,noreferrer"],
+      ]);
+      expect(useUi.getState().pr).toBeNull();
+    });
+
+    it("does nothing on Enter for held input, and sends none of it", async () => {
+      const { calls } = incomplete();
+      const openSpy = vi.fn();
+      vi.stubGlobal("open", openSpy);
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), {
+        target: { value: "https://user:secret@github.com/octo/purr/pull/1" },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      fireEvent.keyDown(filterBox(), { key: "Enter" });
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(useUi.getState().pr).toBeNull();
+      expect(searchTextCalls(calls)).toEqual([]);
+      expect(screen.queryByRole("button", { name: "Open in browser" })).toBeNull();
+    });
+
+    it("never sends input carrying a link among other words, and Enter does nothing", async () => {
+      for (const value of [
+        "https://u:secret@host.test/private report",
+        "see https://u:secret@host.test/private report",
+        "<https://files.example/report?signature=secret>",
+        "[Report](https://files.example/report?signature=secret)",
+        "**https://files.example/report?signature=secret**",
+        "“https://files.example/report?signature=secret”",
+        "//cdn.example.test/report?signature=secret",
+        "+https://files.example/report?signature=secret",
+      ]) {
+        const { calls } = incomplete();
+        const openSpy = vi.fn();
+        vi.stubGlobal("open", openSpy);
+        renderBrowser();
+        await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+        fireEvent.change(filterBox(), { target: { value } });
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        fireEvent.keyDown(filterBox(), { key: "Enter" });
+        expect(openSpy, value).not.toHaveBeenCalled();
+        expect(useUi.getState().pr, value).toBeNull();
+        expect(
+          calls.some((url) => url.includes("secret")),
+          value,
+        ).toBe(false);
+        cleanup();
+      }
+    });
+
+    it("searches text with colons that is not a link", async () => {
+      const { calls } = incomplete();
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), { target: { value: "std::vector" } });
+      await waitFor(() =>
+        expect(searchTextCalls(calls).some((url) => url.includes("q=std%3A%3Avector"))).toBe(true),
+      );
+    });
+
+    it("sends no URL while the origin is unknown", async () => {
+      const { calls } = incomplete();
+      renderBrowser(null);
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), { target: { value: "https://github.com/octo/purr/pull/1" } });
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(searchTextCalls(calls)).toEqual([]);
+    });
+
+    it("never sends a pasted URL that had settled, while text replacing it is still debouncing", async () => {
+      const { calls } = incomplete();
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), { target: { value: "https://evil.example/o/r/pull/1" } });
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      fireEvent.change(filterBox(), { target: { value: "cache" } });
+      await waitFor(() => expect(searchTextCalls(calls).length).toBeGreaterThan(0));
+      expect(calls.some((url) => url.includes("evil"))).toBe(false);
+    });
+
+    it("shows no search in progress while a pasted link is in the box", async () => {
+      const { calls } = incomplete();
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), { target: { value: "cache" } });
+      await waitFor(() => expect(searchTextCalls(calls).length).toBeGreaterThan(0));
+      fireEvent.change(filterBox(), { target: { value: "https://evil.example/o/r/pull/1" } });
+      expect(screen.queryByText("Searching GitHub…")).toBeNull();
+      expect(screen.getByRole("button", { name: "Open in browser" })).toBeDefined();
+    });
+
+    it("sends only the text that replaced a pasted URL", async () => {
+      const { calls } = incomplete();
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), { target: { value: "https://evil.example/o/r/pull/1" } });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      fireEvent.change(filterBox(), { target: { value: "cache" } });
+      await waitFor(() => expect(searchTextCalls(calls).length).toBeGreaterThan(0));
+      expect(searchTextCalls(calls).every((url) => url.includes("q=cache"))).toBe(true);
+      expect(calls.some((url) => url.includes("evil"))).toBe(false);
+    });
+
+    it("typed text, a typed PR reference included, keeps Enter on the highlighted row and still searches", async () => {
+      const { calls } = incomplete();
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), { target: { value: "octo/purr#1" } });
+      await waitFor(() =>
+        expect(searchTextCalls(calls).some((url) => url.includes("q=octo%2Fpurr%231"))).toBe(true),
+      );
+      // A typed reference to another PR is not opened from the filter: Enter belongs to the rows
+      // (none match it here), as before.
+      fireEvent.change(filterBox(), { target: { value: "a/b#2" } });
+      fireEvent.keyDown(filterBox(), { key: "Enter" });
+      expect(useUi.getState().pr).toBeNull();
+      // Typed text keeps Enter on the highlighted row, as before.
+      fireEvent.change(filterBox(), { target: { value: "fix" } });
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.keyDown(filterBox(), { key: "Enter" });
+      await waitFor(() =>
+        expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 }),
+      );
+    });
+
+    it("opens a PR URL on the origin from the filter's Enter", async () => {
+      incomplete();
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+      fireEvent.change(filterBox(), { target: { value: "https://github.com/a/b/pull/9" } });
+      fireEvent.keyDown(filterBox(), { key: "Enter" });
+      expect(useUi.getState().pr).toEqual({ owner: "a", repo: "b", number: 9 });
+    });
   });
 
   it("sends no remote text search when the scope is fully loaded (rows.length >= total)", async () => {

@@ -64,7 +64,8 @@ import {
 } from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
-import { parsePrText } from "../lib/prRef.ts";
+import { classifyFinderInput, searchable, type FinderInput } from "../lib/finderInput.ts";
+import { openInBrowser } from "../lib/openInBrowser.ts";
 import { identityFromSearchHit } from "../lib/tabIdentity.ts";
 import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
@@ -696,8 +697,26 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const client = useQueryClient();
   const currentScopeParam = scopeParam(scope);
   const trimmedQuery = query.trim();
+  // What the text is decides what happens with it (`classifyFinderInput`): a pasted URL
+  // never reaches GitHub's search; typed text (a typed PR reference too) searches as before. A bare `#42` resolves against the CHIP's repo when there is one
+  // (the chip is the more specific statement of intent), falling back to gh's resolved base
+  // repo; a full `owner/repo#N` or URL ignores the chip — it is explicit. A pasted URL opens
+  // here only when it is on the host's web origin (the auth answer observed above).
+  const bareNumberRepo = scopeRepo(scope) ?? currentRepo;
+  const webOrigin = auth.data?.webOrigin;
+  const classify = (text: string): FinderInput =>
+    classifyFinderInput(text, { origin: webOrigin, repo: bareNumberRepo });
+  const classified = useMemo(
+    () =>
+      isCommandMode
+        ? null
+        : classifyFinderInput(query, { origin: webOrigin, repo: bareNumberRepo }),
+    [isCommandMode, query, webOrigin, bareNumberRepo],
+  );
   const debouncedQuery = useDebouncedValue(isCommandMode ? "" : trimmedQuery, SEARCH_DEBOUNCE_MS);
-  const search = usePrSearch(isCommandMode ? "" : debouncedQuery, currentScopeParam, {
+  // The debounced value is classified again: what is sent is what was typed AND is search text.
+  const searchQuery = searchable(classify(debouncedQuery)) ? debouncedQuery : "";
+  const search = usePrSearch(isCommandMode ? "" : searchQuery, currentScopeParam, {
     passive: isCommandMode,
   });
   // The scope's blank-query answer (fetched on every open) says whether the
@@ -731,18 +750,19 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       .finally(() => setOpening(false));
   };
 
-  // A parseable PR ref (a pasted URL, owner/repo#N, a bare number) renders an
-  // immediate top row — no search round-trip; the same parse the server's own
-  // Enter path uses. A bare `#42` resolves against the CHIP's repo when there
-  // is one (the chip is the more specific statement of intent), falling back to
-  // gh's resolved base repo. A full `owner/repo#N` or URL ignores the chip —
-  // it is explicit.
-  const bareNumberRepo = scopeRepo(scope) ?? currentRepo;
-  const pasted = useMemo(
-    () => (isCommandMode ? null : parsePrText(query, bareNumberRepo)),
-    [isCommandMode, query, bareNumberRepo],
-  );
+  // A PR reference renders an immediate top row — no search round-trip; the same parse the
+  // server's own Enter path uses. A link on another host renders "Open in browser" instead.
+  const pasted = classified?.kind === "pr" ? classified.ref : null;
+  const externalUrl = classified?.kind === "external" ? classified.url : null;
   const pastedRow = useMemo((): ActionRow | null => {
+    if (externalUrl !== null) {
+      return {
+        key: `open-external:${externalUrl}`,
+        label: "Open in browser",
+        run: () => openInBrowser(externalUrl),
+        kind: "ref",
+      };
+    }
     if (!pasted) return null;
     const { owner, repo, number } = pasted;
     return {
@@ -751,7 +771,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       run: () => openPr(pasted),
       kind: "ref",
     };
-  }, [pasted]);
+  }, [pasted, externalUrl]);
 
   // Clearing the input drops the remote tier INSTANTLY, without waiting out the
   // debounce: `keepPreviousData` would otherwise keep the last query's hits (and
@@ -1000,6 +1020,8 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         return;
       }
       if (opening) return;
+      // Held input (a URL purr cannot act on) does nothing: never a search, never an open.
+      if (classified?.kind === "held") return;
       const action = actionRows[activeIndex];
       if (action) {
         action.run();
@@ -1007,12 +1029,14 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       }
       const selected = results[activeIndex - resultOffset];
       if (selected) open(selected);
-      else if (query.trim()) openFreeText(query.trim());
+      else if (query.trim() && classified?.kind !== "external") openFreeText(query.trim());
     }
   };
 
   const searching =
     !isCommandMode &&
+    classified !== null &&
+    searchable(classified) &&
     isRemoteSearchable(trimmedQuery) &&
     !scopeComplete &&
     (trimmedQuery !== debouncedQuery || search.isFetching);

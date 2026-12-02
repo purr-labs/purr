@@ -25,13 +25,13 @@ import { RowRevsContext } from "../lib/rowRevs.ts";
 import { leftCommitOf, parseScope, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import {
-  useBoot,
   useHistory,
   useLineHistory,
   useRepoHistory,
   useSession,
   type LineHistoryResult,
 } from "../queries.ts";
+import { useWebUrl } from "../queries/auth.ts";
 import {
   displayItems,
   endingText,
@@ -484,14 +484,17 @@ const SHALLOW_LINE_TOOLTIP = "This line's true commit is this one or older — n
 
 const encodeRepoPath = (path: string): string => path.split("/").map(encodeURIComponent).join("/");
 
-const useRepoWebBase = (repo: string): string => {
+/**
+ * The repository's page: the PR's own URL (GitHub supplied it) when it is this repository's,
+ * else built on the host's web origin; `undefined` while neither is known.
+ */
+const useRepoWebBase = (repo: string): string | undefined => {
   const session = useSession().data;
-  const boot = useBoot(false).data;
+  const webUrl = useWebUrl();
   if (session?.pr?.url && session.repo === repo) {
     return session.pr.url.replace(/\/pull\/\d+.*$/, "");
   }
-  const host = boot?.host ?? "github.com";
-  return `https://${host}/${repo}`;
+  return webUrl?.(`/${repo}`);
 };
 
 /**
@@ -565,17 +568,19 @@ const CommitRef = ({
           {label ?? short}
         </button>
       </Tooltip>
-      <Tooltip content="Open commit on GitHub">
-        <a
-          className={blameCommitExtClass}
-          href={`${webBase}/commit/${encodeURIComponent(oid)}`}
-          target="_blank"
-          rel="noreferrer"
-          aria-label={`Open ${short} on GitHub`}
-        >
-          <ExternalLink size={11} aria-hidden="true" />
-        </a>
-      </Tooltip>
+      {webBase !== undefined && (
+        <Tooltip content="Open commit on GitHub">
+          <a
+            className={blameCommitExtClass}
+            href={`${webBase}/commit/${encodeURIComponent(oid)}`}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open ${short} on GitHub`}
+          >
+            <ExternalLink size={11} aria-hidden="true" />
+          </a>
+        </Tooltip>
+      )}
     </span>
   );
 };
@@ -1191,7 +1196,7 @@ export const HistorySection = ({
       {query.data?.history === "shallow" && (
         <div className={blameHistoryShallowClass}>Older history not downloaded yet</div>
       )}
-      {query.data?.truncated && (
+      {query.data?.truncated && webBase !== undefined && (
         <a
           className={blameHistoryMoreClass}
           href={`${webBase}/commits/${encodeURIComponent(query.data.commits[0]?.oid ?? "HEAD")}/${encodeRepoPath(path)}`}

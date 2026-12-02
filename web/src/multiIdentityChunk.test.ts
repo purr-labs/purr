@@ -268,6 +268,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
       reason: null,
       source: "gh",
       host: "github.com",
+      webOrigin: "https://github.com",
       login: "octocat",
       credentialStorage: null,
       device: null,

@@ -1,3 +1,4 @@
+import { webUrl } from "@purr/github-refs";
 import { escapeHtmlWithSwatches, scanLineColors } from "@purr/highlight";
 import { describe, expect, it } from "vitest";
 import { resultLineHtml } from "../components/SearchPanel.tsx";
@@ -175,6 +176,7 @@ describe("escapeHtmlWithSwatches & Markdown / Diff surfaces", () => {
         owner: "octo",
         repo: "purr",
       },
+      (path) => webUrl("https://github.com", path),
     );
     expect(comment.html).toContain(
       '<code><span class="color-swatch" style="--swatch-color:#0969da"></span>#0969da</code>',

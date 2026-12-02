@@ -15,15 +15,20 @@
 import { describe, expect, it } from "vitest";
 import MarkdownIt from "markdown-it";
 
+import { webUrl } from "@purr/github-refs";
+
 import { githubPipeline } from "./githubPipeline.ts";
 
-/** A markdown-it instance with only the pipeline plugin applied. */
+const GITHUB = (path: string): string => webUrl("https://github.com", path);
+const ENTERPRISE = (path: string): string => webUrl("https://ghe.example:8443", path);
+
+/** A markdown-it instance with only the pipeline plugin applied, on github.com unless told otherwise. */
 const render = (
   source: string,
   options: Parameters<typeof githubPipeline>[1] = {},
 ): HTMLElement => {
   const md = new MarkdownIt({ html: true, linkify: true, breaks: true });
-  md.use(githubPipeline, options);
+  md.use(githubPipeline, { webUrl: GITHUB, ...options });
   const host = document.createElement("div");
   host.innerHTML = md.render(source);
   return host;
@@ -97,6 +102,41 @@ describe("githubPipeline", () => {
       expect(render("GH-187", { repo }).querySelector("a")?.getAttribute("href")).toBe(
         "https://github.com/faux-org/demo/issues/187",
       );
+    });
+
+    it("builds every reference and mention on the Enterprise origin", () => {
+      const host = render("@octocat fixed #187, GH-188 and cli/cli#4242", {
+        repo,
+        webUrl: ENTERPRISE,
+      });
+      expect([...host.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+        "https://ghe.example:8443/octocat",
+        "https://ghe.example:8443/faux-org/demo/issues/187",
+        "https://ghe.example:8443/faux-org/demo/issues/188",
+        "https://ghe.example:8443/cli/cli/issues/4242",
+      ]);
+    });
+
+    it("renders references and mentions as text while no web origin is known", () => {
+      const host = render("@octocat fixed #187, GH-188 and cli/cli#4242", {
+        repo,
+        webUrl: undefined,
+      });
+      expect(host.querySelector("a")).toBeNull();
+      expect(host.textContent?.trim()).toBe("@octocat fixed #187, GH-188 and cli/cli#4242");
+    });
+
+    it("leaves authored links alone while no web origin is known", () => {
+      const host = render("[docs](https://x.test/a) <https://x.test/b> [top](#top) www.x.test", {
+        repo,
+        webUrl: undefined,
+      });
+      expect([...host.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+        "https://x.test/a",
+        "https://x.test/b",
+        "#top",
+        "http://www.x.test",
+      ]);
     });
 
     it("leaves #123 as plain text when no repository context is supplied", () => {

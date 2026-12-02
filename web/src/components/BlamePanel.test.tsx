@@ -10,10 +10,13 @@ import type {
   Side,
 } from "@purr/api-types";
 
+import { QueryClient } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
+import { authKey } from "../queries/keys.ts";
 import {
   emptyChurn,
   fixtureRef,
+  makeAuth,
   makeCommit,
   makeFile,
   makeRangeView,
@@ -459,6 +462,30 @@ describe("BlamePanel", () => {
       side: "RIGHT",
       line: 4,
     });
+  });
+
+  it("with no PR URL for the repository, links commits on the web origin, and offers none while it is unknown", async () => {
+    // A session whose PR carries no URL for this repository (as on a commit surface for
+    // another repository): the link is built on the host's web origin, never guessed.
+    const noUrl = makeSession({ ...session, pr: { ...session.pr, url: "" } });
+    for (const [origin, href] of [
+      ["https://ghe.example:8443", "https://ghe.example:8443/octo/purr/commit/before-pr-oid"],
+      [undefined, null],
+    ] as const) {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+      vi.stubGlobal("fetch", routedFetch([]));
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      if (origin !== undefined) client.setQueryData(authKey(), makeAuth({ webOrigin: origin }));
+      const { unmount } = renderWithData(<BlamePanel />, { session: noUrl, client });
+      await waitFor(() => expect(screen.getByText("original scaffold")).toBeTruthy());
+      expect(
+        screen.queryByRole("link", { name: "Open before1 on GitHub" })?.getAttribute("href") ??
+          null,
+      ).toBe(href);
+      unmount();
+    }
   });
 
   it("a commit outside the PR opens a commit session in purr and offers an external GitHub link", async () => {

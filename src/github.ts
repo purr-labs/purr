@@ -72,7 +72,7 @@ export {
 } from "./githubErrors.ts";
 import type { GitHubBucket } from "./githubBudget.ts";
 import type { QueueObservation } from "./poller.ts";
-import { parsePrRef, splitRepoName } from "@purr/github-refs";
+import { isOnOrigin, isUrlShaped, parsePrRef, splitRepoName } from "@purr/github-refs";
 import { asMergeStateStatus } from "./mergeBox.ts";
 import {
   graphqlRollupToChecksOverall,
@@ -151,17 +151,20 @@ export const RESOLVE_PR_LOCATION_QUERY = `query($id: ID!) {
   }
 }`;
 
+/** Why a URL-shaped PR target was refused: it names no pull request on this host's origin. */
+export const notAPullRequestOn = (origin: string): string =>
+  `the PR URL given is not a pull request on ${origin}`;
+
 export interface GhUser {
   login: string;
   name?: string;
   id?: string;
   is_bot?: boolean;
   /**
-   * Synthesized (not a real `gh pr view --json` field) by `normalizeGhAuthor`
-   * below, only when `is_bot` — `https://github.com/apps/<login>`, same
-   * slug-equals-login convention `src/wellKnownBots.ts` uses, since `gh`'s
-   * CLI JSON has no separate url field for an author the way GraphQL's own
-   * `Bot.url` does.
+   * A bot author's profile as GitHub supplied it (GraphQL `Bot.url`, selected
+   * by `PR_QUERY`), never built from the login: on Enterprise an app's slug can
+   * differ from its login. Absent when GitHub gave none (purr's addition, not a
+   * `gh pr view --json` field).
    */
   url?: string;
 }
@@ -389,8 +392,8 @@ const orNull = <T>(value: T | null | undefined): T | null => value ?? null;
  * the one place `PullRequest`'s other `gh` JSON quirks are already
  * normalized, so nothing downstream (the PR header, the description
  * byline, `mentionParticipants`'s author entry) ever sees the raw
- * `app/`-prefixed form. `url` is synthesized alongside it for the same
- * reason `src/wellKnownBots.ts` does — see `GhUser.url`'s own doc.
+ * `app/`-prefixed form. `url` is kept exactly as GitHub supplied it, and
+ * never manufactured — see `GhUser.url`'s own doc.
  *
  * `null` straight through: a deleted/ghost account's author (verified live:
  * `gh pr view --json author` returns `{"author":null}` for one) has no
@@ -402,7 +405,7 @@ const orNull = <T>(value: T | null | undefined): T | null => value ?? null;
 const normalizeGhAuthor = (author: GhUser | null): GhUser | null => {
   if (!author?.is_bot || !author.login) return author;
   const login = author.login.startsWith("app/") ? author.login.slice("app/".length) : author.login;
-  return { ...author, login, url: `https://github.com/apps/${login}` };
+  return { ...author, login };
 };
 
 /** The join key between a `latestReviews` entry and its `reviews` twin. The
@@ -1328,12 +1331,13 @@ const mapReactions = (groups: WireReactionGroup[]): ReactionGroup[] =>
 
 /**
  * Comment `url`s are rendered as permalinks and clipboard targets client-side
- * — only ever pass through GitHub's own canonical form, so a misbehaving API
- * response (or a future field reuse) can't hand the client something it
- * treats as trustworthy but isn't.
+ * — only ever pass through a URL on the configured host's web origin
+ * (`isOnOrigin`, the one comparison rule), so a misbehaving API response (or
+ * a future field reuse) can't hand the client something it treats as
+ * trustworthy but isn't.
  */
-const sanitizeCommentUrl = (url: string | null): string | null =>
-  url?.startsWith("https://github.com/") ? url : null;
+const sanitizeCommentUrl = (url: string | null, origin: string): string | null =>
+  url !== null && isOnOrigin(url, origin) ? url : null;
 
 interface WireActorOrTeam {
   login?: string;
@@ -3001,13 +3005,19 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         return pullRequestFor(repo, found.number);
       }
 
-      let parsed = parsePrRef(trimmed);
+      const origin = account.host().web;
+      let parsed = parsePrRef(trimmed, { origin });
       if (!parsed && /^#?\d+$/.test(trimmed)) {
         const repo = await currentRepo();
-        parsed = parsePrRef(trimmed, repo);
+        parsed = parsePrRef(trimmed, { origin, currentRepo: repo });
       }
       if (parsed) {
         return pullRequestFor(`${parsed.owner}/${parsed.repo}`, parsed.number);
+      }
+      // A link that is not a PR on this host is never a branch name: split at its scheme's
+      // colon it would be looked up as `owner:branch`.
+      if (isUrlShaped(trimmed)) {
+        throw new Error(notAPullRequestOn(origin));
       }
 
       const colonCount = (trimmed.match(/:/g) || []).length;
@@ -3828,7 +3838,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         pending: comment.state === "PENDING",
         viewerCanUpdate: comment.viewerCanUpdate,
         viewerCanDelete: comment.viewerCanDelete,
-        url: sanitizeCommentUrl(comment.url),
+        url: sanitizeCommentUrl(comment.url, account.host().web),
         reactions: mapReactions(comment.reactionGroups),
       };
     };
@@ -4049,7 +4059,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             ...(authorUrl !== undefined ? { authorUrl } : {}),
             body: comment.body,
             createdAt: comment.createdAt,
-            url: sanitizeCommentUrl(comment.url),
+            url: sanitizeCommentUrl(comment.url, account.host().web),
             viewerCanUpdate: comment.viewerCanUpdate,
             viewerCanDelete: comment.viewerCanDelete,
             reactions: mapReactions(comment.reactionGroups),
@@ -4206,7 +4216,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             ...actorBotFields(node.author),
             state: node.state,
             body: node.body ?? "",
-            url: sanitizeCommentUrl(node.url ?? null),
+            url: sanitizeCommentUrl(node.url ?? null, account.host().web),
             commentCount: node.comments?.totalCount ?? 0,
             ...(node.viewerCanUpdate !== undefined
               ? { viewerCanUpdate: node.viewerCanUpdate }

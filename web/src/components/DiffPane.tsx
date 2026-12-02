@@ -1128,16 +1128,16 @@ import {
  * Sends a click on a GitHub link inside a comment body to the place purr can
  * show it, when there is one.
  *
- * The anchor keeps its real github.com href throughout — this only ever calls
+ * The anchor keeps its real href throughout — this only ever calls
  * `preventDefault` when `resolveCommentLink` returns a target it can honour.
- * Every other case (an unparseable URL, another repository, a revision outside
- * this PR, a file not in the diff, no routed PR at all) simply falls through
- * and the browser follows the link, which is why there is no failure path to
- * design for here.
+ * Every other case (another host, an unparseable URL, another repository, a
+ * revision outside this PR, a file not in the diff, no routed PR at all) simply
+ * falls through and the browser follows the link, which is why there is no
+ * failure path to design for here.
  *
  * A modifier click is left alone entirely: ⌘/Ctrl/shift/middle-click mean
  * "open this elsewhere", and a reader who asks for a new browser tab should get
- * github.com — except for another PR, where purr has a real background-tab
+ * GitHub — except for another PR, where purr has a real background-tab
  * equivalent and uses it.
  */
 const handleCommentLinkClick = (
@@ -1171,7 +1171,7 @@ const handleCommentLinkClick = (
 
   // `conversation` — a link to the PR being read. purr has no action that
   // focuses the conversation, so rather than invent navigation this falls
-  // through to github.com like any other link.
+  // through to GitHub like any other link.
 };
 
 const handleMarkdownImageClick = (e: React.MouseEvent<HTMLElement>): void => {
@@ -1292,9 +1292,10 @@ const RenderedMarkdown = ({
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
+  const webUrl = useWebUrl();
   const rendered = useMemo(
-    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo),
-    [text, resolveMentionUrl, resolveImageUrl, repo],
+    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
+    [text, resolveMentionUrl, resolveImageUrl, repo, webUrl],
   );
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const localRef = useRef<HTMLDivElement | null>(null);
@@ -1871,7 +1872,7 @@ export const ThreadComment = ({
       ) : (
         <>
           {/* A pending comment's `url` resolves to nothing until the review is
-              submitted (see `CommentTime`), so no "apply on github.com" link
+              submitted (see `CommentTime`), so no "Apply on GitHub" link
               for it — and a local (outbox) comment has no URL at all. */}
           <CommentBody text={comment.body} url={comment.pending ? null : comment.url} />
           {/* GitHub rejects reactions on pending comments, and a local
@@ -10497,6 +10498,7 @@ import {
   isNarrowHunkWidth,
   useDiffFileSymbols,
 } from "./HunkSymbolLabel.tsx";
+import { useWebUrl } from "../queries/auth.ts";
 
 const EMPTY_SYMBOL_IDS: readonly string[] = [];
 const EMPTY_EXPANDED_SYMBOLS: readonly OutlineSymbol[] = [];

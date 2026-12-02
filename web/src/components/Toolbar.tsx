@@ -18,7 +18,6 @@ import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import {
   useAuth,
-  useBoot,
   useCheckAnnotations,
   useChecks,
   useCommitDetail,
@@ -61,10 +60,11 @@ import { IdentityChip } from "./IdentityChip.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { useActingLogin, useSignInScreen } from "../queries/auth.ts";
+import { useActingLogin, useSignInScreen, useWebUrl } from "../queries/auth.ts";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
+import { prPagePath } from "../lib/prRef.ts";
 
 const stateBadgeTone = (kind: string): BadgeTone => {
   switch (kind) {
@@ -775,29 +775,23 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     toast(status.headMoved ? "New commits on this PR — refresh" : "PR retargeted — refresh");
   }, [activeRef, syncingOwnHead, status?.headMoved, status?.baseMoved, status?.updatedAt]);
 
-  const boot = useBoot(false).data;
   const auth = useAuth().data;
   const actingLogin = useActingLogin(activeRef);
   const signInScreen = useSignInScreen(auth, sessionQuery.error);
-  const host =
-    (activeRef && "host" in activeRef && typeof activeRef.host === "string"
-      ? activeRef.host
-      : undefined) ??
-    boot?.host ??
-    null;
+  const webUrl = useWebUrl();
   const activeIdentity = activeRef ? identities[prTabKey(activeRef)] : undefined;
   const effectivePrState = checks?.prState ?? activeIdentity?.state ?? pr?.state ?? null;
   const effectiveIsDraft = checks?.isDraft ?? activeIdentity?.isDraft ?? pr?.isDraft ?? false;
   const effectiveTitle = activeIdentity?.title ?? pr?.title ?? null;
   const repoLabel = session?.repo ?? (activeRef ? `${activeRef.owner}/${activeRef.repo}` : "");
+  // GitHub's own PR URL first (a non-empty one); built on the host's web origin otherwise;
+  // null while unknown.
+  const suppliedPrUrl = pr?.url || undefined;
   const repoUrl =
-    pr?.url.replace(/\/pull\/\d+.*$/, "") ??
-    (host && activeRef ? `https://${host}/${activeRef.owner}/${activeRef.repo}` : null);
-  const prUrl =
-    pr?.url ??
-    (host && activeRef
-      ? `https://${host}/${activeRef.owner}/${activeRef.repo}/pull/${activeRef.number}`
-      : null);
+    suppliedPrUrl?.replace(/\/pull\/\d+.*$/, "") ??
+    (activeRef ? webUrl?.(`/${activeRef.owner}/${activeRef.repo}`) : undefined) ??
+    null;
+  const prUrl = suppliedPrUrl ?? (activeRef ? webUrl?.(prPagePath(activeRef)) : undefined) ?? null;
   const displayNumber = pr?.number ?? (effectiveTitle ? activeRef?.number : null);
 
   const stateChip = effectivePrState ? prStatusChip(effectivePrState, effectiveIsDraft) : null;

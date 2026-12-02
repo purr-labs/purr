@@ -49,6 +49,7 @@ import { DefinitionPeekCard } from "./DefinitionPeek.tsx";
 import { Inspector } from "./Inspector.tsx";
 import { effectiveRabbitHolePlacement, RabbitHoleDock, RabbitHolePeek } from "./RabbitHole.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
+import { WebOriginContext } from "../queries/auth.ts";
 
 const BASE_SEED: RabbitHoleSeed = {
   commit: "head-sha-222",
@@ -548,8 +549,18 @@ const seedQueryData = (marks?: MarksPayload): void => {
   });
 };
 
-const renderTree = (ui: ReactElement) =>
-  render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
+/** The tree inside the app root's web origin context (github.com's unless told otherwise). */
+const inOrigin = (ui: ReactElement, origin: string | undefined): ReactElement => (
+  <QueryClientProvider client={queryClient}>
+    <WebOriginContext.Provider value={origin}>{ui}</WebOriginContext.Provider>
+  </QueryClientProvider>
+);
+
+const renderTree = (ui: ReactElement) => render(inOrigin(ui, "https://github.com"));
+
+/** The changed-ancestor comment composer's draft. */
+const draft = (): HTMLTextAreaElement =>
+  screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment on changed PR ancestor" });
 
 describe("RabbitHole M3+M4 UI", () => {
   beforeEach(() => {
@@ -925,6 +936,38 @@ describe("RabbitHole M3+M4 UI", () => {
         },
       );
     });
+  });
+
+  it("builds the ancestor comment's permalink on the Enterprise origin, and keeps a draft typed before the origin was known", async () => {
+    openRabbitHole(BASE_SEED);
+    const { container, rerender } = render(inOrigin(<RabbitHoleDock />, undefined));
+    const row162 = container.querySelector<HTMLElement>('[data-rabbit-appearance="app-162-1"]')!;
+    fireEvent.click(within(row162).getByRole("button", { name: "Expand hop" }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-rabbit-appearance="toast-use"]')).not.toBeNull();
+    });
+    fireEvent.click(container.querySelector('[data-rabbit-appearance="toast-use"]')!);
+    const tree = screen.getByRole("tree", { name: "Value flow tree" });
+
+    // No origin yet: the template names the line without a host.
+    fireEvent.keyDown(tree, { key: "c" });
+    expect(draft().value).toContain("Downstream in src/store.ts#L3128");
+    expect(draft().value).not.toContain("https://");
+    fireEvent.change(draft(), { target: { value: "typed before auth resolved" } });
+
+    // The origin arrives: the draft survives.
+    rerender(inOrigin(<RabbitHoleDock />, "https://ghe.example:8443"));
+    expect(draft().value).toBe("typed before auth resolved");
+
+    // Reopened, the template is built on the origin.
+    fireEvent.keyDown(draft(), { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "Comment on changed PR ancestor" })).toBeNull(),
+    );
+    fireEvent.keyDown(tree, { key: "c" });
+    expect(draft().value).toContain(
+      "https://ghe.example:8443/octo/purr/blob/head-sha-222/src/store.ts#L3128",
+    );
   });
 
   it("supports keyboard navigation (j/k, ArrowRight/l, ArrowLeft/h, t re-root + Back, Enter jump)", async () => {

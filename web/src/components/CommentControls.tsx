@@ -27,6 +27,7 @@ import { Menu } from "../ui/Menu/Menu.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { openInBrowser } from "../lib/openInBrowser.ts";
 
 export const commentControlsRecipe = sva({
   slots: ["controls", "menuLayer", "menu", "threadActions"],
@@ -108,10 +109,6 @@ export const insertMarkdownQuote = (
   saveDraft(draftKey, next);
   textarea.focus();
   textarea.setSelectionRange(next.length, next.length);
-};
-
-const openOnGithub = (url: string): void => {
-  window.open(url, "_blank", "noopener,noreferrer");
 };
 
 export interface CommentControlsProps {
@@ -292,7 +289,7 @@ export const CommentControls = ({
                   <Menu.Item
                     icon={ICON_EXTERNAL}
                     label="Open on GitHub"
-                    onClick={() => openOnGithub(url)}
+                    onClick={() => openInBrowser(url)}
                   />
                 )}
                 {canDelete && hasNonDeleteItems && <Menu.Separator />}

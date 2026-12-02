@@ -4,22 +4,16 @@
 // owner/repo validity rule, which is exactly the drift hazard the package
 // exists to remove.
 //
-// What remains is web-specific: `parsePrText` exists so the selector can
-// render a pasted ref as an immediate "Open owner/repo#N" row with no search
-// round-trip (`currentRepo` is gh's resolved base repo from the boot payload;
-// a bare `#N` scopes to it, and with none there is no row to render — exactly
-// when the server itself would refuse the open), and the key helpers below own
-// the spelling a PR is tabbed and persisted under.
+// What remains is web-specific: the key helpers below own the spelling a PR is
+// tabbed and persisted under. What finder text is (a PR, a link, search text)
+// is `classifyFinderInput` in `finderInput.ts`, beside this file.
 
 import type { PrRefPayload } from "@purr/api-types";
-import { canonicalPrRef, parsePrRef } from "@purr/github-refs";
+import { canonicalPrRef } from "@purr/github-refs";
 
-/**
- * Parses free text as a fully-qualified PR ref, or null when it isn't one
- * (including a bare number with no `currentRepo` to scope it to).
- */
-export const parsePrText = (input: string, currentRepo?: string | null): PrRefPayload | null =>
-  parsePrRef(input, currentRepo);
+/** A PR's page path on its host, for `useWebUrl`'s builder: `/<owner>/<repo>/pull/<n>`. */
+export const prPagePath = ({ owner, repo, number }: PrRefPayload): string =>
+  `/${owner}/${repo}/pull/${number}`;
 
 /**
  * The stable key one PR is tabbed, stashed and PERSISTED under —

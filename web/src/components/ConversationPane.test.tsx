@@ -39,6 +39,8 @@ import {
   ConversationToggle,
   conversationAriaLabel,
 } from "./ConversationPane.tsx";
+import { WebOriginContext } from "../queries/auth.ts";
+import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
 
 const acting = vi.hoisted(() => ({ login: null as string | null }));
 vi.mock("../queries/auth.ts", async (importOriginal) => ({
@@ -61,7 +63,11 @@ const renderPane = (
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(notesKey(fixtureRef, session.snapshotId ?? "unbound"), notes);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <PrRevisionProvider>
+        <WebOriginContext.Provider value="https://github.com">{children}</WebOriginContext.Provider>
+      </PrRevisionProvider>
+    </QueryClientProvider>
   );
   return render(<ConversationPane width={width} />, { wrapper });
 };
@@ -794,7 +800,7 @@ describe("ConversationPane suggestion fences", () => {
     expect(document.querySelector("[data-timeline-event]")).toBeTruthy();
     expect(document.querySelector("table[data-suggestion-diff]")).toBeNull();
     expect(screen.queryByText("Suggested change")).toBeNull();
-    expect(screen.queryByRole("link", { name: "Apply on github.com" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Apply on GitHub" })).toBeNull();
     expect(document.querySelector(".comment-body pre code")?.textContent).toContain("global idea");
   });
 });

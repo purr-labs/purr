@@ -27,6 +27,8 @@ import { join } from "node:path";
 
 import type { LastReviewPayload, ReviewPayload, SessionClonePayload } from "@purr/api-types";
 
+import { isOnOrigin } from "@purr/github-refs";
+
 import * as git from "./git.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import type { Session } from "./review.ts";
@@ -758,6 +760,19 @@ export const persistSnapshotId = (
 };
 
 /**
+ * A stored PR whose bot author's URL is not on the configured host's web origin loses that
+ * URL: sessions saved before purr kept GitHub's own URL carry a synthetic
+ * `https://github.com/apps/<login>`, wrong on Enterprise. The byline then links on the
+ * origin, as for an author GitHub gave no URL for.
+ */
+const withAuthorUrlOnOrigin = (pr: PullRequest, origin: string): PullRequest => {
+  const author = pr.author;
+  if (author?.url === undefined || isOnOrigin(author.url, origin)) return pr;
+  const { url: _stale, ...rest } = author;
+  return { ...pr, author: rest };
+};
+
+/**
  * Loads a cached session from disk if valid and intact.
  * Validates that the local clone directory still exists, origin matches, and
  * both base and head commits are resolvable in the local repository.
@@ -843,7 +858,7 @@ export const loadSession = async (
   const session: Session = {
     snapshotId,
     repo: data.repo,
-    pr: data.pr,
+    pr: withAuthorUrlOnOrigin(data.pr, account.host().web),
     head: data.head,
     base: data.base,
     ...(data.pr.commitsEndCursor ? { commitsPaging: "failed" } : {}),

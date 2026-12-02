@@ -1047,11 +1047,17 @@ describe("operation notices (§4.4)", () => {
       dismissible: true,
       text: "GitHub rate limit reached — try again later",
     });
-    const unknown = view(makeMergeBox(), {}, mergePrContext, [
+    const url = "https://ghe.example:8443/octo/purr/pull/7";
+    const unknown = view(makeMergeBox(), {}, { ...mergePrContext, url }, [
       op({ state: "outcome_unknown" }),
     ]).operationNotice;
     expect(unknown).toMatchObject({ role: "alert", dismissible: true, text: outcomeUnknown(7) });
-    expect(unknown?.link).toMatch(/github\.com\/octo\/purr\/pull\/7/);
+    // The PR's page as the caller knows it (GitHub's URL, or built on the origin), never guessed.
+    expect(unknown?.link).toBe(url);
+    expect(
+      view(makeMergeBox(), {}, mergePrContext, [op({ state: "outcome_unknown" })]).operationNotice
+        ?.link,
+    ).toBeNull();
     expect(
       view(makeMergeBox(), {}, mergePrContext, [op({ state: "failed", acked: true })])
         .operationNotice,

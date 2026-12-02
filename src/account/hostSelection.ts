@@ -1,5 +1,5 @@
-import { urlHostOf } from "@purr/github-refs";
-import { normalizeHost, isValidHost } from "./hostProfile.ts";
+import { canonicalWebOrigin, urlHostOf, urlInput, writtenAuthority } from "@purr/github-refs";
+import { hostProfile, normalizeHost, isValidHost } from "./hostProfile.ts";
 
 /**
  * The GitHub host purr acts against, chosen once at startup (spec §4.1):
@@ -9,6 +9,14 @@ import { normalizeHost, isValidHost } from "./hostProfile.ts";
  * losing input's repository names would be read on the wrong host. A
  * malformed `GH_HOST` or `GH_REPO` is an error too, for the same reason.
  * Hosts keep their port (`ghe.example:8443` is its own destination).
+ *
+ * Two inputs name the same host when their web origins agree canonically
+ * (`ghe.example:443` and `ghe.example`) and so do the API endpoints each
+ * spelling selects: `github.com:443` and `acme.ghe.com:443` select a
+ * GHES-style API, not github.com's or the tenant's, so they still conflict
+ * with `github.com` and `acme.ghe.com`. The first input's spelling is kept,
+ * since accounts and storage are keyed by it. A host with no valid web origin
+ * (an out-of-range port) is refused.
  */
 export const selectHost = (input: {
   env: { GH_HOST?: string; GH_REPO?: string };
@@ -39,19 +47,58 @@ export const selectHost = (input: {
   }
 
   if (input.prUrl !== undefined) {
-    const host = urlHost(input.prUrl);
-    if (host !== null) named.push({ source: "the PR URL", host });
+    // Classified by the one URL rule: ordinary text (a number, `o/r#1`, a branch) names no
+    // host; a URL must be usable and name a host purr can use, never fall back to github.com.
+    const link = urlInput(input.prUrl);
+    if (link.kind === "unusable") {
+      return { error: "the PR URL given is not usable: pass an http(s) link without credentials" };
+    }
+    if (link.kind === "web") {
+      const host = writtenAuthority(input.prUrl);
+      if (host === null || !isValidHost(host)) {
+        return { error: "the PR URL given names a host purr cannot use" };
+      }
+      named.push({ source: "the PR URL", host: normalizeHost(host) });
+    }
+  }
+
+  const endpoints = new Map<string, string>();
+  for (const { source, host } of named) {
+    const key = endpointKey(host);
+    if (key === null) return { error: `${source}: "${host}" is not a valid web address` };
+    endpoints.set(host, key);
   }
 
   const first = named[0];
   if (first === undefined) return { host: "github.com" };
-  const conflict = named.find((entry) => entry.host !== first.host);
+  const conflict = named.find((entry) => endpoints.get(entry.host) !== endpoints.get(first.host));
   if (conflict !== undefined) {
     return {
       error: `${first.source} names ${first.host} but ${conflict.source} names ${conflict.host}; purr can use one GitHub host at a time.`,
     };
   }
   return { host: first.host };
+};
+
+/** A URL in one spelling (default port dropped, host lowercased). */
+const canonicalUrl = (value: string | null): string | null =>
+  value === null ? null : new URL(value).href;
+
+/**
+ * What a host spelling selects, canonically: its web origin and its API
+ * endpoints, each URL in one spelling (default port dropped). Null when the
+ * host has no valid web origin.
+ */
+const endpointKey = (host: string): string | null => {
+  const profile = hostProfile(host);
+  const origin = canonicalWebOrigin(profile.web);
+  if (origin === null) return null;
+  return JSON.stringify([
+    origin,
+    canonicalUrl(profile.rest),
+    canonicalUrl(profile.graphql),
+    canonicalUrl(profile.uploads),
+  ]);
 };
 
 /**
@@ -79,17 +126,4 @@ const ghRepoHost = (value: string): string | null | undefined => {
   if (parts.length === 3 && parts[0])
     return isValidHost(parts[0]) ? normalizeHost(parts[0]) : undefined;
   return undefined;
-};
-
-/** A PR URL's host; null for anything that is not an http(s) URL (a number, `o/r#1`, a branch). */
-const urlHost = (value: string): string | null => {
-  try {
-    const url = new URL(value);
-    const host = urlHostOf(url);
-    return (url.protocol === "https:" || url.protocol === "http:") && isValidHost(host)
-      ? normalizeHost(host)
-      : null;
-  } catch {
-    return null;
-  }
 };

@@ -69,6 +69,7 @@ import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
 import { Help, RULES, SECTIONS } from "./Help.tsx";
+import { WebOriginContext } from "../queries/auth.ts";
 
 const emptyChurnPayload: ChurnPayload = emptyChurn;
 
@@ -1254,7 +1255,9 @@ const renderBrowser = (): { container: HTMLElement } => {
   client.setQueryData(recentPrsKey(), { prs: [] });
   const { container } = render(
     <QueryClientProvider client={client}>
-      <PrBrowser />
+      <WebOriginContext.Provider value="https://github.com">
+        <PrBrowser />
+      </WebOriginContext.Provider>
     </QueryClientProvider>,
   );
   return { container };

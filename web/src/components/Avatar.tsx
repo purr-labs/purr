@@ -13,7 +13,7 @@
 //    404, and the bare login is often an unrelated account), so it is looked
 //    up through purr's profile route by its `[bot]` login, sharing the
 //    hovercard's per-login cache.
-// 3. Anyone else: `<host>/<login>.png`, the server's redirect to the avatar,
+// 3. Anyone else: `<origin>/<login>.png`, the server's redirect to the avatar,
 //    with no lookup. On github.com it is public. On an Enterprise server in
 //    private mode it answers only a signed-in browser session, which purr's
 //    webview lacks, so the initial shows there.
@@ -21,8 +21,8 @@
 import { useContext, useState, type ReactNode } from "react";
 import { css, cx } from "styled-system/css";
 
-import { formatGitHubAuthor, isBotLogin, isValidLogin } from "@purr/github-refs";
-import { CachedAuthContext, useCachedAuth } from "../queries/auth.ts";
+import { formatGitHubAuthor, isBotLogin, isValidLogin, webUrl } from "@purr/github-refs";
+import { useCachedAuth, WebOriginContext } from "../queries/auth.ts";
 import { useUserProfile } from "../queries/userProfile.ts";
 
 const avatarClass = css({
@@ -60,14 +60,14 @@ type AvatarProps = {
 type ViewProps = { login: string; size: number; className?: string };
 
 /**
- * `<host>/<login>.png` at 2x for HiDPI, as GitHub's own UI asks. The login is
- * percent-encoded: a bot's `[bot]` suffix is not valid in a URL. `undefined`
- * while the host is not known, so nothing is asked of any server.
+ * `<origin>/<login>.png` at 2x for HiDPI, as GitHub's own UI asks, on the host's web origin
+ * (`webUrl`). The login is percent-encoded: a bot's `[bot]` suffix is not valid in a URL.
+ * `undefined` while the origin is not known, so nothing is asked of any server.
  */
-const hostAvatarUrl = (host: string | undefined, login: string, size: number) =>
-  host === undefined
+const hostAvatarUrl = (origin: string | undefined, login: string, size: number) =>
+  origin === undefined
     ? undefined
-    : `https://${host}/${encodeURIComponent(login)}.png?size=${size * 2}`;
+    : webUrl(origin, `/${encodeURIComponent(login)}.png?size=${size * 2}`);
 
 /** An avatar URL GitHub gave, at 2x for HiDPI. Only https is used. */
 const givenAvatarUrl = (avatarUrl: string, size: number): string | undefined => {
@@ -82,9 +82,9 @@ const givenAvatarUrl = (avatarUrl: string, size: number): string | undefined => 
 };
 
 export const Avatar = (props: AvatarProps): ReactNode => {
-  // The app root's auth answer, observed once there (a row adds no observer);
-  // `null` outside the root's provider.
-  const shared = useContext(CachedAuthContext);
+  // The app root's web origin, from the auth answer observed once there (a row adds no
+  // observer); `null` outside the root's provider.
+  const shared = useContext(WebOriginContext);
   const view: ViewProps = {
     login: props.login,
     size: props.size ?? DEFAULT_SIZE,
@@ -97,12 +97,15 @@ export const Avatar = (props: AvatarProps): ReactNode => {
   }
   if (props.bot === true || isBotLogin(view.login)) return <BotAvatar {...view} />;
   if (shared === null) return <StandaloneAvatar {...view} />;
-  return <AvatarImage {...view} src={hostAvatarUrl(shared?.host, view.login, view.size)} />;
+  return <AvatarImage {...view} src={hostAvatarUrl(shared, view.login, view.size)} />;
 };
 
 /** Outside the app root's provider: a cache-only read of the auth answer, never a fetch. */
 const StandaloneAvatar = (view: ViewProps): ReactNode => (
-  <AvatarImage {...view} src={hostAvatarUrl(useCachedAuth()?.host, view.login, view.size)} />
+  <AvatarImage
+    {...view}
+    src={hostAvatarUrl(useCachedAuth()?.webOrigin ?? undefined, view.login, view.size)}
+  />
 );
 
 const BotAvatar = (view: ViewProps): ReactNode => {

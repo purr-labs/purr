@@ -31,9 +31,9 @@
 // Deliberate: see the module doc in `../lib/suggestions.ts`. Applying a
 // suggestion has no public GitHub API, so purr would have to push to the PR's
 // head branch — deferred. Instead of a dead button, the block's footer links
-// the comment on github.com (where the real button lives) with a tooltip
+// the comment on GitHub (where the real button lives) with a tooltip
 // saying so, and says nothing at all when the comment has no URL yet (a
-// pending or offline-outbox comment, which github.com couldn't act on either).
+// pending or offline-outbox comment, which GitHub couldn't act on either).
 
 import { createContext, memo, useContext, useMemo, useRef, type ReactNode } from "react";
 import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
@@ -53,6 +53,7 @@ import {
   type HighlightSide,
 } from "../queries.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { useWebUrl } from "../queries/auth.ts";
 
 export const suggestionRecipe = sva({
   slots: ["root", "head", "table", "note", "num", "sign", "code"],
@@ -199,9 +200,10 @@ const ProseSegment = ({ text, delayMs }: { text: string; delayMs?: number }): Re
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
+  const webUrl = useWebUrl();
   const rendered = useMemo(
-    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo),
-    [text, resolveMentionUrl, resolveImageUrl, repo],
+    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
+    [text, resolveMentionUrl, resolveImageUrl, repo, webUrl],
   );
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const proseRef = useRef<HTMLDivElement | null>(null);
@@ -259,7 +261,7 @@ export interface SuggestionDiffProps {
   anchor?: SuggestionAnchor | null;
   /** The suggestion's replacement lines. Empty means "delete the range". */
   added: readonly string[];
-  /** The comment's canonical GitHub URL, for the "apply on github.com" note. */
+  /** The comment's canonical GitHub URL, for the "Apply on GitHub" note. */
   url?: string | null;
   /** Debounce before requesting snippet highlighting (used by editor preview). */
   delayMs?: number;
@@ -339,14 +341,14 @@ export const SuggestionDiff = ({
       )}
       {url && (
         <div data-suggestion-note="" className={suggestionClasses.note}>
-          <Tooltip content="purr can't commit suggestions — GitHub has no API for it. Open the comment on github.com to apply this one.">
+          <Tooltip content="purr can't commit suggestions — GitHub has no API for it. Open the comment on GitHub to apply this one.">
             <a
               className={cx(button({ variant: "ghost", size: "sm" }), applyLinkClass)}
               href={url}
               target="_blank"
               rel="noreferrer"
             >
-              Apply on github.com
+              Apply on GitHub
             </a>
           </Tooltip>
         </div>

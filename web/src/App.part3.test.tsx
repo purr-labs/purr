@@ -17,6 +17,7 @@ import { openPr, openPrBackground } from "./actions.ts";
 import {
   emptyReview,
   fixtureRef,
+  makeAuth,
   makeChecksPayload,
   makeComment,
   makeMergeOperation,
@@ -1051,7 +1052,12 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
     });
     vi.stubGlobal("fetch", fetchMock);
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: false });
-    renderAppNoSessions();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    // No session to take the PR's URL from: the link is built on the host's web origin.
+    client.setQueryData(authKey(), makeAuth({ webOrigin: "https://ghe.example:8443" }));
+    renderAppNoSessions(client);
     await waitFor(() =>
       expect(
         screen.getByText("Couldn't confirm whether #7 merged — check on GitHub"),
@@ -1059,7 +1065,7 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
     );
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeDefined();
     expect(screen.getByRole("link", { name: "Open on GitHub" }).getAttribute("href")).toBe(
-      "https://github.com/octo/purr/pull/7",
+      "https://ghe.example:8443/octo/purr/pull/7",
     );
     const fullMergeReads = fetchMock.mock.calls.filter(([p]) =>
       p.endsWith("/api/pr/octo/purr/7/merge"),

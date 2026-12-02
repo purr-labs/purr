@@ -609,7 +609,7 @@ void test("GET /api/auth reports the configured host even when the signed-in pri
   // A saved principal from another host (a stale fingerprint-cache entry): the
   // client builds avatar URLs from `host`, so it must stay the configured one.
   const configured = gh.account.host();
-  gh.account.host = () => ({ ...configured, host: "ghe.example" });
+  gh.account.host = () => ({ ...configured, host: "ghe.example", web: "https://ghe.example" });
   const state = gh.account.state();
   assert.equal(state.kind, "signed-in");
   if (state.kind !== "signed-in") return;
@@ -618,4 +618,35 @@ void test("GET /api/auth reports the configured host even when the signed-in pri
   const body = await json<AuthPayload>(await fetch(`${base}/api/auth`));
   assert.equal(body.state, "signed-in");
   assert.equal(body.host, "ghe.example");
+  assert.equal(body.webOrigin, "https://ghe.example");
+});
+
+void test("every auth state carries the canonical web origin beside the host as spelled", async (t) => {
+  const gh = fakeGitHub(t);
+  const { server, base } = await startTestServer(gh);
+  t.after(() => void server.close());
+  assert.equal((await json<AuthPayload>(await fetch(`${base}/api/auth`))).state, "signed-in");
+
+  // The host keeps its spelling (storage and the keychain key on it); the origin drops `:443`.
+  const configured = gh.account.host();
+  gh.account.host = () => ({
+    ...configured,
+    host: "ghe.example:443",
+    web: "https://GHE.example:443",
+  });
+  const signedIn = gh.account.state();
+  const states = [
+    signedIn,
+    { kind: "unverified" as const, source: "gh" as const },
+    { kind: "signed-out" as const, reason: "user" as const },
+  ];
+  for (const state of states) {
+    gh.account.state = () => state;
+    for (const route of ["auth", "boot"]) {
+      const body = await json<Partial<AuthPayload>>(await fetch(`${base}/api/${route}`));
+      assert.equal(body.state, state.kind, `${route} ${state.kind}`);
+      assert.equal(body.host, "ghe.example:443", `${route} ${state.kind}`);
+      assert.equal(body.webOrigin, "https://ghe.example", `${route} ${state.kind}`);
+    }
+  }
 });

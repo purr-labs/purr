@@ -5,9 +5,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { RecentPr, SearchPrsPayload } from "@purr/api-types";
 
 import { bootKey, prSearchKey, prSearchPrefix, recentPrsKey, sessionKey } from "../queries.ts";
+import { authKey } from "../queries/keys.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
-import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeAuth, makeSession, resetUi } from "../test/fixtures.tsx";
 import { openCommandPalette, openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
 import { PrSelector } from "./PrSelector.tsx";
 
@@ -48,6 +49,8 @@ interface RenderOptions {
    * legitimately cannot stop listeners above that.
    */
   onOuterKeyDown?: (event: unknown) => void;
+  /** The auth answer's web origin; omitted, no auth answer is cached (the origin is unknown). */
+  webOrigin?: string;
 }
 
 /**
@@ -68,10 +71,12 @@ const renderSelector = ({
   recentPrs = recents,
   global: startGlobal = false,
   onOuterKeyDown,
+  webOrigin,
 }: RenderOptions = {}): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
+  if (webOrigin !== undefined) client.setQueryData(authKey(), makeAuth({ webOrigin }));
   client.setQueryData(recentPrsKey(), { prs: recentPrs });
   client.setQueryData(bootKey(), { initialPr: null, currentRepo });
   for (const [key, payload] of Object.entries(searchPayloads)) {
@@ -113,6 +118,20 @@ const widenToGlobal = (): void => {
 };
 const chipText = (): string | null => chip()?.textContent ?? null;
 const scopeMenu = (): HTMLElement | null => screen.queryByRole("list", { name: "Choose a scope" });
+/** The PR search requests a fetch stub saw. */
+const searchRequests = (fetchMock: ReturnType<typeof vi.fn>): string[] =>
+  fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/api/prs/search"));
+
+/** A fetch stub answering every PR search with nothing. */
+const stubFetch = (): ReturnType<typeof vi.fn> => {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    json: () => Promise.resolve({ prs: [], remote: { status: "skipped" } }),
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+};
+
 const rowTexts = (): string[] =>
   screen.getAllByRole("option").map((option) => option.textContent ?? "");
 
@@ -414,7 +433,7 @@ describe("PrSelector", () => {
   /* ------------------------------------------------- the pasted-ref row */
 
   it("renders an immediate Open row for a pasted PR URL — no search round-trip", () => {
-    renderSelector();
+    renderSelector({ webOrigin: "https://github.com" });
     type("https://github.com/faux-org/demo/pull/48");
     const options = screen.getAllByRole("option");
     expect(options[0]?.textContent).toContain("Open faux-org/demo#48");
@@ -424,6 +443,26 @@ describe("PrSelector", () => {
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 48 });
     expect(useUi.getState().activeModal).toBeNull();
+  });
+
+  it("renders the immediate Open row for a PR URL on an Enterprise origin, and none for another host's", () => {
+    renderSelector({ webOrigin: "https://ghe.example:8443" });
+    type("https://ghe.example:8443/o/r/pull/5");
+    expect(screen.getAllByRole("option")[0]?.textContent).toContain("Open o/r#5");
+    for (const foreign of [
+      "https://github.com/o/r/pull/5",
+      "https://ghe.example/o/r/pull/5",
+      "https://u:p@ghe.example:8443/o/r/pull/5",
+    ]) {
+      type(foreign);
+      expect(screen.queryByText(/Open o\/r#5/), foreign).toBeNull();
+    }
+  });
+
+  it("renders no immediate Open row for a pasted URL while the origin is unknown", () => {
+    renderSelector();
+    type("https://github.com/faux-org/demo/pull/48");
+    expect(screen.queryByText(/Open octocat\/purr#48/)).toBeNull();
   });
 
   it("renders the immediate row for owner/repo#N and dedupes a matching result", () => {
@@ -530,6 +569,157 @@ describe("PrSelector", () => {
       vi.unstubAllGlobals();
       vi.useRealTimers();
     }
+  });
+
+  describe("pasted links", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+
+    it("offers a link to another host in the browser, and never sends it as search text", async () => {
+      const fetchMock = stubFetch();
+      const openSpy = vi.fn();
+      vi.stubGlobal("open", openSpy);
+      renderSelector({ webOrigin: "https://ghe.example:8443" });
+      type("https://evil.example/o/r/pull/1");
+      expect(rowTexts()[0]).toContain("Open in browser");
+      settle();
+      await act(() => Promise.resolve());
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://evil.example/o/r/pull/1",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      expect(useUi.getState().pr).toBeNull();
+      // The blank-scope prefetch continues; nothing carries the pasted text.
+      expect(searchRequests(fetchMock).some((url) => url.includes("q=&"))).toBe(true);
+      expect(searchRequests(fetchMock).some((url) => url.includes("evil"))).toBe(false);
+    });
+
+    it("does nothing on Enter for held input, and sends none of it", async () => {
+      const fetchMock = stubFetch();
+      const openSpy = vi.fn();
+      vi.stubGlobal("open", openSpy);
+      renderSelector({ webOrigin: "https://github.com" });
+      type("https://user:secret@github.com/faux-org/demo/pull/48");
+      settle();
+      await act(() => Promise.resolve());
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(useUi.getState().pr).toBeNull();
+      const sent = fetchMock.mock.calls.map(([url]) => String(url));
+      expect(sent.some((url) => url.includes("secret") || url.includes("/api/pr/open"))).toBe(
+        false,
+      );
+    });
+
+    it("an origin PR URL shows its immediate row and is never sent as search text", async () => {
+      const fetchMock = stubFetch();
+      renderSelector({ webOrigin: "https://github.com" });
+      type("https://github.com/faux-org/demo/pull/48");
+      expect(rowTexts()[0]).toContain("Open faux-org/demo#48");
+      settle();
+      await act(() => Promise.resolve());
+      expect(searchRequests(fetchMock).some((url) => url.includes("pull"))).toBe(false);
+    });
+
+    it("typed PR references keep their immediate row AND still search, as before", async () => {
+      for (const [text, row, q] of [
+        ["#42", "Open faux-org/demo#42", "q=%2342"],
+        ["cli/cli#9", "Open cli/cli#9", "q=cli%2Fcli%239"],
+      ] as const) {
+        const fetchMock = stubFetch();
+        renderSelector({ webOrigin: "https://github.com" });
+        type(text);
+        expect(rowTexts()[0]).toContain(row);
+        settle();
+        await act(() => Promise.resolve());
+        expect(
+          searchRequests(fetchMock).some((url) => url.includes(q)),
+          text,
+        ).toBe(true);
+        cleanup();
+      }
+    });
+
+    it("never sends input carrying a link among other words, and does nothing on Enter", async () => {
+      for (const text of [
+        "https://u:secret@host.test/private report",
+        "see https://u:secret@host.test/private report",
+        "<https://files.example/report?signature=secret>",
+        "[Report](https://files.example/report?signature=secret)",
+        "**https://files.example/report?signature=secret**",
+        "“https://files.example/report?signature=secret”",
+        "//cdn.example.test/report?signature=secret",
+        "+https://files.example/report?signature=secret",
+      ]) {
+        const fetchMock = stubFetch();
+        const openSpy = vi.fn();
+        vi.stubGlobal("open", openSpy);
+        const before = useUi.getState().pr;
+        renderSelector({ webOrigin: "https://github.com" });
+        type(text);
+        settle();
+        await act(() => Promise.resolve());
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(openSpy, text).not.toHaveBeenCalled();
+        expect(useUi.getState().pr, text).toEqual(before);
+        const sent = fetchMock.mock.calls.map(([url]) => String(url));
+        expect(
+          sent.some((url) => url.includes("secret") || url.includes("/api/pr/open")),
+          text,
+        ).toBe(false);
+        cleanup();
+      }
+    });
+
+    it("offers a non-PR page with parentheses in its path in the browser", () => {
+      stubFetch();
+      const openSpy = vi.fn();
+      vi.stubGlobal("open", openSpy);
+      renderSelector({ webOrigin: "https://github.com" });
+      const url = "https://github.com/o/r/blob/main/app/(auth)/login/page.tsx";
+      type(url);
+      expect(rowTexts()[0]).toContain("Open in browser");
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(openSpy).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+    });
+
+    it("searches text with colons that is not a link", async () => {
+      const fetchMock = stubFetch();
+      renderSelector({ webOrigin: "https://github.com" });
+      type("std::vector");
+      settle();
+      await act(() => Promise.resolve());
+      expect(searchRequests(fetchMock).some((url) => url.includes("q=std%3A%3Avector"))).toBe(true);
+    });
+
+    it("sends no URL while the origin is unknown", async () => {
+      const fetchMock = stubFetch();
+      renderSelector();
+      type("https://github.com/faux-org/demo/pull/48");
+      settle();
+      await act(() => Promise.resolve());
+      expect(searchRequests(fetchMock).some((url) => url.includes("pull"))).toBe(false);
+    });
+
+    it("sends only the text that replaced a pasted URL", async () => {
+      const fetchMock = stubFetch();
+      renderSelector({ webOrigin: "https://github.com" });
+      type("https://evil.example/o/r/pull/1");
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      type("cache layer");
+      settle();
+      await act(() => Promise.resolve());
+      const typed = searchRequests(fetchMock).filter((url) => !url.includes("q=&"));
+      expect(typed.length).toBeGreaterThan(0);
+      expect(typed).toEqual(["/api/prs/search?q=cache%20layer&scope=repo%3Afaux-org%2Fdemo"]);
+    });
   });
 
   /* ------------------------------------------------------- degraded modes */

@@ -1,4 +1,5 @@
 import { configure as configureTestingLibrary } from "@testing-library/react";
+import { runReviewMutation } from "../queries/reviewMutations.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -37,6 +38,7 @@ import {
   diffKey,
   movesQuery,
   sessionQuery,
+  useMentionUrlResolver,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
@@ -44,6 +46,7 @@ import { selectFile, switchScope } from "../actions.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { COALESCE_WINDOW_MS, handleScopeBaselineChanged } from "../lib/events.ts";
 import {
+  clientOnOrigin,
   emptyAnnotations,
   emptyDependencyChanges,
   emptyChurn,
@@ -194,6 +197,32 @@ const renderDiffPane = (
 // Transient failures settle after the production quick-retry window.
 configureTestingLibrary({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 30_000 });
+
+/** A component that only resolves a mention, as every rendered comment does. */
+const MentionProbe = (): ReactNode => {
+  useMentionUrlResolver()("octocat");
+  return null;
+};
+/** Session and review query observers with `count` mention resolvers rendered. */
+const observersWith = (count: number): number => {
+  resetUi();
+  const client = clientOnOrigin("https://github.com");
+  const { unmount } = renderWithData(
+    <>
+      {Array.from({ length: count }, (_unused, i) => (
+        <MentionProbe key={i} />
+      ))}
+    </>,
+    { client },
+  );
+  const total = client
+    .getQueryCache()
+    .getAll()
+    .filter((query) => /"(session|review)"/.test(JSON.stringify(query.queryKey)))
+    .reduce((sum, query) => sum + query.getObserversCount(), 0);
+  unmount();
+  return total;
+};
 
 describe("DiffPane whitespace-only empty state", () => {
   beforeEach(() =>
@@ -4547,6 +4576,97 @@ describe("CommentBody mention resolution", () => {
     const mentionLink = document.querySelector("a.mention-link");
     expect(mentionLink?.textContent).toBe("@claude");
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
+  });
+
+  it("builds a comment body's mentions and references on the Enterprise origin, and renders them as text with none", () => {
+    for (const [origin, hrefs] of [
+      [
+        "https://ghe.example:8443",
+        ["https://ghe.example:8443/octocat", "https://ghe.example:8443/cli/cli/issues/9"],
+      ],
+      [undefined, []],
+    ] as const) {
+      resetUi();
+      const { container, unmount } = renderWithData(
+        <CommentBody text="cc @octocat, see cli/cli#9" />,
+        { client: clientOnOrigin(origin) },
+      );
+      expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(
+        hrefs,
+      );
+      expect(container.textContent).toContain("cc @octocat, see cli/cli#9");
+      unmount();
+    }
+  });
+
+  it("on an Enterprise origin, a built-in app links only once the PR's own author confirms it; unconfirmed it is text with no hover trigger", () => {
+    const base = makeSession();
+    for (const [pr, href] of [
+      [base.pr, null],
+      [
+        {
+          ...base.pr,
+          author: "copilot",
+          authorIsBot: true,
+          authorUrl: "https://ghe.example:8443/apps/copilot-swe",
+        },
+        "https://ghe.example:8443/apps/copilot-swe",
+      ],
+      // A person named `copilot` opened the PR: a personal link, not the App's page.
+      [{ ...base.pr, author: "copilot", authorIsBot: false }, "https://ghe.example:8443/copilot"],
+    ] as const) {
+      resetUi();
+      const { container, unmount } = renderWithData(<CommentBody text="cc @copilot" />, {
+        client: clientOnOrigin("https://ghe.example:8443"),
+        session: makeSession({ pr }),
+      });
+      expect(container.textContent).toContain("cc @copilot");
+      const anchor = container.querySelector("a");
+      expect(anchor?.getAttribute("href") ?? null).toBe(href);
+      expect(anchor?.classList.contains("mention-link") ?? false).toBe(href !== null);
+      unmount();
+    }
+  });
+
+  it("resolves a participant a review write just confirmed, even when the follow-up read fails", async () => {
+    // Every read fails: the only source of the new participant is the write's own response.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("offline"))),
+    );
+    try {
+      resetUi();
+      const client = clientOnOrigin("https://github.com");
+      const { container } = renderWithData(<CommentBody text="cc @ci-bot" />, {
+        client,
+        review: emptyReview,
+      });
+      const href = () => container.querySelector("a")?.getAttribute("href");
+      expect(href()).toBe("https://github.com/ci-bot");
+      await act(async () => {
+        await runReviewMutation(client, fixtureRef, undefined, () =>
+          Promise.resolve({
+            ...emptyReview,
+            conversation: [
+              makeConversationComment({
+                author: "ci-bot",
+                authorIsBot: true,
+                authorUrl: "https://github.com/apps/acme-ci",
+              }),
+            ],
+          }),
+        );
+      });
+      await waitFor(() => expect(href()).toBe("https://github.com/apps/acme-ci"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("resolves mentions without a query observer per rendered comment", () => {
+    // Participants are derived once at the app root: a mention resolver adds no session or
+    // review observer of its own, however many render.
+    expect(observersWith(50)).toBe(observersWith(0));
   });
 
   it("links a bot participant discovered on THIS pr to its own real GraphQL url, not the plain profile default", () => {

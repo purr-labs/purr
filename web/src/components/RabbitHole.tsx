@@ -29,6 +29,7 @@ import type {
   Side,
 } from "@purr/api-types";
 import { escapeHtml } from "@purr/highlight";
+import type { WebUrlBuilder } from "@purr/github-refs";
 import {
   ArrowLeft,
   Braces,
@@ -89,7 +90,7 @@ import { isIdentifierTerm, occurrenceSlotKey } from "../lib/selectionOccurrences
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { usePaneResize } from "../lib/usePaneResize.ts";
 import { prKey, SessionContext, useConsumerSession, useSnapshotId } from "../queries.ts";
-import { useBoot } from "../queries/boot.ts";
+import { useWebUrl } from "../queries/auth.ts";
 import { useDiff } from "../queries/diff.ts";
 import { useMarks } from "../queries/marks.ts";
 import {
@@ -1678,20 +1679,23 @@ const isAppearanceChanged = (r: AppearanceTreeItem): boolean =>
 const isAppearanceUnreviewed = (r: AppearanceTreeItem): boolean =>
   r.review.status === "unreviewed" || r.review.status === "partial";
 
+/** A blob permalink on the host's web origin; the bare `path#Lline` while it is unknown. */
 const buildGithubPermalink = (
-  host: string,
+  webUrl: WebUrlBuilder | undefined,
   owner: string,
   repo: string,
   sha: string,
   path: string,
   line: number,
 ): string => {
-  if (!owner || !repo || !sha) return `${path}#L${line}`;
+  if (!webUrl || !owner || !repo || !sha) return `${path}#L${line}`;
   const encodedPath = path
     .split("/")
     .map((part) => encodeURIComponent(part))
     .join("/");
-  return `https://${host}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blob/${encodeURIComponent(sha)}/${encodedPath}#L${line}`;
+  return webUrl(
+    `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blob/${encodeURIComponent(sha)}/${encodedPath}#L${line}`,
+  );
 };
 
 type UntouchedFormState = { kind: "untouched-comment" } | { kind: "blob-note" } | null;
@@ -1728,7 +1732,7 @@ const RabbitHolePreview = ({
   const uiContext = useUi(effectiveContext);
   const snapshotId = useSnapshotId(pr, { enabled: false });
   const session = useConsumerSession(pr);
-  const boot = useBoot(false);
+  const webUrl = useWebUrl();
   const previewRootRef = useRef<HTMLDivElement | null>(null);
 
   const [previewScope, setPreviewScope] = useState<PreviewScopeMode>("snippet");
@@ -1945,7 +1949,6 @@ const RabbitHolePreview = ({
   );
 
   const [sessionOwner = "", sessionRepo = ""] = (session?.repo ?? "").split("/");
-  const host = boot.data?.host ?? "github.com";
   const owner = seed.owner || pr?.owner || sessionOwner;
   const repo = seed.repo || pr?.repo || sessionRepo;
   const sha = seed.commit || session?.head || "";
@@ -1954,7 +1957,7 @@ const RabbitHolePreview = ({
 
   const buildDefaultAncestorDraft = useCallback(
     (ancestorStep: TrailStep | null): string => {
-      const permalink = buildGithubPermalink(host, owner, repo, sha, scope.path, app.line);
+      const permalink = buildGithubPermalink(webUrl, owner, repo, sha, scope.path, app.line);
       if (!ancestorStep) return `Downstream in ${permalink}\n\n`;
       const idx = trail.findIndex(
         (s) =>
@@ -1966,14 +1969,20 @@ const RabbitHolePreview = ({
         .join(" → ");
       return `Downstream in ${permalink}\n\nTrail: ${breadcrumb}\n\n`;
     },
-    [host, owner, repo, sha, scope, app, trail],
+    [webUrl, owner, repo, sha, scope, app, trail],
   );
 
-  useEffect(() => {
-    if (composerMode?.kind === "untouched-comment") {
-      setAncestorCommentBody(buildDefaultAncestorDraft(chosenAncestor));
-    }
-  }, [composerMode?.kind, chosenAncestor, buildDefaultAncestorDraft]);
+  // The template is written when the composer opens or its target changes, never when only
+  // the link builder does: a draft typed before the web origin was known survives it.
+  const draftTarget =
+    composerMode?.kind === "untouched-comment"
+      ? `${previewTargetKey}\0${chosenAncestor ? `${chosenAncestor.scope.scopeKey}\0${chosenAncestor.app.key}` : ""}`
+      : null;
+  const [draftedFor, setDraftedFor] = useState<string | null>(null);
+  if (draftedFor !== draftTarget) {
+    setDraftedFor(draftTarget);
+    if (draftTarget !== null) setAncestorCommentBody(buildDefaultAncestorDraft(chosenAncestor));
+  }
 
   const handleSubmitNote = (): void => {
     const trimmedName = noteName.trim() || scope.binding.displayName;

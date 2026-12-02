@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { PrGithubState, PrRefPayload } from "@purr/api-types";
 
 import {
+  clientOnOrigin,
   emptyReview,
   fixtureRef,
   makeAuth,
@@ -101,6 +102,15 @@ describe("Toolbar", () => {
 
   // The title + number ARE the GitHub affordance now — the separate
   // "open on GitHub" chip was dropped to declutter the bar.
+  it("an empty stored PR URL does not suppress the title link built on the web origin", () => {
+    renderWithData(<Toolbar />, {
+      client: clientOnOrigin("https://ghe.example:8443"),
+      session: makeSession({ pr: { ...makeSession().pr, url: "" } }),
+    });
+    const link = screen.getByRole("link", { name: /#7.*Add widgets/ });
+    expect(link.getAttribute("href")).toBe("https://ghe.example:8443/octo/purr/pull/7");
+  });
+
   it("links the title + number to the PR on GitHub, in a new tab", () => {
     renderWithData(<Toolbar />);
     const link = screen.getByRole("link", { name: /#7.*Add widgets/ });

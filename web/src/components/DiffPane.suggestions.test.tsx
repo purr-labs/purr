@@ -216,7 +216,7 @@ describe("suggestion blocks in the diff view", () => {
       }),
     );
     expect(screen.queryByText(/Commit suggestion/)).toBeNull();
-    expect(screen.getByRole("link", { name: "Apply on github.com" }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: "Apply on GitHub" }).getAttribute("href")).toBe(
       "https://github.com/octo/purr/pull/7#discussion_r1",
     );
   });
@@ -234,7 +234,7 @@ describe("suggestion blocks in the diff view", () => {
       }),
     );
     expect(codeOf("add")).toEqual(["x"]);
-    expect(screen.queryByRole("link", { name: "Apply on github.com" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Apply on GitHub" })).toBeNull();
   });
 
   it("renders a CRLF body from github.com's own comment box as a mini diff", () => {

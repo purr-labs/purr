@@ -27,6 +27,7 @@ import {
   type CachedHighlightSnippet,
 } from "../queries/highlightSnippets.ts";
 import { diffKey, marksKey } from "../queries.ts";
+import { authKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { setOccurrence, setView, useUi } from "../store.ts";
 import { useTheme } from "../theme.ts";
@@ -36,6 +37,7 @@ import {
   emptyReview,
   fixtureRef,
   makeComment,
+  makeAuth,
   makeFile,
   makeMarks,
   makeNote,
@@ -1548,6 +1550,44 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     expect(guideLink?.getAttribute("href")).toBe(
       "https://ghe.corp.example/octo/smoke/blob/head-sha/docs/my%20guide/a%2523.md#install",
     );
+  });
+
+  it("with no PR URL, builds relative file links on the web origin, and leaves them without an href while it is unknown", () => {
+    const mdText = 'See <a href="./setup.md#install">Setup Guide</a> and [top](#top).\n';
+    const file = makeMdDiffFile({
+      hunks: [
+        {
+          header: "@@ -1,1 +1,1 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [{ type: "context", oldNumber: 1, newNumber: 1, text: mdText.trimEnd() }],
+        },
+      ],
+    });
+    const noUrl = makeSession({
+      pr: { ...makeSession().pr, url: "" },
+      headFiles: [makeFile(MD_PATH, { additions: 1, deletions: 1 })],
+    });
+    for (const [origin, href] of [
+      [
+        "https://ghe.example:8443",
+        "https://ghe.example:8443/octo/purr/blob/head-sha/docs/setup.md#install",
+      ],
+      [undefined, null],
+    ] as const) {
+      queryClient.clear();
+      seedMdBlobs(mdText, mdText);
+      if (origin !== undefined)
+        queryClient.setQueryData(authKey(), makeAuth({ webOrigin: origin }));
+      const { container, unmount } = renderMdPane({ file, session: noUrl });
+      const links = [...container.querySelectorAll<HTMLAnchorElement>("a")].filter(
+        (a) => a.textContent === "Setup Guide",
+      );
+      expect(links.length).toBeGreaterThan(0);
+      for (const link of links) expect(link.getAttribute("href")).toBe(href);
+      expect(container.querySelector('a[href="#top"]')).not.toBeNull();
+      unmount();
+    }
   });
 
   it("uses .comment-body typography, inline list marker+text with nested bullets, @@-free block headers, and shared table colgroups with a single last-row scroller", () => {

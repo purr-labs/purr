@@ -4,7 +4,13 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 
 import { queryClient } from "../queryClient.ts";
 import { highlightSnippetKey } from "../queries/keys.ts";
-import { makeConversationComment, makeReview, renderWithData, resetUi } from "../test/fixtures.tsx";
+import {
+  clientOnOrigin,
+  makeConversationComment,
+  makeReview,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { SuggestionAnchorProvider } from "./SuggestionDiff.tsx";
@@ -158,6 +164,28 @@ describe("MarkdownEditor", () => {
     const mentionLink = preview.querySelector("a.mention-link");
     expect(mentionLink?.textContent).toBe("@claude");
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
+  });
+
+  it("the preview builds mentions and references on the Enterprise origin, and renders them as text with none", () => {
+    for (const [origin, hrefs] of [
+      [
+        "https://ghe.example:8443",
+        ["https://ghe.example:8443/alice", "https://ghe.example:8443/cli/cli/issues/9"],
+      ],
+      [undefined, []],
+    ] as const) {
+      resetUi();
+      const { unmount } = renderWithData(<Harness />, {
+        mentionable: CANDIDATES,
+        client: clientOnOrigin(origin),
+      });
+      fireEvent.change(getTextarea(), { target: { value: "hi @alice, see cli/cli#9" } });
+      fireEvent.click(previewTab());
+      const preview = document.querySelector("[data-md-editor-preview]")!;
+      expect(preview.textContent).toContain("hi @alice, see cli/cli#9");
+      expect([...preview.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(hrefs);
+      unmount();
+    }
   });
 
   it("shows a placeholder when there is nothing to preview", () => {

@@ -20,11 +20,12 @@ import {
 } from "../lib/tooltipNesting.ts";
 import { markdown } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
-import { useImageUrlResolver } from "../queries.ts";
+import { useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
 import { Surface } from "@/ui";
 import { positionStyle } from "../ui/surface.ts";
 import { LoadingLine } from "./Spinner.tsx";
 import { STATUS_MARK_ICON } from "./statusIcons.tsx";
+import { useWebUrl } from "../queries/auth.ts";
 
 const checksChipRecipe = cva({
   base: {
@@ -392,7 +393,7 @@ interface ChecksIndicatorProps {
 /**
  * A check run's `output.summary` / `output.text`, as collapsed markdown. Same
  * renderer as comment bodies (`markdown()` sanitises last), with the image URL
- * resolver to prevent relative /api side-effecting GETs, minus mention resolvers.
+ * resolver to prevent relative /api side-effecting GETs and the PR's confirmed mention resolver.
  */
 const CheckRunDetails = ({
   summary,
@@ -405,9 +406,11 @@ const CheckRunDetails = ({
     .filter((part): part is string => part !== null && part.trim() !== "")
     .join("\n\n");
   const resolveImageUrl = useImageUrlResolver();
+  const resolveMentionUrl = useMentionUrlResolver();
+  const webUrl = useWebUrl();
   const rendered = useMemo(
-    () => markdown(content, undefined, resolveImageUrl),
-    [content, resolveImageUrl],
+    () => markdown(content, resolveMentionUrl, resolveImageUrl, undefined, webUrl),
+    [content, resolveMentionUrl, resolveImageUrl, webUrl],
   );
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const bodyRef = useRef<HTMLDivElement | null>(null);

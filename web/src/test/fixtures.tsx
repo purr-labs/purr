@@ -258,6 +258,7 @@ export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => (
   reason: null,
   source: "gh",
   host: "github.com",
+  webOrigin: "https://github.com",
   login: "octocat",
   credentialStorage: null,
   device: null,
@@ -1029,6 +1030,18 @@ export const stubReviewFetch = (
   });
   vi.stubGlobal("fetch", fetchSpy);
   return fetchSpy;
+};
+
+/**
+ * A client for `renderWithData` signed in on `webOrigin` (an Enterprise origin, say), or with
+ * no auth answer at all when it is `undefined`: the web origin is not known yet.
+ */
+export const clientOnOrigin = (webOrigin: string | undefined): QueryClient => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  if (webOrigin !== undefined) client.setQueryData(authKey(), makeAuth({ webOrigin }));
+  return client;
 };
 
 export const renderWithData = (

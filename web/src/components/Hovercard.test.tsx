@@ -6,6 +6,7 @@ import type { UserProfilePayload } from "@purr/api-types";
 
 import { userProfileKey } from "../queries.ts";
 import { authKey } from "../queries/keys.ts";
+import { WebOriginContext } from "../queries/auth.ts";
 import { makeAuth } from "../test/fixtures.tsx";
 import {
   HOVER_OPEN_DELAY_MS,
@@ -36,12 +37,18 @@ const clientWith = (profiles: UserProfilePayload[] = [OCTOCAT]): QueryClient => 
   return client;
 };
 
-const renderWithClient = (ui: ReactElement, client = clientWith()) =>
+/** Renders inside the app root's web origin context; `undefined` is an origin not known yet. */
+const renderOnOrigin = (ui: ReactElement, origin: string | undefined, client = clientWith()) =>
   render(ui, {
     wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <WebOriginContext.Provider value={origin}>{children}</WebOriginContext.Provider>
+      </QueryClientProvider>
     ),
   });
+
+const renderWithClient = (ui: ReactElement, client = clientWith()) =>
+  renderOnOrigin(ui, "https://github.com", client);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -220,17 +227,50 @@ describe("UserHoverTrigger", () => {
     expect(document.body.innerHTML).not.toContain("u/27347476");
   });
 
-  it('kind="bot" with no url of its own falls back to https://github.com/apps/<login>', () => {
-    renderWithClient(
+  it('kind="bot" with no url of its own falls back to <origin>/apps/<login>', () => {
+    renderOnOrigin(
       <UserHoverTrigger login="codecov" kind="bot">
         codecov
       </UserHoverTrigger>,
+      "https://ghe.example:8443",
     );
     fireEvent.focus(screen.getByText("codecov"));
     const link = screen
       .getByRole("tooltip")
       .querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
-    expect(link?.getAttribute("href")).toBe("https://github.com/apps/codecov");
+    expect(link?.getAttribute("href")).toBe("https://ghe.example:8443/apps/codecov");
+  });
+
+  it("links a user's profile on the origin, and links nothing while it is unknown", () => {
+    for (const [origin, href] of [
+      ["https://ghe.example:8443", "https://ghe.example:8443/octocat"],
+      [undefined, null],
+    ] as const) {
+      const { unmount } = renderOnOrigin(
+        <UserHoverTrigger login="octocat">octocat</UserHoverTrigger>,
+        origin,
+      );
+      fireEvent.focus(screen.getByText("octocat"));
+      const link = screen
+        .getByRole("tooltip")
+        .querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
+      expect(link?.textContent).toBe("@octocat");
+      expect(link?.getAttribute("href")).toBe(href);
+      unmount();
+    }
+    renderOnOrigin(
+      <UserHoverTrigger login="codecov" kind="bot">
+        codecov
+      </UserHoverTrigger>,
+      undefined,
+    );
+    fireEvent.focus(screen.getByText("codecov"));
+    expect(
+      screen
+        .getByRole("tooltip")
+        .querySelector<HTMLAnchorElement>("a[data-hovercard-login]")
+        ?.hasAttribute("href"),
+    ).toBe(false);
   });
 
   it("a plain (non-bot) trigger is unchanged — still fetches the profile as before", () => {

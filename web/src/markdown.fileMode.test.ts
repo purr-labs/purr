@@ -17,6 +17,23 @@ const parse = (html: string): HTMLElement => {
 };
 
 describe("markdownFile", () => {
+  it("never leaves a relative link to resolve against purr's own server", () => {
+    // No resolver (or one that has no page to offer yet): the link keeps its text, loses its href.
+    const body = "See [setup](./setup.md#install), [sec](#deploy) and [ext](https://x.test/a).";
+    for (const options of [
+      { filePath: "docs/guide.md" },
+      { filePath: "docs/guide.md", resolveLinkUrl: () => null },
+    ]) {
+      const links = [...parse(markdownFile(body, options).html).querySelectorAll("a")];
+      expect(links.map((a) => a.textContent)).toEqual(["setup", "sec", "ext"]);
+      expect(links.map((a) => a.getAttribute("href"))).toEqual([
+        null,
+        "#deploy",
+        "https://x.test/a",
+      ]);
+    }
+  });
+
   it("joins wrapped lines into one paragraph (breaks: false) while keeping hard breaks", () => {
     expect(markdownFile("line one\nline two\nline three  \nline four").html).toBe(
       "<p>line one\nline two\nline three<br>\nline four</p>",

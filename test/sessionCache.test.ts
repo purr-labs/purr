@@ -1544,3 +1544,58 @@ void test("a single viewer's review saves list the sessions directory only when 
     "no prior shared review is kept",
   );
 });
+
+void test("a restored session drops a bot author URL that is not on the configured web origin", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const account = fakeAccount({ host: "ghe.example:8443" });
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account },
+  };
+  const owner = { scope: createDisposerScope(), account };
+  const restoreWithAuthorUrl = async (url: string) => {
+    const session = makeFakeSession("octo/widget", 7, cloneDir, { owner, account });
+    session.pr = { ...session.pr, author: { is_bot: true, login: "ci", url } };
+    sessionCache.saveSession(
+      ref,
+      session,
+      undefined,
+      "ghe.example:8443",
+      writerDeps(deps, account),
+      testWriterContext(session),
+    );
+    const restored = await sessionCache.loadSession(
+      ref,
+      testLedger(emptyReviewState()),
+      account,
+      deps,
+    );
+    assert.equal(restored.outcome, "restored");
+    if (restored.outcome !== "restored") throw new Error("expected restored");
+    return restored.session.pr.author;
+  };
+
+  // A legacy session saved with the synthetic github.com URL: the stale URL goes, and the
+  // byline falls back to the configured origin.
+  assert.deepEqual(await restoreWithAuthorUrl("https://github.com/apps/ci"), {
+    is_bot: true,
+    login: "ci",
+  });
+  // GitHub's own URL on the origin is kept exactly.
+  assert.deepEqual(await restoreWithAuthorUrl("https://ghe.example:8443/apps/acme-ci"), {
+    is_bot: true,
+    login: "ci",
+    url: "https://ghe.example:8443/apps/acme-ci",
+  });
+});

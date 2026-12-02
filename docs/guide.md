@@ -23,8 +23,9 @@ purr --help        # every command and option
 ```
 
 `pr` is a number, a URL, or `owner/repo#N`. For the browser UI (`purr [pr]`),
-a github.com URL or `owner/repo#N` works from anywhere; a bare number needs a
-clone of the repo. With no argument,
+`owner/repo#N` or a PR URL on the server purr is using (github.com, or your
+Enterprise server) works from anywhere; a bare number needs a clone of the
+repo. A URL for any other server is refused. With no argument,
 `purr` launches from anywhere too: on a PR branch inside a clone it pre-opens
 that PR; otherwise it reopens your saved tabs, or the landing page with your
 saved sessions and the current repo's open PRs. Repos you have no local clone
@@ -53,9 +54,22 @@ $env:GH_HOST='github.example.com'; purr acme/widget#123   # Windows PowerShell
 ```
 
 Then sign in with a personal access token or an existing `gh` login for that
-server; browser sign-in is available for github.com only. Refer to PRs as
-`owner/repo#N`, on the command line and in the PR finder: links to an
-Enterprise server are not recognized yet.
+server; browser sign-in is available for github.com only.
+
+A PR URL on your server works too, and selects the server by itself:
+`purr https://github.example.com/acme/widget/pull/123`. A port is part of the
+server's address (`github.example.com:8443` is its own server), except the
+standard one: `GH_HOST=github.example.com:443` and `github.example.com` are the
+same server.
+
+Every link purr makes (to PRs, issues, people, apps, commits and files) goes
+to your server. Clicking a link in a comment opens it inside purr when it is
+a PR or a changed file on your server; any other link, including one to
+another server, opens in your browser. Pasting into the PR finder works the
+same way: a PR on your server opens inside purr, and any other web link is
+offered as "Open in browser" rather than searched for. This is true on
+github.com too: `www.github.com` and plain-`http` github.com links are other
+servers and open in the browser.
 
 ## Network access
 

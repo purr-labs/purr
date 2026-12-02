@@ -31,6 +31,7 @@ const auth = (identities: Pick<IdentityPayload, "userId" | "login" | "status">[]
   reason: null,
   source: "gh",
   host: "github.com",
+  webOrigin: "https://github.com",
   login: "octocat",
   credentialStorage: "keychain",
   device: null,

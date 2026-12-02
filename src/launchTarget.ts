@@ -1,5 +1,7 @@
+import { isUrlShaped } from "@purr/github-refs";
+
 import { insideRepo } from "./git.ts";
-import type { GitHub } from "./github.ts";
+import { notAPullRequestOn, type GitHub } from "./github.ts";
 import { parsePrRef, type PrRef } from "./sessions.ts";
 
 /** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
@@ -15,8 +17,8 @@ export const refInCwdRepo = async (number: number, github: GitHub): Promise<PrRe
  * Resolves a launch target (number, branch, URL, owner/repo#N, or inferred cwd branch)
  * to a canonical lowercase PrRef.
  *
- * An explicit `target`:
- * - URLs and owner/repo#N resolve anywhere.
+ * An explicit `target` (`origin` is the configured host's web origin):
+ * - PR URLs on `origin` and owner/repo#N resolve anywhere; any other URL is refused.
  * - Bare numbers and branch names resolve against the upstream/base repo (requiring insideRepo()).
  * - If not inside a repo and not a self-contained URL or owner/repo#N, throws:
  *   `cannot resolve "${spec}" — pass a PR URL or owner/repo#N, or run inside a clone`.
@@ -26,14 +28,20 @@ export const refInCwdRepo = async (number: number, github: GitHub): Promise<PrRe
  * - If inside a repo, infers the PR for the current branch. If no PR exists, returns null.
  * - If not inside a repo, returns null.
  */
-export async function resolveLaunchTarget(github: GitHub, target: string): Promise<PrRef>;
 export async function resolveLaunchTarget(
   github: GitHub,
-  target?: string | null,
+  target: string,
+  host: { origin: string },
+): Promise<PrRef>;
+export async function resolveLaunchTarget(
+  github: GitHub,
+  target: string | null | undefined,
+  host: { origin: string },
 ): Promise<PrRef | null>;
 export async function resolveLaunchTarget(
   github: GitHub,
-  target?: string | null,
+  target: string | null | undefined,
+  { origin }: { origin: string },
 ): Promise<PrRef | null> {
   const trimmed = target?.trim();
   if (!trimmed) {
@@ -46,8 +54,11 @@ export async function resolveLaunchTarget(
     }
   }
 
-  const parsed = parsePrRef(trimmed);
+  const parsed = parsePrRef(trimmed, { origin });
   if (parsed) return parsed;
+  // A link that is not a PR on this host (another host, credentials, another scheme) is
+  // refused here, before any branch lookup could read it as `owner:branch`.
+  if (isUrlShaped(trimmed)) throw new Error(notAPullRequestOn(origin));
 
   if (!(await insideRepo())) {
     throw new Error(

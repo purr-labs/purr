@@ -182,7 +182,7 @@ const keychainRefusedAnswers = async (s: SingleIdentity): Promise<string[]> => {
 const KEYCHAIN_MESSAGE =
   "The system keychain didn't let purr open your saved GitHub sign-in. Unlock it and choose Try again, or use GitHub CLI below, which doesn't need the keychain.";
 const authRefused = (identities: string, you?: readonly string[]): string =>
-  `GET auth → 200 {"state":"signed-out","reason":"keychain","error":${JSON.stringify(KEYCHAIN_MESSAGE)},"keychainRetry":true,"source":null,"host":"github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"identities":[${identities}],"confirmed":true${you ? `,"anyCanAct":false` : ""}${you ? `,"you":${JSON.stringify(you)}` : ""}} keychainReads=0`;
+  `GET auth → 200 {"state":"signed-out","reason":"keychain","error":${JSON.stringify(KEYCHAIN_MESSAGE)},"keychainRetry":true,"source":null,"host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"identities":[${identities}],"confirmed":true${you ? `,"anyCanAct":false` : ""}${you ? `,"you":${JSON.stringify(you)}` : ""}} keychainReads=0`;
 const OCTOCAT_NEEDS_SIGN_IN =
   '{"userId":"U_octocat","login":"octocat","source":"app","status":"needs-sign-in","confirmed":true,"color":"purple","label":null}';
 /** hubot's context was built and settled signed out: it needs sign-in. */

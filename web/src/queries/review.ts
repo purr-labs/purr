@@ -57,7 +57,7 @@ export const reviewQuery = (
   });
 
 const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
-const DISABLED_REVIEW_QUERY_OPTIONS = {
+export const DISABLED_REVIEW_QUERY_OPTIONS = {
   queryKey: reviewDisabledKey(),
   queryFn: (): Promise<ReviewPayload> => Promise.reject(new Error("no PR open")),
   enabled: false,

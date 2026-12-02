@@ -24,7 +24,9 @@ import { checksQuery } from "./checks.ts";
 import { projectChecks, runChecksMutation } from "./checksMutations.ts";
 import { identityQuery, useTabIdentities } from "./identity.ts";
 import { bootQuery } from "./boot.ts";
+import { authQuery } from "./auth.ts";
 import {
+  makeAuth,
   makeChecksPayload,
   makeMarks,
   makeRangeView,
@@ -354,13 +356,22 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     expect(result.current).toBe(true);
   });
 
-  it("identity-only header keeps the configured enterprise host", () => {
-    harness.client.getQueryCache().build(harness.client, {
-      queryKey: bootQuery().queryKey,
-      meta: bootQuery().meta,
-    });
+  it("identity-only header links on the configured enterprise origin", () => {
+    harness.client.setQueryData(
+      authQuery().queryKey,
+      makeAuth({ host: "ghe.example:8443", webOrigin: "https://ghe.example:8443" }),
+    );
+    openPr(prA, { title: "Enterprise PR", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
+    const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
+    const href = screen.getByRole("link", { name: /Enterprise PR/ }).getAttribute("href");
+    unmount();
+    expect(href).toBe(`https://ghe.example:8443/${prA.owner}/${prA.repo}/pull/${prA.number}`);
+  });
+
+  it("identity-only header links nowhere while the web origin is unknown", () => {
+    // Boot names a host, but links follow the auth answer's origin: never a guess from the host.
     harness.client.setQueryData(bootQuery().queryKey, {
-      host: "github.enterprise.test",
+      host: "ghe.example",
       viewer: "user",
       initialPr: null,
       currentRepo: null,
@@ -368,9 +379,9 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     });
     openPr(prA, { title: "Enterprise PR", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
     const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
-    const href = screen.getByRole("link", { name: /Enterprise PR/ }).getAttribute("href");
+    expect(screen.queryByRole("link", { name: /Enterprise PR/ })).toBeNull();
+    expect(screen.getByText("Enterprise PR")).toBeDefined();
     unmount();
-    expect(href).toBe(`https://github.enterprise.test/${prA.owner}/${prA.repo}/pull/${prA.number}`);
   });
 
   it("Toolbar header reads title and state from live identity when session PR is loading", () => {
