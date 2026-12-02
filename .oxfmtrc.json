@@ -5,6 +5,8 @@
     "desktop/about.hbs",
     ".claude/helpers/graft-*.cjs",
     ".claude/skills/graft/",
-    ".claude/settings.json"
+    ".claude/settings.json",
+    "CHANGELOG.md",
+    ".release-please-manifest.json"
   ]
 }

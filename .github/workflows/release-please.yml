@@ -1,0 +1,177 @@
+# Releases purr. Merging the release pull request is the release.
+#
+# On every push to main, release-please keeps one release pull request open
+# that bumps the version (package.json, desktop/Cargo.toml, desktop/Cargo.lock)
+# and adds the next CHANGELOG.md section from the conventional commit titles
+# merged since the last release. Merging that pull request runs this workflow
+# again, and then:
+#
+# 1. release-please tags the merge commit vX.Y.Z and creates a DRAFT GitHub
+#    Release with the changelog section as its notes. A draft is not public.
+# 2. release.yml builds Windows x64, Linux x64 and macOS arm64 at the tag.
+# 3. publish signs SHA256SUMS, writes latest.json, attaches every release file
+#    to the draft, uploads the release to Cloudflare R2 and flips latest.json
+#    (the in-app updater's manifest), then publishes the GitHub Release.
+#
+# A failed build leaves only the draft and the tag: nothing public points at
+# missing files. A failed publish is rerun with "Re-run failed jobs"; every
+# publish step is safe to repeat (see docs/releasing.md).
+#
+# GITHUB_TOKEN opens and updates the release pull request, and pull request
+# events from GITHUB_TOKEN start no workflows, so the checks job dispatches
+# CI and Licenses on the release branch; their checks attach to its head commit.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One run at a time: a second merge waits for the release before it, so two
+# releases never publish at once.
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release PR & tag
+    runs-on: ubuntu-latest
+    permissions:
+      # Release-branch commits, the vX.Y.Z tag and the draft release.
+      contents: write
+      # Open and update the release pull request.
+      pull-requests: write
+      # Create and apply the autorelease labels.
+      issues: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      pr: ${{ steps.release.outputs.pr }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  checks:
+    name: checks on the release PR
+    needs: release-please
+    if: needs.release-please.outputs.pr != ''
+    runs-on: ubuntu-latest
+    permissions:
+      # gh workflow run
+      actions: write
+    steps:
+      - name: Run CI and Licenses on the release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ fromJSON(needs.release-please.outputs.pr).headBranchName }}
+        run: |
+          gh workflow run ci.yml --ref "$BRANCH"
+          gh workflow run licenses.yml --ref "$BRANCH"
+
+  build:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release.yml
+    with:
+      windows: true
+      linux: true
+      macos: true
+      ref: ${{ needs.release-please.outputs.tag_name }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  publish:
+    needs: [release-please, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the publishing secrets; deployments are limited to main.
+    environment: release
+    permissions:
+      # Attach the files to the draft release and publish it.
+      contents: write
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check the publishing secrets are in place
+        env:
+          PURR_RELEASE_SSH_KEY: ${{ secrets.PURR_RELEASE_SSH_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          missing=()
+          [ -n "$PURR_RELEASE_SSH_KEY" ] || missing+=(PURR_RELEASE_SSH_KEY)
+          [ -n "$R2_ACCOUNT_ID$CLOUDFLARE_ACCOUNT_ID" ] || missing+=("R2_ACCOUNT_ID (or CLOUDFLARE_ACCOUNT_ID)")
+          [ -n "$R2_ACCESS_KEY_ID" ] || missing+=(R2_ACCESS_KEY_ID)
+          [ -n "$R2_SECRET_ACCESS_KEY" ] || missing+=(R2_SECRET_ACCESS_KEY)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            for name in "${missing[@]}"; do
+              echo "::error::the $name secret is empty or missing from the release environment (see docs/releasing.md)"
+            done
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: purr-*
+          merge-multiple: true
+          path: dist/release
+
+      # latest.json's pub_date is the tagged commit's time, so a rerun writes
+      # byte-identical files (ed25519 signatures are deterministic) and the R2
+      # upload below resumes instead of refusing a "different build".
+      - name: Sign SHA256SUMS and write latest.json
+        env:
+          PURR_RELEASE_SSH_KEY: ${{ secrets.PURR_RELEASE_SSH_KEY }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export SOURCE_DATE_EPOCH
+          bun scripts/release.ts prepare
+
+      - name: Attach the release files to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" dist/release/* --clobber
+
+      # Uploads vX.Y.Z/* write-once, then flips the top-level installers and
+      # latest.json / latest.txt; a rerun of the same files resumes.
+      - name: Publish to Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: bun scripts/release.ts publish --skip-prepare
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$TAG" --draft=false --latest

@@ -254,8 +254,9 @@ Full setup and release instructions live in `docs/releasing.md` (and the `releas
   - `bun run dev:desktop` — debug Tauri shell + local sidecar (`desktop/`).
   - `bun run build:desktop` — quick native bundle on the current OS (no updater signing key needed).
   - `TAURI_CONFIG='{"bundle":{"externalBin":null,"resources":null}}' cargo test --manifest-path desktop/Cargo.toml` — runs the Rust desktop unit tests without building the sidecar first.
-- **Signed release builds & Cloudflare R2 publishing (`scripts/release.ts`, staging into `dist/release/`):**
-  - Keep `package.json` and `desktop/Cargo.toml` `version` identical (enforced by `test/constantsParity.test.ts` and `scripts/package-desktop-release.ts`).
+- **Releases are cut by merging the release-please pull request** (`.github/workflows/release-please.yml`): it bumps `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock` and writes `CHANGELOG.md` from conventional commit titles; merging it tags `vX.Y.Z`, builds all platforms (`release.yml`), publishes to R2 and publishes the GitHub Release. Never bump the version by hand.
+- **Local fallback: signed release builds & Cloudflare R2 publishing (`scripts/release.ts`, staging into `dist/release/`):**
+  - `package.json` and `desktop/Cargo.toml` `version` stay identical (enforced by `test/constantsParity.test.ts` and `scripts/package-desktop-release.ts`).
   - `bun run release:macos` — builds & signs `purr-X.Y.Z-darwin-arm64.app.tar.gz` (+ `.sig`) locally on macOS.
   - `bun run release:linux-docker` — builds & signs `purr-X.Y.Z-linux-x64.AppImage` (+ `.sig`) in `desktop/Dockerfile.linux` (`ubuntu:22.04`, works natively on Linux x64 or via Rosetta on Apple Silicon without touching host `node_modules` or `desktop/target`). On an Ubuntu 22.04 host, `bun scripts/release.ts build-linux` builds without Docker.
   - `gh workflow run release.yml -f windows=true` then `bun run release:pull-ci` — builds selected platform(s) in GitHub Actions (Windows by default; tag pushes never trigger CI) and pulls the signed artifact(s) into `dist/release/`, verifying commit SHA matches `HEAD`.

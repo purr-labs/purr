@@ -20,7 +20,11 @@ Authoritative reference: `docs/releasing.md`. Release CLI: `scripts/release.ts` 
 
 ## Cutting & Publishing a Signed Release (`https://releases.purr-labs.com`)
 
-Purr keeps its GitHub repository private and publishes signed releases to Cloudflare R2 (`RELEASES_BASE_URL` in `packages/constants/src/index.ts`).
+Purr publishes signed releases to Cloudflare R2 (`RELEASES_BASE_URL` in `packages/constants/src/index.ts`) and as GitHub Releases.
+
+**Normal path: merge the release pull request.** release-please (`.github/workflows/release-please.yml`) keeps `chore(main): release X.Y.Z` open on `main`, bumping `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock` and writing `CHANGELOG.md`. Merging it tags `vX.Y.Z`, creates a draft release, builds all three platforms (`release.yml` via `workflow_call`), runs `scripts/release.ts prepare` and `publish --skip-prepare` in the `release` environment, attaches the files and publishes the release. A failed run is fixed with "Re-run failed jobs" (publishing is idempotent for the same build). Never bump the version by hand.
+
+The local flow below is the fallback, for a version the workflow has not published.
 
 ### Prerequisites on the Release Machine
 
@@ -35,12 +39,12 @@ Purr keeps its GitHub repository private and publishes signed releases to Cloudf
 
 ### Step-by-Step Release Flow
 
-1. **Bump version in both files** (`package.json` and `desktop/Cargo.toml` must match — enforced by `test/constantsParity.test.ts` and `readPackageVersion`), commit, and merge/push to `main`.
+1. **Check out the release commit** (its `vX.Y.Z` tag, if one exists). Versions come from the release pull request; `package.json` and `desktop/Cargo.toml` must match (enforced by `test/constantsParity.test.ts` and `readPackageVersion`).
 2. **Start with a clean staging directory:** `rm -rf dist/release`
 3. **Build all 3 platforms into `dist/release/`:**
    - **Windows x64 (selective CI — avoids macOS 10x / Linux minutes):**
      ```sh
-     gh workflow run release.yml -f windows=true -f linux=false -f macos=false
+     gh workflow run release.yml --ref <tag-or-branch> -f windows=true -f linux=false -f macos=false
      # After the workflow succeeds on HEAD:
      bun run release:pull-ci
      ```
@@ -60,5 +64,5 @@ Purr keeps its GitHub repository private and publishes signed releases to Cloudf
    bun run release:publish -- --dry-run
    bun run release:publish
    ```
-   `publish` requires a clean git tree and unused `vX.Y.Z` tag, verifies `semver.gt(newVersion, currentLatest)` against R2 `latest.json`, generates `latest.json` and `SHA256SUMS`, signs `SHA256SUMS.sig` with `~/.purr-keys/release`, verifies `SHA256SUMS.sig` and every file hash, uploads `vX.Y.Z/*` with `If-None-Match: "*"` (`Cache-Control: public, max-age=31536000, immutable`; versions are write-once, never overwritten—bump the version instead), and updates top-level `install.sh`, `install.ps1`, `latest.json`, and `latest.txt` (`Cache-Control: no-cache`) last.
-5. **Tag git history:** `git tag vX.Y.Z && git push origin vX.Y.Z` (tag pushes do not trigger CI).
+   `publish` requires a clean git tree and a `vX.Y.Z` tag that is unused or on `HEAD`, verifies `semver.gt(newVersion, currentLatest)` against R2 `latest.json`, generates `latest.json` and `SHA256SUMS`, signs `SHA256SUMS.sig` with `~/.purr-keys/release`, verifies `SHA256SUMS.sig` and every file hash, uploads `vX.Y.Z/*` with `If-None-Match: "*"` (`Cache-Control: public, max-age=31536000, immutable`; versions are write-once, never overwritten—bump the version instead), and updates top-level `install.sh`, `install.ps1`, `latest.json`, and `latest.txt` (`Cache-Control: no-cache`) last.
+5. **Tag git history** if no tag exists yet: `git tag vX.Y.Z && git push origin vX.Y.Z` (tag pushes do not trigger CI), and attach `dist/release/*` to its GitHub Release.
