@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import semver from "semver";
 
 import { UPDATER_PLATFORMS } from "./latestJson.ts";
+import { verifyUpdaterSignature } from "./updaterSignature.ts";
 import { readPackageVersion, writeLatestJson, writeSums } from "./package-desktop-release.ts";
 
 const execFileAsync = promisify(execFile);
@@ -109,7 +110,7 @@ export const releaseFileLists = (
       "SHA256SUMS.sig",
       "latest.json",
     ],
-    pointerFiles: ["install.sh", "install.ps1", "latest.json", "latest.txt"],
+    pointerFiles: ["latest.json", "install.sh", "install.ps1", "latest.txt"],
   };
 };
 
@@ -185,13 +186,10 @@ export const signR2Request = (input: {
 };
 
 /**
- * Verifies git preconditions before publishing a release to R2:
- * 1. `version` is valid strict semver.
- * 2. Working tree has no uncommitted or untracked changes.
- * 3. Tag `v<version>`, locally and on `origin` (when `origin` is configured),
- *    either does not exist yet or points at `HEAD`: the release workflow tags
- *    the release commit before it publishes, while a tag on any other commit
- *    means the version was already used.
+ * Verifies git preconditions before publishing a release to R2: `version` is
+ * valid strict semver and the working tree has no uncommitted or untracked
+ * changes. Which commit may be published is decided by the release's GitHub
+ * identity (scripts/releaseGitHub.ts), not by local tags.
  */
 export const verifyGitReleasePreconditions = async (
   root: string,
@@ -200,8 +198,6 @@ export const verifyGitReleasePreconditions = async (
   if (semver.valid(version) === null) {
     throw new Error(`package.json version is not valid semver: ${version}`);
   }
-  const tag = `v${version}`;
-
   const { stdout: statusOut } = await execFileAsync(
     "git",
     ["status", "--porcelain", "--untracked-files=normal"],
@@ -209,60 +205,8 @@ export const verifyGitReleasePreconditions = async (
   );
   if (statusOut.trim() !== "") {
     throw new Error(
-      `working tree has uncommitted changes; commit and push before publishing ${tag}:\n${statusOut.trim()}`,
+      `working tree has uncommitted changes; commit and push before publishing v${version}:\n${statusOut.trim()}`,
     );
-  }
-
-  const { stdout: headOut } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: root });
-  const head = headOut.trim();
-
-  let localTagCommit: string | null = null;
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["rev-parse", "-q", "--verify", `refs/tags/${tag}^{commit}`],
-      { cwd: root },
-    );
-    localTagCommit = stdout.trim();
-  } catch {
-    localTagCommit = null;
-  }
-  if (localTagCommit !== null && localTagCommit !== head) {
-    throw new Error(
-      `git tag ${tag} already exists locally on another commit; bump version in package.json and desktop/Cargo.toml instead of reusing ${tag}`,
-    );
-  }
-
-  let hasOrigin = false;
-  try {
-    await execFileAsync("git", ["remote", "get-url", "origin"], { cwd: root });
-    hasOrigin = true;
-  } catch {
-    hasOrigin = false;
-  }
-  if (hasOrigin) {
-    // An annotated tag is listed twice; its peeled `^{}` line names the commit.
-    const { stdout: remoteTagOut } = await execFileAsync(
-      "git",
-      ["ls-remote", "--tags", "origin", `refs/tags/${tag}`, `refs/tags/${tag}^{}`],
-      { cwd: root },
-    );
-    const remoteRefs = new Map(
-      remoteTagOut
-        .split("\n")
-        .filter((line) => line.trim() !== "")
-        .map((line) => {
-          const [oid = "", ref = ""] = line.split("\t");
-          return [ref.trim(), oid.trim()] as const;
-        }),
-    );
-    const remoteTagCommit =
-      remoteRefs.get(`refs/tags/${tag}^{}`) ?? remoteRefs.get(`refs/tags/${tag}`);
-    if (remoteTagCommit !== undefined && remoteTagCommit !== head) {
-      throw new Error(
-        `git tag ${tag} already exists on origin on another commit; bump version in package.json and desktop/Cargo.toml instead of reusing ${tag}`,
-      );
-    }
   }
 };
 
@@ -375,12 +319,15 @@ export const signAndVerifySums = async (input: {
 /**
  * Verifies a prepared release directory end-to-end before upload: every
  * expected file exists, `latest.json` and `latest.txt` match `package.json`'s
- * version, `SHA256SUMS.sig` verifies against `install.{sh,ps1}`, and every file
- * in `SHA256SUMS` matches its actual bytes on disk.
+ * version, `SHA256SUMS.sig` verifies against `install.{sh,ps1}`, every
+ * platform file's updater `.sig` verifies against the key installed apps trust,
+ * and every file in `SHA256SUMS` matches its actual bytes on disk.
  */
 export const verifyPreparedReleaseDir = async (input: {
   root: string;
   dir: string;
+  /** The updater public key installed apps trust (base64, as in tauri.conf.json). */
+  updaterPublicKey: string;
 }): Promise<{ version: string; versionFiles: string[]; pointerFiles: string[] }> => {
   const { root, dir } = input;
   const version = await readPackageVersion(root);
@@ -438,6 +385,16 @@ export const verifyPreparedReleaseDir = async (input: {
     }
   }
 
+  // An update signed with any other key installs nowhere; Tauri only warns.
+  for (const makeName of Object.values(UPDATER_PLATFORMS)) {
+    const name = makeName(version);
+    await verifyUpdaterSignature({
+      path: join(dir, name),
+      signature: await readFile(join(dir, `${name}.sig`), "utf8"),
+      publicKey: input.updaterPublicKey,
+    });
+  }
+
   return { version, versionFiles, pointerFiles };
 };
 
@@ -455,8 +412,9 @@ export const prepareReleaseDir = async (input: {
   sshPrivateKey: string;
   baseUrl?: string;
   pubDate?: Date;
+  updaterPublicKey: string;
 }): Promise<{ version: string; versionFiles: string[]; pointerFiles: string[] }> => {
-  const { root, dir, sshPrivateKey, baseUrl, pubDate } = input;
+  const { root, dir, sshPrivateKey, baseUrl, pubDate, updaterPublicKey } = input;
   const allowedSignersLine = await verifyInstallScriptsAllowedSigners(root);
 
   await copyFile(join(root, "install", "install.sh"), join(dir, "install.sh"));
@@ -467,7 +425,7 @@ export const prepareReleaseDir = async (input: {
   await writeSums(root, dir);
   await signAndVerifySums({ dir, sshPrivateKey, allowedSignersLine });
 
-  return await verifyPreparedReleaseDir({ root, dir });
+  return await verifyPreparedReleaseDir({ root, dir, updaterPublicKey });
 };
 
 /**
@@ -484,8 +442,10 @@ export const prepareReleaseDir = async (input: {
  * 3. Sends `If-None-Match: "*"` on every `PUT v<version>/<file>` so R2 atomically
  *    refuses overwriting any versioned object. If an interrupted upload is retried,
  *    a `412` is accepted only when the existing R2 object's SHA-256 matches byte-for-byte.
- * 4. Flips top-level `install.sh`, `install.ps1`, `latest.json`, and `latest.txt`
- *    last with `Cache-Control: no-cache` so partial releases are never exposed.
+ * 4. Flips the top-level pointers last with `Cache-Control: no-cache` so partial
+ *    releases are never exposed: `latest.json` first, as a compare-and-swap
+ *    against a fresh read (never moving it backwards), then `install.sh`,
+ *    `install.ps1` and `latest.txt`.
  */
 export const publishReleaseToR2 = async (input: {
   dir: string;
@@ -528,12 +488,19 @@ export const publishReleaseToR2 = async (input: {
     sha256Hex(new Uint8Array(r2Bytes)) ===
     sha256Hex(new Uint8Array(await readFile(join(input.dir, "latest.json"))));
 
-  // 1. Monotonic check against top-level `latest.json`: prevents re-publishing or downgrading `latest`.
-  const currentLatestRes = await getObject("latest.json");
-  let resuming = false;
-  if (currentLatestRes.status === 200) {
-    const currentBytes = await currentLatestRes.arrayBuffer();
-    const body: unknown = JSON.parse(new TextDecoder().decode(currentBytes));
+  // What the live top-level latest.json means for this release: absent, an
+  // older release (with its ETag, for the swap in step 4), or this exact
+  // release (a rerun). A newer release, or this version from another build,
+  // is refused.
+  type Live = { state: "absent" } | { state: "older"; etag: string } | { state: "same" };
+  const readLiveLatest = async (): Promise<Live> => {
+    const res = await getObject("latest.json");
+    if (res.status === 404) return { state: "absent" };
+    if (res.status !== 200) {
+      throw new Error(`R2 GET latest.json failed with HTTP ${res.status}: ${await res.text()}`);
+    }
+    const bytes = await res.arrayBuffer();
+    const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
     const currentVersion =
       typeof body === "object" &&
       body !== null &&
@@ -545,22 +512,23 @@ export const publishReleaseToR2 = async (input: {
       throw new Error("existing latest.json in R2 has an unreadable or non-semver version");
     }
     if (semver.eq(input.version, currentVersion)) {
-      if (!(await isThisRelease(currentBytes))) {
+      if (!(await isThisRelease(bytes))) {
         throw new Error(
           `release ${tag} is already published in R2 bucket ${input.r2.bucket}; bump version in package.json and desktop/Cargo.toml`,
         );
       }
-      resuming = true;
-    } else if (!semver.gt(input.version, currentVersion)) {
+      return { state: "same" };
+    }
+    if (!semver.gt(input.version, currentVersion)) {
       throw new Error(
         `refusing to downgrade latest release in R2 bucket ${input.r2.bucket} from v${currentVersion} to ${tag}; bump version above v${currentVersion}`,
       );
     }
-  } else if (currentLatestRes.status !== 404) {
-    throw new Error(
-      `R2 GET latest.json failed with HTTP ${currentLatestRes.status}: ${await currentLatestRes.text()}`,
-    );
-  }
+    return { state: "older", etag: res.headers.get("etag") ?? "" };
+  };
+
+  // 1. Monotonic check against top-level `latest.json`: prevents re-publishing or downgrading `latest`.
+  const resuming = (await readLiveLatest()).state === "same";
 
   // 2. Completion marker check on `v<version>/latest.json` (uploaded last among versionFiles).
   const markerKey = `${tag}/latest.json`;
@@ -599,8 +567,9 @@ export const publishReleaseToR2 = async (input: {
     key: string,
     localName: string,
     cacheControl: string,
-    writeOnce: boolean,
+    condition: "write-once" | "unconditional" | { ifMatch: string } | { ifAbsent: true },
   ): Promise<void> => {
+    const writeOnce = condition === "write-once";
     const bytes = new Uint8Array(await readFile(join(input.dir, localName)));
     const payloadSha256 = sha256Hex(bytes);
     const contentType = contentTypeForReleaseFile(localName);
@@ -615,7 +584,12 @@ export const publishReleaseToR2 = async (input: {
       extraHeaders: {
         "cache-control": cacheControl,
         "content-type": contentType,
-        ...(writeOnce ? { "if-none-match": "*" } : {}),
+        ...(writeOnce || (typeof condition === "object" && "ifAbsent" in condition)
+          ? { "if-none-match": "*" }
+          : {}),
+        ...(typeof condition === "object" && "ifMatch" in condition
+          ? { "if-match": condition.ifMatch }
+          : {}),
       },
       now: clock(),
     });
@@ -642,6 +616,11 @@ export const publishReleaseToR2 = async (input: {
       }
       return;
     }
+    if (typeof condition === "object" && res.status === 412) {
+      throw new Error(
+        `${key} in R2 changed while ${tag} was publishing; nothing was flipped, rerun the publish`,
+      );
+    }
     if (!res.ok) {
       throw new Error(`R2 PUT ${key} failed with HTTP ${res.status}: ${await res.text()}`);
     }
@@ -651,12 +630,31 @@ export const publishReleaseToR2 = async (input: {
 
   // 3. Upload immutable `v<version>/*` files with `If-None-Match: "*"`.
   for (const name of input.versionFiles) {
-    await putObject(`${tag}/${name}`, name, IMMUTABLE_CACHE_CONTROL, true);
+    await putObject(`${tag}/${name}`, name, IMMUTABLE_CACHE_CONTROL, "write-once");
   }
 
-  // 4. Flip top-level installers and latest pointers last (`latest.json` and `latest.txt` at the very end).
-  for (const name of input.pointerFiles) {
-    await putObject(name, name, POINTER_CACHE_CONTROL, false);
+  // 4. Flip the pointers, latest.json first and as one compare-and-swap: it is
+  //    read again here, and written only if it is still what was read (If-Match
+  //    on its ETag, or If-None-Match when absent), so a release published
+  //    meanwhile is never rolled back and nothing else flips. The others follow;
+  //    a crash between them is finished by rerunning (this exact latest.json
+  //    then counts as "same" and the pointers are written again).
+  if (input.pointerFiles.includes("latest.json")) {
+    const live = await readLiveLatest();
+    if (live.state === "older" && live.etag === "") {
+      throw new Error("R2 returned latest.json without an ETag; cannot swap it safely");
+    }
+    if (live.state !== "same") {
+      await putObject(
+        "latest.json",
+        "latest.json",
+        POINTER_CACHE_CONTROL,
+        live.state === "absent" ? { ifAbsent: true } : { ifMatch: live.etag },
+      );
+    }
+  }
+  for (const name of input.pointerFiles.filter((n) => n !== "latest.json")) {
+    await putObject(name, name, POINTER_CACHE_CONTROL, "unconditional");
   }
 
   return { uploadedKeys };

@@ -6,19 +6,34 @@
 //   bun scripts/release.ts build-linux        [--out dist/release]
 //   bun scripts/release.ts build-linux-docker [--out dist/release]
 //   bun scripts/release.ts pull-ci            [--run <id>] [--allow-sha-mismatch] [--out dist/release]
+//   bun scripts/release.ts resolve
+//   bun scripts/release.ts fetch-draft        [--dir dist/release]
 //   bun scripts/release.ts prepare            [--dir dist/release] [--base-url <https://...>]
 //   bun scripts/release.ts publish            [--dir dist/release] [--base-url <https://...>] [--dry-run] [--skip-prepare]
+//
+// Publishing (here or in the release workflow) starts only from a draft
+// GitHub Release that a merged release pull request created, for the commit
+// checked out (scripts/releaseGitHub.ts).
 
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 
 import { RELEASES_BASE_URL } from "../packages/constants/src/index.ts";
 import { sha256Hex, verifyGrammars } from "../grammars/verify.ts";
+import { UPDATER_PLATFORMS } from "./latestJson.ts";
 import { packageBuild, readPackageVersion } from "./package-desktop-release.ts";
+import {
+  attachToDraft,
+  downloadDraftAssets,
+  publishDraft,
+  resolveRelease,
+  trustedUpdaterPubkey,
+  type Gh,
+} from "./releaseGitHub.ts";
 import {
   prepareReleaseDir,
   publishReleaseToR2,
@@ -38,16 +53,20 @@ Commands:
   build-macos          Build & sign the macOS arm64 updater archive locally
   build-linux          Build & sign the Linux x64 AppImage natively on Linux
   build-linux-docker   Build & sign the Linux x64 AppImage in Docker (Linux or macOS)
-  pull-ci              Download signed artifact(s) (e.g. Windows) from GitHub Actions
+  pull-ci              Download build artifact(s) from a release.yml run (test-signed unless
+                       the release workflow built them)
+  resolve              Print the unfinished release (draft, tag, commit), if any
+  fetch-draft          Download the draft release's platform files for HEAD into --dir
   prepare              Verify all 3 platforms, generate latest.json & signed SHA256SUMS
-  publish              Prepare (unless --skip-prepare) and upload release to Cloudflare R2
+  publish              From the draft release for HEAD: prepare (unless --skip-prepare),
+                       attach the files to the draft, upload to Cloudflare R2, publish it
 
 Options:
   --out, --dir <path>    Release staging directory (default: dist/release)
   --run <id>             GitHub Actions run ID for pull-ci (default: latest successful release.yml run)
   --allow-sha-mismatch   Allow pull-ci to accept a workflow run whose commit SHA differs from HEAD
   --base-url <url>       Public release base URL (default: ${RELEASES_BASE_URL})
-  --dry-run              Prepare and validate everything locally without uploading to R2
+  --dry-run              Prepare and validate everything locally; no draft needed, nothing uploaded
   --skip-prepare         Verify and upload an already-prepared release directory as-is
   -h, --help             Show this help
 
@@ -143,13 +162,18 @@ const loadReleaseSshKey = async (): Promise<string> => {
   );
 };
 
-const loadR2Config = (): R2Config => {
-  const accountId = (process.env.R2_ACCOUNT_ID ?? process.env.CLOUDFLARE_ACCOUNT_ID ?? "").trim();
-  const accessKeyId = (process.env.R2_ACCESS_KEY_ID ?? "").trim();
-  const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY ?? "").trim();
-  // An empty R2_BUCKET (an unset CI variable) means the default too.
-  const bucket = process.env.R2_BUCKET?.trim() || "purr-releases";
-  const endpoint = process.env.R2_ENDPOINT?.trim();
+/**
+ * R2 settings from `env`. An empty variable counts as unset: a workflow passes
+ * every secret it names, and one that does not exist arrives as "".
+ */
+export const loadR2Config = (env: NodeJS.ProcessEnv = process.env): R2Config => {
+  const value = (...names: string[]): string =>
+    names.map((name) => env[name]?.trim() ?? "").find((v) => v !== "") ?? "";
+  const accountId = value("R2_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID");
+  const accessKeyId = value("R2_ACCESS_KEY_ID");
+  const secretAccessKey = value("R2_SECRET_ACCESS_KEY");
+  const bucket = value("R2_BUCKET") || "purr-releases";
+  const endpoint = value("R2_ENDPOINT");
 
   const missing: string[] = [];
   if (!accountId && !endpoint) missing.push("R2_ACCOUNT_ID (or CLOUDFLARE_ACCOUNT_ID)");
@@ -469,6 +493,27 @@ const pullCiArtifacts = async (
   }
 };
 
+/** `gh` with its stderr kept in the error, so "HTTP 404" is recognizable. */
+const gh: Gh = async (args) => {
+  try {
+    const { stdout } = await execFileAsync("gh", [...args], { maxBuffer: 64 * 1024 * 1024 });
+    return stdout;
+  } catch (err: unknown) {
+    const stderr =
+      typeof err === "object" && err !== null && "stderr" in err ? String(err.stderr) : "";
+    throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${stderr.trim() || String(err)}`, {
+      cause: err,
+    });
+  }
+};
+
+const githubRepo = async (): Promise<string> =>
+  process.env.GITHUB_REPOSITORY?.trim() ||
+  (await gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])).trim();
+
+const gitHead = async (root: string): Promise<string> =>
+  (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
+
 const formatMb = (bytes: number): string =>
   bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${bytes} B`;
 
@@ -517,43 +562,116 @@ if (import.meta.main) {
       await pullCiArtifacts(root, releaseDir, values.run, values["allow-sha-mismatch"]);
       break;
 
+    case "resolve": {
+      const release = await resolveRelease(gh, await githubRepo());
+      const attached =
+        release !== null &&
+        Object.values(UPDATER_PLATFORMS)
+          .map((name) => name(release.version))
+          .flatMap((name) => [name, `${name}.sig`])
+          .every((name) => release.assets.some((a) => a.name === name));
+      const outputs = release
+        ? {
+            found: "true",
+            tag: release.tag,
+            version: release.version,
+            sha: release.sha,
+            assets_attached: String(attached),
+          }
+        : { found: "false" };
+      console.log(JSON.stringify(outputs));
+      if (process.env.GITHUB_OUTPUT) {
+        await appendFile(
+          process.env.GITHUB_OUTPUT,
+          Object.entries(outputs)
+            .map(([k, v]) => `${k}=${v}\n`)
+            .join(""),
+        );
+      }
+      break;
+    }
+
+    case "fetch-draft": {
+      const repo = await githubRepo();
+      const version = await readPackageVersion(root);
+      const release = await resolveRelease(gh, repo, { version, head: await gitHead(root) });
+      if (!release) throw new Error(`no draft release v${version} to fetch`);
+      await mkdir(absReleaseDir, { recursive: true });
+      await downloadDraftAssets(gh, repo, release, absReleaseDir);
+      console.log(`purr release: downloaded ${release.tag}'s platform files into ${absReleaseDir}`);
+      break;
+    }
+
     case "prepare": {
       const sshPrivateKey = await loadReleaseSshKey();
+      const trusted = await trustedUpdaterPubkey(gh, await githubRepo(), await gitHead(root));
       const prepared = await prepareReleaseDir({
         root,
         dir: absReleaseDir,
         sshPrivateKey,
+        updaterPublicKey: trusted.pubkey,
         ...(values["base-url"] ? { baseUrl: values["base-url"] } : {}),
         ...pubDateOption,
       });
       console.log(
-        `purr release: prepared v${prepared.version} in ${absReleaseDir} (${prepared.versionFiles.length} versioned files, SHA256SUMS.sig verified)`,
+        `purr release: prepared v${prepared.version} in ${absReleaseDir} (${prepared.versionFiles.length} versioned files, SHA256SUMS.sig and updater signatures verified against the key from ${trusted.from})`,
       );
       break;
     }
 
     case "publish": {
+      const dryRun = values["dry-run"];
+      const repo = await githubRepo();
+      const head = await gitHead(root);
+      const version = await readPackageVersion(root);
+      // Everything that can be missing is checked before anything is attached.
+      const sshPrivateKey = values["skip-prepare"] ? "" : await loadReleaseSshKey();
+      const r2 = dryRun ? null : loadR2Config();
+      if (!dryRun) await verifyGitReleasePreconditions(root, version);
+      const release = dryRun ? null : await resolveRelease(gh, repo, { version, head });
+      if (!dryRun && release === null) {
+        throw new Error(
+          `no draft release v${version} for ${head}: a release starts by merging the release pull request (docs/releasing.md)`,
+        );
+      }
+
+      const trusted = await trustedUpdaterPubkey(gh, repo, head);
       const verified = values["skip-prepare"]
-        ? await verifyPreparedReleaseDir({ root, dir: absReleaseDir })
+        ? await verifyPreparedReleaseDir({
+            root,
+            dir: absReleaseDir,
+            updaterPublicKey: trusted.pubkey,
+          })
         : await prepareReleaseDir({
             root,
             dir: absReleaseDir,
-            sshPrivateKey: await loadReleaseSshKey(),
+            sshPrivateKey,
+            updaterPublicKey: trusted.pubkey,
             ...(values["base-url"] ? { baseUrl: values["base-url"] } : {}),
             ...pubDateOption,
           });
-      console.log(`purr release: verified v${verified.version} in ${absReleaseDir}`);
+      console.log(
+        `purr release: verified v${verified.version} in ${absReleaseDir} (updater key from ${trusted.from})`,
+      );
 
-      if (values["dry-run"]) {
+      if (dryRun || release === null || r2 === null) {
         console.log(
-          `purr release: dry run complete — would upload v${verified.version}/* (${verified.versionFiles.length} files) then update ${verified.pointerFiles.join(", ")}`,
+          `purr release: dry run complete — would attach to the draft, upload v${verified.version}/* (${verified.versionFiles.length} files) then update ${verified.pointerFiles.join(", ")}`,
         );
         break;
       }
 
-      await verifyGitReleasePreconditions(root, verified.version);
+      const files = [...new Set([...verified.versionFiles, ...verified.pointerFiles])];
+      await attachToDraft(
+        gh,
+        repo,
+        release,
+        files.map((name) => join(absReleaseDir, name)),
+      );
+      console.log(`purr release: attached ${files.length} files to draft ${release.tag}`);
 
-      const r2 = loadR2Config();
+      // The draft, tag and merge commit are checked again right before R2.
+      await resolveRelease(gh, repo, { version, head });
       console.log(`purr release: uploading v${verified.version} to R2 bucket '${r2.bucket}'...`);
       await publishReleaseToR2({
         dir: absReleaseDir,
@@ -567,6 +685,9 @@ if (import.meta.main) {
       });
       const publicBase = (values["base-url"] ?? RELEASES_BASE_URL).replace(/\/+$/, "");
       console.log(`purr release: published v${verified.version} -> ${publicBase}/latest.json`);
+
+      await publishDraft(gh, repo, release);
+      console.log(`purr release: published GitHub Release ${release.tag}`);
       break;
     }
 
