@@ -179,7 +179,8 @@ void test("commitFile launch count and commitTree committer date", (t) => {
   const actualDate = execFileSync("git", ["-C", repo, "log", "-1", "--format=%cI"], {
     encoding: "utf8",
   }).trim();
-  assert.equal(actualDate, "2024-05-10T14:30:00+00:00");
+  // Compared as instants: git 2.45+ prints UTC as `Z`, earlier versions as `+00:00`.
+  assert.equal(Date.parse(actualDate), Date.parse(customDate));
 });
 
 void test("initRepo: sets identity at clone time and push lands in origin", (t) => {
