@@ -4,12 +4,18 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { createCorrespondenceService } from "../src/correspondenceService.ts";
 import { shallowRoots, standardBlame } from "../src/git.ts";
-import { lineBefore, type StepContext } from "../src/lineHistory.ts";
-import { filler, historyRepo } from "./helpers/historyFixtures.ts";
+import { lineBefore, LineBeforeInputError, type StepContext } from "../src/lineHistory.ts";
+import {
+  filler,
+  historyRepo,
+  skipIfGitFetchesRegardless,
+  partialClone,
+} from "./helpers/historyFixtures.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const contextFor = async (t: TestContext, dir: string): Promise<StepContext> => {
@@ -174,24 +180,96 @@ void test("a binary change has no lines to follow", async (t) => {
   });
 });
 
+// Partial clones: whether an object is missing is asked of git, never read off
+// a message (git 2.45+ reports a missing blob as a path that isn't there).
+
+const UNAVAILABLE = { kind: "retry", reason: "unavailable" };
+
 void test("an object the clone doesn't have is a retry, as in a line's history", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
   const repo = historyRepo(t);
-  repo.git("config", "uploadpack.allowFilter", "true");
   repo.commit({ "f.ts": lines("keep();", "fetchData(alpha);") }, "a");
   const c = repo.commit({ "f.ts": lines("keep();", "fetchData(beta);") }, "edit");
-  const clone = join(tmpDir(t, "purr-line-before-partial-"), "c");
-  execFileSync("git", [
-    "clone",
-    "-q",
-    "--bare",
-    "--filter=blob:none",
-    `file://${repo.root}`,
-    clone,
-  ]);
-  assert.deepEqual(await lineBefore(await contextFor(t, clone), c, "f.ts", 2), {
-    kind: "retry",
-    reason: "unavailable",
-  });
+  const clone = partialClone(t, repo);
+  assert.deepEqual(await lineBefore(await contextFor(t, clone), c, "f.ts", 2), UNAVAILABLE);
+});
+
+void test("a file the selected commit didn't change, its blob not downloaded, is a retry", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "route1.ts": lines("one();", "two();") }, "a");
+  const head = repo.commit({ "other.ts": lines("other();") }, "b");
+  const clone = partialClone(t, repo);
+  assert.deepEqual(await lineBefore(await contextFor(t, clone), head, "route1.ts", 2), UNAVAILABLE);
+});
+
+void test("in a partial clone, a path the commit doesn't have is still a bad request", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "deleted.ts": lines("gone();") }, "a");
+  repo.commit({ "route1.ts": lines("one();") }, "b");
+  const c = repo.commit({ "route1.ts": lines("one(1);"), "deleted.ts": null }, "c");
+  const lacked = repo.git("rev-parse", `${c}:route1.ts`);
+  const clone = partialClone(t, repo);
+  const ctx = await contextFor(t, clone);
+  // Never there; deleted (its blob still in history); a pathspec pattern
+  // matching a file that is there; named after a blob the clone lacks, which
+  // git echoes in its message.
+  for (const path of ["nope.ts", "deleted.ts", "route[1].ts", "route?.ts", `assets/${lacked}.js`]) {
+    await assert.rejects(lineBefore(ctx, c, path, 1), LineBeforeInputError, path);
+  }
+});
+
+void test("in a partial clone, a submodule or a file's child is a bad request", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  // An unpopulated submodule (its directory empty), in both commits so the
+  // parent's read can't settle it either.
+  repo.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},module`);
+  mkdirSync(join(repo.root, "module"));
+  repo.commit({ "source.ts": lines("one();") }, "a");
+  const c = repo.commit({ "source.ts": lines("one(1);") }, "b");
+  const clone = partialClone(t, repo);
+  const ctx = await contextFor(t, clone);
+  // A submodule has no file to blame, and neither a submodule nor a file
+  // (its blob not downloaded) can hold a child: no fetch changes that.
+  for (const path of ["module", "module/nested.ts", "source.ts/nested.ts"]) {
+    await assert.rejects(lineBefore(ctx, c, path, 1), LineBeforeInputError, path);
+  }
+});
+
+void test("a directory requested as a file is a bad request, its tree held or not", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "dir/file.ts": lines("one();") }, "a");
+  const c = repo.commit({ "dir/file.ts": lines("one(1);") }, "b");
+  // tree:1 holds the root tree, not dir's; blob:none holds every tree.
+  for (const filter of ["tree:1", "blob:none"]) {
+    const clone = partialClone(t, repo, { filter });
+    await assert.rejects(
+      lineBefore(await contextFor(t, clone), c, "dir", 1),
+      LineBeforeInputError,
+      filter,
+    );
+  }
+});
+
+void test("a checked-out clone without the parent's trees is a retry", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "f.ts": lines("one();", "two();"), "sub/g.ts": lines("g();") }, "a");
+  const c = repo.commit({ "f.ts": lines("one(1);", "two();") }, "b");
+  const clone = partialClone(t, repo, { filter: "tree:0", checkout: true });
+  assert.deepEqual(await lineBefore(await contextFor(t, clone), c, "f.ts", 1), UNAVAILABLE);
+});
+
+void test("a clone without the commit's trees is a retry, not a missing file", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "sub/file.ts": lines("one();", "two();") }, "a");
+  const c = repo.commit({ "sub/file.ts": lines("one();", "two(2);") }, "b");
+  const clone = partialClone(t, repo, { filter: "tree:0" });
+  assert.deepEqual(await lineBefore(await contextFor(t, clone), c, "sub/file.ts", 2), UNAVAILABLE);
 });
 
 void test("the blame gutter and line-before name the same reason a line has no earlier version", async (t) => {

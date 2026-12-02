@@ -26,13 +26,13 @@ import {
   blameArgs,
   blobLineArray,
   diffArgs,
-  gitRaw,
-  inDir,
   noEarlierVersion,
   parseBlamePorcelain,
+  readFailure,
   RepoMissingError,
-  walkEnv,
+  walkGit,
   type BlameLine,
+  type PathRead,
 } from "./git.ts";
 import { responseErrorText } from "./responseErrors.ts";
 import type { CorrespondenceInput } from "./lineCorrespondence.ts";
@@ -81,26 +81,20 @@ class StepTimeout extends Error {}
 /** A git call that needed an object the clone doesn't have. */
 class ObjectMissing extends Error {}
 
-const MISSING_OBJECT =
-  /missing (blob|tree|commit) object|unable to read|bad object|could not read|not a valid object|promisor|invalid object name|does not exist in/i;
-
 /**
- * Runs git for the step: the walk's environment, the walk's signal, and a
- * timeout clamped to whatever is left of the step (and to `capMs`).
+ * Runs `work` under the walk's signal and a timeout clamped to whatever is
+ * left of the step (and to `capMs`).
  */
-const run = async (
+const within = async <T>(
   ctx: StepContext,
-  args: string[],
+  work: (signal: AbortSignal) => Promise<T>,
   capMs = Number.POSITIVE_INFINITY,
-): Promise<{ status: number | null; stdout: Buffer; stderr: string }> => {
+): Promise<T> => {
   const remaining = Math.min(capMs, ctx.deadline - Date.now());
   if (remaining <= 0) throw new StepTimeout();
   const timeout = AbortSignal.timeout(remaining);
   try {
-    return await gitRaw(inDir(ctx.dir, args), {
-      env: walkEnv(),
-      signal: AbortSignal.any([ctx.signal, timeout]),
-    });
+    return await work(AbortSignal.any([ctx.signal, timeout]));
   } catch (error) {
     if (ctx.signal.aborted) throw ctx.signal.reason;
     if (timeout.aborted) throw new StepTimeout();
@@ -108,13 +102,53 @@ const run = async (
   }
 };
 
-/** Fails a non-zero git run: a missing object, a missing clone, or git's message. */
-const check = (result: { status: number | null; stderr: string }): void => {
-  if (result.status === 0) return;
+/** Runs git for the step, in the walk's environment, inside the step's time. */
+const run = (
+  ctx: StepContext,
+  args: string[],
+  capMs = Number.POSITIVE_INFINITY,
+): Promise<{ status: number | null; stdout: Buffer; stderr: string }> =>
+  within(ctx, (signal) => walkGit(args, { dir: ctx.dir, signal }), capMs);
+
+type GitResult = { status: number | null; stderr: string };
+
+/** git's own message for a failed run. */
+const gitError = (result: GitResult): Error =>
+  new Error(result.stderr.trim() || `git exited ${String(result.status)}`);
+
+/**
+ * Why a non-zero git run failed, asked of git (`readFailure`) for what it
+ * read (`reads`: the paths it resolved), inside the step's time (and
+ * `capMs`). Throws for a missing clone or an object the clone doesn't have;
+ * otherwise says whether a read's path isn't there.
+ */
+const failed = async (
+  ctx: StepContext,
+  result: GitResult,
+  reads: readonly PathRead[],
+  capMs = Number.POSITIVE_INFINITY,
+): Promise<"absent" | "error"> => {
   const stderr = result.stderr.trim();
   if (/fatal: cannot change to/.test(stderr)) throw new RepoMissingError(stderr);
-  if (MISSING_OBJECT.test(stderr)) throw new ObjectMissing(stderr);
-  throw new Error(stderr || `git exited ${String(result.status)}`);
+  const why = await within(
+    ctx,
+    (signal) => readFailure(stderr, reads, { dir: ctx.dir, signal }),
+    capMs,
+  );
+  if (why === "missing") throw new ObjectMissing(stderr);
+  return why;
+};
+
+/** Fails a non-zero git run (see `failed`) with git's message. */
+const check = async (
+  ctx: StepContext,
+  result: GitResult,
+  reads: readonly PathRead[] = [],
+  capMs = Number.POSITIVE_INFINITY,
+): Promise<void> => {
+  if (result.status === 0) return;
+  await failed(ctx, result, reads, capMs);
+  throw gitError(result);
 };
 
 /**
@@ -140,12 +174,8 @@ const correspondWithin = async (
 const linesAt = async (ctx: StepContext, rev: string, path: string): Promise<string[] | null> => {
   const result = await run(ctx, ["cat-file", "blob", `${rev}:${path}`]);
   if (result.status !== 0) {
-    if (
-      /does not exist in|exists on disk, but not in|Not a valid object name/i.test(result.stderr)
-    ) {
-      return null;
-    }
-    check(result);
+    if ((await failed(ctx, result, [{ rev, path }])) === "absent") return null;
+    throw gitError(result);
   }
   return blobLineArray(result.stdout.toString("utf8"));
 };
@@ -164,7 +194,7 @@ const blameOne = async (ctx: StepContext, state: WalkState): Promise<BlameLine |
       state.path,
     ]),
   );
-  check(result);
+  await check(ctx, result, [{ rev: state.rev, path: state.path }]);
   return (
     parseBlamePorcelain(result.stdout.toString("utf8"), state.path, ctx.shallowRoots)[0] ?? null
   );
@@ -180,11 +210,14 @@ interface Hunk {
   newLines: string[];
 }
 
-/** Every hunk of a `-U0` diff between two blobs. Binary files have none. */
-const hunksBetween = async (ctx: StepContext, from: string, to: string): Promise<Hunk[]> => {
-  const result = await run(ctx, diffArgs(["-U0", from, to]));
+/** Every hunk of a `-U0` diff between two files' blobs. Binary files have none. */
+const hunksBetween = async (ctx: StepContext, from: PathRead, to: PathRead): Promise<Hunk[]> => {
+  const result = await run(
+    ctx,
+    diffArgs(["-U0", `${from.rev}:${from.path}`, `${to.rev}:${to.path}`]),
+  );
   // `git diff` exits 1 when the blobs differ.
-  if (result.status !== 0 && result.status !== 1) check(result);
+  if (result.status !== 0 && result.status !== 1) await check(ctx, result, [from, to]);
   const hunks: Hunk[] = [];
   let current: Hunk | null = null;
   for (const line of result.stdout.toString("utf8").split("\n")) {
@@ -412,7 +445,7 @@ const commitOf = (blame: BlameLine, ctx: StepContext): StepEntry["commit"] => ({
 /** A commit's parents, in order; empty for a root. */
 const firstParent = async (ctx: StepContext, oid: string): Promise<string | null> => {
   const result = await run(ctx, ["rev-list", "--parents", "-n", "1", oid]);
-  check(result);
+  await check(ctx, result);
   const [, parent] = result.stdout.toString("utf8").trim().split(/\s+/);
   return parent ?? null;
 };
@@ -472,7 +505,7 @@ const probe = async (
       ]),
       until - Date.now(),
     );
-    check(result);
+    await check(ctx, result, [{ rev: commit, path }], until - Date.now());
     const record = parseBlamePorcelain(result.stdout.toString("utf8"), path).find(
       (r) => r.line === line,
     );
@@ -498,7 +531,7 @@ export const sourceFate = async (
   destination: { path: string; line: number },
 ): Promise<LineHistoryRelation> => {
   const result = await run(ctx, diffArgs(["-M", "--name-status", "-z", source.oid, commit]));
-  if (result.status !== 0 && result.status !== 1) check(result);
+  if (result.status !== 0 && result.status !== 1) await check(ctx, result);
   const fields = result.stdout.toString("utf8").split("\0");
   let after: string | null = source.path;
   for (let i = 0; i < fields.length;) {
@@ -579,7 +612,11 @@ const predecessorOf = async (
   line: number,
   after: readonly string[],
 ): Promise<Predecessor> => {
-  const hunks = await hunksBetween(ctx, `${previous.oid}:${previous.path}`, `${commit}:${path}`);
+  const hunks = await hunksBetween(
+    ctx,
+    { rev: previous.oid, path: previous.path },
+    { rev: commit, path },
+  );
   const hunk = hunks.find(
     (h) => h.newCount > 0 && line >= h.newStart && line < h.newStart + h.newCount,
   );
@@ -880,7 +917,7 @@ const blameInCommit = async (
     ctx,
     blameArgs(["--ignore-revs-file", "", "-L", `${line},${line}`, `${commit}^!`, "--", path]),
   );
-  check(result);
+  await check(ctx, result, [{ rev: commit, path }]);
   return parseBlamePorcelain(result.stdout.toString("utf8"), path, ctx.shallowRoots)[0] ?? null;
 };
 
