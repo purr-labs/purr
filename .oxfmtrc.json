@@ -1,4 +1,10 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
-  "ignorePatterns": [".smoke/run", "desktop/about.hbs"]
+  "ignorePatterns": [
+    ".smoke/run",
+    "desktop/about.hbs",
+    ".claude/helpers/graft-*.cjs",
+    ".claude/skills/graft/",
+    ".claude/settings.json"
+  ]
 }

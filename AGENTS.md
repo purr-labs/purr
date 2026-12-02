@@ -260,8 +260,16 @@ Full setup and release instructions live in `docs/releasing.md` (and the `releas
   - `gh workflow run release.yml -f windows=true` then `bun run release:pull-ci` — builds selected platform(s) in GitHub Actions (Windows by default; tag pushes never trigger CI) and pulls the signed artifact(s) into `dist/release/`, verifying commit SHA matches `HEAD`.
   - `bun run release:publish` (`-- --dry-run` to verify locally) — writes `latest.json` + `SHA256SUMS`, signs `SHA256SUMS.sig` with `~/.purr-keys/release`, verifies signatures, uploads `vX.Y.Z/*` (`immutable`) to Cloudflare R2 (`https://releases.purr-labs.com`), and flips `install.sh`, `install.ps1`, `latest.json`, and `latest.txt` (`Cache-Control: no-cache`) last.
 
-<!-- graft:start -->
+## 9. Graft's Generated Files
 
+When the `graft` CLI is installed, it writes its own wiring at session start: the section between the `graft:start` and `graft:end` markers below, `.claude/helpers/graft-*.cjs`, `.claude/skills/graft/` and its entries in `.claude/settings.json`. These files are committed byte for byte as graft writes them and are excluded from `oxfmt`, so with the committed graft version the session-start refresh changes nothing.
+
+- Never hand-edit or reformat them; graft overwrites the changes in the next session.
+- If they show up as modified and the session-start message says `graft refreshed this repo's agent wiring (written by A, now B)` with B newer than A, a newer graft wrote them: commit them in a commit of their own, `chore(agents): refresh graft wiring`, not mixed into other changes.
+- If B is older than A, the local graft is out of date: restore the files (`git restore`) and tell the user to upgrade graft. Don't commit an older graft's output.
+
+<!-- prettier-ignore-start -->
+<!-- graft:start -->
 ## Graft — repo context graph
 
 This repo is indexed in `graft/`: small linked markdown nodes that explain each
@@ -302,3 +310,4 @@ re-read whole files.
 After big code changes, refresh the graph with `graft build` (deterministic,
 no API key, $0).
 <!-- graft:end -->
+<!-- prettier-ignore-end -->
