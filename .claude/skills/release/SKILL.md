@@ -22,47 +22,35 @@ Authoritative reference: `docs/releasing.md`. Release CLI: `scripts/release.ts` 
 
 Purr publishes signed releases to Cloudflare R2 (`RELEASES_BASE_URL` in `packages/constants/src/index.ts`) and as GitHub Releases.
 
-**Normal path: merge the release pull request.** release-please (`.github/workflows/release-please.yml`) keeps `chore(main): release X.Y.Z` open on `main`, bumping `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock` and writing `CHANGELOG.md`. Merging it tags `vX.Y.Z`, creates a draft release, builds all three platforms (`release.yml` via `workflow_call`), runs `scripts/release.ts prepare` and `publish --skip-prepare` in the `release` environment, attaches the files and publishes the release. A failed run is fixed with "Re-run failed jobs" (publishing is idempotent for the same build). Never bump the version by hand.
+**The only path: merge the release pull request.** release-please (`.github/workflows/release-please.yml`) keeps `chore(main): release X.Y.Z` open on `main`, bumping `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock` and writing `CHANGELOG.md`. Merging it tags `vX.Y.Z` and creates a draft release; the `resolve` job checks that the merged pull request, its merge commit, the draft and the tag agree (`scripts/releaseGitHub.ts`), `build` builds all three platforms at that commit (`release.yml` via `workflow_call`, `release` environment), and `publish` runs `bun scripts/release.ts publish` in the `release` environment. A published release is final. A failed release is finished by running the workflow again (rerun, "Run workflow", or the next push to `main`): every run resumes the unfinished draft, and once the files are attached it publishes those instead of rebuilding. Never bump the version by hand, and never tag by hand.
 
-The local flow below is the fallback, for a version the workflow has not published.
+### Finishing a draft by hand
 
-### Prerequisites on the Release Machine
+Needs the draft release, a checkout of exactly its commit, `~/.purr-keys/release` and the R2 credentials (`R2_ACCOUNT_ID` or `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, optional `R2_BUCKET`):
 
-- Signing keys in `~/.purr-keys/` (never committed):
-  - `~/.purr-keys/updater.key` (Tauri minisign private key; public half in `desktop/tauri.conf.json` under `plugins.updater.pubkey`; also stored as repo secret `TAURI_SIGNING_PRIVATE_KEY` for any platform built in CI)
-  - `~/.purr-keys/release` (ed25519 SSH private key; public `allowed_signers` line in `install/install.sh` and `install/install.ps1`)
-- R2 S3 API credentials in env for `publish`:
-  - `R2_ACCOUNT_ID` (or `CLOUDFLARE_ACCOUNT_ID`)
-  - `R2_ACCESS_KEY_ID`
-  - `R2_SECRET_ACCESS_KEY`
-  - `R2_BUCKET` (defaults to `purr-releases`)
+```sh
+git fetch origin tag vX.Y.Z && git checkout vX.Y.Z
+rm -rf dist/release
+bun scripts/release.ts fetch-draft
+bun run release:publish -- --dry-run
+bun run release:publish
+```
 
-### Step-by-Step Release Flow
+`publish` refuses unless the identity agrees with `HEAD` (checked before attaching and again before R2), verifies every `.sig` against the updater key installed apps trust (latest published release's `tauri.conf.json`, or the release commit's before the first release), verifies `semver.gt(newVersion, currentLatest)` against R2 `latest.json`, signs `SHA256SUMS.sig`, attaches the files to the draft, uploads `vX.Y.Z/*` with `If-None-Match: "*"` (write-once; bump the version instead), moves `latest.json` with a compare-and-swap that never goes backwards, then `latest.txt`, `install.sh`, `install.ps1`, and publishes the draft. If the draft has no files yet, run the workflow again: production updater signing happens only in the `release` environment.
 
-1. **Check out the release commit** (its `vX.Y.Z` tag, if one exists). Versions come from the release pull request; `package.json` and `desktop/Cargo.toml` must match (enforced by `test/constantsParity.test.ts` and `readPackageVersion`).
-2. **Start with a clean staging directory:** `rm -rf dist/release`
-3. **Build all 3 platforms into `dist/release/`:**
-   - **Windows x64 (selective CI — avoids macOS 10x / Linux minutes):**
-     ```sh
-     gh workflow run release.yml --ref <tag-or-branch> -f windows=true -f linux=false -f macos=false
-     # After the workflow succeeds on HEAD:
-     bun run release:pull-ci
-     ```
-     (`pull-ci` verifies the workflow run's commit SHA matches local `HEAD`.)
-   - **macOS arm64 (locally on macOS):**
-     ```sh
-     bun run release:macos
-     ```
-   - **Linux x64 AppImage (Docker on Linux or macOS, or natively on Ubuntu 22.04):**
-     ```sh
-     bun run release:linux-docker
-     # Or natively on an Ubuntu 22.04 machine without Docker:
-     bun scripts/release.ts build-linux
-     ```
-4. **Verify locally (dry run), then publish to Cloudflare R2:**
-   ```sh
-   bun run release:publish -- --dry-run
-   bun run release:publish
-   ```
-   `publish` requires a clean git tree and a `vX.Y.Z` tag that is unused or on `HEAD`, verifies `semver.gt(newVersion, currentLatest)` against R2 `latest.json`, generates `latest.json` and `SHA256SUMS`, signs `SHA256SUMS.sig` with `~/.purr-keys/release`, verifies `SHA256SUMS.sig` and every file hash, uploads `vX.Y.Z/*` with `If-None-Match: "*"` (`Cache-Control: public, max-age=31536000, immutable`; versions are write-once, never overwritten—bump the version instead), and updates top-level `install.sh`, `install.ps1`, `latest.json`, and `latest.txt` (`Cache-Control: no-cache`) last.
-5. **Tag git history** if no tag exists yet: `git tag vX.Y.Z && git push origin vX.Y.Z` (tag pushes do not trigger CI), and attach `dist/release/*` to its GitHub Release.
+### Test builds
+
+- **Windows x64 (selective CI — avoids macOS 10x / Linux minutes):** signed with a throwaway updater key, so never publishable.
+  ```sh
+  gh workflow run release.yml --ref <branch> -f windows=true -f linux=false -f macos=false
+  # After the workflow succeeds on HEAD:
+  bun run release:pull-ci
+  ```
+  (`pull-ci` verifies the workflow run's commit SHA matches local `HEAD`.)
+- **macOS arm64 (locally on macOS):** `bun run release:macos`
+- **Linux x64 AppImage (Docker on Linux or macOS, or natively on Ubuntu 22.04):**
+  ```sh
+  bun run release:linux-docker
+  # Or natively on an Ubuntu 22.04 machine without Docker:
+  bun scripts/release.ts build-linux
+  ```

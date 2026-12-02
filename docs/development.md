@@ -117,11 +117,12 @@ the native shell, 3.9 MB the server bundle and the built UI.
 ## Cutting a release
 
 A release is cut by merging the release pull request that release-please keeps
-open on `main`: GitHub Actions then tags `vX.Y.Z`, builds every platform
-(`release.yml`), publishes to Cloudflare R2 (`https://releases.purr-labs.com`)
-and publishes the GitHub Release. The local `release:*` scripts remain as a
-fallback. See [docs/releasing.md](releasing.md) for the one-time setup, reruns
-and the fallback commands.
+open on `main`: GitHub Actions then tags `vX.Y.Z`, creates a draft release,
+builds every platform (`release.yml`), publishes to Cloudflare R2
+(`https://releases.purr-labs.com`) and publishes the draft. The local
+`release:*` build scripts remain for test builds. See
+[docs/releasing.md](releasing.md) for the one-time setup, reruns and finishing
+a draft by hand.
 
 ## Layout
 
