@@ -17,8 +17,13 @@ export const DEADLINE_MS = 10 * 60_000;
 export const PRELOAD = "./test/helpers/noRealGitHub.ts";
 export const LIVE_PRELOAD = "./test/helpers/liveGitHub.ts";
 const ENDPOINT_TEST_DIR = "usage-endpoint/test";
+/** How the server suite runs on Bun, whole or by file. */
+const SERVER_ARGS = ["--timeout=60000", "--preload", PRELOAD];
 export const USAGE =
-  "Usage: bun run test -- [--web | --perf [files...] | --live [files...] | <files...>]\n";
+  "Usage: bun run test -- [--server | --web [--shard=i/n] | --perf [files...] | --live [files...] | <files...>]\n";
+const MODES = ["--server", "--web", "--perf", "--live"];
+/** Vitest's own `--shard=<index>/<count>`, passed through for the web suite only. */
+const SHARD = /^--shard=([1-9]\d*)\/([1-9]\d*)$/;
 
 /** Kills every running child's process group. */
 const running = new Set<() => void>();
@@ -89,29 +94,52 @@ const run = (
     });
   });
 
+/** No `--shard`, or exactly one valid `--shard=i/n` (1 ≤ i ≤ n) alongside `--web`. */
+const shardsValid = (args: readonly string[], shards: readonly string[]): boolean => {
+  if (shards.length === 0) return true;
+  if (shards.length > 1 || !args.includes("--web")) return false;
+  const match = SHARD.exec(shards[0]!);
+  return match !== null && Number(match[1]) <= Number(match[2]);
+};
+
 export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<number> => {
   const args = rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs;
 
   const flags = args.filter((a) => a.startsWith("-"));
-  const unknownFlag = flags.find((f) => f !== "--web" && f !== "--perf" && f !== "--live");
+  const unknownFlag = flags.find((f) => !MODES.includes(f) && !f.startsWith("--shard="));
   if (unknownFlag !== undefined) {
     process.stderr.write(USAGE);
     return 2;
   }
 
-  const modeCount = ["--web", "--perf", "--live"].filter((m) => args.includes(m)).length;
+  const modeCount = MODES.filter((m) => args.includes(m)).length;
   if (modeCount > 1) {
     process.stderr.write(USAGE);
     return 2;
   }
 
+  const shards = args.filter((a) => a.startsWith("--shard="));
+  if (!shardsValid(args, shards)) {
+    process.stderr.write(USAGE);
+    return 2;
+  }
+
   if (args.includes("--web")) {
+    if (args.length > 1 + shards.length) {
+      process.stderr.write(USAGE);
+      return 2;
+    }
+    initProcess();
+    return await runWeb(shards);
+  }
+
+  if (args.includes("--server")) {
     if (args.length > 1) {
       process.stderr.write(USAGE);
       return 2;
     }
     initProcess();
-    return await run(process.execPath, ["run", "test:web"], { deadlineMs: DEADLINE_MS });
+    return await runServer();
   }
 
   if (args.includes("--perf")) {
@@ -156,8 +184,6 @@ export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<n
     });
   }
 
-  const serverArgs = ["--timeout=60000", "--preload", PRELOAD];
-
   if (args.length > 0) {
     if (args.some((f) => f.includes(".live.test.ts"))) {
       process.stderr.write(
@@ -166,12 +192,18 @@ export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<n
       return 1;
     }
     initProcess();
-    return await run(process.execPath, ["test", "--parallel", ...serverArgs, ...args], {
+    return await run(process.execPath, ["test", "--parallel", ...SERVER_ARGS, ...args], {
       deadlineMs: DEADLINE_MS,
     });
   }
 
   initProcess();
+  const serverStatus = await runServer();
+  return serverStatus !== 0 ? serverStatus : await runWeb([]);
+};
+
+/** The whole server suite on Bun, in parallel, under the run's deadline. */
+const runServer = (): Promise<number> => {
   // Top level only: helpers hold fixtures named *.test.ts that run only as
   // another test's child.
   const files = [
@@ -185,19 +217,14 @@ export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<n
       .map((name) => `./${ENDPOINT_TEST_DIR}/${name}`),
   ];
 
-  const serverStatus = await run(
-    process.execPath,
-    ["test", "--parallel", ...serverArgs, ...files],
-    {
-      deadlineMs: DEADLINE_MS,
-    },
-  );
-
-  const serverOk = serverStatus;
-  return serverOk !== 0
-    ? serverOk
-    : await run(process.execPath, ["run", "test:web"], { deadlineMs: DEADLINE_MS });
+  return run(process.execPath, ["test", "--parallel", ...SERVER_ARGS, ...files], {
+    deadlineMs: DEADLINE_MS,
+  });
 };
+
+/** The web suite on Vitest (one shard of it when `shard` names one), under the run's deadline. */
+const runWeb = (shard: readonly string[]): Promise<number> =>
+  run(process.execPath, ["run", "test:web", ...shard], { deadlineMs: DEADLINE_MS });
 
 const isMain = Boolean(
   process.argv[1] &&
