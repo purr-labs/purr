@@ -109,6 +109,31 @@ void test("prepareReleaseDir writes latest.json, latest.txt, and a verified SHA2
   assert.doesNotMatch(sums, /latest\.txt/);
 });
 
+void test("prepareReleaseDir with a fixed pubDate writes byte-identical files on a rerun", async (t) => {
+  const scratch = tmpDir(t, "purr-release-reprep-");
+  const root = join(scratch, "repo");
+  const releaseDir = join(scratch, "release");
+  mkdirSync(releaseDir, { recursive: true });
+
+  const { privateKey, allowedSignersLine } = generateThrowawaySshKey(scratch);
+  makeTestCheckout(root, "0.9.0", allowedSignersLine);
+  for (const makeName of Object.values(UPDATER_PLATFORMS)) {
+    const name = makeName("0.9.0");
+    writeFileSync(join(releaseDir, name), `binary-${name}`);
+    writeFileSync(join(releaseDir, `${name}.sig`), `minisig-${name}\n`);
+  }
+
+  const pubDate = new Date("2026-12-01T10:00:00Z");
+  const generated = ["latest.json", "SHA256SUMS", "SHA256SUMS.sig", "latest.txt"];
+  await prepareReleaseDir({ root, dir: releaseDir, sshPrivateKey: privateKey, pubDate });
+  const first = generated.map((name) => readFileSync(join(releaseDir, name), "utf8"));
+  await prepareReleaseDir({ root, dir: releaseDir, sshPrivateKey: privateKey, pubDate });
+  const second = generated.map((name) => readFileSync(join(releaseDir, name), "utf8"));
+
+  assert.deepEqual(second, first);
+  assert.match(first[0] ?? "", /"pub_date": "2026-12-01T10:00:00\.000Z"/);
+});
+
 void test("prepareReleaseDir refuses a key that does not match install.sh's allowed_signers", async (t) => {
   const scratch = tmpDir(t, "purr-release-badkey-");
   const root = join(scratch, "repo");
@@ -230,8 +255,9 @@ void test("publishReleaseToR2 enforces monotonic semver, sends If-None-Match: * 
 void test("publishReleaseToR2 refuses equal versions, downgrades, and existing vX.Y.Z markers", async (t) => {
   const dir = tmpDir(t, "purr-r2-guards-");
   writeFileSync(join(dir, "latest.txt"), "v0.9.0\n");
+  writeFileSync(join(dir, "latest.json"), '{"version":"0.9.0","pub_date":"another build"}');
 
-  // 1. Same version as live latest.json
+  // 1. Same version as live latest.json, from another build
   await assert.rejects(
     () =>
       publishReleaseToR2({
@@ -259,7 +285,7 @@ void test("publishReleaseToR2 refuses equal versions, downgrades, and existing v
     /refusing to downgrade latest release.*from v0\.9\.0 to v0\.8\.5/,
   );
 
-  // 3. Existing vX.Y.Z/latest.json marker even if top-level latest.json returned 404
+  // 3. Existing vX.Y.Z/latest.json marker of another build, even if top-level latest.json returned 404
   await assert.rejects(
     () =>
       publishReleaseToR2({
@@ -272,6 +298,46 @@ void test("publishReleaseToR2 refuses equal versions, downgrades, and existing v
       }),
     /already exists in R2 bucket purr-releases/,
   );
+});
+
+void test("publishReleaseToR2 reruns a publish of byte-identical latest.json instead of refusing it", async (t) => {
+  const dir = tmpDir(t, "purr-r2-rerun-");
+  const manifest = '{"version":"0.9.0","pub_date":"2026-12-01T10:00:00.000Z"}\n';
+  writeFileSync(join(dir, "purr-0.9.0-linux-x64.AppImage"), "identical-bytes");
+  writeFileSync(join(dir, "latest.json"), manifest);
+  writeFileSync(join(dir, "latest.txt"), "v0.9.0\n");
+
+  // R2 holds every versioned object; `latest` is either already flipped or
+  // still on the previous release (the run died between the two steps).
+  for (const liveLatest of [manifest, '{"version":"0.8.0"}']) {
+    const result = await publishReleaseToR2({
+      dir,
+      version: "0.9.0",
+      versionFiles: ["purr-0.9.0-linux-x64.AppImage", "latest.json"],
+      pointerFiles: ["latest.json", "latest.txt"],
+      r2: TEST_R2,
+      fetch: (input, init) => {
+        const url = urlOf(input);
+        if (init?.method === "GET" && url.endsWith("/purr-releases/latest.json")) {
+          return Promise.resolve(new Response(liveLatest, { status: 200 }));
+        }
+        if (init?.method === "HEAD") {
+          return Promise.resolve(new Response(null, { status: 200 }));
+        }
+        if (init?.method === "PUT" && url.includes("/v0.9.0/")) {
+          return Promise.resolve(new Response(null, { status: 412 }));
+        }
+        if (init?.method === "GET" && url.endsWith("/v0.9.0/latest.json")) {
+          return Promise.resolve(new Response(manifest, { status: 200 }));
+        }
+        if (init?.method === "GET" && url.includes("/v0.9.0/")) {
+          return Promise.resolve(new Response("identical-bytes", { status: 200 }));
+        }
+        return Promise.resolve(new Response("", { status: 200 }));
+      },
+    });
+    assert.deepEqual(result.uploadedKeys, ["latest.json", "latest.txt"]);
+  }
 });
 
 void test("publishReleaseToR2 resumes an interrupted partial upload only when existing object SHA-256 matches byte-for-byte", async (t) => {
@@ -335,7 +401,7 @@ void test("publishReleaseToR2 resumes an interrupted partial upload only when ex
   );
 });
 
-void test("verifyGitReleasePreconditions refuses dirty working trees and existing local or remote tags", async (t) => {
+void test("verifyGitReleasePreconditions refuses dirty working trees and tags on another commit", async (t) => {
   const scratch = tmpDir(t, "purr-git-guards-");
   const originDir = join(scratch, "origin.git");
   const repoDir = join(scratch, "repo");
@@ -361,19 +427,23 @@ void test("verifyGitReleasePreconditions refuses dirty working trees and existin
   );
   execFileSync("git", ["-C", repoDir, "clean", "-fdq"]);
 
-  // 2. Existing local tag is refused:
-  execFileSync("git", ["-C", repoDir, "tag", "v0.9.0"]);
+  // 2. A tag on HEAD, here and on origin, is the release workflow's own tag:
+  execFileSync("git", ["-C", repoDir, "tag", "-a", "-m", "v0.9.0", "v0.9.0"]);
+  execFileSync("git", ["-C", repoDir, "push", "-q", "origin", "refs/tags/v0.9.0"]);
+  await verifyGitReleasePreconditions(repoDir, "0.9.0");
+
+  // 3. Once HEAD moves on, the existing local tag is refused:
+  execFileSync("git", ["-C", repoDir, "commit", "-q", "--allow-empty", "-m", "next"]);
   await assert.rejects(
     () => verifyGitReleasePreconditions(repoDir, "0.9.0"),
-    /git tag v0\.9\.0 already exists locally/,
+    /git tag v0\.9\.0 already exists locally on another commit/,
   );
 
-  // 3. Tag pushed to origin (even if deleted locally) is refused:
-  execFileSync("git", ["-C", repoDir, "push", "-q", "origin", "refs/tags/v0.9.0"]);
+  // 4. Tag on origin (even if deleted locally) is refused:
   execFileSync("git", ["-C", repoDir, "tag", "-d", "v0.9.0"]);
   await assert.rejects(
     () => verifyGitReleasePreconditions(repoDir, "0.9.0"),
-    /git tag v0\.9\.0 already exists on origin/,
+    /git tag v0\.9\.0 already exists on origin on another commit/,
   );
 });
 

@@ -125,11 +125,15 @@ export const writeSums = async (root: string, dir: string): Promise<void> => {
   await writeFile(join(dir, "latest.txt"), `v${await readPackageVersion(root)}\n`);
 };
 
-/** Writes `<dir>/latest.json` from the artifacts and `.sig` files in `<dir>`. */
+/**
+ * Writes `<dir>/latest.json` from the artifacts and `.sig` files in `<dir>`.
+ * `pubDate` defaults to now; a fixed one makes the file reproducible.
+ */
 export const writeLatestJson = async (
   root: string,
   dir: string,
   baseUrl?: string,
+  pubDate: Date = new Date(),
 ): Promise<void> => {
   const entries = (await readdir(dir, { withFileTypes: true })).filter((e) => e.isFile());
   const assets = entries.map((e) => e.name).filter((name) => !name.endsWith(".sig"));
@@ -147,7 +151,7 @@ export const writeLatestJson = async (
     ...(baseUrl !== undefined ? { baseUrl } : {}),
     assets,
     signatures,
-    now: new Date(),
+    now: pubDate,
   });
   await writeFile(join(dir, "latest.json"), `${JSON.stringify(json, null, 2)}\n`);
 };

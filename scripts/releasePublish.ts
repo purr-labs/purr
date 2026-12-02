@@ -188,7 +188,10 @@ export const signR2Request = (input: {
  * Verifies git preconditions before publishing a release to R2:
  * 1. `version` is valid strict semver.
  * 2. Working tree has no uncommitted or untracked changes.
- * 3. Tag `v<version>` does not already exist locally or on `origin` (when `origin` is configured).
+ * 3. Tag `v<version>`, locally and on `origin` (when `origin` is configured),
+ *    either does not exist yet or points at `HEAD`: the release workflow tags
+ *    the release commit before it publishes, while a tag on any other commit
+ *    means the version was already used.
  */
 export const verifyGitReleasePreconditions = async (
   root: string,
@@ -210,16 +213,23 @@ export const verifyGitReleasePreconditions = async (
     );
   }
 
-  let hasLocalTag = false;
+  const { stdout: headOut } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: root });
+  const head = headOut.trim();
+
+  let localTagCommit: string | null = null;
   try {
-    await execFileAsync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], { cwd: root });
-    hasLocalTag = true;
+    const { stdout } = await execFileAsync(
+      "git",
+      ["rev-parse", "-q", "--verify", `refs/tags/${tag}^{commit}`],
+      { cwd: root },
+    );
+    localTagCommit = stdout.trim();
   } catch {
-    hasLocalTag = false;
+    localTagCommit = null;
   }
-  if (hasLocalTag) {
+  if (localTagCommit !== null && localTagCommit !== head) {
     throw new Error(
-      `git tag ${tag} already exists locally; bump version in package.json and desktop/Cargo.toml instead of reusing ${tag}`,
+      `git tag ${tag} already exists locally on another commit; bump version in package.json and desktop/Cargo.toml instead of reusing ${tag}`,
     );
   }
 
@@ -231,14 +241,26 @@ export const verifyGitReleasePreconditions = async (
     hasOrigin = false;
   }
   if (hasOrigin) {
+    // An annotated tag is listed twice; its peeled `^{}` line names the commit.
     const { stdout: remoteTagOut } = await execFileAsync(
       "git",
-      ["ls-remote", "--tags", "origin", `refs/tags/${tag}`],
+      ["ls-remote", "--tags", "origin", `refs/tags/${tag}`, `refs/tags/${tag}^{}`],
       { cwd: root },
     );
-    if (remoteTagOut.trim() !== "") {
+    const remoteRefs = new Map(
+      remoteTagOut
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .map((line) => {
+          const [oid = "", ref = ""] = line.split("\t");
+          return [ref.trim(), oid.trim()] as const;
+        }),
+    );
+    const remoteTagCommit =
+      remoteRefs.get(`refs/tags/${tag}^{}`) ?? remoteRefs.get(`refs/tags/${tag}`);
+    if (remoteTagCommit !== undefined && remoteTagCommit !== head) {
       throw new Error(
-        `git tag ${tag} already exists on origin; bump version in package.json and desktop/Cargo.toml instead of reusing ${tag}`,
+        `git tag ${tag} already exists on origin on another commit; bump version in package.json and desktop/Cargo.toml instead of reusing ${tag}`,
       );
     }
   }
@@ -423,22 +445,25 @@ export const verifyPreparedReleaseDir = async (input: {
  * Completes a local release directory (`<dir>`) containing the three platform
  * artifacts and their `.sig` files: copies `install.sh` / `install.ps1`, writes
  * `latest.json`, `SHA256SUMS` and `latest.txt`, signs `SHA256SUMS.sig`, and
- * runs `verifyPreparedReleaseDir`.
+ * runs `verifyPreparedReleaseDir`. With a fixed `pubDate` the output is
+ * byte-identical for the same artifacts (ed25519 signatures are
+ * deterministic), which is what lets a rerun publish resume in R2.
  */
 export const prepareReleaseDir = async (input: {
   root: string;
   dir: string;
   sshPrivateKey: string;
   baseUrl?: string;
+  pubDate?: Date;
 }): Promise<{ version: string; versionFiles: string[]; pointerFiles: string[] }> => {
-  const { root, dir, sshPrivateKey, baseUrl } = input;
+  const { root, dir, sshPrivateKey, baseUrl, pubDate } = input;
   const allowedSignersLine = await verifyInstallScriptsAllowedSigners(root);
 
   await copyFile(join(root, "install", "install.sh"), join(dir, "install.sh"));
   await copyFile(join(root, "install", "install.ps1"), join(dir, "install.ps1"));
   await copyFile(join(root, "EULA.md"), join(dir, "EULA.md"));
 
-  await writeLatestJson(root, dir, baseUrl);
+  await writeLatestJson(root, dir, baseUrl, pubDate);
   await writeSums(root, dir);
   await signAndVerifySums({ dir, sshPrivateKey, allowedSignersLine });
 
@@ -451,6 +476,11 @@ export const prepareReleaseDir = async (input: {
  * 1. Reads current `latest.json` in R2 (if any) and requires `semver.gt(version, current)`
  *    so a release can never overwrite the current version or downgrade `latest`.
  * 2. Probes `HEAD v<version>/latest.json` and refuses if `v<version>` was already completed.
+ *    Both checks let one case through: R2 already holds this exact `latest.json`
+ *    byte-for-byte. That is a rerun of a publish that died partway (or finished),
+ *    so it resumes: write-once uploads verify byte-identity (3) and the pointers
+ *    are written again. Any other `latest.json` for this version is a different
+ *    build and is refused.
  * 3. Sends `If-None-Match: "*"` on every `PUT v<version>/<file>` so R2 atomically
  *    refuses overwriting any versioned object. If an interrupted upload is retried,
  *    a `412` is accepted only when the existing R2 object's SHA-256 matches byte-for-byte.
@@ -493,10 +523,17 @@ export const publishReleaseToR2 = async (input: {
     });
   };
 
+  // A rerun of this exact release resumes; see the doc comment above.
+  const isThisRelease = async (r2Bytes: ArrayBuffer): Promise<boolean> =>
+    sha256Hex(new Uint8Array(r2Bytes)) ===
+    sha256Hex(new Uint8Array(await readFile(join(input.dir, "latest.json"))));
+
   // 1. Monotonic check against top-level `latest.json`: prevents re-publishing or downgrading `latest`.
   const currentLatestRes = await getObject("latest.json");
+  let resuming = false;
   if (currentLatestRes.status === 200) {
-    const body: unknown = await currentLatestRes.json();
+    const currentBytes = await currentLatestRes.arrayBuffer();
+    const body: unknown = JSON.parse(new TextDecoder().decode(currentBytes));
     const currentVersion =
       typeof body === "object" &&
       body !== null &&
@@ -508,11 +545,13 @@ export const publishReleaseToR2 = async (input: {
       throw new Error("existing latest.json in R2 has an unreadable or non-semver version");
     }
     if (semver.eq(input.version, currentVersion)) {
-      throw new Error(
-        `release ${tag} is already published in R2 bucket ${input.r2.bucket}; bump version in package.json and desktop/Cargo.toml`,
-      );
-    }
-    if (!semver.gt(input.version, currentVersion)) {
+      if (!(await isThisRelease(currentBytes))) {
+        throw new Error(
+          `release ${tag} is already published in R2 bucket ${input.r2.bucket}; bump version in package.json and desktop/Cargo.toml`,
+        );
+      }
+      resuming = true;
+    } else if (!semver.gt(input.version, currentVersion)) {
       throw new Error(
         `refusing to downgrade latest release in R2 bucket ${input.r2.bucket} from v${currentVersion} to ${tag}; bump version above v${currentVersion}`,
       );
@@ -540,12 +579,16 @@ export const publishReleaseToR2 = async (input: {
     headers: headReq.headers,
     redirect: "error",
   });
-  if (headRes.status === 200) {
+  const markerIsThisRelease = async (): Promise<boolean> => {
+    const marker = await getObject(markerKey);
+    return marker.ok && (await isThisRelease(await marker.arrayBuffer()));
+  };
+  if (headRes.status === 200 && !resuming && !(await markerIsThisRelease())) {
     throw new Error(
       `release ${tag} already exists in R2 bucket ${input.r2.bucket}; bump version in package.json and desktop/Cargo.toml`,
     );
   }
-  if (headRes.status !== 404) {
+  if (headRes.status !== 200 && headRes.status !== 404) {
     throw new Error(
       `R2 HEAD ${markerKey} failed with HTTP ${headRes.status}: ${await headRes.text()}`,
     );

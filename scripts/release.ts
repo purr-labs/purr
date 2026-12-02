@@ -60,7 +60,9 @@ Keys & Environment:
   R2_ACCOUNT_ID                       Cloudflare account ID (or CLOUDFLARE_ACCOUNT_ID)
   R2_ACCESS_KEY_ID                    R2 S3 API access key ID
   R2_SECRET_ACCESS_KEY                R2 S3 API secret access key
-  R2_BUCKET                           R2 bucket name (default: purr-releases)`;
+  R2_BUCKET                           R2 bucket name (default: purr-releases)
+  SOURCE_DATE_EPOCH                   Unix time for latest.json's pub_date (default: now); a fixed
+                                      value makes prepare reproducible, so a rerun publish resumes`;
 
 const runStreaming = (
   cmd: string,
@@ -145,7 +147,8 @@ const loadR2Config = (): R2Config => {
   const accountId = (process.env.R2_ACCOUNT_ID ?? process.env.CLOUDFLARE_ACCOUNT_ID ?? "").trim();
   const accessKeyId = (process.env.R2_ACCESS_KEY_ID ?? "").trim();
   const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY ?? "").trim();
-  const bucket = (process.env.R2_BUCKET ?? "purr-releases").trim();
+  // An empty R2_BUCKET (an unset CI variable) means the default too.
+  const bucket = process.env.R2_BUCKET?.trim() || "purr-releases";
   const endpoint = process.env.R2_ENDPOINT?.trim();
 
   const missing: string[] = [];
@@ -162,6 +165,16 @@ const loadR2Config = (): R2Config => {
     secretAccessKey,
     ...(endpoint ? { endpoint } : {}),
   };
+};
+
+/** `SOURCE_DATE_EPOCH` (the reproducible-builds convention) as the manifest's pub_date. */
+const readPubDate = (): Date | undefined => {
+  const raw = process.env.SOURCE_DATE_EPOCH?.trim();
+  if (!raw) return undefined;
+  if (!/^[0-9]+$/.test(raw)) {
+    throw new Error(`SOURCE_DATE_EPOCH must be a Unix timestamp in seconds: ${raw}`);
+  }
+  return new Date(Number(raw) * 1000);
 };
 
 const GRAMMAR_INPUT_FILES = ["Dockerfile", "build.ts", "verify.ts", "manifest.json"] as const;
@@ -484,6 +497,8 @@ if (import.meta.main) {
   const root = resolve(values.root);
   const releaseDir = values.dir ?? values.out ?? "dist/release";
   const absReleaseDir = resolve(root, releaseDir);
+  const pubDate = readPubDate();
+  const pubDateOption = pubDate ? { pubDate } : {};
 
   switch (cmd) {
     case "build-macos":
@@ -509,6 +524,7 @@ if (import.meta.main) {
         dir: absReleaseDir,
         sshPrivateKey,
         ...(values["base-url"] ? { baseUrl: values["base-url"] } : {}),
+        ...pubDateOption,
       });
       console.log(
         `purr release: prepared v${prepared.version} in ${absReleaseDir} (${prepared.versionFiles.length} versioned files, SHA256SUMS.sig verified)`,
@@ -524,6 +540,7 @@ if (import.meta.main) {
             dir: absReleaseDir,
             sshPrivateKey: await loadReleaseSshKey(),
             ...(values["base-url"] ? { baseUrl: values["base-url"] } : {}),
+            ...pubDateOption,
           });
       console.log(`purr release: verified v${verified.version} in ${absReleaseDir}`);
 
