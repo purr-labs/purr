@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in purr does not work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a pull request with …
+        2. …
+  - type: input
+    id: version
+    attributes:
+      label: purr version
+      description: Shown in About purr.
+      placeholder: "0.2.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS, Linux, Windows]
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: GitHub host
+      options: [github.com, GitHub Enterprise Server]
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >-
+        Help > Show Logs opens the folder with purr.log. Paste the lines around
+        the problem. Remove anything you do not want public, such as private
+        repository or file names.
+      render: text

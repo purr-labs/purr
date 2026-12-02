@@ -2,13 +2,11 @@
 # assembles the third-party notices and fails on a JavaScript or Rust license
 # purr does not accept (see CONTRIBUTING.md). CI is set on runners, so a
 # missing cargo-about fails here instead of being skipped as in local builds.
-#
-# Not yet a pull request gate: uncomment `pull_request` below to make it one.
-# Until then it runs only by hand (Actions > Licenses > Run workflow).
+# Runs on every pull request, and by hand (Actions > Licenses > Run workflow).
 name: Licenses
 
 on:
-  # pull_request:
+  pull_request:
   workflow_dispatch:
 
 permissions:
