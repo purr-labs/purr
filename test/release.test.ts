@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { listRelativeFiles, sha256Hex } from "../grammars/verify.ts";
-import { ensureGrammarsBuilt, loadR2Config } from "../scripts/release.ts";
+import { ensureGrammarsBuilt } from "../scripts/release.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -140,27 +140,4 @@ void test("ensureGrammarsBuilt rebuilds when grammars/dist is missing, has unexp
     },
   });
   assert.equal(partialCalls, 1);
-});
-
-void test("loadR2Config reads the first non-empty account id, as a workflow passes unset secrets as empty strings", () => {
-  // The release workflow's publish step: R2_ACCOUNT_ID is not set, the
-  // repository's CLOUDFLARE_ACCOUNT_ID is, R2_BUCKET is an unset variable.
-  const ci = {
-    R2_ACCOUNT_ID: "",
-    CLOUDFLARE_ACCOUNT_ID: " acct123 ",
-    R2_ACCESS_KEY_ID: "AKIA",
-    R2_SECRET_ACCESS_KEY: "SECRET",
-    R2_BUCKET: "",
-  };
-  assert.deepEqual(loadR2Config(ci), {
-    accountId: "acct123",
-    bucket: "purr-releases",
-    accessKeyId: "AKIA",
-    secretAccessKey: "SECRET",
-  });
-  assert.equal(loadR2Config({ ...ci, R2_ACCOUNT_ID: "r2acct" }).accountId, "r2acct");
-  assert.throws(
-    () => loadR2Config({ ...ci, CLOUDFLARE_ACCOUNT_ID: "", R2_SECRET_ACCESS_KEY: "" }),
-    /missing Cloudflare R2 credentials: R2_ACCOUNT_ID \(or CLOUDFLARE_ACCOUNT_ID\), R2_SECRET_ACCESS_KEY/,
-  );
 });

@@ -563,12 +563,12 @@
 
   var brandVersion = document.getElementById("brand-version");
   if (brandVersion && typeof fetch === "function") {
-    fetch("https://releases.purr-labs.com/latest.txt", { cache: "no-cache" })
+    fetch("https://releases.purr-labs.com/latest.json", { cache: "no-cache" })
       .then(function (res) {
-        return res.ok ? res.text() : "";
+        return res.ok ? res.json() : null;
       })
-      .then(function (text) {
-        var ver = (text || "").trim();
+      .then(function (manifest) {
+        var ver = manifest && typeof manifest.version === "string" ? "v" + manifest.version : "";
         if (/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(ver)) {
           brandVersion.textContent = ver;
         }

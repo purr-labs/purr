@@ -3,15 +3,21 @@
 // A release is authorized only as a whole: a release pull request that
 // release-please opened (github-actions[bot], from its branch) and that was
 // merged into main, its merge commit, the DRAFT GitHub Release for its version
-// targeting that commit, and the vX.Y.Z tag on that commit. Each part is read
-// from the GitHub API on its own and must agree with the others, so a tag
-// that already pointed elsewhere (release-please ignores a failed tag
-// creation) or a hand-made draft never selects the code that gets signed and
-// published. A published release is finished: nothing here touches one.
+// targeting that commit, and the vX.Y.Z tag on that commit. `resolveRelease`
+// reads each part from the GitHub API and requires them to agree; the
+// workflow then carries that release's id, and `checkDraft` re-reads exactly
+// that release before every step that changes something: it must still be a
+// draft, with the same tag, version and target, and the tag must still be on
+// the commit. A published release is finished: nothing here changes one.
 //
 // Every call goes through the `gh` CLI (`Gh`), injected so the tests feed it
 // canned responses. Paths are fixed here; values from responses only ever
-// fill in numeric ids or commit SHAs that are checked first.
+// fill in numeric ids, versions or commit SHAs that are checked first.
+
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import { sha256Hex } from "./releasePublish.ts";
 
 export type Gh = (args: readonly string[]) => Promise<string>;
 
@@ -20,18 +26,30 @@ const RELEASE_BOT = "github-actions[bot]";
 const TAG_RE = /^v(\d+\.\d+\.\d+)$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 
-export interface ReleaseAsset {
-  name: string;
-  size: number;
-}
+/**
+ * The release before the first GitHub Release: v0.2.1, published to R2 from
+ * this commit (`chore: bump version to 0.2.1`) and what the live manifest
+ * served when this pipeline was set up. Its updater key is the one installed
+ * apps trust until a GitHub Release exists.
+ */
+export const BOOTSTRAP_RELEASE = {
+  version: "0.2.1",
+  sha: "711503975b8687091f73d8d8176ba7d06ed82b97",
+} as const;
 
 export interface ReleaseIdentity {
+  releaseId: number;
   tag: string;
   version: string;
   /** The release pull request's merge commit; the only commit built and published. */
   sha: string;
-  releaseId: number;
-  assets: ReleaseAsset[];
+}
+
+export interface DraftAsset {
+  name: string;
+  size: number;
+  /** "sha256:<hex>", as GitHub reports it, or null if it has none. */
+  digest: string | null;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -45,61 +63,47 @@ const str = (v: unknown, what: string): string => {
 const getJson = async (gh: Gh, path: string): Promise<unknown> =>
   JSON.parse(await gh(["api", path])) as unknown;
 
+/** Every page of a list endpoint. */
+const getAll = async (gh: Gh, path: string): Promise<Record<string, unknown>[]> => {
+  const pages: unknown = JSON.parse(await gh(["api", "--paginate", "--slurp", path]));
+  if (!Array.isArray(pages) || !pages.every((page) => Array.isArray(page))) {
+    throw new Error(`GitHub list ${path} is not a list of pages`);
+  }
+  return pages.flat().filter(isRecord);
+};
+
 const isNotFound = (err: unknown): boolean =>
   err instanceof Error && /\bHTTP 404\b|Not Found/.test(err.message);
 
-const draftReleases = async (
-  gh: Gh,
-  repo: string,
-): Promise<Array<{ id: number; tag: string; target: string; assets: ReleaseAsset[] }>> => {
-  const list = await getJson(gh, `repos/${repo}/releases?per_page=100`);
-  if (!Array.isArray(list)) throw new Error("GitHub release list is not an array");
-  return list.filter(isRecord).flatMap((r) =>
-    r.draft === true && typeof r.id === "number" && typeof r.tag_name === "string"
-      ? [
-          {
-            id: r.id,
-            tag: r.tag_name,
-            target: typeof r.target_commitish === "string" ? r.target_commitish : "",
-            assets: (Array.isArray(r.assets) ? r.assets : []).filter(isRecord).map((a) => ({
-              name: str(a.name, "asset name"),
-              size: typeof a.size === "number" ? a.size : 0,
-            })),
-          },
-        ]
-      : [],
-  );
-};
+const assetsOf = (release: Record<string, unknown>): DraftAsset[] =>
+  (Array.isArray(release.assets) ? release.assets : []).filter(isRecord).map((a) => ({
+    name: str(a.name, "asset name"),
+    size: typeof a.size === "number" ? a.size : -1,
+    digest: typeof a.digest === "string" ? a.digest : null,
+  }));
 
-const mergedReleasePr = async (
-  gh: Gh,
-  repo: string,
-  version: string,
-): Promise<{ number: number; sha: string }> => {
+const mergedReleasePrSha = async (gh: Gh, repo: string, version: string): Promise<string> => {
   const owner = repo.split("/")[0] ?? "";
-  const list = await getJson(
-    gh,
-    `repos/${repo}/pulls?state=closed&base=main&head=${owner}:${RELEASE_BRANCH}&per_page=100`,
-  );
-  if (!Array.isArray(list)) throw new Error("GitHub pull request list is not an array");
   const title = `chore(main): release ${version}`;
-  const merged = list
-    .filter(isRecord)
-    .filter((p) => typeof p.merged_at === "string" && p.title === title);
-  if (merged.length !== 1) {
+  const merged = (
+    await getAll(
+      gh,
+      `repos/${repo}/pulls?state=closed&base=main&head=${owner}:${RELEASE_BRANCH}&per_page=100`,
+    )
+  ).filter((p) => typeof p.merged_at === "string" && p.title === title);
+  const [pr] = merged;
+  if (pr === undefined || merged.length !== 1) {
     throw new Error(
       `expected one merged release pull request titled "${title}", found ${merged.length}`,
     );
   }
-  const [pr] = merged;
-  if (pr === undefined) throw new Error("unreachable: one merged pull request");
   const author = isRecord(pr.user) ? pr.user.login : undefined;
   if (author !== RELEASE_BOT) {
     throw new Error(`release pull request #${String(pr.number)} was opened by ${String(author)}`);
   }
   const sha = str(pr.merge_commit_sha, "merge commit");
   if (!SHA_RE.test(sha)) throw new Error(`release pull request merge commit is not a SHA: ${sha}`);
-  return { number: Number(pr.number), sha };
+  return sha;
 };
 
 const tagCommit = async (gh: Gh, repo: string, tag: string): Promise<string> => {
@@ -115,132 +119,188 @@ const tagCommit = async (gh: Gh, repo: string, tag: string): Promise<string> => 
   );
 };
 
-const packageVersionAt = async (gh: Gh, repo: string, sha: string): Promise<string> => {
-  const file = await getJson(gh, `repos/${repo}/contents/package.json?ref=${sha}`);
-  const content = isRecord(file) ? str(file.content, "package.json content") : "";
-  const pkg: unknown = JSON.parse(Buffer.from(content, "base64").toString("utf8"));
-  return isRecord(pkg) ? str(pkg.version, "package.json version") : "";
+const jsonFileAt = async (gh: Gh, repo: string, path: string, sha: string): Promise<unknown> => {
+  const file = await getJson(gh, `repos/${repo}/contents/${path}?ref=${sha}`);
+  const content = isRecord(file) ? str(file.content, `${path} content`) : "";
+  return JSON.parse(Buffer.from(content, "base64").toString("utf8")) as unknown;
 };
 
 /**
- * The unfinished release, or null when no draft release exists. With
- * `version`, only that version's draft counts; with `head`, the release
- * commit must be `head` (the checkout about to be published). Throws when
- * the parts disagree.
+ * Re-reads release `release.releaseId` and returns its assets, or throws
+ * unless it is still the same unfinished release: a draft, tagged
+ * `v<version>`, targeting `release.sha`, with the tag still on that commit.
+ */
+export const checkDraft = async (
+  gh: Gh,
+  repo: string,
+  release: ReleaseIdentity,
+): Promise<DraftAsset[]> => {
+  const what = `release ${release.releaseId} (${release.tag})`;
+  let current: unknown;
+  try {
+    current = await getJson(gh, `repos/${repo}/releases/${release.releaseId}`);
+  } catch (err) {
+    if (isNotFound(err)) throw new Error(`${what} no longer exists`, { cause: err });
+    throw err;
+  }
+  if (!isRecord(current) || current.draft !== true) {
+    throw new Error(`${what} is no longer a draft; a published release is final`);
+  }
+  if (current.tag_name !== release.tag || release.tag !== `v${release.version}`) {
+    throw new Error(`${what} is now tagged ${String(current.tag_name)}`);
+  }
+  if (current.target_commitish !== release.sha) {
+    throw new Error(`${what} now targets ${String(current.target_commitish)}, not ${release.sha}`);
+  }
+  const tagged = await tagCommit(gh, repo, release.tag);
+  if (tagged !== release.sha) {
+    throw new Error(`tag ${release.tag} is on ${tagged}, not on release commit ${release.sha}`);
+  }
+  return assetsOf(current);
+};
+
+/**
+ * The unfinished release and its assets, or null when there is no draft.
+ * Throws when there are several drafts or the parts disagree.
  */
 export const resolveRelease = async (
   gh: Gh,
   repo: string,
-  expect: { version?: string; head?: string } = {},
-): Promise<ReleaseIdentity | null> => {
-  const drafts = (await draftReleases(gh, repo)).filter(
-    (d) => TAG_RE.test(d.tag) && (expect.version === undefined || d.tag === `v${expect.version}`),
+): Promise<{ release: ReleaseIdentity; assets: DraftAsset[] } | null> => {
+  const drafts = (await getAll(gh, `repos/${repo}/releases?per_page=100`)).filter(
+    (r) => r.draft === true && typeof r.tag_name === "string" && TAG_RE.test(r.tag_name),
   );
-  if (drafts.length === 0) return null;
-  if (drafts.length > 1) {
-    throw new Error(
-      `several draft releases (${drafts.map((d) => d.tag).join(", ")}); finish or delete all but one`,
-    );
-  }
   const [draft] = drafts;
   if (draft === undefined) return null;
-  const version = draft.tag.slice(1);
-
-  const pr = await mergedReleasePr(gh, repo, version);
-  const tagged = await tagCommit(gh, repo, draft.tag);
-  if (tagged !== pr.sha) {
+  if (drafts.length > 1) {
     throw new Error(
-      `tag ${draft.tag} is on ${tagged}, but release pull request #${pr.number} merged as ${pr.sha}`,
+      `several draft releases (${drafts.map((d) => String(d.tag_name)).join(", ")}); finish or delete all but one`,
     );
   }
-  if (draft.target !== pr.sha) {
-    throw new Error(`draft release ${draft.tag} targets ${draft.target}, not ${pr.sha}`);
-  }
-  const compare = await getJson(gh, `repos/${repo}/compare/${pr.sha}...main`);
+  if (typeof draft.id !== "number") throw new Error("draft release has no id");
+  const tag = str(draft.tag_name, "draft tag");
+  const version = tag.slice(1);
+
+  const sha = await mergedReleasePrSha(gh, repo, version);
+  const compare = await getJson(gh, `repos/${repo}/compare/${sha}...main`);
   const status = isRecord(compare) ? compare.status : undefined;
   if (status !== "ahead" && status !== "identical") {
-    throw new Error(`release commit ${pr.sha} is not on main (${String(status)})`);
+    throw new Error(`release commit ${sha} is not on main (${String(status)})`);
   }
-  const pkgVersion = await packageVersionAt(gh, repo, pr.sha);
+  const pkg = await jsonFileAt(gh, repo, "package.json", sha);
+  const pkgVersion = isRecord(pkg) ? pkg.version : undefined;
   if (pkgVersion !== version) {
-    throw new Error(`package.json at ${pr.sha} says ${pkgVersion}, not ${version}`);
+    throw new Error(`package.json at ${sha} says ${String(pkgVersion)}, not ${version}`);
   }
-  if (expect.head !== undefined && expect.head !== pr.sha) {
-    throw new Error(`the checkout is ${expect.head}, but release ${draft.tag} is ${pr.sha}`);
-  }
-  return { tag: draft.tag, version, sha: pr.sha, releaseId: draft.id, assets: draft.assets };
+  const release = { releaseId: draft.id, tag, version, sha };
+  return { release, assets: await checkDraft(gh, repo, release) };
 };
 
 /**
- * The updater public key installed apps trust: the one in the latest published
- * release's tauri.conf.json (a key rotation ships the new key signed with the
- * old one), or, before any GitHub release exists, the one at `sha`.
+ * The updater public key installed apps trust, pinned to a commit: the one in
+ * tauri.conf.json at the merge commit of the latest published release's
+ * release pull request (never at its movable tag), or at BOOTSTRAP_RELEASE
+ * before any GitHub Release exists. A key rotation ships the new key in a
+ * release still signed with this one (docs/releasing.md).
  */
 export const trustedUpdaterPubkey = async (
   gh: Gh,
   repo: string,
-  sha: string,
 ): Promise<{ pubkey: string; from: string }> => {
-  let ref = sha;
+  let version: string = BOOTSTRAP_RELEASE.version;
   try {
     const latest = await getJson(gh, `repos/${repo}/releases/latest`);
-    ref = str(isRecord(latest) ? latest.tag_name : undefined, "latest release tag");
-    if (!TAG_RE.test(ref)) throw new Error(`latest release tag is not vX.Y.Z: ${ref}`);
+    const tag = str(isRecord(latest) ? latest.tag_name : undefined, "latest release tag");
+    const match = TAG_RE.exec(tag);
+    if (!match?.[1]) throw new Error(`latest release tag is not vX.Y.Z: ${tag}`);
+    version = match[1];
   } catch (err) {
     if (!isNotFound(err)) throw err;
   }
-  const file = await getJson(gh, `repos/${repo}/contents/desktop/tauri.conf.json?ref=${ref}`);
-  const conf: unknown = JSON.parse(
-    Buffer.from(
-      isRecord(file) ? str(file.content, "tauri.conf.json content") : "",
-      "base64",
-    ).toString("utf8"),
-  );
+  const sha =
+    version === BOOTSTRAP_RELEASE.version
+      ? BOOTSTRAP_RELEASE.sha
+      : await mergedReleasePrSha(gh, repo, version);
+  const conf = await jsonFileAt(gh, repo, "desktop/tauri.conf.json", sha);
   const updater =
     isRecord(conf) && isRecord(conf.plugins) && isRecord(conf.plugins.updater)
       ? conf.plugins.updater
       : {};
-  return { pubkey: str(updater.pubkey, `updater pubkey in tauri.conf.json at ${ref}`), from: ref };
+  return {
+    pubkey: str(updater.pubkey, `updater pubkey in tauri.conf.json at ${sha}`),
+    from: `v${version} (${sha})`,
+  };
 };
 
-const requireDraft = async (gh: Gh, repo: string, release: ReleaseIdentity): Promise<void> => {
-  const current = await getJson(gh, `repos/${repo}/releases/${release.releaseId}`);
-  if (!isRecord(current) || current.draft !== true || current.tag_name !== release.tag) {
-    throw new Error(`release ${release.tag} is no longer a draft; a published release is final`);
-  }
-};
-
-/** Attaches `files` to the draft, replacing same-named assets. */
-export const attachToDraft = async (
-  gh: Gh,
-  repo: string,
-  release: ReleaseIdentity,
-  files: readonly string[],
-): Promise<void> => {
-  await requireDraft(gh, repo, release);
-  await gh(["release", "upload", release.tag, ...files, "--clobber", "--repo", repo]);
-};
-
-/** Downloads the draft's attached `purr-*` platform files into `dir`. */
-export const downloadDraftAssets = async (
+/** Downloads the draft's copies of those of `names` it has into `dir`. */
+export const downloadFromDraft = async (
   gh: Gh,
   repo: string,
   release: ReleaseIdentity,
   dir: string,
+  names: readonly string[],
+): Promise<string[]> => {
+  const attached = new Set((await checkDraft(gh, repo, release)).map((a) => a.name));
+  const present = names.filter((name) => attached.has(name));
+  for (const name of present) {
+    await gh([
+      "release",
+      "download",
+      release.tag,
+      "--pattern",
+      name,
+      "--dir",
+      dir,
+      "--clobber",
+      "--repo",
+      repo,
+    ]);
+  }
+  return present;
+};
+
+/**
+ * Attaches the files the draft lacks, never replacing one: an attached file
+ * whose digest or size differs from the local file is an error. Then requires
+ * every file to be attached with the local file's digest.
+ */
+export const attachToDraft = async (
+  gh: Gh,
+  repo: string,
+  release: ReleaseIdentity,
+  dir: string,
+  names: readonly string[],
 ): Promise<void> => {
-  await requireDraft(gh, repo, release);
-  await gh([
-    "release",
-    "download",
-    release.tag,
-    "--pattern",
-    "purr-*",
-    "--dir",
-    dir,
-    "--clobber",
-    "--repo",
-    repo,
-  ]);
+  const local = new Map<string, { digest: string; size: number }>();
+  for (const name of names) {
+    const bytes = await readFile(join(dir, name));
+    local.set(name, { digest: `sha256:${sha256Hex(bytes)}`, size: bytes.byteLength });
+  }
+  const differs = (asset: DraftAsset): boolean => {
+    const want = local.get(asset.name);
+    return want !== undefined && (asset.digest !== want.digest || asset.size !== want.size);
+  };
+
+  const before = await checkDraft(gh, repo, release);
+  const clash = before.find(differs);
+  if (clash) {
+    throw new Error(
+      `${release.tag} already has ${clash.name} with other bytes (${clash.digest ?? "no digest"}); attached files are never replaced`,
+    );
+  }
+  for (const name of names) {
+    if (before.some((a) => a.name === name)) continue;
+    await gh(["release", "upload", release.tag, join(dir, name), "--repo", repo]);
+  }
+
+  const after = await checkDraft(gh, repo, release);
+  const incomplete = names.filter((name) => {
+    const asset = after.find((a) => a.name === name);
+    return asset === undefined || differs(asset);
+  });
+  if (incomplete.length > 0) {
+    throw new Error(`${release.tag} is missing or has other bytes for ${incomplete.join(", ")}`);
+  }
 };
 
 /** Turns the draft into the latest published release. */
@@ -249,7 +309,7 @@ export const publishDraft = async (
   repo: string,
   release: ReleaseIdentity,
 ): Promise<void> => {
-  await requireDraft(gh, repo, release);
+  await checkDraft(gh, repo, release);
   await gh([
     "api",
     "--method",

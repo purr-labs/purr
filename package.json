@@ -33,8 +33,6 @@
     "release:macos": "bun scripts/release.ts build-macos",
     "release:linux-docker": "bun scripts/release.ts build-linux-docker",
     "release:pull-ci": "bun scripts/release.ts pull-ci",
-    "release:prepare": "bun scripts/release.ts prepare",
-    "release:publish": "bun scripts/release.ts publish",
     "start": "bun --use-system-ca bin/purr.ts",
     "dev:server": "bun --use-system-ca bin/purr.ts",
     "dev:desktop": "cd desktop && tauri dev",

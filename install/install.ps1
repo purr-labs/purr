@@ -37,8 +37,13 @@ $Ctx = @{ Base = '' }
 # https, or http to this machine (a local test server).
 $LocalOrHttps = '^(https://|http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/|$))'
 
+# The version in latest.json, the release's one authoritative pointer (also
+# what the app's updater reads). Resolve-Tag validates it.
 function Get-LatestTag {
-  return ((Invoke-Download "$($Ctx.Base)/latest.txt" $null).Content -split "\r?\n")[0].Trim()
+  $content = (Invoke-Download "$($Ctx.Base)/latest.json" $null).Content
+  if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
+  $manifest = $content | ConvertFrom-Json
+  return 'v' + ([string]$manifest.version).TrimStart('v')
 }
 
 function Get-Asset([string]$tag, [string]$asset, [string]$dir) {

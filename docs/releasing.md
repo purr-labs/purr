@@ -5,19 +5,21 @@ from Cloudflare R2 at `https://releases.purr-labs.com` (`RELEASES_BASE_URL` in
 `packages/constants`). Every release also gets a `vX.Y.Z` git tag and a GitHub
 Release carrying the same files.
 
-Releases are cut in GitHub Actions by merging the release pull request (see
-[Cutting a release](#cutting-a-release)). Nothing else publishes: a publish,
-in CI or from a local machine, needs the unfinished draft release that merging
-creates, and publishes exactly the commit that draft names. The local build
-scripts remain for testing builds.
+Releases are cut by merging the release pull request (see
+[Cutting a release](#cutting-a-release)), and only the **Release** workflow on
+`main` publishes: there is no local publish command, and the workflow's steps
+(`scripts/releaseWorkflow.ts`) refuse to run anywhere else. Its concurrency
+group therefore serializes every publish. It publishes only the unfinished
+draft release that merging creates, and exactly the commit that draft names.
+The local build scripts remain for test builds.
 
 Two independent signing keys protect a release so the R2 bucket itself is never
 trusted. Neither private key is ever committed.
 
-| Key                                  | Protects                                         | Private half (local `~/.purr-keys/` or `release` environment secret)      | Public half (committed)                                                           |
-| ------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Release SSH key (ed25519)            | the install scripts' download (`SHA256SUMS.sig`) | `~/.purr-keys/release` (`PURR_RELEASE_SSH_KEY`)                           | the `allowed_signers` line in both `install/install.sh` and `install/install.ps1` |
-| Updater key (minisign, Tauri signer) | the in-app self-updater (every update artifact)  | `~/.purr-keys/updater.key` (`TAURI_SIGNING_PRIVATE_KEY` + `..._PASSWORD`) | `plugins.updater.pubkey` in `desktop/tauri.conf.json`                             |
+| Key                                  | Protects                                         | Private half (`release` environment secret; local copy in `~/.purr-keys/`) | Public half (committed)                                                           |
+| ------------------------------------ | ------------------------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Release SSH key (ed25519)            | the install scripts' download (`SHA256SUMS.sig`) | `~/.purr-keys/release` (`PURR_RELEASE_SSH_KEY`)                            | the `allowed_signers` line in both `install/install.sh` and `install/install.ps1` |
+| Updater key (minisign, Tauri signer) | the in-app self-updater (every update artifact)  | `~/.purr-keys/updater.key` (`TAURI_SIGNING_PRIVATE_KEY` + `..._PASSWORD`)  | `plugins.updater.pubkey` in `desktop/tauri.conf.json`                             |
 
 ## One-time setup
 
@@ -48,7 +50,7 @@ ssh-keygen -t ed25519 -N '' -C purr-release -f ~/.purr-keys/release
   ```text
   purr-release namespaces="purr-release" ssh-ed25519 <second field of ~/.purr-keys/release.pub>
   ```
-  The two lines must be identical; `bun run release:prepare` verifies both before signing.
+  The two lines must be identical; the publish step verifies both before signing.
 
 Updater key (signs every platform's update archive; the installed app verifies against `desktop/tauri.conf.json`):
 
@@ -101,9 +103,13 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
    runs **CI** and **Licenses** on the release branch, because pull requests
    opened by GitHub Actions trigger no workflows themselves.
 
-   The pull request is opened by `github-actions[bot]`, so GitHub may show a
-   banner saying it needs an approval; a maintainer's approval satisfies it
-   like on any other pull request.
+   Two different approvals can come up. If branch rules require a review, the
+   pull request shows that it needs an approval; a maintainer approves it like
+   any other pull request (its author is `github-actions[bot]`, so any
+   maintainer can). Separately, GitHub's **Approve workflows to run** button
+   holds back workflow runs that a pull request triggered; the release pull
+   request triggers none (its CI and Licenses runs are dispatched by the
+   Release workflow and run without approval), so it needs no such approval.
 
 2. **Release.** Review the version and changelog, then merge the release
    pull request (squash). That push to `main` runs the Release workflow again:
@@ -120,15 +126,23 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
       arm64 (`.app` archive, ad-hoc signed as in a local build) at that commit
       (`.github/workflows/release.yml`), in the `release` environment, which
       holds the updater signing key;
-   4. **publish** (the `release` environment, `bun scripts/release.ts publish`,
-      at that commit): checks the identity again against its checkout,
-      verifies every updater signature against the key installed apps trust
-      (the one in the latest published release's `tauri.conf.json`, or the
-      release commit's before the first release), signs `SHA256SUMS`, writes
-      `latest.json`, attaches every file to the draft, checks the identity once
-      more, uploads `vX.Y.Z/*` to R2, moves `latest.json` (refusing to move it
-      backwards) and the other top-level files, and finally publishes the
-      draft.
+   4. **publish** (the `release` environment, at that commit) carries the
+      release resolve found (its id, tag, version and commit) and re-reads
+      that release before attaching, before the first R2 write, before the
+      top-level R2 writes and before publishing it: it must still be a draft
+      with the same tag, version and target, and the tag must still be on the
+      commit. In between it takes the draft's copies of any platform files
+      already attached over this run's builds, verifies every updater
+      signature the way the installed app does (key, file, trusted comment,
+      and its signed version), signs `SHA256SUMS`, writes `latest.json`,
+      attaches the files the draft lacks, uploads `vX.Y.Z/*`, the installers
+      and finally `latest.json` to R2, and publishes the draft.
+
+   The updater key the signatures must match is pinned, not taken from the
+   release being published: it is the one in `tauri.conf.json` at the commit
+   of the previous published release (its release pull request's merge commit,
+   not its tag), or at the bootstrap commit `7115039` (v0.2.1) before the
+   first GitHub Release.
 
    The whole run takes the length of the slowest build (macOS or Windows).
 
@@ -145,15 +159,17 @@ compare links on GitHub a starting point.
 
 Publishing only ever acts on a **draft** release. Once a release is
 published, no run touches it again: resolve finds nothing to do, and the
-publish step refuses to attach to or publish a release that is no longer a
-draft. A bad release is fixed by releasing the next version.
+publish step stops before any change if its release is no longer a draft (or
+was deleted, retagged or retargeted). Files attached to a draft are never
+replaced either. A bad release is fixed by releasing the next version.
 
 ### When a release run fails
 
 Every later run of the Release workflow looks for the unfinished draft and
 finishes it, so a failure is fixed by running the workflow again: **Re-run
-failed jobs**, **Run workflow** on the Release workflow (on `main`), or the
-next push to `main`.
+failed jobs**, or **Run workflow** on the Release workflow (on `main`; it can
+be done from the mobile app), or the next push to `main`. There is no other
+way to publish.
 
 - **release-please failed after tagging:** resolve still runs and finishes the
   draft if the tag and draft agree with the merged pull request.
@@ -161,37 +177,17 @@ next push to `main`.
   changed. Fix the cause if it is in the runner (a flake) and run again. If the
   code must change, delete the draft release and the `vX.Y.Z` tag, merge the
   fix, and release the next version from the new release pull request.
-- **The publish job failed:** run again. Once the files are attached to the
-  draft, later runs skip the build and publish exactly those files. Before
-  that, **Re-run failed jobs** reuses the run's builds; a fresh run rebuilds.
-  Every publish step can repeat: `latest.json`'s `pub_date` is the release
-  commit's time, so preparing again writes byte-identical files, and R2
-  resumes when it already holds the same bytes (a different build of the same
-  version is refused, which is why the draft's files win once attached).
+- **The publish job failed:** run again. Files already attached to the draft
+  win over a new run's builds, so a rebuild never conflicts with them; once
+  every platform file is attached, later runs skip the build. `latest.json`'s
+  `pub_date` is the release commit's time, so preparing again writes the same
+  bytes, and R2 resumes when it already holds them (a different build of the
+  same version is refused).
 - **Two runs:** runs are serialized. While one runs, a newer run can replace
   one that is still waiting, so a waiting run may be dropped; that is harmless,
   because the run that does start finishes the same draft.
-- Build artifacts are kept for 30 days, as long as a run can be re-run; once
-  the files are on the draft they no longer matter.
-
-### Publishing from a local machine
-
-A local publish follows the same rules as the workflow and is meant for
-finishing a draft by hand (for example, when Actions is down). It needs the
-draft release, a checkout of exactly its commit, the release SSH key and the R2
-credentials:
-
-```sh
-git fetch origin tag vX.Y.Z && git checkout vX.Y.Z
-rm -rf dist/release
-bun scripts/release.ts fetch-draft      # the files the release run attached
-bun run release:publish -- --dry-run    # verify everything, upload nothing
-export R2_ACCOUNT_ID=... R2_ACCESS_KEY_ID=... R2_SECRET_ACCESS_KEY=...
-bun run release:publish
-```
-
-If the draft has no files yet, run the workflow again instead; production
-updater signing happens only in the `release` environment.
+- Build artifacts (grammars included) are kept for 30 days, as long as a run
+  can be re-run.
 
 ### Test builds
 
@@ -233,34 +229,37 @@ vX.Y.Z/                                     # Cache-Control: public, max-age=315
   SHA256SUMS
   SHA256SUMS.sig
   latest.json
-latest.json                                 # Cache-Control: no-cache (in-app updater manifest; moved first, after vX.Y.Z/*)
-install.sh                                  # Cache-Control: no-cache
+install.sh                                  # Cache-Control: no-cache (after vX.Y.Z/*)
 install.ps1                                 # Cache-Control: no-cache
-latest.txt                                  # Cache-Control: no-cache ("vX.Y.Z\n", for install scripts)
+latest.json                                 # Cache-Control: no-cache, written last: the one pointer
 ```
 
-`publish` enforces strict write-once and monotonic-version invariants (there is
-deliberately no `--clobber` flag; a bad release is always fixed by bumping the
-version):
+`latest.json` is the only pointer to the current release: the app's updater,
+`install.sh`, `install.ps1` and the website all read its `version`. Releases
+before this pipeline also wrote `latest.txt`. No release writes it any more,
+so the bucket's copy stays at `v0.2.1`: an installer script saved before this
+change still installs that version, and the app then updates itself.
 
-1. A clean git working tree checked out at the release commit, and an
-   unfinished draft release whose identity agrees (see
-   [Cutting a release](#cutting-a-release)); checked before anything is
-   attached and again before anything reaches R2.
-2. Every platform's `.sig` verifies against the updater key installed apps
-   trust, so a build signed with any other key never ships.
-3. `GET latest.json` on R2 requires `semver.gt(newVersion, currentVersion)` so
-   publishing can never overwrite the current version or roll `latest` backwards.
-   The one exception is a rerun: if R2's `latest.json` (or `vX.Y.Z/latest.json`)
-   is byte-for-byte the one being published, the upload resumes.
-4. Every `PUT vX.Y.Z/<file>` carries `If-None-Match: "*"` so R2 atomically
-   refuses overwriting any versioned object in storage (resuming an interrupted
-   partial upload only if the existing object's SHA-256 matches byte-for-byte).
-5. All `vX.Y.Z/*` objects finish uploading before the top-level files move.
-   `latest.json` moves first, in one step: it is read again and written with
-   `If-Match` on the version just read (`If-None-Match: "*"` if there is none),
-   so a newer release published meanwhile makes the write fail instead of being
-   rolled back. `latest.txt`, `install.sh` and `install.ps1` follow.
+The publish step enforces write-once and monotonic-version invariants (a bad
+release is always fixed by bumping the version):
+
+1. The release resolve found is still an unfinished draft with the same tag,
+   version and commit (re-read before each step that changes something), and
+   the checkout is that commit.
+2. Every platform's `.sig` is one the installed updater accepts for this
+   version, from the pinned key installed apps trust.
+3. Files attached to the draft are never replaced: one with other bytes than
+   the local file (GitHub's sha256 digest and size) stops the publish, and
+   every file must end up attached with the local file's digest.
+4. `latest.json` on R2 must be older (`semver.gt`) or absent; this exact file
+   means the release is already published. Another build of the same version,
+   or a newer release, stops the publish before it writes anything.
+5. Every `PUT vX.Y.Z/<file>` carries `If-None-Match: "*"`, so R2 refuses
+   overwriting a versioned object (an interrupted upload resumes only if the
+   stored object has the same SHA-256).
+6. `latest.json` is written last, after `vX.Y.Z/*` and the installers, with
+   `If-Match` on the ETag of the copy just read (`If-None-Match: "*"` if there
+   was none), so a newer release is never rolled back.
 
 ## Installing
 
@@ -282,7 +281,9 @@ irm https://releases.purr-labs.com/install.ps1 | iex
   run, so a key change must be staged. First ship a release that carries the
   **new** public key in `tauri.conf.json` while still **signed with the old**
   key. Once users have updated onto it, sign subsequent releases with the new
-  key.
+  key. The publish step enforces this order: it trusts the key at the previous
+  release's commit, so the release that introduces a key must still be signed
+  with the old one, and the next one with the new one.
 
 ## Test-only overrides
 

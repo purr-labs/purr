@@ -12,7 +12,7 @@
 //                                          archive is NOT re-made here: a new tar would no longer
 //                                          match the signature
 //   bun scripts/package-desktop-release.ts sums <dir>
-//     <dir>/SHA256SUMS (sha256sum format) and <dir>/latest.txt (`vX.Y.Z`)
+//     <dir>/SHA256SUMS (sha256sum format)
 //   bun scripts/package-desktop-release.ts latest-json <dir> [--base-url <https://...>]
 //     <dir>/latest.json, the updater manifest (scripts/latestJson.ts), built from the
 //     platform artifacts and `.sig` files in `<dir>`.
@@ -105,10 +105,10 @@ export const packageBuild = async (
   }
 };
 
-const EXCLUDED_FROM_SUMS = new Set(["SHA256SUMS", "SHA256SUMS.sig", "latest.txt"]);
+const EXCLUDED_FROM_SUMS = new Set(["SHA256SUMS", "SHA256SUMS.sig"]);
 
 /** `<64 hex>  <name>` lines (sha256sum format), sorted by name, for every release file. */
-export const writeSums = async (root: string, dir: string): Promise<void> => {
+export const writeSums = async (dir: string): Promise<void> => {
   const names = (await readdir(dir, { withFileTypes: true }))
     .filter((e) => e.isFile() && !EXCLUDED_FROM_SUMS.has(e.name))
     .map((e) => e.name)
@@ -122,7 +122,6 @@ export const writeSums = async (root: string, dir: string): Promise<void> => {
     }),
   );
   await writeFile(join(dir, "SHA256SUMS"), lines.join(""));
-  await writeFile(join(dir, "latest.txt"), `v${await readPackageVersion(root)}\n`);
 };
 
 /**
@@ -171,7 +170,7 @@ if (import.meta.main) {
   if (positionals[0] === "sums") {
     if (positionals[1] === undefined)
       throw new Error("usage: package-desktop-release.ts sums <dir>");
-    await writeSums(root, resolve(positionals[1]));
+    await writeSums(resolve(positionals[1]));
   } else if (positionals[0] === "latest-json") {
     if (positionals[1] === undefined)
       throw new Error(

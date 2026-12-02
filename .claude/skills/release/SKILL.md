@@ -1,11 +1,11 @@
 ---
 name: release
-description: Build the Purr desktop app locally (macOS native, Linux via Docker or native, Windows via selective CI) and sign/publish releases to Cloudflare R2. Use whenever asked to build the desktop app, build Linux AppImage in Docker, cut a release, test updater packaging, or upload releases to R2.
+description: Build the Purr desktop app locally (macOS native, Linux via Docker or native, Windows via selective CI) for testing, and cut releases (merge the release pull request; only the Release workflow publishes to Cloudflare R2). Use whenever asked to build the desktop app, build Linux AppImage in Docker, cut a release, test updater packaging, or publish a release.
 ---
 
 # Building & Releasing Purr Desktop
 
-Authoritative reference: `docs/releasing.md`. Release CLI: `scripts/release.ts` (pure logic in `scripts/releasePublish.ts`, `scripts/package-desktop-release.ts`, and `scripts/latestJson.ts`).
+Authoritative reference: `docs/releasing.md`. Local build CLI: `scripts/release.ts`; the Release workflow's steps: `scripts/releaseWorkflow.ts` (logic in `scripts/releaseGitHub.ts`, `scripts/releasePublish.ts`, `scripts/updaterSignature.ts`, `scripts/package-desktop-release.ts`, and `scripts/latestJson.ts`).
 
 ## Local Development Builds (Unsigned)
 
@@ -22,21 +22,9 @@ Authoritative reference: `docs/releasing.md`. Release CLI: `scripts/release.ts` 
 
 Purr publishes signed releases to Cloudflare R2 (`RELEASES_BASE_URL` in `packages/constants/src/index.ts`) and as GitHub Releases.
 
-**The only path: merge the release pull request.** release-please (`.github/workflows/release-please.yml`) keeps `chore(main): release X.Y.Z` open on `main`, bumping `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock` and writing `CHANGELOG.md`. Merging it tags `vX.Y.Z` and creates a draft release; the `resolve` job checks that the merged pull request, its merge commit, the draft and the tag agree (`scripts/releaseGitHub.ts`), `build` builds all three platforms at that commit (`release.yml` via `workflow_call`, `release` environment), and `publish` runs `bun scripts/release.ts publish` in the `release` environment. A published release is final. A failed release is finished by running the workflow again (rerun, "Run workflow", or the next push to `main`): every run resumes the unfinished draft, and once the files are attached it publishes those instead of rebuilding. Never bump the version by hand, and never tag by hand.
+**The only path: merge the release pull request.** release-please (`.github/workflows/release-please.yml`) keeps `chore(main): release X.Y.Z` open on `main`, bumping `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock` and writing `CHANGELOG.md`. Merging it tags `vX.Y.Z` and creates a draft release; the `resolve` job checks that the merged pull request, its merge commit, the draft and the tag agree (`scripts/releaseGitHub.ts`), `build` builds all three platforms at that commit (`release.yml` via `workflow_call`, `release` environment), and `publish` runs `bun scripts/releaseWorkflow.ts publish` in the `release` environment. Never bump the version by hand, never tag by hand.
 
-### Finishing a draft by hand
-
-Needs the draft release, a checkout of exactly its commit, `~/.purr-keys/release` and the R2 credentials (`R2_ACCOUNT_ID` or `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, optional `R2_BUCKET`):
-
-```sh
-git fetch origin tag vX.Y.Z && git checkout vX.Y.Z
-rm -rf dist/release
-bun scripts/release.ts fetch-draft
-bun run release:publish -- --dry-run
-bun run release:publish
-```
-
-`publish` refuses unless the identity agrees with `HEAD` (checked before attaching and again before R2), verifies every `.sig` against the updater key installed apps trust (latest published release's `tauri.conf.json`, or the release commit's before the first release), verifies `semver.gt(newVersion, currentLatest)` against R2 `latest.json`, signs `SHA256SUMS.sig`, attaches the files to the draft, uploads `vX.Y.Z/*` with `If-None-Match: "*"` (write-once; bump the version instead), moves `latest.json` with a compare-and-swap that never goes backwards, then `latest.txt`, `install.sh`, `install.ps1`, and publishes the draft. If the draft has no files yet, run the workflow again: production updater signing happens only in the `release` environment.
+There is no local publish: `scripts/releaseWorkflow.ts` runs only in the Release workflow on `main`, so its concurrency group serializes every publish. A failed release is finished by **Re-run failed jobs** or **Run workflow** on the Release workflow (`gh workflow run release-please.yml --ref main`); every run resumes the unfinished draft. A published release is final, attached files are never replaced, and `latest.json` (the only pointer: the updater, `install.sh`, `install.ps1` and the site read it) is the last R2 write, as a compare-and-swap. See `docs/releasing.md` for the invariants.
 
 ### Test builds
 

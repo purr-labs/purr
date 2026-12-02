@@ -6,7 +6,8 @@
 # - release-please.yml calls it (workflow_call, `release: true`) with the
 #   verified release commit. Only then do the build jobs run in the `release`
 #   environment (deployments limited to main) and sign with the production
-#   updater key kept there; artifacts are kept 30 days, the rerun window.
+#   updater key kept there; its artifacts (grammars too) are kept 30 days,
+#   the rerun window.
 # - By hand (workflow_dispatch), to test a build on any branch. That build is
 #   signed with a throwaway key made in the job, so installed apps would reject
 #   it and the publish step refuses it: a test build can never be released.
@@ -107,7 +108,8 @@ jobs:
         with:
           name: grammars-dist
           path: grammars/dist
-          retention-days: 7
+          # A rerun of a release's failed builds needs these too.
+          retention-days: ${{ inputs.release && 30 || 7 }}
           if-no-files-found: error
 
   build:

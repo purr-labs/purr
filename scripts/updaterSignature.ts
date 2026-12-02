@@ -10,8 +10,14 @@
 //               + "\ntrusted comment: <text>\n" + base64(global signature (64))
 // alg "ED" signs BLAKE2b-512(file), legacy "Ed" signs the file itself; the
 // global signature covers signature ‖ <text>.
+//
+// Like tauri-plugin-updater 2.13 (`verify_signature`), a `version:` field in
+// the authenticated trusted comment must name the version the manifest
+// announces; a comment without one is accepted, as the app does not set
+// `requireSignedVersion`.
 
 import { createHash, createPublicKey, verify, type KeyObject } from "node:crypto";
+import semver from "semver";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 
@@ -50,14 +56,22 @@ const blake2b512File = (path: string): Promise<Buffer> =>
       .on("end", () => resolveHash(hash.digest()));
   });
 
+/** Whether two version spellings name the same version, as the updater compares them. */
+const sameVersion = (a: string, b: string): boolean => {
+  const [va, vb] = [semver.valid(a.replace(/^v/, "")), semver.valid(b.replace(/^v/, ""))];
+  return va !== null && vb !== null ? semver.eq(va, vb) : a === b;
+};
+
 /**
  * Throws unless `signature` (the `.sig` file's text) is a valid signature of
- * the file at `path` by `publicKey` (tauri.conf.json's `plugins.updater.pubkey`).
+ * the file at `path` by `publicKey` (tauri.conf.json's `plugins.updater.pubkey`)
+ * that the installed updater would accept for an update to `version`.
  */
 export const verifyUpdaterSignature = async (input: {
   path: string;
   signature: string;
   publicKey: string;
+  version: string;
 }): Promise<void> => {
   const name = input.path.split(/[\\/]/).pop() ?? input.path;
   const trusted = parseUpdaterPublicKey(input.publicKey);
@@ -86,5 +100,13 @@ export const verifyUpdaterSignature = async (input: {
   const globalSignature = Buffer.from(lines[3] ?? "", "base64");
   if (!verify(null, Buffer.concat([signature, comment]), trusted.key, globalSignature)) {
     throw new Error(`${name}.sig's trusted comment does not verify (key ${keyId})`);
+  }
+  const signed = comment
+    .toString("utf8")
+    .split("\t")
+    .find((field) => field.startsWith("version:"))
+    ?.slice("version:".length);
+  if (signed !== undefined && !sameVersion(signed, input.version)) {
+    throw new Error(`${name} was signed for version ${signed}, not ${input.version}`);
   }
 };
