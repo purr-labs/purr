@@ -300,7 +300,11 @@ describe("context spliced around a hidden thread holds the reader's line", () =>
       answerLines();
       await Promise.resolve();
     });
-    await frame();
+    // Right after the spliced rows commit: Query hands the data to React on a
+    // later task, which on a slow machine can come after the next frame.
+    const spliced = () => pane.querySelector('tr[data-right-key="RIGHT:24"]');
+    for (let waited = 0; waited < 30 && !spliced(); waited++) await frame();
+    expect(spliced(), "the spliced row RIGHT:24 never committed").toBeTruthy();
     // A wheel turn: the reader drives, and moves 100px on.
     fireEvent.wheel(pane, { deltaY: 100 });
     pane.scrollTop += 100;
