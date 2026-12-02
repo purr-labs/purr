@@ -120,6 +120,8 @@ const renderBrowser = (
   });
   client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer });
   client.setQueryData(recentPrsKey(), { prs: [] });
+  // The signed-in account's host, which author avatars load from.
+  if (viewer !== null) client.setQueryData(authKey(), makeAuth({ login: viewer }));
   const { container } = render(
     <QueryClientProvider client={client}>
       <OpenTabRevisionsProvider>
@@ -2083,6 +2085,13 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
         row({ number: 2, title: "Queued PR", inMergeQueue: true }),
         row({ number: 3, title: "Auto PR", autoMergeEnabled: true }),
         row({ number: 4, title: "Conflicting PR", mergeable: "CONFLICTING" }),
+        row({
+          number: 5,
+          title: "Bot PR",
+          author: "dependabot",
+          authorIsBot: true,
+          authorAvatarUrl: "https://avatars.githubusercontent.com/in/29110?v=4",
+        }),
       ]),
     );
     renderBrowser();
@@ -2101,6 +2110,12 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
 
     const r4 = screen.getByText("Conflicting PR").closest("tr")!;
     expect(r4.querySelector('[data-state="conflicts"]')?.textContent).toContain("conflicts");
+
+    // A row's own avatar URL is used as is: a bot's real picture, no lookup.
+    const r5 = screen.getByText("Bot PR").closest("tr")!;
+    expect(r5.querySelector("img")?.getAttribute("src")).toBe(
+      "https://avatars.githubusercontent.com/in/29110?v=4&s=32",
+    );
   });
 
   it("collapses repo and stack headers, surfaces group rollup pills, and skips collapsed rows during keyboard navigation", async () => {

@@ -2245,7 +2245,12 @@ const Row = ({
           {authorLabel ? (
             <Tooltip content={authorLabel}>
               <span className={authorCellClass}>
-                <Avatar login={authorLabel} size={16} className={authorAvatarClass} />
+                <Avatar
+                  login={authorLabel}
+                  avatarUrl={pr.authorAvatarUrl}
+                  size={16}
+                  className={authorAvatarClass}
+                />
                 <span className={authorLoginClass}>{authorLabel}</span>
               </span>
             </Tooltip>

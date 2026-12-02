@@ -63,7 +63,7 @@ import { join } from "node:path";
 import type { MentionableUser } from "@purr/api-types";
 
 import { stateDir } from "./state.ts";
-import { isValidLogin } from "./userProfile.ts";
+import { isValidLogin } from "@purr/github-refs";
 
 /** `https://github.com/apps/<login>` — see the module doc above. */
 const appUrl = (login: string): string => `https://github.com/apps/${login}`;

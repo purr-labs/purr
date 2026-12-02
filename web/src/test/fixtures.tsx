@@ -69,6 +69,7 @@ import {
   statusKey,
 } from "../queries.ts";
 import { rangeViewQuery, registerRequestedRangeScope } from "../queries/range.ts";
+import { authKey } from "../queries/keys.ts";
 import { useUi, type UiState } from "../store.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => {
@@ -1083,6 +1084,9 @@ export const renderWithData = (
     });
   // Online by default, so no component fires a real /api/connectivity fetch.
   client.setQueryData(connectivityKey, connectivity);
+  // Signed in, as the app always is once a PR shows: avatars load from this
+  // account's host. A test that supplies its own client seeds (or omits) auth itself.
+  if (suppliedClient === undefined) client.setQueryData(authKey(), makeAuth());
   const targetPr = useUi.getState().pr;
   if (targetPr) seedSession(client, targetPr, session);
   seedSession(client, fixtureRef, session);

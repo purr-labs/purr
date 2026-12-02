@@ -699,7 +699,7 @@ describe("ConversationPane timeline events", () => {
   // reopened events — closing the gap where only `PullRequestReview`'s own
   // author carried this data. Hovering its actor must render the bot card
   // and never hit `/api/user/`, same as any other bot byline.
-  it("a MergedEvent by a bot actor renders the bot card and never fetches /api/user/", () => {
+  it("a MergedEvent by a bot actor renders the bot card and never asks for the bare login's profile", () => {
     const fetchSpy = vi.fn((_url: string) =>
       Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
     );
@@ -719,7 +719,13 @@ describe("ConversationPane timeline events", () => {
     expect(card.textContent).toContain("GitHub App");
     const link = card.querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/merge-queue-bot");
-    expect(fetchSpy.mock.calls.every((call) => !call[0].includes("/api/user/"))).toBe(true);
+    // Only the avatar's lookup of the bot itself, by its [bot] login.
+    expect(
+      fetchSpy.mock.calls.every(
+        (call) =>
+          !call[0].includes("/api/user/") || call[0].endsWith("/api/user/merge-queue-bot%5Bbot%5D"),
+      ),
+    ).toBe(true);
     vi.unstubAllGlobals();
   });
 

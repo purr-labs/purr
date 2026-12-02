@@ -1,23 +1,29 @@
-// A GitHub author's avatar image, usable anywhere a login is shown as an
-// author — comment headers, timeline rows, the PR header's author, reviewer
-// and assignee rows, the description's byline. `github.com/<login>.png` is
-// a public, unauthenticated redirect to that account's avatar: no `gh` call,
-// no API round trip, just an <img> the browser fetches on its own — unlike
-// the hovercard's own profile fetch (`useUserProfile`), which does hit `gh`
-// for name/bio/company/location but is no longer what drives the avatar
-// image itself (see `Hovercard.tsx`).
+// An actor's avatar, shown wherever a login is (comment headers, timeline
+// rows, the PR header, reviewer and assignee rows, dashboard rows). purr
+// never builds an avatar request for another server than the account's: an
+// Enterprise login sent to github.com would tell github.com who works on the
+// server's (often private) pull requests, and show whoever holds the same
+// name there. An avatar URL GitHub itself supplies is loaded as given. Until
+// a picture is known, or if it fails, the initial shows.
 //
-// Previously, no byline anywhere rendered a picture inline — `UserHoverTrigger`
-// wrapped plain login text, and the only avatar in the whole app lived inside
-// the hovercard popup, which needs a hover/focus to appear at all. That's
-// why "avatars don't work" reached as far as the PR description: its byline
-// didn't even exist (see `ConversationPane.tsx`'s `Overview`), let alone
-// carry an avatar.
+// Where the picture comes from, in order:
+// 1. An avatar URL the data already carries (a dashboard row's
+//    `authorAvatarUrl`): used as is, no lookup.
+// 2. A GitHub App's actor: GitHub serves none by login (`<login>.png` is a
+//    404, and the bare login is often an unrelated account), so it is looked
+//    up through purr's profile route by its `[bot]` login, sharing the
+//    hovercard's per-login cache.
+// 3. Anyone else: `<host>/<login>.png`, the server's redirect to the avatar,
+//    with no lookup. On github.com it is public. On an Enterprise server in
+//    private mode it answers only a signed-in browser session, which purr's
+//    webview lacks, so the initial shows there.
 
-import { useState, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { css, cx } from "styled-system/css";
 
-import { isValidLogin } from "../lib/author.ts";
+import { formatGitHubAuthor, isBotLogin, isValidLogin } from "@purr/github-refs";
+import { CachedAuthContext, useCachedAuth } from "../queries/auth.ts";
+import { useUserProfile } from "../queries/userProfile.ts";
 
 const avatarClass = css({
   flex: "none",
@@ -36,37 +42,96 @@ const avatarFallbackClass = css({
   fontWeight: "semibold",
 });
 
-/**
- * `alt=""`: every call site already has the login as adjacent visible text
- * (a `<UserHoverTrigger>`'s children, a `reviewer-row-login-text` span, …),
- * so the image is purely decorative — a duplicate `alt="octocat"` would
- * just have a screen reader announce the login twice.
- */
-export const Avatar = ({
-  login,
-  size = 20,
-  className,
-}: {
+const DEFAULT_SIZE = 20;
+
+type AvatarProps = {
   login: string;
   size?: number;
   className?: string;
-}): ReactNode => {
+  /**
+   * The actor is a GitHub App (GraphQL's `__typename === "Bot"`), whose login
+   * may come without GitHub's `[bot]` suffix. A suffixed login is a bot anyway.
+   */
+  bot?: boolean;
+  /** The avatar URL GitHub returned with the data, used as is. */
+  avatarUrl?: string;
+};
+
+type ViewProps = { login: string; size: number; className?: string };
+
+/**
+ * `<host>/<login>.png` at 2x for HiDPI, as GitHub's own UI asks. The login is
+ * percent-encoded: a bot's `[bot]` suffix is not valid in a URL. `undefined`
+ * while the host is not known, so nothing is asked of any server.
+ */
+const hostAvatarUrl = (host: string | undefined, login: string, size: number) =>
+  host === undefined
+    ? undefined
+    : `https://${host}/${encodeURIComponent(login)}.png?size=${size * 2}`;
+
+/** An avatar URL GitHub gave, at 2x for HiDPI. Only https is used. */
+const givenAvatarUrl = (avatarUrl: string, size: number): string | undefined => {
+  try {
+    const url = new URL(avatarUrl);
+    if (url.protocol !== "https:") return undefined;
+    url.searchParams.set("s", String(size * 2));
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+};
+
+export const Avatar = (props: AvatarProps): ReactNode => {
+  // The app root's auth answer, observed once there (a row adds no observer);
+  // `null` outside the root's provider.
+  const shared = useContext(CachedAuthContext);
+  const view: ViewProps = {
+    login: props.login,
+    size: props.size ?? DEFAULT_SIZE,
+    className: props.className,
+  };
+  // A login that did not come from GitHub never reaches a URL.
+  if (!isValidLogin(view.login)) return <AvatarImage {...view} src={undefined} />;
+  if (props.avatarUrl !== undefined) {
+    return <AvatarImage {...view} src={givenAvatarUrl(props.avatarUrl, view.size)} />;
+  }
+  if (props.bot === true || isBotLogin(view.login)) return <BotAvatar {...view} />;
+  if (shared === null) return <StandaloneAvatar {...view} />;
+  return <AvatarImage {...view} src={hostAvatarUrl(shared?.host, view.login, view.size)} />;
+};
+
+/** Outside the app root's provider: a cache-only read of the auth answer, never a fetch. */
+const StandaloneAvatar = (view: ViewProps): ReactNode => (
+  <AvatarImage {...view} src={hostAvatarUrl(useCachedAuth()?.host, view.login, view.size)} />
+);
+
+const BotAvatar = (view: ViewProps): ReactNode => {
+  const avatarUrl = useUserProfile(formatGitHubAuthor(view.login, true)).data?.avatarUrl;
+  return (
+    <AvatarImage
+      {...view}
+      src={avatarUrl === undefined ? undefined : givenAvatarUrl(avatarUrl, view.size)}
+    />
+  );
+};
+
+/**
+ * `alt=""`: every call site already shows the login as text beside it, so a
+ * screen reader would announce it twice. `referrerPolicy="no-referrer"` keeps
+ * the purr origin out of every avatar request.
+ */
+const AvatarImage = ({ login, size, className, src }: ViewProps & { src: string | undefined }) => {
   const [broken, setBroken] = useState(false);
-  // `UserHoverTrigger`/`Hovercard` render this at the SAME JSX position for
-  // every login (Header's PR author, a comment's author, …), so React reuses
-  // this exact component instance across a login change rather than
-  // remounting it — without resetting `broken` here, a stale "image failed"
-  // fallback from a PREVIOUS login stuck around after switching PRs, even
-  // though the new login's avatar was never given a chance to load. Adjusting
-  // state during render (React's documented pattern for "reset on prop
-  // change") rather than a `useEffect` avoids an extra render showing the
-  // stale fallback for one frame before the effect fires.
-  const [lastLogin, setLastLogin] = useState(login);
-  if (login !== lastLogin) {
-    setLastLogin(login);
+  // The same instance is reused across logins (a trigger at a fixed position)
+  // and across a refreshed row's new URL, so a failure belongs to one URL:
+  // reset during render, React's pattern for "reset on prop change", so no
+  // frame shows a stale fallback.
+  const [failedFor, setFailedFor] = useState(src);
+  if (src !== failedFor) {
+    setFailedFor(src);
     setBroken(false);
   }
-  if (broken || !isValidLogin(login)) {
+  if (broken || src === undefined) {
     return (
       <span
         data-avatar-fallback=""
@@ -81,16 +146,7 @@ export const Avatar = ({
   return (
     <img
       className={cx(avatarClass, className)}
-      // `size * 2`: GitHub's own UI requests 2x for HiDPI screens the same
-      // way — a 20px avatar rendered on a retina display shows a blurry
-      // upscaled 20px bitmap otherwise. `referrerPolicy="no-referrer"` keeps
-      // every avatar load from leaking the purr origin (a `Referer` header)
-      // to github.com on every single render. `encodeURIComponent`: a bot
-      // actor's real login carries a literal `[bot]` suffix (`isValidLogin`
-      // above accepts it) — `[`/`]` are not valid URL characters, so this
-      // percent-encodes them explicitly rather than relying on the browser's
-      // own leniency for a malformed URL.
-      src={`https://github.com/${encodeURIComponent(login)}.png?size=${size * 2}`}
+      src={src}
       alt=""
       width={size}
       height={size}

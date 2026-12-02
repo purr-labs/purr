@@ -70,8 +70,9 @@ purr runs locally and connects to:
   `gcr.io`, `registry.k8s.io`, plus the sign-in and download hosts those
   registries point to) for container images;
 - any host a PR's Markdown links an image from, when you view it rendered;
-- `github.com`, for people's avatars (the avatar URL carries their login),
-  including on GitHub Enterprise Server;
+- for avatars, your GitHub server: purr looks avatars up there, and loads
+  each image from the HTTPS URL GitHub supplies or by following that
+  server's avatar redirect (for github.com, `avatars.githubusercontent.com`);
 - `usage.purr-labs.com`, for the usage report described in
   [PRIVACY.md](../PRIVACY.md).
 

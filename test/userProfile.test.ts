@@ -6,11 +6,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  createUserProfileProvider,
-  isValidLogin,
-  type UserProfileDeps,
-} from "../src/userProfile.ts";
+import { isValidLogin } from "@purr/github-refs";
+
+import { createUserProfileProvider, type UserProfileDeps } from "../src/userProfile.ts";
+import { RateLimitedError } from "../src/githubErrors.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope, type CacheAccount, type DisposerScope } from "../src/cache.ts";
@@ -54,13 +53,32 @@ void test("isValidLogin rejects leading/trailing/consecutive hyphens, bad charac
 // GitHub's own REST/GraphQL suffix for a GitHub App/bot actor's login. This
 // route (GET /api/user/:login) 400'd on `dependabot[bot]` etc. before this
 // allowance — the hovercard fetch never even reached `gh` for a real bot
-// author. Kept aligned with the web client's own copy, `web/src/lib/
-// author.ts`'s `isValidLogin` (same cases pinned in `author.test.ts`).
+// author. The web client applies the same shared rule (`@purr/github-refs`).
 void test("isValidLogin accepts a real bot login's trailing [bot] suffix", () => {
   assert.ok(isValidLogin("dependabot[bot]"));
   assert.ok(isValidLogin("github-actions[bot]"));
   assert.ok(isValidLogin("copilot[bot]"));
   assert.ok(isValidLogin("renovate[bot]"));
+});
+
+// An Enterprise Managed User: the handle, `_`, and the enterprise's 3-8
+// character alphanumeric shortcode, 39 characters in all (GitHub's
+// username considerations for external authentication).
+void test("isValidLogin accepts an Enterprise Managed User's _shortcode suffix", () => {
+  assert.ok(isValidLogin("mona-cat_octo"));
+  assert.ok(isValidLogin("octo_admin"));
+  assert.ok(isValidLogin("mona_2abvd19d"));
+  assert.ok(isValidLogin(`${"x".repeat(34)}_octo`));
+});
+
+void test("isValidLogin rejects a malformed or over-long managed-user suffix", () => {
+  assert.ok(!isValidLogin("mona_ab"));
+  assert.ok(!isValidLogin("mona_abcdefghi"));
+  assert.ok(!isValidLogin("mona_oc-to"));
+  assert.ok(!isValidLogin("mona_octo_octo"));
+  assert.ok(!isValidLogin("_octo"));
+  assert.ok(!isValidLogin("mona-_octo"));
+  assert.ok(!isValidLogin(`${"x".repeat(35)}_octo`));
 });
 
 void test("isValidLogin still rejects a bracket anywhere other than a literal trailing [bot]", () => {
@@ -227,6 +245,63 @@ void test("getUserProfile returns null for a login GitHub has no user for", asyn
   const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { user: null } }));
   assert.equal(await gh.github.getUserProfile("no-such-user"), null);
+});
+
+// A GitHub App's actor: GraphQL's user(login:) cannot resolve it, and the bare
+// login is often a different account, so the [bot] login goes to REST.
+void test("getUserProfile asks REST for a [bot] login and returns the bot's own avatar", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond({
+    status: 200,
+    body: {
+      login: "dependabot[bot]",
+      type: "Bot",
+      name: null,
+      avatar_url: "https://avatars.githubusercontent.com/in/29110?v=4",
+    },
+  });
+  const profile = await gh.github.getUserProfile("dependabot[bot]");
+  assert.deepEqual(profile, {
+    login: "dependabot[bot]",
+    name: undefined,
+    avatarUrl: "https://avatars.githubusercontent.com/in/29110?v=4",
+  });
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0]?.endpoint, "rest");
+  assert.equal(reqs[0]?.method, "GET");
+  assert.equal(reqs[0]?.path, "/users/dependabot%5Bbot%5D");
+});
+
+void test("getUserProfile returns null for a [bot] login GitHub has no bot for", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond({ status: 404, body: { message: "Not Found" } });
+  assert.equal(await gh.github.getUserProfile("no-such-app[bot]"), null);
+});
+
+void test("getUserProfile returns null when a [bot] login answers as anything but a Bot", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond({
+    status: 200,
+    body: { login: "dependabot", type: "User", avatar_url: "https://x/u.png" },
+  });
+  assert.equal(await gh.github.getUserProfile("dependabot[bot]"), null);
+});
+
+void test("getUserProfile keeps a [bot] lookup's rate limit as the typed error purr backs off on", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond({
+    status: 429,
+    body: { message: "API rate limit exceeded" },
+    headers: { "retry-after": "120" },
+  });
+  await assert.rejects(gh.github.getUserProfile("dependabot[bot]"), RateLimitedError);
+});
+
+void test("getUserProfile fails, rather than answering no bot, on a [bot] server error", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond({ status: 502, body: { message: "Bad Gateway" } });
+  await assert.rejects(gh.github.getUserProfile("dependabot[bot]"));
 });
 
 void test("userProfile survives an account change and a sign-out", async (t) => {

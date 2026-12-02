@@ -402,11 +402,13 @@ export const HoverSurface = ({
  * login (`claude`, `dependabot`, `codecov`, `copilot-pull-request-reviewer`
  * all exist as distinct real accounts today, verified live) — the exact
  * mislabeling bug this component exists to avoid, one layer over the
- * @-mention popup's own fix for it.
+ * @-mention popup's own fix for it. Its `<Avatar bot>` does ask the profile
+ * route, but always for the `[bot]` login, which the server resolves through
+ * REST as the bot itself.
  */
 const BotHovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => (
   <div className={hovercardHeadClass}>
-    <Avatar login={subject.login} size={40} className={hovercardAvatarClass} />
+    <Avatar login={subject.login} bot size={40} className={hovercardAvatarClass} />
     <div className={hovercardIdentityClass}>
       <div data-hovercard-app-label="" className={hovercardAppLabelClass}>
         GitHub App
@@ -434,7 +436,7 @@ export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode
   if (isBot) return <BotHovercardBody subject={subject} />;
   const login = subject.login;
   // The trigger already knows `login` before this component ever mounts, and
-  // `github.com/<login>.png` (see `Avatar.tsx`'s doc) needs no fetch to show
+  // `<host>/<login>.png` (see `Avatar.tsx`'s doc) needs no fetch to show
   // — so render it immediately in the loading/error states too, rather than
   // leaving the card faceless until the separate, `gh`-backed profile fetch
   // (name/bio/company/location, below) resolves.
@@ -455,7 +457,7 @@ export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode
   return (
     <>
       <div className={hovercardHeadClass}>
-        {/* `size=40` off `github.com/<login>.png` — see `Avatar.tsx`'s doc.
+        {/* `size=40` off `<host>/<login>.png` — see `Avatar.tsx`'s doc.
             No longer reads the profile's own `avatarUrl` field: that would
             leave the avatar blank until the (separate, `gh`-backed) profile
             fetch resolves, for a picture this needs no fetch to show. */}
@@ -558,7 +560,7 @@ export const UserHoverTrigger = ({
       onFocus={() => openHere(true)}
       onBlur={hover.scheduleClose}
     >
-      <Avatar login={login} size={16} />
+      <Avatar login={login} bot={kind === "bot"} size={16} />
       {children}
       {hover.open && (
         <HoverSurface

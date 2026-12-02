@@ -599,3 +599,23 @@ void test("POST /api/auth/identities/profile updates label and color without bum
     [["U_B", "amber", "Work"]],
   );
 });
+
+void test("GET /api/auth reports the configured host even when the signed-in principal names another", async (t) => {
+  const gh = fakeGitHub(t);
+  const { server, base } = await startTestServer(gh);
+  t.after(() => void server.close());
+  assert.equal((await json<AuthPayload>(await fetch(`${base}/api/auth`))).state, "signed-in");
+
+  // A saved principal from another host (a stale fingerprint-cache entry): the
+  // client builds avatar URLs from `host`, so it must stay the configured one.
+  const configured = gh.account.host();
+  gh.account.host = () => ({ ...configured, host: "ghe.example" });
+  const state = gh.account.state();
+  assert.equal(state.kind, "signed-in");
+  if (state.kind !== "signed-in") return;
+  gh.account.state = () => ({ ...state, principal: { ...state.principal, host: "github.com" } });
+
+  const body = await json<AuthPayload>(await fetch(`${base}/api/auth`));
+  assert.equal(body.state, "signed-in");
+  assert.equal(body.host, "ghe.example");
+});

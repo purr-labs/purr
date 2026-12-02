@@ -5922,6 +5922,35 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /** A GitHub user's public profile, or null when no such login exists. */
     const getUserProfile = async (login: string): Promise<UserProfilePayload | null> => {
       const lease = await getLease();
+      // A GitHub App's actor (`dependabot[bot]`): GraphQL's `user(login:)`
+      // resolves only Users, and the bare login (`dependabot`) is often an
+      // unrelated account, so ask REST, which knows the bot by its suffixed
+      // login and returns its real avatar. Anything but a Bot is no answer.
+      if (login.endsWith("[bot]")) {
+        // Only a 404 means "no such bot"; a rate limit stays the typed error
+        // the rest of purr backs off on, and any other failure is thrown.
+        let bot: { login?: unknown; type?: unknown; name?: unknown; avatar_url?: unknown };
+        try {
+          bot = (
+            await rest<typeof bot>(lease, {
+              method: "GET",
+              endpoint: "rest",
+              path: `/users/${encodeURIComponent(login)}`,
+              write: false,
+            })
+          ).json;
+        } catch (error) {
+          if (error instanceof GitHubApiError && error.status === 404) return null;
+          throw error;
+        }
+        if (bot.type !== "Bot" || typeof bot.login !== "string") return null;
+        if (typeof bot.avatar_url !== "string") return null;
+        return {
+          login: bot.login,
+          name: typeof bot.name === "string" ? bot.name : undefined,
+          avatarUrl: bot.avatar_url,
+        };
+      }
       const page = await graphql<UserProfilePage["data"]>(lease, USER_PROFILE_QUERY, { login });
       const node = page.data?.user;
       if (!node) return null;

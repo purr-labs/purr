@@ -83,6 +83,9 @@ const GITHUB_LOGIN_BASE = /^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/;
 const BOT_LOGIN_PREFIX = /^app\//i;
 const BOT_LOGIN_SUFFIX = /\[bot\]$/i;
 
+/** A login carrying GitHub's `[bot]` suffix: a GitHub App's actor, never a user. */
+export const isBotLogin = (login: string): boolean => BOT_LOGIN_SUFFIX.test(login);
+
 /** Maximum number of `author:` qualifiers accepted on a dashboard browse query. */
 export const MAX_BROWSE_AUTHORS = 10;
 
@@ -368,6 +371,22 @@ export const parseGithubLink = (href: string): GithubLink | null => {
   // All other GitHub routes (e.g. issues, discussions, actions, commits, tree listings,
   // releases) are out of scope for in-app navigation and fall through to external links.
   return null;
+};
+
+/**
+ * A GitHub login, the one rule the server and the web client both apply
+ * before a login reaches `gh` or an `<img src>`. A username is 1-39
+ * characters: alphanumerics and single inner hyphens, optionally followed by
+ * an Enterprise Managed User's `_` and 3-8 character alphanumeric shortcode
+ * (`mona-cat_octo`; the 39 includes it), optionally followed by GitHub's own
+ * `[bot]` suffix for a GitHub App actor (`dependabot[bot]`).
+ */
+const LOGIN_RE =
+  /^([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9]))*(?:_[A-Za-z0-9]{3,8})?)(?:\[bot\])?$/;
+
+export const isValidLogin = (login: string): boolean => {
+  const base = LOGIN_RE.exec(login)?.[1];
+  return base !== undefined && base.length <= 39;
 };
 
 /**

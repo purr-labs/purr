@@ -5,6 +5,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { UserProfilePayload } from "@purr/api-types";
 
 import { userProfileKey } from "../queries.ts";
+import { authKey } from "../queries/keys.ts";
+import { makeAuth } from "../test/fixtures.tsx";
 import {
   HOVER_OPEN_DELAY_MS,
   HoverSurface,
@@ -29,6 +31,8 @@ const clientWith = (profiles: UserProfilePayload[] = [OCTOCAT]): QueryClient => 
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   for (const profile of profiles) client.setQueryData(userProfileKey(profile.login), profile);
+  // The signed-in account's host, which the avatar loads from.
+  client.setQueryData(authKey(), makeAuth());
   return client;
 };
 
@@ -114,7 +118,7 @@ describe("UserHoverTrigger", () => {
     // fetch to show (see `Avatar.tsx`) — so the card must not stay faceless
     // for however long the separate, `gh`-backed profile fetch takes.
     const client = clientWith([]); // no pre-seeded profile: the query stays pending
-    const fetchStub = vi.fn(() => new Promise<Response>(() => {})); // never resolves
+    const fetchStub = vi.fn((_url: string) => new Promise<Response>(() => {})); // never resolves
     vi.stubGlobal("fetch", fetchStub);
     render(
       <QueryClientProvider client={client}>
@@ -171,9 +175,9 @@ describe("UserHoverTrigger", () => {
   // can only ever resolve a `User`, and `claude`/`dependabot`/`codecov`/
   // `copilot-pull-request-reviewer` are ALL real, distinct human/org
   // accounts today (verified live) that route would happily return instead.
-  it('kind="bot" renders a GitHub App card and NEVER fetches /api/user/', () => {
+  it('kind="bot" renders a GitHub App card and never asks for the bare login\'s profile', () => {
     const client = clientWith([]); // no pre-seeded profile — a fetch would be visible
-    const fetchStub = vi.fn(() => new Promise<Response>(() => {})); // never resolves
+    const fetchStub = vi.fn((_url: string) => new Promise<Response>(() => {})); // never resolves
     vi.stubGlobal("fetch", fetchStub);
     render(
       <QueryClientProvider client={client}>
@@ -188,9 +192,32 @@ describe("UserHoverTrigger", () => {
     expect(card.textContent).toContain("@dependabot");
     const link = card.querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/dependabot");
-    // Never even attempted — not "attempted and ignored".
-    expect(fetchStub).not.toHaveBeenCalled();
+    // The bare login (often an unrelated account) is never even attempted;
+    // only the avatar's lookup of the bot itself, by its [bot] login.
+    expect(fetchStub.mock.calls.map((call) => call[0])).toEqual(["/api/user/dependabot%5Bbot%5D"]);
     vi.unstubAllGlobals();
+  });
+
+  it("kind=\"bot\" shows the bot's own picture on the trigger and the card, never the bare login's", () => {
+    const BOT_PIC = "https://avatars.githubusercontent.com/in/29110?v=4";
+    const BARE_PIC = "https://avatars.githubusercontent.com/u/27347476?v=4";
+    const client = clientWith([
+      { login: "dependabot[bot]", avatarUrl: BOT_PIC },
+      { ...OCTOCAT, login: "dependabot", avatarUrl: BARE_PIC },
+    ]);
+    render(
+      <QueryClientProvider client={client}>
+        <UserHoverTrigger login="dependabot" kind="bot" url="https://github.com/apps/dependabot">
+          dependabot
+        </UserHoverTrigger>
+      </QueryClientProvider>,
+    );
+    const trigger = document.querySelector<HTMLElement>("[data-hover-user]")!;
+    expect(trigger.querySelector(":scope > img")?.getAttribute("src")).toBe(`${BOT_PIC}&s=32`);
+    fireEvent.focus(screen.getByText("dependabot"));
+    const card = screen.getByRole("tooltip");
+    expect(card.querySelector("img")?.getAttribute("src")).toBe(`${BOT_PIC}&s=80`);
+    expect(document.body.innerHTML).not.toContain("u/27347476");
   });
 
   it('kind="bot" with no url of its own falls back to https://github.com/apps/<login>', () => {
@@ -295,9 +322,9 @@ describe("useMentionHovercards", () => {
   // anchor's OWN (already-correct) `href` — never a separate `/api/user/`
   // lookup by login, which could hand back `dependabot`'s real-but-
   // unrelated human/org lookalike instead (verified live).
-  it("a mention anchor linking to github.com/apps/<slug> opens a GitHub App card, never /api/user/", () => {
+  it("a mention anchor linking to github.com/apps/<slug> opens a GitHub App card, never the bare login's profile", () => {
     const client = clientWith([]);
-    const fetchStub = vi.fn(() => new Promise<Response>(() => {}));
+    const fetchStub = vi.fn((_url: string) => new Promise<Response>(() => {}));
     vi.stubGlobal("fetch", fetchStub);
     render(
       <QueryClientProvider client={client}>
@@ -312,7 +339,9 @@ describe("useMentionHovercards", () => {
     expect(card.textContent).toContain("GitHub App");
     const link = card.querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/dependabot");
-    expect(fetchStub).not.toHaveBeenCalled();
+    // Only the avatar's lookup of the bot itself, by its [bot] login.
+    const urls = fetchStub.mock.calls.map((call) => call[0]);
+    expect(urls.every((url) => url === "/api/user/dependabot%5Bbot%5D")).toBe(true);
     vi.unstubAllGlobals();
   });
 

@@ -8,22 +8,6 @@
 import type { UserProfilePayload } from "@purr/api-types";
 import { createCache, type CacheAccount, type DisposerScope } from "./cache.ts";
 
-/**
- * GitHub usernames: 1-39 characters, alphanumeric or hyphen, no leading,
- * trailing, or consecutive hyphens, with an optional trailing `[bot]` —
- * GitHub's own suffix for a GitHub App/bot actor's login (`dependabot[bot]`,
- * `github-actions[bot]`, `copilot[bot]`, `renovate[bot]`, …), which the REST
- * API (and `src/wellKnownBots.ts`'s user-extensible extras file) can hand
- * this route just as readily as a human login. This MUST stay the same rule
- * as the web client's own copy (`web/src/lib/author.ts`'s `isValidLogin`/
- * `GITHUB_LOGIN_RE`) — a login this route rejects 400s the hovercard fetch
- * before it ever reaches `gh`, and a login the client rejects never even
- * asks. Both are tested against the same bot-suffix cases.
- */
-const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(\[bot\])?$/;
-
-export const isValidLogin = (login: string): boolean => GITHUB_LOGIN_RE.test(login);
-
 export interface UserProfileDeps {
   /** The remote lookup; null means no such user, a rejection is a real failure. */
   fetch: (login: string) => Promise<UserProfilePayload | null>;

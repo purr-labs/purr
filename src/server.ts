@@ -39,7 +39,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assetProxyEntry, canonicalPrRef, isPlainHttps } from "@purr/github-refs";
+import { assetProxyEntry, canonicalPrRef, isPlainHttps, isValidLogin } from "@purr/github-refs";
 
 import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
@@ -165,7 +165,7 @@ import { createReviewPublisher } from "./reviewPublisher.ts";
 import { hunkEndsAt } from "./commitAnchor.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
-import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
+import { createUserProfileProvider } from "./userProfile.ts";
 import {
   asEnableAutoMergeBody,
   asMergeBody,
@@ -3925,7 +3925,9 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
       ...(state.warning ? { warning: state.warning } : {}),
       ...(state.keychainRetry ? { keychainRetry: true as const } : {}),
       source: state.source,
-      host: state.principal.host,
+      // The configured host, validated at startup, as every other state reports: the client builds
+      // avatar URLs from it, so a saved principal naming another host must not redirect them.
+      host,
       login: state.principal.login,
       credentialStorage,
       device,
