@@ -252,7 +252,12 @@ void test("downloadFromDraft takes the draft's copies of the files it has", asyn
 
 void test("the trusted updater key is pinned to the previous release's merge commit, or the bootstrap commit", async () => {
   const routes = releaseRoutes({
-    [`repos/${REPO}/releases/latest`]: { tag_name: "v0.2.9" },
+    [RELEASES]: [
+      { id: 6, tag_name: "v0.2.8", draft: false, prerelease: false },
+      ...RELEASE_LIST,
+      // Neither a prerelease nor a draft is the latest release.
+      { id: 10, tag_name: "v0.4.0", draft: false, prerelease: true },
+    ],
     [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${OTHER}`]: conf("PREVIOUS"),
     [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=v0.2.9`]: conf("MOVED TAG"),
     [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${SHA}`]: conf("CANDIDATE"),
@@ -263,8 +268,7 @@ void test("the trusted updater key is pinned to the previous release's merge com
   });
 
   // No GitHub Release yet: the bootstrap commit's key, never the candidate's.
-  const first = { ...routes };
-  delete first[`repos/${REPO}/releases/latest`];
+  const first: Routes = { ...routes, [RELEASES]: [RELEASE_LIST[1]] };
   first[`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${BOOTSTRAP_RELEASE.sha}`] =
     conf("BOOTSTRAP");
   assert.deepEqual(await trustedUpdaterPubkey(fakeGh(first).gh, REPO), {
@@ -273,18 +277,10 @@ void test("the trusted updater key is pinned to the previous release's merge com
   });
 });
 
-void test("only a vX.Y.Z tag of a release version names a release", async () => {
+void test("a draft tagged other than v plus a release version is not an unfinished release", async () => {
   for (const tag of ["0.3.0", "x0.3.0", "v0.3.0-rc.1", "v03.0.0", "v0.3"]) {
-    // A draft tagged otherwise is not an unfinished release.
     const draft = releaseRoutes({ [RELEASES]: [{ ...RELEASE_LIST[1], tag_name: tag }] });
     assert.equal(await resolveRelease(fakeGh(draft).gh, REPO), null, tag);
-    // A latest release tagged otherwise gives no trusted key.
-    const latest = releaseRoutes({ [`repos/${REPO}/releases/latest`]: { tag_name: tag } });
-    await assert.rejects(
-      () => trustedUpdaterPubkey(fakeGh(latest).gh, REPO),
-      /latest release tag is not vX\.Y\.Z/,
-      tag,
-    );
   }
 });
 
@@ -313,10 +309,54 @@ const hotfixRoutes = (over: Routes = {}): Routes =>
   });
 
 void test("resolveRelease accepts a hotfix release merged into its release line", async () => {
-  assert.deepEqual(await resolveRelease(fakeGh(hotfixRoutes()).gh, REPO), {
+  const expected = {
     release: { releaseId: 9, tag: "v0.3.1", version: "0.3.1", sha: SHA },
     assets: [],
+  };
+  assert.deepEqual(await resolveRelease(fakeGh(hotfixRoutes()).gh, REPO), expected);
+  // A prerelease is not published: a newer one does not hold the hotfix back.
+  const prerelease = hotfixRoutes({
+    [RELEASES]: [
+      { id: 7, tag_name: "v0.3.0", draft: false, prerelease: false },
+      { id: 8, tag_name: "v0.4.0", draft: false, prerelease: true },
+      { id: 9, tag_name: "v0.3.1", draft: true, prerelease: false },
+    ],
   });
+  assert.deepEqual(await resolveRelease(fakeGh(prerelease).gh, REPO), expected);
+});
+
+/** The hotfix routes with the draft and its release pull request at `version` on `line`. */
+const hotfixAt = (version: string, line: string): Routes =>
+  hotfixRoutes({
+    [RELEASES]: [
+      { id: 7, tag_name: "v0.3.0", draft: false },
+      { id: 9, tag_name: `v${version}`, draft: true },
+    ],
+    [pullsPath(line)]: [
+      {
+        number: 60,
+        title: `chore(${line}): release ${version}`,
+        merged_at: "x",
+        merge_commit_sha: SHA,
+        user: { login: "github-actions[bot]" },
+      },
+    ],
+  });
+
+void test("resolveRelease refuses a hotfix that is not the next patch of its line", async () => {
+  // A picked commit's `Release-As: 0.3.3` footer skipped versions.
+  await assert.rejects(
+    () => resolveRelease(fakeGh(hotfixAt("0.3.3", "release/v0.3")).gh, REPO),
+    /v0\.3\.3 from release\/v0\.3 is not the next patch of that line \(v0\.3\.1\)/,
+  );
+  await assert.rejects(
+    () =>
+      resolveRelease(
+        fakeGh({ ...hotfixAt("0.4.1", "release/v0.4"), [pullsPath("main")]: [] }).gh,
+        REPO,
+      ),
+    /v0\.4\.1 from release\/v0\.4 is not the next patch of that line \(nothing published on it\)/,
+  );
 });
 
 void test("resolveRelease refuses a hotfix that is off its line, doubled, or not newer than the latest release", async () => {

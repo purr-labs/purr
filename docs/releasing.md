@@ -68,7 +68,7 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
 1. **Allow release-please to open its pull request:** organisation **Settings → Actions → General → Workflow permissions**, tick **Allow GitHub Actions to create and approve pull requests** (and the same box in the repository's **Settings → Actions → General** if it is set per repository). Without it release-please cannot open the release pull request.
 2. **Create the `release` environment:** repository **Settings → Environments → New environment** named `release`. Under **Deployment branches and tags** choose **Selected branches and tags** and add two branch rules: `main`, and `release/v*` (the release lines hotfixes are released from; see "Hotfix"). Only a run on a matching branch can read its secrets.
 
-   Anyone who can push to a branch matching `release/v*` can run a workflow there that reads these secrets, the production updater key included, exactly as with `main`. Until the repository has the ruleset in step 5, that is everyone with write access.
+   Anyone who can push to a branch matching `release/v*` can run a workflow there that reads these secrets, the production updater key included, exactly as with `main`. Without the ruleset in step 5, that is everyone with write access. With it, it is repository admins and any workflow of this repository whose job has `contents: write` (see step 5). Workflows from forks never get a token that can write. For a hard boundary, see the reviewer option in step 5.
 
 3. **Add every release secret to the `release` environment** (not as repository secrets, so no other workflow or branch can read them):
 
@@ -93,8 +93,23 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
    `release/**`, and turn on **Restrict creations**, **Restrict updates** and
    **Restrict deletions**. In **Bypass list** add the **Repository admin** role
    and the **GitHub Actions** app (the Hotfix workflow pushes as
-   `github-actions[bot]`). Everyone else then reaches a release line only
+   `github-actions[bot]`). People without admin then reach a release line only
    through a pull request, which an admin merges.
+
+   What this does not do: the bypass belongs to the GitHub Actions app, not
+   to the Hotfix workflow. Any workflow of this repository whose job is given
+   `contents: write` can push a release line, and anyone with write access can
+   add such a workflow on a branch of their own. Every workflow here is written
+   by people with write access, and workflows from forks never get a token that
+   can write, so the boundary is "people with write access", as it is for
+   `main`.
+
+   **Optional, for a hard boundary:** add yourself as a **Required reviewer** on
+   the `release` environment (Settings → Environments → `release`). Every
+   release run then waits for your approval before any job that can read the
+   signing key or R2 credentials starts, whichever branch it runs on: one tap
+   in the mobile app for the builds, and one for the publish. On a private repository this needs a plan that offers
+   required reviewers.
 
 ## Cutting a release
 
@@ -294,43 +309,64 @@ A hotfix releases fixes already merged into `main` as a patch of the latest
 published release, without releasing the rest of `main`. It can all be done
 from the GitHub mobile app or a phone browser:
 
-1. **Merge the fix into `main`** as usual (squash merge, like every pull
-   request).
+1. **Merge the fix into `main`** as usual (squash merge: the repository
+   allows only squash merges, and the Hotfix workflow relies on one commit
+   per pull request).
 2. **Actions → Hotfix → Run workflow**, on branch `main`, with the pull request
    numbers: `412`, or `412 415`, or `412, 415`.
-3. The run checks each pull request is merged into `main` as one commit, then
+3. The run checks each pull request is squash-merged into `main`, then
    picks them onto **`release/vX.Y`**, the line of the latest published
    release vX.Y.Z (it makes the branch from that release's tag the first
    time), and starts the Release workflow there. A pull request titled
    **`chore(release/vX.Y): release X.Y.Z+1`** opens on that branch, with the
-   picked fixes in its changelog; CI and Licenses run on it.
+   picked fixes in its changelog. CI and Licenses run on that pull request's
+   branch (`release-please--branches--release/vX.Y--components--purr`: the
+   line with the picked fixes, plus the version bump), so the exact commit
+   that will be released is tested before it is merged. The Hotfix workflow's
+   own push to `release/vX.Y` starts no checks.
 4. **Review and merge it.** The release then runs exactly like one from
    `main`: tag, draft, builds, R2 and the published release; installed apps
    update to it.
 
 Details:
 
-- **Order and checks.** Pull requests are picked in the order they merged
-  into `main`, whatever order they were typed in. Each must be a pull request
-  merged into `main` by squash (one commit); anything else stops the run
-  before it changes anything.
-- **Running again is safe.** A fix already on the branch (by its
-  `(cherry picked from commit …)` line, or the same change) is skipped.
+- **First hotfixable release.** A release line takes its workflows, release
+  configs and scripts from the release's tag. Only releases cut after the
+  Hotfix workflow was added to `main` can be hotfixed; on an older line the
+  Release workflow started by Hotfix skips its jobs and nothing is released.
+- **Order and checks.** Pull requests are picked in the order their commits
+  are on `main`, whatever order they were typed in. Each must be merged into
+  `main` as one squash commit; a merge commit, or a rebase merge of several
+  commits, stops the run before it changes anything (pick those by hand, as
+  for a conflict). Hotfix runs queue one after another; none replaces
+  another.
+- **Running again is safe.** A pull request is skipped when its commit is
+  already in the line's history (it was in the release), or when a commit on
+  the line since it left `main` says `(cherry picked from commit <its
+commit>)`. Otherwise it is cherry-picked; if git finds the pick empty
+  because the change is already there (picked by hand without `-x`), the run
+  summary lists it as already present and goes on. Nothing is skipped by
+  guessing from similar changes.
 - **Several fixes add up.** Every Hotfix run, and every pull request merged
   into `release/vX.Y`, adds to the one patch release pull request on that
   branch until it is merged. The next hotfix after that proposes the next
   patch.
 - **Patch only.** Whatever the commit types, a release line bumps only the
-  patch version (`release-please-config.hotfix.json`).
+  patch version (`release-please-config.hotfix.json`). A picked commit with a
+  `Release-As:` line could still make release-please propose another version;
+  resolve releases from `release/vX.Y` only exactly the next patch of that
+  line's latest published release, so such a release stops there (delete its
+  draft and tag).
 - **A fix that conflicts.** If a fix does not apply to the release line, the
-  run stops: fixes merged into `main` before it are pushed, that fix and
-  later ones are not, and its pull request gets a comment naming the
-  conflicting files. Open a pull request with **base `release/vX.Y`** that
+  run stops: the release line is pushed (made from the tag if it is new) with
+  the fixes before it, that fix and later ones are not picked, and then its
+  pull request gets a comment naming the conflicting files. Open a pull request with **base `release/vX.Y`** that
   makes the same fix for that branch, with a conventional title (`fix: …`).
   Merging it adds it to the patch release pull request. Then run Hotfix again
   for any fixes after it.
 - **Only the latest line.** A hotfix always patches the latest published
-  release. Once `main` has released 0.4.0 there is no 0.3.x: the Hotfix
+  release: the newest version that is neither a draft nor a prerelease (the
+  same rule resolve uses). Once `main` has released 0.4.0 there is no 0.3.x: the Hotfix
   workflow uses `release/v0.4`. A patch release pull request left open on an
   older line still opens, but merging it releases nothing: resolve refuses a
   version that is not newer than the latest published release, and R2 never

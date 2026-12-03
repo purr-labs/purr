@@ -2,8 +2,8 @@
 # release, without releasing the rest of main (docs/releasing.md, "Hotfix").
 #
 # Run it from the Actions tab (or the mobile app) with the pull request
-# numbers. scripts/hotfix.ts checks each is merged into main as one commit,
-# cherry-picks them in merge order onto release/vX.Y (made from the latest
+# numbers. scripts/hotfix.ts checks each is squash-merged into main,
+# cherry-picks them in main's order onto release/vX.Y (made from the latest
 # release's tag when missing) and starts the Release workflow there, which
 # keeps one patch release pull request open on that branch. Merging that pull
 # request releases vX.Y.(Z+1) through the usual resolve, build and publish.
@@ -22,8 +22,11 @@ on:
 
 permissions: {}
 
+# One run at a time, in order: each dispatch carries its own pull request
+# numbers, so a waiting run is never replaced (queue: max keeps up to 100).
 concurrency:
   group: hotfix
+  queue: max
   cancel-in-progress: false
 
 jobs:

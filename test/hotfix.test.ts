@@ -11,7 +11,7 @@ import {
   requireHotfixWorkflow,
   type Git,
 } from "../scripts/hotfix.ts";
-import { REPO, fakeGh, type Routes } from "./helpers/fakeGh.ts";
+import { RELEASES_PATH, REPO, fakeGh, type Routes } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 void test("parsePrNumbers takes numbers separated by spaces or commas, and nothing else", () => {
@@ -63,8 +63,8 @@ const commit = (dir: string, file: string, text: string, message: string): strin
 };
 
 /**
- * An origin with v0.3.0 and three squash commits on main after it (#11 #12
- * #13, merged in that order), and a fresh clone of it to run the hotfix in.
+ * An origin with #10 then v0.3.0 on main, three squash commits after it (#11
+ * #12 #13, in that order), and a fresh clone of it to run the hotfix in.
  */
 const setup = (t: Parameters<typeof tmpDir>[0]) => {
   const root = tmpDir(t, "purr-hotfix-");
@@ -72,9 +72,12 @@ const setup = (t: Parameters<typeof tmpDir>[0]) => {
   const seed = join(root, "seed");
   sh(root, "init", "-q", "--bare", "-b", "main", origin);
   sh(root, "init", "-q", "-b", "main", seed);
+  commit(seed, "README", "purr\n", "chore: start");
+  const before = commit(seed, "z.txt", "z\n", "fix: zero (#10)");
   commit(seed, "a.txt", "1\n2\n3\n", "chore(main): release 0.3.0");
   sh(seed, "tag", "v0.3.0");
   const shas = {
+    10: before,
     11: commit(seed, "b.txt", "b\n", "fix: one (#11)"),
     12: commit(seed, "a.txt", "one\n2\n3\n", "fix: two (#12)"),
     13: commit(seed, "c.txt", "c\n", "fix: three (#13)"),
@@ -86,28 +89,30 @@ const setup = (t: Parameters<typeof tmpDir>[0]) => {
   sh(root, "clone", "-q", origin, work);
   const git: Git = (args) => Promise.resolve(sh(work, ...args));
 
-  const merged = {
-    11: "2026-12-01T10:00:00Z",
-    12: "2026-12-01T11:00:00Z",
-    13: "2026-12-01T12:00:00Z",
+  const routes: Routes = {
+    [RELEASES_PATH]: [{ id: 1, tag_name: "v0.3.0", draft: false, prerelease: false }],
   };
-  const routes: Routes = { [`repos/${REPO}/releases/latest`]: { tag_name: "v0.3.0" } };
-  for (const n of [11, 12, 13] as const) {
+  /** Pull request `n`, squash-merged into main as `sha`. */
+  const pr = (n: number, sha: string): void => {
+    const parent = sh(seed, "rev-parse", `${sha}^`);
     routes[`repos/${REPO}/pulls/${n}`] = {
       number: n,
-      merged_at: merged[n],
+      merged_at: "2026-12-01T10:00:00Z",
       base: { ref: "main" },
-      merge_commit_sha: shas[n],
+      merge_commit_sha: sha,
     };
-    routes[`repos/${REPO}/commits/${shas[n]}`] = { parents: [{ sha: "p" }] };
-    routes[`repos/${REPO}/compare/${shas[n]}...main`] = { status: "ahead" };
-  }
+    routes[`repos/${REPO}/commits/${sha}`] = { parents: [{ sha: parent }] };
+    routes[`repos/${REPO}/commits/${parent}/pulls`] = [{ number: 1 }];
+    routes[`repos/${REPO}/compare/${sha}...main`] = { status: "ahead" };
+  };
+  for (const n of [10, 11, 12, 13] as const) pr(n, shas[n]);
   /** Commit subjects on origin's release/v0.3 after the tag, oldest first. */
   const line = (): string[] =>
     sh(origin, "log", "--reverse", "--format=%s", "v0.3.0..release/v0.3")
       .split("\n")
       .filter(Boolean);
-  return { origin, seed, work, git, shas, routes, line };
+  const parentOf = (sha: string): string => sh(seed, "rev-parse", `${sha}^`);
+  return { origin, seed, work, git, shas, routes, pr, parentOf, line };
 };
 
 void test("hotfix makes release/vX.Y from the latest release and picks in merge order, with -x", async (t) => {
@@ -115,7 +120,7 @@ void test("hotfix makes release/vX.Y from the latest release and picks in merge 
   const { gh, calls } = fakeGh(s.routes);
   // Asked for in the other order: they are picked in the order they merged.
   const result = await hotfix({ gh, git: s.git, repo: REPO, numbers: [12, 11] });
-  assert.deepEqual(result, { branch: "release/v0.3", picked: [11, 12], skipped: [] });
+  assert.deepEqual(result, { branch: "release/v0.3", picked: [11, 12], skipped: [], empty: [] });
   assert.deepEqual(s.line(), ["fix: one (#11)", "fix: two (#12)"]);
   assert.match(
     sh(s.origin, "log", "-1", "--format=%B", "release/v0.3"),
@@ -129,7 +134,7 @@ void test("hotfix makes release/vX.Y from the latest release and picks in merge 
   );
 });
 
-void test("hotfix skips pull requests already on the line, by -x trailer or by patch", async (t) => {
+void test("hotfix skips what the line has: in its history, or picked with -x; a hand pick is an empty pick", async (t) => {
   const s = setup(t);
   await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [11] });
   // #13 picked onto the line by hand, without -x.
@@ -141,10 +146,42 @@ void test("hotfix skips pull requests already on the line, by -x trailer or by p
   const before = s.line();
 
   const { gh, calls } = fakeGh(s.routes);
-  const result = await hotfix({ gh, git: s.git, repo: REPO, numbers: [11, 13] });
-  assert.deepEqual(result, { branch: "release/v0.3", picked: [], skipped: [11, 13] });
+  // #10 is in v0.3.0 itself; #11 has its -x trailer; #13's change is there.
+  const result = await hotfix({ gh, git: s.git, repo: REPO, numbers: [10, 11, 13] });
+  assert.deepEqual(result, { branch: "release/v0.3", picked: [], skipped: [10, 11], empty: [13] });
   assert.deepEqual(s.line(), before, "nothing new on the line");
+  assert.equal(sh(s.work, "status", "--porcelain"), "", "the empty pick was skipped");
   assert.ok(!calls.some((c) => c.includes("POST")), "no comments");
+});
+
+void test("hotfix picks a change whose patch differs from one on the line only in whitespace", async (t) => {
+  const s = setup(t);
+  // The line added c.txt with "c " and removed it again; #13 adds "c".
+  sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
+  commit(s.seed, "c.txt", "c \n", "fix: spaced c");
+  sh(s.seed, "rm", "-q", "c.txt");
+  sh(s.seed, "commit", "-q", "-m", "revert: spaced c");
+  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
+  sh(s.work, "fetch", "-q", "origin");
+
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
+  assert.deepEqual(result.picked, [13]);
+  assert.equal(sh(s.origin, "show", "release/v0.3:c.txt"), "c");
+});
+
+void test("hotfix picks in main's order, whatever the merge times and numbers", async (t) => {
+  const s = setup(t);
+  // Merged in the same second; #22 is older on main than #21.
+  s.pr(21, s.shas[13]);
+  s.pr(22, s.shas[11]);
+  const result = await hotfix({
+    gh: fakeGh(s.routes).gh,
+    git: s.git,
+    repo: REPO,
+    numbers: [21, 22],
+  });
+  assert.deepEqual(result.picked, [22, 21]);
+  assert.deepEqual(s.line(), ["fix: one (#11)", "fix: three (#13)"]);
 });
 
 void test("hotfix stops on a conflict: earlier picks are pushed, that PR and later ones are not, and the PR gets a comment", async (t) => {
@@ -155,12 +192,18 @@ void test("hotfix stops on a conflict: earlier picks are pushed, that PR and lat
   sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
   sh(s.work, "fetch", "-q", "origin");
 
-  const { gh, calls } = fakeGh(s.routes);
+  let lineAtComment: string[] = [];
+  const { gh, calls } = fakeGh(s.routes, {
+    after: (args) => {
+      if (args.includes("POST")) lineAtComment = s.line();
+    },
+  });
   await assert.rejects(
     () => hotfix({ gh, git: s.git, repo: REPO, numbers: [11, 12, 13], runUrl: "https://run" }),
     /#12 conflicts with release\/v0\.3 \(a\.txt\); nothing from it or later pull requests was pushed/,
   );
   assert.deepEqual(s.line(), ["fix: adapted on the line", "fix: one (#11)"]);
+  assert.deepEqual(lineAtComment, s.line(), "the line was pushed before the comment");
   const comments = calls.filter((c) => c.includes("POST"));
   assert.equal(comments.length, 1);
   assert.equal(comments[0]?.[3], `repos/${REPO}/issues/12/comments`);
@@ -184,8 +227,13 @@ void test("hotfix refuses a line that does not contain the latest release, and h
   );
   assert.ok(!calls.some((c) => c[0] === "workflow" || c.includes("POST")));
 
-  const none = { ...s.routes };
-  delete none[`repos/${REPO}/releases/latest`];
+  const none = {
+    ...s.routes,
+    [RELEASES_PATH]: [
+      { id: 2, tag_name: "v0.3.0", draft: true, prerelease: false },
+      { id: 3, tag_name: "v0.4.0", draft: false, prerelease: true },
+    ],
+  };
   await assert.rejects(
     () => hotfix({ gh: fakeGh(none).gh, git: s.git, repo: REPO, numbers: [11] }),
     /no published release to hotfix/,
@@ -218,6 +266,11 @@ void test("loadPrs refuses pull requests that are not one merged commit on main"
       /#11 was not squash-merged: its commit [0-9a-f]+ has 2 parents/,
     ],
     [
+      "rebase-merged as several commits",
+      { [`repos/${REPO}/commits/${s.parentOf(sha)}/pulls`]: [{ number: 11 }] },
+      /#11 was rebase-merged as several commits/,
+    ],
+    [
       "not on main",
       { [`repos/${REPO}/compare/${sha}...main`]: { status: "diverged" } },
       /is not on main \(diverged\)/,
@@ -233,16 +286,78 @@ void test("loadPrs refuses pull requests that are not one merged commit on main"
   await assert.rejects(() => loadPrs(fakeGh(s.routes).gh, REPO, [99]), /Not Found/);
 });
 
-void test("hotfix skips a pull request picked with -x and adapted, by its trailer", async (t) => {
+void test("hotfix skips a pull request picked with -x and adapted, even before the last patch release", async (t) => {
   const s = setup(t);
-  // #12 picked by hand with -x, then changed, so its patch differs from main's.
+  // #12 picked by hand with -x and changed, then released as v0.3.1.
   sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
   writeFileSync(join(s.seed, "a.txt"), "one, adapted\n2\n3\n");
   sh(s.seed, "add", "a.txt");
   sh(s.seed, "commit", "-q", "-m", `fix: two (#12)\n\n(cherry picked from commit ${s.shas[12]})`);
-  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
-  sh(s.work, "fetch", "-q", "origin");
+  commit(s.seed, "a.txt", "one, adapted\n2\n3\nv0.3.1\n", "chore(release/v0.3): release 0.3.1");
+  sh(s.seed, "tag", "v0.3.1");
+  sh(s.seed, "push", "-q", "origin", "line:release/v0.3", "v0.3.1");
+  sh(s.work, "fetch", "-q", "--tags", "origin");
+  const routes = {
+    ...s.routes,
+    [RELEASES_PATH]: [
+      { id: 1, tag_name: "v0.3.0", draft: false, prerelease: false },
+      { id: 2, tag_name: "v0.3.1", draft: false, prerelease: false },
+    ],
+  };
 
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [12] });
-  assert.deepEqual(result, { branch: "release/v0.3", picked: [], skipped: [12] });
+  const result = await hotfix({ gh: fakeGh(routes).gh, git: s.git, repo: REPO, numbers: [12] });
+  assert.deepEqual(result, { branch: "release/v0.3", picked: [], skipped: [12], empty: [] });
+});
+
+void test("hotfix stops before any change when a pull request's commit is not in the checkout's main", async (t) => {
+  const s = setup(t);
+  // GitHub says #30 is on main, but this checkout's main does not have it.
+  sh(s.seed, "checkout", "-q", "-b", "elsewhere", "v0.3.0");
+  const sha = commit(s.seed, "e.txt", "e\n", "fix: elsewhere (#30)");
+  sh(s.seed, "push", "-q", "origin", "elsewhere");
+  sh(s.work, "fetch", "-q", "origin");
+  s.pr(30, sha);
+  const { gh, calls } = fakeGh(s.routes);
+  await assert.rejects(
+    () => hotfix({ gh, git: s.git, repo: REPO, numbers: [11, 30] }),
+    /#30's commit [0-9a-f]+ is not in this checkout's main/,
+  );
+  assert.ok(!calls.some((c) => c[0] === "workflow"));
+  assert.deepEqual(sh(s.origin, "branch", "--list", "release/*"), "");
+});
+
+/** Adds #14 to main: a change to a.txt that conflicts with v0.3.0's a.txt. */
+const addConflicting = (s: ReturnType<typeof setup>): void => {
+  sh(s.seed, "checkout", "-q", "main");
+  const sha = commit(s.seed, "a.txt", "one\ntwo\n3\n", "fix: four (#14)");
+  sh(s.seed, "push", "-q", "origin", "main");
+  sh(s.work, "fetch", "-q", "origin");
+  s.pr(14, sha);
+};
+
+void test("a conflict on the first pick still creates the line before the comment", async (t) => {
+  const s = setup(t);
+  addConflicting(s);
+  let branchAtComment = "";
+  const { gh, calls } = fakeGh(s.routes, {
+    after: (args) => {
+      if (args.includes("POST")) branchAtComment = sh(s.origin, "rev-parse", "release/v0.3");
+    },
+  });
+  await assert.rejects(
+    () => hotfix({ gh, git: s.git, repo: REPO, numbers: [14] }),
+    /#14 conflicts with release\/v0\.3 \(a\.txt\)/,
+  );
+  assert.equal(branchAtComment, sh(s.origin, "rev-parse", "v0.3.0^{commit}"), "made from the tag");
+  assert.equal(calls.filter((c) => c.includes("POST")).length, 1);
+});
+
+void test("a failed conflict comment loses no earlier pick", async (t) => {
+  const s = setup(t);
+  addConflicting(s);
+  const { gh: fake } = fakeGh(s.routes);
+  const gh: typeof fake = (args) =>
+    args.includes("POST") ? Promise.reject(new Error("gh: HTTP 502")) : fake(args);
+  await assert.rejects(() => hotfix({ gh, git: s.git, repo: REPO, numbers: [11, 14] }), /HTTP 502/);
+  assert.deepEqual(s.line(), ["fix: one (#11)"]);
 });

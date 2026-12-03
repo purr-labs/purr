@@ -44,10 +44,13 @@ on:
 permissions:
   contents: read
 
-# One run at a time, so two runs never publish at once. A run waiting here can
-# be replaced by a newer one; that is harmless, as every run resumes the draft.
+# One run at a time, so two runs never publish at once, across main and every
+# release line. Waiting runs queue in order (queue: max keeps up to 100)
+# instead of replacing each other: a run on main must not replace the run on
+# release/vX.Y that tags its merged release pull request and creates the draft.
 concurrency:
   group: release-please
+  queue: max
   cancel-in-progress: false
 
 jobs:

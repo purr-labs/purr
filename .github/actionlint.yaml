@@ -1,0 +1,10 @@
+# actionlint 1.7.12 (the latest release) does not know `queue` in a
+# concurrency block yet; GitHub supports `queue: max` since 2026-05
+# (github.blog/changelog/2026-05-07). Only that message, only these files.
+paths:
+  .github/workflows/hotfix.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/release-please.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

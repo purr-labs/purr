@@ -7,22 +7,25 @@
 //
 // The release line is the latest published release vX.Y.Z: branch
 // release/vX.Y, made from that tag's commit when it does not exist. Each pull
-// request's squash commit is cherry-picked onto it (`-x`) in the order the
-// pull requests merged into main; one already on the branch is skipped. A
-// conflict stops the run: what was picked before it is pushed, nothing from
-// that pull request or later ones, and the pull request gets a comment naming
-// the conflict and the manual path. release-please then keeps the branch's
-// patch release pull request up to date; merging it releases through the
-// Release workflow like any release.
+// request's squash commit is cherry-picked onto it (`-x`) in main's order. A
+// pull request already on the line is skipped by exact rules only: its commit
+// is in the line's history, or a commit on the line names it in a
+// `(cherry picked from commit <sha>)` trailer. Otherwise it is picked; a pick
+// that git finds empty (the change is already there) is reported and skipped.
+// A conflict stops the run: the line is pushed with what was picked before it,
+// nothing from that pull request or later ones, and then the pull request gets
+// a comment naming the conflict and the manual path. release-please then
+// keeps the branch's patch release pull request up to date; merging it
+// releases through the Release workflow like any release.
 
 import { execFile } from "node:child_process";
+import { appendFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
-import type { Gh } from "./releaseGitHub.ts";
+import { publishedVersions, type Gh } from "./releaseGitHub.ts";
 
 export type Git = (args: readonly string[]) => Promise<string>;
 
-const TAG_RE = /^v(\d+)\.(\d+)\.(\d+)$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const MAX_PRS = 20;
 
@@ -51,12 +54,11 @@ export interface HotfixPr {
   number: number;
   /** Its squash commit on main. */
   sha: string;
-  mergedAt: string;
 }
 
 /**
- * The pull requests, each merged into main as one commit that is on main,
- * in the order they merged; throws naming the first that is not.
+ * The pull requests, in the given order, each merged into main as one squash
+ * commit that is on main; throws naming the first that is not.
  */
 export const loadPrs = async (
   gh: Gh,
@@ -76,48 +78,113 @@ export const loadPrs = async (
       throw new Error(`#${number} has no merge commit`);
     }
     const commit = await getJson(gh, `repos/${repo}/commits/${sha}`);
-    const parents = isRecord(commit) && Array.isArray(commit.parents) ? commit.parents.length : -1;
-    if (parents !== 1) {
-      throw new Error(`#${number} was not squash-merged: its commit ${sha} has ${parents} parents`);
+    const parents = isRecord(commit) && Array.isArray(commit.parents) ? commit.parents : [];
+    if (parents.length !== 1) {
+      throw new Error(
+        `#${number} was not squash-merged: its commit ${sha} has ${parents.length} parents`,
+      );
+    }
+    // A rebase merge also leaves one-parent commits, one per commit of the
+    // pull request, and merge_commit_sha is only the last: its parent then
+    // belongs to the same pull request. A squash commit's parent never does.
+    const parent: unknown = isRecord(parents[0]) ? parents[0].sha : undefined;
+    if (typeof parent !== "string" || !SHA_RE.test(parent)) {
+      throw new Error(`#${number}'s commit ${sha} has no parent SHA`);
+    }
+    const parentPrs = await getJson(gh, `repos/${repo}/commits/${parent}/pulls`);
+    if (Array.isArray(parentPrs) && parentPrs.some((p) => isRecord(p) && p.number === number)) {
+      throw new Error(
+        `#${number} was rebase-merged as several commits, not squash-merged; pick it by hand (docs/releasing.md)`,
+      );
     }
     const compare = await getJson(gh, `repos/${repo}/compare/${sha}...main`);
     const status = isRecord(compare) ? compare.status : undefined;
     if (status !== "ahead" && status !== "identical") {
       throw new Error(`#${number}'s commit ${sha} is not on main (${String(status)})`);
     }
-    prs.push({ number, sha, mergedAt: pr.merged_at });
+    prs.push({ number, sha });
   }
-  return prs.toSorted((a, b) => a.mergedAt.localeCompare(b.mergedAt) || a.number - b.number);
+  return prs;
 };
 
-/** The latest published release and its release line, release/vX.Y. */
+/**
+ * The latest published release (the shared rule of scripts/releaseGitHub.ts:
+ * not a draft, not a prerelease) and its release line, release/vX.Y.
+ */
 export const latestLine = async (
   gh: Gh,
   repo: string,
 ): Promise<{ tag: string; branch: string }> => {
-  let latest: unknown;
-  try {
-    latest = await getJson(gh, `repos/${repo}/releases/latest`);
-  } catch (err) {
-    if (err instanceof Error && /\bHTTP 404\b|Not Found/.test(err.message)) {
-      throw new Error("there is no published release to hotfix", { cause: err });
-    }
-    throw err;
-  }
-  const tag = isRecord(latest) ? latest.tag_name : undefined;
-  const match = typeof tag === "string" ? TAG_RE.exec(tag) : null;
-  if (typeof tag !== "string" || !match) {
-    throw new Error(`the latest release is not tagged vX.Y.Z: ${String(tag)}`);
-  }
-  return { tag, branch: `release/v${match[1]}.${match[2]}` };
+  const [latest] = await publishedVersions(gh, repo);
+  if (latest === undefined) throw new Error("there is no published release to hotfix");
+  const [major, minor] = latest.split(".");
+  return { tag: `v${latest}`, branch: `release/v${major}.${minor}` };
 };
 
-/** Whether HEAD already has `sha`'s change: its `-x` trailer, or the same patch. */
-const onBranch = async (git: Git, tag: string, sha: string): Promise<boolean> => {
-  const messages = await git(["log", "--format=%B", `refs/tags/${tag}..HEAD`]);
-  if (messages.includes(`(cherry picked from commit ${sha})`)) return true;
-  // "-" marks a commit whose patch HEAD already has.
-  return (await git(["cherry", "HEAD", sha, `${sha}^`])).startsWith("-");
+/** `prs` in the order their commits are on main (oldest first). */
+const mainOrder = async (git: Git, prs: readonly HotfixPr[]): Promise<HotfixPr[]> => {
+  const history = (await git(["rev-list", "--first-parent", "refs/remotes/origin/main"]))
+    .split("\n")
+    .filter((l) => l !== "");
+  const position = new Map(history.map((sha, i) => [sha, history.length - i]));
+  for (const pr of prs) {
+    if (!position.has(pr.sha)) {
+      throw new Error(
+        `#${pr.number}'s commit ${pr.sha} is not in this checkout's main; run the Hotfix workflow again`,
+      );
+    }
+  }
+  return prs.toSorted((a, b) => (position.get(a.sha) ?? 0) - (position.get(b.sha) ?? 0));
+};
+
+const succeeds = async (git: Git, args: readonly string[]): Promise<boolean> => {
+  try {
+    await git(args);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether the line (HEAD) already has `sha`: it is in the line's history, or
+ * a commit on the line since it left main was picked from it with `-x`.
+ */
+const onLine = async (git: Git, sha: string): Promise<boolean> => {
+  if (await succeeds(git, ["merge-base", "--is-ancestor", sha, "HEAD"])) return true;
+  const messages = await git(["log", "--format=%B", "refs/remotes/origin/main..HEAD"]);
+  return messages.split("\n").includes(`(cherry picked from commit ${sha})`);
+};
+
+type Pick = "picked" | "empty" | { conflict: string[]; error: unknown };
+
+/**
+ * Cherry-picks `sha` onto HEAD with `-x`. "empty" when git finds nothing to
+ * pick (the change is already there); on any other failure, the conflicting
+ * files, with the pick aborted.
+ */
+const pick = async (git: Git, sha: string): Promise<Pick> => {
+  try {
+    await git(["cherry-pick", "-x", sha]);
+    return "picked";
+  } catch (error) {
+    const conflict = (await git(["diff", "--name-only", "--diff-filter=U"]))
+      .split("\n")
+      .filter((f) => f !== "");
+    const stopped = await succeeds(git, ["rev-parse", "--quiet", "--verify", "CHERRY_PICK_HEAD"]);
+    const unchanged =
+      stopped &&
+      conflict.length === 0 &&
+      (await succeeds(git, ["diff", "--quiet"])) &&
+      (await succeeds(git, ["diff", "--cached", "--quiet"]));
+    if (unchanged) {
+      // git stopped because the pick is empty.
+      await git(["cherry-pick", "--skip"]);
+      return "empty";
+    }
+    if (stopped) await git(["cherry-pick", "--abort"]);
+    return { conflict, error };
+  }
 };
 
 const conflictComment = (input: {
@@ -142,9 +209,11 @@ const conflictComment = (input: {
 
 /**
  * Cherry-picks `numbers` onto the latest release line in a checkout whose
- * `origin` is `repo` (fetched with tags and branches), pushes the branch, and
- * starts the Release workflow on it so release-please updates its patch
- * release pull request. Throws on a conflict after pushing what came before.
+ * `origin` is `repo` (fetched with tags and branches), pushes the branch
+ * (creating it from the release's tag when missing), and starts the Release
+ * workflow on it so release-please updates its patch release pull request.
+ * On a conflict, the line is pushed with the picks before it, then the pull
+ * request gets a comment, then this throws.
  */
 export const hotfix = async (input: {
   gh: Gh;
@@ -153,23 +222,21 @@ export const hotfix = async (input: {
   numbers: readonly number[];
   runUrl?: string;
   log?: (line: string) => void;
-}): Promise<{ branch: string; picked: number[]; skipped: number[] }> => {
+}): Promise<{ branch: string; picked: number[]; skipped: number[]; empty: number[] }> => {
   const { gh, git, repo } = input;
   const log = input.log ?? (() => undefined);
-  const prs = await loadPrs(gh, repo, input.numbers);
+  const prs = await mainOrder(git, await loadPrs(gh, repo, input.numbers));
   const { tag, branch } = await latestLine(gh, repo);
 
   const remote = `refs/remotes/origin/${branch}`;
   const exists = (await git(["for-each-ref", "--format=%(refname)", remote])).trim() === remote;
-  if (exists) {
-    try {
-      await git(["merge-base", "--is-ancestor", `refs/tags/${tag}`, remote]);
-    } catch (err) {
-      throw new Error(
-        `${branch} exists but does not contain the latest published release ${tag}; fix the branch by hand (docs/releasing.md)`,
-        { cause: err },
-      );
-    }
+  if (
+    exists &&
+    !(await succeeds(git, ["merge-base", "--is-ancestor", `refs/tags/${tag}`, remote]))
+  ) {
+    throw new Error(
+      `${branch} exists but does not contain the latest published release ${tag}; fix the branch by hand (docs/releasing.md)`,
+    );
   }
   await git(["checkout", "--quiet", "--detach", exists ? remote : `refs/tags/${tag}`]);
   log(exists ? `${branch} exists; adding to it` : `${branch} is new, from ${tag}`);
@@ -177,51 +244,54 @@ export const hotfix = async (input: {
   const start = (await git(["rev-parse", "HEAD"])).trim();
   const picked: number[] = [];
   const skipped: number[] = [];
-  let conflict: Error | undefined;
+  const empty: number[] = [];
+  let conflict: { pr: HotfixPr; files: string[]; error: unknown } | undefined;
   for (const pr of prs) {
-    if (await onBranch(git, tag, pr.sha)) {
+    if (await onLine(git, pr.sha)) {
       skipped.push(pr.number);
       log(`#${pr.number} is already on ${branch}`);
       continue;
     }
-    try {
-      await git(["cherry-pick", "-x", pr.sha]);
+    const result = await pick(git, pr.sha);
+    if (result === "picked") {
       picked.push(pr.number);
       log(`#${pr.number} picked`);
-    } catch (err) {
-      const files = (await git(["diff", "--name-only", "--diff-filter=U"]))
-        .split("\n")
-        .filter((f) => f !== "");
-      await git(["cherry-pick", "--abort"]);
-      await gh([
-        "api",
-        "--method",
-        "POST",
-        `repos/${repo}/issues/${pr.number}/comments`,
-        "-f",
-        `body=${conflictComment({ pr, branch, tag, files, runUrl: input.runUrl ?? "" })}`,
-      ]);
-      conflict = new Error(
-        `#${pr.number} conflicts with ${branch} (${files.join(", ") || "no file named"}); nothing from it or later pull requests was pushed, and it has a comment with the manual path`,
-        { cause: err },
-      );
+    } else if (result === "empty") {
+      empty.push(pr.number);
+      log(`#${pr.number}: already present on ${branch}, nothing to pick`);
+    } else {
+      conflict = { pr, files: result.conflict, error: result.error };
       break;
     }
   }
 
+  // The line exists, with every pick that applied, before anything else.
   const head = (await git(["rev-parse", "HEAD"])).trim();
-  if (head !== start) {
+  if (head !== start || !exists) {
     // A fast-forward, or a new branch: never a force push.
     await git(["push", "origin", `HEAD:refs/heads/${branch}`]);
     log(`pushed ${branch}`);
   }
-  if (head !== start || exists) {
-    // Pushes by the workflow token start no workflows, so start it here.
-    await gh(["workflow", "run", "release-please.yml", "--repo", repo, "--ref", branch]);
-    log(`started the Release workflow on ${branch}`);
+  // Pushes by the workflow token start no workflows, so start it here.
+  await gh(["workflow", "run", "release-please.yml", "--repo", repo, "--ref", branch]);
+  log(`started the Release workflow on ${branch}`);
+
+  if (conflict) {
+    const { pr, files } = conflict;
+    await gh([
+      "api",
+      "--method",
+      "POST",
+      `repos/${repo}/issues/${pr.number}/comments`,
+      "-f",
+      `body=${conflictComment({ pr, branch, tag, files, runUrl: input.runUrl ?? "" })}`,
+    ]);
+    throw new Error(
+      `#${pr.number} conflicts with ${branch} (${files.join(", ") || "no file named"}); nothing from it or later pull requests was pushed, and it has a comment with the manual path`,
+      { cause: conflict.error },
+    );
   }
-  if (conflict) throw conflict;
-  return { branch, picked, skipped };
+  return { branch, picked, skipped, empty };
 };
 
 /** The repository, or throws unless this is the Hotfix workflow running on main. */
@@ -238,6 +308,9 @@ export const requireHotfixWorkflow = (env: NodeJS.ProcessEnv): string => {
 };
 
 const execFileAsync = promisify(execFile);
+
+/** "#12, #15", or "none". */
+const prList = (prs: readonly number[]): string => prs.map((n) => `#${n}`).join(", ") || "none";
 
 const run =
   (command: string): ((args: readonly string[]) => Promise<string>) =>
@@ -264,4 +337,18 @@ if (import.meta.main) {
     log: (line) => console.log(`purr hotfix: ${line}`),
   });
   console.log(`purr hotfix: ${JSON.stringify(result)}`);
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (summary) {
+    await appendFile(
+      summary,
+      [
+        `### Hotfix onto \`${result.branch}\``,
+        "",
+        `- Picked: ${prList(result.picked)}`,
+        `- Already on the line: ${prList(result.skipped)}`,
+        `- Already present, nothing to pick: ${prList(result.empty)}`,
+        "",
+      ].join("\n"),
+    );
+  }
 }

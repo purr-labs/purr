@@ -92,6 +92,28 @@ const assetsOf = (release: Record<string, unknown>): DraftAsset[] =>
   }));
 
 /**
+ * Whether a listed release counts as published: not a draft, not a
+ * prerelease, tagged vX.Y.Z. The one rule for "the latest release", used by
+ * resolve, the trusted updater key and the Hotfix workflow.
+ */
+const isPublished = (r: Record<string, unknown>): boolean =>
+  r.draft === false &&
+  r.prerelease !== true &&
+  typeof r.tag_name === "string" &&
+  versionOfTag(r.tag_name) !== null;
+
+/** The versions of `releases` that are published, newest first. */
+const publishedOf = (releases: readonly Record<string, unknown>[]): string[] =>
+  releases
+    .filter(isPublished)
+    .map((r) => String(r.tag_name).slice(1))
+    .toSorted(semver.rcompare);
+
+/** Every published version (`isPublished`), newest first. */
+export const publishedVersions = async (gh: Gh, repo: string): Promise<string[]> =>
+  publishedOf(await getAll(gh, `repos/${repo}/releases?per_page=100`));
+
+/**
  * The branches a release of `version` may be cut from: main, or its release
  * line `release/vX.Y`, where hotfixes are released (docs/releasing.md).
  */
@@ -201,12 +223,9 @@ export const resolveRelease = async (
     (r) => typeof r.tag_name === "string" && versionOfTag(r.tag_name) !== null,
   );
   const drafts = releases.filter((r) => r.draft === true);
+  const published = publishedOf(releases);
   // A release never goes backwards: it must be newer than every published one.
-  const latest =
-    releases
-      .filter((r) => r.draft === false)
-      .map((r) => String(r.tag_name).slice(1))
-      .toSorted(semver.rcompare)[0] ?? null;
+  const latest = published[0] ?? null;
   const [draft] = drafts;
   if (draft === undefined) return null;
   if (drafts.length > 1) {
@@ -224,6 +243,19 @@ export const resolveRelease = async (
     );
   }
   const { sha, base } = await mergedReleasePr(gh, repo, version);
+  if (base !== "main") {
+    // A hotfix is exactly the next patch of its line: release-please honours a
+    // picked commit's `Release-As:` footer even with always-bump-patch.
+    const lineLatest = published.find(
+      (v) => semver.major(v) === semver.major(version) && semver.minor(v) === semver.minor(version),
+    );
+    const next = lineLatest === undefined ? null : semver.inc(lineLatest, "patch");
+    if (version !== next) {
+      throw new Error(
+        `${tag} from ${base} is not the next patch of that line (${next === null ? "nothing published on it" : `v${next}`}); delete its draft and tag (docs/releasing.md)`,
+      );
+    }
+  }
   const compare = await getJson(gh, `repos/${repo}/compare/${sha}...${base}`);
   const status = isRecord(compare) ? compare.status : undefined;
   if (status !== "ahead" && status !== "identical") {
@@ -249,16 +281,7 @@ export const trustedUpdaterPubkey = async (
   gh: Gh,
   repo: string,
 ): Promise<{ pubkey: string; from: string }> => {
-  let version: string = BOOTSTRAP_RELEASE.version;
-  try {
-    const latest = await getJson(gh, `repos/${repo}/releases/latest`);
-    const tag = str(isRecord(latest) ? latest.tag_name : undefined, "latest release tag");
-    const named = versionOfTag(tag);
-    if (named === null) throw new Error(`latest release tag is not vX.Y.Z: ${tag}`);
-    version = named;
-  } catch (err) {
-    if (!isNotFound(err)) throw err;
-  }
+  const version = (await publishedVersions(gh, repo))[0] ?? BOOTSTRAP_RELEASE.version;
   const sha =
     version === BOOTSTRAP_RELEASE.version
       ? BOOTSTRAP_RELEASE.sha

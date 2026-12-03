@@ -5,14 +5,22 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { UPDATER_PLATFORMS } from "../scripts/latestJson.ts";
-import { BOOTSTRAP_RELEASE } from "../scripts/releaseGitHub.ts";
 import {
   loadR2Config,
   publishRelease,
   releaseFromEnv,
   requireReleaseWorkflow,
 } from "../scripts/releaseWorkflow.ts";
-import { RELEASE, REPO, SHA, b64json, digestOf, fakeGh, releaseRoutes } from "./helpers/fakeGh.ts";
+import {
+  OTHER,
+  RELEASE,
+  REPO,
+  SHA,
+  b64json,
+  digestOf,
+  fakeGh,
+  releaseRoutes,
+} from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   SIGNED_PAYLOAD,
@@ -145,7 +153,8 @@ const publishSetup = (t: Parameters<typeof tmpDir>[0]) => {
   };
   const routes = releaseRoutes({
     [`repos/${REPO}/releases/9`]: draft,
-    [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${BOOTSTRAP_RELEASE.sha}`]: {
+    // The key of v0.2.9, the latest published release (merge commit OTHER).
+    [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${OTHER}`]: {
       content: b64json({ plugins: { updater: { pubkey: TEST_UPDATER_PUBKEY } } }),
     },
   });
