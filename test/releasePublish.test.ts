@@ -360,21 +360,33 @@ void test("publishReleaseToR2 refuses a downgrade or another build of the live v
   }
 });
 
-void test("publishReleaseToR2 refuses a prerelease, to publish or as the live version, writing nothing", async (t) => {
-  const r2 = fakeR2();
-  await assert.rejects(
-    () => publishReleaseToR2({ ...r2Release(t, "0.9.0-rc.1"), r2: TEST_R2, fetch: r2.fetch }),
-    /not a release version \(X\.Y\.Z\): 0\.9\.0-rc\.1/,
-  );
-  assert.deepEqual(r2.writes, []);
-  // An older prerelease live is not one purr published, so it is not replaced either.
-  const live = fakeR2();
-  live.put("latest.json", '{"version":"0.8.0-rc.1"}');
-  await assert.rejects(
-    () => publishReleaseToR2({ ...r2Release(t, "0.9.0"), r2: TEST_R2, fetch: live.fetch }),
-    /existing latest\.json in R2 has an unreadable or non-release version/,
-  );
-  assert.deepEqual(live.writes, []);
+void test("publishReleaseToR2 refuses a non-release version, to publish or as the live version, writing nothing", async (t) => {
+  for (const version of ["0.9.0-rc.1", "0.2.9007199254740992"]) {
+    const r2 = fakeR2();
+    r2.put("latest.json", '{"version":"0.2.1"}');
+    await assert.rejects(
+      () => publishReleaseToR2({ ...r2Release(t, version), r2: TEST_R2, fetch: r2.fetch }),
+      /not a release version \(X\.Y\.Z\)/,
+      version,
+    );
+    assert.deepEqual(r2.writes, [], version);
+  }
+  // A live version purr would not have published is not replaced either.
+  for (const version of ["0.8.0-rc.1", "0.2.9007199254740992"]) {
+    const live = fakeR2();
+    live.put("latest.json", `{"version":"${version}"}`);
+    await assert.rejects(
+      () => publishReleaseToR2({ ...r2Release(t, "0.9.0"), r2: TEST_R2, fetch: live.fetch }),
+      /existing latest\.json in R2 has an unreadable or non-release version/,
+      version,
+    );
+    assert.deepEqual(live.writes, [], version);
+  }
+  // A hotfix patch over the live 0.2.1 still publishes.
+  const hotfix = fakeR2();
+  hotfix.put("latest.json", '{"version":"0.2.1"}');
+  await publishReleaseToR2({ ...r2Release(t, "0.2.2"), r2: TEST_R2, fetch: hotfix.fetch });
+  assert.equal(text(hotfix, "latest.json"), '{"version":"0.2.2"}\n');
 });
 
 void test("publishReleaseToR2 resumes: a finished release writes nothing, a partial one completes, a different build is refused", async (t) => {

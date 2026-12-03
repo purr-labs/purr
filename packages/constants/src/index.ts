@@ -40,8 +40,10 @@ export const IANA_TLD_LIST_URL = "https://data.iana.org/TLD/tlds-alpha-by-domain
 
 /**
  * Whether `version` is a version purr releases: stable `X.Y.Z`, numbers
- * without leading zeros, no prerelease and no build metadata. A release's tag
- * is `v` plus this. Shared by the release scripts and the site worker.
+ * without leading zeros and no larger than `Number.MAX_SAFE_INTEGER` (as
+ * semver requires), no prerelease and no build metadata. A release's tag is
+ * `v` plus this. Shared by the release scripts and the site worker.
  */
 export const isReleaseVersion = (version: string): boolean =>
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version);
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
+  version.split(".").every((part) => Number.isSafeInteger(Number(part)));
