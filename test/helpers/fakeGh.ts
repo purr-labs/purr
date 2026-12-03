@@ -34,15 +34,21 @@ export const fakeGh = (
 ): { gh: Gh; calls: string[][] } => {
   const calls: string[][] = [];
   const assetBytes = options.assetBytes ?? new Map<string, string | Uint8Array>();
-  /** The asset list of the release route tagged `tag`. */
-  const assetsOf = (tag: string): unknown[] => {
-    for (const [path, value] of Object.entries(routes)) {
-      if (!/\/releases\/\d+$/.test(path) || typeof value !== "object" || value === null) continue;
-      const assets: unknown = Reflect.get(value, "assets");
-      if (Reflect.get(value, "tag_name") === tag && Array.isArray(assets)) return assets;
+  let nextAssetId = 1000;
+  /** The asset list of the release route whose `key` is `value`. */
+  const assetsOf = (key: "tag_name" | "id", value: unknown): unknown[] => {
+    for (const [path, release] of Object.entries(routes)) {
+      if (!/\/releases\/\d+$/.test(path) || typeof release !== "object" || release === null) {
+        continue;
+      }
+      const assets: unknown = Reflect.get(release, "assets");
+      if (Reflect.get(release, key) === value && Array.isArray(assets)) return assets;
     }
-    throw new Error(`gh: release not found: ${tag}`);
+    throw new Error(`gh: Not Found (HTTP 404) release ${String(value)}`);
   };
+  const UPLOAD =
+    /^https:\/\/uploads\.github\.com\/repos\/[^/]+\/[^/]+\/releases\/(\d+)\/assets\?name=(.+)$/;
+  const DELETE_ASSET = /^repos\/[^/]+\/[^/]+\/releases\/assets\/(\d+)$/;
   const run = (args: readonly string[]): string => {
     if (args[0] === "api" && args[1] === "--paginate") {
       const path = args[3] ?? "";
@@ -56,19 +62,42 @@ export const fakeGh = (
       if (!(path in routes)) throw new Error(`gh: Not Found (HTTP 404) ${path}`);
       return JSON.stringify(routes[path]);
     }
-    if (args[0] === "release" && args[1] === "upload") {
-      const file = args[3] ?? "";
-      const name = basename(file);
+    const upload = args[0] === "api" ? UPLOAD.exec(args.at(-1) ?? "") : null;
+    if (upload && args.includes("POST")) {
+      const file = args[args.indexOf("--input") + 1] ?? "";
+      const name = decodeURIComponent(upload[2] ?? "");
+      if (name !== basename(file)) throw new Error(`gh: upload name ${name} is not ${file}`);
+      const assets = assetsOf("id", Number(upload[1]));
+      if (assets.some((a) => Reflect.get(Object(a), "name") === name))
+        throw new Error("gh: HTTP 422 already_exists");
       if (!options.loseUploads?.has(name)) {
         const bytes = readFileSync(file);
         assetBytes.set(name, bytes);
-        assetsOf(args[2] ?? "").push({
+        assets.push({
+          id: nextAssetId++,
           name,
           size: bytes.byteLength,
           digest: digestOf(bytes),
+          state: "uploaded",
         });
       }
-      return "";
+      return "{}";
+    }
+    const removal = args[0] === "api" ? DELETE_ASSET.exec(args.at(-1) ?? "") : null;
+    if (removal && args.includes("DELETE")) {
+      const id = Number(removal[1]);
+      for (const release of Object.values(routes)) {
+        const assets: unknown =
+          typeof release === "object" && release !== null ? Reflect.get(release, "assets") : null;
+        if (!Array.isArray(assets)) continue;
+        const at = assets.findIndex((a: unknown) => Reflect.get(Object(a), "id") === id);
+        if (at >= 0) {
+          assetBytes.delete(String(Reflect.get(Object(assets[at]), "name")));
+          assets.splice(at, 1);
+          return "";
+        }
+      }
+      throw new Error(`gh: Not Found (HTTP 404) asset ${id}`);
     }
     if (args[0] === "release" && args[1] === "download") {
       const name = args[4] ?? "";

@@ -21,11 +21,17 @@ import {
   downloadFromDraft,
   publishDraft,
   resolveRelease,
+  settleDraftPairs,
   trustedUpdaterPubkey,
   type Gh,
   type ReleaseIdentity,
 } from "./releaseGitHub.ts";
-import { prepareReleaseDir, publishReleaseToR2, type R2Config } from "./releasePublish.ts";
+import {
+  prepareReleaseDir,
+  publishReleaseToR2,
+  r2VersionObjects,
+  type R2Config,
+} from "./releasePublish.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -82,14 +88,20 @@ export const releaseFromEnv = (env: NodeJS.ProcessEnv): ReleaseIdentity => {
   return release;
 };
 
-const platformFiles = (version: string): string[] =>
+const platformPairs = (version: string): Array<readonly [string, string]> =>
   Object.values(UPDATER_PLATFORMS)
     .map((name) => name(version))
-    .flatMap((name) => [name, `${name}.sig`]);
+    .map((name) => [name, `${name}.sig`] as const);
+
+const platformFiles = (version: string): string[] => platformPairs(version).flat();
+
+/** Release files built from the platform files, so rebuilt with them. */
+const DERIVED_FILES = ["SHA256SUMS", "SHA256SUMS.sig", "latest.json"];
 
 /**
- * Finishes `release` from a checkout of its commit: takes the draft's copies
- * of the platform files over this run's builds, verifies and prepares the
+ * Finishes `release` from a checkout of its commit: settles a draft left half
+ * attached (`settleDraftPairs`), takes the draft's copies of the platform
+ * files over this run's builds, verifies and prepares the
  * release, attaches what the draft lacks, uploads to R2 (latest.json last)
  * and publishes the draft. The draft is re-read before each of those steps.
  */
@@ -118,6 +130,13 @@ export const publishRelease = async (input: {
   }
 
   await mkdir(dir, { recursive: true });
+  const removed = await settleDraftPairs(gh, repo, release, {
+    pairs: platformPairs(version),
+    derived: DERIVED_FILES,
+    inR2: () =>
+      r2VersionObjects({ version, r2: input.r2, ...(input.fetch ? { fetch: input.fetch } : {}) }),
+  });
+  if (removed.length > 0) log(`removed half-attached files from the draft: ${removed.join(", ")}`);
   const fromDraft = await downloadFromDraft(gh, repo, release, dir, platformFiles(version));
   log(`took ${fromDraft.length} platform files from the draft`);
   const trusted = await trustedUpdaterPubkey(gh, repo);
@@ -170,7 +189,9 @@ if (import.meta.main) {
   const command = process.argv[2];
   if (command === "resolve") {
     const found = await resolveRelease(gh, repo);
-    const attached = new Set(found?.assets.map((a) => a.name));
+    const attached = new Set(
+      found?.assets.filter((a) => a.state === "uploaded").map((a) => a.name),
+    );
     const outputs = found
       ? {
           found: "true",

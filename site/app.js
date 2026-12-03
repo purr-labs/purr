@@ -563,16 +563,22 @@
 
   var brandVersion = document.getElementById("brand-version");
   if (brandVersion && typeof fetch === "function") {
-    fetch("https://releases.purr-labs.com/latest.json", { cache: "no-cache" })
+    // Same origin: site/worker.js serves the release bucket's latest.json.
+    fetch("/latest.json", { cache: "no-cache" })
       .then(function (res) {
-        return res.ok ? res.json() : null;
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
       })
       .then(function (manifest) {
         var ver = manifest && typeof manifest.version === "string" ? "v" + manifest.version : "";
-        if (/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(ver)) {
-          brandVersion.textContent = ver;
+        if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(ver)) {
+          throw new Error("no version in latest.json");
         }
+        brandVersion.textContent = ver;
       })
-      .catch(function () {});
+      .catch(function (err) {
+        // The page keeps the version it was built with.
+        console.warn("purr: could not read the latest version:", err);
+      });
   }
 })();

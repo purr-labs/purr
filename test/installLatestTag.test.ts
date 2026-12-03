@@ -33,4 +33,15 @@ void test("install.sh takes the latest version from latest.json, the one pointer
   assert.equal(latestTag(dir, written), "v0.9.0");
   assert.equal(latestTag(dir, '{"notes":"x","version":"1.2.3"}'), "v1.2.3");
   assert.equal(latestTag(dir, "not a manifest"), "FAILED");
+  // Only the top-level key counts, wherever a nested "version" appears.
+  assert.equal(latestTag(dir, '{"extra":{"version":"0.1.0"},"version":"0.3.0"}'), "v0.3.0");
+  assert.equal(
+    latestTag(dir, '{"a":[{"version":"0.1.0"},"version"],"b":"version","version":"0.3.0"}'),
+    "v0.3.0",
+  );
+  assert.equal(
+    latestTag(dir, '{"notes":"a \\"version\\": \\"0.1.0\\"","version":"0.3.0"}'),
+    "v0.3.0",
+  );
+  assert.equal(latestTag(dir, '{"extra":{"version":"0.1.0"}}'), "FAILED");
 });

@@ -46,10 +46,13 @@ export interface ReleaseIdentity {
 }
 
 export interface DraftAsset {
+  id: number;
   name: string;
   size: number;
   /** "sha256:<hex>", as GitHub reports it, or null if it has none. */
   digest: string | null;
+  /** "uploaded" once complete; an interrupted upload leaves another state. */
+  state: string;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -77,9 +80,11 @@ const isNotFound = (err: unknown): boolean =>
 
 const assetsOf = (release: Record<string, unknown>): DraftAsset[] =>
   (Array.isArray(release.assets) ? release.assets : []).filter(isRecord).map((a) => ({
+    id: typeof a.id === "number" ? a.id : -1,
     name: str(a.name, "asset name"),
     size: typeof a.size === "number" ? a.size : -1,
     digest: typeof a.digest === "string" ? a.digest : null,
+    state: typeof a.state === "string" ? a.state : "uploaded",
   }));
 
 const mergedReleasePrSha = async (gh: Gh, repo: string, version: string): Promise<string> => {
@@ -232,6 +237,54 @@ export const trustedUpdaterPubkey = async (
   };
 };
 
+/**
+ * Makes the draft's attached files consistent before a run builds on them.
+ * Each platform archive and its `.sig` are one unit: a run that stopped
+ * between the two leaves half a pair, which this run would complete with a
+ * `.sig` of its own build, one that never verifies. So it removes from the
+ * draft every half pair, every interrupted upload (state not "uploaded"),
+ * and, when any pair is not whole, the files derived from the pairs
+ * (`derived`, uploaded after them), so the run rebuilds and re-attaches them.
+ * That is allowed only while R2 has nothing of the version (`inR2()` is
+ * empty), as the bytes may then still change; otherwise it throws.
+ * Returns the names removed.
+ */
+export const settleDraftPairs = async (
+  gh: Gh,
+  repo: string,
+  release: ReleaseIdentity,
+  input: {
+    pairs: ReadonlyArray<readonly [string, string]>;
+    derived: readonly string[];
+    inR2: () => Promise<string[]>;
+  },
+): Promise<string[]> => {
+  const assets = await checkDraft(gh, repo, release);
+  const done = new Set(assets.filter((a) => a.state === "uploaded").map((a) => a.name));
+  const broken = input.pairs.filter(([a, b]) => !(done.has(a) && done.has(b)));
+  const drop = new Set([
+    ...assets.filter((a) => a.state !== "uploaded").map((a) => a.name),
+    ...broken.flat().filter((name) => done.has(name)),
+    ...(broken.length > 0 ? input.derived.filter((name) => done.has(name)) : []),
+  ]);
+  if (drop.size === 0) return [];
+  const names = [...drop].toSorted((x, y) => x.localeCompare(y));
+  const inR2 = await input.inR2();
+  if (inR2.length > 0) {
+    throw new Error(
+      `${release.tag} has half-attached files (${names.join(", ")}), but R2 already has ${inR2.join(", ")}; see "A half-attached draft" in docs/releasing.md`,
+    );
+  }
+  const current = await checkDraft(gh, repo, release);
+  for (const asset of current.filter((a) => drop.has(a.name))) {
+    if (!Number.isSafeInteger(asset.id) || asset.id <= 0) {
+      throw new Error(`asset ${asset.name} of ${release.tag} has no id`);
+    }
+    await gh(["api", "--method", "DELETE", `repos/${repo}/releases/assets/${asset.id}`]);
+  }
+  return names;
+};
+
 /** Downloads the draft's copies of those of `names` it has into `dir`. */
 export const downloadFromDraft = async (
   gh: Gh,
@@ -290,7 +343,17 @@ export const attachToDraft = async (
   }
   for (const name of names) {
     if (before.some((a) => a.name === name)) continue;
-    await gh(["release", "upload", release.tag, join(dir, name), "--repo", repo]);
+    // To this release by id: a tag could name another release by then.
+    await gh([
+      "api",
+      "--method",
+      "POST",
+      "-H",
+      "Content-Type: application/octet-stream",
+      "--input",
+      join(dir, name),
+      `https://uploads.github.com/repos/${repo}/releases/${release.releaseId}/assets?name=${encodeURIComponent(name)}`,
+    ]);
   }
 
   const after = await checkDraft(gh, repo, release);

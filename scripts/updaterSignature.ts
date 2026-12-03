@@ -56,10 +56,16 @@ const blake2b512File = (path: string): Promise<Buffer> =>
       .on("end", () => resolveHash(hash.digest()));
   });
 
-/** Whether two version spellings name the same version, as the updater compares them. */
+/**
+ * Whether two version spellings name the same version as the updater's Rust
+ * `semver::Version` `==` does: build metadata counts (`1.2.3+b` is not
+ * `1.2.3`), unlike semver precedence.
+ */
 const sameVersion = (a: string, b: string): boolean => {
-  const [va, vb] = [semver.valid(a.replace(/^v/, "")), semver.valid(b.replace(/^v/, ""))];
-  return va !== null && vb !== null ? semver.eq(va, vb) : a === b;
+  const [va, vb] = [semver.parse(a.replace(/^v/, "")), semver.parse(b.replace(/^v/, ""))];
+  return va !== null && vb !== null
+    ? va.version === vb.version && va.build.join(".") === vb.build.join(".")
+    : a === b;
 };
 
 /**

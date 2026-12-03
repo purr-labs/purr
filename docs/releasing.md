@@ -100,16 +100,17 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
    section. Other types (`chore:`, `test:`, `docs:`, `ci:` …) neither bump the
    version nor appear in the changelog, except that a breaking change is always
    listed, under **⚠ BREAKING CHANGES**, whatever its type. The workflow then
-   runs **CI** and **Licenses** on the release branch, because pull requests
-   opened by GitHub Actions trigger no workflows themselves.
+   runs **CI** and **Licenses** on the release branch itself, so they run
+   without anyone approving them.
 
    Two different approvals can come up. If branch rules require a review, the
    pull request shows that it needs an approval; a maintainer approves it like
    any other pull request (its author is `github-actions[bot]`, so any
-   maintainer can). Separately, GitHub's **Approve workflows to run** button
-   holds back workflow runs that a pull request triggered; the release pull
-   request triggers none (its CI and Licenses runs are dispatched by the
-   Release workflow and run without approval), so it needs no such approval.
+   maintainer can). Separately, the pull request's own `pull_request` runs
+   (when it is opened, updated or reopened) are created as runs waiting for
+   **Approve workflows to run**, because the pull request was opened with the
+   workflow's token. Approving them is optional: they repeat the CI and
+   Licenses runs the Release workflow already made on the same commit.
 
 2. **Release.** Review the version and changelog, then merge the release
    pull request (squash). That push to `main` runs the Release workflow again:
@@ -131,8 +132,9 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
       that release before attaching, before the first R2 write, before the
       top-level R2 writes and before publishing it: it must still be a draft
       with the same tag, version and target, and the tag must still be on the
-      commit. In between it takes the draft's copies of any platform files
-      already attached over this run's builds, verifies every updater
+      commit. In between it settles a half-attached draft (below), takes
+      the draft's copies of any platform files already attached over this
+      run's builds, verifies every updater
       signature the way the installed app does (key, file, trusted comment,
       and its signed version), signs `SHA256SUMS`, writes `latest.json`,
       attaches the files the draft lacks, uploads `vX.Y.Z/*`, the installers
@@ -177,17 +179,53 @@ way to publish.
   changed. Fix the cause if it is in the runner (a flake) and run again. If the
   code must change, delete the draft release and the `vX.Y.Z` tag, merge the
   fix, and release the next version from the new release pull request.
-- **The publish job failed:** run again. Files already attached to the draft
-  win over a new run's builds, so a rebuild never conflicts with them; once
+- **The publish job failed:** run again. Whole pairs already attached to the
+  draft win over a new run's builds, so a rebuild never conflicts with them; once
   every platform file is attached, later runs skip the build. `latest.json`'s
   `pub_date` is the release commit's time, so preparing again writes the same
   bytes, and R2 resumes when it already holds them (a different build of the
-  same version is refused).
+  same version is refused). A run that stopped while attaching can leave half
+  an archive/`.sig` pair on the draft; the next run settles it (see "A
+  half-attached draft").
 - **Two runs:** runs are serialized. While one runs, a newer run can replace
   one that is still waiting, so a waiting run may be dropped; that is harmless,
   because the run that does start finishes the same draft.
 - Build artifacts (grammars included) are kept for 30 days, as long as a run
   can be re-run.
+
+### A half-attached draft
+
+A platform archive and its `.sig` are one unit: the `.sig` verifies only the
+build it was made for. A publish run that stopped after attaching an archive
+but before its `.sig` (or the reverse, or partway through one upload, which
+GitHub shows as an asset that is not `uploaded`) leaves the draft with half a
+pair. The next run rebuilds that platform, so on its own it would pair the old
+archive with the new `.sig`, which never verifies.
+
+So publish settles the draft first. While nothing of the version is in R2 yet
+(no `vX.Y.Z/` object), it removes from the draft every half pair, every
+unfinished upload, and, if any pair was not whole, the files made from the
+pairs (`SHA256SUMS`, `SHA256SUMS.sig`, `latest.json`); it then attaches this
+run's builds in their place. The run's log names what it removed. Whole pairs
+are kept and win over the run's builds as before.
+
+If R2 already has an object of the version, the bytes are fixed and publish
+stops with an error naming the half-attached files and the R2 objects; this
+pipeline never produces that state (R2 is written only once every file is
+attached), so something outside it changed the draft. To recover, either
+restore the missing half on the draft from R2's `vX.Y.Z/` copy (download it
+from `https://releases.purr-labs.com/vX.Y.Z/<file>` and attach it to the
+draft) and run the workflow again, or delete the draft and the `vX.Y.Z` tag
+and release the next version.
+
+### Installers saved before latest.json
+
+`install.sh` and `install.ps1` read the version from `latest.json`. Copies
+saved before that change read `latest.txt`, which is no longer written and
+stays at `v0.2.1`. A saved macOS installer still installs v0.2.1, and the app
+then updates itself. v0.2.1 shipped only macOS, so saved Linux and Windows
+installers never worked; anyone with a saved copy should download the
+installer again from the site.
 
 ### Test builds
 
@@ -235,10 +273,10 @@ latest.json                                 # Cache-Control: no-cache, written l
 ```
 
 `latest.json` is the only pointer to the current release: the app's updater,
-`install.sh`, `install.ps1` and the website all read its `version`. Releases
-before this pipeline also wrote `latest.txt`. No release writes it any more,
-so the bucket's copy stays at `v0.2.1`: an installer script saved before this
-change still installs that version, and the app then updates itself.
+`install.sh`, `install.ps1` and the website (through the site worker, same
+origin) all read its `version`. Releases before this pipeline also wrote
+`latest.txt`, which stays at `v0.2.1` (see "Installers saved before
+latest.json").
 
 The publish step enforces write-once and monotonic-version invariants (a bad
 release is always fixed by bumping the version):

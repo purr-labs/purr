@@ -24,8 +24,31 @@ DEFAULT_DOWNLOAD_BASE=https://releases.purr-labs.com
 # what the app's updater reads). resolve_tag validates it.
 latest_tag() {
   manifest=$(curl -fsSL --tlsv1.2 --proto-redir =https "$PURR_DOWNLOAD_BASE/latest.json") || return 1
-  # Its only "version" key is the top-level one (platforms hold url and signature).
-  version=$(printf '%s' "$manifest" | tr -d '\n' | grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+  # The top-level "version" only: a key at nesting depth 1, found by counting
+  # braces outside strings (no JSON parser in POSIX sh).
+  version=$(printf '%s' "$manifest" | awk '
+    BEGIN { RS = "\001" }
+    {
+      depth = 0; instr = 0; esc = 0; tok = ""; key = ""; n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (instr) {
+          if (esc) { esc = 0; tok = tok c }
+          else if (c == "\\") { esc = 1; tok = tok c }
+          else if (c == "\"") {
+            instr = 0
+            if (key == "version") { print tok; exit }
+            if (depth == 1 && expectkey) key = tok
+          } else tok = tok c
+          continue
+        }
+        if (c == "\"") { instr = 1; tok = ""; continue }
+        if (c == "{" || c == "[") { depth++; expectkey = (c == "{"); key = ""; continue }
+        if (c == "}" || c == "]") { depth--; key = ""; continue }
+        if (c == ",") { expectkey = 1; key = ""; continue }
+        if (c == ":") { expectkey = 0; if (key != "version") key = ""; continue }
+      }
+    }')
   [ -n "$version" ] || return 1
   printf 'v%s\n' "${version#v}"
 }

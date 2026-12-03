@@ -107,10 +107,11 @@ function Assert-FinalUri([string]$uri) {
   if ($uri -notmatch $LocalOrHttps) { Fail "refusing a download that was redirected to $uri" }
 }
 
-# GET <uri> (to <outFile> when given); returns the response.
+# GET <uri> (to <outFile> when given); returns the response. -PassThru goes
+# only with -OutFile: Windows PowerShell 5.1 documents it as invalid without.
 function Invoke-Download([string]$uri, [string]$outFile) {
-  $params = @{ UseBasicParsing = $true; Uri = $uri; PassThru = $true }
-  if ($outFile) { $params.OutFile = $outFile }
+  $params = @{ UseBasicParsing = $true; Uri = $uri }
+  if ($outFile) { $params.OutFile = $outFile; $params.PassThru = $true }
   $response = Invoke-WebRequest @params
   Assert-FinalUri (Get-FinalUri $response)
   return $response

@@ -77,7 +77,17 @@ void test("a validly signed artifact whose signed version is not the release's i
     () => check(signedFor("0.8.0"), "0.9.0"),
     /signed for version 0\.8\.0, not 0\.9\.0/,
   );
+  // Build metadata counts, as in Rust semver's `==` (not precedence).
+  await assert.rejects(
+    () => check(signedFor("0.9.0+other"), "0.9.0"),
+    /signed for version 0\.9\.0\+other, not 0\.9\.0/,
+  );
+  await assert.rejects(
+    () => check(signedFor("0.9.0"), "0.9.0+build.1"),
+    /signed for version 0\.9\.0, not 0\.9\.0\+build\.1/,
+  );
   // Equivalent spellings match, as in the updater's semver comparison.
   await check(signedFor("v0.9.0"), "0.9.0");
   await check(signedFor("0.9.0"), "0.9.0");
+  await check(signedFor("0.9.0+build.1"), "0.9.0+build.1");
 });

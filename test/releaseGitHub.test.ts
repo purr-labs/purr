@@ -37,6 +37,9 @@ const conf = (pubkey: string): unknown => ({
   content: b64json({ plugins: { updater: { pubkey } } }),
 });
 
+const isWrite = (call: readonly string[]): boolean =>
+  call.includes("POST") || call.includes("DELETE") || call.includes("PATCH");
+
 const withAsset = (asset: Record<string, unknown>): Routes =>
   releaseRoutes({ [`repos/${REPO}/releases/9`]: { ...DRAFT, assets: [asset] } });
 
@@ -196,13 +199,22 @@ void test("attachToDraft uploads only what is missing, never replaces, and requi
   const dir = tmpDir(t, "purr-attach-");
   writeFileSync(join(dir, "a"), "a bytes");
   writeFileSync(join(dir, "b"), "b bytes");
-  // `a` is attached with the same bytes: only `b` is uploaded, without --clobber.
+  // `a` is attached with the same bytes: only `b` is uploaded, to release 9
+  // by id (never by tag, which could name another release by then).
   const same = fakeGh(withAsset({ name: "a", size: 7, digest: digestOf("a bytes") }));
   await attachToDraft(same.gh, REPO, RELEASE, dir, ["a", "b"]);
-  assert.deepEqual(
-    same.calls.filter((c) => c[0] === "release"),
-    [["release", "upload", "v0.3.0", join(dir, "b"), "--repo", REPO]],
-  );
+  assert.deepEqual(same.calls.filter(isWrite), [
+    [
+      "api",
+      "--method",
+      "POST",
+      "-H",
+      "Content-Type: application/octet-stream",
+      "--input",
+      join(dir, "b"),
+      `https://uploads.github.com/repos/${REPO}/releases/9/assets?name=b`,
+    ],
+  ]);
 
   // `a` is attached with other bytes: an error, and nothing is uploaded.
   const other = fakeGh(withAsset({ name: "a", size: 7, digest: digestOf("A BYTES") }));
@@ -210,10 +222,7 @@ void test("attachToDraft uploads only what is missing, never replaces, and requi
     () => attachToDraft(other.gh, REPO, RELEASE, dir, ["a", "b"]),
     /already has a with other bytes .*never replaced/,
   );
-  assert.deepEqual(
-    other.calls.filter((c) => c[0] === "release"),
-    [],
-  );
+  assert.deepEqual(other.calls.filter(isWrite), []);
 
   // An upload that did not land leaves the release incomplete: an error.
   const lost = fakeGh(releaseRoutes(), { loseUploads: new Set(["b"]) });
