@@ -3,7 +3,7 @@
 ;   Commit: 26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64 (License: MIT; no upstream queries/locals.scm)
 ;   Copyright (c) 2016 Max Brunsfeld
 ; - nvim-treesitter: https://github.com/nvim-treesitter/nvim-treesitter
-;   Commit: 0195cd62fa89950f34c0e0d648ea7897ab85d4d3 (vendor/nvim-treesitter/python.scm, License: Apache-2.0)
+;   Commit: d3b72927d068ca6d30a7e2abf2eea660a14414a9 (vendor/nvim-treesitter/python.scm, License: Apache-2.0)
 ;   Copyright (c) 2020-2026 nvim-treesitter contributors
 ; Modified by Purr (overlay concatenated after vendor/nvim-treesitter/python.scm) for web-tree-sitter 0.27.1 scope and binding resolution.
 ;

@@ -44,7 +44,7 @@ void test("HIGHLIGHTER_VERSION embeds the installed web-tree-sitter version and 
       typeof wtsPkg.version === "string",
   );
   assert.equal(wtsPkg.version, "0.27.2");
-  assert.equal(HIGHLIGHTER_VERSION, `ts-${wtsPkg.version}-grammars-0.1.0-roles-4`);
+  assert.equal(HIGHLIGHTER_VERSION, `ts-${wtsPkg.version}-grammars-0.2.0-roles-4`);
 });
 
 void test("only src/highlightWorker.ts in src/ imports src/highlight/engine.ts, and @purr/highlight is pure", () => {

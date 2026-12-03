@@ -6,7 +6,7 @@ upstream `locals.scm` files, and `src/symbols/queries/locals/{javascript,typescr
 are Purr overlays concatenated after the vendored queries from the following upstream projects:
 
 1. nvim-treesitter (https://github.com/nvim-treesitter/nvim-treesitter)
-   Commit: 0195cd62fa89950f34c0e0d648ea7897ab85d4d3
+   Commit: d3b72927d068ca6d30a7e2abf2eea660a14414a9
    Copyright (c) 2020-2026 nvim-treesitter contributors
    License: Apache License, Version 2.0
 

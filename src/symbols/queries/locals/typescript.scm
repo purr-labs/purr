@@ -6,7 +6,7 @@
 ;   Commit: 58404d8cf191d69f2674a8fd507bd5776f46cb11 (vendor/tree-sitter-javascript/javascript.scm, License: MIT)
 ;   Copyright (c) 2014 Max Brunsfeld
 ; - nvim-treesitter: https://github.com/nvim-treesitter/nvim-treesitter
-;   Commit: 0195cd62fa89950f34c0e0d648ea7897ab85d4d3 (vendor/nvim-treesitter/ecma.scm,
+;   Commit: d3b72927d068ca6d30a7e2abf2eea660a14414a9 (vendor/nvim-treesitter/ecma.scm,
 ;   vendor/nvim-treesitter/typescript.scm, License: Apache-2.0)
 ;   Copyright (c) 2020-2026 nvim-treesitter contributors
 ; Modified by Purr (overlay concatenated after vendor queries) for web-tree-sitter 0.27.1 scope and binding resolution.
