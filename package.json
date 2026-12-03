@@ -1,6 +1,6 @@
 {
   "name": "purr",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "description": "Commit-by-commit GitHub PR review with blob-keyed reviewed state",
   "license": "SEE LICENSE IN LICENSE.md",
