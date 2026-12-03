@@ -132,7 +132,7 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
       that release before attaching, before the first R2 write, before the
       top-level R2 writes and before publishing it: it must still be a draft
       with the same tag, version and target, and the tag must still be on the
-      commit. In between it settles a half-attached draft (below), takes
+      commit. In between it stops on a half-attached draft (below), takes
       the draft's copies of any platform files already attached over this
       run's builds, verifies every updater
       signature the way the installed app does (key, file, trusted comment,
@@ -185,8 +185,8 @@ way to publish.
   `pub_date` is the release commit's time, so preparing again writes the same
   bytes, and R2 resumes when it already holds them (a different build of the
   same version is refused). A run that stopped while attaching can leave half
-  an archive/`.sig` pair on the draft; the next run settles it (see "A
-  half-attached draft").
+  an archive/`.sig` pair on the draft; the next run stops on it, and it is
+  fixed by hand (see "A half-attached draft").
 - **Two runs:** runs are serialized. While one runs, a newer run can replace
   one that is still waiting, so a waiting run may be dropped; that is harmless,
   because the run that does start finishes the same draft.
@@ -199,24 +199,23 @@ A platform archive and its `.sig` are one unit: the `.sig` verifies only the
 build it was made for. A publish run that stopped after attaching an archive
 but before its `.sig` (or the reverse, or partway through one upload, which
 GitHub shows as an asset that is not `uploaded`) leaves the draft with half a
-pair. The next run rebuilds that platform, so on its own it would pair the old
-archive with the new `.sig`, which never verifies.
+pair. The next run rebuilds that platform, and pairing the old archive with
+the new `.sig` would never verify.
 
-So publish settles the draft first. While nothing of the version is in R2 yet
-(no `vX.Y.Z/` object), it removes from the draft every half pair, every
-unfinished upload, and, if any pair was not whole, the files made from the
-pairs (`SHA256SUMS`, `SHA256SUMS.sig`, `latest.json`); it then attaches this
-run's builds in their place. The run's log names what it removed. Whole pairs
-are kept and win over the run's builds as before.
+So publish stops before changing anything when the draft has half a pair, an
+unfinished upload, or, while any pair is not whole, `SHA256SUMS`,
+`SHA256SUMS.sig` or `latest.json` (they are made from the pairs). Its error
+names those assets. Publish never deletes from a draft; recovery is by hand:
 
-If R2 already has an object of the version, the bytes are fixed and publish
-stops with an error naming the half-attached files and the R2 objects; this
-pipeline never produces that state (R2 is written only once every file is
-attached), so something outside it changed the draft. To recover, either
-restore the missing half on the draft from R2's `vX.Y.Z/` copy (download it
-from `https://releases.purr-labs.com/vX.Y.Z/<file>` and attach it to the
-draft) and run the workflow again, or delete the draft and the `vX.Y.Z` tag
-and release the next version.
+1. Check R2 for the version: `https://releases.purr-labs.com/vX.Y.Z/SHA256SUMS`
+   (or any `vX.Y.Z/` object, in the Cloudflare dashboard). If **any**
+   `vX.Y.Z/` object exists, its bytes are fixed: abandon the version. Delete
+   the draft release and the `vX.Y.Z` tag, and release the next version.
+2. Otherwise, while the release is still a **draft**, open it on GitHub
+   (**Releases → Edit** on the draft), delete exactly the assets the error
+   named, and save it as a draft.
+3. **Run workflow** on the Release workflow (or **Re-run failed jobs**). The
+   run rebuilds the missing platforms and attaches whole pairs.
 
 ### Installers saved before latest.json
 

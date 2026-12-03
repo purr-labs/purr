@@ -122,8 +122,7 @@ const publishSetup = (t: Parameters<typeof tmpDir>[0]) => {
     tag_name: "v0.3.0",
     draft: true,
     target_commitish: SHA,
-    assets: [...assetBytes].map(([name, bytes], index) => ({
-      id: 100 + index,
+    assets: [...assetBytes].map(([name, bytes]) => ({
       name,
       size: Buffer.byteLength(bytes),
       digest: digestOf(bytes) as string | null,
@@ -212,83 +211,45 @@ void test("publishRelease refuses a checkout of another commit before touching G
 
 /**
  * A draft left by a run that stopped after attaching the macOS archive and
- * before its .sig: this run's build (in `dir`) has other archive bytes.
+ * before its .sig, with `extra` assets; this run's build is in `dir`.
  */
-const halfAttached = (t: Parameters<typeof tmpDir>[0]) => {
+const halfAttached = (t: Parameters<typeof tmpDir>[0], extra: (typeof DRAFT_ASSET)[] = []) => {
   const setup = publishSetup(t);
   const archive = Object.values(UPDATER_PLATFORMS).map((n) => n("0.3.0"))[0] ?? "";
   mkdirSync(setup.input.dir, { recursive: true });
   for (const [name, bytes] of setup.assetBytes) writeFileSync(join(setup.input.dir, name), bytes);
-  // The stopped run's archive: another build, which the new .sig does not match.
-  setup.assetBytes.set(archive, "an earlier build\n");
   setup.draft.assets = [
-    {
-      id: 1,
-      name: archive,
-      size: Buffer.byteLength("an earlier build\n"),
-      digest: digestOf("an earlier build\n"),
-      state: "uploaded",
-    },
+    { name: archive, size: 6, digest: digestOf("an old"), state: "uploaded" },
+    ...extra,
   ];
   return { setup, archive };
 };
 
-void test("publishRelease removes half an archive/.sig pair from the draft and attaches this run's whole pair", async (t) => {
+const DRAFT_ASSET = { name: "", size: 0, digest: null as string | null, state: "uploaded" };
+
+void test("publishRelease stops on half an archive/.sig pair, naming it, and changes nothing", async (t) => {
   const { setup, archive } = halfAttached(t);
   const { gh, calls } = fakeGh(setup.routes, { assetBytes: setup.assetBytes });
-  await publishRelease({ ...setup.input, gh });
-
-  assert.ok(
-    calls.some((c) => c.includes("DELETE") && c.at(-1) === `repos/${REPO}/releases/assets/1`),
-  );
-  assert.ok(
-    uploadedNames(calls).includes(archive) && uploadedNames(calls).includes(`${archive}.sig`),
-  );
-  assert.equal(readFileSync(join(setup.input.dir, archive), "utf8"), SIGNED_PAYLOAD);
-  assert.equal(setup.r2Writes.at(-1), "latest.json");
-});
-
-void test("publishRelease removes interrupted uploads and the files derived from a half pair", async (t) => {
-  const { setup, archive } = halfAttached(t);
-  setup.draft.assets.push(
-    { id: 2, name: "SHA256SUMS", size: 3, digest: digestOf("old"), state: "uploaded" },
-    { id: 3, name: "EULA.md", size: 0, digest: null, state: "open" },
-  );
-  const { gh, calls } = fakeGh(setup.routes, { assetBytes: setup.assetBytes });
-  await publishRelease({ ...setup.input, gh });
-  const deleted = calls.filter((c) => c.includes("DELETE")).map((c) => c.at(-1));
-  assert.deepEqual(
-    deleted.toSorted((a = "", b = "") => a.localeCompare(b)),
-    [1, 2, 3].map((id) => `repos/${REPO}/releases/assets/${id}`),
-  );
-  assert.ok(uploadedNames(calls).includes(archive));
-});
-
-void test("publishRelease leaves a half-attached draft alone once R2 has the version, and points to the runbook", async (t) => {
-  const { setup } = halfAttached(t);
-  const { gh, calls } = fakeGh(setup.routes, { assetBytes: setup.assetBytes });
-  const fetch: typeof globalThis.fetch = (input, init) => {
-    const url = input instanceof Request ? input.url : input.toString();
-    if (init?.method === "HEAD" && url.endsWith("/v0.3.0/install.sh")) {
-      return Promise.resolve(new Response(null, { status: 200 }));
-    }
-    return setup.input.fetch(input, init);
-  };
   await assert.rejects(
-    () => publishRelease({ ...setup.input, gh, fetch }),
-    /half-attached files \(.*\), but R2 already has v0\.3\.0\/install\.sh; see "A half-attached draft" in docs\/releasing\.md/,
+    () => publishRelease({ ...setup.input, gh }),
+    new RegExp(
+      `v0\\.3\\.0 has half-attached files: ${archive.replaceAll(".", "\\.")}; see "A half-attached draft" in docs/releasing\\.md`,
+    ),
   );
   assert.equal(calls.filter(isWriteCall).length, 0);
   assert.deepEqual(setup.r2Writes, []);
 });
 
-void test("publishRelease removes nothing when the draft is published while it checks R2", async (t) => {
-  const { setup } = halfAttached(t);
+void test("publishRelease stops on unfinished uploads and on files derived from a broken pair", async (t) => {
+  const { setup, archive } = halfAttached(t, [
+    { ...DRAFT_ASSET, name: "SHA256SUMS", size: 3, digest: digestOf("old") },
+    { ...DRAFT_ASSET, name: "EULA.md", state: "open" },
+  ]);
   const { gh, calls } = fakeGh(setup.routes, { assetBytes: setup.assetBytes });
-  const fetch: typeof globalThis.fetch = (input, init) => {
-    setup.draft.draft = false;
-    return setup.input.fetch(input, init);
-  };
-  await assert.rejects(() => publishRelease({ ...setup.input, gh, fetch }), /no longer a draft/);
+  await assert.rejects(
+    () => publishRelease({ ...setup.input, gh }),
+    (err: Error) => [archive, "SHA256SUMS", "EULA.md"].every((name) => err.message.includes(name)),
+  );
   assert.equal(calls.filter(isWriteCall).length, 0);
+  assert.deepEqual(setup.r2Writes, []);
 });

@@ -110,7 +110,7 @@ export const TOP_LEVEL_FILES = ["install.sh", "install.ps1", "latest.json"] as c
  * (`region = "auto"`, `service = "s3"`).
  */
 export const signR2Request = (input: {
-  method: "GET" | "HEAD" | "PUT";
+  method: "GET" | "PUT";
   origin: URL;
   bucket: string;
   key: string;
@@ -389,62 +389,6 @@ export const prepareReleaseDir = async (input: {
   return await verifyPreparedReleaseDir({ root, dir, updaterPublicKey });
 };
 
-type R2Request = (
-  method: "GET" | "HEAD" | "PUT",
-  key: string,
-  body?: Uint8Array<ArrayBuffer>,
-  extraHeaders?: Record<string, string>,
-) => Promise<Response>;
-
-/** Signed requests to one bucket; redirects are errors. */
-const r2Requester = (
-  r2: R2Config,
-  doFetch: typeof globalThis.fetch = globalThis.fetch,
-  clock: () => Date = () => new Date(),
-): R2Request => {
-  const origin = r2Origin(r2);
-  return async (method, key, body, extraHeaders) => {
-    const req = signR2Request({
-      method,
-      origin,
-      bucket: r2.bucket,
-      key,
-      accessKeyId: r2.accessKeyId,
-      secretAccessKey: r2.secretAccessKey,
-      payloadSha256: body ? sha256Hex(body) : EMPTY_SHA256,
-      ...(extraHeaders ? { extraHeaders } : {}),
-      now: clock(),
-    });
-    return await doFetch(req.url, {
-      method,
-      headers: req.headers,
-      ...(body ? { body } : {}),
-      redirect: "error",
-    });
-  };
-};
-
-/**
- * The `v<version>/` objects already in R2. Any at all means publishing to R2
- * has begun for this version, so its bytes are fixed.
- */
-export const r2VersionObjects = async (input: {
-  version: string;
-  r2: R2Config;
-  fetch?: typeof globalThis.fetch;
-}): Promise<string[]> => {
-  const request = r2Requester(input.r2, input.fetch);
-  const present: string[] = [];
-  for (const name of releaseFiles(input.version)) {
-    const key = `v${input.version}/${name}`;
-    const res = await request("HEAD", key);
-    if (res.status === 404) continue;
-    if (!res.ok) throw new Error(`R2 HEAD ${key} failed with HTTP ${res.status}`);
-    present.push(key);
-  }
-  return present;
-};
-
 /**
  * Uploads a prepared release directory (`<dir>`) to Cloudflare R2:
  * 1. Reads the live `latest.json`. This exact file means the release is
@@ -474,10 +418,36 @@ export const publishReleaseToR2 = async (input: {
   if (semver.valid(input.version) === null) {
     throw new Error(`release version is not valid semver: ${input.version}`);
   }
+  const doFetch = input.fetch ?? globalThis.fetch;
+  const clock = input.now ?? (() => new Date());
+  const origin = r2Origin(input.r2);
   const tag = `v${input.version}`;
   const ours = sha256Hex(new Uint8Array(await readFile(join(input.dir, "latest.json"))));
 
-  const request = r2Requester(input.r2, input.fetch, input.now);
+  const request = async (
+    method: "GET" | "PUT",
+    key: string,
+    body?: Uint8Array<ArrayBuffer>,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Response> => {
+    const req = signR2Request({
+      method,
+      origin,
+      bucket: input.r2.bucket,
+      key,
+      accessKeyId: input.r2.accessKeyId,
+      secretAccessKey: input.r2.secretAccessKey,
+      payloadSha256: body ? sha256Hex(body) : EMPTY_SHA256,
+      ...(extraHeaders ? { extraHeaders } : {}),
+      now: clock(),
+    });
+    return await doFetch(req.url, {
+      method,
+      headers: req.headers,
+      ...(body ? { body } : {}),
+      redirect: "error",
+    });
+  };
 
   /** The live latest.json: absent, older (with its ETag), or exactly ours. */
   const readLive = async (): Promise<

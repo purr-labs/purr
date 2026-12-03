@@ -20,18 +20,13 @@ import {
   checkDraft,
   downloadFromDraft,
   publishDraft,
+  checkDraftPairs,
   resolveRelease,
-  settleDraftPairs,
   trustedUpdaterPubkey,
   type Gh,
   type ReleaseIdentity,
 } from "./releaseGitHub.ts";
-import {
-  prepareReleaseDir,
-  publishReleaseToR2,
-  r2VersionObjects,
-  type R2Config,
-} from "./releasePublish.ts";
+import { prepareReleaseDir, publishReleaseToR2, type R2Config } from "./releasePublish.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -95,12 +90,12 @@ const platformPairs = (version: string): Array<readonly [string, string]> =>
 
 const platformFiles = (version: string): string[] => platformPairs(version).flat();
 
-/** Release files built from the platform files, so rebuilt with them. */
+/** Release files built from the platform files. */
 const DERIVED_FILES = ["SHA256SUMS", "SHA256SUMS.sig", "latest.json"];
 
 /**
- * Finishes `release` from a checkout of its commit: settles a draft left half
- * attached (`settleDraftPairs`), takes the draft's copies of the platform
+ * Finishes `release` from a checkout of its commit: stops on a draft left
+ * half attached (`checkDraftPairs`), takes the draft's copies of the platform
  * files over this run's builds, verifies and prepares the
  * release, attaches what the draft lacks, uploads to R2 (latest.json last)
  * and publishes the draft. The draft is re-read before each of those steps.
@@ -130,13 +125,10 @@ export const publishRelease = async (input: {
   }
 
   await mkdir(dir, { recursive: true });
-  const removed = await settleDraftPairs(gh, repo, release, {
+  await checkDraftPairs(gh, repo, release, {
     pairs: platformPairs(version),
     derived: DERIVED_FILES,
-    inR2: () =>
-      r2VersionObjects({ version, r2: input.r2, ...(input.fetch ? { fetch: input.fetch } : {}) }),
   });
-  if (removed.length > 0) log(`removed half-attached files from the draft: ${removed.join(", ")}`);
   const fromDraft = await downloadFromDraft(gh, repo, release, dir, platformFiles(version));
   log(`took ${fromDraft.length} platform files from the draft`);
   const trusted = await trustedUpdaterPubkey(gh, repo);
