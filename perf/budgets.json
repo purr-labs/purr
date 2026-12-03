@@ -56,9 +56,10 @@
     "gateDriftPx": 0.5
   },
   "hold-next": {
-    "maxFrameMs": 50,
-    "p95FrameMs": 33,
-    "longFrames": 0
+    "maxGapFrames": 3,
+    "droppedFrames": 6,
+    "longFrames": 0,
+    "taskMsPerPress": 23
   },
   "memory-tabs": {
     "heapAfterCloseMB": 18.6

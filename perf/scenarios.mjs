@@ -378,28 +378,51 @@ export const SCENARIOS = [
     // Holding n (review navigation) across a folder: every press after the
     // first is an auto-repeat, dropped while a step runs, so steps never
     // stack; it must still cross files, or the frames measured nothing.
+    //
+    // Frame intervals come in whole vsync steps (16.7 ms), so the frame
+    // guards count in frames: `droppedFrames` is the gaps of two frames or
+    // more among the 70, `maxGapFrames` the longest gap. A percentile or a
+    // millisecond maximum of them sits on a step edge (33.3 vs 33, 50.1 vs
+    // 50) and flips with Chrome's scheduling.
+    // `taskMsPerPress` is the renderer main thread's CPU time (CDP
+    // `TaskDuration` in thread ticks) across the presses and the settle after
+    // them, per press: it moves with our work in small amounts, not whole
+    // frames. Both read the same, unchanged press loop.
     name: "hold-next",
     hash: hashFor({ file: `${APP_DIR}/mod-00.ts`, dir: APP_DIR }),
-    body: String.raw`
-      await until(() => pane());
-      // The context is a persisted preference an earlier scenario may have
-      // left at Full: pin the default, so this measures navigation itself.
-      await setContext("3 lines");
-      await until(() => rows() > 0);
-      await wait(800);
-      const fileOf = () => new URLSearchParams(location.hash.slice(1)).get("file");
-      const files = new Set([fileOf()]);
-      const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
-      const intervals = []; let prev = await frame();
-      for (let i = 0; i < 40; i++) {
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, repeat: i % 4 !== 0 }));
-        const now = await frame(); intervals.push(now - prev); prev = now;
-        files.add(fileOf());
-      }
-      for (let i = 0; i < 30; i++) { const now = await frame(); intervals.push(now - prev); prev = now; files.add(fileOf()); }
-      po.disconnect();
-      if (files.size < 3) throw new Error("n did not cross files: " + [...files].join(", "));
-      return { maxFrameMs: Math.max(0, ...intervals), p95FrameMs: pct(intervals, 0.95), longFrames: loaf.filter((f) => f.duration > 50).length };`,
+    run: async ({ send, evaluate }) => {
+      await evaluate(`(async () => { ${HELPERS}
+        await until(() => pane());
+        // The context is a persisted preference an earlier scenario may have
+        // left at Full: pin the default, so this measures navigation itself.
+        await setContext("3 lines");
+        await until(() => rows() > 0);
+        await wait(800);
+      })()`);
+      await send("Performance.enable", { timeDomain: "threadTicks" });
+      const taskSeconds = async () =>
+        (await send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value;
+      const presses = 40;
+      const before = await taskSeconds();
+      const frames = await evaluate(String.raw`(async () => { ${HELPERS}
+        const fileOf = () => new URLSearchParams(location.hash.slice(1)).get("file");
+        const files = new Set([fileOf()]);
+        const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
+        const intervals = []; let prev = await frame();
+        for (let i = 0; i < ${presses}; i++) {
+          document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, repeat: i % 4 !== 0 }));
+          const now = await frame(); intervals.push(now - prev); prev = now;
+          files.add(fileOf());
+        }
+        for (let i = 0; i < 30; i++) { const now = await frame(); intervals.push(now - prev); prev = now; files.add(fileOf()); }
+        po.disconnect();
+        if (files.size < 3) throw new Error("n did not cross files: " + [...files].join(", "));
+        const inFrames = (ms) => Math.round(ms / (1000 / 60));
+        return { maxGapFrames: Math.max(0, ...intervals.map(inFrames)), droppedFrames: intervals.filter((ms) => inFrames(ms) >= 2).length, longFrames: loaf.filter((f) => f.duration > 50).length };
+      })()`);
+      const after = await taskSeconds();
+      return { ...frames, taskMsPerPress: ((after - before) * 1000) / presses };
+    },
   },
   {
     name: "memory-tabs",
