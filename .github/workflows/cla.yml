@@ -21,7 +21,7 @@
 # The job never checks out or runs the pull request's code: it reads only the
 # event payload and the pull request's comments, and the email carries only
 # values GitHub controls (account, numbers, links), never pull request text.
-name: CLA
+name: Check CLA
 
 on:
   pull_request_target:

@@ -23,7 +23,7 @@ void test("parsePrNumbers takes numbers separated by spaces or commas, and nothi
   assert.throws(() => parsePrNumbers(many), /at most 20/);
 });
 
-void test("the hotfix runs only in the Hotfix workflow on main", () => {
+void test('the hotfix runs only in the "Backport hotfix" workflow on main', () => {
   const ci = {
     GITHUB_ACTIONS: "true",
     GITHUB_REPOSITORY: REPO,
@@ -35,7 +35,10 @@ void test("the hotfix runs only in the Hotfix workflow on main", () => {
     { ...ci, GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/hotfix.yml@refs/heads/topic` },
     { ...ci, GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/ci.yml@refs/heads/main` },
   ]) {
-    assert.throws(() => requireHotfixWorkflow(env), /only by the Hotfix workflow on main/);
+    assert.throws(
+      () => requireHotfixWorkflow(env),
+      /only by the 'Backport hotfix' workflow on main/,
+    );
   }
 });
 
@@ -130,7 +133,7 @@ void test("hotfix makes release/vX.Y from the latest release and picks in merge 
     calls.some(
       (c) => c.join(" ") === `workflow run release-please.yml --repo ${REPO} --ref release/v0.3`,
     ),
-    "starts the Release workflow on the line",
+    'starts the "Release app" workflow on the line',
   );
 });
 
@@ -432,7 +435,7 @@ void test("a failed Release dispatch still posts the conflict comment, and the e
       assert.match(err.message, /it has a comment with the manual path/);
       assert.match(
         err.message,
-        /starting the Release workflow on release\/v0\.3 failed .*HTTP 500 dispatch/,
+        /starting the "Release app" workflow on release\/v0\.3 failed .*HTTP 500 dispatch/,
       );
       return true;
     },

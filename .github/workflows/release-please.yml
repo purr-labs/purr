@@ -24,7 +24,7 @@
 # the draft instead of their own builds.
 #
 # Hotfixes: the same happens on a release line release/vX.Y (made by the
-# Hotfix workflow, .github/workflows/hotfix.yml), where release-please keeps
+# "Backport hotfix" workflow, .github/workflows/hotfix.yml), where release-please keeps
 # one patch release pull request open (release-please-config.hotfix.json
 # bumps only the patch version). Main bumps at least the minor version
 # (release-please-config.json), so it never takes a hotfix's version.
@@ -32,13 +32,13 @@
 # GITHUB_TOKEN opens and updates the release pull request, and pull request
 # events from GITHUB_TOKEN start no workflows, so the checks job dispatches
 # CI and Licenses on the release branch; their checks attach to its head commit.
-name: Release
+name: Release app
 
 on:
   push:
     branches: [main, "release/v*"]
   # Finish an unfinished release without pushing (e.g. from the mobile app);
-  # the Hotfix workflow also starts it on a release line it pushed.
+  # the "Backport hotfix" workflow also starts it on a release line it pushed.
   workflow_dispatch:
 
 permissions:

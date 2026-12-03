@@ -1,8 +1,8 @@
-# Dependency chores for the desktop app, run by hand (Actions >
-# Dependencies > Run workflow): a PR when a newer Bun is out, and a RustSec
+# Dependency chores for the desktop app, run by hand (Actions > Update
+# dependencies > Run workflow): a PR when a newer Bun is out, and a RustSec
 # audit of desktop/Cargo.lock. No schedule: nothing in this repo runs CI on
 # a timer.
-name: Dependencies
+name: Update dependencies
 
 on:
   workflow_dispatch:

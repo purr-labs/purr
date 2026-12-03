@@ -2,8 +2,8 @@
 # assembles the third-party notices and fails on a JavaScript or Rust license
 # purr does not accept (see CONTRIBUTING.md). CI is set on runners, so a
 # missing cargo-about fails here instead of being skipped as in local builds.
-# Runs on every pull request, and by hand (Actions > Licenses > Run workflow).
-name: Licenses
+# Runs on every pull request, and by hand (Actions > Check licenses > Run workflow).
+name: Check licenses
 
 on:
   pull_request:
