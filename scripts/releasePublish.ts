@@ -476,7 +476,11 @@ export const publishReleaseToR2 = async (input: {
         `R2's latest.json is v${live}; refusing to replace it with ${tag} (another build of the same version, or a downgrade)`,
       );
     }
-    const etag = res.headers.get("etag");
+    // Cloudflare compresses the response (fetch asks for gzip/br) and then
+    // marks the ETag weak, W/"<md5>". If-Match compares strongly, so a weak
+    // tag never matches and the swap would always fail with 412. The quoted
+    // value is still the stored object's ETag; send it without the W/.
+    const etag = res.headers.get("etag")?.replace(/^W\//, "");
     if (!etag) throw new Error("R2 returned latest.json without an ETag; cannot swap it safely");
     return { state: "older", etag };
   };
