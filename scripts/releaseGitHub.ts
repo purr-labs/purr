@@ -94,7 +94,7 @@ const assetsOf = (release: Record<string, unknown>): DraftAsset[] =>
 /**
  * The versions of the published releases in `releases`, newest first: those
  * that are not a draft and not a prerelease. The one rule for "the latest
- * release", used by resolve, the trusted updater key and the Hotfix workflow.
+ * release", used by resolve, the trusted updater key and the "Backport hotfix" workflow.
  * Throws when a published release's tag is not vX.Y.Z: its version cannot be
  * told, so neither can the latest release.
  */

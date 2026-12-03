@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Local desktop release builds for Purr, for testing packaging and the
-// updater. Releases are published only by the Release workflow
+// updater. Releases are published only by the "Release app" workflow
 // (scripts/releaseWorkflow.ts, docs/releasing.md).
 //
 // Subcommands:

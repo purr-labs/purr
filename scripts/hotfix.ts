@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// The Hotfix workflow's step (.github/workflows/hotfix.yml): releases fixes
+// The "Backport hotfix" workflow's step (.github/workflows/hotfix.yml): releases fixes
 // already merged into main as a patch of the latest published release,
 // without releasing the rest of main (docs/releasing.md, "Hotfix").
 //
@@ -15,7 +15,7 @@
 // nothing from that pull request or later ones, and then the pull request gets
 // a comment naming the conflict, the pull requests still to run and the manual
 // path. release-please then keeps the branch's patch release pull request up
-// to date; merging it releases through the Release workflow like any release.
+// to date; merging it releases through the "Release app" workflow like any release.
 
 import { appendFile } from "node:fs/promises";
 
@@ -124,7 +124,7 @@ const mainOrder = async (git: Git, prs: readonly HotfixPr[]): Promise<HotfixPr[]
   for (const pr of prs) {
     if (!position.has(pr.sha)) {
       throw new Error(
-        `#${pr.number}'s commit ${pr.sha} is not in this checkout's main; run the Hotfix workflow again`,
+        `#${pr.number}'s commit ${pr.sha} is not in this checkout's main; run the "Backport hotfix" workflow again`,
       );
     }
   }
@@ -193,7 +193,7 @@ const conflictComment = (input: {
   runUrl: string;
 }): string =>
   [
-    `The Hotfix workflow could not apply this pull request to \`${input.branch}\` (the patch release after ${input.tag}).`,
+    `The "Backport hotfix" workflow could not apply this pull request to \`${input.branch}\` (the patch release after ${input.tag}).`,
     "",
     `Cherry-picking ${input.pr.sha} conflicts in:`,
     "",
@@ -285,10 +285,10 @@ export const hotfix = async (input: {
   try {
     // Pushes by the workflow token start no workflows, so start it here.
     await gh(["workflow", "run", "release-please.yml", "--repo", repo, "--ref", branch]);
-    log(`started the Release workflow on ${branch}`);
+    log(`started the "Release app" workflow on ${branch}`);
   } catch (err) {
     failures.push(
-      `starting the Release workflow on ${branch} failed (run it by hand): ${errorText(err)}`,
+      `starting the "Release app" workflow on ${branch} failed (run it by hand): ${errorText(err)}`,
     );
     causes.push(err);
   }
@@ -321,7 +321,7 @@ export const hotfix = async (input: {
   return { branch, picked, skipped };
 };
 
-/** The repository, or throws unless this is the Hotfix workflow running on main. */
+/** The repository, or throws unless this is the "Backport hotfix" workflow running on main. */
 export const requireHotfixWorkflow = (env: NodeJS.ProcessEnv): string => {
   const repo = env.GITHUB_REPOSITORY ?? "";
   if (
@@ -329,7 +329,9 @@ export const requireHotfixWorkflow = (env: NodeJS.ProcessEnv): string => {
     repo === "" ||
     env.GITHUB_WORKFLOW_REF !== `${repo}/.github/workflows/hotfix.yml@refs/heads/main`
   ) {
-    throw new Error("hotfixes are made only by the Hotfix workflow on main (docs/releasing.md)");
+    throw new Error(
+      "hotfixes are made only by the 'Backport hotfix' workflow on main (docs/releasing.md)",
+    );
   }
   return repo;
 };

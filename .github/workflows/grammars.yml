@@ -2,7 +2,7 @@
 # in an offline Docker container. Pull requests and pushes to main touching
 # grammars/**, this workflow, package.json, or bun.lock, and manual
 # workflow_dispatch runs execute build + verify + reproducibility checks.
-name: grammars
+name: Build grammars
 
 on:
   push:
@@ -37,11 +37,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
 
