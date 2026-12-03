@@ -116,7 +116,7 @@ the native shell, 3.9 MB the server bundle and the built UI.
 
 ## GitHub Actions
 
-Workflows name each action by its exact version tag (`actions/checkout@v7.0.1`)
+Workflows name each action by its major version only (`actions/checkout@v7`)
 and `.github/workflows/actions.lock` locks every one of them, including the
 actions those actions call, to a commit. GitHub runs the locked commit and
 rejects a run whose action isn't in the lockfile; the lockfile also satisfies
@@ -127,19 +127,25 @@ The lockfile is generated, never edited by hand:
 
 ```bash
 gh extension install github/gh-actions-lock   # once
-gh actions-lock            # after adding or changing a `uses:`; commit actions.lock
-gh actions-lock --verify   # check the lockfile matches, without writing
+gh actions-lock --no-narrow           # after adding or changing a `uses:`; commit actions.lock
+gh actions-lock --relock --no-narrow  # move every action to the latest release of its major
+gh actions-lock --verify              # check the lockfile matches, without writing
 ```
+
+Always pass `--no-narrow`: without it the tool rewrites a new `@v7` to the
+newest full tag (`@v7.0.1`). A major ref stays on its locked commit until
+the lockfile is relocked, so newer minor and patch releases arrive only with
+`--relock`.
 
 Same-repo actions are called as `$/.github/actions/…` rather than
 `./.github/actions/…`: the `$/` form runs the action from the workflow's own
 commit, and the lockfile covers the actions it calls.
 
-Dependabot (`.github/dependabot.yml`) opens one pull request a month that
-bumps every action, a week after each release, and regenerates the matching
-lockfile entries. If its checks fail with "lockfile missing pin" (an action
-bumped only inside `.github/actions/setup`), run `gh actions-lock` on its
-branch and push.
+Dependabot (`.github/dependabot.yml`) opens one pull request a month when an
+action has a new major version (`@v7` to `@v8`), a week after its release,
+and regenerates the matching lockfile entries. If its checks fail with
+"lockfile missing pin" (an action bumped only inside `.github/actions/setup`),
+run `gh actions-lock --no-narrow` on its branch and push.
 
 ## Cutting a release
 

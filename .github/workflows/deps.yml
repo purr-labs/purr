@@ -22,9 +22,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
 
-      - uses: oven-sh/setup-bun@v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
 
@@ -78,10 +78,10 @@ jobs:
     name: cargo audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2.88.1
+      - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
       # Fails on vulnerabilities AND on any new warning (unmaintained, unsound,

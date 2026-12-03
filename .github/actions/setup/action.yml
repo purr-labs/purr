@@ -11,11 +11,11 @@ description: Install Bun and dependencies, and generate styled-system.
 runs:
   using: composite
   steps:
-    - uses: oven-sh/setup-bun@v2.2.0 # zizmor: ignore[unpinned-uses] locked via the caller
+    - uses: oven-sh/setup-bun@v2 # zizmor: ignore[unpinned-uses] locked via the caller
       with:
         bun-version-file: package.json
 
-    - uses: actions/cache@v6.1.0 # zizmor: ignore[unpinned-uses] locked via the caller
+    - uses: actions/cache@v6 # zizmor: ignore[unpinned-uses] locked via the caller
       with:
         path: ~/.bun/install/cache
         key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}

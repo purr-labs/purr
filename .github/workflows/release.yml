@@ -72,7 +72,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
@@ -94,7 +94,7 @@ jobs:
             ]')"
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
 
-      - uses: oven-sh/setup-bun@v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
 
@@ -104,7 +104,7 @@ jobs:
 
       - run: bun grammars/verify.ts grammars/dist
 
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@v7
         with:
           name: grammars-dist
           path: grammars/dist
@@ -127,19 +127,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
 
       - run: rustup target add "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2.9.2
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop -> target
           key: ${{ matrix.target }}
@@ -155,7 +155,7 @@ jobs:
 
       - run: bun run codegen
 
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@v8
         with:
           name: grammars-dist
           path: grammars/dist
@@ -184,7 +184,7 @@ jobs:
 
       # The third-party notices list the Rust crates through cargo-about, which a
       # release build requires (PURR_RELEASE, below).
-      - uses: taiki-e/install-action@v2.88.1
+      - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about@0.9.3
 
@@ -205,7 +205,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: bun scripts/package-desktop-release.ts --target "$TARGET" --profile dist --out dist/release
 
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@v7
         with:
           name: purr-${{ matrix.target }}
           path: dist/release/*

@@ -69,7 +69,7 @@ jobs:
       pr: ${{ steps.release.outputs.pr }}
     steps:
       - id: release
-        uses: googleapis/release-please-action@v5.0.0
+        uses: googleapis/release-please-action@v5
         with:
           target-branch: ${{ github.ref_name }}
           config-file: ${{ github.ref_name == 'main' && 'release-please-config.json' || 'release-please-config.hotfix.json' }}
@@ -114,10 +114,10 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
       built: ${{ steps.resolve.outputs.built }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           # No cache: a release workflow must not restore files a pull request could have saved.
           no-cache: true
@@ -155,12 +155,12 @@ jobs:
       # The previous release's pull request, for the trusted updater key.
       pull-requests: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           # No cache: a release workflow must not restore files a pull request could have saved.
           no-cache: true
@@ -170,7 +170,7 @@ jobs:
 
       - name: Take the files this run built
         if: needs.build.result == 'success'
-        uses: actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@v8
         with:
           pattern: purr-*
           merge-multiple: true

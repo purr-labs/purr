@@ -44,13 +44,13 @@ jobs:
       # token starts no workflows).
       actions: write
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           # Every branch and tag: the release tag and an existing release line.
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           # No cache: a release workflow must not restore files a pull request could have saved.
           no-cache: true

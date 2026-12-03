@@ -1,11 +1,14 @@
-# Keeps the GitHub Actions the workflows use up to date: once a month, one
-# pull request for all of them. Dependabot also regenerates the matching
-# entries in .github/workflows/actions.lock. If that PR's checks fail with
-# "lockfile missing pin" (an action bumped only inside the shared setup
-# action), check out its branch, run `gh actions-lock` and push.
+# Moves the GitHub Actions the workflows use to new major versions: the
+# workflows name majors only (`@v7`), so a PR here means `@v7` to `@v8`.
+# Once a month, one pull request for all of them; Dependabot also regenerates
+# the matching entries in .github/workflows/actions.lock. If that PR's checks
+# fail with "lockfile missing pin" (an action bumped only inside the shared
+# setup action), check out its branch, run `gh actions-lock --no-narrow` and
+# push. Newer releases within a major arrive with
+# `gh actions-lock --relock --no-narrow` (docs/development.md).
 #
-# The one thing in this repo on a timer: without it, actions locked to a
-# version never move. Everything else (Bun, cargo audit) is run by hand from
+# The one thing in this repo on a timer: without it, nothing would notice a
+# new major. Everything else (Bun, cargo audit) is run by hand from
 # the "Update dependencies" workflow.
 version: 2
 updates:
