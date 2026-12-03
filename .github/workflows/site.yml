@@ -1,8 +1,16 @@
 # Deploys the static marketing site (`site/`) to Cloudflare Workers Assets
-# using `site/wrangler.jsonc`. Triggered manually only (`workflow_dispatch`).
+# using `site/wrangler.jsonc`. Runs on every merge to main that touches the
+# site, the shared constants its Worker imports (`site/inject.ts`), or this
+# file; and by hand (Run workflow), where `dry_run` only validates the bundle.
 name: Deploy site
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "packages/constants/**"
+      - ".github/workflows/site.yml"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -36,6 +44,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # Empty on push, which has no inputs: a real deploy.
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
