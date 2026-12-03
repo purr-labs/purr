@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import semver from "semver";
+import { isReleaseVersion } from "../packages/constants/src/index.ts";
 
 import { UPDATER_PLATFORMS } from "./latestJson.ts";
 import { verifyUpdaterSignature } from "./updaterSignature.ts";
@@ -301,8 +302,8 @@ export const verifyPreparedReleaseDir = async (input: {
 }): Promise<{ version: string; files: string[] }> => {
   const { root, dir } = input;
   const version = await readPackageVersion(root);
-  if (semver.valid(version) === null) {
-    throw new Error(`package.json version is not valid semver: ${version}`);
+  if (!isReleaseVersion(version)) {
+    throw new Error(`package.json version is not a release version (X.Y.Z): ${version}`);
   }
   const allowedSignersLine = await verifyInstallScriptsAllowedSigners(root);
   const files = releaseFiles(version);
@@ -419,8 +420,8 @@ export const publishReleaseToR2 = async (input: {
   fetch?: typeof globalThis.fetch;
   onUpload?: (key: string, bytes: number) => void;
 }): Promise<{ uploadedKeys: string[] }> => {
-  if (semver.valid(input.version) === null) {
-    throw new Error(`release version is not valid semver: ${input.version}`);
+  if (!isReleaseVersion(input.version)) {
+    throw new Error(`not a release version (X.Y.Z): ${input.version}`);
   }
   const doFetch = input.fetch ?? globalThis.fetch;
   const clock = input.now ?? (() => new Date());
@@ -467,8 +468,8 @@ export const publishReleaseToR2 = async (input: {
     const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
     const live =
       typeof body === "object" && body !== null && "version" in body ? body.version : null;
-    if (typeof live !== "string" || semver.valid(live) === null) {
-      throw new Error("existing latest.json in R2 has an unreadable or non-semver version");
+    if (typeof live !== "string" || !isReleaseVersion(live)) {
+      throw new Error("existing latest.json in R2 has an unreadable or non-release version");
     }
     if (!semver.gt(input.version, live)) {
       throw new Error(

@@ -202,6 +202,35 @@ void test("verifyPreparedReleaseDir catches tampered files and Cargo.toml versio
   await assert.rejects(prepare, /does not match desktop\/Cargo\.toml/);
 });
 
+void test("prepareReleaseDir and verifyPreparedReleaseDir refuse a package.json version that is not X.Y.Z", async (t) => {
+  for (const version of ["0.9.0-rc.1", "0.9.0+build", "v0.9.0", "09.0.0"]) {
+    const { root, dir, privateKey } = releaseFixture(t);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "purr", version }));
+    for (const makeName of Object.values(UPDATER_PLATFORMS)) {
+      writeFileSync(join(dir, makeName(version)), SIGNED_PAYLOAD);
+      writeFileSync(join(dir, `${makeName(version)}.sig`), SIGNED_PAYLOAD_SIG);
+    }
+    const error = /package\.json version is not a release version \(X\.Y\.Z\)/;
+    await assert.rejects(
+      () =>
+        prepareReleaseDir({
+          root,
+          dir,
+          sshPrivateKey: privateKey,
+          updaterPublicKey: TEST_UPDATER_PUBKEY,
+          pubDate: PUB_DATE,
+        }),
+      error,
+      version,
+    );
+    await assert.rejects(
+      () => verifyPreparedReleaseDir({ root, dir, updaterPublicKey: TEST_UPDATER_PUBKEY }),
+      error,
+      version,
+    );
+  }
+});
+
 // --- R2 ----------------------------------------------------------------------
 
 interface StoredObject {
@@ -329,6 +358,23 @@ void test("publishReleaseToR2 refuses a downgrade or another build of the live v
     );
     assert.deepEqual(r2.writes, []);
   }
+});
+
+void test("publishReleaseToR2 refuses a prerelease, to publish or as the live version, writing nothing", async (t) => {
+  const r2 = fakeR2();
+  await assert.rejects(
+    () => publishReleaseToR2({ ...r2Release(t, "0.9.0-rc.1"), r2: TEST_R2, fetch: r2.fetch }),
+    /not a release version \(X\.Y\.Z\): 0\.9\.0-rc\.1/,
+  );
+  assert.deepEqual(r2.writes, []);
+  // An older prerelease live is not one purr published, so it is not replaced either.
+  const live = fakeR2();
+  live.put("latest.json", '{"version":"0.8.0-rc.1"}');
+  await assert.rejects(
+    () => publishReleaseToR2({ ...r2Release(t, "0.9.0"), r2: TEST_R2, fetch: live.fetch }),
+    /existing latest\.json in R2 has an unreadable or non-release version/,
+  );
+  assert.deepEqual(live.writes, []);
 });
 
 void test("publishReleaseToR2 resumes: a finished release writes nothing, a partial one completes, a different build is refused", async (t) => {
