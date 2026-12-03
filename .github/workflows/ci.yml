@@ -1,0 +1,96 @@
+# The quality gates every pull request and every push to main must pass:
+# formatting, lint, typecheck, and the server and web test suites, as
+# parallel jobs. Of this workflow, `ci` is the check to require: it passes
+# only when all of them do. The license gate is a separate workflow
+# (licenses.yml), so its `licenses` check must be required as well. The
+# diff-rendering performance gate (`bun run perf:check`) is not
+# run here: it measures painted frames and is sensitive to machine load, so
+# shared runners would make it flaky. Run it locally before merging.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: format, lint & typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bun run fmt:check
+      - run: bun run lint
+      - run: bun run typecheck
+
+  server-tests:
+    name: server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Some tests read history.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      # The server serves the built web app, and highlights with the grammars.
+      - run: bun run build:web
+      - run: bun run build:grammars
+      # Some tests commit in fixture repositories with the global identity, as a
+      # contributor's machine has one. Config rather than GIT_AUTHOR_* variables:
+      # those would override the identities other tests set per repository.
+      - run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+      - run: bun run test -- --server
+
+  web-tests:
+    name: web tests (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # On a 2-vCPU runner the whole web suite takes about 15 minutes, past
+        # the test runner's 10-minute deadline; four shards (Vitest splits the
+        # files between them) take about 4 minutes each.
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bun run test -- --web --shard=${{ matrix.shard }}/4
+
+  ci:
+    name: ci
+    if: always()
+    needs: [checks, server-tests, web-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

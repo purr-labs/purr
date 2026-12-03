@@ -1,0 +1,24 @@
+# The setup every CI job shares: Bun at the version package.json names, its
+# install cache, the dependencies, and Panda's generated styled-system (the
+# web code imports it, so typecheck, lint and both suites need it).
+name: Set up purr
+description: Install Bun and dependencies, and generate styled-system.
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: package.json
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-${{ runner.os }}-
+
+    # --ignore-scripts: `prepare` would also arm the local git hooks, so
+    # codegen runs as a step of its own (and the web build only where needed).
+    - run: bun install --frozen-lockfile --ignore-scripts
+      shell: bash
+    - run: bun run codegen
+      shell: bash

@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PRELOAD, LIVE_PRELOAD, USAGE } from "../scripts/test.ts";
@@ -250,6 +257,64 @@ void test("--web flag runs only web suite", (t) => {
 
   assert.equal(res.status, 0, `web run failed: ${res.stderr}`);
   assert.ok(res.stdout.includes("DUMMY_WEB_RAN"), `should execute test:web script: ${res.stdout}`);
+});
+
+void test("--web --shard=i/n passes the shard to the web suite", (t) => {
+  const dir = tmpDir(t, "purr-dummy-web-shard-");
+  const pkg = { name: "dummy-web", scripts: { "test:web": "echo DUMMY_WEB_RAN" } };
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+  const res = spawnSync(
+    process.execPath,
+    [join(process.cwd(), "scripts/test.ts"), "--web", "--shard=2/4"],
+    { cwd: dir, encoding: "utf8" },
+  );
+  assert.equal(res.status, 0, `web shard run failed: ${res.stderr}`);
+  assert.ok(res.stdout.includes("DUMMY_WEB_RAN --shard=2/4"), `shard not passed: ${res.stdout}`);
+});
+
+void test("a shard outside --web, malformed, out of range or repeated is a usage error", () => {
+  for (const args of [
+    ["--shard=1/2"],
+    ["--server", "--shard=1/2"],
+    ["--web", "--shard=0/2"],
+    ["--web", "--shard=3/2"],
+    ["--web", "--shard=a/b"],
+    ["--web", "--shard=1/2", "--shard=2/2"],
+  ]) {
+    const res = spawnSync(process.execPath, ["scripts/test.ts", ...args], { encoding: "utf8" });
+    assert.equal(res.status, 2, `${args.join(" ")} should exit with code 2`);
+    assert.equal(res.stderr, USAGE, `${args.join(" ")}: stderr should be the usage message`);
+  }
+});
+
+void test("--server runs the whole server suite and skips the web suite", (t) => {
+  const dir = tmpDir(t, "purr-server-only-");
+  const marker = join(dir, "web-suite-invoked.marker");
+  mkdirSync(join(dir, "test"));
+  mkdirSync(join(dir, "usage-endpoint", "test"), { recursive: true });
+  // The preload is cwd-relative: link the real helpers in.
+  symlinkSync(join(process.cwd(), "test", "helpers"), join(dir, "test", "helpers"), "dir");
+  writeFileSync(
+    join(dir, "test", "a.test.ts"),
+    `import { test } from "node:test";
+     void test("server fixture", () => { console.log("SERVER_FIXTURE_PASSED"); });\n`,
+  );
+  writeFileSync(
+    join(dir, "usage-endpoint", "test", "b.test.ts"),
+    `import { test } from "node:test";
+     void test("endpoint fixture", () => { console.log("ENDPOINT_FIXTURE_PASSED"); });\n`,
+  );
+  const pkg = { name: "server-only", scripts: { "test:web": `touch "${marker}"` } };
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+  const res = spawnSync(process.execPath, [join(process.cwd(), "scripts/test.ts"), "--server"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0, `server run failed: ${res.stderr}`);
+  const out = `${res.stdout}\n${res.stderr}`;
+  assert.ok(out.includes("SERVER_FIXTURE_PASSED"), `server fixture should run: ${out}`);
+  assert.ok(out.includes("ENDPOINT_FIXTURE_PASSED"), `endpoint fixture should run: ${out}`);
+  assert.equal(existsSync(marker), false, "the web suite must not run");
 });
 
 void test("--live flag runs live tests on targeted live files", (t) => {
