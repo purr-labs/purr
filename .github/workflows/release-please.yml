@@ -138,6 +138,12 @@ jobs:
     with:
       release: true
       sha: ${{ needs.resolve.outputs.sha }}
+    # Pass the updater key by name: it exists only in the release environment
+    # (selected inside release.yml), and an environment secret the caller does
+    # not pass reads as empty there.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   publish:
     needs: [resolve, build]

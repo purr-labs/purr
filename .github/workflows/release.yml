@@ -49,6 +49,15 @@ on:
       macos:
         type: boolean
         default: true
+    # The updater key lives only in the release environment, but a called
+    # workflow sees an environment secret only when its caller passes it by
+    # name; otherwise it reads as empty with no error. release-please.yml
+    # passes these two.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
 
 permissions:
   contents: read
