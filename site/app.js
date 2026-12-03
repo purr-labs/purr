@@ -560,26 +560,4 @@
   });
 
   renderProof();
-
-  var brandVersion = document.getElementById("brand-version");
-  if (brandVersion && typeof fetch === "function") {
-    // Same origin: site/worker.js serves the release bucket's latest.json.
-    fetch("/latest.json", { cache: "no-cache" })
-      .then(function (res) {
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        return res.json();
-      })
-      .then(function (manifest) {
-        var ver = manifest && typeof manifest.version === "string" ? "v" + manifest.version : "";
-        if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(ver)) {
-          throw new Error("no version in latest.json");
-        }
-        brandVersion.textContent = ver;
-        brandVersion.hidden = false;
-      })
-      .catch(function (err) {
-        // The label stays hidden: the page carries no version of its own.
-        console.warn("purr: could not read the latest version:", err);
-      });
-  }
 })();

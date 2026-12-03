@@ -1,0 +1,9 @@
+{
+  // The site worker runs on Cloudflare Workers; Bun's types carry the same
+  // HTMLRewriter API, and its test runs on Bun, so both are checked here
+  // rather than in the root project (node types only).
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "types": ["bun"] },
+  "include": ["./worker.ts", "./inject.ts", "../test/siteWorker.test.ts"],
+  "exclude": []
+}

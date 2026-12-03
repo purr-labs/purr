@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "purr-site",
   "compatibility_date": "2026-11-21",
-  "main": "worker.js",
+  "main": "worker.ts",
   "routes": [
     {
       "pattern": "purr-labs.com",
@@ -12,7 +12,8 @@
   "assets": {
     "directory": ".",
     "binding": "ASSETS",
-    // Every other path is served as a static asset without running the worker.
-    "run_worker_first": ["/latest.json"],
+    // Every other path is served as a static asset without running the worker
+    // (site/worker.ts says what it does with these).
+    "run_worker_first": ["/latest.json", "/", "/llms-full.txt"],
   },
 }

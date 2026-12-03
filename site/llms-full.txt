@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-01
 Website: https://purr-labs.com/
-Current version: the `version` field of https://purr-labs.com/latest.json
+Version: the `version` field of https://purr-labs.com/latest.json
 Platforms: macOS (Apple silicon), Linux (x64), Windows (x64)
 Supported git hosts: GitHub
 Licensing: Official distributions are free to use (including at work) under the EULA (PURR-LABS LTD). Source code is source-available (not open source) under PolyForm Strict License 1.0.0.
