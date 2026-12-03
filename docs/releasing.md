@@ -364,11 +364,21 @@ commit>)`. Otherwise it is cherry-picked; if git finds the pick empty
   delete its draft release and its tag; then open a pull request against
   `release/vX.Y` that reverts the merged release pull request's commit
   (`git revert <its merge commit>`: that puts `.release-please-manifest.json`,
-  the version files and `CHANGELOG.md` back to the published version), with a
-  body line `Release-As: X.Y.(Z+1)`, the intended next patch. Squash-merge it
-  with that line kept in the commit message. release-please takes the newest
-  `Release-As:` line, so the patch release pull request it then opens has the
-  right version.
+  the version files and `CHANGELOG.md` back to the published version).
+  Squash-merge it with a conventional title and a `Release-As:` line for the
+  intended next patch in the squash message, for example:
+
+  ```text
+  chore: undo the refused 0.3.9 release
+
+  Release-As: 0.3.2
+  ```
+
+  Both are needed. release-please takes the newest `Release-As:` line, but
+  only from a commit whose title it can parse: git's default title
+  `Revert "chore(release/v0.3): release 0.3.9"` is not one, so its
+  `Release-As:` line is ignored and 0.3.9 is proposed again.
+
 - **A fix that conflicts.** If a fix does not apply to the release line, the
   run stops: the release line is pushed (made from the tag if it is new) with
   the fixes before it, that fix and later ones are not picked, and then its

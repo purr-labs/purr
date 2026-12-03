@@ -8,6 +8,7 @@ import {
   hotfix,
   loadPrs,
   parsePrNumbers,
+  pickMarkers,
   requireHotfixWorkflow,
   type Git,
 } from "../scripts/hotfix.ts";
@@ -419,4 +420,59 @@ void test("hotfix stops when a published release's tag is not vX.Y.Z", async (t)
     /published release 2 is tagged "0\.3\.1", not vX\.Y\.Z, so the latest release cannot be told/,
   );
   assert.ok(!calls.some((c) => c[0] === "workflow"));
+});
+
+/** Commits `message` (raw bytes allowed) on a line from v0.3.0 and pushes it as release/v0.3. */
+const lineWithMessage = (s: ReturnType<typeof setup>, message: string | Buffer): void => {
+  sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
+  writeFileSync(join(s.seed, "notes.md"), "notes\n");
+  sh(s.seed, "add", "notes.md");
+  const file = join(s.seed, "..", "message.txt");
+  writeFileSync(file, message);
+  sh(s.seed, "-c", "i18n.commitEncoding=UTF-8", "commit", "-q", "--cleanup=verbatim", "-F", file);
+  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
+  sh(s.work, "fetch", "-q", "origin");
+};
+
+void test("a marker quoted in prose in a commit's last paragraph is not a pick", async (t) => {
+  const s = setup(t);
+  lineWithMessage(
+    s,
+    `docs: deferred fixes\n\nThis fix was considered:\n(cherry picked from commit ${s.shas[13]})\nThe fix was deferred.\n`,
+  );
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
+  assert.deepEqual(result.picked, [13]);
+  assert.equal(sh(s.origin, "show", "release/v0.3:c.txt"), "c");
+});
+
+void test("a marker in a trailer block with Signed-off-by is a pick, whatever bytes the body has", async (t) => {
+  const s = setup(t);
+  lineWithMessage(
+    s,
+    Buffer.concat([
+      Buffer.from("fix: three, adapted (#13)\n\nBody with a stray byte: "),
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(
+        `\n\n(cherry picked from commit ${s.shas[13]})\nSigned-off-by: t <t@example.invalid>\n`,
+      ),
+    ]),
+  );
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
+  assert.deepEqual(result, { branch: "release/v0.3", picked: [], skipped: [13], empty: [] });
+});
+
+void test("pickMarkers reads markers only from a trailer block", () => {
+  const a = `(cherry picked from commit ${"a".repeat(40)})`;
+  const b = `(cherry picked from commit ${"b".repeat(40)})`;
+  assert.deepEqual(pickMarkers(`fix: x\n\n${a}\n`), [a]);
+  assert.deepEqual(pickMarkers(`fix: x\n\nbody\n\n${a}\nSigned-off-by: t <t@x>`), [a]);
+  assert.deepEqual(pickMarkers(`fix: x\n\nCo-authored-by: t\n  continued\n${a}\n${b}`), [a, b]);
+  // Prose in the last paragraph: not a trailer block.
+  assert.deepEqual(pickMarkers(`docs: x\n\nSee:\n${a}\nDeferred.`), []);
+  assert.deepEqual(pickMarkers(`docs: x\n\n${a} (quoted)\nSigned-off-by: t`), []);
+  // Not the last paragraph (git -x never writes this).
+  assert.deepEqual(pickMarkers(`fix: x\n\n${a}\n\nSigned-off-by: t`), []);
+  // A continuation line needs a trailer before it.
+  assert.deepEqual(pickMarkers(`fix: x\n\n  indented\n${a}`), []);
+  assert.deepEqual(pickMarkers(`fix: x\n\nNot a token!: v\n${a}`), []);
 });

@@ -148,26 +148,41 @@ const succeeds = async (git: Git, args: readonly string[]): Promise<boolean> => 
   }
 };
 
+/** A cherry-pick marker line, as `git cherry-pick -x` writes it. */
+const PICK_MARKER = /^\(cherry picked from commit [0-9a-f]{40}\)$/;
+/** A trailer line, `Token: value`, with git's token characters. */
+const TRAILER = /^[A-Za-z0-9-]+[ \t]*:/;
+
+/**
+ * The cherry-pick markers in `message`'s trailer block: its last paragraph,
+ * when every line of it is a trailer (`Token: value`, continued on indented
+ * lines) or a marker, as git writes them. A paragraph with any other line is
+ * prose, not a trailer block, so a marker quoted there does not count.
+ */
+export const pickMarkers = (message: string): string[] => {
+  const paragraphs = message.trimEnd().split(/\n[ \t]*\n/);
+  const lines = (paragraphs.at(-1) ?? "").split("\n");
+  let afterTrailer = false;
+  for (const line of lines) {
+    if (TRAILER.test(line)) afterTrailer = true;
+    else if (PICK_MARKER.test(line)) afterTrailer = false;
+    else if (afterTrailer && /^[ \t]/.test(line)) continue;
+    else return [];
+  }
+  return lines.filter((line) => PICK_MARKER.test(line));
+};
+
 /**
  * Whether the line (HEAD) already has `sha`: it is in the line's history, or
- * a commit on the line since it left main was picked from it with `-x`. git
- * writes `(cherry picked from commit <sha>)` as a line of the message's last
- * paragraph (its trailer block); the same text elsewhere in a message, such
- * as a quote in the body, does not count.
+ * a commit on the line since it left main carries `sha`'s cherry-pick marker
+ * in its trailer block (`pickMarkers`).
  */
 const onLine = async (git: Git, sha: string): Promise<boolean> => {
   if (await succeeds(git, ["merge-base", "--is-ancestor", sha, "HEAD"])) return true;
   const marker = `(cherry picked from commit ${sha})`;
   // -z: messages end in NUL, so a message can never run into the next.
   const messages = await git(["log", "-z", "--format=%B", "refs/remotes/origin/main..HEAD"]);
-  return messages.split("\0").some((message) => {
-    const last =
-      message
-        .trimEnd()
-        .split(/\n[ \t]*\n/)
-        .at(-1) ?? "";
-    return last.split("\n").some((line) => line.trim() === marker);
-  });
+  return messages.split("\0").some((message) => pickMarkers(message).includes(marker));
 };
 
 type Pick = "picked" | "empty" | { conflict: string[]; error: unknown };
