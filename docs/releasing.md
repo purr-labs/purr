@@ -207,19 +207,21 @@ unfinished upload, or, while any pair is not whole, `SHA256SUMS`,
 `SHA256SUMS.sig` or `latest.json` (they are made from the pairs). Its error
 names those assets. Publish never deletes from a draft; recovery is by hand:
 
-1. List the whole `vX.Y.Z/` prefix in the **release bucket**: the value of
-   the `release` environment's `R2_BUCKET` variable, or `purr-releases` only
-   when that variable is unset. Checking one public URL is not enough: publish
+1. List the whole `vX.Y.Z/` prefix in **the bucket named in the error**:
+   the bucket the publish job resolved, which is the effective
+   `vars.R2_BUCKET` it sees (the `release` environment's value, else the
+   repository's, else the organization's), or `purr-releases` only if that is
+   empty. Checking one public URL is not enough: publish
    writes the platform files before `SHA256SUMS`, so an interrupted upload can
    leave some objects while others are missing. Either:
    - **Cloudflare dashboard** (works from a phone browser): **R2 → the
-     release bucket → Objects**, search for the prefix `vX.Y.Z/`; or
+     bucket named in the error → Objects**, search for the prefix `vX.Y.Z/`; or
    - **CLI**, with the bucket's R2 API token:
 
      ```sh
      AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… aws s3api list-objects-v2 \
        --endpoint-url "https://<account id>.r2.cloudflarestorage.com" --region auto \
-       --bucket "<release bucket>" --prefix "vX.Y.Z/" --max-keys 1 --no-paginate \
+       --bucket "<bucket named in the error>" --prefix "vX.Y.Z/" --max-keys 1 --no-paginate \
        --query KeyCount
      ```
 

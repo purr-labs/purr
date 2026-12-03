@@ -248,7 +248,12 @@ export const checkDraftPairs = async (
   gh: Gh,
   repo: string,
   release: ReleaseIdentity,
-  input: { pairs: ReadonlyArray<readonly [string, string]>; derived: readonly string[] },
+  input: {
+    pairs: ReadonlyArray<readonly [string, string]>;
+    derived: readonly string[];
+    /** The R2 bucket this run publishes to, named so the owner lists that one. */
+    bucket: string;
+  },
 ): Promise<void> => {
   const assets = await checkDraft(gh, repo, release);
   const done = new Set(assets.filter((a) => a.state === "uploaded").map((a) => a.name));
@@ -261,7 +266,7 @@ export const checkDraftPairs = async (
   if (stray.size > 0) {
     const names = [...stray].toSorted((x, y) => x.localeCompare(y));
     throw new Error(
-      `${release.tag} has half-attached files: ${names.join(", ")}; see "A half-attached draft" in docs/releasing.md`,
+      `${release.tag} has half-attached files: ${names.join(", ")}; before removing them, list ${release.tag}/ in R2 bucket "${input.bucket}" (see "A half-attached draft" in docs/releasing.md)`,
     );
   }
 };

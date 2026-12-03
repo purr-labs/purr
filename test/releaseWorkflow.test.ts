@@ -230,10 +230,12 @@ const DRAFT_ASSET = { name: "", size: 0, digest: null as string | null, state: "
 void test("publishRelease stops on half an archive/.sig pair, naming it, and changes nothing", async (t) => {
   const { setup, archive } = halfAttached(t);
   const { gh, calls } = fakeGh(setup.routes, { assetBytes: setup.assetBytes });
+  // The bucket the job resolved, named so the owner lists that one.
+  const r2 = { ...setup.input.r2, bucket: "release-bucket" };
   await assert.rejects(
-    () => publishRelease({ ...setup.input, gh }),
+    () => publishRelease({ ...setup.input, gh, r2 }),
     new RegExp(
-      `v0\\.3\\.0 has half-attached files: ${archive.replaceAll(".", "\\.")}; see "A half-attached draft" in docs/releasing\\.md`,
+      `v0\\.3\\.0 has half-attached files: ${archive.replaceAll(".", "\\.")}; before removing them, list v0\\.3\\.0/ in R2 bucket "release-bucket" \\(see "A half-attached draft" in docs/releasing\\.md\\)`,
     ),
   );
   assert.equal(calls.filter(isWriteCall).length, 0);

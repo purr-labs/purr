@@ -128,6 +128,7 @@ export const publishRelease = async (input: {
   await checkDraftPairs(gh, repo, release, {
     pairs: platformPairs(version),
     derived: DERIVED_FILES,
+    bucket: input.r2.bucket,
   });
   const fromDraft = await downloadFromDraft(gh, repo, release, dir, platformFiles(version));
   log(`took ${fromDraft.length} platform files from the draft`);
