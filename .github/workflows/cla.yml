@@ -5,7 +5,9 @@
 # keyed on the author's immutable user id, which the contributor cannot edit or
 # delete; the pull request then passes, even if the box is unticked later.
 # Edits by other users do not record agreement. The repository's owner,
-# organisation members, and an explicit allowlist of bots are exempt.
+# organisation members, and an explicit allowlist of bots are exempt: the
+# job's `if:` skips them before a runner starts, and a job skipped by its
+# condition reports success, also as a required check.
 #
 # Each recorded agreement is also emailed to support@purr-labs.com, the copy
 # kept outside GitHub that CLA.md promises. It is sent through the purr-labs.com
@@ -36,6 +38,9 @@ concurrency:
 
 jobs:
   cla:
+    if: >-
+      !(contains(fromJSON('["OWNER", "MEMBER"]'), github.event.pull_request.author_association)
+      || contains(fromJSON('["dependabot[bot]", "renovate[bot]", "github-actions[bot]"]'), github.event.pull_request.user.login))
     runs-on: ubuntu-latest
     steps:
       - id: cla
@@ -52,9 +57,6 @@ jobs:
             const pr = context.payload.pull_request;
             const login = pr.user.login;
             const userId = String(pr.user.id);
-            const exemptBots = ["dependabot[bot]", "renovate[bot]", "github-actions[bot]"];
-            const exempt = ["OWNER", "MEMBER"].includes(pr.author_association) || exemptBots.includes(login);
-            if (exempt) return;
 
             const recordMarker = `<!-- purr-cla id:${userId} v${CLA_VERSION} -->`;
             const emailMarker = "<!-- purr-cla-emailed -->";
