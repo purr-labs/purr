@@ -1,7 +1,7 @@
 # The quality gates every pull request and every push to main must pass:
-# formatting, lint, typecheck, and the server and web test suites, as
-# parallel jobs. Of this workflow, `ci` is the check to require: it passes
-# only when all of them do. The license gate is a separate workflow
+# formatting, lint, typecheck, the server and web test suites, and the
+# actions lockfile, as parallel jobs. Of this workflow, `ci` is the check to
+# require: it passes only when all of them do. The license gate is a separate workflow
 # (licenses.yml), so its `licenses` check must be required as well. The
 # diff-rendering performance gate (`bun run perf:check`) is not
 # run here: it measures painted frames and is sensitive to machine load, so
@@ -79,10 +79,28 @@ jobs:
       - uses: $/.github/actions/setup
       - run: bun run test -- --web --shard=${{ matrix.shard }}/4
 
+  # Every workflow's actions must match .github/workflows/actions.lock, and
+  # every locked commit must still be reachable from its tag. The runner
+  # checks only the workflow it is running, and most workflows here (release,
+  # hotfix, site, deps) never run on a pull request, so a broken lock in one
+  # of them would otherwise surface only after merge. Exact tag: the verify
+  # action publishes no major tag (`verify/vX.Y.Z` runs CLI vX.Y.Z).
+  lockfile:
+    name: actions lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1
+        with:
+          args: --verify --fail-on-warning
+
   ci:
     name: ci
     if: always()
-    needs: [checks, server-tests, web-tests]
+    needs: [checks, server-tests, web-tests, lockfile]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

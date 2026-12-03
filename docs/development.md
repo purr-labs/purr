@@ -132,6 +132,12 @@ gh actions-lock --relock --no-narrow  # move every action to the latest release 
 gh actions-lock --verify              # check the lockfile matches, without writing
 ```
 
+CI's `actions lockfile` job runs the same `--verify` on every pull request
+(GitHub's `github/gh-actions-lock@verify/vX.Y.Z` action, the one action named
+by exact tag because it has no major tag), and the required `ci` check waits
+for it. The runner only checks the workflow it's running, and the release,
+hotfix, site and dependency workflows never run on a pull request.
+
 Always pass `--no-narrow`: without it the tool rewrites a new `@v7` to the
 newest full tag (`@v7.0.1`). A major ref stays on its locked commit until
 the lockfile is relocked, so newer minor and patch releases arrive only with
