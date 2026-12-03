@@ -240,7 +240,9 @@ interface StoredObject {
 
 /**
  * An in-memory R2 bucket that enforces the conditional headers the way R2
- * does (If-None-Match: * and If-Match on the ETag), and records every write.
+ * does (If-None-Match: * and a strong If-Match on the ETag), and records every
+ * write. Its GETs return the ETag weak, W/"...", as Cloudflare does when it
+ * compresses the response.
  */
 const fakeR2 = (): {
   fetch: typeof globalThis.fetch;
@@ -267,7 +269,7 @@ const fakeR2 = (): {
     if (init?.method === "GET") {
       return Promise.resolve(
         existing
-          ? new Response(existing.bytes, { status: 200, headers: { etag: existing.etag } })
+          ? new Response(existing.bytes, { status: 200, headers: { etag: `W/${existing.etag}` } })
           : new Response(null, { status: 404 }),
       );
     }
