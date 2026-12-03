@@ -49,6 +49,17 @@ on:
       macos:
         type: boolean
         default: true
+    # The updater key lives only in the release environment, but a called
+    # workflow sees an environment secret only when its caller passes it by
+    # name; otherwise it reads as empty with no error. Required, so a caller
+    # that forgets them fails at once (an empty value still reaches the
+    # "secret is empty" guard below). Manual runs (workflow_dispatch) never
+    # read this block.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: true
 
 permissions:
   contents: read
