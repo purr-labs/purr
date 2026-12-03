@@ -6,7 +6,7 @@
 # diff-rendering performance gate (`bun run perf:check`) is not
 # run here: it measures painted frames and is sensitive to machine load, so
 # shared runners would make it flaky. Run it locally before merging.
-name: Run checks
+name: CI
 
 on:
   pull_request:
