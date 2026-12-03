@@ -2,8 +2,9 @@
 //
 // A release is authorized only as a whole: a release pull request that
 // release-please opened (github-actions[bot], from its branch) and that was
-// merged into main, its merge commit, the DRAFT GitHub Release for its version
-// targeting that commit, and the vX.Y.Z tag on that commit. `resolveRelease`
+// merged into main or into the version's release line `release/vX.Y` (a
+// hotfix, docs/releasing.md), its merge commit (on that branch), the DRAFT
+// GitHub Release for its version targeting that commit, and the vX.Y.Z tag on that commit. `resolveRelease`
 // reads each part from the GitHub API and requires them to agree; the
 // workflow then carries that release's id, and `checkDraft` re-reads exactly
 // that release before every step that changes something: it must still be a
@@ -17,12 +18,13 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import semver from "semver";
+
 import { isReleaseVersion } from "../packages/constants/src/index.ts";
 import { sha256Hex } from "./releasePublish.ts";
 
 export type Gh = (args: readonly string[]) => Promise<string>;
 
-export const RELEASE_BRANCH = "release-please--branches--main--components--purr";
 const RELEASE_BOT = "github-actions[bot]";
 /** The version a release tag `vX.Y.Z` names, or null when it is not one. */
 const versionOfTag = (tag: string): string | null =>
@@ -58,7 +60,7 @@ export interface DraftAsset {
   state: string;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
+export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 const str = (v: unknown, what: string): string => {
@@ -66,7 +68,7 @@ const str = (v: unknown, what: string): string => {
   return v;
 };
 
-const getJson = async (gh: Gh, path: string): Promise<unknown> =>
+export const getJson = async (gh: Gh, path: string): Promise<unknown> =>
   JSON.parse(await gh(["api", path])) as unknown;
 
 /** Every page of a list endpoint. */
@@ -89,28 +91,90 @@ const assetsOf = (release: Record<string, unknown>): DraftAsset[] =>
     state: typeof a.state === "string" ? a.state : "uploaded",
   }));
 
-const mergedReleasePrSha = async (gh: Gh, repo: string, version: string): Promise<string> => {
+/**
+ * The versions of the published releases in `releases`, newest first: those
+ * that are not a draft and not a prerelease. The one rule for "the latest
+ * release", used by resolve, the trusted updater key and the Hotfix workflow.
+ * Throws when a published release's tag is not vX.Y.Z: its version cannot be
+ * told, so neither can the latest release.
+ */
+const publishedOf = (releases: readonly Record<string, unknown>[]): string[] =>
+  releases
+    .filter((r) => r.draft !== true && r.prerelease !== true)
+    .map((r) => {
+      const tag = r.tag_name;
+      const version = typeof tag === "string" ? versionOfTag(tag) : null;
+      if (version === null) {
+        throw new Error(
+          `published release ${String(r.id)} is tagged ${JSON.stringify(tag)}, not vX.Y.Z, so the latest release cannot be told; fix or delete it (docs/releasing.md)`,
+        );
+      }
+      return version;
+    })
+    .toSorted(semver.rcompare);
+
+/** Every published version (see `publishedOf`), newest first. */
+export const publishedVersions = async (gh: Gh, repo: string): Promise<string[]> =>
+  publishedOf(await getAll(gh, `repos/${repo}/releases?per_page=100`));
+
+/** The release line of `version` (X.Y.Z): `release/vX.Y`, where its hotfixes are released. */
+export const releaseLine = (version: string): string => {
+  const [major, minor] = version.split(".");
+  return `release/v${major}.${minor}`;
+};
+
+/** The branches a release of `version` may be cut from: main, or its release line. */
+export const releaseBases = (version: string): string[] => ["main", releaseLine(version)];
+
+/** Throws `<what> <sha> is not on <branch>` unless `branch` contains commit `sha`. */
+export const requireOnBranch = async (
+  gh: Gh,
+  repo: string,
+  what: string,
+  sha: string,
+  branch: string,
+): Promise<void> => {
+  const compare = await getJson(gh, `repos/${repo}/compare/${sha}...${branch}`);
+  const status = isRecord(compare) ? compare.status : undefined;
+  if (status !== "ahead" && status !== "identical") {
+    throw new Error(`${what} ${sha} is not on ${branch} (${String(status)})`);
+  }
+};
+
+/** The release pull request's merge commit and the branch it was merged into. */
+const mergedReleasePr = async (
+  gh: Gh,
+  repo: string,
+  version: string,
+): Promise<{ sha: string; base: string }> => {
   const owner = repo.split("/")[0] ?? "";
-  const title = `chore(main): release ${version}`;
-  const merged = (
-    await getAll(
+  const merged: Array<{ pr: Record<string, unknown>; base: string }> = [];
+  for (const base of releaseBases(version)) {
+    // release-please's own branch and title for a release from `base`.
+    const head = `release-please--branches--${base}--components--purr`;
+    const title = `chore(${base}): release ${version}`;
+    const prs = await getAll(
       gh,
-      `repos/${repo}/pulls?state=closed&base=main&head=${owner}:${RELEASE_BRANCH}&per_page=100`,
-    )
-  ).filter((p) => typeof p.merged_at === "string" && p.title === title);
-  const [pr] = merged;
-  if (pr === undefined || merged.length !== 1) {
+      `repos/${repo}/pulls?state=closed&base=${base}&head=${owner}:${head}&per_page=100`,
+    );
+    for (const pr of prs) {
+      if (typeof pr.merged_at === "string" && pr.title === title) merged.push({ pr, base });
+    }
+  }
+  const [found] = merged;
+  if (found === undefined || merged.length !== 1) {
     throw new Error(
-      `expected one merged release pull request titled "${title}", found ${merged.length}`,
+      `expected one merged release pull request for ${version} (into ${releaseBases(version).join(" or ")}), found ${merged.length}`,
     );
   }
+  const { pr, base } = found;
   const author = isRecord(pr.user) ? pr.user.login : undefined;
   if (author !== RELEASE_BOT) {
     throw new Error(`release pull request #${String(pr.number)} was opened by ${String(author)}`);
   }
   const sha = str(pr.merge_commit_sha, "merge commit");
   if (!SHA_RE.test(sha)) throw new Error(`release pull request merge commit is not a SHA: ${sha}`);
-  return sha;
+  return { sha, base };
 };
 
 const tagCommit = async (gh: Gh, repo: string, tag: string): Promise<string> => {
@@ -174,7 +238,9 @@ export const resolveRelease = async (
   gh: Gh,
   repo: string,
 ): Promise<{ release: ReleaseIdentity; assets: DraftAsset[] } | null> => {
-  const drafts = (await getAll(gh, `repos/${repo}/releases?per_page=100`)).filter(
+  const releases = await getAll(gh, `repos/${repo}/releases?per_page=100`);
+  const published = publishedOf(releases);
+  const drafts = releases.filter(
     (r) => r.draft === true && typeof r.tag_name === "string" && versionOfTag(r.tag_name) !== null,
   );
   const [draft] = drafts;
@@ -188,12 +254,28 @@ export const resolveRelease = async (
   const tag = str(draft.tag_name, "draft tag");
   const version = tag.slice(1);
 
-  const sha = await mergedReleasePrSha(gh, repo, version);
-  const compare = await getJson(gh, `repos/${repo}/compare/${sha}...main`);
-  const status = isRecord(compare) ? compare.status : undefined;
-  if (status !== "ahead" && status !== "identical") {
-    throw new Error(`release commit ${sha} is not on main (${String(status)})`);
+  // A release never goes backwards: it must be newer than every published one.
+  const latest = published[0] ?? null;
+  if (latest !== null && !semver.gt(version, latest)) {
+    throw new Error(
+      `${tag} is not newer than the latest published release v${latest}; delete its draft and tag (docs/releasing.md)`,
+    );
   }
+  const { sha, base } = await mergedReleasePr(gh, repo, version);
+  if (base !== "main") {
+    // A hotfix is exactly the next patch of its line: release-please honours a
+    // picked commit's `Release-As:` footer even with always-bump-patch.
+    const lineLatest = published.find(
+      (v) => semver.major(v) === semver.major(version) && semver.minor(v) === semver.minor(version),
+    );
+    const next = lineLatest === undefined ? null : semver.inc(lineLatest, "patch");
+    if (version !== next) {
+      throw new Error(
+        `${tag} from ${base} is not the next patch of that line (${next === null ? "nothing published on it" : `v${next}`}); delete its draft and tag (docs/releasing.md)`,
+      );
+    }
+  }
+  await requireOnBranch(gh, repo, "release commit", sha, base);
   const pkg = await jsonFileAt(gh, repo, "package.json", sha);
   const pkgVersion = isRecord(pkg) ? pkg.version : undefined;
   if (pkgVersion !== version) {
@@ -214,20 +296,11 @@ export const trustedUpdaterPubkey = async (
   gh: Gh,
   repo: string,
 ): Promise<{ pubkey: string; from: string }> => {
-  let version: string = BOOTSTRAP_RELEASE.version;
-  try {
-    const latest = await getJson(gh, `repos/${repo}/releases/latest`);
-    const tag = str(isRecord(latest) ? latest.tag_name : undefined, "latest release tag");
-    const named = versionOfTag(tag);
-    if (named === null) throw new Error(`latest release tag is not vX.Y.Z: ${tag}`);
-    version = named;
-  } catch (err) {
-    if (!isNotFound(err)) throw err;
-  }
+  const version = (await publishedVersions(gh, repo))[0] ?? BOOTSTRAP_RELEASE.version;
   const sha =
     version === BOOTSTRAP_RELEASE.version
       ? BOOTSTRAP_RELEASE.sha
-      : await mergedReleasePrSha(gh, repo, version);
+      : (await mergedReleasePr(gh, repo, version)).sha;
   const conf = await jsonFileAt(gh, repo, "desktop/tauri.conf.json", sha);
   const updater =
     isRecord(conf) && isRecord(conf.plugins) && isRecord(conf.plugins.updater)

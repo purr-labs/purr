@@ -23,6 +23,12 @@
 # Files attached to the draft are never replaced; later runs take them from
 # the draft instead of their own builds.
 #
+# Hotfixes: the same happens on a release line release/vX.Y (made by the
+# Hotfix workflow, .github/workflows/hotfix.yml), where release-please keeps
+# one patch release pull request open (release-please-config.hotfix.json
+# bumps only the patch version). Main bumps at least the minor version
+# (release-please-config.json), so it never takes a hotfix's version.
+#
 # GITHUB_TOKEN opens and updates the release pull request, and pull request
 # events from GITHUB_TOKEN start no workflows, so the checks job dispatches
 # CI and Licenses on the release branch; their checks attach to its head commit.
@@ -30,23 +36,27 @@ name: Release
 
 on:
   push:
-    branches: [main]
-  # Finish an unfinished release without pushing (e.g. from the mobile app).
+    branches: [main, "release/v*"]
+  # Finish an unfinished release without pushing (e.g. from the mobile app);
+  # the Hotfix workflow also starts it on a release line it pushed.
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One run at a time, so two runs never publish at once. A run waiting here can
-# be replaced by a newer one; that is harmless, as every run resumes the draft.
+# One run at a time, so two runs never publish at once, across main and every
+# release line. Waiting runs queue in order (queue: max keeps up to 100)
+# instead of replacing each other: a run on main must not replace the run on
+# release/vX.Y that tags its merged release pull request and creates the draft.
 concurrency:
   group: release-please
+  queue: max
   cancel-in-progress: false
 
 jobs:
   release-please:
     name: release PR & tag
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v')
     runs-on: ubuntu-latest
     permissions:
       # Release-branch commits, the vX.Y.Z tag and the draft release.
@@ -61,7 +71,8 @@ jobs:
       - id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          config-file: release-please-config.json
+          target-branch: ${{ github.ref_name }}
+          config-file: ${{ github.ref_name == 'main' && 'release-please-config.json' || 'release-please-config.hotfix.json' }}
           manifest-file: .release-please-manifest.json
 
   checks:
@@ -86,7 +97,9 @@ jobs:
   resolve:
     name: find the unfinished release
     needs: release-please
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    if: >-
+      !cancelled() && (github.ref == 'refs/heads/main' ||
+      startsWith(github.ref, 'refs/heads/release/v'))
     runs-on: ubuntu-latest
     permissions:
       # Draft releases are listed only to a token that can write contents.
@@ -106,6 +119,8 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
+          # No cache: a release workflow must not restore files a pull request could have saved.
+          no-cache: true
           bun-version-file: package.json
       - run: bun install --frozen-lockfile --ignore-scripts
       - id: resolve
@@ -131,7 +146,8 @@ jobs:
       (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Holds the publishing secrets; deployments are limited to main.
+    # Holds the publishing secrets; deployments are limited to main and
+    # release/v* (docs/releasing.md).
     environment: release
     permissions:
       # Read, attach to and publish the draft release.
@@ -146,6 +162,8 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
+          # No cache: a release workflow must not restore files a pull request could have saved.
+          no-cache: true
           bun-version-file: package.json
 
       - run: bun install --frozen-lockfile --ignore-scripts

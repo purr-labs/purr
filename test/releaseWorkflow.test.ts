@@ -5,14 +5,22 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { UPDATER_PLATFORMS } from "../scripts/latestJson.ts";
-import { BOOTSTRAP_RELEASE } from "../scripts/releaseGitHub.ts";
 import {
   loadR2Config,
   publishRelease,
   releaseFromEnv,
   requireReleaseWorkflow,
 } from "../scripts/releaseWorkflow.ts";
-import { RELEASE, REPO, SHA, b64json, digestOf, fakeGh, releaseRoutes } from "./helpers/fakeGh.ts";
+import {
+  OTHER,
+  RELEASE,
+  REPO,
+  SHA,
+  b64json,
+  digestOf,
+  fakeGh,
+  releaseRoutes,
+} from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   SIGNED_PAYLOAD,
@@ -27,14 +35,26 @@ void test("the release commands run only in the Release workflow on main", () =>
     GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release-please.yml@refs/heads/main`,
   };
   assert.equal(requireReleaseWorkflow(ci), REPO);
+  // A release line, where hotfixes are released.
+  const line = `${REPO}/.github/workflows/release-please.yml@refs/heads/release/v0.3`;
+  assert.equal(requireReleaseWorkflow({ ...ci, GITHUB_WORKFLOW_REF: line }), REPO);
   for (const env of [
     {},
     { ...ci, GITHUB_ACTIONS: undefined },
     { ...ci, GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release.yml@refs/heads/main` },
     { ...ci, GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release-please.yml@refs/heads/topic` },
     { ...ci, GITHUB_REPOSITORY: "someone/fork" },
+    { ...ci, GITHUB_WORKFLOW_REF: `${line}-x` },
+    {
+      ...ci,
+      GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release-please.yml@refs/heads/release/v0`,
+    },
+    { ...ci, GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release-please.yml@refs/tags/v0.3.0` },
   ]) {
-    assert.throws(() => requireReleaseWorkflow(env), /only by the Release workflow on main/);
+    assert.throws(
+      () => requireReleaseWorkflow(env),
+      /only by the Release workflow on main or release/,
+    );
   }
 });
 
@@ -133,7 +153,8 @@ const publishSetup = (t: Parameters<typeof tmpDir>[0]) => {
   };
   const routes = releaseRoutes({
     [`repos/${REPO}/releases/9`]: draft,
-    [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${BOOTSTRAP_RELEASE.sha}`]: {
+    // The key of v0.2.9, the latest published release (merge commit OTHER).
+    [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${OTHER}`]: {
       content: b64json({ plugins: { updater: { pubkey: TEST_UPDATER_PUBKEY } } }),
     },
   });

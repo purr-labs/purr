@@ -8,10 +8,8 @@
 //   bun scripts/releaseWorkflow.ts publish   finish it (env RELEASE_ID, RELEASE_TAG,
 //                                            RELEASE_VERSION, RELEASE_SHA from resolve)
 
-import { execFile } from "node:child_process";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 
 import { readPackageVersion } from "./package-desktop-release.ts";
 import {
@@ -33,16 +31,24 @@ import {
   publishReleaseToR2,
   type R2Config,
 } from "./releasePublish.ts";
+import { runCommand } from "./runCommand.ts";
 
-const execFileAsync = promisify(execFile);
-
-/** The repository, or throws unless this is the Release workflow running on main. */
+/**
+ * The repository, or throws unless this is the Release workflow running on
+ * main or on a release line `release/vX.Y` (hotfixes, docs/releasing.md).
+ */
 export const requireReleaseWorkflow = (env: NodeJS.ProcessEnv): string => {
   const repo = env.GITHUB_REPOSITORY ?? "";
-  const workflow = `${repo}/.github/workflows/release-please.yml@refs/heads/main`;
-  if (env.GITHUB_ACTIONS !== "true" || repo === "" || env.GITHUB_WORKFLOW_REF !== workflow) {
+  const workflow = `${repo}/.github/workflows/release-please.yml@refs/heads/`;
+  const ref = env.GITHUB_WORKFLOW_REF ?? "";
+  const branch = ref.startsWith(workflow) ? ref.slice(workflow.length) : "";
+  if (
+    env.GITHUB_ACTIONS !== "true" ||
+    repo === "" ||
+    (branch !== "main" && !/^release\/v\d+\.\d+$/.test(branch))
+  ) {
     throw new Error(
-      "releases are published only by the Release workflow on main; use Run workflow on it (docs/releasing.md)",
+      "releases are published only by the Release workflow on main or release/vX.Y; use Run workflow on it (docs/releasing.md)",
     );
   }
   return repo;
@@ -160,22 +166,9 @@ export const publishRelease = async (input: {
   log(`published ${release.tag}`);
 };
 
-/** `gh` with its stderr kept in the error, so "HTTP 404" is recognizable. */
-const gh: Gh = async (args) => {
-  try {
-    const { stdout } = await execFileAsync("gh", [...args], { maxBuffer: 64 * 1024 * 1024 });
-    return stdout;
-  } catch (err: unknown) {
-    const stderr =
-      typeof err === "object" && err !== null && "stderr" in err ? String(err.stderr) : "";
-    throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${stderr.trim() || String(err)}`, {
-      cause: err,
-    });
-  }
-};
+const gh: Gh = runCommand("gh");
 
-const git = async (...args: string[]): Promise<string> =>
-  (await execFileAsync("git", args)).stdout.trim();
+const git = async (...args: string[]): Promise<string> => (await runCommand("git")(args)).trim();
 
 if (import.meta.main) {
   const repo = requireReleaseWorkflow(process.env);

@@ -5,7 +5,7 @@
 # Two callers, two signing keys:
 # - release-please.yml calls it (workflow_call, `release: true`) with the
 #   verified release commit. Only then do the build jobs run in the `release`
-#   environment (deployments limited to main) and sign with the production
+#   environment (deployments limited to main and release/v*) and sign with the production
 #   updater key kept there; its artifacts (grammars too) are kept 30 days,
 #   the rerun window.
 # - By hand (workflow_dispatch), to test a build on any branch. That build is
