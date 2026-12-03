@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/purr-labs/purr/compare/v0.4.0...v0.5.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **desktop:** regenerate the app icons' broken 128 px images ([#21](https://github.com/purr-labs/purr/issues/21)) ([5362805](https://github.com/purr-labs/purr/commit/5362805392c3f22ebc57749c8b45d641bc907e3f))
+
 ## [0.4.0](https://github.com/purr-labs/purr/compare/v0.3.0...v0.4.0) (2026-12-03)
 
 
