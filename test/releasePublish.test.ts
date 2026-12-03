@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { RELEASES_BASE_URL } from "@purr/constants";
@@ -10,13 +10,18 @@ import {
   contentTypeForReleaseFile,
   prepareReleaseDir,
   publishReleaseToR2,
-  releaseFileLists,
+  releaseFiles,
   sha256Hex,
   signR2Request,
-  verifyGitReleasePreconditions,
   verifyPreparedReleaseDir,
 } from "../scripts/releasePublish.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import {
+  SIGNED_PAYLOAD,
+  SIGNED_PAYLOAD_SIG,
+  TEST_UPDATER_PUBKEY,
+  testUpdaterKey,
+} from "./helpers/updaterSigning.ts";
 
 const TEST_R2 = {
   accountId: "acct123",
@@ -25,16 +30,7 @@ const TEST_R2 = {
   secretAccessKey: "SECRET_TEST",
 } as const;
 
-const urlOf = (input: RequestInfo | URL): string =>
-  typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-
-const existingMarkerFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-  const url = urlOf(input);
-  if (init?.method === "GET" && url.endsWith("/latest.json")) {
-    return Promise.resolve(new Response(null, { status: 404 }));
-  }
-  return Promise.resolve(new Response(null, { status: 200 }));
-};
+const PUB_DATE = new Date("2026-12-01T10:00:00Z");
 
 const makeTestCheckout = (root: string, version: string, allowedSigners: string): void => {
   mkdirSync(join(root, "install"), { recursive: true });
@@ -68,312 +64,442 @@ const generateThrowawaySshKey = (
   return { privateKey, allowedSignersLine };
 };
 
-void test("prepareReleaseDir writes latest.json, latest.txt, and a verified SHA256SUMS.sig", async (t) => {
+/** A checkout and a release directory holding the three signed platform files. */
+const releaseFixture = (
+  t: Parameters<typeof tmpDir>[0],
+): { root: string; dir: string; privateKey: string } => {
   const scratch = tmpDir(t, "purr-release-prep-");
   const root = join(scratch, "repo");
-  const releaseDir = join(scratch, "release");
-  mkdirSync(releaseDir, { recursive: true });
-
+  const dir = join(scratch, "release");
+  mkdirSync(dir, { recursive: true });
   const { privateKey, allowedSignersLine } = generateThrowawaySshKey(scratch);
   makeTestCheckout(root, "0.9.0", allowedSignersLine);
-
   for (const makeName of Object.values(UPDATER_PLATFORMS)) {
     const name = makeName("0.9.0");
-    writeFileSync(join(releaseDir, name), `binary-${name}`);
-    writeFileSync(join(releaseDir, `${name}.sig`), `minisig-${name}\n`);
+    writeFileSync(join(dir, name), SIGNED_PAYLOAD);
+    writeFileSync(join(dir, `${name}.sig`), SIGNED_PAYLOAD_SIG);
   }
+  return { root, dir, privateKey };
+};
 
+void test("prepareReleaseDir writes latest.json and a verified SHA256SUMS.sig, and no latest.txt", async (t) => {
+  const { root, dir, privateKey } = releaseFixture(t);
   const prepared = await prepareReleaseDir({
     root,
-    dir: releaseDir,
+    dir,
     sshPrivateKey: privateKey,
+    updaterPublicKey: TEST_UPDATER_PUBKEY,
+    pubDate: PUB_DATE,
   });
 
   assert.equal(prepared.version, "0.9.0");
-  assert.equal(readFileSync(join(releaseDir, "latest.txt"), "utf8"), "v0.9.0\n");
+  assert.deepEqual(prepared.files, releaseFiles("0.9.0"));
+  assert.equal(existsSync(join(dir, "latest.txt")), false);
 
-  const latestJson: unknown = JSON.parse(readFileSync(join(releaseDir, "latest.json"), "utf8"));
+  const latestJson: unknown = JSON.parse(readFileSync(join(dir, "latest.json"), "utf8"));
   assert.ok(typeof latestJson === "object" && latestJson !== null && "platforms" in latestJson);
   const platforms: unknown = latestJson.platforms;
   assert.ok(typeof platforms === "object" && platforms !== null);
   assert.deepEqual(Reflect.get(platforms, "darwin-aarch64-app"), {
-    signature: "minisig-purr-0.9.0-darwin-arm64.app.tar.gz",
+    signature: SIGNED_PAYLOAD_SIG,
     url: `${RELEASES_BASE_URL}/v0.9.0/purr-0.9.0-darwin-arm64.app.tar.gz`,
   });
 
-  const sums = readFileSync(join(releaseDir, "SHA256SUMS"), "utf8");
+  const sums = readFileSync(join(dir, "SHA256SUMS"), "utf8");
   assert.match(sums, /purr-0\.9\.0-darwin-arm64\.app\.tar\.gz\n/);
   assert.match(sums, /install\.sh\n/);
   assert.match(sums, /EULA\.md\n/);
   assert.doesNotMatch(sums, /SHA256SUMS/);
-  assert.doesNotMatch(sums, /latest\.txt/);
+});
+
+void test("prepareReleaseDir writes byte-identical files on a rerun", async (t) => {
+  const { root, dir, privateKey } = releaseFixture(t);
+  const generated = ["latest.json", "SHA256SUMS", "SHA256SUMS.sig"];
+  const prepare = (): Promise<unknown> =>
+    prepareReleaseDir({
+      root,
+      dir,
+      sshPrivateKey: privateKey,
+      pubDate: PUB_DATE,
+      updaterPublicKey: TEST_UPDATER_PUBKEY,
+    });
+  await prepare();
+  const first = generated.map((name) => readFileSync(join(dir, name), "utf8"));
+  await prepare();
+  const second = generated.map((name) => readFileSync(join(dir, name), "utf8"));
+
+  assert.deepEqual(second, first);
+  assert.match(first[0] ?? "", /"pub_date": "2026-12-01T10:00:00\.000Z"/);
 });
 
 void test("prepareReleaseDir refuses a key that does not match install.sh's allowed_signers", async (t) => {
-  const scratch = tmpDir(t, "purr-release-badkey-");
-  const root = join(scratch, "repo");
-  const releaseDir = join(scratch, "release");
-  mkdirSync(join(scratch, "k1"), { recursive: true });
-  mkdirSync(join(scratch, "k2"), { recursive: true });
-  mkdirSync(releaseDir, { recursive: true });
-
-  const key1 = generateThrowawaySshKey(join(scratch, "k1"));
-  const key2 = generateThrowawaySshKey(join(scratch, "k2"));
-  makeTestCheckout(root, "0.9.0", key1.allowedSignersLine);
-
-  for (const makeName of Object.values(UPDATER_PLATFORMS)) {
-    const name = makeName("0.9.0");
-    writeFileSync(join(releaseDir, name), `binary-${name}`);
-    writeFileSync(join(releaseDir, `${name}.sig`), `minisig-${name}\n`);
-  }
-
+  const { root, dir } = releaseFixture(t);
+  const otherDir = join(dir, "..", "k2");
+  mkdirSync(otherDir);
+  const other = generateThrowawaySshKey(otherDir);
   await assert.rejects(
     () =>
       prepareReleaseDir({
         root,
-        dir: releaseDir,
-        sshPrivateKey: key2.privateKey,
+        dir,
+        sshPrivateKey: other.privateKey,
+        updaterPublicKey: TEST_UPDATER_PUBKEY,
+        pubDate: PUB_DATE,
       }),
     /failed verification/,
   );
 });
 
-void test("publishReleaseToR2 enforces monotonic semver, sends If-None-Match: * on vX.Y.Z/*, and flips no-cache pointers last", async (t) => {
-  const dir = tmpDir(t, "purr-r2-upload-");
-  writeFileSync(join(dir, "purr-0.9.0-linux-x64.AppImage"), "elf-bytes");
-  writeFileSync(join(dir, "SHA256SUMS"), "abc  purr-0.9.0-linux-x64.AppImage\n");
-  writeFileSync(join(dir, "latest.json"), '{"version":"0.9.0"}\n');
-  writeFileSync(join(dir, "latest.txt"), "v0.9.0\n");
-
-  const calls: Array<{
-    method: string;
-    url: string;
-    headers: Record<string, string>;
-    redirect: RequestRedirect | undefined;
-  }> = [];
-
-  const fakeFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = urlOf(input);
-    const headers: Record<string, string> = {};
-    if (init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)) {
-      Object.assign(headers, init.headers);
-    }
-    calls.push({
-      method: init?.method ?? "GET",
-      url,
-      headers,
-      redirect: init?.redirect,
+void test("prepareReleaseDir refuses updates the installed updater would refuse", async (t) => {
+  const { root, dir, privateKey } = releaseFixture(t);
+  const prepare = (updaterPublicKey: string): Promise<unknown> =>
+    prepareReleaseDir({
+      root,
+      dir,
+      sshPrivateKey: privateKey,
+      updaterPublicKey,
+      pubDate: PUB_DATE,
     });
-    if (init?.method === "GET" && url.endsWith("/purr-releases/latest.json")) {
-      return Promise.resolve(new Response('{"version":"0.8.0"}', { status: 200 }));
-    }
-    if (init?.method === "HEAD") {
-      return Promise.resolve(new Response(null, { status: 404 }));
-    }
-    return Promise.resolve(new Response("", { status: 200 }));
-  };
 
-  const result = await publishReleaseToR2({
-    dir,
-    version: "0.9.0",
-    versionFiles: ["purr-0.9.0-linux-x64.AppImage", "SHA256SUMS", "latest.json"],
-    pointerFiles: ["latest.json", "latest.txt"],
-    r2: TEST_R2,
-    now: () => new Date("2026-11-16T12:00:00Z"),
-    fetch: fakeFetch,
-  });
-
-  assert.deepEqual(result.uploadedKeys, [
-    "v0.9.0/purr-0.9.0-linux-x64.AppImage",
-    "v0.9.0/SHA256SUMS",
-    "v0.9.0/latest.json",
-    "latest.json",
-    "latest.txt",
-  ]);
-
-  assert.equal(calls.length, 7);
-  // 0: GET latest.json (monotonic version guard)
-  assert.equal(calls[0]?.method, "GET");
-  assert.equal(calls[0]?.url, "https://acct123.r2.cloudflarestorage.com/purr-releases/latest.json");
-  // 1: HEAD v0.9.0/latest.json (version completion marker)
-  assert.equal(calls[1]?.method, "HEAD");
-  assert.equal(
-    calls[1]?.url,
-    "https://acct123.r2.cloudflarestorage.com/purr-releases/v0.9.0/latest.json",
+  // Signed by another key than installed apps trust.
+  await assert.rejects(
+    () => prepare(testUpdaterKey().publicKey),
+    /signed by updater key 45080CCAAE722E8D, but installed apps trust/,
   );
-  for (const call of calls) {
-    assert.equal(call.redirect, "error");
-    assert.match(
-      call.headers.authorization ?? "",
-      /^AWS4-HMAC-SHA256 Credential=AKIA_TEST\/20261116\/auto\/s3\/aws4_request,/,
+
+  // Signed by the trusted key, but for another version than the release's.
+  const key = testUpdaterKey();
+  const signed = key.sign(SIGNED_PAYLOAD, "timestamp:1796247228\tfile:purr\tversion:0.8.0");
+  for (const makeName of Object.values(UPDATER_PLATFORMS)) {
+    writeFileSync(join(dir, `${makeName("0.9.0")}.sig`), signed);
+  }
+  await assert.rejects(() => prepare(key.publicKey), /signed for version 0\.8\.0, not 0\.9\.0/);
+});
+
+void test("verifyPreparedReleaseDir catches tampered files and Cargo.toml version drift", async (t) => {
+  const { root, dir, privateKey } = releaseFixture(t);
+  const prepare = (): Promise<unknown> =>
+    prepareReleaseDir({
+      root,
+      dir,
+      sshPrivateKey: privateKey,
+      updaterPublicKey: TEST_UPDATER_PUBKEY,
+      pubDate: PUB_DATE,
+    });
+  await prepare();
+
+  writeFileSync(join(dir, UPDATER_PLATFORMS["linux-x86_64-appimage"]("0.9.0")), "corrupted");
+  await assert.rejects(
+    () => verifyPreparedReleaseDir({ root, dir, updaterPublicKey: TEST_UPDATER_PUBKEY }),
+    /checksum mismatch/,
+  );
+
+  mkdirSync(join(root, "desktop"), { recursive: true });
+  writeFileSync(
+    join(root, "desktop", "Cargo.toml"),
+    '[package]\nname = "purr-desktop"\nversion = "0.8.0"\n',
+  );
+  await assert.rejects(prepare, /does not match desktop\/Cargo\.toml/);
+});
+
+void test("prepareReleaseDir and verifyPreparedReleaseDir refuse a package.json version that is not X.Y.Z", async (t) => {
+  for (const version of ["0.9.0-rc.1", "0.9.0+build", "v0.9.0", "09.0.0"]) {
+    const { root, dir, privateKey } = releaseFixture(t);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "purr", version }));
+    for (const makeName of Object.values(UPDATER_PLATFORMS)) {
+      writeFileSync(join(dir, makeName(version)), SIGNED_PAYLOAD);
+      writeFileSync(join(dir, `${makeName(version)}.sig`), SIGNED_PAYLOAD_SIG);
+    }
+    const error = /package\.json version is not a release version \(X\.Y\.Z\)/;
+    await assert.rejects(
+      () =>
+        prepareReleaseDir({
+          root,
+          dir,
+          sshPrivateKey: privateKey,
+          updaterPublicKey: TEST_UPDATER_PUBKEY,
+          pubDate: PUB_DATE,
+        }),
+      error,
+      version,
+    );
+    await assert.rejects(
+      () => verifyPreparedReleaseDir({ root, dir, updaterPublicKey: TEST_UPDATER_PUBKEY }),
+      error,
+      version,
     );
   }
+});
 
-  // Versioned uploads carry immutable Cache-Control, If-None-Match: *, and exact payload SHA-256.
-  for (const idx of [2, 3, 4]) {
-    assert.equal(calls[idx]?.headers["cache-control"], "public, max-age=31536000, immutable");
-    assert.equal(calls[idx]?.headers["if-none-match"], "*");
+// --- R2 ----------------------------------------------------------------------
+
+interface StoredObject {
+  bytes: Uint8Array<ArrayBuffer>;
+  etag: string;
+}
+
+/**
+ * An in-memory R2 bucket that enforces the conditional headers the way R2
+ * does (If-None-Match: * and If-Match on the ETag), and records every write.
+ */
+const fakeR2 = (): {
+  fetch: typeof globalThis.fetch;
+  objects: Map<string, StoredObject>;
+  writes: Array<{ key: string; headers: Record<string, string> }>;
+  put: (key: string, text: string) => void;
+} => {
+  const objects = new Map<string, StoredObject>();
+  const writes: Array<{ key: string; headers: Record<string, string> }> = [];
+  let etags = 0;
+  const store = (key: string, bytes: Uint8Array<ArrayBuffer>): void => {
+    etags += 1;
+    objects.set(key, { bytes, etag: `"etag-${etags}"` });
+  };
+  const fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const prefix = "https://acct123.r2.cloudflarestorage.com/purr-releases/";
+    assert.ok(url.startsWith(prefix), url);
+    assert.equal(init?.redirect, "error");
+    const headers = Object.fromEntries(new Headers(init?.headers));
+    assert.match(headers.authorization ?? "", /^AWS4-HMAC-SHA256 Credential=AKIA_TEST\//);
+    const key = url.slice(prefix.length);
+    const existing = objects.get(key);
+    if (init?.method === "GET") {
+      return Promise.resolve(
+        existing
+          ? new Response(existing.bytes, { status: 200, headers: { etag: existing.etag } })
+          : new Response(null, { status: 404 }),
+      );
+    }
+    assert.equal(init?.method, "PUT");
+    if (headers["if-none-match"] === "*" && existing) {
+      return Promise.resolve(new Response(null, { status: 412 }));
+    }
+    if (headers["if-match"] !== undefined && headers["if-match"] !== existing?.etag) {
+      return Promise.resolve(new Response(null, { status: 412 }));
+    }
+    const body = init?.body;
+    assert.ok(body instanceof Uint8Array);
+    store(key, new Uint8Array(body));
+    writes.push({ key, headers });
+    return Promise.resolve(new Response(null, { status: 200 }));
+  };
+  return {
+    fetch,
+    objects,
+    writes,
+    put: (key, text) => store(key, new TextEncoder().encode(text)),
+  };
+};
+
+/** A minimal prepared release `version` in a fresh directory. */
+const r2Release = (
+  t: Parameters<typeof tmpDir>[0],
+  version: string,
+): { dir: string; version: string; files: string[] } => {
+  const dir = tmpDir(t, `purr-r2-${version}-`);
+  const files = [`purr-${version}-linux-x64.AppImage`, "SHA256SUMS", "latest.json"];
+  writeFileSync(join(dir, files[0] ?? ""), `elf ${version}`);
+  writeFileSync(join(dir, "SHA256SUMS"), `sums ${version}\n`);
+  writeFileSync(join(dir, "latest.json"), `{"version":"${version}"}\n`);
+  writeFileSync(join(dir, "install.sh"), `# install ${version}\n`);
+  writeFileSync(join(dir, "install.ps1"), `# install ${version}\n`);
+  return { dir, version, files };
+};
+
+const text = (r2: ReturnType<typeof fakeR2>, key: string): string | undefined => {
+  const object = r2.objects.get(key);
+  return object ? new TextDecoder().decode(object.bytes) : undefined;
+};
+
+void test("publishReleaseToR2 writes vX.Y.Z/* write-once, then the installers, and latest.json last as a swap", async (t) => {
+  const r2 = fakeR2();
+  r2.put("latest.json", '{"version":"0.8.0"}');
+  const release = r2Release(t, "0.9.0");
+
+  await publishReleaseToR2({ ...release, r2: TEST_R2, fetch: r2.fetch });
+
+  assert.deepEqual(
+    r2.writes.map((w) => w.key),
+    [
+      "v0.9.0/purr-0.9.0-linux-x64.AppImage",
+      "v0.9.0/SHA256SUMS",
+      "v0.9.0/latest.json",
+      "install.sh",
+      "install.ps1",
+      "latest.json",
+    ],
+  );
+  for (const write of r2.writes.slice(0, 3)) {
+    assert.equal(write.headers["if-none-match"], "*");
+    assert.equal(write.headers["cache-control"], "public, max-age=31536000, immutable");
   }
-  assert.equal(calls[2]?.headers["x-amz-content-sha256"], sha256Hex("elf-bytes"));
+  for (const write of r2.writes.slice(3)) assert.equal(write.headers["cache-control"], "no-cache");
+  assert.equal(r2.writes[5]?.headers["if-match"], '"etag-1"');
+  assert.equal(r2.writes[5]?.headers["content-type"], "application/json; charset=utf-8");
+  assert.equal(text(r2, "latest.json"), '{"version":"0.9.0"}\n');
+  assert.equal(r2.objects.has("latest.txt"), false);
 
-  // Top-level pointer uploads run last, carry Cache-Control: no-cache, and intentionally omit If-None-Match.
-  assert.equal(calls[5]?.url, "https://acct123.r2.cloudflarestorage.com/purr-releases/latest.json");
-  assert.equal(calls[5]?.headers["cache-control"], "no-cache");
-  assert.equal(calls[5]?.headers["if-none-match"], undefined);
-  assert.equal(calls[5]?.headers["content-type"], "application/json; charset=utf-8");
-
-  assert.equal(calls[6]?.url, "https://acct123.r2.cloudflarestorage.com/purr-releases/latest.txt");
-  assert.equal(calls[6]?.headers["cache-control"], "no-cache");
-  assert.equal(calls[6]?.headers["if-none-match"], undefined);
+  // The first release ever: latest.json is created only if still absent.
+  const first = fakeR2();
+  await publishReleaseToR2({ ...r2Release(t, "0.9.0"), r2: TEST_R2, fetch: first.fetch });
+  assert.equal(first.writes.at(-1)?.key, "latest.json");
+  assert.equal(first.writes.at(-1)?.headers["if-none-match"], "*");
 });
 
-void test("publishReleaseToR2 refuses equal versions, downgrades, and existing vX.Y.Z markers", async (t) => {
-  const dir = tmpDir(t, "purr-r2-guards-");
-  writeFileSync(join(dir, "latest.txt"), "v0.9.0\n");
-
-  // 1. Same version as live latest.json
-  await assert.rejects(
-    () =>
-      publishReleaseToR2({
-        dir,
-        version: "0.9.0",
-        versionFiles: [],
-        pointerFiles: ["latest.txt"],
-        r2: TEST_R2,
-        fetch: () => Promise.resolve(new Response('{"version":"0.9.0"}', { status: 200 })),
-      }),
-    /already published in R2 bucket purr-releases/,
-  );
-
-  // 2. Downgrade below live latest.json (e.g. publishing 0.8.5 when 0.9.0 is live)
-  await assert.rejects(
-    () =>
-      publishReleaseToR2({
-        dir,
-        version: "0.8.5",
-        versionFiles: [],
-        pointerFiles: ["latest.txt"],
-        r2: TEST_R2,
-        fetch: () => Promise.resolve(new Response('{"version":"0.9.0"}', { status: 200 })),
-      }),
-    /refusing to downgrade latest release.*from v0\.9\.0 to v0\.8\.5/,
-  );
-
-  // 3. Existing vX.Y.Z/latest.json marker even if top-level latest.json returned 404
-  await assert.rejects(
-    () =>
-      publishReleaseToR2({
-        dir,
-        version: "0.9.0",
-        versionFiles: [],
-        pointerFiles: ["latest.txt"],
-        r2: TEST_R2,
-        fetch: existingMarkerFetch,
-      }),
-    /already exists in R2 bucket purr-releases/,
-  );
+void test("publishReleaseToR2 refuses a downgrade or another build of the live version, writing nothing", async (t) => {
+  const release = r2Release(t, "0.9.0");
+  for (const live of ['{"version":"0.9.1"}', '{"version":"0.9.0","notes":"another build"}']) {
+    const r2 = fakeR2();
+    r2.put("latest.json", live);
+    await assert.rejects(
+      () => publishReleaseToR2({ ...release, r2: TEST_R2, fetch: r2.fetch }),
+      /refusing to replace it with v0\.9\.0/,
+    );
+    assert.deepEqual(r2.writes, []);
+  }
 });
 
-void test("publishReleaseToR2 resumes an interrupted partial upload only when existing object SHA-256 matches byte-for-byte", async (t) => {
-  const dir = tmpDir(t, "purr-r2-resume-");
-  writeFileSync(join(dir, "purr-0.9.0-linux-x64.AppImage"), "identical-bytes");
-  writeFileSync(join(dir, "latest.txt"), "v0.9.0\n");
+void test("publishReleaseToR2 refuses a non-release version, to publish or as the live version, writing nothing", async (t) => {
+  for (const version of ["0.9.0-rc.1", "0.2.9007199254740992"]) {
+    const r2 = fakeR2();
+    r2.put("latest.json", '{"version":"0.2.1"}');
+    await assert.rejects(
+      () => publishReleaseToR2({ ...r2Release(t, version), r2: TEST_R2, fetch: r2.fetch }),
+      /not a release version \(X\.Y\.Z\)/,
+      version,
+    );
+    assert.deepEqual(r2.writes, [], version);
+  }
+  // A live version purr would not have published is not replaced either.
+  for (const version of ["0.8.0-rc.1", "0.2.9007199254740992"]) {
+    const live = fakeR2();
+    live.put("latest.json", `{"version":"${version}"}`);
+    await assert.rejects(
+      () => publishReleaseToR2({ ...r2Release(t, "0.9.0"), r2: TEST_R2, fetch: live.fetch }),
+      /existing latest\.json in R2 has an unreadable or non-release version/,
+      version,
+    );
+    assert.deepEqual(live.writes, [], version);
+  }
+  // A hotfix patch over the live 0.2.1 still publishes.
+  const hotfix = fakeR2();
+  hotfix.put("latest.json", '{"version":"0.2.1"}');
+  await publishReleaseToR2({ ...r2Release(t, "0.2.2"), r2: TEST_R2, fetch: hotfix.fetch });
+  assert.equal(text(hotfix, "latest.json"), '{"version":"0.2.2"}\n');
+});
 
-  // Matching SHA-256 on 412 resumes cleanly:
-  const resumed = await publishReleaseToR2({
-    dir,
-    version: "0.9.0",
-    versionFiles: ["purr-0.9.0-linux-x64.AppImage"],
-    pointerFiles: ["latest.txt"],
-    r2: TEST_R2,
-    fetch: (input, init) => {
-      const url = urlOf(input);
-      if (init?.method === "GET" && url.endsWith("/purr-releases/latest.json")) {
-        return Promise.resolve(new Response(null, { status: 404 }));
-      }
-      if (init?.method === "HEAD") {
-        return Promise.resolve(new Response(null, { status: 404 }));
-      }
-      if (init?.method === "PUT" && url.includes("/v0.9.0/")) {
-        return Promise.resolve(new Response(null, { status: 412 }));
-      }
-      if (init?.method === "GET" && url.includes("/v0.9.0/")) {
-        return Promise.resolve(new Response("identical-bytes", { status: 200 }));
-      }
-      return Promise.resolve(new Response("", { status: 200 }));
-    },
-  });
-  assert.deepEqual(resumed.uploadedKeys, ["latest.txt"]);
+void test("publishReleaseToR2 resumes: a finished release writes nothing, a partial one completes, a different build is refused", async (t) => {
+  const release = r2Release(t, "0.9.0");
+  const ours = readFileSync(join(release.dir, "latest.json"), "utf8");
 
-  // Different SHA-256 on 412 aborts rather than mixing two builds:
+  const done = fakeR2();
+  done.put("latest.json", ours);
+  await publishReleaseToR2({ ...release, r2: TEST_R2, fetch: done.fetch });
+  assert.deepEqual(done.writes, []);
+
+  const partial = fakeR2();
+  partial.put("latest.json", '{"version":"0.8.0"}');
+  partial.put("v0.9.0/purr-0.9.0-linux-x64.AppImage", "elf 0.9.0");
+  await publishReleaseToR2({ ...release, r2: TEST_R2, fetch: partial.fetch });
+  assert.equal(text(partial, "latest.json"), ours);
+  assert.equal(text(partial, "v0.9.0/purr-0.9.0-linux-x64.AppImage"), "elf 0.9.0");
+
+  const mixed = fakeR2();
+  mixed.put("latest.json", '{"version":"0.8.0"}');
+  mixed.put("v0.9.0/purr-0.9.0-linux-x64.AppImage", "elf from another build");
+  await assert.rejects(
+    () => publishReleaseToR2({ ...release, r2: TEST_R2, fetch: mixed.fetch }),
+    new RegExp(`with a different sha256 \\(${sha256Hex("elf from another build")}`),
+  );
+  assert.deepEqual(mixed.writes, []);
+  assert.equal(text(mixed, "latest.json"), '{"version":"0.8.0"}');
+});
+
+void test("a publish paused before its pointer write cannot roll back a newer release that finished meanwhile", async (t) => {
+  const r2 = fakeR2();
+  r2.put("latest.json", '{"version":"0.8.0"}');
+  const v1 = r2Release(t, "1.0.0");
+  const v2 = r2Release(t, "2.0.0");
+
+  let checkpoints = 0;
   await assert.rejects(
     () =>
       publishReleaseToR2({
-        dir,
-        version: "0.9.0",
-        versionFiles: ["purr-0.9.0-linux-x64.AppImage"],
-        pointerFiles: ["latest.txt"],
+        ...v1,
         r2: TEST_R2,
-        fetch: (input, init) => {
-          const url = urlOf(input);
-          if (init?.method === "GET" && url.endsWith("/purr-releases/latest.json")) {
-            return Promise.resolve(new Response(null, { status: 404 }));
+        fetch: r2.fetch,
+        beforeWrite: async () => {
+          checkpoints += 1;
+          // v1 pauses before its top-level writes while v2 publishes completely.
+          if (checkpoints === 2) {
+            await publishReleaseToR2({ ...v2, r2: TEST_R2, fetch: r2.fetch });
           }
-          if (init?.method === "HEAD") {
-            return Promise.resolve(new Response(null, { status: 404 }));
-          }
-          if (init?.method === "PUT" && url.includes("/v0.9.0/")) {
-            return Promise.resolve(new Response(null, { status: 412 }));
-          }
-          if (init?.method === "GET" && url.includes("/v0.9.0/")) {
-            return Promise.resolve(new Response("different-build-bytes", { status: 200 }));
-          }
-          return Promise.resolve(new Response("", { status: 200 }));
         },
       }),
-    /already exists in R2 with a different sha256/,
+    /refusing to replace it with v1\.0\.0/,
   );
+  assert.equal(text(r2, "latest.json"), '{"version":"2.0.0"}\n');
+  assert.equal(text(r2, "install.sh"), "# install 2.0.0\n");
+  assert.equal(r2.objects.has("latest.txt"), false);
 });
 
-void test("verifyGitReleasePreconditions refuses dirty working trees and existing local or remote tags", async (t) => {
-  const scratch = tmpDir(t, "purr-git-guards-");
-  const originDir = join(scratch, "origin.git");
-  const repoDir = join(scratch, "repo");
-  execFileSync("git", ["init", "-q", "--bare", originDir]);
-  execFileSync("git", ["init", "-q", repoDir]);
-  execFileSync("git", ["-C", repoDir, "config", "user.email", "dev@example.com"]);
-  execFileSync("git", ["-C", repoDir, "config", "user.name", "Dev"]);
-  execFileSync("git", ["-C", repoDir, "remote", "add", "origin", originDir]);
-
-  writeFileSync(join(repoDir, "package.json"), '{"version":"0.9.0"}\n');
-  execFileSync("git", ["-C", repoDir, "add", "package.json"]);
-  execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "init"]);
-  execFileSync("git", ["-C", repoDir, "push", "-q", "origin", "HEAD"]);
-
-  // Clean repo with unused tag passes:
-  await verifyGitReleasePreconditions(repoDir, "0.9.0");
-
-  // 1. Dirty working tree is refused:
-  writeFileSync(join(repoDir, "uncommitted.txt"), "dirty");
+void test("publishReleaseToR2 swaps latest.json only if it is still what it read", async (t) => {
+  const r2 = fakeR2();
+  r2.put("latest.json", '{"version":"0.8.0"}');
+  const racing = r2.fetch;
+  // Another write lands between the re-read and the swap.
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (init?.method === "PUT" && url.endsWith("/purr-releases/latest.json")) {
+      r2.put("latest.json", '{"version":"0.8.1"}');
+    }
+    return racing(input, init);
+  };
   await assert.rejects(
-    () => verifyGitReleasePreconditions(repoDir, "0.9.0"),
-    /working tree has uncommitted changes/,
+    () => publishReleaseToR2({ ...r2Release(t, "0.9.0"), r2: TEST_R2, fetch }),
+    /latest\.json in R2 changed while v0\.9\.0 was publishing/,
   );
-  execFileSync("git", ["-C", repoDir, "clean", "-fdq"]);
+  assert.equal(text(r2, "latest.json"), '{"version":"0.8.1"}');
+});
 
-  // 2. Existing local tag is refused:
-  execFileSync("git", ["-C", repoDir, "tag", "v0.9.0"]);
-  await assert.rejects(
-    () => verifyGitReleasePreconditions(repoDir, "0.9.0"),
-    /git tag v0\.9\.0 already exists locally/,
-  );
+void test("publishReleaseToR2 stops before writing when beforeWrite throws", async (t) => {
+  const release = r2Release(t, "0.9.0");
+  for (const failAt of [1, 2]) {
+    const r2 = fakeR2();
+    r2.put("latest.json", '{"version":"0.8.0"}');
+    let calls = 0;
+    await assert.rejects(
+      () =>
+        publishReleaseToR2({
+          ...release,
+          r2: TEST_R2,
+          fetch: r2.fetch,
+          beforeWrite: () => {
+            calls += 1;
+            return calls === failAt
+              ? Promise.reject(new Error("no longer a draft"))
+              : Promise.resolve();
+          },
+        }),
+      /no longer a draft/,
+    );
+    assert.deepEqual(
+      r2.writes.map((w) => w.key),
+      failAt === 1 ? [] : release.files.map((name) => `v0.9.0/${name}`),
+    );
+  }
+});
 
-  // 3. Tag pushed to origin (even if deleted locally) is refused:
-  execFileSync("git", ["-C", repoDir, "push", "-q", "origin", "refs/tags/v0.9.0"]);
-  execFileSync("git", ["-C", repoDir, "tag", "-d", "v0.9.0"]);
+void test("publishReleaseToR2 rejects a URL passed as R2_ACCOUNT_ID", async (t) => {
   await assert.rejects(
-    () => verifyGitReleasePreconditions(repoDir, "0.9.0"),
-    /git tag v0\.9\.0 already exists on origin/,
+    () =>
+      publishReleaseToR2({
+        ...r2Release(t, "0.9.0"),
+        r2: { ...TEST_R2, accountId: "https://acct.r2.cloudflarestorage.com" },
+        fetch: fakeR2().fetch,
+      }),
+    /R2_ACCOUNT_ID must be a Cloudflare account identifier/,
   );
 });
 
@@ -401,69 +527,7 @@ void test("signR2Request produces deterministic SigV4 headers without leaking Ho
   );
 });
 
-void test("verifyPreparedReleaseDir catches tampered files and Cargo.toml version drift", async (t) => {
-  const scratch = tmpDir(t, "purr-release-tamper-");
-  const root = join(scratch, "repo");
-  const releaseDir = join(scratch, "release");
-  mkdirSync(releaseDir, { recursive: true });
-
-  const { privateKey, allowedSignersLine } = generateThrowawaySshKey(scratch);
-  makeTestCheckout(root, "0.9.0", allowedSignersLine);
-
-  for (const makeName of Object.values(UPDATER_PLATFORMS)) {
-    const name = makeName("0.9.0");
-    writeFileSync(join(releaseDir, name), `binary-${name}`);
-    writeFileSync(join(releaseDir, `${name}.sig`), `minisig-${name}\n`);
-  }
-
-  await prepareReleaseDir({ root, dir: releaseDir, sshPrivateKey: privateKey });
-
-  // Mutate an artifact after SHA256SUMS was signed: verifyPreparedReleaseDir must fail.
-  const targetAsset = UPDATER_PLATFORMS["linux-x86_64-appimage"]("0.9.0");
-  writeFileSync(join(releaseDir, targetAsset), "corrupted-bytes");
-  await assert.rejects(
-    () => verifyPreparedReleaseDir({ root, dir: releaseDir }),
-    /checksum mismatch/,
-  );
-
-  // Drifted desktop/Cargo.toml version must also be rejected before packaging.
-  mkdirSync(join(root, "desktop"), { recursive: true });
-  writeFileSync(
-    join(root, "desktop", "Cargo.toml"),
-    '[package]\nname = "purr-desktop"\nversion = "0.8.0"\n',
-  );
-  await assert.rejects(
-    () => prepareReleaseDir({ root, dir: releaseDir, sshPrivateKey: privateKey }),
-    /does not match desktop\/Cargo\.toml/,
-  );
-});
-
-void test("publishReleaseToR2 rejects a URL passed as R2_ACCOUNT_ID", async (t) => {
-  const dir = tmpDir(t, "purr-r2-badacct-");
-  await assert.rejects(
-    () =>
-      publishReleaseToR2({
-        dir,
-        version: "0.9.0",
-        versionFiles: [],
-        pointerFiles: [],
-        r2: {
-          accountId: "https://acct.r2.cloudflarestorage.com",
-          bucket: "purr-releases",
-          accessKeyId: "AKIA_TEST",
-          secretAccessKey: "SECRET_TEST",
-        },
-        fetch: existingMarkerFetch,
-      }),
-    /R2_ACCOUNT_ID must be a Cloudflare account identifier/,
-  );
-});
-
-void test("releaseFileLists includes EULA.md in versionFiles", () => {
-  const { versionFiles } = releaseFileLists("1.2.3");
-  assert.ok(versionFiles.includes("EULA.md"), "versionFiles must include EULA.md");
-});
-
-void test("contentTypeForReleaseFile serves EULA.md as UTF-8 plain text, not octet-stream", () => {
+void test("releaseFiles includes EULA.md, served as UTF-8 plain text", () => {
+  assert.ok(releaseFiles("1.2.3").includes("EULA.md"));
   assert.equal(contentTypeForReleaseFile("EULA.md"), "text/plain; charset=utf-8");
 });

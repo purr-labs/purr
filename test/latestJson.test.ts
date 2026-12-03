@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { RELEASES_BASE_URL } from "@purr/constants";
-import { buildLatestJson, UPDATER_PLATFORMS } from "../scripts/latestJson.ts";
+import { buildLatestJson, serializeLatestJson, UPDATER_PLATFORMS } from "../scripts/latestJson.ts";
 
 const version = "1.2.3";
 const names = Object.values(UPDATER_PLATFORMS).map((n) => n(version));
@@ -71,4 +71,10 @@ void test("a missing asset or signature is an error, not a silent gap", () => {
     () => buildLatestJson({ version, assets, signatures: unsigned, now }),
     /no signature for purr-1\.2\.3-windows-x64-setup\.exe/,
   );
+});
+
+void test("latest.json keeps the line install.sh reads: version first, at two-space indent", () => {
+  const text = serializeLatestJson(buildLatestJson({ version, assets, signatures, now }));
+  assert.deepEqual(text.split("\n").slice(0, 2), ["{", '  "version": "1.2.3",']);
+  assert.ok(text.endsWith("}\n"));
 });

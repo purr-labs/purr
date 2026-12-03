@@ -1,0 +1,288 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+  BOOTSTRAP_RELEASE,
+  attachToDraft,
+  checkDraft,
+  downloadFromDraft,
+  publishDraft,
+  resolveRelease,
+  trustedUpdaterPubkey,
+} from "../scripts/releaseGitHub.ts";
+import {
+  DRAFT,
+  OTHER,
+  PULLS_PATH,
+  PULL_LIST,
+  RELEASE,
+  RELEASES_PATH,
+  RELEASE_LIST,
+  REPO,
+  SHA,
+  b64json,
+  digestOf,
+  fakeGh,
+  releaseRoutes,
+  type Routes,
+} from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const RELEASES = RELEASES_PATH;
+const PULLS = PULLS_PATH;
+
+const conf = (pubkey: string): unknown => ({
+  content: b64json({ plugins: { updater: { pubkey } } }),
+});
+
+const isWrite = (call: readonly string[]): boolean =>
+  call.includes("POST") || call.includes("DELETE") || call.includes("PATCH");
+
+const withAsset = (asset: Record<string, unknown>): Routes =>
+  releaseRoutes({ [`repos/${REPO}/releases/9`]: { ...DRAFT, assets: [asset] } });
+
+void test("resolveRelease names the draft, merge commit and tag of a merged release pull request, across every page", async () => {
+  const routes = releaseRoutes();
+  // The draft and its pull request are both on a second page.
+  const pages = {
+    [RELEASES]: [[{ id: 1, tag_name: "v0.1.0", draft: false }], RELEASE_LIST],
+    [PULLS]: [[], PULL_LIST],
+  };
+  assert.deepEqual(await resolveRelease(fakeGh(routes, { pages }).gh, REPO), {
+    release: RELEASE,
+    assets: [],
+  });
+
+  // An annotated tag is peeled to its commit.
+  const annotated = releaseRoutes({
+    [`repos/${REPO}/git/ref/tags/v0.3.0`]: { object: { type: "tag", sha: "c".repeat(40) } },
+    [`repos/${REPO}/git/tags/${"c".repeat(40)}`]: { object: { type: "commit", sha: SHA } },
+  });
+  assert.equal((await resolveRelease(fakeGh(annotated).gh, REPO))?.release.sha, SHA);
+});
+
+void test("resolveRelease finds nothing to do without a draft release, so a published release is final", async () => {
+  const published = releaseRoutes({
+    [RELEASES]: [{ id: 9, tag_name: "v0.3.0", draft: false, target_commitish: SHA }],
+  });
+  assert.equal(await resolveRelease(fakeGh(published).gh, REPO), null);
+});
+
+void test("resolveRelease refuses a release whose parts disagree", async () => {
+  const cases: Array<[string, Routes, RegExp]> = [
+    [
+      "a tag that already pointed at another commit",
+      { [`repos/${REPO}/git/ref/tags/v0.3.0`]: { object: { type: "commit", sha: OTHER } } },
+      /tag v0\.3\.0 is on b+, not on release commit a+/,
+    ],
+    [
+      "a draft that targets another commit",
+      {
+        [`repos/${REPO}/releases/9`]: {
+          id: 9,
+          tag_name: "v0.3.0",
+          draft: true,
+          target_commitish: OTHER,
+        },
+      },
+      /now targets b+, not a+/,
+    ],
+    [
+      "a release pull request not opened by release-please",
+      {
+        [PULLS]: [
+          {
+            number: 52,
+            title: "chore(main): release 0.3.0",
+            merged_at: "x",
+            merge_commit_sha: SHA,
+            user: { login: "someone" },
+          },
+        ],
+      },
+      /opened by someone/,
+    ],
+    [
+      "no merged release pull request for the version",
+      { [PULLS]: [] },
+      /expected one merged release pull request titled "chore\(main\): release 0\.3\.0", found 0/,
+    ],
+    [
+      "a merge commit that is not on main",
+      { [`repos/${REPO}/compare/${SHA}...main`]: { status: "diverged" } },
+      /is not on main \(diverged\)/,
+    ],
+    [
+      "a commit whose package.json has another version",
+      {
+        [`repos/${REPO}/contents/package.json?ref=${SHA}`]: {
+          content: b64json({ version: "0.2.9" }),
+        },
+      },
+      /package\.json at a+ says 0\.2\.9, not 0\.3\.0/,
+    ],
+    [
+      "two draft releases",
+      {
+        [RELEASES]: [
+          { id: 9, tag_name: "v0.3.0", draft: true },
+          { id: 10, tag_name: "v0.3.1", draft: true },
+        ],
+      },
+      /several draft releases \(v0\.3\.0, v0\.3\.1\)/,
+    ],
+  ];
+  for (const [name, over, error] of cases) {
+    await assert.rejects(() => resolveRelease(fakeGh(releaseRoutes(over)).gh, REPO), error, name);
+  }
+});
+
+void test("checkDraft refuses a release that is gone, published, retagged, retargeted, or whose tag moved", async () => {
+  const draft = DRAFT;
+  const cases: Array<[string, Routes, RegExp]> = [
+    [
+      "deleted",
+      { [`repos/${REPO}/releases/9`]: undefined },
+      /release 9 \(v0\.3\.0\) no longer exists/,
+    ],
+    [
+      "published",
+      { [`repos/${REPO}/releases/9`]: { ...draft, draft: false } },
+      /no longer a draft/,
+    ],
+    [
+      "retagged",
+      { [`repos/${REPO}/releases/9`]: { ...draft, tag_name: "v0.3.1" } },
+      /now tagged v0\.3\.1/,
+    ],
+    [
+      "retargeted",
+      { [`repos/${REPO}/releases/9`]: { ...draft, target_commitish: OTHER } },
+      /now targets/,
+    ],
+    [
+      "tag moved",
+      { [`repos/${REPO}/git/ref/tags/v0.3.0`]: { object: { type: "commit", sha: OTHER } } },
+      /tag v0\.3\.0 is on b+/,
+    ],
+  ];
+  for (const [name, over, error] of cases) {
+    const routes = releaseRoutes(over);
+    for (const [path, value] of Object.entries(over)) if (value === undefined) delete routes[path];
+    await assert.rejects(() => checkDraft(fakeGh(routes).gh, REPO, RELEASE), error, name);
+  }
+  // A version that does not match the tag is refused even if GitHub agrees.
+  await assert.rejects(
+    () => checkDraft(fakeGh(releaseRoutes()).gh, REPO, { ...RELEASE, version: "0.3.1" }),
+    /now tagged v0\.3\.0/,
+  );
+});
+
+void test("attaching to or publishing a release that is no longer a draft only reads", async (t) => {
+  const dir = tmpDir(t, "purr-attach-published-");
+  writeFileSync(join(dir, "a"), "a");
+  const draft = DRAFT;
+  const { gh, calls } = fakeGh(
+    releaseRoutes({ [`repos/${REPO}/releases/9`]: { ...draft, draft: false } }),
+  );
+  await assert.rejects(() => attachToDraft(gh, REPO, RELEASE, dir, ["a"]), /no longer a draft/);
+  await assert.rejects(() => publishDraft(gh, REPO, RELEASE), /no longer a draft/);
+  assert.ok(
+    calls.every((c) => c[0] === "api" && c.length === 2),
+    "only reads were made",
+  );
+});
+
+void test("attachToDraft uploads only what is missing, never replaces, and requires every file attached", async (t) => {
+  const dir = tmpDir(t, "purr-attach-");
+  writeFileSync(join(dir, "a"), "a bytes");
+  writeFileSync(join(dir, "b"), "b bytes");
+  // `a` is attached with the same bytes: only `b` is uploaded, to release 9
+  // by id (never by tag, which could name another release by then).
+  const same = fakeGh(withAsset({ name: "a", size: 7, digest: digestOf("a bytes") }));
+  await attachToDraft(same.gh, REPO, RELEASE, dir, ["a", "b"]);
+  assert.deepEqual(same.calls.filter(isWrite), [
+    [
+      "api",
+      "--method",
+      "POST",
+      "-H",
+      "Content-Type: application/octet-stream",
+      "--input",
+      join(dir, "b"),
+      `https://uploads.github.com/repos/${REPO}/releases/9/assets?name=b`,
+    ],
+  ]);
+
+  // `a` is attached with other bytes: an error, and nothing is uploaded.
+  const other = fakeGh(withAsset({ name: "a", size: 7, digest: digestOf("A BYTES") }));
+  await assert.rejects(
+    () => attachToDraft(other.gh, REPO, RELEASE, dir, ["a", "b"]),
+    /already has a with other bytes .*never replaced/,
+  );
+  assert.deepEqual(other.calls.filter(isWrite), []);
+
+  // An upload that did not land leaves the release incomplete: an error.
+  const lost = fakeGh(releaseRoutes(), { loseUploads: new Set(["b"]) });
+  await assert.rejects(
+    () => attachToDraft(lost.gh, REPO, RELEASE, dir, ["a", "b"]),
+    /v0\.3\.0 is missing or has other bytes for b/,
+  );
+});
+
+void test("downloadFromDraft takes the draft's copies of the files it has", async (t) => {
+  const dir = tmpDir(t, "purr-download-");
+  writeFileSync(join(dir, "a"), "local build");
+  const routes = releaseRoutes({
+    [`repos/${REPO}/releases/9`]: {
+      id: 9,
+      tag_name: "v0.3.0",
+      draft: true,
+      target_commitish: SHA,
+      assets: [{ name: "a", size: 5, digest: digestOf("draft") }],
+    },
+  });
+  const { gh } = fakeGh(routes, { assetBytes: new Map([["a", "draft"]]) });
+  assert.deepEqual(await downloadFromDraft(gh, REPO, RELEASE, dir, ["a", "b"]), ["a"]);
+  assert.equal(readFileSync(join(dir, "a"), "utf8"), "draft");
+});
+
+void test("the trusted updater key is pinned to the previous release's merge commit, or the bootstrap commit", async () => {
+  const routes = releaseRoutes({
+    [`repos/${REPO}/releases/latest`]: { tag_name: "v0.2.9" },
+    [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${OTHER}`]: conf("PREVIOUS"),
+    [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=v0.2.9`]: conf("MOVED TAG"),
+    [`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${SHA}`]: conf("CANDIDATE"),
+  });
+  assert.deepEqual(await trustedUpdaterPubkey(fakeGh(routes).gh, REPO), {
+    pubkey: "PREVIOUS",
+    from: `v0.2.9 (${OTHER})`,
+  });
+
+  // No GitHub Release yet: the bootstrap commit's key, never the candidate's.
+  const first = { ...routes };
+  delete first[`repos/${REPO}/releases/latest`];
+  first[`repos/${REPO}/contents/desktop/tauri.conf.json?ref=${BOOTSTRAP_RELEASE.sha}`] =
+    conf("BOOTSTRAP");
+  assert.deepEqual(await trustedUpdaterPubkey(fakeGh(first).gh, REPO), {
+    pubkey: "BOOTSTRAP",
+    from: `v0.2.1 (${BOOTSTRAP_RELEASE.sha})`,
+  });
+});
+
+void test("only a vX.Y.Z tag of a release version names a release", async () => {
+  for (const tag of ["0.3.0", "x0.3.0", "v0.3.0-rc.1", "v03.0.0", "v0.3"]) {
+    // A draft tagged otherwise is not an unfinished release.
+    const draft = releaseRoutes({ [RELEASES]: [{ ...RELEASE_LIST[1], tag_name: tag }] });
+    assert.equal(await resolveRelease(fakeGh(draft).gh, REPO), null, tag);
+    // A latest release tagged otherwise gives no trusted key.
+    const latest = releaseRoutes({ [`repos/${REPO}/releases/latest`]: { tag_name: tag } });
+    await assert.rejects(
+      () => trustedUpdaterPubkey(fakeGh(latest).gh, REPO),
+      /latest release tag is not vX\.Y\.Z/,
+      tag,
+    );
+  }
+});

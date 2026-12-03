@@ -14,6 +14,14 @@ export const UPDATER_PLATFORMS = {
   "windows-x86_64-nsis": (v: string) => `purr-${v}-windows-x64-setup.exe`,
 } as const;
 
+/**
+ * latest.json's bytes, a format contract: `version` is the first key, so it is
+ * written as the line `  "version": "X.Y.Z",` (two-space indent, top level).
+ * install.sh reads the version from exactly that line, without a JSON parser.
+ */
+export const serializeLatestJson = (manifest: LatestJson): string =>
+  `${JSON.stringify(manifest, null, 2)}\n`;
+
 export interface LatestJson {
   version: string;
   notes: string;

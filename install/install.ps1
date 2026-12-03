@@ -37,8 +37,13 @@ $Ctx = @{ Base = '' }
 # https, or http to this machine (a local test server).
 $LocalOrHttps = '^(https://|http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/|$))'
 
+# The version in latest.json, the release's one authoritative pointer (also
+# what the app's updater reads). Resolve-Tag validates it.
 function Get-LatestTag {
-  return ((Invoke-Download "$($Ctx.Base)/latest.txt" $null).Content -split "\r?\n")[0].Trim()
+  $content = (Invoke-Download "$($Ctx.Base)/latest.json" $null).Content
+  if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
+  $manifest = $content | ConvertFrom-Json
+  return 'v' + ([string]$manifest.version).TrimStart('v')
 }
 
 function Get-Asset([string]$tag, [string]$asset, [string]$dir) {
@@ -102,10 +107,11 @@ function Assert-FinalUri([string]$uri) {
   if ($uri -notmatch $LocalOrHttps) { Fail "refusing a download that was redirected to $uri" }
 }
 
-# GET <uri> (to <outFile> when given); returns the response.
+# GET <uri> (to <outFile> when given); returns the response. -PassThru goes
+# only with -OutFile: Windows PowerShell 5.1 documents it as invalid without.
 function Invoke-Download([string]$uri, [string]$outFile) {
-  $params = @{ UseBasicParsing = $true; Uri = $uri; PassThru = $true }
-  if ($outFile) { $params.OutFile = $outFile }
+  $params = @{ UseBasicParsing = $true; Uri = $uri }
+  if ($outFile) { $params.OutFile = $outFile; $params.PassThru = $true }
   $response = Invoke-WebRequest @params
   Assert-FinalUri (Get-FinalUri $response)
   return $response

@@ -1,12 +1,18 @@
-# Builds selected desktop platform(s) on demand and uploads the signed updater
-# artifacts (`purr-X.Y.Z-<platform>*` + `.sig`) as workflow artifacts so a
-# local release run (`bun run release:pull-ci` -> `bun run release:publish`)
-# can assemble and push the release to Cloudflare R2 without paying for unused
-# CI runners.
+# Builds the selected desktop platform(s) and uploads the signed updater
+# artifacts (`purr-X.Y.Z-<platform>*` + `.sig`) as workflow artifacts named
+# `purr-<target>`.
 #
-# Triggered manually only (`workflow_dispatch`): pushing a tag never spins up
-# macOS (10x) or Windows (2x) runners automatically. By default only Windows is
-# checked, since macOS and Linux (native or Docker) can be built locally.
+# Two callers, two signing keys:
+# - release-please.yml calls it (workflow_call, `release: true`) with the
+#   verified release commit. Only then do the build jobs run in the `release`
+#   environment (deployments limited to main) and sign with the production
+#   updater key kept there; its artifacts (grammars too) are kept 30 days,
+#   the rerun window.
+# - By hand (workflow_dispatch), to test a build on any branch. That build is
+#   signed with a throwaway key made in the job, so installed apps would reject
+#   it and the publish step refuses it: a test build can never be released.
+#
+# Pushing a tag never triggers it.
 name: release
 
 on:
@@ -24,6 +30,25 @@ on:
         description: Build macOS arm64 (.app archive)
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      release:
+        description: Sign with the production updater key (release environment)
+        type: boolean
+        default: false
+      sha:
+        description: The verified release commit to build
+        type: string
+        required: true
+      windows:
+        type: boolean
+        default: true
+      linux:
+        type: boolean
+        default: true
+      macos:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -49,6 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha }}
           persist-credentials: false
 
       - id: plan
@@ -62,9 +88,9 @@ jobs:
             --argjson lin "$BUILD_LINUX" \
             --argjson mac "$BUILD_MACOS" '
             [
-              (if $mac then { os: "macos-14", target: "aarch64-apple-darwin", bundle: "--bundles app" } else empty end),
-              (if $lin then { os: "ubuntu-22.04", target: "x86_64-unknown-linux-gnu", bundle: "--bundles appimage" } else empty end),
-              (if $win then { os: "windows-latest", target: "x86_64-pc-windows-msvc", bundle: "--bundles nsis" } else empty end)
+              (if $mac then { os: "macos-latest", target: "aarch64-apple-darwin", bundle: "app" } else empty end),
+              (if $lin then { os: "ubuntu-22.04", target: "x86_64-unknown-linux-gnu", bundle: "appimage" } else empty end),
+              (if $win then { os: "windows-latest", target: "x86_64-pc-windows-msvc", bundle: "nsis" } else empty end)
             ]')"
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
 
@@ -82,13 +108,16 @@ jobs:
         with:
           name: grammars-dist
           path: grammars/dist
-          retention-days: 7
+          # A rerun of a release's failed builds needs these too.
+          retention-days: ${{ inputs.release && 30 || 7 }}
           if-no-files-found: error
 
   build:
     name: build (${{ matrix.target }})
     needs: grammars
     runs-on: ${{ matrix.os }}
+    # The production updater key lives only in the release environment.
+    environment: ${{ inputs.release && 'release' || '' }}
     permissions:
       contents: read
     strategy:
@@ -100,13 +129,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha }}
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
 
-      - run: rustup target add ${{ matrix.target }}
+      - run: rustup target add "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: desktop -> target
@@ -128,9 +160,17 @@ jobs:
           name: grammars-dist
           path: grammars/dist
 
+      - name: Make a throwaway updater key (test build)
+        if: ${{ !inputs.release }}
+        run: |
+          bunx --bun tauri signer generate --ci -p "" -w "$RUNNER_TEMP/test-updater.key" >/dev/null
+          key="$(cat "$RUNNER_TEMP/test-updater.key")"
+          echo "::add-mask::$key"
+          echo "TEST_UPDATER_KEY=$key" >> "$GITHUB_ENV"
+
       - name: Check the updater key is in place
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY || env.TEST_UPDATER_KEY }}
         run: |
           marker=PURR_UPDATER_PUBLIC_KEY_PLACEHOLDER
           if grep -q "$marker" desktop/tauri.conf.json; then
@@ -138,7 +178,7 @@ jobs:
             exit 1
           fi
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "::error::the TAURI_SIGNING_PRIVATE_KEY secret is empty or missing (see docs/releasing.md)"
+            echo "::error::the TAURI_SIGNING_PRIVATE_KEY secret is empty or missing from the release environment (see docs/releasing.md)"
             exit 1
           fi
 
@@ -152,18 +192,22 @@ jobs:
         working-directory: desktop
         env:
           PURR_RELEASE: "1"
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY || env.TEST_UPDATER_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          TARGET: ${{ matrix.target }}
+          BUNDLE: ${{ matrix.bundle }}
         run: >-
-          bunx --bun tauri build --target ${{ matrix.target }} ${{ matrix.bundle }}
+          bunx --bun tauri build --target "$TARGET" --bundles "$BUNDLE"
           --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --profile dist
 
       - name: Package the release assets
-        run: bun scripts/package-desktop-release.ts --target ${{ matrix.target }} --profile dist --out dist/release
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bun scripts/package-desktop-release.ts --target "$TARGET" --profile dist --out dist/release
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: purr-${{ matrix.target }}
           path: dist/release/*
-          retention-days: 7
+          retention-days: ${{ inputs.release && 30 || 7 }}
           if-no-files-found: error

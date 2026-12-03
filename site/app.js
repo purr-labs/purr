@@ -560,19 +560,4 @@
   });
 
   renderProof();
-
-  var brandVersion = document.getElementById("brand-version");
-  if (brandVersion && typeof fetch === "function") {
-    fetch("https://releases.purr-labs.com/latest.txt", { cache: "no-cache" })
-      .then(function (res) {
-        return res.ok ? res.text() : "";
-      })
-      .then(function (text) {
-        var ver = (text || "").trim();
-        if (/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(ver)) {
-          brandVersion.textContent = ver;
-        }
-      })
-      .catch(function () {});
-  }
 })();

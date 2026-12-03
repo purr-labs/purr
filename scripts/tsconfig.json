@@ -10,6 +10,7 @@
     "./*.ts",
     "../test/compileInclude.test.ts",
     "../test/desktopBundle.test.ts",
+    "../test/sidecarUnzip.test.ts",
     "../test/thirdPartyNotices.test.ts"
   ],
   "exclude": []

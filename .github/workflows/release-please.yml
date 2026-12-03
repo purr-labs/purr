@@ -1,0 +1,176 @@
+# Releases purr. Merging the release pull request is the release.
+#
+# On every push to main, release-please keeps one release pull request open
+# that bumps the version (package.json, desktop/Cargo.toml, desktop/Cargo.lock)
+# and adds the next CHANGELOG.md section from the conventional commit titles
+# merged since the last release. Merging that pull request runs this workflow
+# again: release-please tags the merge commit vX.Y.Z and creates a DRAFT
+# GitHub Release (not public), and the jobs below finish it.
+#
+# One release is one identity: the merged release pull request, its merge
+# commit, the draft release for its version and the tag on that commit.
+# `resolve` reads each from the GitHub API and requires them to agree
+# (scripts/releaseGitHub.ts); release-please's own outputs are not trusted for
+# this, since it ignores a failed tag creation. Its outputs carry that one
+# release (id, tag, version, commit) to the later jobs: build and publish check
+# out that commit, and publish re-reads that release before every change.
+#
+# This workflow is the only publisher (scripts/releaseWorkflow.ts refuses to
+# run anywhere else), so its concurrency group serializes every publish.
+# Because resolve looks for the unfinished draft rather than for "a release was
+# just created", any later run finishes it: Re-run failed jobs, "Run workflow"
+# on this workflow, or the next push to main. A published release is final.
+# Files attached to the draft are never replaced; later runs take them from
+# the draft instead of their own builds.
+#
+# GITHUB_TOKEN opens and updates the release pull request, and pull request
+# events from GITHUB_TOKEN start no workflows, so the checks job dispatches
+# CI and Licenses on the release branch; their checks attach to its head commit.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  # Finish an unfinished release without pushing (e.g. from the mobile app).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, so two runs never publish at once. A run waiting here can
+# be replaced by a newer one; that is harmless, as every run resumes the draft.
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release PR & tag
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      # Release-branch commits, the vX.Y.Z tag and the draft release.
+      contents: write
+      # Open and update the release pull request.
+      pull-requests: write
+      # Create and apply the autorelease labels.
+      issues: write
+    outputs:
+      pr: ${{ steps.release.outputs.pr }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  checks:
+    name: checks on the release PR
+    needs: release-please
+    if: needs.release-please.outputs.pr != ''
+    runs-on: ubuntu-latest
+    permissions:
+      # gh workflow run
+      actions: write
+    steps:
+      - name: Run CI and Licenses on the release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ fromJSON(needs.release-please.outputs.pr).headBranchName }}
+        run: |
+          gh workflow run ci.yml --ref "$BRANCH"
+          gh workflow run licenses.yml --ref "$BRANCH"
+
+  # Runs even when release-please failed after creating the draft.
+  resolve:
+    name: find the unfinished release
+    needs: release-please
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      # Draft releases are listed only to a token that can write contents.
+      contents: write
+      # The merged release pull request.
+      pull-requests: read
+    outputs:
+      found: ${{ steps.resolve.outputs.found }}
+      release_id: ${{ steps.resolve.outputs.release_id }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      built: ${{ steps.resolve.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/releaseWorkflow.ts resolve
+
+  # Skipped once the draft holds every platform file: later runs publish those.
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.found == 'true' && needs.resolve.outputs.built != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release.yml
+    with:
+      release: true
+      sha: ${{ needs.resolve.outputs.sha }}
+
+  publish:
+    needs: [resolve, build]
+    if: >-
+      !cancelled() && needs.resolve.outputs.found == 'true' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the publishing secrets; deployments are limited to main.
+    environment: release
+    permissions:
+      # Read, attach to and publish the draft release.
+      contents: write
+      # The previous release's pull request, for the trusted updater key.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Take the files this run built
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: purr-*
+          merge-multiple: true
+          path: dist/release
+
+      # Stops first on a missing secret; then see publishRelease in
+      # scripts/releaseWorkflow.ts.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.resolve.outputs.release_id }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+          PURR_RELEASE_SSH_KEY: ${{ secrets.PURR_RELEASE_SSH_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: bun scripts/releaseWorkflow.ts publish

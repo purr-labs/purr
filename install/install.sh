@@ -20,8 +20,15 @@ set -eu
 # Must match RELEASES_BASE_URL in packages/constants
 DEFAULT_DOWNLOAD_BASE=https://releases.purr-labs.com
 
+# The version in latest.json, the release's one authoritative pointer (also
+# what the app's updater reads). resolve_tag validates it.
 latest_tag() {
-  curl -fsSL --tlsv1.2 --proto-redir =https "$PURR_DOWNLOAD_BASE/latest.txt" | head -n 1 | tr -d '[:space:]'
+  manifest=$(curl -fsSL --tlsv1.2 --proto-redir =https "$PURR_DOWNLOAD_BASE/latest.json") || return 1
+  # The top-level line `  "version": "X",`, as serializeLatestJson in
+  # scripts/latestJson.ts writes it (a format contract).
+  version=$(printf '%s\n' "$manifest" | sed -n 's/^  "version": "\([^"]*\)",\{0,1\}$/\1/p' | head -n 1)
+  [ -n "$version" ] || return 1
+  printf 'v%s\n' "${version#v}"
 }
 
 # fetch <tag> <asset> <dir>

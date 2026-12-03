@@ -1,0 +1,22 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "711503975b8687091f73d8d8176ba7d06ed82b97",
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "package-name": "purr",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "draft": true,
+      "force-tag-creation": true,
+      "extra-files": [
+        { "type": "toml", "path": "desktop/Cargo.toml", "jsonpath": "$.package.version" },
+        {
+          "type": "toml",
+          "path": "desktop/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value==='purr-desktop')].version"
+        }
+      ]
+    }
+  }
+}

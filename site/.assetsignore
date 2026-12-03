@@ -1,2 +1,5 @@
 wrangler.jsonc
 .assetsignore
+worker.ts
+inject.ts
+tsconfig.json

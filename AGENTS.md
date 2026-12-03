@@ -254,12 +254,11 @@ Full setup and release instructions live in `docs/releasing.md` (and the `releas
   - `bun run dev:desktop` — debug Tauri shell + local sidecar (`desktop/`).
   - `bun run build:desktop` — quick native bundle on the current OS (no updater signing key needed).
   - `TAURI_CONFIG='{"bundle":{"externalBin":null,"resources":null}}' cargo test --manifest-path desktop/Cargo.toml` — runs the Rust desktop unit tests without building the sidecar first.
-- **Signed release builds & Cloudflare R2 publishing (`scripts/release.ts`, staging into `dist/release/`):**
-  - Keep `package.json` and `desktop/Cargo.toml` `version` identical (enforced by `test/constantsParity.test.ts` and `scripts/package-desktop-release.ts`).
-  - `bun run release:macos` — builds & signs `purr-X.Y.Z-darwin-arm64.app.tar.gz` (+ `.sig`) locally on macOS.
-  - `bun run release:linux-docker` — builds & signs `purr-X.Y.Z-linux-x64.AppImage` (+ `.sig`) in `desktop/Dockerfile.linux` (`ubuntu:22.04`, works natively on Linux x64 or via Rosetta on Apple Silicon without touching host `node_modules` or `desktop/target`). On an Ubuntu 22.04 host, `bun scripts/release.ts build-linux` builds without Docker.
-  - `gh workflow run release.yml -f windows=true` then `bun run release:pull-ci` — builds selected platform(s) in GitHub Actions (Windows by default; tag pushes never trigger CI) and pulls the signed artifact(s) into `dist/release/`, verifying commit SHA matches `HEAD`.
-  - `bun run release:publish` (`-- --dry-run` to verify locally) — writes `latest.json` + `SHA256SUMS`, signs `SHA256SUMS.sig` with `~/.purr-keys/release`, verifies signatures, uploads `vX.Y.Z/*` (`immutable`) to Cloudflare R2 (`https://releases.purr-labs.com`), and flips `install.sh`, `install.ps1`, `latest.json`, and `latest.txt` (`Cache-Control: no-cache`) last.
+- **Releases are cut by merging the release-please pull request** (`.github/workflows/release-please.yml`): it bumps `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock` and writes `CHANGELOG.md` from conventional commit titles; merging it tags `vX.Y.Z` and creates a draft release, and the workflow builds (`release.yml`), publishes to R2 and publishes the draft. Never bump the version by hand.
+- **One publisher:** only the Release workflow on `main` publishes (`scripts/releaseWorkflow.ts`, which refuses to run anywhere else); a failed release is finished by **Re-run failed jobs** or **Run workflow**. It publishes only the unfinished draft whose merged release pull request, merge commit and `vX.Y.Z` tag agree (`scripts/releaseGitHub.ts`), carries that release's id and re-reads it before every change, never replaces or deletes an attached file (half an archive/`.sig` pair stops it; the owner removes the named assets by hand), verifies updater signatures as the installed app does against the key pinned at the previous release's commit, and writes `latest.json` (the one pointer; installers and the site read it) last as a compare-and-swap. The production updater key lives only in the `release` environment; manual `release.yml` runs sign with a throwaway key.
+- **Local test builds (`scripts/release.ts`, staging into `dist/release/`):**
+  - `package.json` and `desktop/Cargo.toml` `version` stay identical (enforced by `test/constantsParity.test.ts` and `scripts/package-desktop-release.ts`).
+  - `bun run release:macos`, `bun run release:linux-docker` (or `bun scripts/release.ts build-linux` on Ubuntu 22.04), and `gh workflow run release.yml -f windows=true` then `bun run release:pull-ci`.
 
 ## 9. Graft's Generated Files
 

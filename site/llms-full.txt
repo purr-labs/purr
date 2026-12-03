@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-01
 Website: https://purr-labs.com/
-Version: 0.2.1
+Version: the `version` field of https://purr-labs.com/latest.json
 Platforms: macOS (Apple silicon), Linux (x64), Windows (x64)
 Supported git hosts: GitHub
 Licensing: Official distributions are free to use (including at work) under the EULA (PURR-LABS LTD). Source code is source-available (not open source) under PolyForm Strict License 1.0.0.
@@ -41,7 +41,7 @@ irm https://releases.purr-labs.com/install.ps1 | iex
 - No admin rights required on any OS.
 - Every release on `https://releases.purr-labs.com` signs `SHA256SUMS` with ed25519 (`SHA256SUMS.sig`).
 - The install script verifies the signature using `ssh-keygen` (OpenSSH 8.1+) against the public key embedded in the installer before installing anything.
-- Pin a specific version with `PURR_VERSION=0.2.1`.
+- Pin a specific version with `PURR_VERSION=1.2.3`.
 
 ## CLI Commands
 

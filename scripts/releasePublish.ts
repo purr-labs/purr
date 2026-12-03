@@ -1,8 +1,8 @@
-// Pure release preparation, SSH signing/verification, git precondition checks,
-// and Cloudflare R2 (S3 SigV4) upload logic. Uses `node:` APIs and injectable
-// `fetch` so the server test suite (`test/releasePublish.test.ts`) exercises
-// signing, ordering, conditional writes, monotonic version checks, and git
-// guards without touching the network.
+// Release preparation, SSH signing/verification, and Cloudflare R2 (S3 SigV4)
+// upload logic for the Release workflow (scripts/releaseWorkflow.ts). Uses
+// `node:` APIs and injectable `fetch` so the server test suite
+// (`test/releasePublish.test.ts`) exercises signing, ordering, conditional
+// writes and monotonic version checks without touching the network.
 
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
@@ -12,8 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import semver from "semver";
+import { isReleaseVersion } from "../packages/constants/src/index.ts";
 
 import { UPDATER_PLATFORMS } from "./latestJson.ts";
+import { verifyUpdaterSignature } from "./updaterSignature.ts";
 import { readPackageVersion, writeLatestJson, writeSums } from "./package-desktop-release.ts";
 
 const execFileAsync = promisify(execFile);
@@ -28,8 +30,6 @@ export interface R2Config {
   bucket: string;
   accessKeyId: string;
   secretAccessKey: string;
-  /** Optional custom S3 endpoint override for local testing (must be https://). */
-  endpoint?: string;
 }
 
 export const sha256Hex = (data: Uint8Array | string): string =>
@@ -71,54 +71,52 @@ export const contentTypeForReleaseFile = (name: string): string => {
   return "application/octet-stream";
 };
 
+const putFailed = async (key: string, res: Response): Promise<Error> =>
+  new Error(`R2 PUT ${key} failed with HTTP ${res.status}: ${await res.text()}`);
+
 const r2Origin = (config: R2Config): URL => {
-  if (!config.endpoint && !/^[a-zA-Z0-9-]+$/.test(config.accountId.trim())) {
+  if (!/^[a-zA-Z0-9-]+$/.test(config.accountId)) {
     throw new Error(
       `R2_ACCOUNT_ID must be a Cloudflare account identifier, not a URL: ${config.accountId}`,
     );
   }
-  const raw = (config.endpoint ?? `https://${config.accountId.trim()}.r2.cloudflarestorage.com`)
-    .trim()
-    .replace(/\/+$/, "");
-  if (!raw.startsWith("https://")) {
-    throw new Error(`R2 endpoint must start with https://: ${raw}`);
-  }
-  const parsed = new URL(raw);
-  if (parsed.username !== "" || parsed.password !== "") {
-    throw new Error("R2 endpoint must not contain credentials");
-  }
-  return parsed;
+  return new URL(`https://${config.accountId}.r2.cloudflarestorage.com`);
 };
 
+/** Each platform's update archive and its `.sig`: one unit, made by one build. */
+export const platformPairs = (version: string): Array<readonly [string, string]> =>
+  Object.values(UPDATER_PLATFORMS)
+    .map((name) => name(version))
+    .map((name) => [name, `${name}.sig`] as const);
+
+/** The release files made from the platform pairs. */
+export const DERIVED_FILES = ["SHA256SUMS", "SHA256SUMS.sig", "latest.json"] as const;
+
 /**
- * Canonical lists of versioned objects (`vX.Y.Z/<name>`, with `latest.json`
- * last as the completion marker for `vX.Y.Z/`) and top-level pointer objects
- * (`<name>`).
+ * The files of one release, all uploaded under `vX.Y.Z/` (write-once) and
+ * attached to its GitHub Release. `latest.json` is last: it completes `vX.Y.Z/`.
  */
-export const releaseFileLists = (
-  version: string,
-): { versionFiles: string[]; pointerFiles: string[] } => {
-  const platformNames = Object.values(UPDATER_PLATFORMS).map((fn) => fn(version));
-  return {
-    versionFiles: [
-      ...platformNames.flatMap((name) => [name, `${name}.sig`]),
-      "install.sh",
-      "install.ps1",
-      "EULA.md",
-      "SHA256SUMS",
-      "SHA256SUMS.sig",
-      "latest.json",
-    ],
-    pointerFiles: ["install.sh", "install.ps1", "latest.json", "latest.txt"],
-  };
-};
+export const releaseFiles = (version: string): string[] => [
+  ...platformPairs(version).flat(),
+  "install.sh",
+  "install.ps1",
+  "EULA.md",
+  ...DERIVED_FILES,
+];
+
+/**
+ * Top-level objects, written after `vX.Y.Z/*`. `latest.json` is the one
+ * authoritative pointer (the updater, the install scripts and the site read
+ * it), written last and only as a compare-and-swap.
+ */
+export const TOP_LEVEL_FILES = ["install.sh", "install.ps1", "latest.json"] as const;
 
 /**
  * Builds a signed AWS Signature V4 request targeting Cloudflare R2's S3 API
  * (`region = "auto"`, `service = "s3"`).
  */
 export const signR2Request = (input: {
-  method: "GET" | "HEAD" | "PUT";
+  method: "GET" | "PUT";
   origin: URL;
   bucket: string;
   key: string;
@@ -130,9 +128,8 @@ export const signR2Request = (input: {
 }): { url: string; headers: Record<string, string> } => {
   const { method, origin, bucket, key, accessKeyId, secretAccessKey, payloadSha256, now } = input;
   const { amzDate, dateStamp } = formatAmzDate(now);
-  const basePath = origin.pathname.replace(/\/+$/, "");
   const encodedKey = key.split("/").map(rfc3986Encode).join("/");
-  const canonicalUri = `${basePath}/${rfc3986Encode(bucket)}/${encodedKey}`;
+  const canonicalUri = `/${rfc3986Encode(bucket)}/${encodedKey}`;
 
   const allHeaders: Record<string, string> = {
     host: origin.host,
@@ -182,66 +179,6 @@ export const signR2Request = (input: {
     url: `${origin.origin}${canonicalUri}`,
     headers: wireHeaders,
   };
-};
-
-/**
- * Verifies git preconditions before publishing a release to R2:
- * 1. `version` is valid strict semver.
- * 2. Working tree has no uncommitted or untracked changes.
- * 3. Tag `v<version>` does not already exist locally or on `origin` (when `origin` is configured).
- */
-export const verifyGitReleasePreconditions = async (
-  root: string,
-  version: string,
-): Promise<void> => {
-  if (semver.valid(version) === null) {
-    throw new Error(`package.json version is not valid semver: ${version}`);
-  }
-  const tag = `v${version}`;
-
-  const { stdout: statusOut } = await execFileAsync(
-    "git",
-    ["status", "--porcelain", "--untracked-files=normal"],
-    { cwd: root },
-  );
-  if (statusOut.trim() !== "") {
-    throw new Error(
-      `working tree has uncommitted changes; commit and push before publishing ${tag}:\n${statusOut.trim()}`,
-    );
-  }
-
-  let hasLocalTag = false;
-  try {
-    await execFileAsync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], { cwd: root });
-    hasLocalTag = true;
-  } catch {
-    hasLocalTag = false;
-  }
-  if (hasLocalTag) {
-    throw new Error(
-      `git tag ${tag} already exists locally; bump version in package.json and desktop/Cargo.toml instead of reusing ${tag}`,
-    );
-  }
-
-  let hasOrigin = false;
-  try {
-    await execFileAsync("git", ["remote", "get-url", "origin"], { cwd: root });
-    hasOrigin = true;
-  } catch {
-    hasOrigin = false;
-  }
-  if (hasOrigin) {
-    const { stdout: remoteTagOut } = await execFileAsync(
-      "git",
-      ["ls-remote", "--tags", "origin", `refs/tags/${tag}`],
-      { cwd: root },
-    );
-    if (remoteTagOut.trim() !== "") {
-      throw new Error(
-        `git tag ${tag} already exists on origin; bump version in package.json and desktop/Cargo.toml instead of reusing ${tag}`,
-      );
-    }
-  }
 };
 
 /**
@@ -352,31 +289,29 @@ export const signAndVerifySums = async (input: {
 
 /**
  * Verifies a prepared release directory end-to-end before upload: every
- * expected file exists, `latest.json` and `latest.txt` match `package.json`'s
- * version, `SHA256SUMS.sig` verifies against `install.{sh,ps1}`, and every file
- * in `SHA256SUMS` matches its actual bytes on disk.
+ * expected file exists, `latest.json` matches `package.json`'s version,
+ * `SHA256SUMS.sig` verifies against `install.{sh,ps1}`, every platform file's
+ * updater `.sig` is one the installed updater accepts for this version from the
+ * key installed apps trust, and every file in `SHA256SUMS` matches its bytes.
  */
 export const verifyPreparedReleaseDir = async (input: {
   root: string;
   dir: string;
-}): Promise<{ version: string; versionFiles: string[]; pointerFiles: string[] }> => {
+  /** The updater public key installed apps trust (base64, as in tauri.conf.json). */
+  updaterPublicKey: string;
+}): Promise<{ version: string; files: string[] }> => {
   const { root, dir } = input;
   const version = await readPackageVersion(root);
-  if (semver.valid(version) === null) {
-    throw new Error(`package.json version is not valid semver: ${version}`);
+  if (!isReleaseVersion(version)) {
+    throw new Error(`package.json version is not a release version (X.Y.Z): ${version}`);
   }
   const allowedSignersLine = await verifyInstallScriptsAllowedSigners(root);
-  const { versionFiles, pointerFiles } = releaseFileLists(version);
+  const files = releaseFiles(version);
 
-  for (const name of new Set([...versionFiles, ...pointerFiles])) {
+  for (const name of files) {
     if (!existsSync(join(dir, name))) {
       throw new Error(`release directory is missing ${name}`);
     }
-  }
-
-  const latestTxt = (await readFile(join(dir, "latest.txt"), "utf8")).trim();
-  if (latestTxt !== `v${version}`) {
-    throw new Error(`latest.txt has '${latestTxt}', expected 'v${version}'`);
   }
 
   const latestJson: unknown = JSON.parse(await readFile(join(dir, "latest.json"), "utf8"));
@@ -402,7 +337,7 @@ export const verifyPreparedReleaseDir = async (input: {
     }
     recordedHashes.set(match[2], match[1]);
   }
-  for (const name of versionFiles) {
+  for (const name of files) {
     if (name === "SHA256SUMS" || name === "SHA256SUMS.sig") continue;
     const expectedHash = recordedHashes.get(name);
     if (!expectedHash) {
@@ -416,205 +351,196 @@ export const verifyPreparedReleaseDir = async (input: {
     }
   }
 
-  return { version, versionFiles, pointerFiles };
+  // An update signed with any other key installs nowhere; Tauri only warns.
+  for (const [name, sig] of platformPairs(version)) {
+    await verifyUpdaterSignature({
+      path: join(dir, name),
+      signature: await readFile(join(dir, sig), "utf8"),
+      publicKey: input.updaterPublicKey,
+      version,
+    });
+  }
+
+  return { version, files };
 };
 
 /**
  * Completes a local release directory (`<dir>`) containing the three platform
  * artifacts and their `.sig` files: copies `install.sh` / `install.ps1`, writes
- * `latest.json`, `SHA256SUMS` and `latest.txt`, signs `SHA256SUMS.sig`, and
- * runs `verifyPreparedReleaseDir`.
+ * `latest.json` and `SHA256SUMS`, signs `SHA256SUMS.sig`, and runs
+ * `verifyPreparedReleaseDir`. `pubDate` is the release commit's time, so the
+ * output is byte-identical for the same artifacts (ed25519 signatures are
+ * deterministic): a rerun finds the files it attached or uploaded before.
  */
 export const prepareReleaseDir = async (input: {
   root: string;
   dir: string;
   sshPrivateKey: string;
   baseUrl?: string;
-}): Promise<{ version: string; versionFiles: string[]; pointerFiles: string[] }> => {
-  const { root, dir, sshPrivateKey, baseUrl } = input;
+  pubDate: Date;
+  updaterPublicKey: string;
+}): Promise<{ version: string; files: string[] }> => {
+  const { root, dir, sshPrivateKey, baseUrl, pubDate, updaterPublicKey } = input;
   const allowedSignersLine = await verifyInstallScriptsAllowedSigners(root);
 
   await copyFile(join(root, "install", "install.sh"), join(dir, "install.sh"));
   await copyFile(join(root, "install", "install.ps1"), join(dir, "install.ps1"));
   await copyFile(join(root, "EULA.md"), join(dir, "EULA.md"));
 
-  await writeLatestJson(root, dir, baseUrl);
-  await writeSums(root, dir);
+  await writeLatestJson(root, dir, baseUrl, pubDate);
+  await writeSums(dir);
   await signAndVerifySums({ dir, sshPrivateKey, allowedSignersLine });
 
-  return await verifyPreparedReleaseDir({ root, dir });
+  return await verifyPreparedReleaseDir({ root, dir, updaterPublicKey });
 };
 
 /**
- * Uploads a prepared release directory (`<dir>`) to Cloudflare R2 with strict
- * write-once and monotonic-version guarantees:
- * 1. Reads current `latest.json` in R2 (if any) and requires `semver.gt(version, current)`
- *    so a release can never overwrite the current version or downgrade `latest`.
- * 2. Probes `HEAD v<version>/latest.json` and refuses if `v<version>` was already completed.
- * 3. Sends `If-None-Match: "*"` on every `PUT v<version>/<file>` so R2 atomically
- *    refuses overwriting any versioned object. If an interrupted upload is retried,
- *    a `412` is accepted only when the existing R2 object's SHA-256 matches byte-for-byte.
- * 4. Flips top-level `install.sh`, `install.ps1`, `latest.json`, and `latest.txt`
- *    last with `Cache-Control: no-cache` so partial releases are never exposed.
+ * Uploads a prepared release directory (`<dir>`) to Cloudflare R2:
+ * 1. Reads the live `latest.json`. This exact file means the release is
+ *    already fully published (it is the last write), so nothing is written. A
+ *    newer version, or this version from another build, is refused.
+ * 2. `beforeWrite()`, then every `v<version>/<file>` with `If-None-Match: "*"`,
+ *    so R2 refuses overwriting a versioned object. A `412` is accepted only
+ *    when the stored object is byte-for-byte this file (an interrupted upload
+ *    being finished); anything else is two builds of one version, refused.
+ * 3. `beforeWrite()`, then reads `latest.json` again (refusing as in 1), writes
+ *    `install.sh` and `install.ps1`, and LAST `latest.json` as a
+ *    compare-and-swap on what it read (`If-Match` on the ETag, `If-None-Match:
+ *    "*"` when absent), so it never moves backwards and a write that raced it
+ *    fails instead of being rolled back.
  */
 export const publishReleaseToR2 = async (input: {
   dir: string;
   version: string;
-  versionFiles: readonly string[];
-  pointerFiles: readonly string[];
+  files: readonly string[];
   r2: R2Config;
+  /** Called before the first write and before the top-level writes; throws to stop. */
+  beforeWrite?: () => Promise<void>;
   now?: () => Date;
   fetch?: typeof globalThis.fetch;
   onUpload?: (key: string, bytes: number) => void;
 }): Promise<{ uploadedKeys: string[] }> => {
-  if (semver.valid(input.version) === null) {
-    throw new Error(`release version is not valid semver: ${input.version}`);
+  if (!isReleaseVersion(input.version)) {
+    throw new Error(`not a release version (X.Y.Z): ${input.version}`);
   }
   const doFetch = input.fetch ?? globalThis.fetch;
   const clock = input.now ?? (() => new Date());
   const origin = r2Origin(input.r2);
   const tag = `v${input.version}`;
+  const ours = sha256Hex(new Uint8Array(await readFile(join(input.dir, "latest.json"))));
 
-  const getObject = async (key: string): Promise<Response> => {
+  const request = async (
+    method: "GET" | "PUT",
+    key: string,
+    body?: Uint8Array<ArrayBuffer>,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Response> => {
     const req = signR2Request({
-      method: "GET",
+      method,
       origin,
       bucket: input.r2.bucket,
       key,
       accessKeyId: input.r2.accessKeyId,
       secretAccessKey: input.r2.secretAccessKey,
-      payloadSha256: EMPTY_SHA256,
+      payloadSha256: body ? sha256Hex(body) : EMPTY_SHA256,
+      ...(extraHeaders ? { extraHeaders } : {}),
       now: clock(),
     });
     return await doFetch(req.url, {
-      method: "GET",
+      method,
       headers: req.headers,
+      ...(body ? { body } : {}),
       redirect: "error",
     });
   };
 
-  // 1. Monotonic check against top-level `latest.json`: prevents re-publishing or downgrading `latest`.
-  const currentLatestRes = await getObject("latest.json");
-  if (currentLatestRes.status === 200) {
-    const body: unknown = await currentLatestRes.json();
-    const currentVersion =
-      typeof body === "object" &&
-      body !== null &&
-      "version" in body &&
-      typeof body.version === "string"
-        ? body.version.trim()
-        : null;
-    if (!currentVersion || semver.valid(currentVersion) === null) {
-      throw new Error("existing latest.json in R2 has an unreadable or non-semver version");
+  /** The live latest.json: absent, older (with its ETag), or exactly ours. */
+  const readLive = async (): Promise<
+    { state: "absent" } | { state: "older"; etag: string } | { state: "ours" }
+  > => {
+    const res = await request("GET", "latest.json");
+    if (res.status === 404) return { state: "absent" };
+    if (res.status !== 200) {
+      throw new Error(`R2 GET latest.json failed with HTTP ${res.status}: ${await res.text()}`);
     }
-    if (semver.eq(input.version, currentVersion)) {
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (sha256Hex(bytes) === ours) return { state: "ours" };
+    const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const live =
+      typeof body === "object" && body !== null && "version" in body ? body.version : null;
+    if (typeof live !== "string" || !isReleaseVersion(live)) {
+      throw new Error("existing latest.json in R2 has an unreadable or non-release version");
+    }
+    if (!semver.gt(input.version, live)) {
       throw new Error(
-        `release ${tag} is already published in R2 bucket ${input.r2.bucket}; bump version in package.json and desktop/Cargo.toml`,
+        `R2's latest.json is v${live}; refusing to replace it with ${tag} (another build of the same version, or a downgrade)`,
       );
     }
-    if (!semver.gt(input.version, currentVersion)) {
-      throw new Error(
-        `refusing to downgrade latest release in R2 bucket ${input.r2.bucket} from v${currentVersion} to ${tag}; bump version above v${currentVersion}`,
-      );
-    }
-  } else if (currentLatestRes.status !== 404) {
-    throw new Error(
-      `R2 GET latest.json failed with HTTP ${currentLatestRes.status}: ${await currentLatestRes.text()}`,
-    );
-  }
-
-  // 2. Completion marker check on `v<version>/latest.json` (uploaded last among versionFiles).
-  const markerKey = `${tag}/latest.json`;
-  const headReq = signR2Request({
-    method: "HEAD",
-    origin,
-    bucket: input.r2.bucket,
-    key: markerKey,
-    accessKeyId: input.r2.accessKeyId,
-    secretAccessKey: input.r2.secretAccessKey,
-    payloadSha256: EMPTY_SHA256,
-    now: clock(),
-  });
-  const headRes = await doFetch(headReq.url, {
-    method: "HEAD",
-    headers: headReq.headers,
-    redirect: "error",
-  });
-  if (headRes.status === 200) {
-    throw new Error(
-      `release ${tag} already exists in R2 bucket ${input.r2.bucket}; bump version in package.json and desktop/Cargo.toml`,
-    );
-  }
-  if (headRes.status !== 404) {
-    throw new Error(
-      `R2 HEAD ${markerKey} failed with HTTP ${headRes.status}: ${await headRes.text()}`,
-    );
-  }
+    const etag = res.headers.get("etag");
+    if (!etag) throw new Error("R2 returned latest.json without an ETag; cannot swap it safely");
+    return { state: "older", etag };
+  };
 
   const uploadedKeys: string[] = [];
-  const putObject = async (
+  const put = async (
     key: string,
-    localName: string,
+    name: string,
     cacheControl: string,
-    writeOnce: boolean,
-  ): Promise<void> => {
-    const bytes = new Uint8Array(await readFile(join(input.dir, localName)));
-    const payloadSha256 = sha256Hex(bytes);
-    const contentType = contentTypeForReleaseFile(localName);
-    const putReq = signR2Request({
-      method: "PUT",
-      origin,
-      bucket: input.r2.bucket,
-      key,
-      accessKeyId: input.r2.accessKeyId,
-      secretAccessKey: input.r2.secretAccessKey,
-      payloadSha256,
-      extraHeaders: {
-        "cache-control": cacheControl,
-        "content-type": contentType,
-        ...(writeOnce ? { "if-none-match": "*" } : {}),
-      },
-      now: clock(),
+    condition: Record<string, string>,
+  ): Promise<Response> => {
+    const bytes = new Uint8Array(await readFile(join(input.dir, name)));
+    const res = await request("PUT", key, bytes, {
+      "cache-control": cacheControl,
+      "content-type": contentTypeForReleaseFile(name),
+      ...condition,
     });
-    const res = await doFetch(putReq.url, {
-      method: "PUT",
-      headers: putReq.headers,
-      body: bytes,
-      redirect: "error",
-    });
-    if (writeOnce && res.status === 412) {
-      // An earlier upload of this unpublished version died partway. Resume ONLY
-      // if the bytes already stored in R2 match our file's SHA-256 identically.
-      const existing = await getObject(key);
-      if (!existing.ok) {
-        throw new Error(
-          `R2 PUT ${key} returned 412 (object exists) and GET verification failed with HTTP ${existing.status}`,
-        );
-      }
-      const existingSha256 = sha256Hex(new Uint8Array(await existing.arrayBuffer()));
-      if (existingSha256 !== payloadSha256) {
-        throw new Error(
-          `${key} already exists in R2 with a different sha256 (${existingSha256} != ${payloadSha256}); bump version rather than mixing two builds`,
-        );
-      }
-      return;
+    if (res.ok) {
+      uploadedKeys.push(key);
+      input.onUpload?.(key, bytes.byteLength);
     }
-    if (!res.ok) {
-      throw new Error(`R2 PUT ${key} failed with HTTP ${res.status}: ${await res.text()}`);
-    }
-    uploadedKeys.push(key);
-    input.onUpload?.(key, bytes.byteLength);
+    return res;
   };
 
-  // 3. Upload immutable `v<version>/*` files with `If-None-Match: "*"`.
-  for (const name of input.versionFiles) {
-    await putObject(`${tag}/${name}`, name, IMMUTABLE_CACHE_CONTROL, true);
+  // 1.
+  if ((await readLive()).state === "ours") return { uploadedKeys };
+
+  // 2.
+  await input.beforeWrite?.();
+  for (const name of input.files) {
+    const key = `${tag}/${name}`;
+    const res = await put(key, name, IMMUTABLE_CACHE_CONTROL, { "if-none-match": "*" });
+    if (res.ok) continue;
+    if (res.status !== 412) throw await putFailed(key, res);
+    const existing = await request("GET", key);
+    if (!existing.ok) {
+      throw new Error(`R2 PUT ${key} returned 412 and GET failed with HTTP ${existing.status}`);
+    }
+    const stored = sha256Hex(new Uint8Array(await existing.arrayBuffer()));
+    const local = sha256Hex(new Uint8Array(await readFile(join(input.dir, name))));
+    if (stored !== local) {
+      throw new Error(
+        `${key} already exists in R2 with a different sha256 (${stored} != ${local}); bump the version rather than mixing two builds`,
+      );
+    }
   }
 
-  // 4. Flip top-level installers and latest pointers last (`latest.json` and `latest.txt` at the very end).
-  for (const name of input.pointerFiles) {
-    await putObject(name, name, POINTER_CACHE_CONTROL, false);
+  // 3.
+  await input.beforeWrite?.();
+  const live = await readLive();
+  if (live.state === "ours") return { uploadedKeys };
+  for (const name of TOP_LEVEL_FILES.filter((n) => n !== "latest.json")) {
+    const res = await put(name, name, POINTER_CACHE_CONTROL, {});
+    if (!res.ok) throw await putFailed(name, res);
   }
-
+  const res = await put(
+    "latest.json",
+    "latest.json",
+    POINTER_CACHE_CONTROL,
+    live.state === "absent" ? { "if-none-match": "*" } : { "if-match": live.etag },
+  );
+  if (res.status === 412) {
+    throw new Error(`latest.json in R2 changed while ${tag} was publishing; it was not replaced`);
+  }
+  if (!res.ok) throw await putFailed("latest.json", res);
   return { uploadedKeys };
 };

@@ -40,7 +40,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 
@@ -499,6 +499,26 @@ const get = async (url: string): Promise<Response> => {
   return response;
 };
 
+/**
+ * The command that pulls `member` out of Bun's release zip. Windows' own tar
+ * (bsdtar, in System32) reads zip; it is named by full path because a bash
+ * PATH (Git for Windows, as on GitHub's Windows runners) puts GNU tar, which
+ * cannot, first. Elsewhere `unzip` is the dependable tool.
+ */
+export const unzipMemberCommand = (
+  platform: NodeJS.Platform,
+  systemRoot: string | undefined,
+  archive: string,
+  member: string,
+  destination: string,
+): [command: string, args: string[]] =>
+  platform === "win32"
+    ? [
+        win32.join(systemRoot ?? "C:\\Windows", "System32", "tar.exe"),
+        ["-xf", archive, "-C", destination, member],
+      ]
+    : ["unzip", ["-oq", archive, member, "-d", destination]];
+
 const fetchBun = async (triple: string): Promise<void> => {
   const name = BUN_ASSETS[triple];
   if (name === undefined) throw new Error(`no Bun build for target ${triple}`);
@@ -545,9 +565,9 @@ const fetchBun = async (triple: string): Promise<void> => {
   }
 
   const member = `${name}/${windows ? "bun.exe" : "bun"}`;
-  // Windows' own tar (bsdtar) reads zip; elsewhere `unzip` is the dependable tool.
-  if (process.platform === "win32") await run("tar", ["-xf", archive, "-C", cache, member]);
-  else await run("unzip", ["-oq", archive, member, "-d", cache]);
+  await run(
+    ...unzipMemberCommand(process.platform, process.env.SystemRoot, archive, member, cache),
+  );
   const out = join(OUT, "sidecar", `purr-helper-${triple}${windows ? ".exe" : ""}`);
   await mkdir(join(OUT, "sidecar"), { recursive: true });
   await copyFile(join(cache, member), out);
