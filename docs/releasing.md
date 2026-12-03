@@ -66,7 +66,10 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
 ### 3. GitHub settings for the release workflow
 
 1. **Allow release-please to open its pull request:** organisation **Settings → Actions → General → Workflow permissions**, tick **Allow GitHub Actions to create and approve pull requests** (and the same box in the repository's **Settings → Actions → General** if it is set per repository). Without it release-please cannot open the release pull request.
-2. **Create the `release` environment:** repository **Settings → Environments → New environment** named `release`. Under **Deployment branches and tags** choose **Selected branches and tags** and add `main`, so only a run on `main` can read its secrets.
+2. **Create the `release` environment:** repository **Settings → Environments → New environment** named `release`. Under **Deployment branches and tags** choose **Selected branches and tags** and add two branch rules: `main`, and `release/v*` (the release lines hotfixes are released from; see "Hotfix"). Only a run on a matching branch can read its secrets.
+
+   Anyone who can push to a branch matching `release/v*` can run a workflow there that reads these secrets, the production updater key included, exactly as with `main`. Until the repository has the ruleset in step 5, that is everyone with write access.
+
 3. **Add every release secret to the `release` environment** (not as repository secrets, so no other workflow or branch can read them):
 
    | Secret                                     | Value                                                                    |
@@ -82,8 +85,16 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
 4. **Branch rules on `main`:** if a ruleset requires the **CLA** check, give the
    release pull request a way past it. The CLA workflow does not run on a pull
    request opened by GitHub Actions, so the check never reports; add a bypass
-   for the people who merge releases, or exempt the release branch
-   (`release-please--branches--main--components--purr`).
+   for the people who merge releases, or exempt the release branches
+   (`release-please--branches--main--components--purr`, and
+   `release-please--branches--release/v*--components--purr` for hotfixes).
+5. **Protect the release lines (once the repository is public):** **Settings →
+   Rules → Rulesets → New branch ruleset**, target the branch pattern
+   `release/**`, and turn on **Restrict creations**, **Restrict updates** and
+   **Restrict deletions**. In **Bypass list** add the **Repository admin** role
+   and the **GitHub Actions** app (the Hotfix workflow pushes as
+   `github-actions[bot]`). Everyone else then reaches a release line only
+   through a pull request, which an admin merges.
 
 ## Cutting a release
 
@@ -94,9 +105,12 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
    keeps one pull request open titled `chore(main): release X.Y.Z`. It bumps
    the version in `package.json`, `desktop/Cargo.toml` and `desktop/Cargo.lock`
    and adds the next `CHANGELOG.md` section, both from the conventional commit
-   titles merged since the last release: `fix:` and `perf:` bump the patch
-   version, `feat:` the minor one, and while purr is below 1.0 a breaking
-   change (`!`) bumps the minor one too. `revert:` commits get a **Reverts**
+   titles merged since the last release. A release from `main` always bumps
+   the minor version (`versioning: always-bump-minor` in
+   `release-please-config.json`), whether it holds `fix:`, `perf:` or
+   `feat:` commits; patch versions are made only by hotfixes, so `main` never
+   proposes a version a hotfix already released (see "Hotfix"). A major
+   version needs a `Release-As:` line (below). `revert:` commits get a **Reverts**
    section. Other types (`chore:`, `test:`, `docs:`, `ci:` …) neither bump the
    version nor appear in the changelog, except that a breaking change is always
    listed, under **⚠ BREAKING CHANGES**, whatever its type. The workflow then
@@ -168,9 +182,9 @@ replaced either. A bad release is fixed by releasing the next version.
 
 Every later run of the Release workflow looks for the unfinished draft and
 finishes it, so a failure is fixed by running the workflow again: **Re-run
-failed jobs**, or **Run workflow** on the Release workflow (on `main`; it can
-be done from the mobile app), or the next push to `main`. There is no other
-way to publish.
+failed jobs**, or **Run workflow** on the Release workflow (on `main`, or on
+`release/vX.Y` for a hotfix; it can be done from the mobile app), or the next
+push to that branch. There is no other way to publish.
 
 - **release-please failed after tagging:** resolve still runs and finishes the
   draft if the tag and draft agree with the merged pull request.
@@ -273,6 +287,77 @@ for that run, so `publish` refuses them.
   # Or natively on an Ubuntu 22.04 Linux machine:
   bun scripts/release.ts build-linux
   ```
+
+## Hotfix
+
+A hotfix releases fixes already merged into `main` as a patch of the latest
+published release, without releasing the rest of `main`. It can all be done
+from the GitHub mobile app or a phone browser:
+
+1. **Merge the fix into `main`** as usual (squash merge, like every pull
+   request).
+2. **Actions → Hotfix → Run workflow**, on branch `main`, with the pull request
+   numbers: `412`, or `412 415`, or `412, 415`.
+3. The run checks each pull request is merged into `main` as one commit, then
+   picks them onto **`release/vX.Y`**, the line of the latest published
+   release vX.Y.Z (it makes the branch from that release's tag the first
+   time), and starts the Release workflow there. A pull request titled
+   **`chore(release/vX.Y): release X.Y.Z+1`** opens on that branch, with the
+   picked fixes in its changelog; CI and Licenses run on it.
+4. **Review and merge it.** The release then runs exactly like one from
+   `main`: tag, draft, builds, R2 and the published release; installed apps
+   update to it.
+
+Details:
+
+- **Order and checks.** Pull requests are picked in the order they merged
+  into `main`, whatever order they were typed in. Each must be a pull request
+  merged into `main` by squash (one commit); anything else stops the run
+  before it changes anything.
+- **Running again is safe.** A fix already on the branch (by its
+  `(cherry picked from commit …)` line, or the same change) is skipped.
+- **Several fixes add up.** Every Hotfix run, and every pull request merged
+  into `release/vX.Y`, adds to the one patch release pull request on that
+  branch until it is merged. The next hotfix after that proposes the next
+  patch.
+- **Patch only.** Whatever the commit types, a release line bumps only the
+  patch version (`release-please-config.hotfix.json`).
+- **A fix that conflicts.** If a fix does not apply to the release line, the
+  run stops: fixes merged into `main` before it are pushed, that fix and
+  later ones are not, and its pull request gets a comment naming the
+  conflicting files. Open a pull request with **base `release/vX.Y`** that
+  makes the same fix for that branch, with a conventional title (`fix: …`).
+  Merging it adds it to the patch release pull request. Then run Hotfix again
+  for any fixes after it.
+- **Only the latest line.** A hotfix always patches the latest published
+  release. Once `main` has released 0.4.0 there is no 0.3.x: the Hotfix
+  workflow uses `release/v0.4`. A patch release pull request left open on an
+  older line still opens, but merging it releases nothing: resolve refuses a
+  version that is not newer than the latest published release, and R2 never
+  replaces `latest.json` with an older version. Delete that draft release and
+  its tag.
+- **A release line that went wrong.** If `release/vX.Y` exists but does not
+  contain the latest release's tag, the run stops; fix or delete the branch
+  by hand.
+- **Why `main` bumps the minor version.** release-please on `main` takes the
+  current version from `main`'s own `.release-please-manifest.json`, which a
+  hotfix never changes (the hotfix's version is written on `release/vX.Y`),
+  and it does not check whether the next tag name is already taken. So with
+  patch bumps, a fix-only `main` after hotfix 0.3.1 would propose 0.3.1
+  again. With `always-bump-minor` it proposes 0.4.0: patch numbers belong to
+  release lines. A major version is set with a `Release-As:` line. If a
+  collision happened anyway, resolve stops it: the version is not newer than
+  the published 0.3.1, and the `v0.3.1` tag points at the release line's
+  commit, not at `main`'s merge commit.
+- **`main` afterwards.** `main` keeps its own release pull request. After
+  hotfix 0.3.1, a `main` with only fixes proposes 0.4.0, never 0.3.1 again,
+  and its changelog lists every change since 0.3.0, the hotfixed fix
+  included, since 0.4.0 contains it too. The 0.3.1 section lives in
+  `CHANGELOG.md` on `release/v0.3` and in the GitHub Release, not on `main`.
+- **What the Hotfix workflow can do.** It holds no secrets and no
+  environment: it pushes the release line, comments on a pull request that
+  conflicts and starts the Release workflow. Publishing from a release line
+  uses the `release` environment, which allows `release/v*` (setup step 3).
 
 ## What R2 holds
 

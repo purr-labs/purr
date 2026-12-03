@@ -104,7 +104,10 @@ export const fakeGh = (
 };
 
 export const RELEASES_PATH = `repos/${REPO}/releases?per_page=100`;
-export const PULLS_PATH = `repos/${REPO}/pulls?state=closed&base=main&head=purr-labs:release-please--branches--main--components--purr&per_page=100`;
+/** The closed release pull requests release-please opened against `base`. */
+export const pullsPath = (base: string): string =>
+  `repos/${REPO}/pulls?state=closed&base=${base}&head=purr-labs:release-please--branches--${base}--components--purr&per_page=100`;
+export const PULLS_PATH = pullsPath("main");
 
 /** The v0.3.0 draft as `GET releases/9` returns it. */
 export const DRAFT = {
@@ -141,6 +144,9 @@ export const PULL_LIST = [
 export const releaseRoutes = (over: Routes = {}): Routes => ({
   [RELEASES_PATH]: RELEASE_LIST,
   [PULLS_PATH]: PULL_LIST,
+  // No hotfix releases: the release lines' lists are empty.
+  [pullsPath("release/v0.3")]: [],
+  [pullsPath("release/v0.2")]: [],
   [`repos/${REPO}/git/ref/tags/v0.3.0`]: { object: { type: "commit", sha: SHA } },
   [`repos/${REPO}/compare/${SHA}...main`]: { status: "ahead" },
   [`repos/${REPO}/contents/package.json?ref=${SHA}`]: { content: b64json({ version: "0.3.0" }) },

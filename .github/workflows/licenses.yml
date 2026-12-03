@@ -7,6 +7,9 @@ name: Licenses
 
 on:
   pull_request:
+  # Release lines (hotfixes); main is covered by its pull requests.
+  push:
+    branches: ["release/**"]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +24,8 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
+          # No cache: a release workflow must not restore files a pull request could have saved.
+          no-cache: true
           bun-version-file: package.json
       - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
         with:

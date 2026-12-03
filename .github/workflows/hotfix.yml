@@ -1,0 +1,69 @@
+# Releases fixes already merged into main as a patch of the latest published
+# release, without releasing the rest of main (docs/releasing.md, "Hotfix").
+#
+# Run it from the Actions tab (or the mobile app) with the pull request
+# numbers. scripts/hotfix.ts checks each is merged into main as one commit,
+# cherry-picks them in merge order onto release/vX.Y (made from the latest
+# release's tag when missing) and starts the Release workflow there, which
+# keeps one patch release pull request open on that branch. Merging that pull
+# request releases vX.Y.(Z+1) through the usual resolve, build and publish.
+#
+# This job holds no secrets and no environment: it only pushes the branch,
+# comments on a pull request that conflicts, and starts a workflow.
+name: Hotfix
+
+on:
+  workflow_dispatch:
+    inputs:
+      prs:
+        description: Pull requests merged into main to release as a patch (numbers, separated by spaces or commas)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: hotfix
+  cancel-in-progress: false
+
+jobs:
+  hotfix:
+    name: pick fixes onto the release line
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Push release/vX.Y.
+      contents: write
+      # Read the pull requests; comment on one that conflicts.
+      pull-requests: write
+      # Start the Release workflow on the release line (a push by this
+      # token starts no workflows).
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every branch and tag: the release tag and an existing release line.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          # No cache: a release workflow must not restore files a pull request could have saved.
+          no-cache: true
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      # The input reaches the script only as an environment variable, which
+      # it validates (numbers only) before any call.
+      - name: Pick the pull requests onto the release line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRS: ${{ inputs.prs }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bun scripts/hotfix.ts

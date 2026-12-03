@@ -7,6 +7,7 @@
       "package-name": "purr",
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
+      "versioning": "always-bump-minor",
       "draft": true,
       "force-tag-creation": true,
       "extra-files": [

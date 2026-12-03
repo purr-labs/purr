@@ -17,6 +17,7 @@ import {
   OTHER,
   PULLS_PATH,
   PULL_LIST,
+  pullsPath,
   RELEASE,
   RELEASES_PATH,
   RELEASE_LIST,
@@ -107,7 +108,7 @@ void test("resolveRelease refuses a release whose parts disagree", async () => {
     [
       "no merged release pull request for the version",
       { [PULLS]: [] },
-      /expected one merged release pull request titled "chore\(main\): release 0\.3\.0", found 0/,
+      /expected one merged release pull request for 0\.3\.0 \(into main or release\/v0\.3\), found 0/,
     ],
     [
       "a merge commit that is not on main",
@@ -284,5 +285,100 @@ void test("only a vX.Y.Z tag of a release version names a release", async () => 
       /latest release tag is not vX\.Y\.Z/,
       tag,
     );
+  }
+});
+
+/** A hotfix: draft v0.3.1 from the release line, after v0.3.0 was published from main. */
+const hotfixRoutes = (over: Routes = {}): Routes =>
+  releaseRoutes({
+    [RELEASES]: [
+      { id: 7, tag_name: "v0.3.0", draft: false, target_commitish: OTHER, assets: [] },
+      { id: 9, tag_name: "v0.3.1", draft: true, target_commitish: SHA, assets: [] },
+    ],
+    [PULLS]: [PULL_LIST[1]],
+    [pullsPath("release/v0.3")]: [
+      {
+        number: 60,
+        title: "chore(release/v0.3): release 0.3.1",
+        merged_at: "x",
+        merge_commit_sha: SHA,
+        user: { login: "github-actions[bot]" },
+      },
+    ],
+    [`repos/${REPO}/git/ref/tags/v0.3.1`]: { object: { type: "commit", sha: SHA } },
+    [`repos/${REPO}/compare/${SHA}...release/v0.3`]: { status: "identical" },
+    [`repos/${REPO}/contents/package.json?ref=${SHA}`]: { content: b64json({ version: "0.3.1" }) },
+    [`repos/${REPO}/releases/9`]: { ...DRAFT, tag_name: "v0.3.1" },
+    ...over,
+  });
+
+void test("resolveRelease accepts a hotfix release merged into its release line", async () => {
+  assert.deepEqual(await resolveRelease(fakeGh(hotfixRoutes()).gh, REPO), {
+    release: { releaseId: 9, tag: "v0.3.1", version: "0.3.1", sha: SHA },
+    assets: [],
+  });
+});
+
+void test("resolveRelease refuses a hotfix that is off its line, doubled, or not newer than the latest release", async () => {
+  const cases: Array<[string, Routes, RegExp]> = [
+    [
+      "a merge commit that is not on the release line",
+      { [`repos/${REPO}/compare/${SHA}...release/v0.3`]: { status: "diverged" } },
+      /is not on release\/v0\.3 \(diverged\)/,
+    ],
+    [
+      "a release pull request for the version into both main and the line",
+      {
+        [PULLS]: [
+          {
+            number: 61,
+            title: "chore(main): release 0.3.1",
+            merged_at: "x",
+            merge_commit_sha: SHA,
+            user: { login: "github-actions[bot]" },
+          },
+        ],
+      },
+      /found 2/,
+    ],
+    [
+      "a release pull request into the line with main's title",
+      {
+        [pullsPath("release/v0.3")]: [
+          {
+            number: 60,
+            title: "chore(main): release 0.3.1",
+            merged_at: "x",
+            merge_commit_sha: SHA,
+            user: { login: "github-actions[bot]" },
+          },
+        ],
+      },
+      /found 0/,
+    ],
+    [
+      "a newer release published from main meanwhile",
+      {
+        [RELEASES]: [
+          { id: 7, tag_name: "v0.3.0", draft: false },
+          { id: 8, tag_name: "v0.4.0", draft: false },
+          { id: 9, tag_name: "v0.3.1", draft: true },
+        ],
+      },
+      /v0\.3\.1 is not newer than the latest published release v0\.4\.0/,
+    ],
+    [
+      "the same version already published",
+      {
+        [RELEASES]: [
+          { id: 8, tag_name: "v0.3.1", draft: false },
+          { id: 9, tag_name: "v0.3.1", draft: true },
+        ],
+      },
+      /v0\.3\.1 is not newer than the latest published release v0\.3\.1/,
+    ],
+  ];
+  for (const [name, over, error] of cases) {
+    await assert.rejects(() => resolveRelease(fakeGh(hotfixRoutes(over)).gh, REPO), error, name);
   }
 });

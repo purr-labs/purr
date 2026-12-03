@@ -27,14 +27,26 @@ void test("the release commands run only in the Release workflow on main", () =>
     GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release-please.yml@refs/heads/main`,
   };
   assert.equal(requireReleaseWorkflow(ci), REPO);
+  // A release line, where hotfixes are released.
+  const line = `${REPO}/.github/workflows/release-please.yml@refs/heads/release/v0.3`;
+  assert.equal(requireReleaseWorkflow({ ...ci, GITHUB_WORKFLOW_REF: line }), REPO);
   for (const env of [
     {},
     { ...ci, GITHUB_ACTIONS: undefined },
     { ...ci, GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release.yml@refs/heads/main` },
     { ...ci, GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release-please.yml@refs/heads/topic` },
     { ...ci, GITHUB_REPOSITORY: "someone/fork" },
+    { ...ci, GITHUB_WORKFLOW_REF: `${line}-x` },
+    {
+      ...ci,
+      GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release-please.yml@refs/heads/release/v0`,
+    },
+    { ...ci, GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/release-please.yml@refs/tags/v0.3.0` },
   ]) {
-    assert.throws(() => requireReleaseWorkflow(env), /only by the Release workflow on main/);
+    assert.throws(
+      () => requireReleaseWorkflow(env),
+      /only by the Release workflow on main or release/,
+    );
   }
 });
 

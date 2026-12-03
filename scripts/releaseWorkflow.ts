@@ -36,13 +36,22 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-/** The repository, or throws unless this is the Release workflow running on main. */
+/**
+ * The repository, or throws unless this is the Release workflow running on
+ * main or on a release line `release/vX.Y` (hotfixes, docs/releasing.md).
+ */
 export const requireReleaseWorkflow = (env: NodeJS.ProcessEnv): string => {
   const repo = env.GITHUB_REPOSITORY ?? "";
-  const workflow = `${repo}/.github/workflows/release-please.yml@refs/heads/main`;
-  if (env.GITHUB_ACTIONS !== "true" || repo === "" || env.GITHUB_WORKFLOW_REF !== workflow) {
+  const workflow = `${repo}/.github/workflows/release-please.yml@refs/heads/`;
+  const ref = env.GITHUB_WORKFLOW_REF ?? "";
+  const branch = ref.startsWith(workflow) ? ref.slice(workflow.length) : "";
+  if (
+    env.GITHUB_ACTIONS !== "true" ||
+    repo === "" ||
+    (branch !== "main" && !/^release\/v\d+\.\d+$/.test(branch))
+  ) {
     throw new Error(
-      "releases are published only by the Release workflow on main; use Run workflow on it (docs/releasing.md)",
+      "releases are published only by the Release workflow on main or release/vX.Y; use Run workflow on it (docs/releasing.md)",
     );
   }
   return repo;
