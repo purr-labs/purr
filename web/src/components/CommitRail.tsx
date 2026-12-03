@@ -715,19 +715,18 @@ export const CommitRail = (): ReactNode => {
                 </>
               )}
             </span>
-            {hasBody &&
-              isExpanded && (
-                // Selecting/copying text inside the expanded body must not bubble
-                // to the row's own onClick and change the commit selection.
-                <pre
-                  data-commit-body=""
-                  className={commitBodyClass}
-                  onClick={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => event.stopPropagation()}
-                >
-                  {commit.body}
-                </pre>
-              )}
+            {hasBody && isExpanded && (
+              // Selecting/copying text inside the expanded body must not bubble
+              // to the row's own onClick and change the commit selection.
+              <pre
+                data-commit-body=""
+                className={commitBodyClass}
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
+              >
+                {commit.body}
+              </pre>
+            )}
           </li>
         );
       })}

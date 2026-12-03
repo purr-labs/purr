@@ -893,11 +893,7 @@ export const mergeRequestFor = (
  * the server's recheck compares against what the user was shown; the current
  * offer's pin only when nothing was captured.
  */
-const confirmedPin = (
-  payload: MergeBoxPayload,
-  ui: MergeBoxUi,
-  action: MergeStartAction,
-): string =>
+const confirmedPin = (payload: MergeBoxPayload, ui: MergeBoxUi, action: MergeStartAction): string =>
   ui.snapshot !== null && ui.snapshot.action === action
     ? ui.snapshot.pin
     : (offerFor(payload, action)?.pin ?? "");

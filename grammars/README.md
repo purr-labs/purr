@@ -1,8 +1,8 @@
 # Purr Tree-Sitter Grammars
 
-Reproducible build pipeline for Purr's 30 tree-sitter `.wasm` grammars and `.scm` highlight/injection queries for `web-tree-sitter@0.27.1` (ABI versions 13–15).
+Reproducible build pipeline for Purr's 30 tree-sitter `.wasm` grammars and `.scm` highlight/injection queries for `web-tree-sitter@0.27.2` (ABI versions 13–15).
 
-Every grammar and query source is cloned at an exact 40-character git commit SHA from its upstream repository and compiled inside an offline (`--network none`) Docker container (defined in `grammars/Dockerfile` and invoked by content-addressed `sha256:...` digest) with SHA-256-verified toolchains (`tree-sitter` CLI `0.27.1`, `wasi-sdk` `34.0`, `binaryen` `version_132`).
+Every grammar and query source is cloned at an exact 40-character git commit SHA from its upstream repository and compiled inside an offline (`--network none`) Docker container (defined in `grammars/Dockerfile` and invoked by content-addressed `sha256:...` digest) with SHA-256-verified toolchains (`tree-sitter` CLI `0.27.2`, `wasi-sdk` `34.0`, `binaryen` `version_133`).
 
 ## Output Layout
 
@@ -37,7 +37,7 @@ PURR_GRAMMARS_BUILD_DIR=grammars/dist bun test grammars/grammars.test.ts
 
 1. Update the 40-character `commit` SHA (and `pinnedRef` description) for the grammar and/or query entries in `grammars/manifest.json` (both in `sources` and `grammars`). Never pin a branch or moving tag without a 40-character commit SHA.
 2. Run `bun grammars/build.ts --check-reproducible` and `bun grammars/verify.ts` locally to confirm that:
-   - the `.wasm` compiles with `--network none` and loads in `web-tree-sitter@0.27.1`;
+   - the `.wasm` compiles with `--network none` and loads in `web-tree-sitter@0.27.2`;
    - all `highlights.scm` and `injections.scm` queries compile and use only supported predicates (`eq?`, `not-eq?`, `any-eq?`, `any-not-eq?`, `match?`, `not-match?`, `any-match?`, `any-not-match?`, `any-of?`, `not-any-of?`, and 1–2 argument `#set!`);
    - all required licence texts are present in `LICENSES/`;
    - all sanity highlights and embedded injection scenarios pass;

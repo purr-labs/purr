@@ -19,14 +19,14 @@ const domRect = (rect: Partial<DOMRect>): DOMRect => ({
 });
 
 const mockRects = (rects: Record<string, Partial<DOMRect>>): void => {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: HTMLElement) {
-      for (const [selector, rect] of Object.entries(rects)) {
-        if (this.matches(selector)) return domRect(rect);
-      }
-      return domRect({});
-    },
-  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    for (const [selector, rect] of Object.entries(rects)) {
+      if (this.matches(selector)) return domRect(rect);
+    }
+    return domRect({});
+  });
 };
 
 const setViewport = (width: number, height: number): void => {

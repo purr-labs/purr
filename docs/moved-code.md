@@ -74,7 +74,7 @@ reviewers to record review progress directly within the move comparison:
 - **Reviewed indicator on the move marker:** The marker banner in the diff carries a
   chip showing whether the move has already been reviewed, from the perspective of the
   end you are looking at: `Reviewed` (both ends), `Other side reviewed`, `This side
-reviewed`, or `Partly reviewed`. Nothing is shown when no line of the move is covered,
+  reviewed`, or `Partly reviewed`. Nothing is shown when no line of the move is covered,
   to keep the banner quiet. The chip's tooltip carries the counts, e.g. "0 of 4 moved
   lines reviewed here, 4 of 4 at the destination". `Other side reviewed` is the signal
   that you already reviewed this code from its other end and can skip it.

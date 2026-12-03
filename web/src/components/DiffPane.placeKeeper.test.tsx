@@ -580,13 +580,13 @@ describe("DiffPane and the place keeper: rows inside the straddling chunk", () =
       disconnect(): void {}
     }
     vi.stubGlobal("ResizeObserver", WatchingObserver);
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: Element) {
-        if (this.classList.contains("diff")) return new DOMRect(0, 0, 800, 800);
-        const box = boxes.get(this) ?? { top: 5000, height: 0 };
-        return new DOMRect(0, box.top, 800, box.height);
-      },
-    );
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("diff")) return new DOMRect(0, 0, 800, 800);
+      const box = boxes.get(this) ?? { top: 5000, height: 0 };
+      return new DOMRect(0, box.top, 800, box.height);
+    });
   });
 
   afterEach(() => vi.restoreAllMocks());

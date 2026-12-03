@@ -31,14 +31,14 @@ const domRect = (rect: Partial<DOMRect>): DOMRect => ({
  * grab the node and mock it individually first.
  */
 const mockRects = (rects: Record<string, Partial<DOMRect>>): void => {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: HTMLElement) {
-      for (const [selector, rect] of Object.entries(rects)) {
-        if (this.matches(selector)) return domRect(rect);
-      }
-      return domRect({});
-    },
-  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    for (const [selector, rect] of Object.entries(rects)) {
+      if (this.matches(selector)) return domRect(rect);
+    }
+    return domRect({});
+  });
 };
 
 const setViewport = (width: number, height: number): void => {
@@ -452,22 +452,22 @@ describe("ChurnWidget", () => {
             height: 20,
           },
         });
-        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-          function (this: HTMLElement) {
-            if (this.matches("[data-churn-widget]")) {
-              return domRect({
-                top: 260,
-                left: 50,
-                bottom: 280,
-                right: 150,
-                width: 100,
-                height: 20,
-              });
-            }
-            if (this.matches("[data-churn-tooltip]")) return domRect(tooltipSize);
-            return domRect({});
-          },
-        );
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+          this: HTMLElement,
+        ) {
+          if (this.matches("[data-churn-widget]")) {
+            return domRect({
+              top: 260,
+              left: 50,
+              bottom: 280,
+              right: 150,
+              width: 100,
+              height: 20,
+            });
+          }
+          if (this.matches("[data-churn-tooltip]")) return domRect(tooltipSize);
+          return domRect({});
+        });
 
         const { container } = render(
           <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,

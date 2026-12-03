@@ -567,14 +567,14 @@ describe("DiffPane find in pane", () => {
 
     const diffEl = document.querySelector(".diff")!;
     vi.spyOn(diffEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 400));
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: Element) {
-        if (this.tagName.toLowerCase() === "mark" && this.getAttribute("data-find") === "current") {
-          return new DOMRect(600, 100, 50, 20);
-        }
-        return new DOMRect(0, 0, 0, 0);
-      },
-    );
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.tagName.toLowerCase() === "mark" && this.getAttribute("data-find") === "current") {
+        return new DOMRect(600, 100, 50, 20);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
 
     act(() => {
       findController("main").open("needle");
@@ -607,17 +607,17 @@ describe("DiffPane find in pane", () => {
     const scrollbar = document.querySelector<HTMLElement>('[data-split-scrollbar="right"]')!;
     expect(scrollbar).toBeTruthy();
 
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: Element) {
-        if (this.tagName.toLowerCase() === "mark" && this.getAttribute("data-find") === "current") {
-          return new DOMRect(1100, 100, 50, 20);
-        }
-        if (this.tagName.toLowerCase() === "td" && this.getAttribute("data-side") === "RIGHT") {
-          return new DOMRect(500, 0, 500, 400);
-        }
-        return new DOMRect(0, 0, 0, 0);
-      },
-    );
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.tagName.toLowerCase() === "mark" && this.getAttribute("data-find") === "current") {
+        return new DOMRect(1100, 100, 50, 20);
+      }
+      if (this.tagName.toLowerCase() === "td" && this.getAttribute("data-side") === "RIGHT") {
+        return new DOMRect(500, 0, 500, 400);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
 
     act(() => {
       findController("main").open("needle added");

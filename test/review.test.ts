@@ -1100,9 +1100,11 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
   };
   const blob = (rev: string, path: string): string =>
     shell(root, `git rev-parse ${rev}:${path}`).trim();
+  const baseScope = await resolvedScope(session, null);
+  const headScope = await resolvedScope(session, head);
   for (const diff of await Promise.all([
-    diffFor(session, { scope: await resolvedScope(session, null) }),
-    diffFor(session, { scope: await resolvedScope(session, head) }),
+    diffFor(session, { scope: baseScope }),
+    diffFor(session, { scope: headScope }),
   ])) {
     const byPath = new Map(diff.files.map((file) => [file.displayPath, file]));
     assert.deepEqual(

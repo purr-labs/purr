@@ -85,13 +85,7 @@ jobs:
         with:
           tool: cargo-audit
       # Fails on vulnerabilities AND on any new warning (unmaintained, unsound,
-      # yanked). Tauri's Linux stack pulls in flagged crates we cannot replace
-      # (as of 2026-10: proc-macro-error unmaintained, glib 0.18 unsound); they
-      # are ignored by ID below so only a new advisory fails the job:
-      #   RUSTSEC-2024-0370  proc-macro-error 1.0.4, unmaintained
-      #   RUSTSEC-2024-0429  glib 0.18.5, unsound (VariantStrIter)
-      # Drop an ID once the dependency is gone from desktop/Cargo.lock.
-      - run: >-
-          cargo audit --file desktop/Cargo.lock -D warnings
-          --ignore RUSTSEC-2024-0370
-          --ignore RUSTSEC-2024-0429
+      # yanked). When a flagged crate comes in through Tauri and cannot be
+      # replaced, ignore it here by ID (`--ignore RUSTSEC-...`) with a comment
+      # naming the crate, and drop the ID once it is gone from desktop/Cargo.lock.
+      - run: cargo audit --file desktop/Cargo.lock -D warnings

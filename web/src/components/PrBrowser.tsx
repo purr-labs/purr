@@ -3590,12 +3590,11 @@ export const PrBrowser = (): ReactNode => {
 
   return (
     <div data-pr-browser="" className={rootClass} ref={containerRef} tabIndex={-1}>
-      {sources === undefined &&
-        storedIdentities !== undefined && (
-          // Two or more identities are stored but no answer with sources is shown yet: keep the
-          // row's height, empty, so the toolbar does not move when it lands.
-          <div className={identityRowSlotClass} aria-hidden="true" data-identity-row-slot="" />
-        )}
+      {sources === undefined && storedIdentities !== undefined && (
+        // Two or more identities are stored but no answer with sources is shown yet: keep the
+        // row's height, empty, so the toolbar does not move when it lands.
+        <div className={identityRowSlotClass} aria-hidden="true" data-identity-row-slot="" />
+      )}
       {sources !== undefined && (
         <IdentityUiBoundary
           lazyId={lazyIdentityUi.id}
