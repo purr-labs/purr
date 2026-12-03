@@ -175,7 +175,7 @@ export const gitAuth = (
   }
 
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(gitEnv())) {
     if (value === undefined) continue;
     if (
       key === "GIT_CONFIG_PARAMETERS" ||
@@ -189,9 +189,6 @@ export const gitAuth = (
 
   env.GIT_CONFIG_GLOBAL = configPath;
   env.GIT_CONFIG_NOSYSTEM = "1";
-  env.GIT_TERMINAL_PROMPT = "0";
-  env.GIT_ASKPASS = "";
-  env.GCM_INTERACTIVE = "never";
 
   if (token && authHost) {
     env.PURR_GIT_TOKEN = token;

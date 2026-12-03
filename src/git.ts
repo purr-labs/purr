@@ -214,12 +214,20 @@ export const gitArgv = ({ options, revs = [], pathspecs = [], paths = [] }: GitA
  * back to `SSH_ASKPASS` and then to the tty, which is exactly the path being
  * closed. `GCM_INTERACTIVE=never` covers Git Credential Manager, which has its
  * own GUI prompt and ignores `GIT_TERMINAL_PROMPT`.
+ *
+ * `LC_ALL=C` keeps git's messages in English and its byte rules fixed,
+ * whatever locale purr was started in: purr reads git's stderr (a failure's
+ * cause, a fetch's progress, a missing object's id) and `git grep -i` folds
+ * case by the locale. `LANGUAGE` is emptied too, so no gettext build can
+ * prefer it over the C locale.
  */
 export const gitEnv = (): NodeJS.ProcessEnv => ({
   ...process.env,
   GIT_TERMINAL_PROMPT: "0",
   GIT_ASKPASS: "",
   GCM_INTERACTIVE: "never",
+  LC_ALL: "C",
+  LANGUAGE: "",
 });
 
 /**
@@ -2859,10 +2867,9 @@ export const grepAtRev = (
       rev,
       ...(paths && paths.length > 0 ? ["--", ...paths.map(literalPathspec)] : []),
     ]);
-    // The C locale pins what `-i` folds to ASCII A–Z alone, whatever locale
-    // purr was started in; the prefilter's strings are built for that rule.
-    const env = { ...gitEnv(), LC_ALL: "C" };
-    const child = spawnGit(args, { env, stdio: "pipe" });
+    // `gitEnv`'s C locale pins what `-i` folds to ASCII A–Z alone; the
+    // prefilter's strings are built for that rule.
+    const child = spawnGit(args, { env: gitEnv(), stdio: "pipe" });
     const { stdout, stderr } = child;
     if (!stdout || !stderr) {
       child.kill();
@@ -2983,8 +2990,7 @@ export const grepFilesAtRev = (
       rev,
       ...(paths && paths.length > 0 ? ["--", ...paths.map(literalPathspec)] : []),
     ]);
-    const env = { ...gitEnv(), LC_ALL: "C" };
-    const child = spawnGit(args, { env, stdio: "pipe" });
+    const child = spawnGit(args, { env: gitEnv(), stdio: "pipe" });
     const { stdout, stderr } = child;
     if (!stdout || !stderr) {
       child.kill();
@@ -3303,7 +3309,8 @@ const pathObject = async (rev: string, path: string, options: WalkOptions): Prom
  * read blob <oid> for path …", "bad object <oid>", "unable to read <oid>",
  * "unable to read tree <oid>", "unable to read tree (<oid>)", "unable to
  * read blob object <oid>". Hex anywhere else, or a phrase further into the
- * line, is a file name's text, not an object git failed to read.
+ * line, is a file name's text, not an object git failed to read. `gitEnv`
+ * keeps these messages in English.
  */
 const FAILED_READ =
   /^(?:fatal|error): (?:could not fetch|cannot read blob|bad object|unable to read(?: tree| blob object)?) (?:\(([0-9a-f]{64}|[0-9a-f]{40})\)|([0-9a-f]{64}|[0-9a-f]{40})\b)/gim;

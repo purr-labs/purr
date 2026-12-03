@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { LineHistoryEnding } from "@purr/api-types";
 
 import { createCorrespondenceService } from "../src/correspondenceService.ts";
-import { readIgnoreList, shallowRoots, standardBlame } from "../src/git.ts";
+import { readIgnoreList, setGitLauncherForTests, shallowRoots, standardBlame } from "../src/git.ts";
 import {
   boundEntry,
   step,
@@ -397,6 +397,30 @@ void test("a path deleted at the revision is an error, though history holds its 
   const clone = partialClone(t, repo);
   const result = await step({ rev: c, path: "deleted.ts", line: 1 }, await contextFor(t, clone));
   assert.equal(reasonOf(result), "error");
+});
+
+void test("git's messages are read in English whatever purr's locale", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const { clone, c } = olderBlobMissing(t);
+  const ctx = await contextFor(t, clone);
+  // No git catalog may be installed here to translate with; what matters is
+  // that every git run gets the C locale, which a translated catalog obeys.
+  withEnv(t, { LC_ALL: "fr_FR.UTF-8", LANGUAGE: "fr", LANG: "fr_FR.UTF-8" });
+  const locales = new Set<string>();
+  const restore = setGitLauncherForTests((base) => ({
+    ...base,
+    spawn: (args, options) => {
+      locales.add(`${options.env?.LC_ALL}|${options.env?.LANGUAGE}`);
+      return base.spawn(args, options);
+    },
+  }));
+  try {
+    const result = await step({ rev: c, path: "f.ts", line: 2 }, ctx);
+    assert.equal(reasonOf(result), "unavailable");
+  } finally {
+    restore();
+  }
+  assert.deepEqual([...locales], ["C|"]);
 });
 
 void test("a line past the end of a file whose name reads like git's diagnostics is an error", async (t) => {
