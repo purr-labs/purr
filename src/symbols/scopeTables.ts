@@ -191,7 +191,7 @@ export const VENDOR_LOCALS_SOURCES: Readonly<Record<VendorLocalsId, VendorLocals
   "nvim-treesitter/ecma.scm": {
     id: "nvim-treesitter/ecma.scm",
     repo: "https://github.com/nvim-treesitter/nvim-treesitter",
-    commit: "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+    commit: "d3b72927d068ca6d30a7e2abf2eea660a14414a9",
     upstreamPath: "runtime/queries/ecma/locals.scm",
     license: "Apache-2.0",
     licenseFile: "vendor/nvim-treesitter/LICENSE",
@@ -202,7 +202,7 @@ export const VENDOR_LOCALS_SOURCES: Readonly<Record<VendorLocalsId, VendorLocals
   "nvim-treesitter/javascript.scm": {
     id: "nvim-treesitter/javascript.scm",
     repo: "https://github.com/nvim-treesitter/nvim-treesitter",
-    commit: "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+    commit: "d3b72927d068ca6d30a7e2abf2eea660a14414a9",
     upstreamPath: "runtime/queries/javascript/locals.scm",
     license: "Apache-2.0",
     licenseFile: "vendor/nvim-treesitter/LICENSE",
@@ -213,7 +213,7 @@ export const VENDOR_LOCALS_SOURCES: Readonly<Record<VendorLocalsId, VendorLocals
   "nvim-treesitter/typescript.scm": {
     id: "nvim-treesitter/typescript.scm",
     repo: "https://github.com/nvim-treesitter/nvim-treesitter",
-    commit: "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+    commit: "d3b72927d068ca6d30a7e2abf2eea660a14414a9",
     upstreamPath: "runtime/queries/typescript/locals.scm",
     license: "Apache-2.0",
     licenseFile: "vendor/nvim-treesitter/LICENSE",
@@ -224,7 +224,7 @@ export const VENDOR_LOCALS_SOURCES: Readonly<Record<VendorLocalsId, VendorLocals
   "nvim-treesitter/tsx.scm": {
     id: "nvim-treesitter/tsx.scm",
     repo: "https://github.com/nvim-treesitter/nvim-treesitter",
-    commit: "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+    commit: "d3b72927d068ca6d30a7e2abf2eea660a14414a9",
     upstreamPath: "runtime/queries/tsx/locals.scm",
     license: "Apache-2.0",
     licenseFile: "vendor/nvim-treesitter/LICENSE",
@@ -235,7 +235,7 @@ export const VENDOR_LOCALS_SOURCES: Readonly<Record<VendorLocalsId, VendorLocals
   "nvim-treesitter/python.scm": {
     id: "nvim-treesitter/python.scm",
     repo: "https://github.com/nvim-treesitter/nvim-treesitter",
-    commit: "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+    commit: "d3b72927d068ca6d30a7e2abf2eea660a14414a9",
     upstreamPath: "runtime/queries/python/locals.scm",
     license: "Apache-2.0",
     licenseFile: "vendor/nvim-treesitter/LICENSE",

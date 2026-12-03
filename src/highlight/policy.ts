@@ -470,4 +470,4 @@ export const MAX_HIGHLIGHT_LINE = 2000;
 export const MAX_HIGHLIGHT_CHARS = 2_000_000;
 
 /** Changes whenever the output could change: part of every cache key. */
-export const HIGHLIGHTER_VERSION = "ts-0.27.2-grammars-0.1.0-roles-4";
+export const HIGHLIGHTER_VERSION = "ts-0.27.2-grammars-0.2.0-roles-4";

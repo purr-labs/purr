@@ -160,7 +160,7 @@
     {
       "id": "tree-sitter/tree-sitter-c-sharp",
       "repo": "https://github.com/tree-sitter/tree-sitter-c-sharp",
-      "commit": "8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5",
+      "commit": "e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71",
       "license": "MIT",
       "licenseFile": "LICENSE",
       "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-c-sharp.LICENSE"
@@ -176,7 +176,7 @@
     {
       "id": "tree-sitter/tree-sitter-php",
       "repo": "https://github.com/tree-sitter/tree-sitter-php",
-      "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+      "commit": "c1e13490bd656b8869cd47e6f74997ed46750a08",
       "license": "MIT",
       "licenseFile": "LICENSE",
       "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE"
@@ -224,7 +224,7 @@
     {
       "id": "nvim-treesitter/nvim-treesitter",
       "repo": "https://github.com/nvim-treesitter/nvim-treesitter",
-      "commit": "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+      "commit": "d3b72927d068ca6d30a7e2abf2eea660a14414a9",
       "license": "Apache-2.0",
       "licenseFile": "LICENSE",
       "bundledLicensePath": "LICENSES/nvim-treesitter__nvim-treesitter.LICENSE"
@@ -240,7 +240,7 @@
     {
       "id": "DerekStride/tree-sitter-sql",
       "repo": "https://github.com/DerekStride/tree-sitter-sql",
-      "commit": "49a4357df5e89832c2d2808074e6c22a1ad7d857",
+      "commit": "4cd7224bfcf1fee23227c4d626760341c9b26772",
       "license": "MIT",
       "licenseFile": "LICENSE",
       "bundledLicensePath": "LICENSES/DerekStride__tree-sitter-sql.LICENSE"
@@ -949,8 +949,8 @@
       "id": "csharp",
       "purrNames": ["csharp", "cs"],
       "repo": "https://github.com/tree-sitter/tree-sitter-c-sharp",
-      "commit": "8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5",
-      "pinnedRef": "HEAD of default branch (master); 5 commits ahead of tag v0.23.5",
+      "commit": "e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71",
+      "pinnedRef": "HEAD of default branch (master); 12 commits ahead of tag v0.24.0",
       "subdir": null,
       "generate": false,
       "abiVersion": 15,
@@ -961,7 +961,7 @@
         {
           "source": "upstream",
           "repo": "https://github.com/tree-sitter/tree-sitter-c-sharp",
-          "commit": "8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5",
+          "commit": "e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71",
           "refDescription": "HEAD of default branch (master)",
           "path": "queries/highlights.scm",
           "license": "MIT",
@@ -1014,8 +1014,8 @@
       "id": "php",
       "purrNames": ["php", "php-template"],
       "repo": "https://github.com/tree-sitter/tree-sitter-php",
-      "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
-      "pinnedRef": "Tag v0.25.1 (HEAD of master)",
+      "commit": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+      "pinnedRef": "Tag v0.25.2 (HEAD of master)",
       "subdir": "php",
       "generate": false,
       "abiVersion": 15,
@@ -1026,8 +1026,8 @@
         {
           "source": "upstream",
           "repo": "https://github.com/tree-sitter/tree-sitter-php",
-          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
-          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "commit": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+          "refDescription": "Tag v0.25.2 (HEAD of master)",
           "path": "queries/highlights.scm",
           "license": "MIT",
           "licenseFile": "LICENSE",
@@ -1038,8 +1038,8 @@
         {
           "source": "upstream",
           "repo": "https://github.com/tree-sitter/tree-sitter-php",
-          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
-          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "commit": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+          "refDescription": "Tag v0.25.2 (HEAD of master)",
           "path": "queries/injections.scm",
           "license": "MIT",
           "licenseFile": "LICENSE",
@@ -1048,8 +1048,8 @@
         {
           "source": "upstream",
           "repo": "https://github.com/tree-sitter/tree-sitter-php",
-          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
-          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "commit": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+          "refDescription": "Tag v0.25.2 (HEAD of master)",
           "path": "queries/injections-text.scm",
           "license": "MIT",
           "licenseFile": "LICENSE",
@@ -1062,8 +1062,8 @@
       "id": "php_only",
       "purrNames": ["php_only"],
       "repo": "https://github.com/tree-sitter/tree-sitter-php",
-      "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
-      "pinnedRef": "Tag v0.25.1 (HEAD of master)",
+      "commit": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+      "pinnedRef": "Tag v0.25.2 (HEAD of master)",
       "subdir": "php_only",
       "generate": false,
       "abiVersion": 15,
@@ -1074,8 +1074,8 @@
         {
           "source": "upstream",
           "repo": "https://github.com/tree-sitter/tree-sitter-php",
-          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
-          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "commit": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+          "refDescription": "Tag v0.25.2 (HEAD of master)",
           "path": "queries/highlights.scm",
           "license": "MIT",
           "licenseFile": "LICENSE",
@@ -1086,8 +1086,8 @@
         {
           "source": "upstream",
           "repo": "https://github.com/tree-sitter/tree-sitter-php",
-          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
-          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "commit": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+          "refDescription": "Tag v0.25.2 (HEAD of master)",
           "path": "queries/injections.scm",
           "license": "MIT",
           "licenseFile": "LICENSE",
@@ -1231,7 +1231,7 @@
         {
           "source": "nvim-treesitter",
           "repo": "https://github.com/nvim-treesitter/nvim-treesitter",
-          "commit": "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+          "commit": "d3b72927d068ca6d30a7e2abf2eea660a14414a9",
           "refDescription": "HEAD of default branch (main)",
           "path": "runtime/queries/toml/highlights.scm",
           "license": "Apache-2.0",
@@ -1273,8 +1273,8 @@
       "id": "sql",
       "purrNames": ["sql"],
       "repo": "https://github.com/DerekStride/tree-sitter-sql",
-      "commit": "49a4357df5e89832c2d2808074e6c22a1ad7d857",
-      "pinnedRef": "HEAD of default branch (main); 78 commits ahead of tag v0.3.11",
+      "commit": "4cd7224bfcf1fee23227c4d626760341c9b26772",
+      "pinnedRef": "Tag v0.3.13 (HEAD of main)",
       "subdir": null,
       "generate": true,
       "abiVersion": 15,
@@ -1285,19 +1285,12 @@
         {
           "source": "upstream",
           "repo": "https://github.com/DerekStride/tree-sitter-sql",
-          "commit": "49a4357df5e89832c2d2808074e6c22a1ad7d857",
-          "refDescription": "HEAD of default branch (main)",
+          "commit": "4cd7224bfcf1fee23227c4d626760341c9b26772",
+          "refDescription": "Tag v0.3.13 (HEAD of main)",
           "path": "queries/highlights.scm",
           "license": "MIT",
           "licenseFile": "LICENSE",
-          "bundledLicensePath": "LICENSES/DerekStride__tree-sitter-sql.LICENSE",
-          "replacements": [
-            {
-              "from": "((literal) @number\n   (#match? @number \"^[-+]?%d+$\"))\n\n((literal) @float\n  (#match? @float \"^[-+]?%d*\\.%d*$\"))",
-              "to": "((literal) @number\n   (#match? @number \"^[-+]?\\\\d+$\"))\n\n((literal) @float\n  (#match? @float \"^[-+]?\\\\d*\\\\.\\\\d*$\"))",
-              "reason": "Rewrite Lua pattern %d to standard RegExp \\d in #match? predicates."
-            }
-          ]
+          "bundledLicensePath": "LICENSES/DerekStride__tree-sitter-sql.LICENSE"
         }
       ],
       "injections": [],
