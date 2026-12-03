@@ -144,12 +144,12 @@ describe("Diff performance invariants", () => {
     const rawRect: unknown = rectDesc?.value;
     if (!isRectFn(rawRect)) throw new Error("missing getBoundingClientRect");
     const originalRect = rawRect;
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: Element) {
-        record();
-        return Reflect.apply(originalRect, this, []);
-      },
-    );
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      record();
+      return Reflect.apply(originalRect, this, []);
+    });
     const offsetProps = ["offsetHeight", "offsetWidth"] as const;
     for (const prop of offsetProps) {
       const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop);

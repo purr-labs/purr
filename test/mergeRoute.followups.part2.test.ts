@@ -1068,8 +1068,7 @@ void test("POST .../merge/dequeue refusal shows GitHub's own sentence", async (t
   gh.respondWhen("dequeuePullRequest", "!error:Pull Request is not mergeable");
   const res = await postJson(`${pr}/merge/dequeue`, {});
   assert.equal(res.status, 409);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
-  const body = (await json(res)) as { error: string; code: string };
+  const body = await json<{ error: string; code: string }>(res);
   assert.equal(body.error, "Pull Request is not mergeable");
   assert.equal(body.code, "not_mergeable");
   assert.ok(!body.error.includes("GraphQL:"));

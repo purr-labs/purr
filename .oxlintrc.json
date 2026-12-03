@@ -10,6 +10,8 @@
     "./lint/purr-plugin.mjs"
   ],
   "rules": {
+    "unicorn/consistent-function-scoping": "off",
+    "typescript/no-meaningless-void-operator": "off",
     "@tanstack/query/exhaustive-deps": "error",
     "@tanstack/query/no-rest-destructuring": "error",
     "@tanstack/query/stable-query-client": "error",

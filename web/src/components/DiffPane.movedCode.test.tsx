@@ -692,14 +692,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
     const scroller = document.querySelector<HTMLElement>(".diff")!;
     Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 });
     const chunk = document.querySelector("tbody[data-place-block]")!;
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: Element) {
-        if (this === scroller) return new DOMRect(0, 200, 800, 400);
-        if (this === chunk) return new DOMRect(0, 100, 800, 300 + markers().length * 32);
-        if (this.hasAttribute("data-move-marker-row")) return new DOMRect(0, 150, 800, 32);
-        return new DOMRect(0, 1000, 800, 0);
-      },
-    );
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this === scroller) return new DOMRect(0, 200, 800, 400);
+      if (this === chunk) return new DOMRect(0, 100, 800, 300 + markers().length * 32);
+      if (this.hasAttribute("data-move-marker-row")) return new DOMRect(0, 150, 800, 32);
+      return new DOMRect(0, 1000, 800, 0);
+    });
     const report = (...targets: Element[]): void => {
       const keeper = observers.find(({ targets: watched }) => watched.has(chunk))!;
       const entries = targets.map((target): ResizeObserverEntry => {

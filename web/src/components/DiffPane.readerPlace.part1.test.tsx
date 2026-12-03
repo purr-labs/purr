@@ -274,22 +274,22 @@ describe("reader place: the pane's width", TIMEOUT, () => {
     // Long rows wrap to 40px when the pane is narrow.
     const height = (row: HTMLTableRowElement): number =>
       narrow && (row.textContent ?? "").length > 40 ? 40 : 20;
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: Element) {
-        if (this === scroller) return new DOMRect(0, 0, narrow ? 600 : 800, 500);
-        const scrollTop = scroller?.scrollTop ?? 0;
-        const row = this.closest("tr");
-        if (row) {
-          let top = 0;
-          for (const other of row.closest("table")?.rows ?? []) {
-            if (other === row) break;
-            top += height(other);
-          }
-          return new DOMRect(0, top - scrollTop, 800, height(row));
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this === scroller) return new DOMRect(0, 0, narrow ? 600 : 800, 500);
+      const scrollTop = scroller?.scrollTop ?? 0;
+      const row = this.closest("tr");
+      if (row) {
+        let top = 0;
+        for (const other of row.closest("table")?.rows ?? []) {
+          if (other === row) break;
+          top += height(other);
         }
-        return new DOMRect(0, -scrollTop, 800, ROWS * 20);
-      },
-    );
+        return new DOMRect(0, top - scrollTop, 800, height(row));
+      }
+      return new DOMRect(0, -scrollTop, 800, ROWS * 20);
+    });
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
   });
   afterEach(() => {
@@ -363,37 +363,37 @@ describe("reader place: the split divider", TIMEOUT, () => {
         disconnect(): void {}
       },
     );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
-      function (this: HTMLElement) {
-        if (this === scroller) return 800;
-        return 0;
-      },
-    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return 800;
+      return 0;
+    });
     // The content's height is what the observer reports; rows sum to it.
-    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
-      function (this: HTMLElement) {
-        if (this !== scroller) return 0;
-        let total = 0;
-        for (const row of this.querySelectorAll("tr")) total += height(row);
-        return total;
-      },
-    );
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: Element) {
-        if (this === scroller) return new DOMRect(0, 0, 800, 500);
-        const scrollTop = scroller?.scrollTop ?? 0;
-        const row = this.closest("tr");
-        if (row) {
-          let top = 0;
-          for (const other of row.closest("table")?.rows ?? []) {
-            if (other === row) break;
-            top += height(other);
-          }
-          return new DOMRect(0, top - scrollTop, 800, height(row));
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this !== scroller) return 0;
+      let total = 0;
+      for (const row of this.querySelectorAll("tr")) total += height(row);
+      return total;
+    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this === scroller) return new DOMRect(0, 0, 800, 500);
+      const scrollTop = scroller?.scrollTop ?? 0;
+      const row = this.closest("tr");
+      if (row) {
+        let top = 0;
+        for (const other of row.closest("table")?.rows ?? []) {
+          if (other === row) break;
+          top += height(other);
         }
-        return new DOMRect(0, -scrollTop, 800, ROWS * 20);
-      },
-    );
+        return new DOMRect(0, top - scrollTop, 800, height(row));
+      }
+      return new DOMRect(0, -scrollTop, 800, ROWS * 20);
+    });
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
   });
   afterEach(() => {

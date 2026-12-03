@@ -812,7 +812,7 @@ mod tests {
     #[test]
     fn window_drag_capability_is_scoped_to_the_exact_server_port_and_two_commands() {
         use tauri::ipc::RuntimeCapability;
-        use tauri::utils::acl::{capability::CapabilityFile, RemoteUrlPattern};
+        use tauri::utils::{acl::capability::CapabilityFile, url::UrlPattern};
 
         let CapabilityFile::Capability(cap) = window_drag_capability(4321).build() else {
             panic!("expected single capability");
@@ -822,7 +822,7 @@ mod tests {
         let urls = &cap.remote.expect("remote scope").urls;
         assert_eq!(urls, &["http://127.0.0.1:4321/*"]);
 
-        let pattern: RemoteUrlPattern = urls[0].parse().expect("valid URLPattern");
+        let pattern: UrlPattern = urls[0].parse().expect("valid URLPattern");
         assert!(pattern.test(&Url::parse("http://127.0.0.1:4321/").unwrap()));
         assert!(pattern.test(&Url::parse("http://127.0.0.1:4321/pull/7?x=1").unwrap()));
         assert!(!pattern.test(&Url::parse("http://127.0.0.1:9999/").unwrap()));

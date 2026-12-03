@@ -227,22 +227,22 @@ const stubChipGeometry = (geometry: { chip: number; spare: number }): { reads: n
     }
     return { spans, total: x };
   };
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: Element): DOMRect {
-      if (this.getAttribute("data-browse-part") === "title-inner") {
-        counter.reads += 1;
-        const width = layoutOf(this).total + geometry.spare;
-        return rectAt(width, width);
-      }
-      const line = this.parentElement;
-      if (line?.getAttribute("data-browse-part") === "title-inner") {
-        const span = layoutOf(line).spans.get(this) ?? [0, 0];
-        return rectAt((span[1] ?? 0) - (span[0] ?? 0), span[1] ?? 0);
-      }
-      // A chip inside the cluster: only its width is ever read.
-      return rectAt(this.hasAttribute("data-browse-chip") ? geometry.chip : 0, 0);
-    },
-  );
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element,
+  ): DOMRect {
+    if (this.getAttribute("data-browse-part") === "title-inner") {
+      counter.reads += 1;
+      const width = layoutOf(this).total + geometry.spare;
+      return rectAt(width, width);
+    }
+    const line = this.parentElement;
+    if (line?.getAttribute("data-browse-part") === "title-inner") {
+      const span = layoutOf(line).spans.get(this) ?? [0, 0];
+      return rectAt((span[1] ?? 0) - (span[0] ?? 0), span[1] ?? 0);
+    }
+    // A chip inside the cluster: only its width is ever read.
+    return rectAt(this.hasAttribute("data-browse-chip") ? geometry.chip : 0, 0);
+  });
   return counter;
 };
 

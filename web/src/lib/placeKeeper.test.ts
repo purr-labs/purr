@@ -798,14 +798,14 @@ describe("createPlaceKeeper: large departures", () => {
     // Every walk step reads a neighbour's isConnected: a runaway walk fails
     // here instead of hanging the run.
     let reads = 0;
-    const spy = vi
-      .spyOn(Node.prototype, "isConnected", "get")
-      .mockImplementation(function (this: Node) {
-        reads += 1;
-        if (reads > 10000) throw new Error("placing departures did not end");
-        // Connected is rooted in the document.
-        return this.getRootNode() === document;
-      });
+    const spy = vi.spyOn(Node.prototype, "isConnected", "get").mockImplementation(function (
+      this: Node,
+    ) {
+      reads += 1;
+      if (reads > 10000) throw new Error("placing departures did not end");
+      // Connected is rooted in the document.
+      return this.getRootNode() === document;
+    });
     try {
       context.resize(doc);
     } finally {

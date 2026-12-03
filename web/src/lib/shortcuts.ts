@@ -1514,12 +1514,10 @@ export const resolveFindCommand = (
 ): FindShortcutCommand | null => {
   if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return null;
   if (state.signedOut || hasBlockingOverlay(state)) return null;
-  if (
-    !(
-      state.inCommitTab ||
-      (state.prReady && (state.activePanelKind === "diff" || state.activePanelKind === "blob"))
-    )
-  ) {
+  if (!(
+    state.inCommitTab ||
+    (state.prReady && (state.activePanelKind === "diff" || state.activePanelKind === "blob"))
+  )) {
     return null;
   }
   const htmlTarget = target instanceof HTMLElement ? target : null;
