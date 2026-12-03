@@ -4,10 +4,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 
-// desktop/icons/purr.icns once shipped a 128 px image (ic07) whose artwork
-// stopped a third of the way down: macOS drew it for the About window and the
-// app switcher, so the icon showed up cut off. Every image in the file must
-// decode at its declared size and hold artwork from top to bottom.
+// desktop/icons/purr.icns and purr.ico once shipped a 128 px image whose
+// artwork stopped a third of the way down: macOS drew it for the About window
+// and the app switcher, so the icon showed up cut off. Every image in both
+// files must decode at its declared size and hold artwork from top to bottom.
 
 /** Edge length in pixels of each image type macOS reads from an icns file. */
 const PNG_TYPES: Record<string, number> = {
@@ -169,5 +169,59 @@ void test("every image in desktop/icons/purr.icns decodes at its size with artwo
     } else {
       assert.ok(METADATA_TYPES.has(type), `unexpected icns entry type ${JSON.stringify(type)}`);
     }
+  }
+});
+
+/** Reads an ico file's directory; a stored width or height of 0 means 256. */
+function readIco(bytes: Uint8Array): Array<{ size: number; data: Uint8Array }> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(view.getUint16(0, true), 0, "ico reserved field");
+  assert.equal(view.getUint16(2, true), 1, "ico image type (1 = icon)");
+  const count = view.getUint16(4, true);
+  const entries: Array<{ size: number; data: Uint8Array }> = [];
+  for (let i = 0; i < count; i++) {
+    const record = 6 + 16 * i;
+    const width = view.getUint8(record) || 256;
+    const height = view.getUint8(record + 1) || 256;
+    assert.equal(width, height, `ico entry ${i} is square`);
+    const length = view.getUint32(record + 8, true);
+    const offset = view.getUint32(record + 12, true);
+    assert.ok(offset + length <= bytes.length, `ico entry ${i} overruns the file`);
+    entries.push({ size: width, data: bytes.subarray(offset, offset + length) });
+  }
+  return entries;
+}
+
+/** Decodes a 32-bit uncompressed ico bitmap (BGRA rows, bottom-up) to its alpha channel. */
+function decodeBmpAlpha(dib: Uint8Array): Alpha {
+  const view = new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
+  const headerSize = view.getUint32(0, true);
+  const width = view.getInt32(4, true);
+  // The stored height covers the colour rows and the 1-bit AND mask below them.
+  const height = view.getInt32(8, true) / 2;
+  assert.equal(view.getUint16(14, true), 32, "ico bitmap bit depth");
+  assert.equal(view.getUint32(16, true), 0, "ico bitmap compression");
+  assert.ok(headerSize + width * height * 4 <= dib.length, "ico bitmap pixel data size");
+  const alpha = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const row = headerSize + (height - 1 - y) * width * 4;
+    for (let x = 0; x < width; x++) alpha[y * width + x] = dib[row + x * 4 + 3] ?? 0;
+  }
+  return { width, height, alpha };
+}
+
+void test("every image in desktop/icons/purr.ico decodes at its size with artwork top to bottom", () => {
+  const entries = readIco(readFileSync(join(process.cwd(), "desktop/icons/purr.ico")));
+  assert.ok(
+    entries.some((entry) => entry.size === 128),
+    "the 128 px image is present",
+  );
+
+  for (const [i, { size, data }] of entries.entries()) {
+    const isPng = PNG_SIGNATURE.every((byte, at) => data[at] === byte);
+    const image = isPng ? decodePngAlpha(data) : decodeBmpAlpha(data);
+    const label = `ico entry ${i}`;
+    assert.deepEqual([image.width, image.height], [size, size], `${label} dimensions`);
+    assertArtworkInEveryThird(label, image);
   }
 });
