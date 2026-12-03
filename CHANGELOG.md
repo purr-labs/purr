@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/purr-labs/purr/compare/v0.3.0...v0.4.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* **release:** pass the updater key to the build workflow ([#18](https://github.com/purr-labs/purr/issues/18)) ([33a44af](https://github.com/purr-labs/purr/commit/33a44afb42832a8cfb6bb3fdd8c6631c09ee42d1))
+* **release:** swap latest.json with the strong ETag ([#20](https://github.com/purr-labs/purr/issues/20)) ([23d04ae](https://github.com/purr-labs/purr/commit/23d04ae7b96f2b002787cc41efe1ab396e257116))
+
 ## [0.3.0](https://github.com/purr-labs/purr/compare/v0.2.1...v0.3.0) (2026-12-03)
 
 
