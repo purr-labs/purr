@@ -26,7 +26,7 @@ import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { buildLatestJson } from "./latestJson.ts";
+import { buildLatestJson, serializeLatestJson } from "./latestJson.ts";
 
 /** Rust target triple → the os-arch part of the asset name. */
 export const PLATFORMS: Record<string, string> = {
@@ -152,7 +152,7 @@ export const writeLatestJson = async (
     signatures,
     now: pubDate,
   });
-  await writeFile(join(dir, "latest.json"), `${JSON.stringify(json, null, 2)}\n`);
+  await writeFile(join(dir, "latest.json"), serializeLatestJson(json));
 };
 
 if (import.meta.main) {
