@@ -40,6 +40,10 @@ void test("the hotfix runs only in the Hotfix workflow on main", () => {
   }
 });
 
+/** The numbers of `skipped`. */
+const numbers = (skipped: ReadonlyArray<{ number: number }>): number[] =>
+  skipped.map((x) => x.number);
+
 const sh = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, {
     cwd,
@@ -147,9 +151,29 @@ void test("hotfix skips what the line has: in its history, or picked with -x; a 
   const before = s.line();
 
   const { gh, calls } = fakeGh(s.routes);
+  const logged: string[] = [];
   // #10 is in v0.3.0 itself; #11 has its -x trailer; #13's change is there.
-  const result = await hotfix({ gh, git: s.git, repo: REPO, numbers: [10, 11, 13] });
-  assert.deepEqual(result, { branch: "release/v0.3", picked: [], skipped: [10, 11], empty: [13] });
+  const result = await hotfix({
+    gh,
+    git: s.git,
+    repo: REPO,
+    numbers: [10, 11, 13],
+    log: (line) => logged.push(line),
+  });
+  assert.deepEqual(result.picked, []);
+  assert.deepEqual(result.empty, [13]);
+  const line11 = sh(s.origin, "rev-parse", "release/v0.3~1");
+  assert.deepEqual(result.skipped, [
+    { number: 10, reason: "already on the line (its commit is in the line's history)" },
+    {
+      number: 11,
+      reason: `picked onto the line as ${line11} (its cherry-pick line, and it changes b.txt)`,
+    },
+  ]);
+  // Every skip is in the run's output with its reason.
+  for (const { number, reason } of result.skipped) {
+    assert.ok(logged.includes(`#${number} skipped: ${reason}`), `#${number} logged`);
+  }
   assert.deepEqual(s.line(), before, "nothing new on the line");
   assert.equal(sh(s.work, "status", "--porcelain"), "", "the empty pick was skipped");
   assert.ok(!calls.some((c) => c.includes("POST")), "no comments");
@@ -307,7 +331,9 @@ void test("hotfix skips a pull request picked with -x and adapted, even before t
   };
 
   const result = await hotfix({ gh: fakeGh(routes).gh, git: s.git, repo: REPO, numbers: [12] });
-  assert.deepEqual(result, { branch: "release/v0.3", picked: [], skipped: [12], empty: [] });
+  assert.deepEqual(result.picked, []);
+  assert.deepEqual(numbers(result.skipped), [12]);
+  assert.match(result.skipped[0]?.reason ?? "", /picked onto the line as [0-9a-f]{40} .*a\.txt/);
 });
 
 void test("hotfix stops before any change when a pull request's commit is not in the checkout's main", async (t) => {
@@ -423,10 +449,16 @@ void test("hotfix stops when a published release's tag is not vX.Y.Z", async (t)
 });
 
 /** Commits `message` (raw bytes allowed) on a line from v0.3.0 and pushes it as release/v0.3. */
-const lineWithMessage = (s: ReturnType<typeof setup>, message: string | Buffer): void => {
+const lineWithMessage = (
+  s: ReturnType<typeof setup>,
+  message: string | Buffer,
+  files: Record<string, string> = { "notes.md": "notes\n" },
+): void => {
   sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
-  writeFileSync(join(s.seed, "notes.md"), "notes\n");
-  sh(s.seed, "add", "notes.md");
+  for (const [name, text] of Object.entries(files)) {
+    writeFileSync(join(s.seed, name), text);
+    sh(s.seed, "add", name);
+  }
   const file = join(s.seed, "..", "message.txt");
   writeFileSync(file, message);
   sh(s.seed, "-c", "i18n.commitEncoding=UTF-8", "commit", "-q", "--cleanup=verbatim", "-F", file);
@@ -434,7 +466,7 @@ const lineWithMessage = (s: ReturnType<typeof setup>, message: string | Buffer):
   sh(s.work, "fetch", "-q", "origin");
 };
 
-void test("a marker quoted in prose in a commit's last paragraph is not a pick", async (t) => {
+void test("a marker in a docs commit that changes none of the pull request's files is not a pick", async (t) => {
   const s = setup(t);
   lineWithMessage(
     s,
@@ -456,23 +488,133 @@ void test("a marker in a trailer block with Signed-off-by is a pick, whatever by
         `\n\n(cherry picked from commit ${s.shas[13]})\nSigned-off-by: t <t@example.invalid>\n`,
       ),
     ]),
+    { "c.txt": "c, adapted\n" },
   );
   const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
-  assert.deepEqual(result, { branch: "release/v0.3", picked: [], skipped: [13], empty: [] });
+  assert.deepEqual(numbers(result.skipped), [13]);
 });
 
-void test("pickMarkers reads markers only from a trailer block", () => {
+void test("a docs-only commit with a well-formed marker for the pull request is not a pick", async (t) => {
+  const s = setup(t);
+  lineWithMessage(
+    s,
+    `docs: list the picks\n\nNotes on #13.\n\n(cherry picked from commit ${s.shas[13]})\n`,
+  );
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
+  assert.deepEqual(result.picked, [13]);
+});
+
+void test("a subject that is a cherry-pick line is not a trailer", async (t) => {
+  const s = setup(t);
+  // It changes a.txt, as #12 does, but away from #12's line, so #12 applies.
+  lineWithMessage(s, `(cherry picked from commit ${s.shas[12]})\n`, { "a.txt": "1\n2\nthree\n" });
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [12] });
+  assert.deepEqual(result.picked, [12]);
+  assert.equal(sh(s.origin, "show", "release/v0.3:a.txt"), "one\n2\nthree");
+});
+
+/** Adds #15 to main: d.txt, with a body whose last paragraph is prose then a sign-off. */
+const addSignedOff = (s: ReturnType<typeof setup>): string => {
+  sh(s.seed, "checkout", "-q", "main");
+  writeFileSync(join(s.seed, "d.txt"), "d\n");
+  sh(s.seed, "add", "d.txt");
+  sh(
+    s.seed,
+    "commit",
+    "-q",
+    "-m",
+    "fix: five (#15)\n\nExplains the fix.\nSigned-off-by: t <t@example.invalid>",
+  );
+  const sha = sh(s.seed, "rev-parse", "HEAD");
+  sh(s.seed, "push", "-q", "origin", "main");
+  sh(s.work, "fetch", "-q", "origin");
+  s.pr(15, sha);
+  return sha;
+};
+
+void test("a pick git made with -x into a prose-and-sign-off paragraph is recognised", async (t) => {
+  const s = setup(t);
+  const sha = addSignedOff(s);
+  // Picked by hand with -x, then adapted, so picking it again would conflict.
+  sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
+  sh(s.seed, "cherry-pick", "-x", sha);
+  assert.match(
+    sh(s.seed, "log", "-1", "--format=%B"),
+    new RegExp(`Explains the fix\\.\nSigned-off-by: .*\n\\(cherry picked from commit ${sha}\\)$`),
+    "git appends the marker to the prose paragraph",
+  );
+  writeFileSync(join(s.seed, "d.txt"), "d, adapted\n");
+  sh(s.seed, "commit", "-q", "-a", "--amend", "--no-edit");
+  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
+  sh(s.work, "fetch", "-q", "origin");
+
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [15] });
+  assert.deepEqual(numbers(result.skipped), [15]);
+});
+
+void test("a pick whose message has CRLF line ends is recognised", async (t) => {
+  const s = setup(t);
+  const sha = addSignedOff(s);
+  lineWithMessage(
+    s,
+    `fix: five (#15)\r\n\r\nExplains the fix.\r\nSigned-off-by: t <t@example.invalid>\r\n(cherry picked from commit ${sha})\r\n`,
+    { "d.txt": "d, adapted\n" },
+  );
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [15] });
+  assert.deepEqual(numbers(result.skipped), [15]);
+});
+
+void test("only commits added on the line count: a marker on main does not", async (t) => {
+  const s = setup(t);
+  // A later commit on main says it was picked from #13 and changes c.txt.
+  sh(s.seed, "checkout", "-q", "main");
+  commit(
+    s.seed,
+    "c.txt",
+    "c2\n",
+    `fix: follow-up (#16)\n\nAdjusts #13.\n\n(cherry picked from commit ${s.shas[13]})`,
+  );
+  sh(s.seed, "push", "-q", "origin", "main");
+  sh(s.work, "fetch", "-q", "origin");
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
+  assert.deepEqual(result.picked, [13]);
+});
+
+void test("pickMarkers reads the trailer block as git's trailer.c does", () => {
   const a = `(cherry picked from commit ${"a".repeat(40)})`;
   const b = `(cherry picked from commit ${"b".repeat(40)})`;
   assert.deepEqual(pickMarkers(`fix: x\n\n${a}\n`), [a]);
   assert.deepEqual(pickMarkers(`fix: x\n\nbody\n\n${a}\nSigned-off-by: t <t@x>`), [a]);
   assert.deepEqual(pickMarkers(`fix: x\n\nCo-authored-by: t\n  continued\n${a}\n${b}`), [a, b]);
-  // Prose in the last paragraph: not a trailer block.
-  assert.deepEqual(pickMarkers(`docs: x\n\nSee:\n${a}\nDeferred.`), []);
-  assert.deepEqual(pickMarkers(`docs: x\n\n${a} (quoted)\nSigned-off-by: t`), []);
-  // Not the last paragraph (git -x never writes this).
+  // What -x writes after a paragraph of prose ending in a sign-off.
+  assert.deepEqual(pickMarkers(`fix: x\n\nExplains.\nSigned-off-by: t\n${a}`), [a]);
+  assert.deepEqual(pickMarkers(`fix: x\r\n\r\nExplains.\r\nSigned-off-by: t\r\n${a}\r\n`), [a]);
+  // A quarter of trailer lines, one git-generated, is a block, as in git.
+  assert.deepEqual(pickMarkers(`docs: x\n\nSee this:\n${a}\nDeferred.`), [a]);
+  // Less than a quarter is prose.
+  assert.deepEqual(pickMarkers(`docs: x\n\none\ntwo\nthree\nfour\n${a}`), []);
+  // The subject is never a trailer block.
+  assert.deepEqual(pickMarkers(a), []);
+  assert.deepEqual(pickMarkers(`${a}\n`), []);
+  // Not the last paragraph (git -x never writes this), or not exactly a marker.
   assert.deepEqual(pickMarkers(`fix: x\n\n${a}\n\nSigned-off-by: t`), []);
-  // A continuation line needs a trailer before it.
-  assert.deepEqual(pickMarkers(`fix: x\n\n  indented\n${a}`), []);
-  assert.deepEqual(pickMarkers(`fix: x\n\nNot a token!: v\n${a}`), []);
+  assert.deepEqual(pickMarkers(`docs: x\n\n${a} (quoted)\nSigned-off-by: t`), []);
+});
+
+void test("an adapted pick of a renaming fix counts by the file's old name", async (t) => {
+  const s = setup(t);
+  // #17 on main renames z.txt; the line kept z.txt and adapted the fix there.
+  sh(s.seed, "checkout", "-q", "main");
+  sh(s.seed, "mv", "z.txt", "zed.txt");
+  sh(s.seed, "commit", "-q", "-m", "fix: rename z (#17)");
+  const sha = sh(s.seed, "rev-parse", "HEAD");
+  sh(s.seed, "push", "-q", "origin", "main");
+  sh(s.work, "fetch", "-q", "origin");
+  s.pr(17, sha);
+  lineWithMessage(s, `fix: rename z, adapted (#17)\n\n(cherry picked from commit ${sha})\n`, {
+    "z.txt": "z, adapted\n",
+  });
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [17] });
+  assert.deepEqual(numbers(result.skipped), [17]);
+  assert.match(result.skipped[0]?.reason ?? "", /changes z\.txt\)$/);
 });

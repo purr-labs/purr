@@ -8,10 +8,12 @@
 // The release line is the latest published release vX.Y.Z: branch
 // release/vX.Y, made from that tag's commit when it does not exist. Each pull
 // request's squash commit is cherry-picked onto it (`-x`) in main's order. A
-// pull request already on the line is skipped by exact rules only: its commit
-// is in the line's history, or a commit on the line names it in a
-// `(cherry picked from commit <sha>)` trailer. Otherwise it is picked; a pick
-// that git finds empty (the change is already there) is reported and skipped.
+// pull request already on the line is skipped when its commit is in the
+// line's history, or when a commit added on the line carries its
+// `(cherry picked from commit <sha>)` line in the trailer block (read as git
+// reads trailers) and changes a file it changes. Every skip names its reason
+// in the run's output and summary. Otherwise it is picked; a pick that git
+// finds empty (the change is already there) is reported and skipped.
 // A conflict stops the run: the line is pushed with what was picked before it,
 // nothing from that pull request or later ones, and then the pull request gets
 // a comment naming the conflict and the manual path. release-please then
@@ -152,37 +154,93 @@ const succeeds = async (git: Git, args: readonly string[]): Promise<boolean> => 
 const PICK_MARKER = /^\(cherry picked from commit [0-9a-f]{40}\)$/;
 /** A trailer line, `Token: value`, with git's token characters. */
 const TRAILER = /^[A-Za-z0-9-]+[ \t]*:/;
+/** The lines git itself writes into a trailer block (trailer.c). */
+const GIT_GENERATED = ["Signed-off-by: ", "(cherry picked from commit "];
 
 /**
- * The cherry-pick markers in `message`'s trailer block: its last paragraph,
- * when every line of it is a trailer (`Token: value`, continued on indented
- * lines) or a marker, as git writes them. A paragraph with any other line is
- * prose, not a trailer block, so a marker quoted there does not count.
+ * The cherry-pick markers in `message`'s trailer block, found the way git's
+ * trailer.c finds it: the subject (first paragraph) is never part of it; the
+ * candidate is the body's last paragraph; it is a trailer block when every
+ * line is a trailer, or when at least a quarter of its lines are trailers
+ * and one of them is git-generated (`Signed-off-by: `, or the
+ * `(cherry picked from commit ` line). Lines indented after a trailer
+ * continue it. CRLF line ends are read as LF.
  */
-export const pickMarkers = (message: string): string[] => {
-  const paragraphs = message.trimEnd().split(/\n[ \t]*\n/);
+export const pickMarkers = (raw: string): string[] => {
+  const paragraphs = raw
+    .replaceAll("\r\n", "\n")
+    .trim()
+    .split(/\n[ \t]*\n/);
+  if (paragraphs.length < 2) return [];
   const lines = (paragraphs.at(-1) ?? "").split("\n");
-  let afterTrailer = false;
+  let trailers = 0;
+  let others = 0;
+  let generated = false;
+  let inTrailer = false;
   for (const line of lines) {
-    if (TRAILER.test(line)) afterTrailer = true;
-    else if (PICK_MARKER.test(line)) afterTrailer = false;
-    else if (afterTrailer && /^[ \t]/.test(line)) continue;
-    else return [];
+    if (inTrailer && /^[ \t]/.test(line)) continue;
+    const gitLine = GIT_GENERATED.some((prefix) => line.startsWith(prefix));
+    generated ||= gitLine;
+    inTrailer = gitLine || TRAILER.test(line);
+    if (inTrailer) trailers += 1;
+    else others += 1;
   }
-  return lines.filter((line) => PICK_MARKER.test(line));
+  const block = trailers > 0 && (others === 0 || (generated && trailers * 3 >= others));
+  return block ? lines.filter((line) => PICK_MARKER.test(line)) : [];
+};
+
+/** Every path `commit` changes, both sides of a rename. */
+const changedPaths = async (git: Git, commit: string): Promise<Set<string>> => {
+  const out = await git([
+    "diff-tree",
+    "--no-commit-id",
+    "--name-status",
+    "-r",
+    "-M",
+    "--root",
+    commit,
+  ]);
+  return new Set(
+    out
+      .split("\n")
+      .filter((l) => l !== "")
+      .flatMap((l) => l.split("\t").slice(1)),
+  );
 };
 
 /**
- * Whether the line (HEAD) already has `sha`: it is in the line's history, or
- * a commit on the line since it left main carries `sha`'s cherry-pick marker
- * in its trailer block (`pickMarkers`).
+ * Why the line (HEAD) already has `sha`, or null: `sha` is in the line's
+ * history, or a commit added on the line (not on main) carries `sha`'s
+ * cherry-pick marker in its trailer block (`pickMarkers`) and changes a file
+ * `sha` changes. A marker on a commit that changes none of its files is
+ * ignored, and logged.
  */
-const onLine = async (git: Git, sha: string): Promise<boolean> => {
-  if (await succeeds(git, ["merge-base", "--is-ancestor", sha, "HEAD"])) return true;
+const onLine = async (
+  git: Git,
+  sha: string,
+  log: (line: string) => void,
+): Promise<string | null> => {
+  if (await succeeds(git, ["merge-base", "--is-ancestor", sha, "HEAD"])) {
+    return "already on the line (its commit is in the line's history)";
+  }
   const marker = `(cherry picked from commit ${sha})`;
-  // -z: messages end in NUL, so a message can never run into the next.
-  const messages = await git(["log", "-z", "--format=%B", "refs/remotes/origin/main..HEAD"]);
-  return messages.split("\0").some((message) => pickMarkers(message).includes(marker));
+  // Only commits added on the line; main's history is the ancestor check's.
+  // -z: records end in NUL, so a message can never run into the next.
+  const records = await git(["log", "-z", "--format=%H%n%B", "refs/remotes/origin/main..HEAD"]);
+  let theirs: Set<string> | undefined;
+  for (const record of records.split("\0")) {
+    const newline = record.indexOf("\n");
+    const commit = record.slice(0, newline).trim();
+    if (newline < 0 || !pickMarkers(record.slice(newline + 1)).includes(marker)) continue;
+    theirs ??= await changedPaths(git, sha);
+    const shared = [...(await changedPaths(git, commit))].find((path) => theirs?.has(path));
+    if (shared === undefined) {
+      log(`ignoring the cherry-pick line for ${sha} in ${commit}: it changes none of its files`);
+      continue;
+    }
+    return `picked onto the line as ${commit} (its cherry-pick line, and it changes ${shared})`;
+  }
+  return null;
 };
 
 type Pick = "picked" | "empty" | { conflict: string[]; error: unknown };
@@ -251,7 +309,12 @@ export const hotfix = async (input: {
   numbers: readonly number[];
   runUrl?: string;
   log?: (line: string) => void;
-}): Promise<{ branch: string; picked: number[]; skipped: number[]; empty: number[] }> => {
+}): Promise<{
+  branch: string;
+  picked: number[];
+  skipped: Array<{ number: number; reason: string }>;
+  empty: number[];
+}> => {
   const { gh, git, repo } = input;
   const log = input.log ?? (() => undefined);
   const prs = await mainOrder(git, await loadPrs(gh, repo, input.numbers));
@@ -272,13 +335,14 @@ export const hotfix = async (input: {
 
   const start = (await git(["rev-parse", "HEAD"])).trim();
   const picked: number[] = [];
-  const skipped: number[] = [];
+  const skipped: Array<{ number: number; reason: string }> = [];
   const empty: number[] = [];
   let conflict: { pr: HotfixPr; files: string[]; error: unknown } | undefined;
   for (const pr of prs) {
-    if (await onLine(git, pr.sha)) {
-      skipped.push(pr.number);
-      log(`#${pr.number} is already on ${branch}`);
+    const reason = await onLine(git, pr.sha, log);
+    if (reason !== null) {
+      skipped.push({ number: pr.number, reason });
+      log(`#${pr.number} skipped: ${reason}`);
       continue;
     }
     const result = await pick(git, pr.sha);
@@ -376,27 +440,32 @@ const run =
 
 if (import.meta.main) {
   const repo = requireHotfixWorkflow(process.env);
-  const result = await hotfix({
-    gh: run("gh"),
-    git: run("git"),
-    repo,
-    numbers: parsePrNumbers(process.env.PRS ?? ""),
-    runUrl: process.env.RUN_URL ?? "",
-    log: (line) => console.log(`purr hotfix: ${line}`),
-  });
-  console.log(`purr hotfix: ${JSON.stringify(result)}`);
-  const summary = process.env.GITHUB_STEP_SUMMARY;
-  if (summary) {
-    await appendFile(
-      summary,
-      [
-        `### Hotfix onto \`${result.branch}\``,
-        "",
-        `- Picked: ${prList(result.picked)}`,
-        `- Already on the line: ${prList(result.skipped)}`,
-        `- Already present, nothing to pick: ${prList(result.empty)}`,
-        "",
-      ].join("\n"),
-    );
+  // Everything the run did, skips with their reasons included, goes to the
+  // output and to the step summary, also when the run fails.
+  const lines: string[] = [];
+  const log = (line: string): void => {
+    lines.push(line);
+    console.log(`purr hotfix: ${line}`);
+  };
+  try {
+    const result = await hotfix({
+      gh: run("gh"),
+      git: run("git"),
+      repo,
+      numbers: parsePrNumbers(process.env.PRS ?? ""),
+      runUrl: process.env.RUN_URL ?? "",
+      log,
+    });
+    log(`picked: ${prList(result.picked)}`);
+    log(`skipped: ${prList(result.skipped.map((s) => s.number))}`);
+    log(`already present, nothing to pick: ${prList(result.empty)}`);
+  } catch (err) {
+    log(`failed: ${errorText(err)}`);
+    process.exitCode = 1;
+  } finally {
+    const summary = process.env.GITHUB_STEP_SUMMARY;
+    if (summary) {
+      await appendFile(summary, ["### Hotfix", "", ...lines.map((l) => `- ${l}`), ""].join("\n"));
+    }
   }
 }

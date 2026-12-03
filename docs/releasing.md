@@ -345,13 +345,23 @@ Details:
   commits, stops the run before it changes anything (pick those by hand, as
   for a conflict). Hotfix runs queue one after another; none replaces
   another.
-- **Running again is safe.** A pull request is skipped when its commit is
-  already in the line's history (it was in the release), or when a commit on
-  the line since it left `main` says `(cherry picked from commit <its
-commit>)`. Otherwise it is cherry-picked; if git finds the pick empty
-  because the change is already there (picked by hand without `-x`), the run
-  summary lists it as already present and goes on. Nothing is skipped by
-  guessing from similar changes.
+- **Running again is safe.** A pull request is skipped when:
+  - its commit is already in the line's history (it was in the release:
+    "already on the line"); or
+  - a commit added on the line (not on `main`) has the line
+    `(cherry picked from commit <its commit>)` in its trailer block, found as
+    git finds trailers (the message's last paragraph, not the subject), and
+    changes at least one file the pull request changes. That is what
+    `git cherry-pick -x` leaves, also when the pick was adapted by hand. A
+    commit that only mentions the line, or changes none of its files, does
+    not count.
+
+  The run's output and summary name every skipped pull request, the line's
+  commit it was found in and why. Otherwise the pull request is
+  cherry-picked; if git finds the pick empty because the change is already
+  there (picked by hand without `-x`), the summary lists it as already
+  present and the run goes on.
+
 - **Several fixes add up.** Every Hotfix run, and every pull request merged
   into `release/vX.Y`, adds to the one patch release pull request on that
   branch until it is merged. The next hotfix after that proposes the next
