@@ -76,6 +76,6 @@ describe("ImageLightbox", () => {
     fireEvent.error(img);
 
     const message = screen.getByText("Failed to load image");
-    expect(iconText(message)).toBe("[triangle-alert]Failed to load image");
+    expect(iconText(message)).toBe("[triangle-exclamation-point]Failed to load image");
   });
 });

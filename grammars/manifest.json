@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "description": "Tree-sitter grammar and query build manifest for web-tree-sitter 0.27.1",
+  "description": "Tree-sitter grammar and query build manifest for web-tree-sitter 0.27.2",
   "runtime": {
     "package": "web-tree-sitter",
-    "version": "0.27.1",
+    "version": "0.27.2",
     "languageVersion": 15,
     "minCompatibleVersion": 13
   },
   "toolchain": {
-    "dockerBaseImage": "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852",
+    "dockerBaseImage": "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
     "treeSitterCli": {
-      "version": "0.27.1",
-      "url": "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.1/tree-sitter-linux-x64.gz",
-      "sha256": "d01042f94ba3d6827ddc9788e235f75d8366431be42bdf90ade534d960c98b7d",
+      "version": "0.27.2",
+      "url": "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.2/tree-sitter-linux-x64.gz",
+      "sha256": "7ed56d152c52437397b9fcaa43cf341f49933cecc1ca291843f0d347c6e2cb3a",
       "license": "MIT"
     },
     "wasiSdk": {
@@ -22,9 +22,9 @@
       "license": "Apache-2.0 WITH LLVM-exception"
     },
     "binaryen": {
-      "version": "version_132",
-      "url": "https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz",
-      "sha256": "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572",
+      "version": "version_133",
+      "url": "https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz",
+      "sha256": "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489",
       "license": "Apache-2.0"
     }
   },

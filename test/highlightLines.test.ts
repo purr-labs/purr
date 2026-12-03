@@ -43,7 +43,7 @@ void test("HIGHLIGHTER_VERSION embeds the installed web-tree-sitter version and 
       "version" in wtsPkg &&
       typeof wtsPkg.version === "string",
   );
-  assert.equal(wtsPkg.version, "0.27.1");
+  assert.equal(wtsPkg.version, "0.27.2");
   assert.equal(HIGHLIGHTER_VERSION, `ts-${wtsPkg.version}-grammars-0.1.0-roles-4`);
 });
 

@@ -95,7 +95,7 @@ export interface Manifest {
 }
 
 /**
- * Predicates evaluated natively by web-tree-sitter 0.27.1.
+ * Predicates evaluated natively by web-tree-sitter 0.27.2.
  * Any other predicate in a highlight or injection query is rejected at build
  * and verification time so patterns cannot silently match unconditionally.
  */
@@ -294,8 +294,8 @@ export const extractPredicateCalls = (querySource: string): ExtractedPredicateCa
 };
 
 /**
- * Compiles `querySource` against `lang` in web-tree-sitter 0.27.1 and verifies
- * that every predicate/directive is supported and evaluated by web-tree-sitter 0.27.1.
+ * Compiles `querySource` against `lang` in web-tree-sitter 0.27.2 and verifies
+ * that every predicate/directive is supported and evaluated by web-tree-sitter 0.27.2.
  */
 export const validateQueryAndPredicates = (
   lang: Language,
@@ -306,7 +306,7 @@ export const validateQueryAndPredicates = (
   for (const call of calls) {
     if (!SUPPORTED_PREDICATE_OPERATORS.has(call.operator)) {
       throw new Error(
-        `Unsupported predicate #${call.operator} in ${label}: web-tree-sitter 0.27.1 does not evaluate #${call.operator} (allowed: ${Array.from(SUPPORTED_PREDICATE_OPERATORS).join(", ")})`,
+        `Unsupported predicate #${call.operator} in ${label}: web-tree-sitter 0.27.2 does not evaluate #${call.operator} (allowed: ${Array.from(SUPPORTED_PREDICATE_OPERATORS).join(", ")})`,
       );
     }
     if (call.operator === "set!") {
@@ -338,7 +338,7 @@ export const validateQueryAndPredicates = (
     for (const pred of patternPreds) {
       query.delete();
       throw new Error(
-        `Unsupported predicate #${pred.operator} in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #${pred.operator}`,
+        `Unsupported predicate #${pred.operator} in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.2 does not evaluate #${pred.operator}`,
       );
     }
   }
@@ -348,7 +348,7 @@ export const validateQueryAndPredicates = (
     if (asserted && Object.keys(asserted).length > 0) {
       query.delete();
       throw new Error(
-        `Unsupported predicate #is? in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #is? property assertions`,
+        `Unsupported predicate #is? in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.2 does not evaluate #is? property assertions`,
       );
     }
   }
@@ -358,7 +358,7 @@ export const validateQueryAndPredicates = (
     if (refuted && Object.keys(refuted).length > 0) {
       query.delete();
       throw new Error(
-        `Unsupported predicate #is-not? in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #is-not? property assertions`,
+        `Unsupported predicate #is-not? in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.2 does not evaluate #is-not? property assertions`,
       );
     }
   }
@@ -1107,7 +1107,7 @@ export interface VerifySummary {
  * 1. Exact expected file set matches `outDir` (no missing or unexpected files).
  * 2. Required licence texts exist and are non-empty for every grammar repo and query source repo.
  * 3. Output manifest.json, build-inputs.json, and SHA256SUMS exist and match actual file hashes.
- * 4. Every grammar .wasm loads in web-tree-sitter 0.27.1 with a compatible ABI, and every
+ * 4. Every grammar .wasm loads in web-tree-sitter 0.27.2 with a compatible ABI, and every
  *    highlights.scm and injections.scm compiles with zero unsupported predicates.
  * 5. Every grammar parses its sample without ERROR nodes and captures expected tokens, and
  *    shadowed JS/TS/TSX parameters are not captured as built-ins.
@@ -1290,7 +1290,7 @@ export const verifyGrammars = async (
     }
   }
 
-  // 4. Load grammars and compile + predicate-validate queries in web-tree-sitter 0.27.1
+  // 4. Load grammars and compile + predicate-validate queries in web-tree-sitter 0.27.2
   await initParser();
   if (!quiet) {
     console.log(
