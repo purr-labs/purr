@@ -13,7 +13,7 @@
 #   it and the publish step refuses it: a test build can never be released.
 #
 # Pushing a tag never triggers it.
-name: release
+name: Build desktop app
 
 on:
   workflow_dispatch:

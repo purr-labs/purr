@@ -295,8 +295,8 @@ installer again from the site.
 
 Builds can still be made across any mix of local machines, Docker, and
 selective GitHub Actions runs, to test packaging or the updater. Builds from
-**Run workflow** on `release.yml` are signed with a throwaway updater key made
-for that run, so `publish` refuses them.
+**Run workflow** on "Build desktop app" (`release.yml`) are signed with a
+throwaway updater key made for that run, so `publish` refuses them.
 
 - **Windows x64 (in CI):** run the build workflow on a branch (Windows is checked by default; macOS and Linux are off by default so they burn 0 minutes):
   ```sh

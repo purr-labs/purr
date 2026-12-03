@@ -1,6 +1,6 @@
 # Deploys the static marketing site (`site/`) to Cloudflare Workers Assets
 # using `site/wrangler.jsonc`. Triggered manually only (`workflow_dispatch`).
-name: site
+name: Deploy site
 
 on:
   workflow_dispatch:

@@ -2,7 +2,7 @@
 # in an offline Docker container. Pull requests and pushes to main touching
 # grammars/**, this workflow, package.json, or bun.lock, and manual
 # workflow_dispatch runs execute build + verify + reproducibility checks.
-name: grammars
+name: Grammars
 
 on:
   push:

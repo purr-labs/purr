@@ -88,8 +88,8 @@ downloads the official Bun binary (checked against the release's
 (`scripts/build-desktop-sidecar.ts`). The app ships the Bun that
 `packageManager` in `package.json` names, the same one CI installs; to move
 to a new Bun, change that line (and `@types/bun` with
-`bun add -d @types/bun@<version>`). The deps workflow, run by hand, opens
-that PR when a newer Bun is out.
+`bun add -d @types/bun@<version>`). The Dependencies workflow, run by hand,
+opens that PR when a newer Bun is out.
 `cargo clippy` and `cargo test` in `desktop/` need that sidecar binary and
 the generated third-party notices to exist (tauri-build validates
 `externalBin` and the bundled resources), so on a fresh clone run
