@@ -92,24 +92,28 @@ const assetsOf = (release: Record<string, unknown>): DraftAsset[] =>
   }));
 
 /**
- * Whether a listed release counts as published: not a draft, not a
- * prerelease, tagged vX.Y.Z. The one rule for "the latest release", used by
- * resolve, the trusted updater key and the Hotfix workflow.
+ * The versions of the published releases in `releases`, newest first: those
+ * that are not a draft and not a prerelease. The one rule for "the latest
+ * release", used by resolve, the trusted updater key and the Hotfix workflow.
+ * Throws when a published release's tag is not vX.Y.Z: its version cannot be
+ * told, so neither can the latest release.
  */
-const isPublished = (r: Record<string, unknown>): boolean =>
-  r.draft === false &&
-  r.prerelease !== true &&
-  typeof r.tag_name === "string" &&
-  versionOfTag(r.tag_name) !== null;
-
-/** The versions of `releases` that are published, newest first. */
 const publishedOf = (releases: readonly Record<string, unknown>[]): string[] =>
   releases
-    .filter(isPublished)
-    .map((r) => String(r.tag_name).slice(1))
+    .filter((r) => r.draft !== true && r.prerelease !== true)
+    .map((r) => {
+      const tag = r.tag_name;
+      const version = typeof tag === "string" ? versionOfTag(tag) : null;
+      if (version === null) {
+        throw new Error(
+          `published release ${String(r.id)} is tagged ${JSON.stringify(tag)}, not vX.Y.Z, so the latest release cannot be told; fix or delete it (docs/releasing.md)`,
+        );
+      }
+      return version;
+    })
     .toSorted(semver.rcompare);
 
-/** Every published version (`isPublished`), newest first. */
+/** Every published version (see `publishedOf`), newest first. */
 export const publishedVersions = async (gh: Gh, repo: string): Promise<string[]> =>
   publishedOf(await getAll(gh, `repos/${repo}/releases?per_page=100`));
 
@@ -219,11 +223,11 @@ export const resolveRelease = async (
   gh: Gh,
   repo: string,
 ): Promise<{ release: ReleaseIdentity; assets: DraftAsset[] } | null> => {
-  const releases = (await getAll(gh, `repos/${repo}/releases?per_page=100`)).filter(
-    (r) => typeof r.tag_name === "string" && versionOfTag(r.tag_name) !== null,
-  );
-  const drafts = releases.filter((r) => r.draft === true);
+  const releases = await getAll(gh, `repos/${repo}/releases?per_page=100`);
   const published = publishedOf(releases);
+  const drafts = releases.filter(
+    (r) => r.draft === true && typeof r.tag_name === "string" && versionOfTag(r.tag_name) !== null,
+  );
   // A release never goes backwards: it must be newer than every published one.
   const latest = published[0] ?? null;
   const [draft] = drafts;

@@ -137,6 +137,8 @@ const mainOrder = async (git: Git, prs: readonly HotfixPr[]): Promise<HotfixPr[]
   return prs.toSorted((a, b) => (position.get(a.sha) ?? 0) - (position.get(b.sha) ?? 0));
 };
 
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
 const succeeds = async (git: Git, args: readonly string[]): Promise<boolean> => {
   try {
     await git(args);
@@ -148,12 +150,24 @@ const succeeds = async (git: Git, args: readonly string[]): Promise<boolean> => 
 
 /**
  * Whether the line (HEAD) already has `sha`: it is in the line's history, or
- * a commit on the line since it left main was picked from it with `-x`.
+ * a commit on the line since it left main was picked from it with `-x`. git
+ * writes `(cherry picked from commit <sha>)` as a line of the message's last
+ * paragraph (its trailer block); the same text elsewhere in a message, such
+ * as a quote in the body, does not count.
  */
 const onLine = async (git: Git, sha: string): Promise<boolean> => {
   if (await succeeds(git, ["merge-base", "--is-ancestor", sha, "HEAD"])) return true;
-  const messages = await git(["log", "--format=%B", "refs/remotes/origin/main..HEAD"]);
-  return messages.split("\n").includes(`(cherry picked from commit ${sha})`);
+  const marker = `(cherry picked from commit ${sha})`;
+  // -z: messages end in NUL, so a message can never run into the next.
+  const messages = await git(["log", "-z", "--format=%B", "refs/remotes/origin/main..HEAD"]);
+  return messages.split("\0").some((message) => {
+    const last =
+      message
+        .trimEnd()
+        .split(/\n[ \t]*\n/)
+        .at(-1) ?? "";
+    return last.split("\n").some((line) => line.trim() === marker);
+  });
 };
 
 type Pick = "picked" | "empty" | { conflict: string[]; error: unknown };
@@ -272,24 +286,43 @@ export const hotfix = async (input: {
     await git(["push", "origin", `HEAD:refs/heads/${branch}`]);
     log(`pushed ${branch}`);
   }
-  // Pushes by the workflow token start no workflows, so start it here.
-  await gh(["workflow", "run", "release-please.yml", "--repo", repo, "--ref", branch]);
-  log(`started the Release workflow on ${branch}`);
-
+  // After the push, both the dispatch and the conflict comment are attempted,
+  // whichever fails; the error then names everything that went wrong.
+  const failures: string[] = [];
+  const causes: unknown[] = [];
+  try {
+    // Pushes by the workflow token start no workflows, so start it here.
+    await gh(["workflow", "run", "release-please.yml", "--repo", repo, "--ref", branch]);
+    log(`started the Release workflow on ${branch}`);
+  } catch (err) {
+    failures.push(
+      `starting the Release workflow on ${branch} failed (run it by hand): ${errorText(err)}`,
+    );
+    causes.push(err);
+  }
   if (conflict) {
     const { pr, files } = conflict;
-    await gh([
-      "api",
-      "--method",
-      "POST",
-      `repos/${repo}/issues/${pr.number}/comments`,
-      "-f",
-      `body=${conflictComment({ pr, branch, tag, files, runUrl: input.runUrl ?? "" })}`,
-    ]);
-    throw new Error(
-      `#${pr.number} conflicts with ${branch} (${files.join(", ") || "no file named"}); nothing from it or later pull requests was pushed, and it has a comment with the manual path`,
-      { cause: conflict.error },
+    causes.push(conflict.error);
+    let commented = "it has a comment with the manual path";
+    try {
+      await gh([
+        "api",
+        "--method",
+        "POST",
+        `repos/${repo}/issues/${pr.number}/comments`,
+        "-f",
+        `body=${conflictComment({ pr, branch, tag, files, runUrl: input.runUrl ?? "" })}`,
+      ]);
+    } catch (err) {
+      commented = `commenting on it failed: ${errorText(err)}`;
+      causes.push(err);
+    }
+    failures.unshift(
+      `#${pr.number} conflicts with ${branch} (${files.join(", ") || "no file named"}); nothing from it or later pull requests was pushed, and ${commented}`,
     );
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(causes, failures.join("; "));
   }
   return { branch, picked, skipped, empty };
 };

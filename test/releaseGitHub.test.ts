@@ -422,3 +422,24 @@ void test("resolveRelease refuses a hotfix that is off its line, doubled, or not
     await assert.rejects(() => resolveRelease(fakeGh(hotfixRoutes(over)).gh, REPO), error, name);
   }
 });
+
+void test("a published release tagged other than vX.Y.Z stops resolve and the trusted key", async () => {
+  const bad = { id: 8, tag_name: "0.3.1", draft: false, prerelease: false };
+  const error =
+    /published release 8 is tagged "0\.3\.1", not vX\.Y\.Z, so the latest release cannot be told/;
+  const routes = releaseRoutes({ [RELEASES]: [...RELEASE_LIST, bad] });
+  await assert.rejects(() => resolveRelease(fakeGh(routes).gh, REPO), error);
+  // Not the bootstrap key (or an older release's): the run stops.
+  const first: Routes = { ...routes, [RELEASES]: [bad] };
+  await assert.rejects(() => trustedUpdaterPubkey(fakeGh(first).gh, REPO), error);
+  for (const tag of ["v01.2.3", "v0.3.1-rc.1", "v1.2.3-..", "v0.3", "x0.3.1", ""]) {
+    const odd: Routes = { ...routes, [RELEASES]: [{ ...bad, tag_name: tag }] };
+    await assert.rejects(() => trustedUpdaterPubkey(fakeGh(odd).gh, REPO), /is tagged/, tag);
+  }
+  // A prerelease or a draft with such a tag is not published, so it is ignored.
+  const ignored: Routes = {
+    ...routes,
+    [RELEASES]: [...RELEASE_LIST, { ...bad, prerelease: true }, { ...bad, id: 11, draft: true }],
+  };
+  assert.equal((await resolveRelease(fakeGh(ignored).gh, REPO))?.release.version, "0.3.0");
+});

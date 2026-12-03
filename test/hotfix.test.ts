@@ -361,3 +361,62 @@ void test("a failed conflict comment loses no earlier pick", async (t) => {
   await assert.rejects(() => hotfix({ gh, git: s.git, repo: REPO, numbers: [11, 14] }), /HTTP 502/);
   assert.deepEqual(s.line(), ["fix: one (#11)"]);
 });
+
+void test("a failed Release dispatch still posts the conflict comment, and the error keeps both", async (t) => {
+  const s = setup(t);
+  addConflicting(s);
+  const { gh: fake, calls } = fakeGh(s.routes);
+  const gh: typeof fake = (args) =>
+    args[0] === "workflow" ? Promise.reject(new Error("gh: HTTP 500 dispatch")) : fake(args);
+  await assert.rejects(
+    () => hotfix({ gh, git: s.git, repo: REPO, numbers: [11, 14] }),
+    (err: Error) => {
+      assert.match(err.message, /#14 conflicts with release\/v0\.3 \(a\.txt\)/);
+      assert.match(err.message, /it has a comment with the manual path/);
+      assert.match(
+        err.message,
+        /starting the Release workflow on release\/v0\.3 failed .*HTTP 500 dispatch/,
+      );
+      return true;
+    },
+  );
+  assert.equal(calls.filter((c) => c.includes("POST")).length, 1, "commented");
+  assert.deepEqual(s.line(), ["fix: one (#11)"]);
+});
+
+void test("a cherry-pick marker quoted in a commit's body is not a pick", async (t) => {
+  const s = setup(t);
+  sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
+  writeFileSync(join(s.seed, "notes.md"), "notes\n");
+  sh(s.seed, "add", "notes.md");
+  sh(
+    s.seed,
+    "commit",
+    "-q",
+    "-m",
+    `docs: how picks are marked\n\nA pick says\n(cherry picked from commit ${s.shas[13]})\nat its end.\n\nSigned-off-by: t <t@example.invalid>`,
+  );
+  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
+  sh(s.work, "fetch", "-q", "origin");
+
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
+  assert.deepEqual(result.picked, [13]);
+  assert.deepEqual(s.line(), ["docs: how picks are marked", "fix: three (#13)"]);
+});
+
+void test("hotfix stops when a published release's tag is not vX.Y.Z", async (t) => {
+  const s = setup(t);
+  const routes = {
+    ...s.routes,
+    [RELEASES_PATH]: [
+      { id: 1, tag_name: "v0.3.0", draft: false, prerelease: false },
+      { id: 2, tag_name: "0.3.1", draft: false, prerelease: false },
+    ],
+  };
+  const { gh, calls } = fakeGh(routes);
+  await assert.rejects(
+    () => hotfix({ gh, git: s.git, repo: REPO, numbers: [11] }),
+    /published release 2 is tagged "0\.3\.1", not vX\.Y\.Z, so the latest release cannot be told/,
+  );
+  assert.ok(!calls.some((c) => c[0] === "workflow"));
+});

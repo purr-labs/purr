@@ -68,7 +68,7 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
 1. **Allow release-please to open its pull request:** organisation **Settings → Actions → General → Workflow permissions**, tick **Allow GitHub Actions to create and approve pull requests** (and the same box in the repository's **Settings → Actions → General** if it is set per repository). Without it release-please cannot open the release pull request.
 2. **Create the `release` environment:** repository **Settings → Environments → New environment** named `release`. Under **Deployment branches and tags** choose **Selected branches and tags** and add two branch rules: `main`, and `release/v*` (the release lines hotfixes are released from; see "Hotfix"). Only a run on a matching branch can read its secrets.
 
-   Anyone who can push to a branch matching `release/v*` can run a workflow there that reads these secrets, the production updater key included, exactly as with `main`. Without the ruleset in step 5, that is everyone with write access. With it, it is repository admins and any workflow of this repository whose job has `contents: write` (see step 5). Workflows from forks never get a token that can write. For a hard boundary, see the reviewer option in step 5.
+   Anyone who can push to a branch matching `release/v*` can run a workflow there that reads these secrets, the production updater key included, exactly as with `main`. Without the ruleset in step 5, that is everyone with write access. With it, it is repository admins and any workflow of this repository whose job has `contents: write` (see step 5). Workflows from forks get no token that can write (see step 5). For a hard boundary, see the reviewer option in step 5.
 
 3. **Add every release secret to the `release` environment** (not as repository secrets, so no other workflow or branch can read them):
 
@@ -100,9 +100,14 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
    to the Hotfix workflow. Any workflow of this repository whose job is given
    `contents: write` can push a release line, and anyone with write access can
    add such a workflow on a branch of their own. Every workflow here is written
-   by people with write access, and workflows from forks never get a token that
-   can write, so the boundary is "people with write access", as it is for
-   `main`.
+   by people with write access, so the boundary is "people with write access",
+   as it is for `main`, as long as forks get no token that can write. While the
+   repository is private, that is its **Settings → Actions → General → Fork
+   pull request workflows** setting: running workflows from fork pull requests
+   and sending write tokens to them are both off; keep them off. Once it is
+   public, GitHub gives `pull_request` runs from forks a read-only token and no
+   secrets whatever the settings, and a `pull_request_target` run (the CLA
+   check) runs this repository's own workflow code, not the fork's.
 
    **Optional, for a hard boundary:** add yourself as a **Required reviewer** on
    the `release` environment (Settings → Environments → `release`). Every
@@ -355,8 +360,15 @@ commit>)`. Otherwise it is cherry-picked; if git finds the pick empty
   patch version (`release-please-config.hotfix.json`). A picked commit with a
   `Release-As:` line could still make release-please propose another version;
   resolve releases from `release/vX.Y` only exactly the next patch of that
-  line's latest published release, so such a release stops there (delete its
-  draft and tag).
+  line's latest published release, so such a release stops there. To recover:
+  delete its draft release and its tag; then open a pull request against
+  `release/vX.Y` that reverts the merged release pull request's commit
+  (`git revert <its merge commit>`: that puts `.release-please-manifest.json`,
+  the version files and `CHANGELOG.md` back to the published version), with a
+  body line `Release-As: X.Y.(Z+1)`, the intended next patch. Squash-merge it
+  with that line kept in the commit message. release-please takes the newest
+  `Release-As:` line, so the patch release pull request it then opens has the
+  right version.
 - **A fix that conflicts.** If a fix does not apply to the release line, the
   run stops: the release line is pushed (made from the tag if it is new) with
   the fixes before it, that fix and later ones are not picked, and then its
