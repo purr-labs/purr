@@ -114,6 +114,27 @@ ship beside it as the CLI bundle the install script's `purr` runs. On linux-x64 
 bundle is about 98 MB unpacked (46 MB as a .deb): 89 MB of it is Bun, 4.7 MB
 the native shell, 3.9 MB the server bundle and the built UI.
 
+## GitHub Actions
+
+Workflows name each action by its exact version tag (`actions/checkout@v7.0.1`)
+and `.github/workflows/actions.lock` locks every one of them, including the
+actions those actions call, to a commit. GitHub runs the locked commit and
+rejects a run whose action isn't in the lockfile; the lockfile also satisfies
+the repository's "require actions to be pinned to a full-length commit SHA"
+setting (see GitHub's
+[workflow dependency lockfiles](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles)).
+The lockfile is generated, never edited by hand:
+
+```bash
+gh extension install github/gh-actions-lock   # once
+gh actions-lock            # after adding or changing a `uses:`; commit actions.lock
+gh actions-lock --verify   # check the lockfile matches, without writing
+```
+
+Same-repo actions are called as `$/.github/actions/…` rather than
+`./.github/actions/…`: the `$/` form runs the action from the workflow's own
+commit, and the lockfile covers the actions it calls.
+
 ## Cutting a release
 
 A release is cut by merging the release pull request that release-please keeps

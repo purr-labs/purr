@@ -145,6 +145,7 @@ bun run test:perf
 ```
 
 - To automatically format: `bun run fmt`
+- GitHub Actions are referenced by version tag (`actions/checkout@v7.0.1`, never a bare major like `@v7`) and locked to commits in `.github/workflows/actions.lock`, which satisfies the repository's "require full-length commit SHA" policy. After changing any `uses:`, run `gh actions-lock` (the `github/gh-actions-lock` extension) and commit the lockfile; never edit it by hand. Same-repo actions use `$/…`, not `./…`, so the lockfile covers what they call. See `docs/development.md`.
 - The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `bun perf/perf.mjs check --base main` also compares against main. A check stops each scenario once its median against the budgets is decided (3 of 5 runs on one side), and records a pass per working-tree content (in the clone's git dir), so the pre-push run after a passing check returns at once; `--fresh` measures again. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
 
 ### 4.3 Live Browser Verification

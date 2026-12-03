@@ -1,16 +1,21 @@
 # The setup every CI job shares: Bun at the version package.json names, its
 # install cache, the dependencies, and Panda's generated styled-system (the
 # web code imports it, so typecheck, lint and both suites need it).
+#
+# Called as `$/.github/actions/setup`, so the actions below are locked in
+# .github/workflows/actions.lock under each calling workflow. A composite
+# action can't carry a lockfile of its own yet, which is why zizmor, reading
+# this file alone, can't see the lock.
 name: Set up purr
 description: Install Bun and dependencies, and generate styled-system.
 runs:
   using: composite
   steps:
-    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+    - uses: oven-sh/setup-bun@v2.2.0 # zizmor: ignore[unpinned-uses] locked via the caller
       with:
         bun-version-file: package.json
 
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - uses: actions/cache@v6.1.0 # zizmor: ignore[unpinned-uses] locked via the caller
       with:
         path: ~/.bun/install/cache
         key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
