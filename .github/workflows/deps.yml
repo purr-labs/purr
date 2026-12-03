@@ -1,7 +1,7 @@
 # Dependency chores for the desktop app, run by hand (Actions > Update
 # dependencies > Run workflow): a PR when a newer Bun is out, and a RustSec
-# audit of desktop/Cargo.lock. No schedule: nothing in this repo runs CI on
-# a timer.
+# audit of desktop/Cargo.lock. No schedule: the only timed job in this repo
+# is Dependabot's monthly GitHub Actions update (.github/dependabot.yml).
 name: Update dependencies
 
 on:

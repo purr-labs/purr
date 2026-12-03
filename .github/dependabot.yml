@@ -1,0 +1,29 @@
+# Keeps the GitHub Actions the workflows use up to date: once a month, one
+# pull request for all of them. Dependabot also regenerates the matching
+# entries in .github/workflows/actions.lock. If that PR's checks fail with
+# "lockfile missing pin" (an action bumped only inside the shared setup
+# action), check out its branch, run `gh actions-lock` and push.
+#
+# The one thing in this repo on a timer: without it, actions locked to a
+# version never move. Everything else (Bun, cargo audit) is run by hand from
+# the "Update dependencies" workflow.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    # "/" covers .github/workflows only; the shared composite action is
+    # listed on its own.
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: monthly
+    # Wait a week after a release before proposing it, so a hijacked or
+    # broken release has time to be noticed and pulled first.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    # `ci:` titles keep these out of release-please's changelog and version.
+    commit-message:
+      prefix: ci

@@ -135,6 +135,12 @@ Same-repo actions are called as `$/.github/actions/…` rather than
 `./.github/actions/…`: the `$/` form runs the action from the workflow's own
 commit, and the lockfile covers the actions it calls.
 
+Dependabot (`.github/dependabot.yml`) opens one pull request a month that
+bumps every action, a week after each release, and regenerates the matching
+lockfile entries. If its checks fail with "lockfile missing pin" (an action
+bumped only inside `.github/actions/setup`), run `gh actions-lock` on its
+branch and push.
+
 ## Cutting a release
 
 A release is cut by merging the release pull request that release-please keeps
