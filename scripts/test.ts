@@ -20,9 +20,12 @@ const ENDPOINT_TEST_DIR = "usage-endpoint/test";
 /** How the server suite runs on Bun, whole or by file. */
 const SERVER_ARGS = ["--timeout=60000", "--preload", PRELOAD];
 export const USAGE =
-  "Usage: bun run test -- [--server | --web [--shard=i/n] | --perf [files...] | --live [files...] | <files...>]\n";
+  "Usage: bun run test -- [--server [--shard=i/n] | --web [--shard=i/n] | --perf [files...] | --live [files...] | <files...>]\n";
 const MODES = ["--server", "--web", "--perf", "--live"];
-/** Vitest's own `--shard=<index>/<count>`, passed through for the web suite only. */
+/**
+ * `--shard=<index>/<count>`, passed through to Bun's own `--shard` for the server
+ * suite and Vitest's for the web suite, and to nothing else.
+ */
 const SHARD = /^--shard=([1-9]\d*)\/([1-9]\d*)$/;
 
 /** Kills every running child's process group. */
@@ -94,10 +97,10 @@ const run = (
     });
   });
 
-/** No `--shard`, or exactly one valid `--shard=i/n` (1 ≤ i ≤ n) alongside `--web`. */
+/** No `--shard`, or exactly one valid `--shard=i/n` (1 ≤ i ≤ n) alongside `--server` or `--web`. */
 const shardsValid = (args: readonly string[], shards: readonly string[]): boolean => {
   if (shards.length === 0) return true;
-  if (shards.length > 1 || !args.includes("--web")) return false;
+  if (shards.length > 1 || !(args.includes("--server") || args.includes("--web"))) return false;
   const match = SHARD.exec(shards[0]!);
   return match !== null && Number(match[1]) <= Number(match[2]);
 };
@@ -134,12 +137,12 @@ export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<n
   }
 
   if (args.includes("--server")) {
-    if (args.length > 1) {
+    if (args.length > 1 + shards.length) {
       process.stderr.write(USAGE);
       return 2;
     }
     initProcess();
-    return await runServer();
+    return await runServer(shards);
   }
 
   if (args.includes("--perf")) {
@@ -198,12 +201,16 @@ export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<n
   }
 
   initProcess();
-  const serverStatus = await runServer();
+  const serverStatus = await runServer([]);
   return serverStatus !== 0 ? serverStatus : await runWeb([]);
 };
 
-/** The whole server suite on Bun, in parallel, under the run's deadline. */
-const runServer = (): Promise<number> => {
+/**
+ * The server suite on Bun (one shard of it when `shard` names one), in
+ * parallel, under the run's deadline. Every shard lists the same files in the
+ * same order, so Bun splits one list the same way in every shard.
+ */
+const runServer = (shard: readonly string[]): Promise<number> => {
   // Top level only: helpers hold fixtures named *.test.ts that run only as
   // another test's child.
   const files = [
@@ -215,9 +222,9 @@ const runServer = (): Promise<number> => {
     ...readdirSync(ENDPOINT_TEST_DIR)
       .filter((name) => name.endsWith(".test.ts"))
       .map((name) => `./${ENDPOINT_TEST_DIR}/${name}`),
-  ];
+  ].toSorted();
 
-  return run(process.execPath, ["test", "--parallel", ...SERVER_ARGS, ...files], {
+  return run(process.execPath, ["test", "--parallel", ...SERVER_ARGS, ...shard, ...files], {
     deadlineMs: DEADLINE_MS,
   });
 };

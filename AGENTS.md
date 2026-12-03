@@ -118,7 +118,7 @@ is Bun's bare runner: it skips the suite's preload
 Targeted and mode runs:
 
 - `bun run test -- <files...>` runs only those server test files (and skips the web suite).
-- `bun run test -- --server` runs only the server suite.
+- `bun run test -- --server` runs only the server suite; `--server --shard=i/n` runs one of n Bun shards (CI splits the server suite this way).
 - `bun run test -- --web` runs only the web suite; `--web --shard=i/n` runs one of n Vitest shards (CI splits the web suite this way).
 - `bun run test:live` runs live tests under `test/live/` with `test/helpers/liveGitHub.ts`.
 

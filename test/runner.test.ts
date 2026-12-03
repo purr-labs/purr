@@ -272,10 +272,15 @@ void test("--web --shard=i/n passes the shard to the web suite", (t) => {
   assert.ok(res.stdout.includes("DUMMY_WEB_RAN --shard=2/4"), `shard not passed: ${res.stdout}`);
 });
 
-void test("a shard outside --web, malformed, out of range or repeated is a usage error", () => {
+void test("a shard outside --server or --web, malformed, out of range or repeated is a usage error", () => {
   for (const args of [
     ["--shard=1/2"],
-    ["--server", "--shard=1/2"],
+    ["--perf", "--shard=1/2"],
+    ["--live", "--shard=1/2"],
+    ["--server", "--shard=0/2"],
+    ["--server", "--shard=3/2"],
+    ["--server", "--shard=1/2", "--shard=2/2"],
+    ["--server", "--shard=1/2", "./test/a.test.ts"],
     ["--web", "--shard=0/2"],
     ["--web", "--shard=3/2"],
     ["--web", "--shard=a/b"],
@@ -315,6 +320,49 @@ void test("--server runs the whole server suite and skips the web suite", (t) =>
   assert.ok(out.includes("SERVER_FIXTURE_PASSED"), `server fixture should run: ${out}`);
   assert.ok(out.includes("ENDPOINT_FIXTURE_PASSED"), `endpoint fixture should run: ${out}`);
   assert.equal(existsSync(marker), false, "the web suite must not run");
+});
+
+void test("--server --shard=i/n runs one of n disjoint shards that together cover the suite", (t) => {
+  const dir = tmpDir(t, "purr-server-shard-");
+  mkdirSync(join(dir, "test"));
+  mkdirSync(join(dir, "usage-endpoint", "test"), { recursive: true });
+  // The preload is cwd-relative: link the real helpers in.
+  symlinkSync(join(process.cwd(), "test", "helpers"), join(dir, "test", "helpers"), "dir");
+  const names = ["a", "b", "c", "d"];
+  for (const name of names) {
+    writeFileSync(
+      join(dir, "test", `${name}.test.ts`),
+      `import { test } from "node:test";
+       void test("${name}", () => { console.log("SHARD_FIXTURE_${name}"); });\n`,
+    );
+  }
+  writeFileSync(
+    join(dir, "usage-endpoint", "test", "e.test.ts"),
+    `import { test } from "node:test";
+     void test("e", () => { console.log("SHARD_FIXTURE_e"); });\n`,
+  );
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "server-shard" }));
+  const ran = [1, 2].map((index) => {
+    const res = spawnSync(
+      process.execPath,
+      [join(process.cwd(), "scripts/test.ts"), "--server", `--shard=${index}/2`],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, `server shard ${index} failed: ${res.stderr}`);
+    const out = `${res.stdout}\n${res.stderr}`;
+    return [...names, "e"].filter((name) => out.includes(`SHARD_FIXTURE_${name}`));
+  });
+  for (const shard of ran) {
+    assert.ok(
+      shard.length > 0 && shard.length < 5,
+      `each shard runs some files: ${ran.join(" | ")}`,
+    );
+  }
+  assert.deepEqual(
+    [...ran[0]!, ...ran[1]!].toSorted(),
+    [...names, "e"],
+    "the shards run every file exactly once",
+  );
 });
 
 void test("--live flag runs live tests on targeted live files", (t) => {
