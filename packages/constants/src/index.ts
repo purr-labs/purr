@@ -37,3 +37,11 @@ export const RELEASES_BASE_URL = "https://releases.purr-labs.com";
 
 /** Authoritative IANA top-level domain list URL. */
 export const IANA_TLD_LIST_URL = "https://data.iana.org/TLD/tlds-alpha-by-domain.txt";
+
+/**
+ * Whether `version` is a version purr releases: stable `X.Y.Z`, numbers
+ * without leading zeros, no prerelease and no build metadata. A release's tag
+ * is `v` plus this. Shared by the release scripts and the site worker.
+ */
+export const isReleaseVersion = (version: string): boolean =>
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version);

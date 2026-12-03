@@ -95,6 +95,10 @@ void test("without a usable version, every asset is served unchanged", async () 
     manifest({ version: "0.4.0" }, 503),
     manifest({ version: "v0.4.0" }),
     manifest({ version: "0.4.0+build" }),
+    manifest({ version: "1.2.3-.." }),
+    manifest({ version: "1.2.3-rc.1" }),
+    manifest({ version: "01.2.3" }),
+    manifest({ version: "1.2" }),
     manifest({ version: '0.4.0"><script>' }),
     manifest({ notes: "no version" }),
   ]) {
@@ -129,10 +133,7 @@ void test("/latest.json is the manifest, read through the same edge-cached fetch
   await get("/", fetchFn);
   assert.deepEqual(
     seen.map((init) => init.cf),
-    [
-      { cacheTtl: 60, cacheEverything: true },
-      { cacheTtl: 60, cacheEverything: true },
-    ],
+    [{ cacheTtl: 60 }, { cacheTtl: 60 }],
   );
 });
 
@@ -146,19 +147,21 @@ void test("a client's ETag from an unversioned page never earns a 304 for the ve
   assert.match(await res.text(), /v0\.4\.0/);
 });
 
-void test("HEAD is served as the asset, without reading the manifest", async () => {
-  let reads = 0;
-  const counting: Fetch = async () => {
-    reads++;
-    return new Response(JSON.stringify({ version: "0.4.0" }));
-  };
-  const res = await handle(
-    new Request("https://purr-labs.com/", { method: "HEAD" }),
-    assets,
-    counting,
-  );
-  assert.equal(res.headers.get("etag"), '"asset"');
-  assert.equal(reads, 0);
+/** A response's headers, sorted, to compare two responses. */
+const sortedHeaders = (res: Response): Array<[string, string]> =>
+  [...res.headers].toSorted(([a], [b]) => a.localeCompare(b));
+
+void test("HEAD has GET's headers, with and without the version", async () => {
+  for (const fetchFn of [manifest({ version: "0.4.0" }), failing]) {
+    for (const path of ["/", "/llms-full.txt"]) {
+      const url = `https://purr-labs.com${path}`;
+      const got = await handle(new Request(url), assets, fetchFn);
+      const head = await handle(new Request(url, { method: "HEAD" }), assets, fetchFn);
+      assert.equal(head.status, got.status);
+      assert.deepEqual(sortedHeaders(head), sortedHeaders(got));
+      assert.equal(await head.text(), "");
+    }
+  }
 });
 
 void test("/latest.json answers 502 when the manifest cannot be fetched", async () => {

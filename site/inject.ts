@@ -2,17 +2,14 @@
 // latest.json, filled into the page and llms-full.txt. In its own module
 // because a Worker's main module may export only handlers.
 
+// A relative import, not the workspace name: the site deploys with wrangler
+// from site/ without installing dependencies (.github/workflows/site.yml).
+import { isReleaseVersion } from "../packages/constants/src/index.ts";
+
 const MANIFEST = "https://releases.purr-labs.com/latest.json";
 
 /** Seconds the edge keeps the manifest: a page shows a new release at most this late. */
 const MANIFEST_TTL = 60;
-
-/**
- * A release version as the manifest writes it (no "v"), and the only place
- * the site checks one: the badge is filled here, not by app.js. Build
- * metadata (`+...`) is not shown.
- */
-const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 /** The line in llms-full.txt that carries the version; it reads correctly unchanged. */
 export const LLMS_VERSION_LINE =
@@ -25,7 +22,7 @@ export interface Env {
 /** `fetch`, with Cloudflare's `cf` options; injected by the tests. */
 export type Fetch = (
   url: string,
-  init: RequestInit & { cf?: { cacheTtl: number; cacheEverything: boolean } },
+  init: RequestInit & { cf?: { cacheTtl: number } },
 ) => Promise<Response>;
 
 /** The manifest, cached at the edge for MANIFEST_TTL. */
@@ -33,7 +30,7 @@ const fetchManifest = (fetchFn: Fetch): Promise<Response> =>
   // Workers have no redirect: "error"; a redirect is answered as a failure.
   fetchFn(MANIFEST, {
     redirect: "manual",
-    cf: { cacheTtl: MANIFEST_TTL, cacheEverything: true },
+    cf: { cacheTtl: MANIFEST_TTL },
   });
 
 /** The current release version, or null when it cannot be told. */
@@ -46,7 +43,7 @@ const currentVersion = async (fetchFn: Fetch): Promise<string | null> => {
       typeof manifest === "object" && manifest !== null && "version" in manifest
         ? manifest.version
         : null;
-    return typeof version === "string" && VERSION_RE.test(version) ? version : null;
+    return typeof version === "string" && isReleaseVersion(version) ? version : null;
   } catch {
     return null;
   }
@@ -120,16 +117,23 @@ const llmsWithVersion = async (asset: Response, version: string): Promise<Respon
   );
 };
 
-/** `/` or `/llms-full.txt`, with the current version when it can be told. */
-const assetWithVersion = async (request: Request, env: Env, fetchFn: Fetch): Promise<Response> => {
+/** What GET serves for `/` or `/llms-full.txt`: the current version when it can be told. */
+const withVersion = async (url: string, env: Env, fetchFn: Fetch): Promise<Response> => {
   // Unconditional, so a client's ETag for one version never earns a 304 for another.
-  const asset = await env.ASSETS.fetch(new Request(request.url, { method: request.method }));
-  if (request.method !== "GET" || asset.status !== 200) return asset;
+  const asset = await env.ASSETS.fetch(new Request(url));
+  if (asset.status !== 200) return asset;
   const version = await currentVersion(fetchFn);
   if (version === null) return asset;
-  return new URL(request.url).pathname === "/llms-full.txt"
+  return new URL(url).pathname === "/llms-full.txt"
     ? llmsWithVersion(asset, version)
     : htmlWithVersion(asset, version);
+};
+
+/** GET's response; HEAD's is the same, headers included, without the body. */
+const assetWithVersion = async (request: Request, env: Env, fetchFn: Fetch): Promise<Response> => {
+  if (request.method !== "GET" && request.method !== "HEAD") return env.ASSETS.fetch(request);
+  const res = await withVersion(request.url, env, fetchFn);
+  return request.method === "HEAD" ? new Response(null, res) : res;
 };
 
 const manifestResponse = async (request: Request, fetchFn: Fetch): Promise<Response> => {

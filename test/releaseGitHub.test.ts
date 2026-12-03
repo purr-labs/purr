@@ -271,3 +271,18 @@ void test("the trusted updater key is pinned to the previous release's merge com
     from: `v0.2.1 (${BOOTSTRAP_RELEASE.sha})`,
   });
 });
+
+void test("only a vX.Y.Z tag of a release version names a release", async () => {
+  for (const tag of ["0.3.0", "x0.3.0", "v0.3.0-rc.1", "v03.0.0", "v0.3"]) {
+    // A draft tagged otherwise is not an unfinished release.
+    const draft = releaseRoutes({ [RELEASES]: [{ ...RELEASE_LIST[1], tag_name: tag }] });
+    assert.equal(await resolveRelease(fakeGh(draft).gh, REPO), null, tag);
+    // A latest release tagged otherwise gives no trusted key.
+    const latest = releaseRoutes({ [`repos/${REPO}/releases/latest`]: { tag_name: tag } });
+    await assert.rejects(
+      () => trustedUpdaterPubkey(fakeGh(latest).gh, REPO),
+      /latest release tag is not vX\.Y\.Z/,
+      tag,
+    );
+  }
+});

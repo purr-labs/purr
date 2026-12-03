@@ -17,13 +17,16 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { isReleaseVersion } from "../packages/constants/src/index.ts";
 import { sha256Hex } from "./releasePublish.ts";
 
 export type Gh = (args: readonly string[]) => Promise<string>;
 
 export const RELEASE_BRANCH = "release-please--branches--main--components--purr";
 const RELEASE_BOT = "github-actions[bot]";
-const TAG_RE = /^v(\d+\.\d+\.\d+)$/;
+/** The version a release tag `vX.Y.Z` names, or null when it is not one. */
+const versionOfTag = (tag: string): string | null =>
+  tag.startsWith("v") && isReleaseVersion(tag.slice(1)) ? tag.slice(1) : null;
 /** A full commit SHA, as GitHub returns it. */
 export const SHA_RE = /^[0-9a-f]{40}$/;
 
@@ -172,7 +175,7 @@ export const resolveRelease = async (
   repo: string,
 ): Promise<{ release: ReleaseIdentity; assets: DraftAsset[] } | null> => {
   const drafts = (await getAll(gh, `repos/${repo}/releases?per_page=100`)).filter(
-    (r) => r.draft === true && typeof r.tag_name === "string" && TAG_RE.test(r.tag_name),
+    (r) => r.draft === true && typeof r.tag_name === "string" && versionOfTag(r.tag_name) !== null,
   );
   const [draft] = drafts;
   if (draft === undefined) return null;
@@ -215,9 +218,9 @@ export const trustedUpdaterPubkey = async (
   try {
     const latest = await getJson(gh, `repos/${repo}/releases/latest`);
     const tag = str(isRecord(latest) ? latest.tag_name : undefined, "latest release tag");
-    const match = TAG_RE.exec(tag);
-    if (!match?.[1]) throw new Error(`latest release tag is not vX.Y.Z: ${tag}`);
-    version = match[1];
+    const named = versionOfTag(tag);
+    if (named === null) throw new Error(`latest release tag is not vX.Y.Z: ${tag}`);
+    version = named;
   } catch (err) {
     if (!isNotFound(err)) throw err;
   }
