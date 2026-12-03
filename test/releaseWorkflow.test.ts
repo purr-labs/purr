@@ -72,6 +72,8 @@ void test("releaseFromEnv carries resolve's release and refuses an incomplete on
   for (const broken of [
     { ...env, RELEASE_ID: "" },
     { ...env, RELEASE_SHA: "main" },
+    { ...env, RELEASE_SHA: SHA.slice(0, 12) },
+    { ...env, RELEASE_SHA: "g".repeat(40) },
     { ...env, RELEASE_TAG: "v0.3.1" },
   ]) {
     assert.throws(() => releaseFromEnv(broken), /incomplete release from resolve/);

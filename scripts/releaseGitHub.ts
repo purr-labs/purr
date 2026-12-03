@@ -24,7 +24,8 @@ export type Gh = (args: readonly string[]) => Promise<string>;
 export const RELEASE_BRANCH = "release-please--branches--main--components--purr";
 const RELEASE_BOT = "github-actions[bot]";
 const TAG_RE = /^v(\d+\.\d+\.\d+)$/;
-const SHA_RE = /^[0-9a-f]{40}$/;
+/** A full commit SHA, as GitHub returns it. */
+export const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
  * The release before the first GitHub Release: v0.2.1, published to R2 from

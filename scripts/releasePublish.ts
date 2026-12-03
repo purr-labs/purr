@@ -82,20 +82,25 @@ const r2Origin = (config: R2Config): URL => {
   return new URL(`https://${config.accountId}.r2.cloudflarestorage.com`);
 };
 
+/** Each platform's update archive and its `.sig`: one unit, made by one build. */
+export const platformPairs = (version: string): Array<readonly [string, string]> =>
+  Object.values(UPDATER_PLATFORMS)
+    .map((name) => name(version))
+    .map((name) => [name, `${name}.sig`] as const);
+
+/** The release files made from the platform pairs. */
+export const DERIVED_FILES = ["SHA256SUMS", "SHA256SUMS.sig", "latest.json"] as const;
+
 /**
  * The files of one release, all uploaded under `vX.Y.Z/` (write-once) and
  * attached to its GitHub Release. `latest.json` is last: it completes `vX.Y.Z/`.
  */
 export const releaseFiles = (version: string): string[] => [
-  ...Object.values(UPDATER_PLATFORMS)
-    .map((fn) => fn(version))
-    .flatMap((name) => [name, `${name}.sig`]),
+  ...platformPairs(version).flat(),
   "install.sh",
   "install.ps1",
   "EULA.md",
-  "SHA256SUMS",
-  "SHA256SUMS.sig",
-  "latest.json",
+  ...DERIVED_FILES,
 ];
 
 /**
@@ -346,11 +351,10 @@ export const verifyPreparedReleaseDir = async (input: {
   }
 
   // An update signed with any other key installs nowhere; Tauri only warns.
-  for (const makeName of Object.values(UPDATER_PLATFORMS)) {
-    const name = makeName(version);
+  for (const [name, sig] of platformPairs(version)) {
     await verifyUpdaterSignature({
       path: join(dir, name),
-      signature: await readFile(join(dir, `${name}.sig`), "utf8"),
+      signature: await readFile(join(dir, sig), "utf8"),
       publicKey: input.updaterPublicKey,
       version,
     });

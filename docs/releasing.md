@@ -77,7 +77,7 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
    | `R2_ACCOUNT_ID`                            | Cloudflare account ID (`CLOUDFLARE_ACCOUNT_ID` is read if this is empty) |
    | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | the R2 API token scoped to the `purr-releases` bucket                    |
 
-   An environment **variable** `R2_BUCKET` overrides the bucket (default `purr-releases`). The publish job fails at its first step, naming each missing secret. If `TAURI_SIGNING_PRIVATE_KEY` was ever added as a repository secret, delete it there.
+   An environment **variable** `R2_BUCKET` overrides the bucket (default `purr-releases`). A missing one stops the publish step (after its checkout and install, before any change), naming it. If `TAURI_SIGNING_PRIVATE_KEY` was ever added as a repository secret, delete it there.
 
 4. **Branch rules on `main`:** if a ruleset requires the **CLA** check, give the
    release pull request a way past it. The CLA workflow does not run on a pull
@@ -127,18 +127,17 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
       arm64 (`.app` archive, ad-hoc signed as in a local build) at that commit
       (`.github/workflows/release.yml`), in the `release` environment, which
       holds the updater signing key;
-   4. **publish** (the `release` environment, at that commit) carries the
-      release resolve found (its id, tag, version and commit) and re-reads
-      that release before attaching, before the first R2 write, before the
-      top-level R2 writes and before publishing it: it must still be a draft
-      with the same tag, version and target, and the tag must still be on the
-      commit. In between it stops on a half-attached draft (below), takes
-      the draft's copies of any platform files already attached over this
-      run's builds, verifies every updater
+   4. **publish** (the `release` environment, at that commit) finishes the
+      release resolve found (its id, tag, version and commit): it stops on a
+      half-attached draft (below), takes the draft's copies of any platform
+      files already attached over this run's builds, verifies every updater
       signature the way the installed app does (key, file, trusted comment,
       and its signed version), signs `SHA256SUMS`, writes `latest.json`,
       attaches the files the draft lacks, uploads `vX.Y.Z/*`, the installers
-      and finally `latest.json` to R2, and publishes the draft.
+      and finally `latest.json` to R2, and publishes the draft. It re-reads
+      the release before attaching, before the first R2 write, before the
+      top-level R2 writes and before publishing (invariant 1 under
+      [What R2 holds](#what-r2-holds)).
 
    The updater key the signatures must match is pinned, not taken from the
    release being published: it is the one in `tauri.conf.json` at the commit
@@ -294,16 +293,14 @@ latest.json                                 # Cache-Control: no-cache, written l
 
 `latest.json` is the only pointer to the current release: the app's updater,
 `install.sh`, `install.ps1` and the website (through the site worker, same
-origin) all read its `version`. Releases before this pipeline also wrote
-`latest.txt`, which stays at `v0.2.1` (see "Installers saved before
-latest.json").
+origin) all read its `version`.
 
 The publish step enforces write-once and monotonic-version invariants (a bad
 release is always fixed by bumping the version):
 
 1. The release resolve found is still an unfinished draft with the same tag,
-   version and commit (re-read before each step that changes something), and
-   the checkout is that commit.
+   version and target commit, and the tag is still on that commit (re-read
+   before each step that changes something); the checkout is that commit.
 2. Every platform's `.sig` is one the installed updater accepts for this
    version, from the pinned key installed apps trust.
 3. Files attached to the draft are never replaced: one with other bytes than

@@ -13,7 +13,6 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import { UPDATER_PLATFORMS } from "./latestJson.ts";
 import { readPackageVersion } from "./package-desktop-release.ts";
 import {
   attachToDraft,
@@ -23,10 +22,17 @@ import {
   checkDraftPairs,
   resolveRelease,
   trustedUpdaterPubkey,
+  SHA_RE,
   type Gh,
   type ReleaseIdentity,
 } from "./releaseGitHub.ts";
-import { prepareReleaseDir, publishReleaseToR2, type R2Config } from "./releasePublish.ts";
+import {
+  DERIVED_FILES,
+  platformPairs,
+  prepareReleaseDir,
+  publishReleaseToR2,
+  type R2Config,
+} from "./releasePublish.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -58,7 +64,9 @@ export const loadR2Config = (env: NodeJS.ProcessEnv): R2Config => {
     ...(secretAccessKey ? [] : ["R2_SECRET_ACCESS_KEY"]),
   ];
   if (missing.length > 0) {
-    throw new Error(`missing Cloudflare R2 credentials: ${missing.join(", ")}`);
+    throw new Error(
+      `missing Cloudflare R2 credentials: ${missing.join(", ")} (secrets of the release environment, docs/releasing.md)`,
+    );
   }
   return { accountId, bucket: value("R2_BUCKET") || "purr-releases", accessKeyId, secretAccessKey };
 };
@@ -75,7 +83,7 @@ export const releaseFromEnv = (env: NodeJS.ProcessEnv): ReleaseIdentity => {
   if (
     !Number.isSafeInteger(releaseId) ||
     releaseId <= 0 ||
-    !/^[0-9a-f]{40}$/.test(release.sha) ||
+    !SHA_RE.test(release.sha) ||
     release.tag !== `v${release.version}`
   ) {
     throw new Error(`incomplete release from resolve: ${JSON.stringify(release)}`);
@@ -83,15 +91,7 @@ export const releaseFromEnv = (env: NodeJS.ProcessEnv): ReleaseIdentity => {
   return release;
 };
 
-const platformPairs = (version: string): Array<readonly [string, string]> =>
-  Object.values(UPDATER_PLATFORMS)
-    .map((name) => name(version))
-    .map((name) => [name, `${name}.sig`] as const);
-
 const platformFiles = (version: string): string[] => platformPairs(version).flat();
-
-/** Release files built from the platform files. */
-const DERIVED_FILES = ["SHA256SUMS", "SHA256SUMS.sig", "latest.json"];
 
 /**
  * Finishes `release` from a checkout of its commit: stops on a draft left
@@ -207,7 +207,11 @@ if (import.meta.main) {
     }
   } else if (command === "publish") {
     const sshPrivateKey = process.env.PURR_RELEASE_SSH_KEY?.trim() ?? "";
-    if (sshPrivateKey === "") throw new Error("PURR_RELEASE_SSH_KEY is empty");
+    if (sshPrivateKey === "") {
+      throw new Error(
+        "PURR_RELEASE_SSH_KEY is empty or missing from the release environment (docs/releasing.md)",
+      );
+    }
     const r2 = loadR2Config(process.env);
     const root = resolve(".");
     await publishRelease({

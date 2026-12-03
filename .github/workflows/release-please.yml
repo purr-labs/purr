@@ -138,30 +138,7 @@ jobs:
       contents: write
       # The previous release's pull request, for the trusted updater key.
       pull-requests: read
-    defaults:
-      run:
-        shell: bash
     steps:
-      - name: Check the publishing secrets are in place
-        env:
-          PURR_RELEASE_SSH_KEY: ${{ secrets.PURR_RELEASE_SSH_KEY }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-        run: |
-          missing=()
-          [ -n "$PURR_RELEASE_SSH_KEY" ] || missing+=(PURR_RELEASE_SSH_KEY)
-          [ -n "$R2_ACCOUNT_ID$CLOUDFLARE_ACCOUNT_ID" ] || missing+=("R2_ACCOUNT_ID (or CLOUDFLARE_ACCOUNT_ID)")
-          [ -n "$R2_ACCESS_KEY_ID" ] || missing+=(R2_ACCESS_KEY_ID)
-          [ -n "$R2_SECRET_ACCESS_KEY" ] || missing+=(R2_SECRET_ACCESS_KEY)
-          if [ "${#missing[@]}" -gt 0 ]; then
-            for name in "${missing[@]}"; do
-              echo "::error::the $name secret is empty or missing from the release environment (see docs/releasing.md)"
-            done
-            exit 1
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
@@ -181,13 +158,8 @@ jobs:
           merge-multiple: true
           path: dist/release
 
-      # Re-reads the release before each step: takes the draft's copies of the
-      # platform files over this run's, verifies every updater signature
-      # against the key installed apps trust (pinned to the previous release's
-      # commit), signs SHA256SUMS and writes latest.json (pub_date = the
-      # release commit's time, so a rerun writes the same bytes), attaches only
-      # what the draft lacks, uploads vX.Y.Z/* to R2, the installers, then
-      # latest.json as a compare-and-swap, and finally publishes the draft.
+      # Stops first on a missing secret; then see publishRelease in
+      # scripts/releaseWorkflow.ts.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
