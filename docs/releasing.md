@@ -102,7 +102,8 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
      creates the release tags.
 
    What this leaves: a release line can be deleted or rewritten only by an
-   admin, and a release tag never moves, but anyone with write access can
+   admin. Only a repository admin using the bypass can move or delete an
+   existing `v*` tag. But anyone with write access can
    push to a release line (and can create a release line or a new tag), just
    as they can push to `main` directly when no pull request rule applies. A
    push to a release line runs the Release workflow there, and a release from
@@ -117,13 +118,15 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
    whatever the settings, and a `pull_request_target` run (the CLA check)
    runs this repository's own workflow code, not the fork's.
 
-   **Recommended, the hard boundary for the production keys:** add yourself
-   as a **Required reviewer** on the `release` environment (Settings →
-   Environments → `release`). Every release run then waits for your approval
-   before any job that can read the signing key or R2 credentials starts,
-   whichever branch it runs on: one tap in the mobile app for the builds, and
-   one for the publish. On a private repository this needs a plan that
-   offers required reviewers.
+   **Recommended, the hard boundary for the production keys:** on the
+   `release` environment (Settings → Environments → `release`), add yourself
+   as a **Required reviewer**, and untick **Allow administrators to bypass
+   configured protection rules** (an environment setting, separate from the
+   ruleset bypasses above). Then every job that can read the signing key or
+   R2 credentials waits for an approval before it starts, whoever started the
+   run and whichever branch it runs on, admins included: one tap in the
+   mobile app for the builds, and one for the publish. On a private
+   repository this needs a plan that offers required reviewers.
 
 ## Cutting a release
 
