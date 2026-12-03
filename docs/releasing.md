@@ -207,13 +207,31 @@ unfinished upload, or, while any pair is not whole, `SHA256SUMS`,
 `SHA256SUMS.sig` or `latest.json` (they are made from the pairs). Its error
 names those assets. Publish never deletes from a draft; recovery is by hand:
 
-1. Check R2 for the version: `https://releases.purr-labs.com/vX.Y.Z/SHA256SUMS`
-   (or any `vX.Y.Z/` object, in the Cloudflare dashboard). If **any**
-   `vX.Y.Z/` object exists, its bytes are fixed: abandon the version. Delete
-   the draft release and the `vX.Y.Z` tag, and release the next version.
-2. Otherwise, while the release is still a **draft**, open it on GitHub
-   (**Releases → Edit** on the draft), delete exactly the assets the error
-   named, and save it as a draft.
+1. List the whole `vX.Y.Z/` prefix in the release bucket (`purr-releases`,
+   or `R2_BUCKET` if set). Checking one public URL is not enough: publish
+   writes the platform files before `SHA256SUMS`, so an interrupted upload can
+   leave some objects while others are missing. Either:
+   - **Cloudflare dashboard** (works from a phone browser): **R2 → the bucket
+     → Objects**, search for the prefix `vX.Y.Z/`; or
+   - **CLI**, with the bucket's R2 API token:
+
+     ```sh
+     AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… aws s3api list-objects-v2 \
+       --endpoint-url "https://<account id>.r2.cloudflarestorage.com" --region auto \
+       --bucket purr-releases --prefix "vX.Y.Z/" --max-keys 1 --no-paginate \
+       --query KeyCount
+     ```
+
+     which prints `0` only when the prefix is empty.
+
+   Go on only if the listing succeeded and found **zero** objects. If it finds
+   any object, or the listing cannot be done, abandon the version: its bytes
+   may be fixed. Delete the draft release and the `vX.Y.Z` tag, and release
+   the next version.
+
+2. With zero objects listed, and while the release is still a **draft**, open
+   it on GitHub (**Releases → Edit** on the draft), delete exactly the assets
+   the error named, and save it as a draft.
 3. **Run workflow** on the Release workflow (or **Re-run failed jobs**). The
    run rebuilds the missing platforms and attaches whole pairs.
 
