@@ -40,9 +40,16 @@ jobs:
       - run: bun run typecheck
 
   server-tests:
-    name: server tests
+    name: server tests (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The whole server suite takes about 3 minutes on one runner; four
+        # shards (Bun splits the files between them) cut that to under a
+        # minute each.
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,14 +59,27 @@ jobs:
       - uses: $/.github/actions/setup
       # The server serves the built web app, and highlights with the grammars.
       - run: bun run build:web
-      - run: bun run build:grammars
+      # The grammars build (about 2 minutes, in Docker) is a pure function of
+      # these files: the manifest pins every upstream commit and the
+      # Dockerfile every toolchain by SHA-256. So the output is cached on
+      # their hash, exact match only; a restored copy is still checked against
+      # the committed manifest before any test uses it.
+      - id: grammars-cache
+        uses: actions/cache@v6
+        with:
+          path: grammars/dist
+          key: grammars-${{ runner.os }}-${{ hashFiles('grammars/manifest.json', 'grammars/Dockerfile', 'grammars/build.ts', 'grammars/verify.ts') }}
+      - if: steps.grammars-cache.outputs.cache-hit != 'true'
+        run: bun run build:grammars
+      - if: steps.grammars-cache.outputs.cache-hit == 'true'
+        run: bun grammars/verify.ts grammars/dist
       # Some tests commit in fixture repositories with the global identity, as a
       # contributor's machine has one. Config rather than GIT_AUTHOR_* variables:
       # those would override the identities other tests set per repository.
       - run: |
           git config --global user.name ci
           git config --global user.email ci@example.invalid
-      - run: bun run test -- --server
+      - run: bun run test -- --server --shard=${{ matrix.shard }}/4
 
   web-tests:
     name: web tests (${{ matrix.shard }}/4)
