@@ -575,9 +575,10 @@
           throw new Error("no version in latest.json");
         }
         brandVersion.textContent = ver;
+        brandVersion.hidden = false;
       })
       .catch(function (err) {
-        // The page keeps the version it was built with.
+        // The label stays hidden: the page carries no version of its own.
         console.warn("purr: could not read the latest version:", err);
       });
   }
