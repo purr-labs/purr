@@ -68,7 +68,7 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
 1. **Allow release-please to open its pull request:** organisation **Settings → Actions → General → Workflow permissions**, tick **Allow GitHub Actions to create and approve pull requests** (and the same box in the repository's **Settings → Actions → General** if it is set per repository). Without it release-please cannot open the release pull request.
 2. **Create the `release` environment:** repository **Settings → Environments → New environment** named `release`. Under **Deployment branches and tags** choose **Selected branches and tags** and add two branch rules: `main`, and `release/v*` (the release lines hotfixes are released from; see "Hotfix"). Only a run on a matching branch can read its secrets.
 
-   Anyone who can push to a branch matching `release/v*` can run a workflow there that reads these secrets, the production updater key included, exactly as with `main`. Without the ruleset in step 5, that is everyone with write access. With it, it is repository admins and any workflow of this repository whose job has `contents: write` (see step 5). Workflows from forks get no token that can write (see step 5). For a hard boundary, see the reviewer option in step 5.
+   Anyone who can push to a branch matching `release/v*` can run a workflow there that reads these secrets, the production updater key included, exactly as with `main`. That is everyone with write access, also with the rulesets in step 5 (the Hotfix workflow must be able to create and push release lines). Workflows from forks get no token that can write (see step 5). The hard boundary for these secrets is a required reviewer on this environment (step 5).
 
 3. **Add every release secret to the `release` environment** (not as repository secrets, so no other workflow or branch can read them):
 
@@ -88,33 +88,42 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
    for the people who merge releases, or exempt the release branches
    (`release-please--branches--main--components--purr`, and
    `release-please--branches--release/v*--components--purr` for hotfixes).
-5. **Protect the release lines (once the repository is public):** **Settings →
-   Rules → Rulesets → New branch ruleset**, target the branch pattern
-   `release/**`, and turn on **Restrict creations**, **Restrict updates** and
-   **Restrict deletions**. In **Bypass list** add the **Repository admin** role
-   and the **GitHub Actions** app (the Hotfix workflow pushes as
-   `github-actions[bot]`). People without admin then reach a release line only
-   through a pull request, which an admin merges.
+5. **Rulesets for release lines and tags:** **Settings → Rules → Rulesets**.
+   - **New branch ruleset** targeting `release/**`: turn on **Restrict
+     deletions** and **Block force pushes**. Bypass list: the **Repository
+     admin** role. No creation or update restriction: the Hotfix workflow
+     creates and pushes release lines as `github-actions[bot]`, and the
+     GitHub Actions app cannot be added to a repository ruleset's bypass list
+     (the picker does not offer it, and an imported ruleset naming it is
+     refused as an invalid actor).
+   - **New tag ruleset** targeting `v*`: turn on **Restrict updates**,
+     **Restrict deletions** and **Block force pushes**. Bypass list: the
+     **Repository admin** role. No creation restriction: release-please
+     creates the release tags.
 
-   What this does not do: the bypass belongs to the GitHub Actions app, not
-   to the Hotfix workflow. Any workflow of this repository whose job is given
-   `contents: write` can push a release line, and anyone with write access can
-   add such a workflow on a branch of their own. Every workflow here is written
-   by people with write access, so the boundary is "people with write access",
-   as it is for `main`, as long as forks get no token that can write. While the
-   repository is private, that is its **Settings → Actions → General → Fork
-   pull request workflows** setting: running workflows from fork pull requests
-   and sending write tokens to them are both off; keep them off. Once it is
-   public, GitHub gives `pull_request` runs from forks a read-only token and no
-   secrets whatever the settings, and a `pull_request_target` run (the CLA
-   check) runs this repository's own workflow code, not the fork's.
+   What this leaves: a release line can be deleted or rewritten only by an
+   admin, and a release tag never moves, but anyone with write access can
+   push to a release line (and can create a release line or a new tag), just
+   as they can push to `main` directly when no pull request rule applies. A
+   push to a release line runs the Release workflow there, and a release from
+   it uses the `release` environment.
 
-   **Optional, for a hard boundary:** add yourself as a **Required reviewer** on
-   the `release` environment (Settings → Environments → `release`). Every
-   release run then waits for your approval before any job that can read the
-   signing key or R2 credentials starts, whichever branch it runs on: one tap
-   in the mobile app for the builds, and one for the publish. On a private repository this needs a plan that offers
-   required reviewers.
+   Forks: every workflow here is written by people with write access, and
+   forks get no token that can write. While the repository is private, that
+   is its **Settings → Actions → General → Fork pull request workflows**
+   setting: running workflows from fork pull requests and sending write
+   tokens to them are both off; keep them off. Once it is public, GitHub
+   gives `pull_request` runs from forks a read-only token and no secrets
+   whatever the settings, and a `pull_request_target` run (the CLA check)
+   runs this repository's own workflow code, not the fork's.
+
+   **Recommended, the hard boundary for the production keys:** add yourself
+   as a **Required reviewer** on the `release` environment (Settings →
+   Environments → `release`). Every release run then waits for your approval
+   before any job that can read the signing key or R2 credentials starts,
+   whichever branch it runs on: one tap in the mobile app for the builds, and
+   one for the publish. On a private repository this needs a plan that
+   offers required reviewers.
 
 ## Cutting a release
 
@@ -422,7 +431,7 @@ Details:
 - **What the Hotfix workflow can do.** It holds no secrets and no
   environment: it pushes the release line, comments on a pull request that
   conflicts and starts the Release workflow. Publishing from a release line
-  uses the `release` environment, which allows `release/v*` (setup step 3).
+  uses the `release` environment, which allows `release/v*` ("GitHub settings for the release workflow", step 2); a required reviewer there is the hard boundary (step 5).
 
 ## What R2 holds
 
