@@ -217,8 +217,18 @@ void test("hotfix stops on a conflict: earlier picks are pushed, that PR and lat
       if (args.includes("POST")) lineAtComment = s.line();
     },
   });
-  await assert.rejects(
-    () => hotfix({ gh, git: s.git, repo: REPO, numbers: [11, 12, 13], runUrl: "https://run" }),
+  const error = await hotfix({
+    gh,
+    git: s.git,
+    repo: REPO,
+    numbers: [11, 12, 13],
+    runUrl: "https://run",
+  }).then(
+    () => assert.fail("expected a conflict"),
+    (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
+  );
+  assert.match(
+    error.message,
     /#12 conflicts with release\/v0\.3 \(a\.txt\); nothing from it or later pull requests was pushed/,
   );
   assert.deepEqual(s.line(), ["fix: adapted on the line", "fix: one (#11)"]);
@@ -228,6 +238,10 @@ void test("hotfix stops on a conflict: earlier picks are pushed, that PR and lat
   assert.equal(comments[0]?.[3], `repos/${REPO}/issues/12/comments`);
   const body = comments[0]?.at(-1) ?? "";
   assert.match(body, /- `a\.txt`/);
+  // The retry list: what this run pushed, and what is still to run.
+  const retry = /Pushed to the line: #11; still to run: #12, #13\./;
+  assert.match(body, retry);
+  assert.match(error.message, retry);
   assert.match(body, /open a pull request against `release\/v0\.3`/);
   assert.match(body, /Run: https:\/\/run/);
   assert.equal(sh(s.work, "status", "--porcelain"), "", "the cherry-pick was aborted");

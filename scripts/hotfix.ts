@@ -12,7 +12,8 @@
 // history, or when git finds its cherry-pick empty (applying it changes
 // nothing); commit messages are never read for this. Every skip names its
 // reason in the run's output and summary. A fix backported by hand with
-// changes is left out of the run; listed anyway, it conflicts.
+// changes is left out of the run; listed anyway, it may conflict. A retry
+// lists only the pull requests still to run, which a conflict names.
 // A conflict stops the run: the line is pushed with what was picked before it,
 // nothing from that pull request or later ones, and then the pull request gets
 // a comment naming the conflict and the manual path. release-please then
@@ -138,6 +139,9 @@ const mainOrder = async (git: Git, prs: readonly HotfixPr[]): Promise<HotfixPr[]
   return prs.toSorted((a, b) => (position.get(a.sha) ?? 0) - (position.get(b.sha) ?? 0));
 };
 
+/** "#12, #15", or "none". */
+const prList = (prs: readonly number[]): string => prs.map((n) => `#${n}`).join(", ") || "none";
+
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 const succeeds = async (git: Git, args: readonly string[]): Promise<boolean> => {
@@ -193,6 +197,7 @@ const conflictComment = (input: {
   branch: string;
   tag: string;
   files: string[];
+  retry: string;
   runUrl: string;
 }): string =>
   [
@@ -203,6 +208,8 @@ const conflictComment = (input: {
     ...input.files.map((f) => `- \`${f}\``),
     "",
     "Nothing from this pull request, or from pull requests merged after it, was pushed to the release branch.",
+    "",
+    input.retry,
     "",
     adaptedHint(input.pr.number, input.branch),
     "",
@@ -256,8 +263,8 @@ export const hotfix = async (input: {
     skipped.push({ number, reason });
     log(`#${number} skipped: ${reason}`);
   };
-  let conflict: { pr: HotfixPr; files: string[]; error: unknown } | undefined;
-  for (const pr of prs) {
+  let conflict: { pr: HotfixPr; files: string[]; error: unknown; rest: number[] } | undefined;
+  for (const [index, pr] of prs.entries()) {
     if (await onLine(git, pr.sha)) {
       skip(pr.number, "already on the line (its commit is in the line's history)");
       continue;
@@ -269,7 +276,8 @@ export const hotfix = async (input: {
     } else if (result === "empty") {
       skip(pr.number, "already present: applying it changes nothing");
     } else {
-      conflict = { pr, files: result.conflict, error: result.error };
+      const rest = prs.slice(index).map((p) => p.number);
+      conflict = { pr, files: result.conflict, error: result.error, rest };
       break;
     }
   }
@@ -298,6 +306,8 @@ export const hotfix = async (input: {
   if (conflict) {
     const { pr, files } = conflict;
     causes.push(conflict.error);
+    // What a retry lists: only these, never the ones this run pushed.
+    const retry = `Pushed to the line: ${prList(picked)}; still to run: ${prList(conflict.rest)}.`;
     let commented = "it has a comment with the manual path";
     try {
       await gh([
@@ -306,14 +316,14 @@ export const hotfix = async (input: {
         "POST",
         `repos/${repo}/issues/${pr.number}/comments`,
         "-f",
-        `body=${conflictComment({ pr, branch, tag, files, runUrl: input.runUrl ?? "" })}`,
+        `body=${conflictComment({ pr, branch, tag, files, retry, runUrl: input.runUrl ?? "" })}`,
       ]);
     } catch (err) {
       commented = `commenting on it failed: ${errorText(err)}`;
       causes.push(err);
     }
     failures.unshift(
-      `#${pr.number} conflicts with ${branch} (${files.join(", ") || "no file named"}); nothing from it or later pull requests was pushed, and ${commented}. ${adaptedHint(pr.number, branch)}`,
+      `#${pr.number} conflicts with ${branch} (${files.join(", ") || "no file named"}); nothing from it or later pull requests was pushed, and ${commented}. ${retry} ${adaptedHint(pr.number, branch)}`,
     );
   }
   if (failures.length > 0) {
@@ -336,9 +346,6 @@ export const requireHotfixWorkflow = (env: NodeJS.ProcessEnv): string => {
 };
 
 const execFileAsync = promisify(execFile);
-
-/** "#12, #15", or "none". */
-const prList = (prs: readonly number[]): string => prs.map((n) => `#${n}`).join(", ") || "none";
 
 const run =
   (command: string): ((args: readonly string[]) => Promise<string>) =>
@@ -372,7 +379,7 @@ if (import.meta.main) {
       runUrl: process.env.RUN_URL ?? "",
       log,
     });
-    log(`picked: ${prList(result.picked)}`);
+    log(`pushed to the line: ${prList(result.picked)}`);
     log(`skipped: ${prList(result.skipped.map((s) => s.number))}`);
   } catch (err) {
     log(`failed: ${errorText(err)}`);

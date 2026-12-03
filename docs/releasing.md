@@ -348,12 +348,16 @@ Details:
 - **Running again.** A pull request is skipped only when its commit is
   already in the line's history ("already on the line"), or when git finds
   its cherry-pick empty ("already present: applying it changes nothing").
-  Commit messages are never read for this. So running again with the same
-  pull request list is safe for fixes that applied cleanly. A fix that was
-  backported by hand with changes (see "A fix that conflicts") is left out
-  of the next run: listed again, it conflicts, and the comment and the run
-  summary say to run Hotfix again without it. The run's output and summary
-  name every skipped pull request and why, also when the run fails.
+  Commit messages are never read for this. Running again with the same list
+  is not safe: a fix that is already on the line can apply again if a later
+  pick changed the same lines, bringing its change back. So a retry lists
+  only the pull requests still outstanding: the previous run's summary (and
+  a conflict's comment) says "Pushed to the line: … ; still to run: …", and
+  the ones it pushed are left out. A fix that was backported by hand with
+  changes (see "A fix that conflicts") is left out too; listed again, it may
+  conflict, and the comment and the run summary then say to run Hotfix again
+  without it. The run's output and summary name every skipped pull request
+  and why, also when the run fails.
 - **Several fixes add up.** Every Hotfix run, and every pull request merged
   into `release/vX.Y`, adds to the one patch release pull request on that
   branch until it is merged. The next hotfix after that proposes the next
@@ -387,7 +391,8 @@ Details:
   pull request gets a comment naming the conflicting files. Open a pull request with **base `release/vX.Y`** that
   makes the same fix for that branch, with a conventional title (`fix: …`).
   Merging it adds it to the patch release pull request. Then run Hotfix again
-  for any fixes after it, without the one you adapted.
+  with only the fixes after it (the comment's "still to run" list, without
+  the one you adapted).
 - **Only the latest line.** A hotfix always patches the latest published
   release: the newest version that is neither a draft nor a prerelease (the
   same rule resolve uses). Once `main` has released 0.4.0 there is no 0.3.x: the Hotfix
