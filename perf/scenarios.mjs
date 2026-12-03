@@ -378,28 +378,58 @@ export const SCENARIOS = [
     // Holding n (review navigation) across a folder: every press after the
     // first is an auto-repeat, dropped while a step runs, so steps never
     // stack; it must still cross files, or the frames measured nothing.
+    //
+    // Neither metric is a frame interval: those come in whole vsync steps
+    // (16.7 ms), so a budget on them flips a full frame at a time and moves
+    // with Chrome's frame scheduling rather than our work.
+    // - `taskMsPerPress`: the renderer main thread's CPU time (CDP
+    //   `TaskDuration` in thread ticks) across the presses and the settle
+    //   after them, per press.
+    // - `maxPressMs`: the worst press's own main-thread time: its keydown and
+    //   the React work flushed with it, plus the next frame's rendering from
+    //   its rAF callback to the painted task after it. The wait for vsync
+    //   between them is left out.
     name: "hold-next",
     hash: hashFor({ file: `${APP_DIR}/mod-00.ts`, dir: APP_DIR }),
-    body: String.raw`
-      await until(() => pane());
-      // The context is a persisted preference an earlier scenario may have
-      // left at Full: pin the default, so this measures navigation itself.
-      await setContext("3 lines");
-      await until(() => rows() > 0);
-      await wait(800);
-      const fileOf = () => new URLSearchParams(location.hash.slice(1)).get("file");
-      const files = new Set([fileOf()]);
-      const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
-      const intervals = []; let prev = await frame();
-      for (let i = 0; i < 40; i++) {
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, repeat: i % 4 !== 0 }));
-        const now = await frame(); intervals.push(now - prev); prev = now;
-        files.add(fileOf());
-      }
-      for (let i = 0; i < 30; i++) { const now = await frame(); intervals.push(now - prev); prev = now; files.add(fileOf()); }
-      po.disconnect();
-      if (files.size < 3) throw new Error("n did not cross files: " + [...files].join(", "));
-      return { maxFrameMs: Math.max(0, ...intervals), p95FrameMs: pct(intervals, 0.95), longFrames: loaf.filter((f) => f.duration > 50).length };`,
+    run: async ({ send, evaluate }) => {
+      await evaluate(`(async () => { ${HELPERS}
+        await until(() => pane());
+        // The context is a persisted preference an earlier scenario may have
+        // left at Full: pin the default, so this measures navigation itself.
+        await setContext("3 lines");
+        await until(() => rows() > 0);
+        await wait(800);
+      })()`);
+      await send("Performance.enable", { timeDomain: "threadTicks" });
+      const taskSeconds = async () =>
+        (await send("Performance.getMetrics")).metrics.find((m) => m.name === "TaskDuration").value;
+      const presses = 40;
+      const before = await taskSeconds();
+      const frames = await evaluate(String.raw`(async () => { ${HELPERS}
+        const fileOf = () => new URLSearchParams(location.hash.slice(1)).get("file");
+        const files = new Set([fileOf()]);
+        const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
+        // The frame's rendering runs between its rAF callbacks and the next
+        // task, so a timeout queued in rAF fires once the frame is painted.
+        const renderMs = () => new Promise((r) => requestAnimationFrame(() => { const t = performance.now(); setTimeout(() => r(performance.now() - t), 0); }));
+        const pressMs = [];
+        await frame();
+        for (let i = 0; i < ${presses}; i++) {
+          const t = performance.now();
+          document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, repeat: i % 4 !== 0 }));
+          await null; // React flushes a discrete event's render in a microtask
+          const sync = performance.now() - t;
+          pressMs.push(sync + (await renderMs()));
+          files.add(fileOf());
+        }
+        for (let i = 0; i < 30; i++) { await frame(); files.add(fileOf()); }
+        po.disconnect();
+        if (files.size < 3) throw new Error("n did not cross files: " + [...files].join(", "));
+        return { maxPressMs: Math.max(0, ...pressMs), longFrames: loaf.filter((f) => f.duration > 50).length };
+      })()`);
+      const after = await taskSeconds();
+      return { ...frames, taskMsPerPress: ((after - before) * 1000) / presses };
+    },
   },
   {
     name: "memory-tabs",
