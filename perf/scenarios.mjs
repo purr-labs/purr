@@ -379,16 +379,15 @@ export const SCENARIOS = [
     // first is an auto-repeat, dropped while a step runs, so steps never
     // stack; it must still cross files, or the frames measured nothing.
     //
-    // Neither metric is a frame interval: those come in whole vsync steps
-    // (16.7 ms), so a budget on them flips a full frame at a time and moves
-    // with Chrome's frame scheduling rather than our work.
-    // - `taskMsPerPress`: the renderer main thread's CPU time (CDP
-    //   `TaskDuration` in thread ticks) across the presses and the settle
-    //   after them, per press.
-    // - `maxPressMs`: the worst press's own main-thread time: its keydown and
-    //   the React work flushed with it, plus the next frame's rendering from
-    //   its rAF callback to the painted task after it. The wait for vsync
-    //   between them is left out.
+    // Frame intervals come in whole vsync steps (16.7 ms), so the frame
+    // guards count in frames: `droppedFrames` is the gaps of two frames or
+    // more among the 70, `maxGapFrames` the longest gap. A percentile or a
+    // millisecond maximum of them sits on a step edge (33.3 vs 33, 50.1 vs
+    // 50) and flips with Chrome's scheduling.
+    // `taskMsPerPress` is the renderer main thread's CPU time (CDP
+    // `TaskDuration` in thread ticks) across the presses and the settle after
+    // them, per press: it moves with our work in small amounts, not whole
+    // frames. Both read the same, unchanged press loop.
     name: "hold-next",
     hash: hashFor({ file: `${APP_DIR}/mod-00.ts`, dir: APP_DIR }),
     run: async ({ send, evaluate }) => {
@@ -409,23 +408,17 @@ export const SCENARIOS = [
         const fileOf = () => new URLSearchParams(location.hash.slice(1)).get("file");
         const files = new Set([fileOf()]);
         const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
-        // The frame's rendering runs between its rAF callbacks and the next
-        // task, so a timeout queued in rAF fires once the frame is painted.
-        const renderMs = () => new Promise((r) => requestAnimationFrame(() => { const t = performance.now(); setTimeout(() => r(performance.now() - t), 0); }));
-        const pressMs = [];
-        await frame();
+        const intervals = []; let prev = await frame();
         for (let i = 0; i < ${presses}; i++) {
-          const t = performance.now();
           document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, repeat: i % 4 !== 0 }));
-          await null; // React flushes a discrete event's render in a microtask
-          const sync = performance.now() - t;
-          pressMs.push(sync + (await renderMs()));
+          const now = await frame(); intervals.push(now - prev); prev = now;
           files.add(fileOf());
         }
-        for (let i = 0; i < 30; i++) { await frame(); files.add(fileOf()); }
+        for (let i = 0; i < 30; i++) { const now = await frame(); intervals.push(now - prev); prev = now; files.add(fileOf()); }
         po.disconnect();
         if (files.size < 3) throw new Error("n did not cross files: " + [...files].join(", "));
-        return { maxPressMs: Math.max(0, ...pressMs), longFrames: loaf.filter((f) => f.duration > 50).length };
+        const inFrames = (ms) => Math.round(ms / (1000 / 60));
+        return { maxGapFrames: Math.max(0, ...intervals.map(inFrames)), droppedFrames: intervals.filter((ms) => inFrames(ms) >= 2).length, longFrames: loaf.filter((f) => f.duration > 50).length };
       })()`);
       const after = await taskSeconds();
       return { ...frames, taskMsPerPress: ((after - before) * 1000) / presses };
