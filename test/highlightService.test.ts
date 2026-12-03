@@ -21,7 +21,7 @@ import { escapeHtml } from "@purr/highlight";
 import { withEnv } from "./helpers/env.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { CRASH_MARKER } from "./helpers/crashingHighlightWorker.ts";
+import { CRASH_MARKER } from "./helpers/crashOnFirstJob.ts";
 import { defaultDiskCacheDeps } from "../src/diskCache.ts";
 import { grammarForLanguage, type GrammarId } from "../src/highlight/policy.ts";
 import { HighlightService, MAX_SNIPPET_QUEUE_CHARS } from "../src/highlightService.ts";

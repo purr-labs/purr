@@ -214,12 +214,20 @@ export const gitArgv = ({ options, revs = [], pathspecs = [], paths = [] }: GitA
  * back to `SSH_ASKPASS` and then to the tty, which is exactly the path being
  * closed. `GCM_INTERACTIVE=never` covers Git Credential Manager, which has its
  * own GUI prompt and ignores `GIT_TERMINAL_PROMPT`.
+ *
+ * `LC_ALL=C` keeps git's messages in English and its byte rules fixed,
+ * whatever locale purr was started in: purr reads git's stderr (a failure's
+ * cause, a fetch's progress, a missing object's id) and `git grep -i` folds
+ * case by the locale. `LANGUAGE` is emptied too, so no gettext build can
+ * prefer it over the C locale.
  */
 export const gitEnv = (): NodeJS.ProcessEnv => ({
   ...process.env,
   GIT_TERMINAL_PROMPT: "0",
   GIT_ASKPASS: "",
   GCM_INTERACTIVE: "never",
+  LC_ALL: "C",
+  LANGUAGE: "",
 });
 
 /**
@@ -2859,10 +2867,9 @@ export const grepAtRev = (
       rev,
       ...(paths && paths.length > 0 ? ["--", ...paths.map(literalPathspec)] : []),
     ]);
-    // The C locale pins what `-i` folds to ASCII A–Z alone, whatever locale
-    // purr was started in; the prefilter's strings are built for that rule.
-    const env = { ...gitEnv(), LC_ALL: "C" };
-    const child = spawnGit(args, { env, stdio: "pipe" });
+    // `gitEnv`'s C locale pins what `-i` folds to ASCII A–Z alone; the
+    // prefilter's strings are built for that rule.
+    const child = spawnGit(args, { env: gitEnv(), stdio: "pipe" });
     const { stdout, stderr } = child;
     if (!stdout || !stderr) {
       child.kill();
@@ -2983,8 +2990,7 @@ export const grepFilesAtRev = (
       rev,
       ...(paths && paths.length > 0 ? ["--", ...paths.map(literalPathspec)] : []),
     ]);
-    const env = { ...gitEnv(), LC_ALL: "C" };
-    const child = spawnGit(args, { env, stdio: "pipe" });
+    const child = spawnGit(args, { env: gitEnv(), stdio: "pipe" });
     const { stdout, stderr } = child;
     if (!stdout || !stderr) {
       child.kill();
@@ -3209,8 +3215,11 @@ export const parseBlamePorcelain = (
  * The environment every blame and line-history git call runs with: the
  * user's system and global config can't change an answer (a global
  * `blame.ignoreRevsFile`, a diff algorithm), and a partial clone never
- * fetches a missing object behind purr's back. Repository-local config still
- * applies.
+ * fetches a missing object behind purr's back, given a git that honours
+ * `GIT_NO_LAZY_FETCH` everywhere: 2.45.1 and later, and the security
+ * releases 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4 and 2.44.1. Plain 2.45.0
+ * honours it in `cat-file` but blame's rename detection still fetches; plain
+ * 2.44.0 and older fetch regardless. Repository-local config still applies.
  */
 export const walkEnv = (): NodeJS.ProcessEnv => ({
   ...gitEnv(),
@@ -3218,6 +3227,126 @@ export const walkEnv = (): NodeJS.ProcessEnv => ({
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_NO_LAZY_FETCH: "1",
 });
+
+/** Where and under what signal a walk's git call runs. */
+export interface WalkOptions {
+  dir?: string;
+  signal?: AbortSignal;
+}
+
+/** `git args` in the walk's environment (`walkEnv`): nothing is fetched. */
+export const walkGit = (args: string[], { dir, signal }: WalkOptions = {}) =>
+  gitRaw(inDir(dir, args), { env: walkEnv(), ...(signal ? { signal } : {}) });
+
+/**
+ * Whether the clone holds `oid`, without fetching it: a partial clone's
+ * object it hasn't downloaded is not held. Unlike `hasObject`, which lets git
+ * fetch it.
+ */
+const holdsObject = async (oid: string, options: WalkOptions): Promise<boolean> =>
+  (await walkGit(["cat-file", "-e", oid], options)).status === 0;
+
+/** `name`'s entry in the tree `tree` (one level, `ls-tree`), or null. */
+const treeEntry = async (
+  tree: string,
+  name: string,
+  options: WalkOptions,
+): Promise<{ type: string; oid: string } | null> => {
+  const listed = await walkGit(
+    gitArgv({ options: ["ls-tree", "-z"], revs: [tree], paths: [name] }),
+    options,
+  );
+  if (listed.status !== 0) return null;
+  for (const entry of listed.stdout.toString("utf8").split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (entry.slice(tab + 1) !== name) continue;
+    const [, type, oid] = entry.slice(0, tab).split(" ");
+    if (type && oid) return { type, oid };
+  }
+  return null;
+};
+
+type PathObject =
+  | { kind: "held" | "missing"; oid: string }
+  | { kind: "absent" }
+  | { kind: "unknown" };
+
+/**
+ * What `path` (literal, from the repository root) names at the commit `rev`,
+ * from trees alone and without fetching: a file (a blob: a regular file or a
+ * symlink) whose blob the clone holds or lacks; `absent` when the held trees
+ * say there's no file there (no entry, a directory or a submodule at the
+ * path, or something other than a directory on the way); `unknown` when the
+ * commit or a tree on the way isn't held.
+ *
+ * One level at a time, asking whether each tree is held before reading it:
+ * since git 2.45 an unreadable tree fails exactly like an entry that isn't
+ * there.
+ */
+const pathObject = async (rev: string, path: string, options: WalkOptions): Promise<PathObject> => {
+  const commit = await walkGit(["cat-file", "commit", rev], options);
+  if (commit.status !== 0) return { kind: "unknown" };
+  let tree = /^tree ([0-9a-f]+)$/m.exec(commit.stdout.toString("utf8"))?.[1];
+  const names = path.split("/");
+  for (const [depth, name] of names.entries()) {
+    if (tree === undefined || !(await holdsObject(tree, options))) return { kind: "unknown" };
+    const entry = await treeEntry(tree, name, options);
+    if (depth < names.length - 1) {
+      if (entry?.type !== "tree") return { kind: "absent" };
+      tree = entry.oid;
+    } else if (entry?.type === "blob") {
+      return { kind: (await holdsObject(entry.oid, options)) ? "held" : "missing", oid: entry.oid };
+    }
+  }
+  return { kind: "absent" };
+};
+
+/**
+ * The objects git's message says it failed to read: a diagnostic line
+ * (`fatal: ` or `error: `) that opens with one of git's read-failure phrases
+ * and names the object right after it, in the shapes git prints: a
+ * promisor's "could not fetch <oid> from promisor remote", blame's "Cannot
+ * read blob <oid> for path …", "bad object <oid>", "unable to read <oid>",
+ * "unable to read tree <oid>", "unable to read tree (<oid>)", "unable to
+ * read blob object <oid>". Hex anywhere else, or a phrase further into the
+ * line, is a file name's text, not an object git failed to read. `gitEnv`
+ * keeps these messages in English.
+ */
+const FAILED_READ =
+  /^(?:fatal|error): (?:could not fetch|cannot read blob|bad object|unable to read(?: tree| blob object)?) (?:\(([0-9a-f]{64}|[0-9a-f]{40})\)|([0-9a-f]{64}|[0-9a-f]{40})\b)/gim;
+
+/** A path a git call resolved at a fixed commit. */
+export interface PathRead {
+  rev: string;
+  path: string;
+}
+
+/**
+ * Why a git call in the walk's environment failed, given what it read:
+ * `reads` are the paths it resolved at fixed commits; an object git says it
+ * failed to read (`FAILED_READ`) is what it couldn't read further along
+ * (blame and rename detection follow a file's history, renames included,
+ * and name the object they miss). `absent` when a read's path isn't there,
+ * whatever else the call lacked; else `missing` when the clone lacks an
+ * object the call needed or can't tell (an unreadable tree); else `error`.
+ *
+ * Asked of git rather than read off the message: with lazy fetching off,
+ * git 2.45 and later report a missing blob as a path that doesn't exist
+ * ("no such path", "bad file").
+ */
+export const readFailure = async (
+  stderr: string,
+  reads: readonly PathRead[],
+  options: WalkOptions,
+): Promise<"missing" | "absent" | "error"> => {
+  const found = await Promise.all(reads.map(({ rev, path }) => pathObject(rev, path, options)));
+  if (found.some((f) => f.kind === "absent")) return "absent";
+  if (found.some((f) => f.kind === "missing" || f.kind === "unknown")) return "missing";
+  for (const [, inParens, bare] of stderr.matchAll(FAILED_READ)) {
+    if (!(await holdsObject((inParens ?? bare)!.toLowerCase(), options))) return "missing";
+  }
+  return "error";
+};
 
 /**
  * Why a blamed line has no earlier version to go back to, from blame's own

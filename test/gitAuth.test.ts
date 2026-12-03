@@ -34,6 +34,7 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createFetchQueue } from "../src/fetchQueue.ts";
 import { AccountChangedError } from "../src/account/account.ts";
 import { testLedger } from "./helpers/ledger.ts";
+import { withEnv } from "./helpers/env.ts";
 import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -1918,4 +1919,17 @@ void test("production fetch paths reuse their runtime's cached config (one confi
   await assert.rejects(async () => {
     await fetchOidOutcome("d".repeat(40), repoDir, { account });
   }, /fetchOid requires a runtime scope/);
+});
+
+void test("gitAuth's environment runs git in the C locale, whatever purr's own", async (t) => {
+  withEnv(t, { LC_ALL: "fr_FR.UTF-8", LANGUAGE: "fr", LANG: "fr_FR.UTF-8" });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
+  const { env } = gitAuth(null, "https://github.com/owner/repo.git", purrConfig);
+  // git's messages are read (a fetch's failure and progress), so they stay
+  // English: gettext ignores LANGUAGE under the C locale, and it's emptied too.
+  assert.equal(env.LC_ALL, "C");
+  assert.equal(env.LANGUAGE, "");
+  assert.equal(env.GIT_TERMINAL_PROMPT, "0");
 });

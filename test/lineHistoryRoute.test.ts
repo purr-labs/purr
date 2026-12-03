@@ -14,7 +14,11 @@ import { join } from "node:path";
 
 import { createCorrespondenceService } from "../src/correspondenceService.ts";
 import { serveLineHistory } from "../src/lineHistoryRoute.ts";
-import { historyRepo } from "./helpers/historyFixtures.ts";
+import {
+  historyRepo,
+  partialClone,
+  skipIfGitFetchesRegardless,
+} from "./helpers/historyFixtures.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -291,12 +295,10 @@ const firstPage = (rev: string, line: number) => ({
 });
 
 void test("a first page in a partial clone ends retryable, not as an error", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
   const repo = historyRepo(t);
-  repo.git("config", "uploadpack.allowFilter", "true");
   const rev = repo.commit({ "f.ts": "alpha();\n" }, "root");
-  const clone = `${repo.root}-partial`;
-  t.after(() => rmSync(clone, { recursive: true, force: true }));
-  repo.git("clone", "-q", "--bare", "--filter=blob:none", `file://${repo.root}`, clone);
+  const clone = partialClone(t, repo);
   const response = fakeResponse();
   const correspond = createCorrespondenceService();
   t.after(() => correspond.terminate());

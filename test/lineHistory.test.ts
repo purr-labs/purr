@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { LineHistoryEnding } from "@purr/api-types";
 
 import { createCorrespondenceService } from "../src/correspondenceService.ts";
-import { readIgnoreList, shallowRoots, standardBlame } from "../src/git.ts";
+import { readIgnoreList, setGitLauncherForTests, shallowRoots, standardBlame } from "../src/git.ts";
 import {
   boundEntry,
   step,
@@ -18,7 +18,13 @@ import {
   type StepEntry,
   type WalkState,
 } from "../src/lineHistory.ts";
-import { filler, historyRepo } from "./helpers/historyFixtures.ts";
+import {
+  filler,
+  historyRepo,
+  skipIfGitFetchesRegardless,
+  partialClone,
+} from "./helpers/historyFixtures.ts";
+import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const contextFor = async (
@@ -316,21 +322,16 @@ void test("a path with spaces, quotes and non-ASCII is followed through a rename
   assert.equal(entries[1]!.after.path, 'dir/naïve "x".ts');
 });
 
+const reasonOf = (result: Awaited<ReturnType<typeof step>>): string =>
+  result.kind === "retry" ? result.reason : result.kind;
+
 void test("a partial clone's missing blob pauses as unavailable and fetches nothing", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
   const repo = historyRepo(t);
-  repo.git("config", "uploadpack.allowFilter", "true");
   const a = repo.commit({ "f.ts": lines("one();", "two();") }, "a");
   repo.commit({ ".git-blame-ignore-revs": `${a}\n` }, "ignore");
   const c = repo.commit({ "f.ts": lines("one();", "two(2);") }, "b");
-  const clone = join(tmpDir(t, "purr-history-partial-"), "c");
-  execFileSync("git", [
-    "clone",
-    "-q",
-    "--filter=blob:none",
-    "--no-checkout",
-    `file://${repo.root}`,
-    clone,
-  ]);
+  const clone = partialClone(t, repo);
   const missing = execFileSync(
     "git",
     ["-C", clone, "rev-list", "--objects", "--all", "--missing=print"],
@@ -344,18 +345,128 @@ void test("a partial clone's missing blob pauses as unavailable and fetches noth
   );
   // Git's own trace sees the lazy fetch it runs internally; a PATH spy can't.
   const trace = join(tmpDir(t, "purr-history-trace-"), "trace");
-  const previous = process.env.GIT_TRACE;
-  process.env.GIT_TRACE = trace;
-  t.after(() => {
-    if (previous === undefined) delete process.env.GIT_TRACE;
-    else process.env.GIT_TRACE = previous;
-  });
+  withEnv(t, { GIT_TRACE: trace });
   const ignore = await readIgnoreList(c, clone);
   assert.deepEqual(ignore.revs, [], "an ignore file the clone doesn't hold can't be applied");
   const result = await step({ rev: c, path: "f.ts", line: 2 }, await contextFor(t, clone));
-  assert.deepEqual(result.kind === "retry" ? result.reason : result.kind, "unavailable");
+  assert.equal(reasonOf(result), "unavailable");
   const traced = existsSync(trace) ? readFileSync(trace, "utf8") : "";
   assert.ok(!/run_command: git.* fetch|built-in: git fetch/.test(traced), "nothing was fetched");
+});
+
+/**
+ * A partial clone holding f.ts at `c`, not its older versions: blame from
+ * `c` fails on an older blob, which git names only by its id.
+ */
+const olderBlobMissing = (t: TestContext): { clone: string; c: string } => {
+  const repo = historyRepo(t);
+  repo.commit({ "f.ts": lines("one();", "two();") }, "a");
+  repo.commit({ "f.ts": lines("zero();", "one();", "two();") }, "b");
+  const c = repo.commit({ "f.ts": lines("zero();", "one();", "two(2);") }, "c");
+  return { clone: partialClone(t, repo, { hydrate: [`${c}:f.ts`] }), c };
+};
+
+void test("a partial clone missing only an older version's blob pauses as unavailable", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const { clone, c } = olderBlobMissing(t);
+  const result = await step({ rev: c, path: "f.ts", line: 2 }, await contextFor(t, clone));
+  assert.equal(reasonOf(result), "unavailable");
+});
+
+void test("a missing blob from before a rename pauses as unavailable", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  const body = filler("r", 6);
+  repo.commit({ "old.ts": lines(...body) }, "a");
+  const edited = [...body];
+  edited[1] = 'const rValue1 = computeSomethingElse(1, "r");';
+  repo.commit({ "old.ts": lines(...edited) }, "edit");
+  repo.git("mv", "old.ts", "new.ts");
+  const c = repo.commit({}, "rename");
+  // Blame follows new.ts back into old.ts, whose older blob the clone lacks.
+  const clone = partialClone(t, repo, { hydrate: [`${c}:new.ts`] });
+  const result = await step({ rev: c, path: "new.ts", line: 2 }, await contextFor(t, clone));
+  assert.equal(reasonOf(result), "unavailable");
+});
+
+void test("a path deleted at the revision is an error, though history holds its blob", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "deleted.ts": lines("gone();") }, "a");
+  const c = repo.commit({ "deleted.ts": null, "other.ts": lines("other();") }, "delete");
+  const clone = partialClone(t, repo);
+  const result = await step({ rev: c, path: "deleted.ts", line: 1 }, await contextFor(t, clone));
+  assert.equal(reasonOf(result), "error");
+});
+
+void test("git's messages are read in English whatever purr's locale", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const { clone, c } = olderBlobMissing(t);
+  const ctx = await contextFor(t, clone);
+  // No git catalog may be installed here to translate with; what matters is
+  // that every git run gets the C locale, which a translated catalog obeys.
+  withEnv(t, { LC_ALL: "fr_FR.UTF-8", LANGUAGE: "fr", LANG: "fr_FR.UTF-8" });
+  const locales = new Set<string>();
+  const restore = setGitLauncherForTests((base) => ({
+    ...base,
+    spawn: (args, options) => {
+      locales.add(`${options.env?.LC_ALL}|${options.env?.LANGUAGE}`);
+      return base.spawn(args, options);
+    },
+  }));
+  try {
+    const result = await step({ rev: c, path: "f.ts", line: 2 }, ctx);
+    assert.equal(reasonOf(result), "unavailable");
+  } finally {
+    restore();
+  }
+  assert.deepEqual([...locales], ["C|"]);
+});
+
+void test("a line past the end of a file whose name reads like git's diagnostics is an error", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "other.ts": lines("other();") }, "a");
+  const lacked = repo.git("rev-parse", "HEAD:other.ts");
+  // git's "has only 1 line" message echoes the name: an object id the clone
+  // lacks, then a read-failure phrase with it ("fatal: file bad object
+  // <oid>.ts has only 1 line"). Neither is an object git failed to read.
+  const names = [`${lacked}.ts`, `bad object ${lacked}.ts`];
+  const c = repo.commit(
+    {
+      "other.ts": lines("other(1);"),
+      ...Object.fromEntries(names.map((n) => [n, lines("only();")])),
+    },
+    "b",
+  );
+  const clone = partialClone(t, repo, { hydrate: names.map((name) => `${c}:${name}`) });
+  const ctx = await contextFor(t, clone);
+  for (const name of names) {
+    const result = await step({ rev: c, path: name, line: 2 }, ctx);
+    assert.equal(reasonOf(result), "error", name);
+  }
+});
+
+void test("a checked-out clone without its parent's trees pauses as unavailable", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "f.ts": lines("one();", "two();"), "sub/g.ts": lines("g();") }, "a");
+  const c = repo.commit({ "f.ts": lines("one(1);", "two();") }, "b");
+  // The checkout holds the tip's trees, not its parent's: blame says
+  // "unable to read tree (<oid>)", the id in parentheses.
+  const clone = partialClone(t, repo, { filter: "tree:0", checkout: true });
+  const result = await step({ rev: c, path: "f.ts", line: 1 }, await contextFor(t, clone));
+  assert.equal(reasonOf(result), "unavailable");
+});
+
+void test("a clone without the revision's trees pauses as unavailable", async (t) => {
+  if (skipIfGitFetchesRegardless(t)) return;
+  const repo = historyRepo(t);
+  repo.commit({ "sub/file.ts": lines("one();", "two();") }, "a");
+  const c = repo.commit({ "sub/file.ts": lines("one();", "two(2);") }, "b");
+  const clone = partialClone(t, repo, { filter: "tree:0" });
+  const result = await step({ rev: c, path: "sub/file.ts", line: 2 }, await contextFor(t, clone));
+  assert.equal(reasonOf(result), "unavailable");
 });
 
 void test("an entry of six 2,000-character CJK rows stays within 32 KB", () => {
