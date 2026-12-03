@@ -4,13 +4,13 @@
 # Run it from the Actions tab (or the mobile app) with the pull request
 # numbers. scripts/hotfix.ts checks each is squash-merged into main,
 # cherry-picks them in main's order onto release/vX.Y (made from the latest
-# release's tag when missing) and starts the Release workflow there, which
+# release's tag when missing) and starts the "Release app" workflow there, which
 # keeps one patch release pull request open on that branch. Merging that pull
 # request releases vX.Y.(Z+1) through the usual resolve, build and publish.
 #
 # This job holds no secrets and no environment: it only pushes the branch,
 # comments on a pull request that conflicts, and starts a workflow.
-name: Hotfix
+name: Backport hotfix
 
 on:
   workflow_dispatch:
@@ -40,17 +40,17 @@ jobs:
       contents: write
       # Read the pull requests; comment on one that conflicts.
       pull-requests: write
-      # Start the Release workflow on the release line (a push by this
+      # Start the "Release app" workflow on the release line (a push by this
       # token starts no workflows).
       actions: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           # Every branch and tag: the release tag and an existing release line.
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           # No cache: a release workflow must not restore files a pull request could have saved.
           no-cache: true

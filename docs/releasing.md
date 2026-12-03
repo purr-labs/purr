@@ -91,11 +91,11 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
 5. **Rulesets for release lines and tags:** **Settings → Rules → Rulesets**.
    - **New branch ruleset** targeting `release/**`: turn on **Restrict
      deletions** and **Block force pushes**. Bypass list: the **Repository
-     admin** role. No creation or update restriction: the Hotfix workflow
-     creates and pushes release lines as `github-actions[bot]`, and the
+     admin** role. No creation or update restriction: the "Backport hotfix"
+     workflow creates and pushes release lines as `github-actions[bot]`, and the
      GitHub Actions app cannot be added to a repository ruleset's bypass list
-     (the picker does not offer it, and an imported ruleset naming it is
-     refused as an invalid actor).
+     (the picker does not offer it, and an imported ruleset naming it is refused
+     as an invalid actor).
    - **New tag ruleset** targeting `v*`: turn on **Restrict updates**,
      **Restrict deletions** and **Block force pushes**. Bypass list: the
      **Repository admin** role. No creation restriction: release-please
@@ -155,10 +155,10 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
    (when it is opened, updated or reopened) are created as runs waiting for
    **Approve workflows to run**, because the pull request was opened with the
    workflow's token. Approving them is optional: they repeat the CI and
-   Licenses runs the Release workflow already made on the same commit.
+   Licenses runs the "Release app" workflow already made on the same commit.
 
-2. **Release.** Review the version and changelog, then merge the release
-   pull request (squash). That push to `main` runs the Release workflow again:
+2. **Release.** Review the version and changelog, then merge the release pull
+   request (squash). That push to `main` runs the "Release app" workflow again:
    1. release-please tags the merge commit `vX.Y.Z` and creates a **draft**
       GitHub Release whose notes are the changelog section (a draft is not
       public);
@@ -211,10 +211,10 @@ replaced either. A bad release is fixed by releasing the next version.
 
 ### When a release run fails
 
-Every later run of the Release workflow looks for the unfinished draft and
+Every later run of the "Release app" workflow looks for the unfinished draft and
 finishes it, so a failure is fixed by running the workflow again: **Re-run
-failed jobs**, or **Run workflow** on the Release workflow (on `main`, or on
-`release/vX.Y` for a hotfix; it can be done from the mobile app), or the next
+failed jobs**, or **Run workflow** on the "Release app" workflow (on `main`, or
+on `release/vX.Y` for a hotfix; it can be done from the mobile app), or the next
 push to that branch. There is no other way to publish.
 
 - **release-please failed after tagging:** resolve still runs and finishes the
@@ -279,8 +279,8 @@ names those assets. Publish never deletes from a draft; recovery is by hand:
 2. With zero objects listed, and while the release is still a **draft**, open
    it on GitHub (**Releases → Edit** on the draft), delete exactly the assets
    the error named, and save it as a draft.
-3. **Run workflow** on the Release workflow (or **Re-run failed jobs**). The
-   run rebuilds the missing platforms and attaches whole pairs.
+3. **Run workflow** on the "Release app" workflow (or **Re-run failed jobs**).
+   The run rebuilds the missing platforms and attaches whole pairs.
 
 ### Installers saved before latest.json
 
@@ -295,8 +295,8 @@ installer again from the site.
 
 Builds can still be made across any mix of local machines, Docker, and
 selective GitHub Actions runs, to test packaging or the updater. Builds from
-**Run workflow** on `release.yml` are signed with a throwaway updater key made
-for that run, so `publish` refuses them.
+**Run workflow** on "Build desktop app" (`release.yml`) are signed with a
+throwaway updater key made for that run, so `publish` refuses them.
 
 - **Windows x64 (in CI):** run the build workflow on a branch (Windows is checked by default; macOS and Linux are off by default so they burn 0 minutes):
   ```sh
@@ -325,21 +325,21 @@ A hotfix releases fixes already merged into `main` as a patch of the latest
 published release, without releasing the rest of `main`. It can all be done
 from the GitHub mobile app or a phone browser:
 
-1. **Merge the fix into `main`** as usual (squash merge: the repository
-   allows only squash merges, and the Hotfix workflow relies on one commit
+1. **Merge the fix into `main`** as usual (squash merge: the repository allows
+   only squash merges, and the "Backport hotfix" workflow relies on one commit
    per pull request).
-2. **Actions → Hotfix → Run workflow**, on branch `main`, with the pull request
-   numbers: `412`, or `412 415`, or `412, 415`.
-3. The run checks each pull request is squash-merged into `main`, then
-   picks them onto **`release/vX.Y`**, the line of the latest published
-   release vX.Y.Z (it makes the branch from that release's tag the first
-   time), and starts the Release workflow there. A pull request titled
+2. **Actions → Backport hotfix → Run workflow**, on branch `main`, with the pull
+   request numbers: `412`, or `412 415`, or `412, 415`.
+3. The run checks each pull request is squash-merged into `main`, then picks
+   them onto **`release/vX.Y`**, the line of the latest published release vX.Y.Z
+   (it makes the branch from that release's tag the first time), and starts the
+   "Release app" workflow there. A pull request titled
    **`chore(release/vX.Y): release X.Y.Z+1`** opens on that branch, with the
    picked fixes in its changelog. CI and Licenses run on that pull request's
    branch (`release-please--branches--release/vX.Y--components--purr`: the
-   line with the picked fixes, plus the version bump), so the exact commit
-   that will be released is tested before it is merged. The Hotfix workflow's
-   own push to `release/vX.Y` starts no checks.
+   line with the picked fixes, plus the version bump), so the exact commit that
+   will be released is tested before it is merged. The "Backport hotfix"
+   workflow's own push to `release/vX.Y` starts no checks.
 4. **Review and merge it.** The release then runs exactly like one from
    `main`: tag, draft, builds, R2 and the published release; installed apps
    update to it.
@@ -348,8 +348,9 @@ Details:
 
 - **First hotfixable release.** A release line takes its workflows, release
   configs and scripts from the release's tag. Only releases cut after the
-  Hotfix workflow was added to `main` can be hotfixed; on an older line the
-  Release workflow started by Hotfix skips its jobs and nothing is released.
+  "Backport hotfix" workflow was added to `main` can be hotfixed; on an older
+  line the "Release app" workflow it starts skips its jobs and nothing is
+  released.
 - **Order and checks.** Pull requests are picked in the order their commits
   are on `main`, whatever order they were typed in. Each must be merged into
   `main` as one squash commit; a merge commit, or a rebase merge of several
@@ -406,13 +407,13 @@ Details:
   with only the fixes after it (the comment's "still to run" list, without
   the one you adapted).
 - **Only the latest line.** A hotfix always patches the latest published
-  release: the newest version that is neither a draft nor a prerelease (the
-  same rule resolve uses). Once `main` has released 0.4.0 there is no 0.3.x:
-  the Hotfix workflow uses `release/v0.4`. A patch release pull request left open on an
-  older line still opens, but merging it releases nothing: resolve refuses a
-  version that is not newer than the latest published release, and R2 never
-  replaces `latest.json` with an older version. Delete that draft release and
-  its tag.
+  release: the newest version that is neither a draft nor a prerelease (the same
+  rule resolve uses). Once `main` has released 0.4.0 there is no 0.3.x: the
+  "Backport hotfix" workflow uses `release/v0.4`. A patch release pull request
+  left open on an older line still opens, but merging it releases nothing:
+  resolve refuses a version that is not newer than the latest published release,
+  and R2 never replaces `latest.json` with an older version. Delete that draft
+  release and its tag.
 - **A release line that went wrong.** If `release/vX.Y` exists but does not
   contain the latest release's tag, the run stops; fix or delete the branch
   by hand.
@@ -429,11 +430,11 @@ Details:
   change since 0.3.0, the hotfixed fix included, since 0.4.0 contains it too;
   the 0.3.1 section lives in `CHANGELOG.md` on `release/v0.3` and in the
   GitHub Release, not on `main`.
-- **What the Hotfix workflow can do.** It holds no secrets and no
+- **What the "Backport hotfix" workflow can do.** It holds no secrets and no
   environment: it pushes the release line, comments on a pull request that
-  conflicts and starts the Release workflow. Publishing from a release line
-  uses the `release` environment ("GitHub settings for the release workflow",
-  steps 2 and 5).
+  conflicts and starts the "Release app" workflow. Publishing from a release
+  line uses the `release` environment ("GitHub settings for the release
+  workflow", steps 2 and 5).
 
 ## What R2 holds
 

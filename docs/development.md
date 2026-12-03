@@ -88,8 +88,8 @@ downloads the official Bun binary (checked against the release's
 (`scripts/build-desktop-sidecar.ts`). The app ships the Bun that
 `packageManager` in `package.json` names, the same one CI installs; to move
 to a new Bun, change that line (and `@types/bun` with
-`bun add -d @types/bun@<version>`). The deps workflow, run by hand, opens
-that PR when a newer Bun is out.
+`bun add -d @types/bun@<version>`). The "Update dependencies" workflow, run
+by hand, opens that PR when a newer Bun is out.
 `cargo clippy` and `cargo test` in `desktop/` need that sidecar binary and
 the generated third-party notices to exist (tauri-build validates
 `externalBin` and the bundled resources), so on a fresh clone run
@@ -113,6 +113,45 @@ itself takes no command-line arguments; the terminal commands
 ship beside it as the CLI bundle the install script's `purr` runs. On linux-x64 the
 bundle is about 98 MB unpacked (46 MB as a .deb): 89 MB of it is Bun, 4.7 MB
 the native shell, 3.9 MB the server bundle and the built UI.
+
+## GitHub Actions
+
+Workflows name each action by its major version only (`actions/checkout@v7`)
+and `.github/workflows/actions.lock` locks every one of them, including the
+actions those actions call, to a commit. GitHub runs the locked commit and
+rejects a run whose action isn't in the lockfile; the lockfile also satisfies
+the repository's "require actions to be pinned to a full-length commit SHA"
+setting (see GitHub's
+[workflow dependency lockfiles](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles)).
+The lockfile is generated, never edited by hand:
+
+```bash
+gh extension install github/gh-actions-lock   # once
+gh actions-lock --no-narrow           # after adding or changing a `uses:`; commit actions.lock
+gh actions-lock --relock --no-narrow  # move every action to the latest release of its major
+gh actions-lock --verify              # check the lockfile matches, without writing
+```
+
+CI's `actions lockfile` job runs the same `--verify` on every pull request
+(GitHub's `github/gh-actions-lock@verify/vX.Y.Z` action, the one action named
+by exact tag because it has no major tag), and the required `ci` check waits
+for it. The runner only checks the workflow it's running, and the release,
+hotfix, site and dependency workflows never run on a pull request.
+
+Always pass `--no-narrow`: without it the tool rewrites a new `@v7` to the
+newest full tag (`@v7.0.1`). A major ref stays on its locked commit until
+the lockfile is relocked, so newer minor and patch releases arrive only with
+`--relock`.
+
+Same-repo actions are called as `$/.github/actions/…` rather than
+`./.github/actions/…`: the `$/` form runs the action from the workflow's own
+commit, and the lockfile covers the actions it calls.
+
+Dependabot (`.github/dependabot.yml`) opens one pull request a month when an
+action has a new major version (`@v7` to `@v8`), a week after its release,
+and regenerates the matching lockfile entries. If its checks fail with
+"lockfile missing pin" (an action bumped only inside `.github/actions/setup`),
+run `gh actions-lock --no-narrow` on its branch and push.
 
 ## Cutting a release
 

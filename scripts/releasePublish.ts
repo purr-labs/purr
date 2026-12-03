@@ -1,5 +1,5 @@
 // Release preparation, SSH signing/verification, and Cloudflare R2 (S3 SigV4)
-// upload logic for the Release workflow (scripts/releaseWorkflow.ts). Uses
+// upload logic for the "Release app" workflow (scripts/releaseWorkflow.ts). Uses
 // `node:` APIs and injectable `fetch` so the server test suite
 // (`test/releasePublish.test.ts`) exercises signing, ordering, conditional
 // writes and monotonic version checks without touching the network.

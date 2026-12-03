@@ -1,0 +1,32 @@
+# Moves the GitHub Actions the workflows use to new major versions: the
+# workflows name majors only (`@v7`), so a PR here means `@v7` to `@v8`.
+# Once a month, one pull request for all of them; Dependabot also regenerates
+# the matching entries in .github/workflows/actions.lock. If that PR's checks
+# fail with "lockfile missing pin" (an action bumped only inside the shared
+# setup action), check out its branch, run `gh actions-lock --no-narrow` and
+# push. Newer releases within a major arrive with
+# `gh actions-lock --relock --no-narrow` (docs/development.md).
+#
+# The one thing in this repo on a timer: without it, nothing would notice a
+# new major. Everything else (Bun, cargo audit) is run by hand from
+# the "Update dependencies" workflow.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    # "/" covers .github/workflows only; the shared composite action is
+    # listed on its own.
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: monthly
+    # Wait a week after a release before proposing it, so a hijacked or
+    # broken release has time to be noticed and pulled first.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    # `ci:` titles keep these out of release-please's changelog and version.
+    commit-message:
+      prefix: ci

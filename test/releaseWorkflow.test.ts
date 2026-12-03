@@ -28,7 +28,7 @@ import {
   TEST_UPDATER_PUBKEY,
 } from "./helpers/updaterSigning.ts";
 
-void test("the release commands run only in the Release workflow on main", () => {
+void test('the release commands run only in the "Release app" workflow on main', () => {
   const ci = {
     GITHUB_ACTIONS: "true",
     GITHUB_REPOSITORY: REPO,
@@ -53,7 +53,7 @@ void test("the release commands run only in the Release workflow on main", () =>
   ]) {
     assert.throws(
       () => requireReleaseWorkflow(env),
-      /only by the Release workflow on main or release/,
+      /only by the 'Release app' workflow on main or release/,
     );
   }
 });

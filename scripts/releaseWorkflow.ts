@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// The Release workflow's steps (.github/workflows/release-please.yml). They
+// The "Release app" workflow's steps (.github/workflows/release-please.yml). They
 // run only there, on main: that is the one publisher, so Actions' concurrency
 // group serializes every publish. Local builds (scripts/release.ts) are for
 // testing and never publish.
@@ -34,7 +34,7 @@ import {
 import { runCommand } from "./runCommand.ts";
 
 /**
- * The repository, or throws unless this is the Release workflow running on
+ * The repository, or throws unless this is the "Release app" workflow running on
  * main or on a release line `release/vX.Y` (hotfixes, docs/releasing.md).
  */
 export const requireReleaseWorkflow = (env: NodeJS.ProcessEnv): string => {
@@ -48,7 +48,7 @@ export const requireReleaseWorkflow = (env: NodeJS.ProcessEnv): string => {
     (branch !== "main" && !/^release\/v\d+\.\d+$/.test(branch))
   ) {
     throw new Error(
-      "releases are published only by the Release workflow on main or release/vX.Y; use Run workflow on it (docs/releasing.md)",
+      "releases are published only by the 'Release app' workflow on main or release/vX.Y; use Run workflow on it (docs/releasing.md)",
     );
   }
   return repo;
