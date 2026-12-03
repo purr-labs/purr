@@ -345,23 +345,15 @@ Details:
   commits, stops the run before it changes anything (pick those by hand, as
   for a conflict). Hotfix runs queue one after another; none replaces
   another.
-- **Running again is safe.** A pull request is skipped when:
-  - its commit is already in the line's history (it was in the release:
-    "already on the line"); or
-  - a commit added on the line (not on `main`) has the line
-    `(cherry picked from commit <its commit>)` in its trailer block, found as
-    git finds trailers (the message's last paragraph, not the subject), and
-    changes at least one file the pull request changes. That is what
-    `git cherry-pick -x` leaves, also when the pick was adapted by hand. A
-    commit that only mentions the line, or changes none of its files, does
-    not count.
-
-  The run's output and summary name every skipped pull request, the line's
-  commit it was found in and why. Otherwise the pull request is
-  cherry-picked; if git finds the pick empty because the change is already
-  there (picked by hand without `-x`), the summary lists it as already
-  present and the run goes on.
-
+- **Running again.** A pull request is skipped only when its commit is
+  already in the line's history ("already on the line"), or when git finds
+  its cherry-pick empty ("already present: applying it changes nothing").
+  Commit messages are never read for this. So running again with the same
+  pull request list is safe for fixes that applied cleanly. A fix that was
+  backported by hand with changes (see "A fix that conflicts") is left out
+  of the next run: listed again, it conflicts, and the comment and the run
+  summary say to run Hotfix again without it. The run's output and summary
+  name every skipped pull request and why, also when the run fails.
 - **Several fixes add up.** Every Hotfix run, and every pull request merged
   into `release/vX.Y`, adds to the one patch release pull request on that
   branch until it is merged. The next hotfix after that proposes the next
@@ -395,7 +387,7 @@ Details:
   pull request gets a comment naming the conflicting files. Open a pull request with **base `release/vX.Y`** that
   makes the same fix for that branch, with a conventional title (`fix: …`).
   Merging it adds it to the patch release pull request. Then run Hotfix again
-  for any fixes after it.
+  for any fixes after it, without the one you adapted.
 - **Only the latest line.** A hotfix always patches the latest published
   release: the newest version that is neither a draft nor a prerelease (the
   same rule resolve uses). Once `main` has released 0.4.0 there is no 0.3.x: the Hotfix

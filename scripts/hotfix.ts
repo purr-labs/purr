@@ -8,12 +8,11 @@
 // The release line is the latest published release vX.Y.Z: branch
 // release/vX.Y, made from that tag's commit when it does not exist. Each pull
 // request's squash commit is cherry-picked onto it (`-x`) in main's order. A
-// pull request already on the line is skipped when its commit is in the
-// line's history, or when a commit added on the line carries its
-// `(cherry picked from commit <sha>)` line in the trailer block (read as git
-// reads trailers) and changes a file it changes. Every skip names its reason
-// in the run's output and summary. Otherwise it is picked; a pick that git
-// finds empty (the change is already there) is reported and skipped.
+// pull request is skipped only when its commit is already in the line's
+// history, or when git finds its cherry-pick empty (applying it changes
+// nothing); commit messages are never read for this. Every skip names its
+// reason in the run's output and summary. A fix backported by hand with
+// changes is left out of the run; listed anyway, it conflicts.
 // A conflict stops the run: the line is pushed with what was picked before it,
 // nothing from that pull request or later ones, and then the pull request gets
 // a comment naming the conflict and the manual path. release-please then
@@ -150,98 +149,9 @@ const succeeds = async (git: Git, args: readonly string[]): Promise<boolean> => 
   }
 };
 
-/** A cherry-pick marker line, as `git cherry-pick -x` writes it. */
-const PICK_MARKER = /^\(cherry picked from commit [0-9a-f]{40}\)$/;
-/** A trailer line, `Token: value`, with git's token characters. */
-const TRAILER = /^[A-Za-z0-9-]+[ \t]*:/;
-/** The lines git itself writes into a trailer block (trailer.c). */
-const GIT_GENERATED = ["Signed-off-by: ", "(cherry picked from commit "];
-
-/**
- * The cherry-pick markers in `message`'s trailer block, found the way git's
- * trailer.c finds it: the subject (first paragraph) is never part of it; the
- * candidate is the body's last paragraph; it is a trailer block when every
- * line is a trailer, or when at least a quarter of its lines are trailers
- * and one of them is git-generated (`Signed-off-by: `, or the
- * `(cherry picked from commit ` line). Lines indented after a trailer
- * continue it. CRLF line ends are read as LF.
- */
-export const pickMarkers = (raw: string): string[] => {
-  const paragraphs = raw
-    .replaceAll("\r\n", "\n")
-    .trim()
-    .split(/\n[ \t]*\n/);
-  if (paragraphs.length < 2) return [];
-  const lines = (paragraphs.at(-1) ?? "").split("\n");
-  let trailers = 0;
-  let others = 0;
-  let generated = false;
-  let inTrailer = false;
-  for (const line of lines) {
-    if (inTrailer && /^[ \t]/.test(line)) continue;
-    const gitLine = GIT_GENERATED.some((prefix) => line.startsWith(prefix));
-    generated ||= gitLine;
-    inTrailer = gitLine || TRAILER.test(line);
-    if (inTrailer) trailers += 1;
-    else others += 1;
-  }
-  const block = trailers > 0 && (others === 0 || (generated && trailers * 3 >= others));
-  return block ? lines.filter((line) => PICK_MARKER.test(line)) : [];
-};
-
-/** Every path `commit` changes, both sides of a rename. */
-const changedPaths = async (git: Git, commit: string): Promise<Set<string>> => {
-  const out = await git([
-    "diff-tree",
-    "--no-commit-id",
-    "--name-status",
-    "-r",
-    "-M",
-    "--root",
-    commit,
-  ]);
-  return new Set(
-    out
-      .split("\n")
-      .filter((l) => l !== "")
-      .flatMap((l) => l.split("\t").slice(1)),
-  );
-};
-
-/**
- * Why the line (HEAD) already has `sha`, or null: `sha` is in the line's
- * history, or a commit added on the line (not on main) carries `sha`'s
- * cherry-pick marker in its trailer block (`pickMarkers`) and changes a file
- * `sha` changes. A marker on a commit that changes none of its files is
- * ignored, and logged.
- */
-const onLine = async (
-  git: Git,
-  sha: string,
-  log: (line: string) => void,
-): Promise<string | null> => {
-  if (await succeeds(git, ["merge-base", "--is-ancestor", sha, "HEAD"])) {
-    return "already on the line (its commit is in the line's history)";
-  }
-  const marker = `(cherry picked from commit ${sha})`;
-  // Only commits added on the line; main's history is the ancestor check's.
-  // -z: records end in NUL, so a message can never run into the next.
-  const records = await git(["log", "-z", "--format=%H%n%B", "refs/remotes/origin/main..HEAD"]);
-  let theirs: Set<string> | undefined;
-  for (const record of records.split("\0")) {
-    const newline = record.indexOf("\n");
-    const commit = record.slice(0, newline).trim();
-    if (newline < 0 || !pickMarkers(record.slice(newline + 1)).includes(marker)) continue;
-    theirs ??= await changedPaths(git, sha);
-    const shared = [...(await changedPaths(git, commit))].find((path) => theirs?.has(path));
-    if (shared === undefined) {
-      log(`ignoring the cherry-pick line for ${sha} in ${commit}: it changes none of its files`);
-      continue;
-    }
-    return `picked onto the line as ${commit} (its cherry-pick line, and it changes ${shared})`;
-  }
-  return null;
-};
+/** Whether `sha` is already in the line's (HEAD's) history. */
+const onLine = (git: Git, sha: string): Promise<boolean> =>
+  succeeds(git, ["merge-base", "--is-ancestor", sha, "HEAD"]);
 
 type Pick = "picked" | "empty" | { conflict: string[]; error: unknown };
 
@@ -274,6 +184,10 @@ const pick = async (git: Git, sha: string): Promise<Pick> => {
   }
 };
 
+/** What to do when a conflicting pull request was already backported by hand. */
+const adaptedHint = (number: number, branch: string): string =>
+  `If #${number} is already on \`${branch}\` as a hand-adapted pick, run Hotfix again without it.`;
+
 const conflictComment = (input: {
   pr: HotfixPr;
   branch: string;
@@ -289,6 +203,8 @@ const conflictComment = (input: {
     ...input.files.map((f) => `- \`${f}\``),
     "",
     "Nothing from this pull request, or from pull requests merged after it, was pushed to the release branch.",
+    "",
+    adaptedHint(input.pr.number, input.branch),
     "",
     `To ship it in the patch release, open a pull request against \`${input.branch}\` with the fix adapted to that branch. Once it is merged, it is part of the patch release pull request on \`${input.branch}\` (see "Hotfix" in docs/releasing.md).`,
     ...(input.runUrl ? ["", `Run: ${input.runUrl}`] : []),
@@ -312,8 +228,8 @@ export const hotfix = async (input: {
 }): Promise<{
   branch: string;
   picked: number[];
+  /** Each pull request not picked, and why. */
   skipped: Array<{ number: number; reason: string }>;
-  empty: number[];
 }> => {
   const { gh, git, repo } = input;
   const log = input.log ?? (() => undefined);
@@ -336,13 +252,14 @@ export const hotfix = async (input: {
   const start = (await git(["rev-parse", "HEAD"])).trim();
   const picked: number[] = [];
   const skipped: Array<{ number: number; reason: string }> = [];
-  const empty: number[] = [];
+  const skip = (number: number, reason: string): void => {
+    skipped.push({ number, reason });
+    log(`#${number} skipped: ${reason}`);
+  };
   let conflict: { pr: HotfixPr; files: string[]; error: unknown } | undefined;
   for (const pr of prs) {
-    const reason = await onLine(git, pr.sha, log);
-    if (reason !== null) {
-      skipped.push({ number: pr.number, reason });
-      log(`#${pr.number} skipped: ${reason}`);
+    if (await onLine(git, pr.sha)) {
+      skip(pr.number, "already on the line (its commit is in the line's history)");
       continue;
     }
     const result = await pick(git, pr.sha);
@@ -350,8 +267,7 @@ export const hotfix = async (input: {
       picked.push(pr.number);
       log(`#${pr.number} picked`);
     } else if (result === "empty") {
-      empty.push(pr.number);
-      log(`#${pr.number}: already present on ${branch}, nothing to pick`);
+      skip(pr.number, "already present: applying it changes nothing");
     } else {
       conflict = { pr, files: result.conflict, error: result.error };
       break;
@@ -397,13 +313,13 @@ export const hotfix = async (input: {
       causes.push(err);
     }
     failures.unshift(
-      `#${pr.number} conflicts with ${branch} (${files.join(", ") || "no file named"}); nothing from it or later pull requests was pushed, and ${commented}`,
+      `#${pr.number} conflicts with ${branch} (${files.join(", ") || "no file named"}); nothing from it or later pull requests was pushed, and ${commented}. ${adaptedHint(pr.number, branch)}`,
     );
   }
   if (failures.length > 0) {
     throw new AggregateError(causes, failures.join("; "));
   }
-  return { branch, picked, skipped, empty };
+  return { branch, picked, skipped };
 };
 
 /** The repository, or throws unless this is the Hotfix workflow running on main. */
@@ -458,7 +374,6 @@ if (import.meta.main) {
     });
     log(`picked: ${prList(result.picked)}`);
     log(`skipped: ${prList(result.skipped.map((s) => s.number))}`);
-    log(`already present, nothing to pick: ${prList(result.empty)}`);
   } catch (err) {
     log(`failed: ${errorText(err)}`);
     process.exitCode = 1;

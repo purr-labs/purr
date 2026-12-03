@@ -8,7 +8,6 @@ import {
   hotfix,
   loadPrs,
   parsePrNumbers,
-  pickMarkers,
   requireHotfixWorkflow,
   type Git,
 } from "../scripts/hotfix.ts";
@@ -39,10 +38,6 @@ void test("the hotfix runs only in the Hotfix workflow on main", () => {
     assert.throws(() => requireHotfixWorkflow(env), /only by the Hotfix workflow on main/);
   }
 });
-
-/** The numbers of `skipped`. */
-const numbers = (skipped: ReadonlyArray<{ number: number }>): number[] =>
-  skipped.map((x) => x.number);
 
 const sh = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, {
@@ -125,7 +120,7 @@ void test("hotfix makes release/vX.Y from the latest release and picks in merge 
   const { gh, calls } = fakeGh(s.routes);
   // Asked for in the other order: they are picked in the order they merged.
   const result = await hotfix({ gh, git: s.git, repo: REPO, numbers: [12, 11] });
-  assert.deepEqual(result, { branch: "release/v0.3", picked: [11, 12], skipped: [], empty: [] });
+  assert.deepEqual(result, { branch: "release/v0.3", picked: [11, 12], skipped: [] });
   assert.deepEqual(s.line(), ["fix: one (#11)", "fix: two (#12)"]);
   assert.match(
     sh(s.origin, "log", "-1", "--format=%B", "release/v0.3"),
@@ -139,7 +134,7 @@ void test("hotfix makes release/vX.Y from the latest release and picks in merge 
   );
 });
 
-void test("hotfix skips what the line has: in its history, or picked with -x; a hand pick is an empty pick", async (t) => {
+void test("hotfix skips only what is in the line's history or picks empty, naming why", async (t) => {
   const s = setup(t);
   await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [11] });
   // #13 picked onto the line by hand, without -x.
@@ -152,7 +147,7 @@ void test("hotfix skips what the line has: in its history, or picked with -x; a 
 
   const { gh, calls } = fakeGh(s.routes);
   const logged: string[] = [];
-  // #10 is in v0.3.0 itself; #11 has its -x trailer; #13's change is there.
+  // #10 is in v0.3.0 itself; #11 and #13 are already there, so their picks are empty.
   const result = await hotfix({
     gh,
     git: s.git,
@@ -160,23 +155,22 @@ void test("hotfix skips what the line has: in its history, or picked with -x; a 
     numbers: [10, 11, 13],
     log: (line) => logged.push(line),
   });
-  assert.deepEqual(result.picked, []);
-  assert.deepEqual(result.empty, [13]);
-  const line11 = sh(s.origin, "rev-parse", "release/v0.3~1");
-  assert.deepEqual(result.skipped, [
-    { number: 10, reason: "already on the line (its commit is in the line's history)" },
-    {
-      number: 11,
-      reason: `picked onto the line as ${line11} (its cherry-pick line, and it changes b.txt)`,
-    },
-  ]);
-  // Every skip is in the run's output with its reason.
+  const present = "already present: applying it changes nothing";
+  assert.deepEqual(result, {
+    branch: "release/v0.3",
+    picked: [],
+    skipped: [
+      { number: 10, reason: "already on the line (its commit is in the line's history)" },
+      { number: 11, reason: present },
+      { number: 13, reason: present },
+    ],
+  });
+  assert.deepEqual(s.line(), before, "nothing new on the line");
+  assert.equal(sh(s.work, "status", "--porcelain"), "", "the empty picks were skipped");
+  assert.ok(!calls.some((c) => c.includes("POST")), "no comments");
   for (const { number, reason } of result.skipped) {
     assert.ok(logged.includes(`#${number} skipped: ${reason}`), `#${number} logged`);
   }
-  assert.deepEqual(s.line(), before, "nothing new on the line");
-  assert.equal(sh(s.work, "status", "--porcelain"), "", "the empty pick was skipped");
-  assert.ok(!calls.some((c) => c.includes("POST")), "no comments");
 });
 
 void test("hotfix picks a change whose patch differs from one on the line only in whitespace", async (t) => {
@@ -311,29 +305,35 @@ void test("loadPrs refuses pull requests that are not one merged commit on main"
   await assert.rejects(() => loadPrs(fakeGh(s.routes).gh, REPO, [99]), /Not Found/);
 });
 
-void test("hotfix skips a pull request picked with -x and adapted, even before the last patch release", async (t) => {
+void test("a hand-adapted pick listed again conflicts, saying to run without it", async (t) => {
   const s = setup(t);
   // #12 picked by hand with -x and changed, then released as v0.3.1.
   sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
   writeFileSync(join(s.seed, "a.txt"), "one, adapted\n2\n3\n");
   sh(s.seed, "add", "a.txt");
   sh(s.seed, "commit", "-q", "-m", `fix: two (#12)\n\n(cherry picked from commit ${s.shas[12]})`);
-  commit(s.seed, "a.txt", "one, adapted\n2\n3\nv0.3.1\n", "chore(release/v0.3): release 0.3.1");
-  sh(s.seed, "tag", "v0.3.1");
-  sh(s.seed, "push", "-q", "origin", "line:release/v0.3", "v0.3.1");
-  sh(s.work, "fetch", "-q", "--tags", "origin");
-  const routes = {
-    ...s.routes,
-    [RELEASES_PATH]: [
-      { id: 1, tag_name: "v0.3.0", draft: false, prerelease: false },
-      { id: 2, tag_name: "v0.3.1", draft: false, prerelease: false },
-    ],
-  };
+  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
+  sh(s.work, "fetch", "-q", "origin");
 
-  const result = await hotfix({ gh: fakeGh(routes).gh, git: s.git, repo: REPO, numbers: [12] });
-  assert.deepEqual(result.picked, []);
-  assert.deepEqual(numbers(result.skipped), [12]);
-  assert.match(result.skipped[0]?.reason ?? "", /picked onto the line as [0-9a-f]{40} .*a\.txt/);
+  const { gh, calls } = fakeGh(s.routes);
+  const hint =
+    /If #12 is already on `release\/v0\.3` as a hand-adapted pick, run Hotfix again without it\./;
+  await assert.rejects(() => hotfix({ gh, git: s.git, repo: REPO, numbers: [12] }), hint);
+  const comment = calls.find((c) => c.includes("POST"))?.at(-1) ?? "";
+  assert.match(comment, hint);
+});
+
+/** A commit on the line quotes #12's cherry-pick line and changes another line of its file. */
+void test("a quoted cherry-pick line has no effect: the fix is picked and both edits kept", async (t) => {
+  const s = setup(t);
+  lineWithMessage(
+    s,
+    `docs: note\n\nThe fix is in.\n\n(cherry picked from commit ${s.shas[12]})\n`,
+    { "a.txt": "1\n2\nthree\n" },
+  );
+  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [12] });
+  assert.deepEqual(result.picked, [12]);
+  assert.equal(sh(s.origin, "show", "release/v0.3:a.txt"), "one\n2\nthree");
 });
 
 void test("hotfix stops before any change when a pull request's commit is not in the checkout's main", async (t) => {
@@ -466,34 +466,6 @@ const lineWithMessage = (
   sh(s.work, "fetch", "-q", "origin");
 };
 
-void test("a marker in a docs commit that changes none of the pull request's files is not a pick", async (t) => {
-  const s = setup(t);
-  lineWithMessage(
-    s,
-    `docs: deferred fixes\n\nThis fix was considered:\n(cherry picked from commit ${s.shas[13]})\nThe fix was deferred.\n`,
-  );
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
-  assert.deepEqual(result.picked, [13]);
-  assert.equal(sh(s.origin, "show", "release/v0.3:c.txt"), "c");
-});
-
-void test("a marker in a trailer block with Signed-off-by is a pick, whatever bytes the body has", async (t) => {
-  const s = setup(t);
-  lineWithMessage(
-    s,
-    Buffer.concat([
-      Buffer.from("fix: three, adapted (#13)\n\nBody with a stray byte: "),
-      Buffer.from([0xff, 0xfe]),
-      Buffer.from(
-        `\n\n(cherry picked from commit ${s.shas[13]})\nSigned-off-by: t <t@example.invalid>\n`,
-      ),
-    ]),
-    { "c.txt": "c, adapted\n" },
-  );
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
-  assert.deepEqual(numbers(result.skipped), [13]);
-});
-
 void test("a docs-only commit with a well-formed marker for the pull request is not a pick", async (t) => {
   const s = setup(t);
   lineWithMessage(
@@ -502,119 +474,4 @@ void test("a docs-only commit with a well-formed marker for the pull request is 
   );
   const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
   assert.deepEqual(result.picked, [13]);
-});
-
-void test("a subject that is a cherry-pick line is not a trailer", async (t) => {
-  const s = setup(t);
-  // It changes a.txt, as #12 does, but away from #12's line, so #12 applies.
-  lineWithMessage(s, `(cherry picked from commit ${s.shas[12]})\n`, { "a.txt": "1\n2\nthree\n" });
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [12] });
-  assert.deepEqual(result.picked, [12]);
-  assert.equal(sh(s.origin, "show", "release/v0.3:a.txt"), "one\n2\nthree");
-});
-
-/** Adds #15 to main: d.txt, with a body whose last paragraph is prose then a sign-off. */
-const addSignedOff = (s: ReturnType<typeof setup>): string => {
-  sh(s.seed, "checkout", "-q", "main");
-  writeFileSync(join(s.seed, "d.txt"), "d\n");
-  sh(s.seed, "add", "d.txt");
-  sh(
-    s.seed,
-    "commit",
-    "-q",
-    "-m",
-    "fix: five (#15)\n\nExplains the fix.\nSigned-off-by: t <t@example.invalid>",
-  );
-  const sha = sh(s.seed, "rev-parse", "HEAD");
-  sh(s.seed, "push", "-q", "origin", "main");
-  sh(s.work, "fetch", "-q", "origin");
-  s.pr(15, sha);
-  return sha;
-};
-
-void test("a pick git made with -x into a prose-and-sign-off paragraph is recognised", async (t) => {
-  const s = setup(t);
-  const sha = addSignedOff(s);
-  // Picked by hand with -x, then adapted, so picking it again would conflict.
-  sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
-  sh(s.seed, "cherry-pick", "-x", sha);
-  assert.match(
-    sh(s.seed, "log", "-1", "--format=%B"),
-    new RegExp(`Explains the fix\\.\nSigned-off-by: .*\n\\(cherry picked from commit ${sha}\\)$`),
-    "git appends the marker to the prose paragraph",
-  );
-  writeFileSync(join(s.seed, "d.txt"), "d, adapted\n");
-  sh(s.seed, "commit", "-q", "-a", "--amend", "--no-edit");
-  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
-  sh(s.work, "fetch", "-q", "origin");
-
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [15] });
-  assert.deepEqual(numbers(result.skipped), [15]);
-});
-
-void test("a pick whose message has CRLF line ends is recognised", async (t) => {
-  const s = setup(t);
-  const sha = addSignedOff(s);
-  lineWithMessage(
-    s,
-    `fix: five (#15)\r\n\r\nExplains the fix.\r\nSigned-off-by: t <t@example.invalid>\r\n(cherry picked from commit ${sha})\r\n`,
-    { "d.txt": "d, adapted\n" },
-  );
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [15] });
-  assert.deepEqual(numbers(result.skipped), [15]);
-});
-
-void test("only commits added on the line count: a marker on main does not", async (t) => {
-  const s = setup(t);
-  // A later commit on main says it was picked from #13 and changes c.txt.
-  sh(s.seed, "checkout", "-q", "main");
-  commit(
-    s.seed,
-    "c.txt",
-    "c2\n",
-    `fix: follow-up (#16)\n\nAdjusts #13.\n\n(cherry picked from commit ${s.shas[13]})`,
-  );
-  sh(s.seed, "push", "-q", "origin", "main");
-  sh(s.work, "fetch", "-q", "origin");
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
-  assert.deepEqual(result.picked, [13]);
-});
-
-void test("pickMarkers reads the trailer block as git's trailer.c does", () => {
-  const a = `(cherry picked from commit ${"a".repeat(40)})`;
-  const b = `(cherry picked from commit ${"b".repeat(40)})`;
-  assert.deepEqual(pickMarkers(`fix: x\n\n${a}\n`), [a]);
-  assert.deepEqual(pickMarkers(`fix: x\n\nbody\n\n${a}\nSigned-off-by: t <t@x>`), [a]);
-  assert.deepEqual(pickMarkers(`fix: x\n\nCo-authored-by: t\n  continued\n${a}\n${b}`), [a, b]);
-  // What -x writes after a paragraph of prose ending in a sign-off.
-  assert.deepEqual(pickMarkers(`fix: x\n\nExplains.\nSigned-off-by: t\n${a}`), [a]);
-  assert.deepEqual(pickMarkers(`fix: x\r\n\r\nExplains.\r\nSigned-off-by: t\r\n${a}\r\n`), [a]);
-  // A quarter of trailer lines, one git-generated, is a block, as in git.
-  assert.deepEqual(pickMarkers(`docs: x\n\nSee this:\n${a}\nDeferred.`), [a]);
-  // Less than a quarter is prose.
-  assert.deepEqual(pickMarkers(`docs: x\n\none\ntwo\nthree\nfour\n${a}`), []);
-  // The subject is never a trailer block.
-  assert.deepEqual(pickMarkers(a), []);
-  assert.deepEqual(pickMarkers(`${a}\n`), []);
-  // Not the last paragraph (git -x never writes this), or not exactly a marker.
-  assert.deepEqual(pickMarkers(`fix: x\n\n${a}\n\nSigned-off-by: t`), []);
-  assert.deepEqual(pickMarkers(`docs: x\n\n${a} (quoted)\nSigned-off-by: t`), []);
-});
-
-void test("an adapted pick of a renaming fix counts by the file's old name", async (t) => {
-  const s = setup(t);
-  // #17 on main renames z.txt; the line kept z.txt and adapted the fix there.
-  sh(s.seed, "checkout", "-q", "main");
-  sh(s.seed, "mv", "z.txt", "zed.txt");
-  sh(s.seed, "commit", "-q", "-m", "fix: rename z (#17)");
-  const sha = sh(s.seed, "rev-parse", "HEAD");
-  sh(s.seed, "push", "-q", "origin", "main");
-  sh(s.work, "fetch", "-q", "origin");
-  s.pr(17, sha);
-  lineWithMessage(s, `fix: rename z, adapted (#17)\n\n(cherry picked from commit ${sha})\n`, {
-    "z.txt": "z, adapted\n",
-  });
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [17] });
-  assert.deepEqual(numbers(result.skipped), [17]);
-  assert.match(result.skipped[0]?.reason ?? "", /changes z\.txt\)$/);
 });
