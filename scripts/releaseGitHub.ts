@@ -3,8 +3,8 @@
 // A release is authorized only as a whole: a release pull request that
 // release-please opened (github-actions[bot], from its branch) and that was
 // merged into main or into the version's release line `release/vX.Y` (a
-// hotfix, docs/releasing.md), its merge commit (on that branch), the DRAFT GitHub Release for its version
-// targeting that commit, and the vX.Y.Z tag on that commit. `resolveRelease`
+// hotfix, docs/releasing.md), its merge commit (on that branch), the DRAFT
+// GitHub Release for its version targeting that commit, and the vX.Y.Z tag on that commit. `resolveRelease`
 // reads each part from the GitHub API and requires them to agree; the
 // workflow then carries that release's id, and `checkDraft` re-reads exactly
 // that release before every step that changes something: it must still be a
@@ -60,7 +60,7 @@ export interface DraftAsset {
   state: string;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
+export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 const str = (v: unknown, what: string): string => {
@@ -68,7 +68,7 @@ const str = (v: unknown, what: string): string => {
   return v;
 };
 
-const getJson = async (gh: Gh, path: string): Promise<unknown> =>
+export const getJson = async (gh: Gh, path: string): Promise<unknown> =>
   JSON.parse(await gh(["api", path])) as unknown;
 
 /** Every page of a list endpoint. */
@@ -117,13 +117,28 @@ const publishedOf = (releases: readonly Record<string, unknown>[]): string[] =>
 export const publishedVersions = async (gh: Gh, repo: string): Promise<string[]> =>
   publishedOf(await getAll(gh, `repos/${repo}/releases?per_page=100`));
 
-/**
- * The branches a release of `version` may be cut from: main, or its release
- * line `release/vX.Y`, where hotfixes are released (docs/releasing.md).
- */
-export const releaseBases = (version: string): string[] => {
+/** The release line of `version` (X.Y.Z): `release/vX.Y`, where its hotfixes are released. */
+export const releaseLine = (version: string): string => {
   const [major, minor] = version.split(".");
-  return ["main", `release/v${major}.${minor}`];
+  return `release/v${major}.${minor}`;
+};
+
+/** The branches a release of `version` may be cut from: main, or its release line. */
+export const releaseBases = (version: string): string[] => ["main", releaseLine(version)];
+
+/** Throws `<what> <sha> is not on <branch>` unless `branch` contains commit `sha`. */
+export const requireOnBranch = async (
+  gh: Gh,
+  repo: string,
+  what: string,
+  sha: string,
+  branch: string,
+): Promise<void> => {
+  const compare = await getJson(gh, `repos/${repo}/compare/${sha}...${branch}`);
+  const status = isRecord(compare) ? compare.status : undefined;
+  if (status !== "ahead" && status !== "identical") {
+    throw new Error(`${what} ${sha} is not on ${branch} (${String(status)})`);
+  }
 };
 
 /** The release pull request's merge commit and the branch it was merged into. */
@@ -228,8 +243,6 @@ export const resolveRelease = async (
   const drafts = releases.filter(
     (r) => r.draft === true && typeof r.tag_name === "string" && versionOfTag(r.tag_name) !== null,
   );
-  // A release never goes backwards: it must be newer than every published one.
-  const latest = published[0] ?? null;
   const [draft] = drafts;
   if (draft === undefined) return null;
   if (drafts.length > 1) {
@@ -241,6 +254,8 @@ export const resolveRelease = async (
   const tag = str(draft.tag_name, "draft tag");
   const version = tag.slice(1);
 
+  // A release never goes backwards: it must be newer than every published one.
+  const latest = published[0] ?? null;
   if (latest !== null && !semver.gt(version, latest)) {
     throw new Error(
       `${tag} is not newer than the latest published release v${latest}; delete its draft and tag (docs/releasing.md)`,
@@ -260,11 +275,7 @@ export const resolveRelease = async (
       );
     }
   }
-  const compare = await getJson(gh, `repos/${repo}/compare/${sha}...${base}`);
-  const status = isRecord(compare) ? compare.status : undefined;
-  if (status !== "ahead" && status !== "identical") {
-    throw new Error(`release commit ${sha} is not on ${base} (${String(status)})`);
-  }
+  await requireOnBranch(gh, repo, "release commit", sha, base);
   const pkg = await jsonFileAt(gh, repo, "package.json", sha);
   const pkgVersion = isRecord(pkg) ? pkg.version : undefined;
   if (pkgVersion !== version) {

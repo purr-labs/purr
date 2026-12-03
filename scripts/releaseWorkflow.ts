@@ -8,10 +8,8 @@
 //   bun scripts/releaseWorkflow.ts publish   finish it (env RELEASE_ID, RELEASE_TAG,
 //                                            RELEASE_VERSION, RELEASE_SHA from resolve)
 
-import { execFile } from "node:child_process";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 
 import { readPackageVersion } from "./package-desktop-release.ts";
 import {
@@ -33,8 +31,7 @@ import {
   publishReleaseToR2,
   type R2Config,
 } from "./releasePublish.ts";
-
-const execFileAsync = promisify(execFile);
+import { runCommand } from "./runCommand.ts";
 
 /**
  * The repository, or throws unless this is the Release workflow running on
@@ -169,22 +166,9 @@ export const publishRelease = async (input: {
   log(`published ${release.tag}`);
 };
 
-/** `gh` with its stderr kept in the error, so "HTTP 404" is recognizable. */
-const gh: Gh = async (args) => {
-  try {
-    const { stdout } = await execFileAsync("gh", [...args], { maxBuffer: 64 * 1024 * 1024 });
-    return stdout;
-  } catch (err: unknown) {
-    const stderr =
-      typeof err === "object" && err !== null && "stderr" in err ? String(err.stderr) : "";
-    throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${stderr.trim() || String(err)}`, {
-      cause: err,
-    });
-  }
-};
+const gh: Gh = runCommand("gh");
 
-const git = async (...args: string[]): Promise<string> =>
-  (await execFileAsync("git", args)).stdout.trim();
+const git = async (...args: string[]): Promise<string> => (await runCommand("git")(args)).trim();
 
 if (import.meta.main) {
   const repo = requireReleaseWorkflow(process.env);

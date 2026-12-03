@@ -337,8 +337,24 @@ void test("a hand-adapted pick listed again conflicts, saying to run without it"
   assert.match(comment, hint);
 });
 
+/** Commits `message` on a line from v0.3.0 and pushes it as release/v0.3. */
+const lineWithMessage = (
+  s: ReturnType<typeof setup>,
+  message: string,
+  files: Record<string, string> = { "notes.md": "notes\n" },
+): void => {
+  sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
+  for (const [name, text] of Object.entries(files)) {
+    writeFileSync(join(s.seed, name), text);
+    sh(s.seed, "add", name);
+  }
+  sh(s.seed, "commit", "-q", "--cleanup=verbatim", "-m", message);
+  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
+  sh(s.work, "fetch", "-q", "origin");
+};
+
 /** A commit on the line quotes #12's cherry-pick line and changes another line of its file. */
-void test("a quoted cherry-pick line has no effect: the fix is picked and both edits kept", async (t) => {
+void test("a commit on the line quoting the cherry-pick line does not skip the pull request; both edits are kept", async (t) => {
   const s = setup(t);
   lineWithMessage(
     s,
@@ -425,20 +441,12 @@ void test("a failed Release dispatch still posts the conflict comment, and the e
   assert.deepEqual(s.line(), ["fix: one (#11)"]);
 });
 
-void test("a cherry-pick marker quoted in a commit's body is not a pick", async (t) => {
+void test("a cherry-pick line inside another commit's body does not skip the pull request", async (t) => {
   const s = setup(t);
-  sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
-  writeFileSync(join(s.seed, "notes.md"), "notes\n");
-  sh(s.seed, "add", "notes.md");
-  sh(
-    s.seed,
-    "commit",
-    "-q",
-    "-m",
+  lineWithMessage(
+    s,
     `docs: how picks are marked\n\nA pick says\n(cherry picked from commit ${s.shas[13]})\nat its end.\n\nSigned-off-by: t <t@example.invalid>`,
   );
-  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
-  sh(s.work, "fetch", "-q", "origin");
 
   const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
   assert.deepEqual(result.picked, [13]);
@@ -460,32 +468,4 @@ void test("hotfix stops when a published release's tag is not vX.Y.Z", async (t)
     /published release 2 is tagged "0\.3\.1", not vX\.Y\.Z, so the latest release cannot be told/,
   );
   assert.ok(!calls.some((c) => c[0] === "workflow"));
-});
-
-/** Commits `message` (raw bytes allowed) on a line from v0.3.0 and pushes it as release/v0.3. */
-const lineWithMessage = (
-  s: ReturnType<typeof setup>,
-  message: string | Buffer,
-  files: Record<string, string> = { "notes.md": "notes\n" },
-): void => {
-  sh(s.seed, "checkout", "-q", "-b", "line", "v0.3.0");
-  for (const [name, text] of Object.entries(files)) {
-    writeFileSync(join(s.seed, name), text);
-    sh(s.seed, "add", name);
-  }
-  const file = join(s.seed, "..", "message.txt");
-  writeFileSync(file, message);
-  sh(s.seed, "-c", "i18n.commitEncoding=UTF-8", "commit", "-q", "--cleanup=verbatim", "-F", file);
-  sh(s.seed, "push", "-q", "origin", "line:release/v0.3");
-  sh(s.work, "fetch", "-q", "origin");
-};
-
-void test("a docs-only commit with a well-formed marker for the pull request is not a pick", async (t) => {
-  const s = setup(t);
-  lineWithMessage(
-    s,
-    `docs: list the picks\n\nNotes on #13.\n\n(cherry picked from commit ${s.shas[13]})\n`,
-  );
-  const result = await hotfix({ gh: fakeGh(s.routes).gh, git: s.git, repo: REPO, numbers: [13] });
-  assert.deepEqual(result.picked, [13]);
 });

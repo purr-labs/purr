@@ -68,7 +68,7 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
 1. **Allow release-please to open its pull request:** organisation **Settings → Actions → General → Workflow permissions**, tick **Allow GitHub Actions to create and approve pull requests** (and the same box in the repository's **Settings → Actions → General** if it is set per repository). Without it release-please cannot open the release pull request.
 2. **Create the `release` environment:** repository **Settings → Environments → New environment** named `release`. Under **Deployment branches and tags** choose **Selected branches and tags** and add two branch rules: `main`, and `release/v*` (the release lines hotfixes are released from; see "Hotfix"). Only a run on a matching branch can read its secrets.
 
-   Anyone who can push to a branch matching `release/v*` can run a workflow there that reads these secrets, the production updater key included, exactly as with `main`. That is everyone with write access, also with the rulesets in step 5 (the Hotfix workflow must be able to create and push release lines). Workflows from forks get no token that can write (see step 5). The hard boundary for these secrets is a required reviewer on this environment (step 5).
+   Anyone who can push to a matching branch can run a workflow there that reads these secrets, the production updater key included; step 5 says who that is and how to require an approval.
 
 3. **Add every release secret to the `release` environment** (not as repository secrets, so no other workflow or branch can read them):
 
@@ -103,11 +103,10 @@ Back up `~/.purr-keys/` somewhere safe; losing the updater key strands installed
 
    What this leaves: a release line can be deleted or rewritten only by an
    admin. Only a repository admin using the bypass can move or delete an
-   existing `v*` tag. But anyone with write access can
-   push to a release line (and can create a release line or a new tag), just
-   as they can push to `main` directly when no pull request rule applies. A
-   push to a release line runs the Release workflow there, and a release from
-   it uses the `release` environment.
+   existing `v*` tag. But anyone with write access can push to a release line
+   (and can create a release line or a new tag), just as they can push to
+   `main` directly when no pull request rule applies, and so run a workflow
+   that reads the `release` environment's secrets (step 2).
 
    Forks: every workflow here is written by people with write access, and
    forks get no token that can write. While the repository is private, that
@@ -142,8 +141,8 @@ Releasing is merging a pull request; it can be done from the GitHub mobile app.
    `release-please-config.json`), whether it holds `fix:`, `perf:` or
    `feat:` commits; patch versions are made only by hotfixes, so `main` never
    proposes a version a hotfix already released (see "Hotfix"). A major
-   version needs a `Release-As:` line (below). `revert:` commits get a **Reverts**
-   section. Other types (`chore:`, `test:`, `docs:`, `ci:` …) neither bump the
+   version needs a `Release-As:` line (below). `revert:` commits get a
+   **Reverts** section. Other types (`chore:`, `test:`, `docs:`, `ci:` …) neither bump the
    version nor appear in the changelog, except that a breaking change is always
    listed, under **⚠ BREAKING CHANGES**, whatever its type. The workflow then
    runs **CI** and **Licenses** on the release branch itself, so they run
@@ -360,7 +359,7 @@ Details:
 - **Running again.** A pull request is skipped only when its commit is
   already in the line's history ("already on the line"), or when git finds
   its cherry-pick empty ("already present: applying it changes nothing").
-  Commit messages are never read for this. Running again with the same list
+  Running again with the same list
   is not safe: a fix that is already on the line can apply again if a later
   pick changed the same lines, bringing its change back. So a retry lists
   only the pull requests still outstanding: the previous run's summary (and
@@ -400,15 +399,16 @@ Details:
 - **A fix that conflicts.** If a fix does not apply to the release line, the
   run stops: the release line is pushed (made from the tag if it is new) with
   the fixes before it, that fix and later ones are not picked, and then its
-  pull request gets a comment naming the conflicting files. Open a pull request with **base `release/vX.Y`** that
-  makes the same fix for that branch, with a conventional title (`fix: …`).
+  pull request gets a comment naming the conflicting files. Open a pull
+  request with **base `release/vX.Y`** that makes the same fix for that
+  branch, with a conventional title (`fix: …`).
   Merging it adds it to the patch release pull request. Then run Hotfix again
   with only the fixes after it (the comment's "still to run" list, without
   the one you adapted).
 - **Only the latest line.** A hotfix always patches the latest published
   release: the newest version that is neither a draft nor a prerelease (the
-  same rule resolve uses). Once `main` has released 0.4.0 there is no 0.3.x: the Hotfix
-  workflow uses `release/v0.4`. A patch release pull request left open on an
+  same rule resolve uses). Once `main` has released 0.4.0 there is no 0.3.x:
+  the Hotfix workflow uses `release/v0.4`. A patch release pull request left open on an
   older line still opens, but merging it releases nothing: resolve refuses a
   version that is not newer than the latest published release, and R2 never
   replaces `latest.json` with an older version. Delete that draft release and
@@ -425,16 +425,15 @@ Details:
   release lines. A major version is set with a `Release-As:` line. If a
   collision happened anyway, resolve stops it: the version is not newer than
   the published 0.3.1, and the `v0.3.1` tag points at the release line's
-  commit, not at `main`'s merge commit.
-- **`main` afterwards.** `main` keeps its own release pull request. After
-  hotfix 0.3.1, a `main` with only fixes proposes 0.4.0, never 0.3.1 again,
-  and its changelog lists every change since 0.3.0, the hotfixed fix
-  included, since 0.4.0 contains it too. The 0.3.1 section lives in
-  `CHANGELOG.md` on `release/v0.3` and in the GitHub Release, not on `main`.
+  commit, not at `main`'s merge commit. The 0.4.0 changelog lists every
+  change since 0.3.0, the hotfixed fix included, since 0.4.0 contains it too;
+  the 0.3.1 section lives in `CHANGELOG.md` on `release/v0.3` and in the
+  GitHub Release, not on `main`.
 - **What the Hotfix workflow can do.** It holds no secrets and no
   environment: it pushes the release line, comments on a pull request that
   conflicts and starts the Release workflow. Publishing from a release line
-  uses the `release` environment, which allows `release/v*` ("GitHub settings for the release workflow", step 2); a required reviewer there is the hard boundary (step 5).
+  uses the `release` environment ("GitHub settings for the release workflow",
+  steps 2 and 5).
 
 ## What R2 holds
 

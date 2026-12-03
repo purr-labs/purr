@@ -10,32 +10,29 @@
 // request's squash commit is cherry-picked onto it (`-x`) in main's order. A
 // pull request is skipped only when its commit is already in the line's
 // history, or when git finds its cherry-pick empty (applying it changes
-// nothing); commit messages are never read for this. Every skip names its
-// reason in the run's output and summary. A fix backported by hand with
-// changes is left out of the run; listed anyway, it may conflict. A retry
-// lists only the pull requests still to run, which a conflict names.
+// nothing); every skip names its reason in the run's output and summary.
 // A conflict stops the run: the line is pushed with what was picked before it,
 // nothing from that pull request or later ones, and then the pull request gets
-// a comment naming the conflict and the manual path. release-please then
-// keeps the branch's patch release pull request up to date; merging it
-// releases through the Release workflow like any release.
+// a comment naming the conflict, the pull requests still to run and the manual
+// path. release-please then keeps the branch's patch release pull request up
+// to date; merging it releases through the Release workflow like any release.
 
-import { execFile } from "node:child_process";
 import { appendFile } from "node:fs/promises";
-import { promisify } from "node:util";
 
-import { publishedVersions, type Gh } from "./releaseGitHub.ts";
+import {
+  getJson,
+  isRecord,
+  publishedVersions,
+  releaseLine,
+  requireOnBranch,
+  SHA_RE,
+  type Gh,
+} from "./releaseGitHub.ts";
+import { runCommand } from "./runCommand.ts";
 
 export type Git = (args: readonly string[]) => Promise<string>;
 
-const SHA_RE = /^[0-9a-f]{40}$/;
 const MAX_PRS = 20;
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-const getJson = async (gh: Gh, path: string): Promise<unknown> =>
-  JSON.parse(await gh(["api", path])) as unknown;
 
 /** The pull request numbers in `input` ("12 15", "12,15"), or throws. */
 export const parsePrNumbers = (input: string): number[] => {
@@ -99,11 +96,7 @@ export const loadPrs = async (
         `#${number} was rebase-merged as several commits, not squash-merged; pick it by hand (docs/releasing.md)`,
       );
     }
-    const compare = await getJson(gh, `repos/${repo}/compare/${sha}...main`);
-    const status = isRecord(compare) ? compare.status : undefined;
-    if (status !== "ahead" && status !== "identical") {
-      throw new Error(`#${number}'s commit ${sha} is not on main (${String(status)})`);
-    }
+    await requireOnBranch(gh, repo, `#${number}'s commit`, sha, "main");
     prs.push({ number, sha });
   }
   return prs;
@@ -119,8 +112,7 @@ export const latestLine = async (
 ): Promise<{ tag: string; branch: string }> => {
   const [latest] = await publishedVersions(gh, repo);
   if (latest === undefined) throw new Error("there is no published release to hotfix");
-  const [major, minor] = latest.split(".");
-  return { tag: `v${latest}`, branch: `release/v${major}.${minor}` };
+  return { tag: `v${latest}`, branch: releaseLine(latest) };
 };
 
 /** `prs` in the order their commits are on main (oldest first). */
@@ -153,9 +145,9 @@ const succeeds = async (git: Git, args: readonly string[]): Promise<boolean> => 
   }
 };
 
-/** Whether `sha` is already in the line's (HEAD's) history. */
-const onLine = (git: Git, sha: string): Promise<boolean> =>
-  succeeds(git, ["merge-base", "--is-ancestor", sha, "HEAD"]);
+/** Whether commit `ancestor` is in `of`'s history. */
+const isAncestor = (git: Git, ancestor: string, of: string): Promise<boolean> =>
+  succeeds(git, ["merge-base", "--is-ancestor", ancestor, of]);
 
 type Pick = "picked" | "empty" | { conflict: string[]; error: unknown };
 
@@ -245,10 +237,7 @@ export const hotfix = async (input: {
 
   const remote = `refs/remotes/origin/${branch}`;
   const exists = (await git(["for-each-ref", "--format=%(refname)", remote])).trim() === remote;
-  if (
-    exists &&
-    !(await succeeds(git, ["merge-base", "--is-ancestor", `refs/tags/${tag}`, remote]))
-  ) {
+  if (exists && !(await isAncestor(git, `refs/tags/${tag}`, remote))) {
     throw new Error(
       `${branch} exists but does not contain the latest published release ${tag}; fix the branch by hand (docs/releasing.md)`,
     );
@@ -265,7 +254,7 @@ export const hotfix = async (input: {
   };
   let conflict: { pr: HotfixPr; files: string[]; error: unknown; rest: number[] } | undefined;
   for (const [index, pr] of prs.entries()) {
-    if (await onLine(git, pr.sha)) {
+    if (await isAncestor(git, pr.sha, "HEAD")) {
       skip(pr.number, "already on the line (its commit is in the line's history)");
       continue;
     }
@@ -345,22 +334,6 @@ export const requireHotfixWorkflow = (env: NodeJS.ProcessEnv): string => {
   return repo;
 };
 
-const execFileAsync = promisify(execFile);
-
-const run =
-  (command: string): ((args: readonly string[]) => Promise<string>) =>
-  async (args) => {
-    try {
-      return (await execFileAsync(command, [...args], { maxBuffer: 64 * 1024 * 1024 })).stdout;
-    } catch (err: unknown) {
-      const stderr =
-        typeof err === "object" && err !== null && "stderr" in err ? String(err.stderr) : "";
-      throw new Error(`${command} ${args.slice(0, 2).join(" ")} failed: ${stderr.trim()}`, {
-        cause: err,
-      });
-    }
-  };
-
 if (import.meta.main) {
   const repo = requireHotfixWorkflow(process.env);
   // Everything the run did, skips with their reasons included, goes to the
@@ -372,8 +345,8 @@ if (import.meta.main) {
   };
   try {
     const result = await hotfix({
-      gh: run("gh"),
-      git: run("git"),
+      gh: runCommand("gh"),
+      git: runCommand("git"),
       repo,
       numbers: parsePrNumbers(process.env.PRS ?? ""),
       runUrl: process.env.RUN_URL ?? "",
