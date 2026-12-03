@@ -20,8 +20,8 @@ body:
     id: version
     attributes:
       label: purr version
-      description: Shown in About purr.
-      placeholder: "0.2.1"
+      description: In the app, About purr (the purr menu on macOS, Help elsewhere) or the bottom of Settings; in a terminal, `purr --version`.
+      placeholder: "1.2.3"
     validations:
       required: true
   - type: dropdown
