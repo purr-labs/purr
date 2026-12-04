@@ -1598,7 +1598,7 @@ export const createAccount = (deps: {
   async function runInitialLoad(): Promise<void> {
     if (serve === "active") {
       // Once per process, before the first credential read: move an older purr's per-identity
-      // keychain items into the vault. A failure leaves the names pending; boot continues.
+      // keychain items into the vault. A failure latches the keychain state; Try again re-runs it.
       try {
         await secretStore.migrateLegacy?.(() =>
           legacyCredentialNames(profile.host, settingsStore.get()),

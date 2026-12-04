@@ -35,20 +35,16 @@ import {
 } from "../src/account/appCredential.ts";
 import { hostProfile } from "../src/account/hostProfile.ts";
 import {
-  CLEANUP_FILE,
   VAULT_FILE,
   decodeVault,
   emptyVault,
   encodeVault,
   generateKeyId,
   generateVaultKey,
-  hasCleanupMarker,
-  hashValue,
   parseVaultKey,
   publishVaultFile,
   vaultKeyItem,
   vaultKeyScope,
-  writeCleanupMarker,
   type VaultPayload,
 } from "../src/account/vault.ts";
 
@@ -62,15 +58,11 @@ const keyOf = (): Buffer => {
 
 const samplePayload = (): VaultPayload => ({
   entries: { "github.com:U_1": "cred-1", "github.com:U_2": "cred-2" },
-  legacy: {
-    "github.com:U_1": { state: "moved", hash: hashValue("cred-1") },
-    "github.com:U_7": { state: "superseded" },
-    "github.com:U_8": { state: "retained" },
-    "github.com:U_9": { state: "done" },
-  },
+  migrated: ["github.com:U_1", "github.com:U_7"],
+  owed: ["github.com:U_1"],
 });
 
-type Envelope = { v: number; iv: string; tag: string; ct: string };
+type Envelope = { v: number; kid: string; cleanup: boolean; iv: string; tag: string; ct: string };
 const envelopeOf = (raw: string): Envelope => {
   const parsed: unknown = JSON.parse(raw);
   assert.ok(
@@ -78,6 +70,10 @@ const envelopeOf = (raw: string): Envelope => {
       parsed !== null &&
       "v" in parsed &&
       typeof parsed.v === "number" &&
+      "kid" in parsed &&
+      typeof parsed.kid === "string" &&
+      "cleanup" in parsed &&
+      typeof parsed.cleanup === "boolean" &&
       "iv" in parsed &&
       typeof parsed.iv === "string" &&
       "tag" in parsed &&
@@ -85,7 +81,14 @@ const envelopeOf = (raw: string): Envelope => {
       "ct" in parsed &&
       typeof parsed.ct === "string",
   );
-  return { v: parsed.v, iv: parsed.iv, tag: parsed.tag, ct: parsed.ct };
+  return {
+    v: parsed.v,
+    kid: parsed.kid,
+    cleanup: parsed.cleanup,
+    iv: parsed.iv,
+    tag: parsed.tag,
+    ct: parsed.ct,
+  };
 };
 
 void test("vault: a payload round-trips through encode and decode", () => {
@@ -95,7 +98,7 @@ void test("vault: a payload round-trips through encode and decode", () => {
   assert.deepEqual(decoded, { kind: "ok", payload });
   assert.deepEqual(decodeVault(key, encodeVault(key, KID, emptyVault())), {
     kind: "ok",
-    payload: { entries: {}, legacy: {} },
+    payload: { entries: {}, migrated: [], owed: [] },
   });
 });
 
@@ -120,7 +123,7 @@ void test("vault: a flipped ciphertext byte is unreadable", () => {
 
 void test("vault: the version is bound by the AAD", () => {
   const key = keyOf();
-  const env = envelopeOf(encodeVault(key, KID, samplePayload(), 2));
+  const env = envelopeOf(encodeVault(key, KID, samplePayload(), false, 2));
   assert.equal(env.v, 2);
   const relabelled = JSON.stringify({ ...env, v: 1 });
   assert.deepEqual(decodeVault(key, relabelled), { kind: "unreadable" });
@@ -132,7 +135,22 @@ void test("vault: an unknown version is reported as newer before any key is used
   const v2 = JSON.stringify({ ...envelopeOf(v1), v: 2 });
   assert.deepEqual(decodeVault(null, v2), { kind: "newer" });
   assert.deepEqual(decodeVault(key, v2), { kind: "newer" });
-  assert.deepEqual(decodeVault(null, v1), { kind: "needs-key", keyId: KID });
+  assert.deepEqual(decodeVault(null, v1), { kind: "needs-key", keyId: KID, cleanup: false });
+});
+
+void test("vault: the cleanup flag is readable without the key and bound by the AAD", () => {
+  const key = keyOf();
+  const flagged = encodeVault(key, KID, samplePayload(), true);
+  assert.deepEqual(decodeVault(null, flagged), { kind: "needs-key", keyId: KID, cleanup: true });
+  assert.equal(decodeVault(key, flagged).kind, "ok");
+  const env = envelopeOf(flagged);
+  assert.deepEqual(decodeVault(key, JSON.stringify({ ...env, cleanup: false })), {
+    kind: "unreadable",
+  });
+  for (const cleanup of [undefined, 1, "true", null]) {
+    const bad = JSON.stringify({ ...env, cleanup });
+    assert.deepEqual(decodeVault(null, bad), { kind: "unreadable" }, String(cleanup));
+  }
 });
 
 void test("vault: the key id is bound by the AAD and must be well-formed", () => {
@@ -189,11 +207,12 @@ void test("vault: wrong IV or tag lengths and non-canonical base64 are rejected 
 void test("vault: a payload of the wrong shape is unreadable", () => {
   const key = keyOf();
   const shapes: unknown[] = [
-    { entries: { a: 1 }, legacy: {} },
-    { entries: {}, legacy: { a: { state: "gone" } } },
-    { entries: {}, legacy: { a: { state: "moved" } } },
-    { entries: {}, legacy: { a: "done" } },
-    { entries: [], legacy: {} },
+    { entries: { a: 1 }, migrated: [], owed: [] },
+    { entries: {}, migrated: [1], owed: [] },
+    { entries: {}, migrated: [], owed: "a" },
+    { entries: {}, migrated: {}, owed: [] },
+    { entries: [], migrated: [], owed: [] },
+    { entries: {}, migrated: [] },
     { entries: {} },
     null,
   ];
@@ -320,24 +339,6 @@ void test("vault: publishVaultFile removes its temp file when rename fails", (t)
   );
   assert.equal(readFileSync(path, "utf8"), "before");
   assert.deepEqual(readdirSync(tmp), [VAULT_FILE]);
-});
-
-void test("vault: the cleanup marker is written with the owed names and removed when none are owed", (t) => {
-  const tmp = tmpDir(t, "purr-vault-marker-");
-  const dir = join(tmp, "state");
-  mkdirSync(dir);
-  assert.equal(hasCleanupMarker(dir), false);
-  writeCleanupMarker(dir, ["github.com:U_7", "github.com:U_1"]);
-  assert.equal(hasCleanupMarker(dir), true);
-  const path = join(dir, CLEANUP_FILE);
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {
-    owed: ["github.com:U_1", "github.com:U_7"],
-  });
-  assert.equal(statSync(path).mode & 0o777, 0o600);
-  writeCleanupMarker(dir, []);
-  assert.equal(hasCleanupMarker(dir), false);
-  writeCleanupMarker(dir, []);
-  assert.equal(hasCleanupMarker(dir), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -708,7 +709,6 @@ void test("vault store: the fencing check runs in the same synchronous block as 
     },
   });
   await store.exclusive(() => store.set("github.com:U_1", "one"));
-  // The legacy state and cleanup marker are unchanged by a second write of the same name.
   recording = true;
   await store.exclusive(() => store.set("github.com:U_1", "two"));
   assert.deepEqual(events.slice(0, 4), ["stillHeld", "write", "fsync", "rename"]);
@@ -854,22 +854,41 @@ void test("vault store: a key the keychain did not keep is never used", async (t
   assert.equal(r.data.size, 0, "no key item is left behind");
 });
 
-void test("vault store: set and delete mark superseded; delete of an absent entry still records it and lists it in the cleanup marker", async (t) => {
+void test("vault store: set records a name as migrated; deleting a never-examined name deletes its legacy item", async (t) => {
   const r = vaultRoot(t);
-  const store = r.store(r.fake());
+  r.data.set("purr:github.com:U_7", "old-7");
+  const fake = r.fake();
+  const store = r.store(fake);
   await store.exclusive(async () => {
     await store.set("github.com:U_1", "one");
     await store.delete("github.com:U_7");
   });
-  const payload = r.payload();
-  assert.deepEqual(payload.entries, { "github.com:U_1": "one" });
-  assert.deepEqual(payload.legacy, {
-    "github.com:U_1": { state: "superseded" },
-    "github.com:U_7": { state: "superseded" },
+  assert.equal(r.data.has("purr:github.com:U_7"), false, "the legacy item is deleted");
+  assert.deepEqual(r.payload(), {
+    entries: { "github.com:U_1": "one" },
+    migrated: ["github.com:U_1", "github.com:U_7"],
+    owed: [],
   });
-  assert.deepEqual(JSON.parse(readFileSync(join(r.root, CLEANUP_FILE), "utf8")), {
-    owed: ["github.com:U_1", "github.com:U_7"],
-  });
+  // A name this build wrote is known not to have a legacy item: removing it calls nothing.
+  const before = keychainCalls(fake).length;
+  await store.exclusive(() => store.delete("github.com:U_1"));
+  assert.equal(keychainCalls(fake).length, before);
+});
+
+void test("vault store: a legacy delete that fails on removal stays owed and is retried at the next launch", async (t) => {
+  const r = vaultRoot(t);
+  r.data.set("purr:github.com:U_7", "old-7");
+  const fake = r.fake();
+  fake.failFor.set("github.com:U_7", new Error("User canceled the operation."));
+  const store = r.store(fake);
+  await store.exclusive(() => store.delete("github.com:U_7"));
+  assert.deepEqual(r.payload().owed, ["github.com:U_7"]);
+  assert.equal(r.data.get("purr:github.com:U_7"), "old-7");
+
+  // Next launch, no candidates: the vault's clear flag says a delete is owed.
+  await r.store(r.fake()).migrateLegacy(() => []);
+  assert.equal(r.data.has("purr:github.com:U_7"), false);
+  assert.deepEqual(r.payload().owed, []);
 });
 
 // Failure modes (§9.2 to §9.4)
@@ -954,7 +973,11 @@ void test("vault store: a key rotated by another process is used after one fresh
   r.data.set(`purr:${vaultKeyItem(r.keyName, freshId)}`, fresh);
   writeFileSync(
     r.vaultPath,
-    encodeVault(freshKey, freshId, { entries: { "github.com:U_1": "rotated" }, legacy: {} }),
+    encodeVault(freshKey, freshId, {
+      entries: { "github.com:U_1": "rotated" },
+      migrated: [],
+      owed: [],
+    }),
   );
   assert.equal(await store.get("github.com:U_1"), "rotated");
   assert.equal(keyReads(fake, r.keyName), 2);
