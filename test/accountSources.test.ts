@@ -29,6 +29,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
   createFakeBunSecrets as createSharedFakeBunSecrets,
   keychainCalls,
+  POSIX_STORAGE,
   vaultKeyItemOf,
 } from "./helpers/fakeBunSecrets.ts";
 import { VAULT_FILE } from "../src/account/vault.ts";
@@ -949,6 +950,7 @@ void test("persisted mode {source: 'token'} does not fall back to gh after TTL: 
     fallbackPath,
     keychainLockPath: join(tmp, "credentials.lock"),
     isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
   });
 
   let currentTime = 1_000;

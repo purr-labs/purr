@@ -14,7 +14,7 @@ import { createSecretStore, SecretStoreError } from "../src/account/secrets.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, githubFor } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { rekeyVault } from "./helpers/fakeBunSecrets.ts";
+import { POSIX_STORAGE, rekeyVault } from "./helpers/fakeBunSecrets.ts";
 import {
   createFakeTimerController,
   createInMemoryFingerprintStore,
@@ -42,6 +42,7 @@ const readThroughStore = async (
     fallbackPath: join(dir, "credentials.json"),
     keychainLockPath: join(dir, "credentials.lock"),
     isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
   }).get(name);
 
 void test("boot read refused for source 'app' does not retry until manual retry", async (t) => {
@@ -428,6 +429,7 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
     fallbackPath: join(tmp, "credentials.json"),
     keychainLockPath: join(tmp, "credentials.lock"),
     isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
   });
 
   const account = createAccount({
@@ -580,6 +582,7 @@ const unsavedUnderLatch = async (t: TestContext, respond: (rotation: number) => 
     fallbackPath: join(tmp, "credentials.json"),
     keychainLockPath: join(tmp, "credentials.lock"),
     isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
   });
   const sentRefreshTokens: string[] = [];
   let rotation = 1;

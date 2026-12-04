@@ -18,7 +18,13 @@ import { createInMemorySettingsStore, type StoredIdentity } from "../src/account
 import { createSecretStore } from "../src/account/secrets.ts";
 import { VAULT_FILE, decodeVault, parseVaultKey } from "../src/account/vault.ts";
 import { createInMemoryFingerprintStore } from "./helpers/accountFakes.ts";
-import { createFakeBunSecrets, keychainCalls, vaultKeyItemOf } from "./helpers/fakeBunSecrets.ts";
+import {
+  createFakeBunSecrets,
+  keychainCalls,
+  POSIX_STORAGE,
+  vaultKeyItemOf,
+} from "./helpers/fakeBunSecrets.ts";
+import type { VaultStoreIo } from "../src/account/vaultStore.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const NOW = 1_000_000;
@@ -31,7 +37,7 @@ const appIdentity = (login: string): StoredIdentity => ({
   color: "teal",
 });
 
-const oldInstall = (t: TestContext) => {
+const oldInstall = (t: TestContext, io: VaultStoreIo = POSIX_STORAGE) => {
   const dir = tmpDir(t, "purr-prompt-count-");
   const data = new Map<string, string>();
   data.set(
@@ -85,6 +91,7 @@ const oldInstall = (t: TestContext) => {
         fallbackPath: join(dir, "github.com", "credentials.json"),
         keychainLockPath: join(dir, "credentials.lock"),
         isServiceUnavailable: () => false,
+        io,
       }),
       clientId: "client_purr",
       platform: "darwin",
@@ -119,8 +126,8 @@ const oldInstall = (t: TestContext) => {
 };
 
 /** Process 1 migrates; process 2 boots on the migrated install. */
-const steadyState = async (t: TestContext) => {
-  const install = oldInstall(t);
+const steadyState = async (t: TestContext, io?: VaultStoreIo) => {
+  const install = oldInstall(t, io);
   const first = await install.boot();
   assert.equal(first.account.state().kind, "signed-in");
   const second = await install.boot();
@@ -137,7 +144,8 @@ void test("after migration, boot makes exactly one keychain call", async (t) => 
 });
 
 void test("Use on an expired app identity makes zero keychain calls", async (t) => {
-  const { account, fake, refreshes, vaultEntry } = await steadyState(t);
+  // The host's own storage semantics: the zero-call claim holds on every platform.
+  const { account, fake, refreshes, vaultEntry } = await steadyState(t, {});
   const afterBoot = keychainCalls(fake);
 
   const principal = await account.activateIdentity("U_2");

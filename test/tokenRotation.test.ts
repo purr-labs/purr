@@ -29,7 +29,7 @@ import { GitHubNetworkError, isUnauthorized } from "../src/githubErrors.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, githubFor } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { rekeyVault } from "./helpers/fakeBunSecrets.ts";
+import { POSIX_STORAGE, rekeyVault } from "./helpers/fakeBunSecrets.ts";
 import {
   createFakeTimerController,
   createInMemoryFingerprintStore,
@@ -3189,6 +3189,7 @@ void test("early background refresh with a refused store does not sign out while
     fallbackPath: join(tmp, "credentials.json"),
     keychainLockPath: join(tmp, "credentials.lock"),
     isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
   });
 
   const account = createAccount({

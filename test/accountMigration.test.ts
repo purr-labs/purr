@@ -24,9 +24,11 @@ import { VAULT_FILE, decodeVault, parseVaultKey, vaultKeyScope } from "../src/ac
 import {
   createFakeBunSecrets,
   keychainCalls,
+  POSIX_STORAGE,
   vaultKeyItemOf,
   type FakeBunSecrets,
 } from "./helpers/fakeBunSecrets.ts";
+import type { VaultStoreIo } from "../src/account/vaultStore.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createConnectivity } from "../src/connectivity.ts";
 import { createGitHub } from "../src/github.ts";
@@ -590,12 +592,17 @@ const vaultHarness = (t: TestContext) => {
   const data = new Map<string, string>();
   const vaultPath = join(dir, VAULT_FILE);
   const keyName = vaultKeyScope(vaultPath);
-  const storeOn = (secrets: FakeBunSecrets, host = "github.com"): SecretStore =>
+  const storeOn = (
+    secrets: FakeBunSecrets,
+    host = "github.com",
+    io: VaultStoreIo = POSIX_STORAGE,
+  ): SecretStore =>
     createSecretStore({
       secrets,
       fallbackPath: join(dir, host, "credentials.json"),
       keychainLockPath: join(dir, "credentials.lock"),
       isServiceUnavailable: defaultIsServiceUnavailable,
+      io,
     });
   const viewers = new Map<string, Viewer>();
   const account = (opts: {
@@ -803,7 +810,14 @@ void test("useGh on a gh-only host beside another host's vault makes no keychain
   const h = vaultHarness(t);
   await h.seedOtherHost();
   h.viewers.set("tok_octo", viewerOf("octocat"));
-  const { account, fake } = h.account({ settings: { mode: "auto" }, gh: "tok_octo" });
+  // The host's own storage semantics: the zero-call claim holds on every platform.
+  const fake = createFakeBunSecrets({ data: h.data });
+  const { account } = h.account({
+    settings: { mode: "auto" },
+    gh: "tok_octo",
+    fake,
+    secrets: h.storeOn(fake, "github.com", {}),
+  });
   await account.ready;
   await account.useGh(null);
   const state = account.state();

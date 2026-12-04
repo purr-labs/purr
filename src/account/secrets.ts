@@ -26,7 +26,11 @@ import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { SecretStoreError, type BunSecrets, type SecretStore } from "./secretStoreTypes.ts";
 import { VAULT_FILE } from "./vault.ts";
-import { createVaultStore, SecretServiceUnavailableError } from "./vaultStore.ts";
+import {
+  createVaultStore,
+  SecretServiceUnavailableError,
+  type VaultStoreIo,
+} from "./vaultStore.ts";
 
 export { SecretStoreError, type BunSecrets, type SecretStore } from "./secretStoreTypes.ts";
 
@@ -111,6 +115,8 @@ export const createSecretStore = (deps: {
   fallbackPath: string;
   keychainLockPath: string;
   isServiceUnavailable: (e: unknown) => boolean;
+  /** Test seam: the vault's storage semantics (e.g. `platform`); production uses the host's. */
+  io?: VaultStoreIo;
 }): SecretStore => {
   const vaultPath = join(dirname(deps.keychainLockPath), VAULT_FILE);
   const vault = createVaultStore({
@@ -119,6 +125,7 @@ export const createSecretStore = (deps: {
     lockPath: deps.keychainLockPath,
     fallbackPath: deps.fallbackPath,
     isServiceUnavailable: deps.isServiceUnavailable,
+    io: deps.io,
   });
   let kind: "keychain" | "file" = vault.backing() === "file" ? "file" : "keychain";
   /** Re-applies the backing rule from the files on disk; `kind` follows it. */

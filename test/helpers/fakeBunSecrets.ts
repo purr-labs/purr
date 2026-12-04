@@ -108,3 +108,10 @@ export const vaultKeyItemOf = (vaultPath: string): string => {
   assert.equal(pre.kind, "needs-key");
   return pre.kind === "needs-key" ? vaultKeyItem(vaultKeyScope(vaultPath), pre.keyId) : "";
 };
+
+/**
+ * POSIX storage semantics for an integration fixture: migrated legacy items are deleted.
+ * Windows keeps them (`retained`), so a fixture asserting their deletion pins this, and the
+ * suite means the same on every host.
+ */
+export const POSIX_STORAGE = { platform: "linux" } as const;
