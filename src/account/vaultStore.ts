@@ -48,7 +48,6 @@ import {
   parseVaultKey,
   publishVaultFile,
   readVaultFile,
-  syncVaultDirectory,
   generateKeyId,
   vaultKeyItem,
   vaultKeyScope,
@@ -100,8 +99,6 @@ const fileAccess = <T>(op: Op, fn: () => T): T => {
     throw inaccessibleError(op);
   }
 };
-const notDurableError = (op: Op): SecretStoreError =>
-  new SecretStoreError(`Secret store ${op} failed: saved sign-ins could not be made durable`);
 const notMigratedError = (): SecretStoreError =>
   new SecretStoreError("Secret store read failed: saved sign-ins could not be moved to the vault");
 const keyNotKeptError = (): SecretStoreError =>
@@ -526,18 +523,6 @@ export const createVaultStore = (deps: {
     await settleOwed(verified ? owed : owed.filter((name) => !held.includes(name)));
   }
 
-  /**
-   * On POSIX a publish whose directory fsync failed may not survive power loss: the caller's
-   * write fails (unlatched), so `refreshPair` keeps the pair unsaved and its retry publishes,
-   * and syncs the directory, again. Windows cannot sync a directory at all (§8.3).
-   */
-  /** The last publish may not survive power loss (its directory fsync failed). */
-  let unsynced = false;
-  const requireDurable = (op: Op, durable: boolean): void => {
-    unsynced = !durable && !windows;
-    if (unsynced) throw notDurableError(op);
-  };
-
   /** The shared run: the one in progress, or a new one. */
   const migration = (): Promise<void> =>
     (flight ??= runMigration().finally(() => {
@@ -572,23 +557,20 @@ export const createVaultStore = (deps: {
         // in its transaction (a second run finds the names recorded and does nothing).
         await (inTransaction() ? runMigration() : migration());
       }
-      // A value published without a durable directory is not answered as saved: sync it
-      // first, or fail (unlatched) so `refreshPair`'s retry writes it again.
-      if (unsynced) {
-        if (!syncVaultDirectory(vaultPath, io)) throw notDurableError("read");
-        unsynced = false;
-      }
       const text = vaultText("read");
       if (text === null) return null;
       return (await keyForVault("read", text)).payload.entries[name] ?? null;
     },
+    /**
+     * A failed directory fsync does not fail a write: the file itself was fsynced and renamed.
+     * Durability is required only where it gates a legacy delete (the migration).
+     */
     async set(name: string, value: string): Promise<void> {
       requireTransaction();
-      const { durable } = await commit("write", (vault) => {
+      await commit("write", (vault) => {
         vault.entries[name] = value;
         if (!vault.migrated.includes(name)) vault.migrated.push(name);
       });
-      requireDurable("write", durable);
     },
     /**
      * Removes the entry; a legacy item that may still exist (never examined, or its delete
@@ -596,13 +578,12 @@ export const createVaultStore = (deps: {
      */
     async delete(name: string): Promise<void> {
       requireTransaction();
-      const { durable, payload } = await commit("delete", (vault) => {
+      const { payload } = await commit("delete", (vault) => {
         delete vault.entries[name];
         if (vault.migrated.includes(name)) return;
         vault.migrated.push(name);
         vault.owed.push(name);
       });
-      requireDurable("delete", durable);
       if (payload.owed.includes(name)) await settleOwed([name]);
     },
     exclusive,

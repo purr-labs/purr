@@ -221,6 +221,7 @@ export const publishVaultFile = (path: string, raw: string, io?: VaultIo): { dur
   const fsync = io?.fsyncSync ?? nodeFsyncSync;
   const write = io?.writeFileSync ?? ((fd: number, data: string) => nodeWriteFileSync(fd, data));
   const rename = io?.renameSync ?? nodeRenameSync;
+  const platform = io?.platform ?? process.platform;
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmpPath = join(dir, `.${basename(path)}.tmp-${randomUUID()}`);
@@ -237,16 +238,7 @@ export const publishVaultFile = (path: string, raw: string, io?: VaultIo): { dur
     rmSync(tmpPath, { force: true });
     throw err;
   }
-  return { durable: syncVaultDirectory(path, io) };
-};
-
-/**
- * Makes the latest rename in the vault's directory durable: on POSIX fsyncs the directory (or
- * the injected operation); false when that fails, and always on Windows, where Node cannot.
- */
-export const syncVaultDirectory = (path: string, io?: VaultIo): boolean => {
-  if ((io?.platform ?? process.platform) === "win32") return false;
-  const fsync = io?.fsyncSync ?? nodeFsyncSync;
+  if (platform === "win32") return { durable: false };
   const syncDirectory =
     io?.syncDirectory ??
     ((d: string) => {
@@ -258,9 +250,9 @@ export const syncVaultDirectory = (path: string, io?: VaultIo): boolean => {
       }
     });
   try {
-    syncDirectory(dirname(path));
-    return true;
+    syncDirectory(dir);
   } catch {
-    return false;
+    return { durable: false };
   }
+  return { durable: true };
 };
