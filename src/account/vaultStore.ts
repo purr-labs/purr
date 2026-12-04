@@ -33,6 +33,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import {
   acquireFileLockHandle,
+  CredentialLockBusyError,
   CredentialLockLostError,
   type AcquireFileLockOptions,
 } from "./credentialLock.ts";
@@ -78,6 +79,28 @@ const unreadableError = (op: Op): SecretStoreError =>
   new SecretStoreError(`Secret store ${op} failed: saved sign-ins could not be read`);
 const newerError = (op: Op): SecretStoreError =>
   new SecretStoreError(`Secret store ${op} failed: saved sign-ins were written by a newer purr`);
+const inaccessibleError = (op: Op): SecretStoreError =>
+  new SecretStoreError(`Secret store ${op} failed: saved sign-ins could not be accessed`);
+
+/**
+ * The store boundary for the vault's files: a storage failure (`EACCES`, `ENOSPC`, `EIO`...)
+ * becomes a fixed `SecretStoreError` with no cause, so callers keep an unsaved credential in
+ * memory and retry, and no path or system message reaches them. Store errors and lock errors
+ * (lost, busy: retried, never latched) pass through unchanged. Never latches: access can return.
+ */
+const fileAccess = <T>(op: Op, fn: () => T): T => {
+  try {
+    return fn();
+  } catch (err: unknown) {
+    if (
+      err instanceof SecretStoreError ||
+      err instanceof CredentialLockLostError ||
+      err instanceof CredentialLockBusyError
+    )
+      throw err;
+    throw inaccessibleError(op);
+  }
+};
 const keyNotKeptError = (): SecretStoreError =>
   new SecretStoreError(
     "Secret store write failed: the keychain did not keep the key for saved sign-ins",
@@ -251,7 +274,7 @@ export const createVaultStore = (deps: {
 
   /** The vault on disk: none, or validated without a key (a newer or malformed file throws). */
   const vaultText = (op: Op): VaultText | null => {
-    const raw = readVaultFile(vaultPath, io);
+    const raw = fileAccess(op, () => readVaultFile(vaultPath, io));
     if (raw === null) return null;
     const pre = decodeVault(null, raw);
     if (pre.kind === "newer") throw newerError(op);
@@ -349,11 +372,12 @@ export const createVaultStore = (deps: {
     const held = io?.stillHeld ? io.stillHeld(check) : check();
     if (!held) throw new CredentialLockLostError();
     const widened = [...new Set([...before, ...after])].toSorted();
-    if (widened.length !== before.length) writeCleanupMarker(vaultDir, widened, io);
-    const { durable } = publishVaultFile(vaultPath, written, io);
-    if (after.join("\n") !== widened.join("\n")) {
-      writeCleanupMarker(vaultDir, after, io);
-    }
+    const { durable } = fileAccess(op, () => {
+      if (widened.length !== before.length) writeCleanupMarker(vaultDir, widened, io);
+      const published = publishVaultFile(vaultPath, written, io);
+      if (after.join("\n") !== widened.join("\n")) writeCleanupMarker(vaultDir, after, io);
+      return published;
+    });
     return { durable, written, payload };
   };
 

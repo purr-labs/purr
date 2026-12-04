@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   fstatSync,
   mkdirSync,
@@ -12,7 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { inspect } from "node:util";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
@@ -691,6 +692,67 @@ void test("vault store: two concurrent refreshes on two processes adopt one rota
   assert.equal(one.current(), "new");
   assert.equal(two.current(), "new");
   assert.match(r.payload().entries[key] ?? "", /"refreshToken":"r1"/);
+});
+
+void test("vault store: an unsaved rotation survives an inaccessible vault and is saved once access returns", async (t) => {
+  // chmod cannot take access away on Windows or from root.
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const r = vaultRoot(t);
+  const key = "github.com:U_1";
+  const initial = { accessToken: "tok_0", refreshToken: "ref_0", expiresAt: 1, clientId: "client" };
+  await r.seed({ [key]: serializeCredential(initial) });
+  const dir = dirname(r.vaultPath);
+  const restore = (): void => {
+    if (existsSync(dir)) chmodSync(dir, 0o700);
+    if (existsSync(r.vaultPath)) chmodSync(r.vaultPath, 0o600);
+  };
+  t.after(restore);
+  let now = 1_000_000;
+  let rotation = 0;
+  // The lock lives outside the vault's directory here, so taking write access away from the
+  // directory fails the vault's publish rather than the lock.
+  const store = createVaultStore({
+    secrets: r.fake(),
+    vaultPath: r.vaultPath,
+    lockPath: join(tmpDir(t, "purr-vault-lock-"), "credentials.lock"),
+    fallbackPath: join(r.root, "github.com", "credentials.json"),
+    isServiceUnavailable: isDbus,
+  });
+  const credential = createAppCredential({
+    key,
+    initial,
+    store,
+    profile: hostProfile("github.com"),
+    now: () => now,
+    clientId: "client",
+    fetch: async () => {
+      rotation++;
+      // GitHub rotates the pair; meanwhile the vault's directory stops taking writes.
+      if (rotation === 1) chmodSync(dir, 0o500);
+      return new Response(
+        JSON.stringify({
+          access_token: `tok_${rotation}`,
+          refresh_token: `ref_${rotation}`,
+          expires_in: 28800,
+        }),
+      );
+    },
+  });
+  await credential.refresh();
+  assert.equal(credential.current(), "tok_1");
+  assert.equal(credential.unsaved(), true, "the save failed; the successor lives in memory");
+
+  // Next expiry with the vault unreadable too: the refresh continues from memory.
+  chmodSync(r.vaultPath, 0o000);
+  now += 28800_000;
+  await credential.refresh();
+  assert.equal(credential.current(), "tok_2");
+  assert.equal(credential.unsaved(), true);
+
+  restore();
+  await credential.retrySave({ force: true });
+  assert.equal(credential.unsaved(), false);
+  assert.match((await r.store(r.fake()).get(key)) ?? "", /"refreshToken":"ref_2"/);
 });
 
 // Writes and creation (§7.4, §9.1)
