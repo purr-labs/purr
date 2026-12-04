@@ -419,6 +419,37 @@ void test("migration: a reader inside the lock during the boot run does not dead
   assert.equal(await store.get(U1), "cred-1");
 });
 
+void test("migration: an obsolete boot run that fails after a reader completed the migration does not latch", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  const fake = r.fake();
+  const get = fake.get.bind(fake);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let paused!: () => void;
+  const bootReading = new Promise<void>((resolve) => (paused = resolve));
+  let legacyReads = 0;
+  fake.get = async (options) => {
+    if (options.name === U1 && ++legacyReads === 1) {
+      // The boot run's read waits, then is refused.
+      paused();
+      await gate;
+      throw DENIED();
+    }
+    return await get(options);
+  };
+  const store = r.store(fake);
+  const boot = store.migrateLegacy(() => [U1]);
+  await bootReading;
+  // A reader holding the lock runs its own migration meanwhile, and it completes.
+  assert.equal(await store.exclusive(() => store.get(U1)), "cred-1");
+  release();
+  await boot.catch(() => undefined);
+  assert.equal(await store.get(U1), "cred-1", "the completed migration is not latched over");
+  await store.exclusive(() => store.set(U2, "cred-2"));
+  assert.equal(await store.get(U2), "cred-2");
+});
+
 // Races with other stores
 
 void test("migration: a removal by another store while the legacy item is read is not undone", async (t) => {

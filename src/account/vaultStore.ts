@@ -530,13 +530,33 @@ export const createVaultStore = (deps: {
     }));
 
   async function runMigration(): Promise<void> {
+    const refusedBefore = refused;
     try {
       await migrate();
       migrationOwed = false;
     } catch (err: unknown) {
+      // Another run (a reader's, inside the lock) may have completed meanwhile: a failure of
+      // this obsolete run is then moot and latches nothing.
+      if (await migrationComplete()) {
+        refused = refusedBefore;
+        migrationOwed = false;
+        return;
+      }
       migrationOwed = true;
       refused = true;
       throw err instanceof SecretStoreError ? err : notMigratedError();
+    }
+  }
+
+  /** The committed vault records every candidate (read with the cached key, if any). */
+  async function migrationComplete(): Promise<boolean> {
+    try {
+      const text = vaultText("read");
+      if (text === null) return false;
+      const { migrated } = (await keyForVault("read", text)).payload;
+      return candidates().every((name) => migrated.includes(name));
+    } catch {
+      return false;
     }
   }
 
