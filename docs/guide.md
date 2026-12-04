@@ -503,6 +503,36 @@ where `gh` keeps its own state, and purr shells out to `gh`. The XDG spec calls
 this bucket the "current state of the application that can be reused on a
 restart", which is exactly what review progress is — so `state`, not `data`.
 
+### Saved sign-ins
+
+Sign-ins made in purr (browser sign-in or a pasted token; `gh` sign-ins stay
+in `gh`) are saved encrypted in one file, `credential-vault.json` in
+`$XDG_STATE_HOME/purr/` (`PURR_STATE_DIR` does not move it). The key that
+opens it is a single entry in the system keychain (macOS Keychain, Windows
+Credential Manager, or the Linux secret service), service `purr`, named
+`vault-key/…`. purr reads that key once per launch, so switching between
+saved identities never asks the keychain again; on macOS, expect at most one
+password prompt per launch, and none after "Always Allow" until purr updates.
+
+- **Upgrading from an earlier purr:** quit every running purr, desktop and
+  CLI, before the first launch of this version. That launch moves each saved
+  sign-in from its old per-identity keychain entry into the vault, then
+  deletes the old entry (on macOS this can ask for your password once per
+  saved identity). If an earlier purr keeps running meanwhile, an identity it
+  refreshes afterwards may ask you to sign in again.
+- **Windows:** the old per-identity entries stay in Credential Manager on
+  purpose (a moved value is never deleted there); purr no longer reads them,
+  and you can remove the `purr` entries named `github.com:…` by hand.
+- **The keychain key was deleted:** purr says the keychain didn't let it open
+  your saved sign-in and offers Try again; nothing is lost while the key may come back (a
+  locked keychain looks the same). If the key is gone for good, quit purr,
+  delete `credential-vault.json`, and sign in again; the next sign-in creates a
+  new key.
+- **No secret service** (for example Linux without a D-Bus session): purr
+  keeps a host's sign-ins in a plain `credentials.json` (mode `0600`) in that
+  host's state directory instead, as before. A host keeps the storage it
+  started with.
+
 ### Durable UI state
 
 The browser UI's own view state lives in `ui/ui-state.json` under that same

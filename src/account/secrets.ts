@@ -16,6 +16,10 @@
 // re-checking that neither file exists, so two stores for one host never split
 // it. `exclusive` takes one lock, `credentials.lock`, for both backings; while
 // the vault backs the host, `set` and `delete` run only inside it.
+//
+// `vaultStore.ts` holds the rest: the transaction rule, the keychain calls
+// that may still run under the lock, the boot migration of older per-identity
+// keychain items, and why Windows retains those items instead of deleting them.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
