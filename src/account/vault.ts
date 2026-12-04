@@ -64,6 +64,11 @@ export interface VaultIo {
   writeFileSync?: (fd: number, data: string) => void;
   renameSync?: (from: string, to: string) => void;
   readFileSync?: (path: string) => string;
+  /**
+   * Makes a rename in `dir` durable (throws when it cannot). Default: open the directory and
+   * fsync it. A fixture injects it to pin the storage semantics instead of the host file system's.
+   */
+  syncDirectory?: (dir: string) => void;
 }
 
 export const emptyVault = (): VaultPayload => ({ entries: {}, legacy: {} });
@@ -245,13 +250,18 @@ export const publishVaultFile = (path: string, raw: string, io?: VaultIo): { dur
     throw err;
   }
   if (platform === "win32") return { durable: false };
+  const syncDirectory =
+    io?.syncDirectory ??
+    ((d: string) => {
+      const dirFd = openSync(d, "r");
+      try {
+        fsync(dirFd);
+      } finally {
+        closeSync(dirFd);
+      }
+    });
   try {
-    const dirFd = openSync(dir, "r");
-    try {
-      fsync(dirFd);
-    } finally {
-      closeSync(dirFd);
-    }
+    syncDirectory(dir);
   } catch {
     return { durable: false };
   }

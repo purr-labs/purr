@@ -278,6 +278,35 @@ void test("vault: publishVaultFile writes 0600 in a 0700 dir, fsyncs the file an
   assert.deepEqual(readdirSync(dir), [VAULT_FILE]);
 });
 
+void test("vault: publishVaultFile's directory durability is an injectable operation", (t) => {
+  const dir = tmpDir(t, "purr-vault-dirsync-");
+  const path = join(dir, VAULT_FILE);
+  const synced: string[] = [];
+  // The injected operation alone decides: the host's directory fsync is never consulted.
+  const hostDirFsyncFails = (fd: number): void => {
+    if (fstatSync(fd).isDirectory()) throw new Error("EINVAL");
+  };
+  assert.deepEqual(
+    publishVaultFile(path, "one", {
+      platform: "linux",
+      fsyncSync: hostDirFsyncFails,
+      syncDirectory: (d) => void synced.push(d),
+    }),
+    { durable: true },
+  );
+  assert.deepEqual(synced, [dir]);
+  assert.deepEqual(
+    publishVaultFile(path, "two", {
+      platform: "linux",
+      syncDirectory: () => {
+        throw new Error("EIO");
+      },
+    }),
+    { durable: false },
+  );
+  assert.equal(readFileSync(path, "utf8"), "two");
+});
+
 void test("vault: publishVaultFile removes its temp file when rename fails", (t) => {
   const tmp = tmpDir(t, "purr-vault-rename-");
   const path = join(tmp, VAULT_FILE);

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BunSecrets } from "../../src/account/secrets.ts";
+import type { VaultStoreIo } from "../../src/account/vaultStore.ts";
 import {
   VAULT_FILE,
   decodeVault,
@@ -110,8 +111,9 @@ export const vaultKeyItemOf = (vaultPath: string): string => {
 };
 
 /**
- * POSIX storage semantics for an integration fixture: migrated legacy items are deleted.
- * Windows keeps them (`retained`), so a fixture asserting their deletion pins this, and the
- * suite means the same on every host.
+ * POSIX storage semantics for an integration fixture: a rename is made durable by a directory
+ * sync that succeeds, so migrated legacy items are deleted. Windows keeps them (`retained`) and
+ * some file systems cannot sync a directory, so a fixture asserting their deletion pins both,
+ * and the suite means the same on every host.
  */
-export const POSIX_STORAGE = { platform: "linux" } as const;
+export const POSIX_STORAGE: VaultStoreIo = { platform: "linux", syncDirectory: () => undefined };

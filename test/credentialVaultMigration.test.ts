@@ -1,19 +1,12 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  fstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   createFakeBunSecrets,
   keychainCalls,
+  POSIX_STORAGE,
   vaultKeyItemOf,
   type FakeBunSecrets,
 } from "./helpers/fakeBunSecrets.ts";
@@ -65,7 +58,7 @@ const migrationRoot = (t: TestContext) => {
       lockPath,
       fallbackPath: join(root, "github.com", "credentials.json"),
       isServiceUnavailable: isDbus,
-      io: { platform: "linux", ...opts?.io },
+      io: { ...POSIX_STORAGE, ...opts?.io },
       lockOptions: opts?.lockOptions,
     });
   const legacy = (name: string): string | undefined => data.get(`purr:${name}`);
@@ -190,8 +183,8 @@ void test("migration: no delete when the directory fsync fails", async (t) => {
   r.seedLegacy(U1, "cred-1");
   const store = r.store(r.fake(), {
     io: {
-      fsyncSync: (fd) => {
-        if (fstatSync(fd).isDirectory()) throw new Error("EIO");
+      syncDirectory: () => {
+        throw new Error("EIO");
       },
     },
   });
@@ -432,8 +425,8 @@ void test("migration: a changed legacy value is not deleted when its publish is 
   await r
     .store(r.fake(), {
       io: {
-        fsyncSync: (fd) => {
-          if (fstatSync(fd).isDirectory()) throw new Error("EIO");
+        syncDirectory: () => {
+          throw new Error("EIO");
         },
       },
     })
