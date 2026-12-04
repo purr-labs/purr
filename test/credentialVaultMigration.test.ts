@@ -11,7 +11,7 @@ import {
   type FakeBunSecrets,
 } from "./helpers/fakeBunSecrets.ts";
 import { createVaultStore, type VaultStore, type VaultStoreIo } from "../src/account/vaultStore.ts";
-import { SecretStoreError } from "../src/account/secrets.ts";
+import { createSecretStore, SecretStoreError } from "../src/account/secrets.ts";
 import {
   acquireFileLockHandle,
   CredentialLockBusyError,
@@ -588,14 +588,18 @@ void test("migration: a pending read outside a transaction migrates the name", a
 });
 
 /** A fake whose legacy read of `name` lets another store switch the host to plaintext meanwhile. */
-const plaintextDuringRead = (r: ReturnType<typeof migrationRoot>, name: string): FakeBunSecrets => {
+const plaintextDuringRead = (
+  r: ReturnType<typeof migrationRoot>,
+  name: string,
+  file: Record<string, string> = {},
+): FakeBunSecrets => {
   const fake = r.fake();
   const get = fake.get.bind(fake);
   fake.get = async (options) => {
     const value = await get(options);
     if (options.name === name && value !== null) {
       mkdirSync(dirname(r.fallbackPath), { recursive: true });
-      writeFileSync(r.fallbackPath, "{}", { mode: 0o600 });
+      writeFileSync(r.fallbackPath, JSON.stringify(file), { mode: 0o600 });
     }
     return value;
   };
@@ -616,17 +620,27 @@ void test("migration: the boot run keeps a legacy item when the host switched to
   );
 });
 
-void test("migration: a pending read keeps a legacy item when the host switched to plaintext meanwhile", async (t) => {
+void test("migration: a pending read answers from the plaintext file when the host switched to it meanwhile", async (t) => {
   const r = migrationRoot(t);
   r.seedLegacy(U1, "cred-1");
-  const fake = plaintextDuringRead(r, U1);
+  // Another store saves a replacement for the same identity in the new plaintext file while
+  // this store reads the legacy item.
+  const fake = plaintextDuringRead(r, U1, { [U1]: "cred-new" });
+  const store = createSecretStore({
+    secrets: fake,
+    fallbackPath: r.fallbackPath,
+    keychainLockPath: r.lockPath,
+    isServiceUnavailable: isDbus,
+    io: POSIX_STORAGE,
+  });
   // The boot run's legacy read fails, so the name stays pending with no vault.
   fake.failFor.set(U1, DENIED());
-  const store = r.store(fake);
-  await assert.rejects(store.migrateLegacy(() => [U1]));
+  await assert.rejects(store.migrateLegacy?.(() => [U1]) ?? Promise.resolve());
   fake.failFor.clear();
   store.allowAgain();
-  assert.equal(await store.get(U1), "cred-1", "answered from the legacy item");
+  assert.equal(await store.get(U1), "cred-new", "the plaintext file is authoritative");
+  assert.equal(await store.get(U1), "cred-new");
+  assert.equal(store.kind, "file");
   assert.equal(r.legacy(U1), "cred-1", "the legacy credential survives");
   assert.equal(r.vaultBytes(), null);
 });

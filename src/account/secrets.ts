@@ -27,6 +27,7 @@ import { randomUUID } from "node:crypto";
 import { SecretStoreError, type BunSecrets, type SecretStore } from "./secretStoreTypes.ts";
 import { VAULT_FILE } from "./vault.ts";
 import {
+  BackingChangedError,
   createVaultStore,
   SecretServiceUnavailableError,
   type VaultStoreIo,
@@ -184,7 +185,17 @@ export const createSecretStore = (deps: {
       vault.allowAgain();
     },
     async get(n: string): Promise<string | null> {
-      return follow() === "file" ? fileStore.get(n) : vault.get(n);
+      if (follow() === "file") return fileStore.get(n);
+      try {
+        return await vault.get(n);
+      } catch (err: unknown) {
+        // The host switched to the plaintext file during the read: the file answers it.
+        if (err instanceof BackingChangedError && follow() === "file") return fileStore.get(n);
+        if (err instanceof BackingChangedError) {
+          throw new SecretStoreError("Secret store read failed: saved sign-ins could not be read");
+        }
+        throw err;
+      }
     },
     async set(n: string, v: string): Promise<void> {
       await write(

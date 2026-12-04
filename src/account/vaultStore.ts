@@ -69,6 +69,18 @@ export class SecretServiceUnavailableError extends SecretStoreError {
   }
 }
 
+/**
+ * A read found that the host switched to the plaintext file while it ran (another store created
+ * `credentials.json` under the lock): the file now answers it. Not a `SecretStoreError`: the
+ * owning `createSecretStore` resolves the read from the file and never shows it to a caller.
+ */
+export class BackingChangedError extends Error {
+  constructor() {
+    super("Secret store read: the backing changed to the plaintext file");
+    this.name = "BackingChangedError";
+  }
+}
+
 const refusedError = (op: Op): SecretStoreError =>
   new SecretStoreError(`Secret store ${op} failed: keychain access refused`);
 const keyMissingError = (op: Op): SecretStoreError =>
@@ -640,8 +652,8 @@ export const createVaultStore = (deps: {
         null,
         false,
       );
-      // The host is on the plaintext file now: answer the value read-only, keep the item.
-      if (settled === null) return legacy;
+      // The host is on the plaintext file now: it answers, and the legacy item stays.
+      if (settled === null) throw new BackingChangedError();
       const { payload, failure } = settled;
       retirePending(payload);
       if (failure !== null) logMigrationFailure(failure);
