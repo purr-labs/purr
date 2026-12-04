@@ -1,4 +1,6 @@
+import { closeSync, futimesSync, openSync, readFileSync } from "node:fs";
 import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 
 export const LOCK_WAIT_MS = 20_000;
@@ -12,11 +14,34 @@ export class CredentialLockBusyError extends Error {
   }
 }
 
+/**
+ * A holder's lock was taken over (it paused past the orphan age) before it published: the
+ * publish is refused. Not a `SecretStoreError`: it never latches, and the caller retries.
+ */
+export class CredentialLockLostError extends Error {
+  constructor(message = "Credential lock was taken over by another process") {
+    super(message);
+    this.name = "CredentialLockLostError";
+  }
+}
+
 export interface AcquireFileLockOptions {
   waitMs?: number;
   orphanMs?: number;
   sleep?: (ms: number) => Promise<void>;
   isAlive?: (pid: number) => boolean;
+  /** How often a holder refreshes its lock's mtime; default a quarter of the orphan age. */
+  heartbeatMs?: number;
+  /** Timer seams, so a test can suppress or drive the heartbeat. */
+  setInterval?: (fn: () => void, ms: number) => unknown;
+  clearInterval?: (handle: unknown) => void;
+  now?: () => number;
+}
+
+/** A held lock. `stillHeld()` is synchronous so a publish can check it in the same block. */
+export interface FileLockHandle {
+  release(): Promise<void>;
+  stillHeld(): boolean;
 }
 
 const isErrorWithCode = (err: unknown, code: string): boolean =>
@@ -38,7 +63,7 @@ const defaultIsAlive = (pid: number): boolean => {
   }
 };
 
-const writeLockFile = async (path: string): Promise<boolean> => {
+const writeLockFile = async (path: string, token: string, now: number): Promise<boolean> => {
   let handle;
   try {
     handle = await open(path, "wx", 0o600);
@@ -49,7 +74,7 @@ const writeLockFile = async (path: string): Promise<boolean> => {
     throw err;
   }
   try {
-    await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }), "utf8");
+    await handle.writeFile(JSON.stringify({ pid: process.pid, at: now, token }), "utf8");
   } catch (err: unknown) {
     await handle.close().catch(() => {});
     await unlink(path).catch(() => {});
@@ -63,6 +88,7 @@ const isHolderDead = async (
   path: string,
   orphanMs: number,
   isAlive: (pid: number) => boolean,
+  now: number,
 ): Promise<string | null> => {
   let st;
   let raw: string;
@@ -75,7 +101,7 @@ const isHolderDead = async (
     throw err;
   }
 
-  if (Date.now() - st.mtimeMs > orphanMs) {
+  if (now - st.mtimeMs > orphanMs) {
     return raw;
   }
 
@@ -103,48 +129,117 @@ const isHolderDead = async (
   return isAlive(parsed.pid) ? null : raw;
 };
 
-const makeRelease = (path: string): (() => Promise<void>) => {
+const tokenIn = (raw: string): string | null => {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      "token" in parsed &&
+      typeof parsed.token === "string"
+      ? parsed.token
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The holder's side of a lock it created with `token`. The heartbeat opens the lock file,
+ * reads it through that descriptor and refreshes the mtime through the same descriptor only
+ * if it still holds the token, so a successor's file (another inode) is never touched; a
+ * running holder therefore never looks orphaned, and only a paused or crashed one is taken
+ * over. The timer is `unref()`ed so it never keeps a process alive.
+ */
+const makeHandle = (
+  path: string,
+  token: string,
+  opts: {
+    heartbeatMs: number;
+    setInterval: (fn: () => void, ms: number) => unknown;
+    clearInterval: (handle: unknown) => void;
+    now: () => number;
+  },
+): FileLockHandle => {
   let released = false;
-  return async (): Promise<void> => {
-    if (released) return;
-    released = true;
+  const heartbeat = (): void => {
+    let fd: number;
     try {
-      const raw = await readFile(path, "utf8");
-      const parsed: unknown = JSON.parse(raw);
-      if (
-        typeof parsed === "object" &&
-        parsed !== null &&
-        "pid" in parsed &&
-        parsed.pid === process.pid
-      ) {
-        await unlink(path);
-      }
+      fd = openSync(path, "r+");
     } catch {
-      // best-effort
+      return;
     }
+    try {
+      if (tokenIn(readFileSync(fd, "utf8")) !== token) return;
+      const at = new Date(opts.now());
+      futimesSync(fd, at, at);
+    } catch {
+      // best-effort: a missed beat only shortens the time before a takeover
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const timer = opts.setInterval(heartbeat, opts.heartbeatMs);
+  if (typeof timer === "object" && timer !== null && "unref" in timer) {
+    const { unref } = timer;
+    if (typeof unref === "function") unref.call(timer);
+  }
+  const stillHeld = (): boolean => {
+    if (released) return false;
+    try {
+      return tokenIn(readFileSync(path, "utf8")) === token;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    stillHeld,
+    async release(): Promise<void> {
+      if (released) return;
+      released = true;
+      opts.clearInterval(timer);
+      try {
+        const raw = await readFile(path, "utf8");
+        if (tokenIn(raw) === token) {
+          await unlink(path);
+        }
+      } catch {
+        // best-effort
+      }
+    },
   };
 };
 
-export const acquireFileLock = async (
+export const acquireFileLockHandle = async (
   path: string,
   opts?: AcquireFileLockOptions,
-): Promise<() => Promise<void>> => {
+): Promise<FileLockHandle> => {
   const waitMs = opts?.waitMs ?? LOCK_WAIT_MS;
   const orphanMs = opts?.orphanMs ?? LOCK_ORPHAN_MS;
   const sleep = opts?.sleep ?? defaultSleep;
   const isAlive = opts?.isAlive ?? defaultIsAlive;
+  const now = opts?.now ?? Date.now;
+  const handleOpts = {
+    heartbeatMs: opts?.heartbeatMs ?? LOCK_ORPHAN_MS / 4,
+    setInterval: opts?.setInterval ?? ((fn: () => void, ms: number) => setInterval(fn, ms)),
+    clearInterval:
+      opts?.clearInterval ??
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the handle setInterval above returned
+      ((handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>)),
+    now,
+  };
+  const token = randomUUID();
 
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 
-  const startedAt = Date.now();
+  const startedAt = now();
   let sleptMs = 0;
 
   for (;;) {
-    if (await writeLockFile(path)) {
-      return makeRelease(path);
+    if (await writeLockFile(path, token, now())) {
+      return makeHandle(path, token, handleOpts);
     }
 
-    const judgedRaw = await isHolderDead(path, orphanMs, isAlive);
+    const judgedRaw = await isHolderDead(path, orphanMs, isAlive, now());
     if (judgedRaw !== null) {
       const stalePath = `${path}.stale-${process.pid}`;
       let renamed = false;
@@ -165,8 +260,8 @@ export const acquireFileLock = async (
                 throw err;
               }
             });
-          } else if (await writeLockFile(path)) {
-            return makeRelease(path);
+          } else if (await writeLockFile(path, token, now())) {
+            return makeHandle(path, token, handleOpts);
           }
         } finally {
           await unlink(stalePath).catch(() => {});
@@ -174,11 +269,20 @@ export const acquireFileLock = async (
       }
     }
 
-    if (sleptMs >= waitMs || Date.now() - startedAt >= waitMs) {
+    if (sleptMs >= waitMs || now() - startedAt >= waitMs) {
       throw new CredentialLockBusyError();
     }
 
     await sleep(LOCK_POLL_MS);
     sleptMs += LOCK_POLL_MS;
   }
+};
+
+/** `acquireFileLockHandle` for callers that only release. */
+export const acquireFileLock = async (
+  path: string,
+  opts?: AcquireFileLockOptions,
+): Promise<() => Promise<void>> => {
+  const handle = await acquireFileLockHandle(path, opts);
+  return () => handle.release();
 };
