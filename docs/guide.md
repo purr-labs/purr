@@ -521,8 +521,9 @@ password prompt per launch, and none after "Always Allow" until purr updates.
   saved identity). If an earlier purr keeps running meanwhile, an identity it
   refreshes afterwards may ask you to sign in again.
 - **Windows:** the old per-identity entries stay in Credential Manager on
-  purpose (a moved value is never deleted there); purr no longer reads them,
-  and you can remove the `purr` entries named `github.com:…` by hand.
+  purpose (a moved value is never deleted there); purr no longer reads them.
+  Signing an identity out in purr deletes its old entry at the next launch;
+  you can also remove the `purr` entries named `github.com:…` by hand.
 - **The keychain key was deleted:** purr says the keychain didn't let it open
   your saved sign-in and offers Try again; nothing is lost while the key may come back (a
   locked keychain looks the same). If the key is gone for good, quit purr,
