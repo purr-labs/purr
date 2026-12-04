@@ -15,7 +15,11 @@ import {
   type AccountSettingsData,
   type StoredIdentity,
 } from "../src/account/settings.ts";
-import { createSecretStore, type SecretStore } from "../src/account/secrets.ts";
+import {
+  createSecretStore,
+  defaultIsServiceUnavailable,
+  type SecretStore,
+} from "../src/account/secrets.ts";
 import { VAULT_FILE, decodeVault, parseVaultKey, vaultKeyScope } from "../src/account/vault.ts";
 import {
   createFakeBunSecrets,
@@ -591,7 +595,7 @@ const vaultHarness = (t: TestContext) => {
       secrets,
       fallbackPath: join(dir, host, "credentials.json"),
       keychainLockPath: join(dir, "credentials.lock"),
-      isServiceUnavailable: () => false,
+      isServiceUnavailable: defaultIsServiceUnavailable,
     });
   const viewers = new Map<string, Viewer>();
   const account = (opts: {
@@ -755,6 +759,44 @@ void test("a refused vault key at boot shows the keychain state, and Try again s
   assert.equal(after.kind === "signed-in" && after.principal.login, "bob");
   assert.equal(h.data.has("purr:github.com:U_bob"), false, "migrated on that read");
   assert.equal(h.vaultEntries()["github.com:U_bob"], "tok_bob");
+});
+
+void test("a secret service outage on a legacy item shows the keychain state, and Try again signs in once it returns", async (t) => {
+  const h = vaultHarness(t);
+  await h.seedOtherHost();
+  h.data.set("purr:github.com:U_bob", "tok_bob");
+  h.viewers.set("tok_bob", viewerOf("bob"));
+  const fake = createFakeBunSecrets({ data: h.data });
+  // The vault key reads fine; the secret service holding the legacy item is down.
+  fake.failFor.set("github.com:U_bob", new Error("Cannot autolaunch D-Bus without X11 $DISPLAY"));
+  const { account, settings } = h.account({
+    settings: {
+      mode: { source: "token" },
+      activeUserId: "U_bob",
+      identities: [tokenIdentity("bob")],
+    },
+    fake,
+  });
+  const origError = console.error;
+  console.error = () => undefined;
+  t.after(() => {
+    console.error = origError;
+  });
+  await account.ready;
+  const st = account.state();
+  assert.ok(
+    st.kind === "signed-out" && st.reason === "keychain" && st.keychainRetry === true,
+    "an outage, not a missing sign-in",
+  );
+  assert.equal(settings.get().identities?.length, 1, "the identity is kept");
+  assert.equal(h.data.get("purr:github.com:U_bob"), "tok_bob", "nothing lost");
+
+  fake.failFor.clear();
+  await account.retryKeychain();
+  const after = account.state();
+  assert.equal(after.kind === "signed-in" && after.principal.login, "bob");
+  assert.equal(h.vaultEntries()["github.com:U_bob"], "tok_bob", "migrated on that read");
+  assert.equal(h.data.has("purr:github.com:U_bob"), false);
 });
 
 void test("useGh on a gh-only host beside another host's vault makes no keychain call", async (t) => {

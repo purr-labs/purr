@@ -101,6 +101,8 @@ const fileAccess = <T>(op: Op, fn: () => T): T => {
     throw inaccessibleError(op);
   }
 };
+const legacyUnavailableError = (): SecretStoreError =>
+  new SecretStoreError("Secret store read failed: secret service unavailable");
 const keyNotKeptError = (): SecretStoreError =>
   new SecretStoreError(
     "Secret store write failed: the keychain did not keep the key for saved sign-ins",
@@ -612,8 +614,9 @@ export const createVaultStore = (deps: {
     try {
       legacy = await readLegacy(name);
     } catch (err: unknown) {
-      // No secret service at all: nothing is reachable there, as before the vault.
-      if (err instanceof SecretServiceUnavailableError) return vault?.entries[name] ?? null;
+      // The service holding the legacy item is down: an outage, never a missing sign-in. A
+      // plain store error (not the fallback's), unlatched: Try again reads it once it returns.
+      if (err instanceof SecretServiceUnavailableError) throw legacyUnavailableError();
       throw err;
     }
     if (legacy === null) {
