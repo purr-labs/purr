@@ -16,9 +16,9 @@ import { join } from "node:path";
 import { createAccount, serializeCredential, type Lease } from "../src/account/account.ts";
 import { createInMemorySettingsStore, type StoredIdentity } from "../src/account/settings.ts";
 import { createSecretStore } from "../src/account/secrets.ts";
-import { VAULT_FILE, decodeVault, parseVaultKey, vaultKeyName } from "../src/account/vault.ts";
+import { VAULT_FILE, decodeVault, parseVaultKey } from "../src/account/vault.ts";
 import { createInMemoryFingerprintStore } from "./helpers/accountFakes.ts";
-import { createFakeBunSecrets, keychainCalls } from "./helpers/fakeBunSecrets.ts";
+import { createFakeBunSecrets, keychainCalls, vaultKeyItemOf } from "./helpers/fakeBunSecrets.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const NOW = 1_000_000;
@@ -64,7 +64,7 @@ const oldInstall = (t: TestContext) => {
     ["tok_2_rotated", { id: "U_2", login: "user2" }],
   ]);
   const vaultPath = join(dir, VAULT_FILE);
-  const keyName = vaultKeyName(vaultPath);
+  const keyName = (): string => vaultKeyItemOf(vaultPath);
 
   /** One purr process: its own keychain client, store and account. */
   const boot = async () => {
@@ -108,7 +108,7 @@ const oldInstall = (t: TestContext) => {
   };
 
   const vaultEntry = (name: string): string | undefined => {
-    const key = parseVaultKey(data.get(`purr:${keyName}`) ?? null);
+    const key = parseVaultKey(data.get(`purr:${keyName()}`) ?? null);
     assert.ok(key);
     const decoded = decodeVault(key, readFileSync(vaultPath, "utf8"));
     assert.equal(decoded.kind, "ok");
@@ -129,7 +129,7 @@ const steadyState = async (t: TestContext) => {
 
 void test("after migration, boot makes exactly one keychain call", async (t) => {
   const { account, fake, keyName, data } = await steadyState(t);
-  assert.deepEqual(keychainCalls(fake), [`get ${keyName}`]);
+  assert.deepEqual(keychainCalls(fake), [`get ${keyName()}`]);
   const state = account.state();
   assert.equal(state.kind === "signed-in" && state.principal.userId, "U_1");
   assert.equal(data.has("purr:github.com:U_1"), false, "process 1 moved U_1");

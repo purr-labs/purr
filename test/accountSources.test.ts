@@ -29,8 +29,9 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
   createFakeBunSecrets as createSharedFakeBunSecrets,
   keychainCalls,
+  vaultKeyItemOf,
 } from "./helpers/fakeBunSecrets.ts";
-import { VAULT_FILE, vaultKeyName } from "../src/account/vault.ts";
+import { VAULT_FILE } from "../src/account/vault.ts";
 
 const isDbusServiceUnavailable = (e: unknown): boolean =>
   e instanceof Error && e.message.includes("D-Bus");
@@ -99,7 +100,7 @@ void test("createSecretStore: stores in keychain when Bun.secrets succeeds", asy
   assert.equal(existsSync(join(tmp, VAULT_FILE)), true, "the credential is in the vault");
   assert.deepEqual(
     [...fakeSecrets.data.keys()],
-    [`purr:${vaultKeyName(join(tmp, VAULT_FILE))}`],
+    [`purr:${vaultKeyItemOf(join(tmp, VAULT_FILE))}`],
     "the keychain holds the vault key only, no per-name item",
   );
 
@@ -176,7 +177,6 @@ void test("createSecretStore: refusal latch prevents subsequent Bun.secrets call
   const tmp = tmpDir(t, "purr-sec-latch-");
   const fallbackPath = join(tmp, "credentials.json");
   const keychainLockPath = join(tmp, "credentials.lock");
-  const keyName = vaultKeyName(join(tmp, VAULT_FILE));
   const data = new Map<string, string>();
   // An earlier process saved a sign-in: the vault and its key exist.
   const seeder = createSharedFakeBunSecrets({ data });
@@ -187,6 +187,7 @@ void test("createSecretStore: refusal latch prevents subsequent Bun.secrets call
     isServiceUnavailable: isDbusServiceUnavailable,
   });
   await seedStore.exclusive(() => seedStore.set("github.com:U_1", "tok"));
+  const keyName = vaultKeyItemOf(join(tmp, VAULT_FILE));
 
   const fakeSecrets = createSharedFakeBunSecrets({ data });
   fakeSecrets.failWith = new Error("User denied keychain access");

@@ -47,7 +47,9 @@ import {
   parseVaultKey,
   publishVaultFile,
   readVaultFile,
-  vaultKeyName,
+  generateKeyId,
+  vaultKeyItem,
+  vaultKeyScope,
   writeCleanupMarker,
   type LegacyState,
   type VaultIo,
@@ -91,6 +93,18 @@ export interface VaultStore extends SecretStore {
   /** The host's backing from the files on disk (spec §4.1). */
   backing(): "file" | "vault";
   migrateLegacy(candidates: () => readonly string[]): Promise<void>;
+}
+
+interface VaultText {
+  raw: string;
+  keyId: string;
+}
+
+interface WriteKey {
+  key: Buffer;
+  keyId: string;
+  /** Created for this write: no vault named it yet. */
+  created: boolean;
 }
 
 interface Transaction {
@@ -140,8 +154,9 @@ export const createVaultStore = (deps: {
     typeof deps.secrets.delete === "function"
       ? deps.secrets
       : null;
-  let keyNameMemo: string | null = null;
-  const keyName = (): string => (keyNameMemo ??= vaultKeyName(vaultPath));
+  let keyScopeMemo: string | null = null;
+  const keyItem = (keyId: string): string =>
+    vaultKeyItem((keyScopeMemo ??= vaultKeyScope(vaultPath)), keyId);
   let refused = false;
 
   /**
@@ -160,8 +175,8 @@ export const createVaultStore = (deps: {
     }
   }
 
-  const readKeyItem = (op: Op): Promise<string | null> =>
-    keychainCall(op, (backend) => backend.get({ service: SERVICE_NAME, name: keyName() }));
+  const readKeyItem = (op: Op, item: string): Promise<string | null> =>
+    keychainCall(op, (backend) => backend.get({ service: SERVICE_NAME, name: item }));
 
   const slots = (): Map<string, Promise<Buffer>> | null => {
     if (secrets === null) return null;
@@ -174,25 +189,25 @@ export const createVaultStore = (deps: {
   };
 
   /** Drops a cached key only if the slot still holds this same promise. */
-  const evict = (read: Promise<Buffer>): void => {
+  const evict = (item: string, read: Promise<Buffer>): void => {
     const map = slots();
-    if (map?.get(keyName()) === read) map.delete(keyName());
+    if (map?.get(item) === read) map.delete(item);
   };
 
   class KeyAbsent extends Error {}
 
   /** The cached key, or one shared keychain read; a read that finds no key is not cached. */
-  const cachedKey = (op: Op): { read: Promise<Buffer>; hit: boolean } => {
+  const cachedKey = (op: Op, item: string): { read: Promise<Buffer>; hit: boolean } => {
     const map = slots();
-    const hit = map?.get(keyName());
+    const hit = map?.get(item);
     if (hit) return { read: hit, hit: true };
-    const read = readKeyItem(op).then((raw) => {
+    const read = readKeyItem(op, item).then((raw) => {
       const key = parseVaultKey(raw);
       if (key === null) throw new KeyAbsent();
       return key;
     });
-    map?.set(keyName(), read);
-    read.catch(() => evict(read));
+    map?.set(item, read);
+    read.catch(() => evict(item, read));
     return { read, hit: false };
   };
 
@@ -212,9 +227,13 @@ export const createVaultStore = (deps: {
    * that fails is evicted and the key read once more (another process may have re-created
    * the vault). Never creates or writes a key.
    */
-  async function keyForVault(op: Op, raw: string): Promise<{ key: Buffer; payload: VaultPayload }> {
+  async function keyForVault(
+    op: Op,
+    { raw, keyId }: VaultText,
+  ): Promise<{ key: Buffer; payload: VaultPayload }> {
+    const item = keyItem(keyId);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const { read, hit } = cachedKey(op);
+      const { read, hit } = cachedKey(op, item);
       let key: Buffer;
       try {
         key = await read;
@@ -223,7 +242,7 @@ export const createVaultStore = (deps: {
       }
       const decoded = decodeVault(key, raw);
       if (decoded.kind === "ok") return { key, payload: decoded.payload };
-      evict(read);
+      evict(item, read);
       if (!hit) break;
     }
     refused = true;
@@ -231,7 +250,7 @@ export const createVaultStore = (deps: {
   }
 
   /** The vault on disk: none, or validated without a key (a newer or malformed file throws). */
-  const vaultText = (op: Op): string | null => {
+  const vaultText = (op: Op): VaultText | null => {
     const raw = readVaultFile(vaultPath, io);
     if (raw === null) return null;
     const pre = decodeVault(null, raw);
@@ -240,30 +259,49 @@ export const createVaultStore = (deps: {
       refused = true;
       throw unreadableError(op);
     }
-    return raw;
+    return { raw, keyId: pre.keyId };
   };
 
   /**
-   * No vault exists (checked under the lock): the key from a fresh keychain read, else a new
-   * one, written and read back. Only here is a key ever created.
+   * No vault exists (checked under the lock): a new key in a new item (`vault-key/<h>/<keyId>`,
+   * never an existing one), written and read back. Only here is a key ever created; the vault
+   * that names it is published under the fence afterwards, and a creator that does not get to
+   * publish drops its orphan item (`dropOrphanKey`).
    */
-  async function keyForNewVault(op: Op): Promise<Buffer> {
-    const existing = parseVaultKey(await readKeyItem(op));
-    const key =
-      existing ??
-      (await (async () => {
-        const fresh = generateVaultKey();
-        await keychainCall(op, (backend) =>
-          backend.set({ service: SERVICE_NAME, name: keyName(), value: fresh }),
-        );
-        const back = await readKeyItem(op);
-        if (back !== fresh) throw keyNotKeptError();
-        const parsed = parseVaultKey(fresh);
-        if (parsed === null) throw keyNotKeptError();
-        return parsed;
-      })());
-    slots()?.set(keyName(), Promise.resolve(key));
-    return key;
+  async function keyForNewVault(op: Op): Promise<WriteKey> {
+    const keyId = generateKeyId();
+    const item = keyItem(keyId);
+    const fresh = generateVaultKey();
+    await keychainCall(op, (backend) =>
+      backend.set({ service: SERVICE_NAME, name: item, value: fresh }),
+    );
+    const back = await readKeyItem(op, item);
+    const key = back === fresh ? parseVaultKey(fresh) : null;
+    if (key === null) {
+      await dropOrphanKey(keyId);
+      throw keyNotKeptError();
+    }
+    slots()?.set(item, Promise.resolve(key));
+    return { key, keyId, created: true };
+  }
+
+  /**
+   * Best effort: removes a key item this store created whose vault was never published. A key
+   * the vault on disk names is never removed. Errors are discarded and never latch.
+   */
+  async function dropOrphanKey(keyId: string): Promise<void> {
+    try {
+      if (vaultText("write")?.keyId === keyId) return;
+    } catch {
+      return;
+    }
+    const item = keyItem(keyId);
+    slots()?.delete(item);
+    try {
+      await secrets?.delete({ service: SERVICE_NAME, name: item });
+    } catch {
+      // best effort: an orphan item costs nothing but its keychain entry
+    }
   }
 
   const requireTransaction = (): Transaction => {
@@ -288,22 +326,25 @@ export const createVaultStore = (deps: {
   const commitSync = (
     op: Op,
     tx: Transaction,
-    key: Buffer,
+    { key, keyId, created }: WriteKey,
     mutate: (payload: VaultPayload) => void,
   ): { durable: boolean; written: string; payload: VaultPayload } => {
-    const raw = vaultText(op);
+    const text = vaultText(op);
     let payload: VaultPayload;
-    if (raw === null) {
+    if (text === null) {
       payload = emptyVault();
     } else {
-      const decoded = decodeVault(key, raw);
+      // A vault that appeared, or changed keys, since the key was chosen was written by
+      // another holder of the lock: this holder lost it.
+      if (created || text.keyId !== keyId) throw new CredentialLockLostError();
+      const decoded = decodeVault(key, text.raw);
       if (decoded.kind !== "ok") throw unreadableError(op);
       payload = decoded.payload;
     }
     const before = owedNames(payload);
     mutate(payload);
     const after = owedNames(payload);
-    const written = encodeVault(key, payload);
+    const written = encodeVault(key, keyId, payload);
     const check = tx.stillHeld;
     const held = io?.stillHeld ? io.stillHeld(check) : check();
     if (!held) throw new CredentialLockLostError();
@@ -317,10 +358,22 @@ export const createVaultStore = (deps: {
   };
 
   /** The key for a write inside a transaction: the vault's key, or a new vault's. */
-  async function keyForWrite(op: Op): Promise<Buffer> {
-    const raw = vaultText(op);
-    if (raw !== null) return (await keyForVault(op, raw)).key;
-    return await keyForNewVault(op);
+  async function keyForWrite(op: Op): Promise<WriteKey> {
+    const text = vaultText(op);
+    if (text === null) return await keyForNewVault(op);
+    const { key } = await keyForVault(op, text);
+    return { key, keyId: text.keyId, created: false };
+  }
+
+  /** Runs a commit with the write key; a key created for it is dropped if the commit fails. */
+  async function withWriteKey<T>(op: Op, fn: (write: WriteKey) => T): Promise<T> {
+    const write = await keyForWrite(op);
+    try {
+      return fn(write);
+    } catch (err: unknown) {
+      if (write.created) await dropOrphanKey(write.keyId);
+      throw err;
+    }
   }
 
   const supersede = (payload: VaultPayload, name: string): void => {
@@ -406,51 +459,54 @@ export const createVaultStore = (deps: {
   ): Promise<{ payload: VaultPayload; failure: unknown }> {
     const first = await exclusive(async () => {
       const tx = requireTransaction();
-      const key = await keyForWrite("write");
       const still = candidates === null ? null : new Set(candidates());
       const touched = new Set<string>();
-      const { durable, payload } = commitSync("write", tx, key, (vault) => {
-        for (const [name, legacy] of observed.fresh) {
-          if ((still !== null && !still.has(name)) || vault.legacy[name] !== undefined) continue;
-          touched.add(name);
-          if (legacy === null) {
-            vault.legacy[name] = { state: "done" };
-            continue;
-          }
-          // An entry without a record would be this build's own, newer write: keep it.
-          if (vault.entries[name] === undefined) vault.entries[name] = legacy;
-          vault.legacy[name] = windows
-            ? { state: "retained" }
-            : { state: "moved", hash: hashValue(legacy) };
-        }
-        for (const [name, { hash, legacy }] of observed.retry) {
-          const record = vault.legacy[name];
-          // The state moved on (rotated or removed by this build): leave it alone.
-          if (record?.state !== "moved" || record.hash !== hash) continue;
-          touched.add(name);
-          if (windows) {
-            vault.legacy[name] = { state: "retained" };
-          } else if (legacy === null) {
-            vault.legacy[name] = { state: "done" };
-          } else if (hashValue(legacy) !== hash) {
-            // An older build wrote a newer value; adopt it only over an unrotated entry.
-            const entry = vault.entries[name];
-            if (entry !== undefined && hashValue(entry) === hash) {
-              vault.entries[name] = legacy;
-              vault.legacy[name] = { state: "moved", hash: hashValue(legacy) };
-            } else {
-              vault.legacy[name] = { state: "superseded" };
+      let key: Buffer = Buffer.alloc(0);
+      const { durable, payload } = await withWriteKey("write", (write) => {
+        key = write.key;
+        return commitSync("write", tx, write, (vault) => {
+          for (const [name, legacy] of observed.fresh) {
+            if ((still !== null && !still.has(name)) || vault.legacy[name] !== undefined) continue;
+            touched.add(name);
+            if (legacy === null) {
+              vault.legacy[name] = { state: "done" };
+              continue;
             }
+            // An entry without a record would be this build's own, newer write: keep it.
+            if (vault.entries[name] === undefined) vault.entries[name] = legacy;
+            vault.legacy[name] = windows
+              ? { state: "retained" }
+              : { state: "moved", hash: hashValue(legacy) };
           }
-        }
-        if (windows) {
-          for (const [name, record] of Object.entries(vault.legacy)) {
-            // Only a removal's item may go: a value in the vault may not be durable.
-            if (record.state === "superseded" && vault.entries[name] !== undefined) {
+          for (const [name, { hash, legacy }] of observed.retry) {
+            const record = vault.legacy[name];
+            // The state moved on (rotated or removed by this build): leave it alone.
+            if (record?.state !== "moved" || record.hash !== hash) continue;
+            touched.add(name);
+            if (windows) {
               vault.legacy[name] = { state: "retained" };
+            } else if (legacy === null) {
+              vault.legacy[name] = { state: "done" };
+            } else if (hashValue(legacy) !== hash) {
+              // An older build wrote a newer value; adopt it only over an unrotated entry.
+              const entry = vault.entries[name];
+              if (entry !== undefined && hashValue(entry) === hash) {
+                vault.entries[name] = legacy;
+                vault.legacy[name] = { state: "moved", hash: hashValue(legacy) };
+              } else {
+                vault.legacy[name] = { state: "superseded" };
+              }
             }
           }
-        }
+          if (windows) {
+            for (const [name, record] of Object.entries(vault.legacy)) {
+              // Only a removal's item may go: a value in the vault may not be durable.
+              if (record.state === "superseded" && vault.entries[name] !== undefined) {
+                vault.legacy[name] = { state: "retained" };
+              }
+            }
+          }
+        });
       });
       const moved = [...touched].filter((name) => payload.legacy[name]?.state === "moved");
       const verified = moved.length > 0 && durable && readBack(key, payload, moved);
@@ -480,17 +536,18 @@ export const createVaultStore = (deps: {
       try {
         await exclusive(async () => {
           const tx = requireTransaction();
-          const key = await keyForWrite("write");
-          commitSync("write", tx, key, (vault) => {
-            for (const { name, authorisedBy } of deleted) {
-              const record = vault.legacy[name];
-              const unchanged =
-                authorisedBy.state === "moved"
-                  ? record?.state === "moved" && record.hash === authorisedBy.hash
-                  : record?.state === authorisedBy.state;
-              if (unchanged) vault.legacy[name] = { state: "done" };
-            }
-          });
+          await withWriteKey("write", (write) =>
+            commitSync("write", tx, write, (vault) => {
+              for (const { name, authorisedBy } of deleted) {
+                const record = vault.legacy[name];
+                const unchanged =
+                  authorisedBy.state === "moved"
+                    ? record?.state === "moved" && record.hash === authorisedBy.hash
+                    : record?.state === authorisedBy.state;
+                if (unchanged) vault.legacy[name] = { state: "done" };
+              }
+            }),
+          );
         });
       } catch (err: unknown) {
         failure ??= err;
@@ -572,19 +629,21 @@ export const createVaultStore = (deps: {
     },
     async set(name: string, value: string): Promise<void> {
       const tx = requireTransaction();
-      const key = await keyForWrite("write");
-      commitSync("write", tx, key, (payload) => {
-        payload.entries[name] = value;
-        supersede(payload, name);
-      });
+      await withWriteKey("write", (write) =>
+        commitSync("write", tx, write, (payload) => {
+          payload.entries[name] = value;
+          supersede(payload, name);
+        }),
+      );
     },
     async delete(name: string): Promise<void> {
       const tx = requireTransaction();
-      const key = await keyForWrite("delete");
-      commitSync("delete", tx, key, (payload) => {
-        delete payload.entries[name];
-        supersede(payload, name);
-      });
+      await withWriteKey("delete", (write) =>
+        commitSync("delete", tx, write, (payload) => {
+          delete payload.entries[name];
+          supersede(payload, name);
+        }),
+      );
     },
     exclusive,
     /**

@@ -54,8 +54,8 @@ export type DecodedVault =
   | { kind: "unreadable" }
   /** Written by a newer purr: preserved, never overwritten. */
   | { kind: "newer" }
-  /** Well-formed for this version; decrypting it needs the key. */
-  | { kind: "needs-key" };
+  /** Well-formed for this version; decrypting it needs the key item named by `keyId`. */
+  | { kind: "needs-key"; keyId: string };
 
 /** Test seams for the publish path; production uses `node:fs`. */
 export interface VaultIo {
@@ -72,20 +72,33 @@ export const hashValue = (value: string): string =>
   createHash("sha256").update(value, "utf8").digest("hex");
 
 /**
- * The keychain item name of the key for the vault at `vaultPath`: `vault-key/<h>`, `<h>` the
+ * The keychain name prefix of the keys for the vault at `vaultPath`: `vault-key/<h>`, `<h>` the
  * first 16 hex digits of the SHA-256 of the vault's real path. Two spellings of one directory
- * share a key; two state roots never do. `/` never appears in a host, so it cannot collide
+ * share it; two state roots never do. `/` never appears in a host, so no key item can collide
  * with a legacy `${host}:${userId}` item.
  */
-export const vaultKeyName = (vaultPath: string): string => {
+export const vaultKeyScope = (vaultPath: string): string => {
   const dir = dirname(vaultPath);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const real = `${realpathSync(dir)}/${basename(vaultPath)}`;
   return `vault-key/${createHash("sha256").update(real, "utf8").digest("hex").slice(0, 16)}`;
 };
 
-export const aadFor = (version: number): Buffer =>
-  Buffer.from(`purr-credential-vault:v${version}`, "utf8");
+const KEY_ID = /^[0-9a-f]{16}$/;
+
+/**
+ * A fresh key's id. Every key creation writes a new item, `vault-key/<h>/<keyId>`, never an
+ * existing one, and the vault records which key opens it: a creator that loses the lock can
+ * leave an orphan item behind, but never replaces the key of a successor's vault.
+ */
+export const generateKeyId = (): string => randomBytes(8).toString("hex");
+
+/** The keychain item holding key `keyId` of the vault whose key scope is `scope`. */
+export const vaultKeyItem = (scope: string, keyId: string): string => `${scope}/${keyId}`;
+
+/** The AAD binds the version and the key id written in the clear. */
+export const aadFor = (version: number, keyId: string): Buffer =>
+  Buffer.from(`purr-credential-vault:v${version}:${keyId}`, "utf8");
 
 export const generateVaultKey = (): string => randomBytes(KEY_BYTES).toString("base64");
 
@@ -104,15 +117,17 @@ export const parseVaultKey = (raw: string | null): Buffer | null => {
 
 export const encodeVault = (
   key: Buffer,
+  keyId: string,
   payload: VaultPayload,
   version = VAULT_VERSION,
 ): string => {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: TAG_BYTES });
-  cipher.setAAD(aadFor(version));
+  cipher.setAAD(aadFor(version, keyId));
   const ct = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final()]);
   return JSON.stringify({
     v: version,
+    kid: keyId,
     iv: iv.toString("base64"),
     tag: cipher.getAuthTag().toString("base64"),
     ct: ct.toString("base64"),
@@ -153,7 +168,7 @@ const parsePayload = (text: string): VaultPayload | null => {
 
 /**
  * Validates then decrypts a vault file. The version is checked first, before any key is
- * needed; then canonical base64 and exact IV and tag lengths; then GCM with a 16-byte tag
+ * needed; then the key id; then canonical base64 and exact IV and tag lengths; then GCM with a 16-byte tag
  * length (two independent defences against a truncated tag).
  */
 export const decodeVault = (key: Buffer | null, raw: string): DecodedVault => {
@@ -167,16 +182,18 @@ export const decodeVault = (key: Buffer | null, raw: string): DecodedVault => {
   const { v } = envelope;
   if (typeof v === "number" && Number.isInteger(v) && v > VAULT_VERSION) return { kind: "newer" };
   if (v !== VAULT_VERSION) return { kind: "unreadable" };
+  const { kid } = envelope;
+  if (typeof kid !== "string" || !KEY_ID.test(kid)) return { kind: "unreadable" };
   const iv = decodeCanonicalBase64(envelope.iv);
   const tag = decodeCanonicalBase64(envelope.tag);
   const ct = decodeCanonicalBase64(envelope.ct);
   if (iv === null || tag === null || ct === null) return { kind: "unreadable" };
   if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) return { kind: "unreadable" };
-  if (key === null) return { kind: "needs-key" };
+  if (key === null) return { kind: "needs-key", keyId: kid };
   let text: string;
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: TAG_BYTES });
-    decipher.setAAD(aadFor(v));
+    decipher.setAAD(aadFor(v, kid));
     decipher.setAuthTag(tag);
     text = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
   } catch {

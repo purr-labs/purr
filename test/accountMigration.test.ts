@@ -16,10 +16,11 @@ import {
   type StoredIdentity,
 } from "../src/account/settings.ts";
 import { createSecretStore, type SecretStore } from "../src/account/secrets.ts";
-import { VAULT_FILE, decodeVault, parseVaultKey, vaultKeyName } from "../src/account/vault.ts";
+import { VAULT_FILE, decodeVault, parseVaultKey, vaultKeyScope } from "../src/account/vault.ts";
 import {
   createFakeBunSecrets,
   keychainCalls,
+  vaultKeyItemOf,
   type FakeBunSecrets,
 } from "./helpers/fakeBunSecrets.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -584,7 +585,7 @@ const vaultHarness = (t: TestContext) => {
   const dir = tmpDir(t, "purr-vault-account-");
   const data = new Map<string, string>();
   const vaultPath = join(dir, VAULT_FILE);
-  const keyName = vaultKeyName(vaultPath);
+  const keyName = vaultKeyScope(vaultPath);
   const storeOn = (secrets: FakeBunSecrets, host = "github.com"): SecretStore =>
     createSecretStore({
       secrets,
@@ -623,7 +624,7 @@ const vaultHarness = (t: TestContext) => {
     return { account: created, fake, settings, secrets };
   };
   const vaultEntries = (): Record<string, string> => {
-    const key = parseVaultKey(data.get(`purr:${keyName}`) ?? null);
+    const key = parseVaultKey(data.get(`purr:${vaultKeyItemOf(vaultPath)}`) ?? null);
     assert.ok(key);
     assert.ok(existsSync(vaultPath));
     const decoded = decodeVault(key, readFileSync(vaultPath, "utf8"));

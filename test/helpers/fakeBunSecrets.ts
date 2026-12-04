@@ -14,9 +14,11 @@ import {
   VAULT_FILE,
   decodeVault,
   encodeVault,
+  generateKeyId,
   generateVaultKey,
   parseVaultKey,
-  vaultKeyName,
+  vaultKeyItem,
+  vaultKeyScope,
 } from "../../src/account/vault.ts";
 
 export interface FakeBunSecretsCall {
@@ -29,9 +31,9 @@ export type FakeBunSecrets = BunSecrets & {
   calls: FakeBunSecretsCall[];
   /** Every call throws this, after being recorded. */
   failWith?: Error;
-  /** Calls for one item name throw its error, after being recorded. */
+  /** Calls for one item name (or any name under `<name>/`) throw its error, after being recorded. */
   failFor: Map<string, Error>;
-  /** `get` answers `null` for these names even when the item exists (a locked collection). */
+  /** `get` answers `null` for these names (or names under `<name>/`) even when the item exists. */
   nullFor: Set<string>;
   /** `set` resolves without storing anything. */
   dropSets: boolean;
@@ -49,7 +51,7 @@ export const createFakeBunSecrets = (opts?: { data?: Map<string, string> }): Fak
     async get(options) {
       fake.calls.push({ op: "get", name: options.name });
       fail(options.name);
-      if (fake.nullFor.has(options.name)) return null;
+      if ([...fake.nullFor].some((n) => covers(n, options.name))) return null;
       return data.get(`${options.service}:${options.name}`) ?? null;
     },
     async set(options) {
@@ -65,11 +67,15 @@ export const createFakeBunSecrets = (opts?: { data?: Map<string, string> }): Fak
     },
   };
   const fail = (name: string): void => {
-    const err = fake.failFor.get(name) ?? fake.failWith;
+    const err = [...fake.failFor].find(([n]) => covers(n, name))?.[1] ?? fake.failWith;
     if (err) throw err;
   };
   return fake;
 };
+
+/** `name` is `prefix` itself or an item under it (`vault-key/<h>` covers `vault-key/<h>/<id>`). */
+const covers = (prefix: string, name: string): boolean =>
+  name === prefix || name.startsWith(`${prefix}/`);
 
 /** The recorded calls as `"get vault-key/…"`, `"set github.com:U_1"`. */
 export const keychainCalls = (fake: FakeBunSecrets): string[] =>
@@ -83,15 +89,22 @@ export const keychainCalls = (fake: FakeBunSecrets): string[] =>
  */
 export const rekeyVault = (dir: string, data: Map<string, string>): void => {
   const vaultPath = join(dir, VAULT_FILE);
-  const itemKey = `purr:${vaultKeyName(vaultPath)}`;
-  const oldKey = parseVaultKey(data.get(itemKey) ?? null);
+  const oldKey = parseVaultKey(data.get(`purr:${vaultKeyItemOf(vaultPath)}`) ?? null);
   assert.ok(oldKey);
   const decoded = decodeVault(oldKey, readFileSync(vaultPath, "utf8"));
   assert.equal(decoded.kind, "ok");
   if (decoded.kind !== "ok") return;
+  const keyId = generateKeyId();
   const fresh = generateVaultKey();
   const freshKey = parseVaultKey(fresh);
   assert.ok(freshKey);
-  data.set(itemKey, fresh);
-  writeFileSync(vaultPath, encodeVault(freshKey, decoded.payload));
+  data.set(`purr:${vaultKeyItem(vaultKeyScope(vaultPath), keyId)}`, fresh);
+  writeFileSync(vaultPath, encodeVault(freshKey, keyId, decoded.payload));
+};
+
+/** The keychain item named by the vault at `vaultPath` (its key scope and recorded key id). */
+export const vaultKeyItemOf = (vaultPath: string): string => {
+  const pre = decodeVault(null, readFileSync(vaultPath, "utf8"));
+  assert.equal(pre.kind, "needs-key");
+  return pre.kind === "needs-key" ? vaultKeyItem(vaultKeyScope(vaultPath), pre.keyId) : "";
 };

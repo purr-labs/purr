@@ -6,6 +6,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import {
   createFakeBunSecrets,
   keychainCalls,
+  vaultKeyItemOf,
   type FakeBunSecrets,
 } from "./helpers/fakeBunSecrets.ts";
 import { createVaultStore, type VaultStore, type VaultStoreIo } from "../src/account/vaultStore.ts";
@@ -21,10 +22,12 @@ import {
   decodeVault,
   emptyVault,
   encodeVault,
+  generateKeyId,
   generateVaultKey,
   hashValue,
   parseVaultKey,
-  vaultKeyName,
+  vaultKeyItem,
+  vaultKeyScope,
   writeCleanupMarker,
   type VaultPayload,
 } from "../src/account/vault.ts";
@@ -42,7 +45,7 @@ const migrationRoot = (t: TestContext) => {
   const data = new Map<string, string>();
   const vaultPath = join(root, VAULT_FILE);
   const lockPath = join(root, "credentials.lock");
-  const keyName = vaultKeyName(vaultPath);
+  const keyName = vaultKeyScope(vaultPath);
   const fake = (): FakeBunSecrets => createFakeBunSecrets({ data });
   const store = (
     secrets: FakeBunSecrets,
@@ -59,11 +62,16 @@ const migrationRoot = (t: TestContext) => {
     });
   const legacy = (name: string): string | undefined => data.get(`purr:${name}`);
   const seedLegacy = (name: string, value: string): void => void data.set(`purr:${name}`, value);
-  const key = (): Buffer => {
-    let raw = data.get(`purr:${keyName}`);
+  /** The key item the vault on disk names. */
+  const item = (): string => vaultKeyItemOf(vaultPath);
+  /** The key a directly written vault uses (one per root, created on first use). */
+  const seedKeyId = generateKeyId();
+  const seedKey = (): Buffer => {
+    const name = `purr:${vaultKeyItem(keyName, seedKeyId)}`;
+    let raw = data.get(name);
     if (raw === undefined) {
       raw = generateVaultKey();
-      data.set(`purr:${keyName}`, raw);
+      data.set(name, raw);
     }
     const parsed = parseVaultKey(raw);
     assert.ok(parsed);
@@ -71,7 +79,7 @@ const migrationRoot = (t: TestContext) => {
   };
   /** Writes a vault (and its marker) directly, as an earlier run would have left it. */
   const writePayload = (payload: VaultPayload): void => {
-    writeFileSync(vaultPath, encodeVault(key(), payload), { mode: 0o600 });
+    writeFileSync(vaultPath, encodeVault(seedKey(), seedKeyId, payload), { mode: 0o600 });
     writeCleanupMarker(
       root,
       Object.entries(payload.legacy)
@@ -81,7 +89,9 @@ const migrationRoot = (t: TestContext) => {
   };
   const payload = (): VaultPayload => {
     const raw = readFileSync(vaultPath, "utf8");
-    const decoded = decodeVault(key(), raw);
+    const key = parseVaultKey(data.get(`purr:${item()}`) ?? null);
+    assert.ok(key);
+    const decoded = decodeVault(key, raw);
     assert.equal(decoded.kind, "ok");
     return decoded.kind === "ok" ? decoded.payload : emptyVault();
   };
@@ -94,6 +104,7 @@ const migrationRoot = (t: TestContext) => {
     vaultPath,
     lockPath,
     keyName,
+    item,
     fake,
     store,
     legacy,
@@ -106,7 +117,7 @@ const migrationRoot = (t: TestContext) => {
 };
 
 const onlyLegacyCalls = (fake: FakeBunSecrets, keyName: string): string[] =>
-  keychainCalls(fake).filter((c) => !c.endsWith(keyName));
+  keychainCalls(fake).filter((c) => !c.includes(`${keyName}/`));
 
 // Boot run
 
@@ -203,7 +214,11 @@ void test("migration: no delete when the read-back differs after a successful pu
         if (armed && path === r.vaultPath) {
           armed = false;
           spoiled = true;
-          return encodeVault(parseVaultKey(generateVaultKey()) ?? Buffer.alloc(32), emptyVault());
+          return encodeVault(
+            parseVaultKey(generateVaultKey()) ?? Buffer.alloc(32),
+            generateKeyId(),
+            emptyVault(),
+          );
         }
         return real;
       },
@@ -232,7 +247,7 @@ void test("migration: on Windows a moved item is retained, never deleted", async
   const laterStore = r.store(later, { io: { platform: "win32" } });
   await laterStore.migrateLegacy(() => [U1]);
   assert.equal(await laterStore.get(U1), "cred-1");
-  assert.deepEqual(keychainCalls(later), [`get ${r.keyName}`], "never read again");
+  assert.deepEqual(keychainCalls(later), [`get ${r.item()}`], "never read again");
 });
 
 void test("migration: an absent legacy item is recorded and never read again", async (t) => {
@@ -247,7 +262,7 @@ void test("migration: an absent legacy item is recorded and never read again", a
   const laterStore = r.store(later);
   await laterStore.migrateLegacy(() => [U1]);
   assert.equal(await laterStore.get(U1), null);
-  assert.deepEqual(keychainCalls(later), [`get ${r.keyName}`]);
+  assert.deepEqual(keychainCalls(later), [`get ${r.item()}`]);
 });
 
 void test("migration: a refused vault-key read leaves every candidate pending, and Try again finds the active legacy item", async (t) => {

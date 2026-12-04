@@ -18,6 +18,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import {
   createFakeBunSecrets,
   keychainCalls,
+  vaultKeyItemOf,
   type FakeBunSecrets,
 } from "./helpers/fakeBunSecrets.ts";
 import { createVaultStore, type VaultStore } from "../src/account/vaultStore.ts";
@@ -38,15 +39,19 @@ import {
   decodeVault,
   emptyVault,
   encodeVault,
+  generateKeyId,
   generateVaultKey,
   hasCleanupMarker,
   hashValue,
   parseVaultKey,
   publishVaultFile,
-  vaultKeyName,
+  vaultKeyItem,
+  vaultKeyScope,
   writeCleanupMarker,
   type VaultPayload,
 } from "../src/account/vault.ts";
+
+const KID = "0123456789abcdef";
 
 const keyOf = (): Buffer => {
   const key = parseVaultKey(generateVaultKey());
@@ -85,9 +90,9 @@ const envelopeOf = (raw: string): Envelope => {
 void test("vault: a payload round-trips through encode and decode", () => {
   const key = keyOf();
   const payload = samplePayload();
-  const decoded = decodeVault(key, encodeVault(key, payload));
+  const decoded = decodeVault(key, encodeVault(key, KID, payload));
   assert.deepEqual(decoded, { kind: "ok", payload });
-  assert.deepEqual(decodeVault(key, encodeVault(key, emptyVault())), {
+  assert.deepEqual(decodeVault(key, encodeVault(key, KID, emptyVault())), {
     kind: "ok",
     payload: { entries: {}, legacy: {} },
   });
@@ -95,8 +100,8 @@ void test("vault: a payload round-trips through encode and decode", () => {
 
 void test("vault: each encode uses a fresh 12-byte IV", () => {
   const key = keyOf();
-  const a = envelopeOf(encodeVault(key, samplePayload()));
-  const b = envelopeOf(encodeVault(key, samplePayload()));
+  const a = envelopeOf(encodeVault(key, KID, samplePayload()));
+  const b = envelopeOf(encodeVault(key, KID, samplePayload()));
   assert.equal(Buffer.from(a.iv, "base64").length, 12);
   assert.equal(Buffer.from(a.tag, "base64").length, 16);
   assert.notEqual(a.iv, b.iv);
@@ -105,7 +110,7 @@ void test("vault: each encode uses a fresh 12-byte IV", () => {
 
 void test("vault: a flipped ciphertext byte is unreadable", () => {
   const key = keyOf();
-  const env = envelopeOf(encodeVault(key, samplePayload()));
+  const env = envelopeOf(encodeVault(key, KID, samplePayload()));
   const ct = Buffer.from(env.ct, "base64");
   ct[0] = ct[0]! ^ 0x01;
   const raw = JSON.stringify({ ...env, ct: ct.toString("base64") });
@@ -114,7 +119,7 @@ void test("vault: a flipped ciphertext byte is unreadable", () => {
 
 void test("vault: the version is bound by the AAD", () => {
   const key = keyOf();
-  const env = envelopeOf(encodeVault(key, samplePayload(), 2));
+  const env = envelopeOf(encodeVault(key, KID, samplePayload(), 2));
   assert.equal(env.v, 2);
   const relabelled = JSON.stringify({ ...env, v: 1 });
   assert.deepEqual(decodeVault(key, relabelled), { kind: "unreadable" });
@@ -122,16 +127,28 @@ void test("vault: the version is bound by the AAD", () => {
 
 void test("vault: an unknown version is reported as newer before any key is used", () => {
   const key = keyOf();
-  const v1 = encodeVault(key, samplePayload());
+  const v1 = encodeVault(key, KID, samplePayload());
   const v2 = JSON.stringify({ ...envelopeOf(v1), v: 2 });
   assert.deepEqual(decodeVault(null, v2), { kind: "newer" });
   assert.deepEqual(decodeVault(key, v2), { kind: "newer" });
-  assert.deepEqual(decodeVault(null, v1), { kind: "needs-key" });
+  assert.deepEqual(decodeVault(null, v1), { kind: "needs-key", keyId: KID });
+});
+
+void test("vault: the key id is bound by the AAD and must be well-formed", () => {
+  const key = keyOf();
+  const env = envelopeOf(encodeVault(key, KID, samplePayload()));
+  const raw = encodeVault(key, KID, samplePayload());
+  const relabelled = JSON.stringify({ ...JSON.parse(raw), kid: "fedcba9876543210" });
+  assert.deepEqual(decodeVault(key, relabelled), { kind: "unreadable" });
+  for (const kid of [undefined, "", "0123", "0123456789ABCDEF", "../../etc/passwd", 7]) {
+    const bad = JSON.stringify({ ...env, kid });
+    assert.deepEqual(decodeVault(null, bad), { kind: "unreadable" }, String(kid));
+  }
 });
 
 void test("vault: a shortened valid tag prefix never authenticates", () => {
   const key = keyOf();
-  const env = envelopeOf(encodeVault(key, samplePayload()));
+  const env = envelopeOf(encodeVault(key, KID, samplePayload()));
   const shortTag = Buffer.from(env.tag, "base64").subarray(0, 4).toString("base64");
   const raw = JSON.stringify({ ...env, tag: shortTag });
   assert.deepEqual(decodeVault(key, raw), { kind: "unreadable" });
@@ -140,7 +157,7 @@ void test("vault: a shortened valid tag prefix never authenticates", () => {
 
 void test("vault: wrong IV or tag lengths and non-canonical base64 are rejected before decrypting", () => {
   const key = keyOf();
-  const env = envelopeOf(encodeVault(key, samplePayload()));
+  const env = envelopeOf(encodeVault(key, KID, samplePayload()));
   const iv = Buffer.from(env.iv, "base64");
   const tag = Buffer.from(env.tag, "base64");
   const cases: Record<string, unknown>[] = [
@@ -181,13 +198,13 @@ void test("vault: a payload of the wrong shape is unreadable", () => {
   ];
   for (const shape of shapes) {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately malformed payloads
-    const raw = encodeVault(key, shape as VaultPayload);
+    const raw = encodeVault(key, KID, shape as VaultPayload);
     assert.deepEqual(decodeVault(key, raw), { kind: "unreadable" }, JSON.stringify(shape));
   }
 });
 
 void test("vault: a wrong key is unreadable", () => {
-  const raw = encodeVault(keyOf(), samplePayload());
+  const raw = encodeVault(keyOf(), KID, samplePayload());
   assert.deepEqual(decodeVault(keyOf(), raw), { kind: "unreadable" });
 });
 
@@ -204,20 +221,20 @@ void test("vault: parseVaultKey accepts exactly 32 bytes of canonical base64", (
   assert.equal(parseVaultKey(null), null);
 });
 
-void test("vault: vaultKeyName hashes the real path of the vault's directory", (t) => {
+void test("vault: vaultKeyScope hashes the real path of the vault's directory", (t) => {
   const tmp = tmpDir(t, "purr-vault-keyname-");
   const rootA = join(tmp, "a");
   const rootB = join(tmp, "b");
-  const nameA = vaultKeyName(join(rootA, VAULT_FILE));
-  const nameB = vaultKeyName(join(rootB, VAULT_FILE));
+  const nameA = vaultKeyScope(join(rootA, VAULT_FILE));
+  const nameB = vaultKeyScope(join(rootB, VAULT_FILE));
   assert.match(nameA, /^vault-key\/[0-9a-f]{16}$/);
   assert.notEqual(nameA, nameB);
   assert.ok(existsSync(rootA), "the directory is created so realpath succeeds");
-  assert.equal(vaultKeyName(join(rootA, VAULT_FILE)), nameA);
+  assert.equal(vaultKeyScope(join(rootA, VAULT_FILE)), nameA);
   if (process.platform === "win32") return;
   const alias = join(tmp, "alias");
   symlinkSync(rootA, alias);
-  assert.equal(vaultKeyName(join(alias, VAULT_FILE)), nameA);
+  assert.equal(vaultKeyScope(join(alias, VAULT_FILE)), nameA);
 });
 
 void test("vault: publishVaultFile writes 0600 in a 0700 dir, fsyncs the file and, on POSIX, the directory", (t) => {
@@ -311,7 +328,9 @@ const vaultRoot = (t: Parameters<typeof tmpDir>[0], dir?: string) => {
   const root = dir ?? tmpDir(t, "purr-vault-store-");
   const data = new Map<string, string>();
   const vaultPath = join(root, VAULT_FILE);
-  const keyName = vaultKeyName(vaultPath);
+  const keyName = vaultKeyScope(vaultPath);
+  /** The key item the vault on disk names. */
+  const item = (): string => vaultKeyItemOf(vaultPath);
   const store = (secrets: FakeBunSecrets | null, opts?: StoreOpts): VaultStore =>
     createVaultStore({
       secrets,
@@ -325,7 +344,7 @@ const vaultRoot = (t: Parameters<typeof tmpDir>[0], dir?: string) => {
   const fake = (): FakeBunSecrets => createFakeBunSecrets({ data });
   const vaultBytes = (): string | null =>
     existsSync(vaultPath) ? readFileSync(vaultPath, "utf8") : null;
-  const keyItem = (): string | undefined => data.get(`purr:${keyName}`);
+  const keyItem = (): string | undefined => data.get(`purr:${item()}`);
   const payload = (): VaultPayload => {
     const key = parseVaultKey(keyItem() ?? null);
     assert.ok(key, "the key item holds a key");
@@ -342,11 +361,12 @@ const vaultRoot = (t: Parameters<typeof tmpDir>[0], dir?: string) => {
       for (const [name, value] of Object.entries(entries)) await s.set(name, value);
     });
   };
-  return { root, data, vaultPath, keyName, store, fake, vaultBytes, keyItem, payload, seed };
+  return { root, data, vaultPath, keyName, item, store, fake, vaultBytes, keyItem, payload, seed };
 };
 
+/** Reads of any key item under the scope `keyName`. */
 const keyReads = (fake: FakeBunSecrets, keyName: string): number =>
-  keychainCalls(fake).filter((c) => c === `get ${keyName}`).length;
+  keychainCalls(fake).filter((c) => c.startsWith(`get ${keyName}/`)).length;
 
 // Key cache (§7.1)
 
@@ -359,7 +379,7 @@ void test("vault store: two stores on one Bun.secrets and one root read the key 
   assert.equal(await a.get("github.com:U_1"), "one");
   assert.equal(await b.get("github.com:U_1"), "one");
   assert.equal(await a.get("github.com:U_1"), "one");
-  assert.deepEqual(keychainCalls(fake), [`get ${r.keyName}`]);
+  assert.deepEqual(keychainCalls(fake), [`get ${r.item()}`]);
 });
 
 void test("vault store: two roots on one Bun.secrets keep two cache slots", async (t) => {
@@ -376,7 +396,7 @@ void test("vault store: two roots on one Bun.secrets keep two cache slots", asyn
     assert.equal(await a.get("github.com:U_1"), "a");
     assert.equal(await b.get("github.com:U_1"), "b");
   }
-  assert.deepEqual(keychainCalls(fake), [`get ${rA.keyName}`, `get ${rB.keyName}`]);
+  assert.deepEqual(keychainCalls(fake), [`get ${rA.item()}`, `get ${rB.item()}`]);
 });
 
 void test("vault store: two spellings of one root share one key item", async (t) => {
@@ -393,7 +413,7 @@ void test("vault store: two spellings of one root share one key item", async (t)
   const fake = createFakeBunSecrets({ data: rReal.data });
   assert.equal(await rAlias.store(fake).get("github.com:U_1"), "one");
   assert.equal(await rReal.store(fake).get("github.com:U_1"), "one");
-  assert.deepEqual(keychainCalls(fake), [`get ${rReal.keyName}`]);
+  assert.deepEqual(keychainCalls(fake), [`get ${rReal.item()}`]);
 });
 
 void test("vault store: concurrent first reads share one key read", async (t) => {
@@ -416,11 +436,11 @@ void test("vault store: an observed missing key is not cached", async (t) => {
   fake.nullFor.add(r.keyName);
   const store = r.store(fake);
   await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
-  assert.deepEqual(keychainCalls(fake), [`get ${r.keyName}`]);
+  assert.deepEqual(keychainCalls(fake), [`get ${r.item()}`]);
   fake.nullFor.clear();
   store.allowAgain();
   assert.equal(await store.get("github.com:U_1"), "one");
-  assert.deepEqual(keychainCalls(fake), [`get ${r.keyName}`, `get ${r.keyName}`]);
+  assert.deepEqual(keychainCalls(fake), [`get ${r.item()}`, `get ${r.item()}`]);
   assert.equal(
     keychainCalls(fake).some((c) => c.startsWith("set ")),
     false,
@@ -568,6 +588,39 @@ void test("vault store: a paused, overtaken holder publishes nothing when it res
   assert.equal(fake.calls.length, callsBefore);
 });
 
+void test("vault store: a stale key creator never replaces the key of a successor's vault", async (t) => {
+  const r = vaultRoot(t);
+  const lockPath = join(r.root, "credentials.lock");
+  const fakeA = r.fake();
+  const a = r.store(fakeA, {
+    lockOptions: { setInterval: () => null, clearInterval: () => {} },
+  });
+  const b = r.store(r.fake(), {
+    lockOptions: { orphanMs: 200, waitMs: 150, isAlive: () => true, sleep: async () => {} },
+  });
+  const realSet = fakeA.set.bind(fakeA);
+  let paused = false;
+  fakeA.set = async (o) => {
+    if (!paused) {
+      // A found no vault and pauses inside its key write; B takes over the aged lock,
+      // creates its own key and publishes its vault; then A's write completes.
+      paused = true;
+      ageLockFile(lockPath);
+      await b.exclusive(() => b.set("github.com:U_B", "from B"));
+    }
+    return realSet(o);
+  };
+  await assert.rejects(
+    a.exclusive(() => a.set("github.com:U_A", "from A")),
+    CredentialLockLostError,
+  );
+  // A fresh process still opens B's vault.
+  const cold = r.store(r.fake());
+  assert.equal(await cold.get("github.com:U_B"), "from B");
+  assert.equal(await cold.get("github.com:U_A"), null);
+  assert.deepEqual([...r.data.keys()], [`purr:${r.item()}`], "A's orphan key item is dropped");
+});
+
 void test("vault store: the fencing check runs in the same synchronous block as the publish", async (t) => {
   const r = vaultRoot(t);
   const events: string[] = [];
@@ -650,7 +703,7 @@ void test("vault store: set, get and delete round-trip with no per-name keychain
   assert.equal(await store.get("github.com:U_1"), "one");
   await store.exclusive(() => store.delete("github.com:U_1"));
   assert.equal(await store.get("github.com:U_1"), null);
-  assert.deepEqual([...r.data.keys()], [`purr:${r.keyName}`]);
+  assert.deepEqual([...r.data.keys()], [`purr:${r.item()}`]);
   assert.equal(
     keychainCalls(fake).some((c) => c.includes("github.com:")),
     false,
@@ -659,19 +712,17 @@ void test("vault store: set, get and delete round-trip with no per-name keychain
   assert.equal(statSync(r.vaultPath).mode & 0o777, 0o600);
 });
 
-void test("vault store: the first write creates the key with exactly three calls", async (t) => {
+void test("vault store: the first write creates the key with exactly two calls", async (t) => {
   const r = vaultRoot(t);
   const fake = r.fake();
   const store = r.store(fake);
   await store.exclusive(() => store.set("github.com:U_1", "one"));
-  assert.deepEqual(keychainCalls(fake), [
-    `get ${r.keyName}`,
-    `set ${r.keyName}`,
-    `get ${r.keyName}`,
-  ]);
+  // A new item (never an existing one), then its read-back.
+  assert.deepEqual(keychainCalls(fake), [`set ${r.item()}`, `get ${r.item()}`]);
+  assert.match(r.item(), new RegExp(`^${r.keyName}/[0-9a-f]{16}$`));
   await store.exclusive(() => store.set("github.com:U_2", "two"));
   assert.equal(await store.get("github.com:U_1"), "one");
-  assert.equal(fake.calls.length, 3, "later writes and reads use the cached key");
+  assert.equal(fake.calls.length, 2, "later writes and reads use the cached key");
 });
 
 void test("vault store: a key the keychain did not keep is never used", async (t) => {
@@ -684,7 +735,7 @@ void test("vault store: a key the keychain did not keep is never used", async (t
     SecretStoreError,
   );
   assert.equal(r.vaultBytes(), null, "no vault is written with an unkept key");
-  assert.equal(r.keyItem(), undefined);
+  assert.equal(r.data.size, 0, "no key item is left behind");
 });
 
 void test("vault store: set and delete mark superseded; delete of an absent entry still records it and lists it in the cleanup marker", async (t) => {
@@ -738,7 +789,7 @@ void test("vault store: a malformed key is a storage error, never replaced", asy
   const r = vaultRoot(t);
   await r.seed({ "github.com:U_1": "one" });
   const bytes = r.vaultBytes();
-  r.data.set(`purr:${r.keyName}`, "not a key");
+  r.data.set(`purr:${r.item()}`, "not a key");
   const fake = r.fake();
   const store = r.store(fake);
   await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
@@ -783,10 +834,11 @@ void test("vault store: a key rotated by another process is used after one fresh
   const fresh = generateVaultKey();
   const freshKey = parseVaultKey(fresh);
   assert.ok(freshKey);
-  r.data.set(`purr:${r.keyName}`, fresh);
+  const freshId = generateKeyId();
+  r.data.set(`purr:${vaultKeyItem(r.keyName, freshId)}`, fresh);
   writeFileSync(
     r.vaultPath,
-    encodeVault(freshKey, { entries: { "github.com:U_1": "rotated" }, legacy: {} }),
+    encodeVault(freshKey, freshId, { entries: { "github.com:U_1": "rotated" }, legacy: {} }),
   );
   assert.equal(await store.get("github.com:U_1"), "rotated");
   assert.equal(keyReads(fake, r.keyName), 2);
