@@ -434,7 +434,7 @@ export const SettingsStorage = (): ReactNode => {
         <div role="heading" aria-level={4} className={blockHeadingClass}>
           Automatic cleanup
         </div>
-        <Flex align="center" justify="space-between" css={{ gap: "5" }}>
+        <Stack gap="3" align="flex-start">
           <Text as="span" size="caption">
             Remove unused cached repositories after
           </Text>
@@ -448,9 +448,9 @@ export const SettingsStorage = (): ReactNode => {
               label: option.label,
             }))}
           />
-        </Flex>
+        </Stack>
 
-        <Flex align="center" justify="space-between" css={{ gap: "5" }}>
+        <Stack gap="3" align="flex-start">
           <Text as="span" size="caption">
             Cache size target
           </Text>
@@ -464,7 +464,7 @@ export const SettingsStorage = (): ReactNode => {
               label: option.label,
             }))}
           />
-        </Flex>
+        </Stack>
         <Text as="div" size="caption" tone="muted">
           Repositories in use are kept, so the cache may exceed this target.
         </Text>
@@ -481,7 +481,7 @@ export const SettingsStorage = (): ReactNode => {
           <div role="heading" aria-level={4} className={blockHeadingClass}>
             Repository history
           </div>
-          <Flex align="center" justify="space-between" css={{ gap: "5" }}>
+          <Stack gap="3" align="flex-start">
             <Text as="span" size="caption">
               Repository history
             </Text>
@@ -492,7 +492,7 @@ export const SettingsStorage = (): ReactNode => {
               onValueChange={(value) => void setPolicy({ ...data.policy, history: value })}
               options={HISTORY_OPTIONS}
             />
-          </Flex>
+          </Stack>
           <Text as="div" size="caption" tone="muted">
             {historyPolicyExplanation(data.policy.history)}
           </Text>

@@ -21,6 +21,9 @@ const segmentedRecipe = sva({
       border: "none",
       background: "transparent",
       font: "[inherit]",
+      // Items have a fixed height, so a label that wrapped would spill out of
+      // the raised thumb; a tight row wraps the whole control instead.
+      whiteSpace: "nowrap",
       color: "text.quiet",
       cursor: "pointer",
       "&:hover": {
