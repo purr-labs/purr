@@ -1,4 +1,4 @@
-import { closeSync, futimesSync, openSync, readFileSync } from "node:fs";
+import { futimesSync, readFileSync } from "node:fs";
 import {
   link,
   mkdir,
@@ -171,11 +171,10 @@ const tokenIn = (raw: string): string | null => {
 };
 
 /**
- * The holder's side of a lock it created with `token`. The heartbeat opens the lock file,
- * reads it through that descriptor and refreshes the mtime through the same descriptor only
- * if it still holds the token, so a successor's file (another inode) is never touched; a
- * running holder therefore never looks orphaned, and only a paused or crashed one is taken
- * over. The timer is `unref()`ed so it never keeps a process alive.
+ * The holder's side of a lock it created with `token`. The heartbeat refreshes the mtime
+ * through the descriptor held since creation, so a successor's file (another inode) is never
+ * touched; a running holder therefore never looks orphaned, and only a paused or crashed one
+ * is taken over. The timer is `unref()`ed so it never keeps a process alive.
  */
 const makeHandle = (
   path: string,
@@ -191,20 +190,11 @@ const makeHandle = (
 ): FileLockHandle => {
   let released = false;
   const heartbeat = (): void => {
-    let fd: number;
     try {
-      fd = openSync(path, "r+");
-    } catch {
-      return;
-    }
-    try {
-      if (tokenIn(readFileSync(fd, "utf8")) !== token) return;
       const at = new Date(opts.now());
-      futimesSync(fd, at, at);
+      futimesSync(held.fd, at, at);
     } catch {
       // best-effort: a missed beat only shortens the time before a takeover
-    } finally {
-      closeSync(fd);
     }
   };
   const timer = opts.setInterval(heartbeat, opts.heartbeatMs);

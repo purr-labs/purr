@@ -1,7 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, stat, utimes, writeFile } from "node:fs/promises";
-import { existsSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
@@ -296,6 +304,25 @@ void test("a running holder's heartbeat keeps the lock past the orphan age", asy
     CredentialLockBusyError,
   );
   assert.equal(a.stillHeld(), true);
+});
+
+void test("the heartbeat beats through the held descriptor, not by reopening the path", async (t) => {
+  // chmod cannot take access away on Windows or from root.
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const dir = tmpDir(t, "purr-cred-lock-heldfd-");
+  const lockPath = join(dir, "credentials.lock");
+  const timers = manualHeartbeat();
+  const a = await acquireFileLockHandle(lockPath, timers);
+  t.after(async () => {
+    if (existsSync(lockPath)) chmodSync(lockPath, 0o600);
+    await a.release();
+  });
+  ageLock(lockPath, 60_000);
+  // The path can no longer be opened; the descriptor held since creation still can beat.
+  chmodSync(lockPath, 0o000);
+  const before = statSync(lockPath).mtimeMs;
+  timers.tick();
+  assert.ok(statSync(lockPath).mtimeMs > before, "the heartbeat refreshed the mtime");
 });
 
 void test("the heartbeat never touches a successor's file", async (t) => {
