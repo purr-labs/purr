@@ -297,11 +297,19 @@ export const createVaultStore = (deps: {
     const keyId = generateKeyId();
     const item = keyItem(keyId);
     const fresh = generateVaultKey();
-    await keychainCall(op, (backend) =>
-      backend.set({ service: SERVICE_NAME, name: item, value: fresh }),
-    );
-    const back = await readKeyItem(op, item);
-    const key = back === fresh ? parseVaultKey(fresh) : null;
+    let key: Buffer | null;
+    try {
+      await keychainCall(op, (backend) =>
+        backend.set({ service: SERVICE_NAME, name: item, value: fresh }),
+      );
+      const back = await readKeyItem(op, item);
+      key = back === fresh ? parseVaultKey(fresh) : null;
+    } catch (err: unknown) {
+      // The write may have landed before the failure (a refused read-back): this creation's
+      // item is never returned to a caller, so it is dropped here or never.
+      await dropOrphanKey(keyId);
+      throw err;
+    }
     if (key === null) {
       await dropOrphanKey(keyId);
       throw keyNotKeptError();

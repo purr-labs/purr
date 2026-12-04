@@ -589,6 +589,31 @@ void test("vault store: a paused, overtaken holder publishes nothing when it res
   assert.equal(fake.calls.length, callsBefore);
 });
 
+void test("vault store: a key whose read-back fails is deleted, so retries leave no items", async (t) => {
+  const r = vaultRoot(t);
+  const fake = r.fake();
+  // The keychain accepts the new key and its deletion, but refuses to read it back.
+  const get = fake.get.bind(fake);
+  fake.get = async (options) => {
+    if (options.name.startsWith(`${r.keyName}/`)) throw new Error("User canceled the operation.");
+    return await get(options);
+  };
+  const store = r.store(fake);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await assert.rejects(
+      store.exclusive(() => store.set("github.com:U_1", "cred")),
+      SecretStoreError,
+    );
+    store.allowAgain();
+  }
+  assert.equal(r.vaultBytes(), null, "no vault");
+  assert.deepEqual(
+    [...r.data.keys()].filter((name) => name.startsWith(`purr:${r.keyName}/`)),
+    [],
+    "no key item left behind",
+  );
+});
+
 void test("vault store: a stale key creator never replaces the key of a successor's vault", async (t) => {
   const r = vaultRoot(t);
   const lockPath = join(r.root, "credentials.lock");
