@@ -673,6 +673,48 @@ void test("migration: a pending name another store removed is not resurrected", 
   assert.equal(keychainCalls(fake).includes(`get ${U1}`), false, "the legacy item is never read");
 });
 
+void test("migration: a pending read that loses the lock honors a removal made meanwhile", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  r.writePayload({ entries: { [OTHER_HOST]: "x" }, legacy: { [OTHER_HOST]: { state: "done" } } });
+  const fake = r.fake();
+  fake.failFor.set(r.keyName, DENIED());
+  let removed = false;
+  const store = r.store(fake, {
+    io: {
+      stillHeld: (check) => {
+        // A successor takes over the lock before this store's commit publishes.
+        if (removed) {
+          writeFileSync(
+            r.lockPath,
+            JSON.stringify({ pid: process.pid, at: Date.now(), token: "successor" }),
+          );
+        }
+        return check();
+      },
+    },
+  });
+  await assert.rejects(store.migrateLegacy(() => [U1]));
+  fake.failFor.clear();
+  store.allowAgain();
+  // While the pending read awaits the legacy item, another store signs the name out.
+  const get = fake.get.bind(fake);
+  fake.get = async (options) => {
+    const value = await get(options);
+    if (options.name === U1 && !removed) {
+      const other = r.store(r.fake());
+      await other.exclusive(() => other.delete(U1));
+      removed = true;
+    }
+    return value;
+  };
+  t.after(() => rmSync(r.lockPath, { force: true }));
+  assert.equal(await store.get(U1), null, "the removal wins over the legacy value");
+  rmSync(r.lockPath, { force: true });
+  assert.equal(await store.get(U1), null, "and the name is no longer pending");
+  assert.equal(r.payload().entries[U1], undefined);
+});
+
 void test("migration: a pending name another store replaced answers the vault value", async (t) => {
   const r = migrationRoot(t);
   r.seedLegacy(U1, "cred-1");

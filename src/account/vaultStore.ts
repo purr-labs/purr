@@ -639,9 +639,23 @@ export const createVaultStore = (deps: {
       if (failure !== null) logMigrationFailure(failure);
       return payload.entries[name] ?? null;
     } catch (err: unknown) {
-      // A busy lock or a failed commit: answer the value, the name stays pending.
-      logMigrationFailure(err);
-      return legacy;
+      // A busy lock: answer the value read-only, the name stays pending.
+      if (err instanceof CredentialLockBusyError) {
+        logMigrationFailure(err);
+        return legacy;
+      }
+      // A lost lock: another holder may have recorded the name meanwhile (a removal, a newer
+      // value). The vault is authoritative over the legacy value read before.
+      if (err instanceof CredentialLockLostError) {
+        logMigrationFailure(err);
+        const again = await currentPayload("read");
+        if (again?.legacy[name] !== undefined) {
+          retirePending(again);
+          return again.entries[name] ?? null;
+        }
+        return legacy;
+      }
+      throw err;
     }
   }
 
