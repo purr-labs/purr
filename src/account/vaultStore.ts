@@ -21,6 +21,12 @@
 //   `SecretStoreError` (a locked collection can answer as empty).
 // - No backend error leaves the store: one boundary classifies each keychain
 //   failure, then throws a fixed message with no `cause`.
+// - Migration (`migrateLegacy`, once per process at boot) moves the old
+//   per-identity keychain items into the vault. A legacy item is deleted only
+//   after its value was published durably and read back exactly, in the same
+//   run; every completion is a conditional, fenced commit. On Windows, where a
+//   directory cannot be fsynced, an item whose value is in the vault is never
+//   deleted (`retained`); Credential Manager does not prompt, so it costs nothing.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
@@ -36,11 +42,14 @@ import {
   emptyVault,
   encodeVault,
   generateVaultKey,
+  hashValue,
+  hasCleanupMarker,
   parseVaultKey,
   publishVaultFile,
   readVaultFile,
   vaultKeyName,
   writeCleanupMarker,
+  type LegacyState,
   type VaultIo,
   type VaultPayload,
 } from "./vault.ts";
@@ -81,6 +90,7 @@ export interface VaultStoreIo extends VaultIo {
 export interface VaultStore extends SecretStore {
   /** The host's backing from the files on disk (spec §4.1). */
   backing(): "file" | "vault";
+  migrateLegacy(candidates: () => readonly string[]): Promise<void>;
 }
 
 interface Transaction {
@@ -97,7 +107,6 @@ interface Transaction {
  * write between a holder's read and its write (during `refreshPair`'s network call, say);
  * `AsyncLocalStorage` is Node's standard way to bind state to an async call chain.
  */
-// oxlint-disable-next-line purr/no-adhoc-state -- context: the credential lock transaction of the current async chain
 const transactions = new AsyncLocalStorage<Transaction>();
 
 /**
@@ -109,7 +118,7 @@ const transactions = new AsyncLocalStorage<Transaction>();
  * so it cannot go stale against another process's credential writes; a key that stops
  * opening the vault is evicted and read once more.
  */
-// oxlint-disable-next-line purr/no-adhoc-state -- cache: vault keys only; each keychain read can be a password prompt
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: obtained vault keys only; not createCache (account-scoped data), each keychain read can be a password prompt
 const keyCache = new WeakMap<BunSecrets, Map<string, Promise<Buffer>>>();
 
 export const createVaultStore = (deps: {
@@ -319,6 +328,229 @@ export const createVaultStore = (deps: {
     if (state !== "done" && state !== "retained") payload.legacy[name] = { state: "superseded" };
   };
 
+  async function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const handle = await acquireFileLockHandle(lockPath, deps.lockOptions);
+    const tx: Transaction = { lockPath, open: true, stillHeld: () => handle.stillHeld() };
+    try {
+      return await transactions.run(tx, fn);
+    } finally {
+      tx.open = false;
+      await handle.release();
+    }
+  }
+
+  const inTransaction = (): boolean => {
+    const tx = transactions.getStore();
+    return tx !== undefined && tx.open && tx.lockPath === lockPath;
+  };
+
+  /** The vault's payload now, or null when there is none (the key from the cache or one read). */
+  async function currentPayload(op: Op): Promise<VaultPayload | null> {
+    const raw = vaultText(op);
+    return raw === null ? null : (await keyForVault(op, raw)).payload;
+  }
+
+  // ---- Migration of legacy per-identity items (spec §8) ----
+
+  const windows = (io?.platform ?? process.platform) === "win32";
+  /** Boot candidates not yet authoritatively recorded: a vault miss may still find their legacy item. */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: boot candidates whose legacy item may hold their only copy
+  const pending = new Set<string>();
+  let migrationDone = false;
+
+  const readLegacy = (name: string): Promise<string | null> =>
+    keychainCall("read", (backend) => backend.get({ service: SERVICE_NAME, name }));
+  const deleteLegacy = (name: string): Promise<void> =>
+    keychainCall("delete", (backend) => backend.delete({ service: SERVICE_NAME, name }));
+
+  /** The vault read back from disk holds exactly the committed entries of `names`. */
+  const readBack = (key: Buffer, committed: VaultPayload, names: readonly string[]): boolean => {
+    let raw: string | null;
+    try {
+      raw = readVaultFile(vaultPath, io);
+    } catch {
+      return false;
+    }
+    if (raw === null) return false;
+    const decoded = decodeVault(key, raw);
+    if (decoded.kind !== "ok") return false;
+    return names.every((name) => {
+      const value = decoded.payload.entries[name];
+      return value !== undefined && value === committed.entries[name];
+    });
+  };
+
+  interface Observations {
+    /** Legacy values read outside the lock for names that had no `legacy` record. */
+    fresh: Map<string, string | null>;
+    /** Legacy values read outside the lock for names recorded `moved` with `hash`. */
+    retry: Map<string, { hash: string; legacy: string | null }>;
+  }
+
+  /** A legacy delete and the state that authorised it; completion is recorded only against it. */
+  interface Deletion {
+    name: string;
+    authorisedBy: LegacyState;
+  }
+
+  /**
+   * Steps 4 and 5 (spec §8.2, §8.3): one conditional commit under the lock of what was read
+   * outside it, then the legacy deletes outside the lock, then one conditional commit of the
+   * completions. A `moved` item is deleted only after a durable publish and exact read-back.
+   * Returns the payload of the first commit; a failure after it is returned, not thrown.
+   */
+  async function settle(
+    observed: Observations,
+    candidates: (() => readonly string[]) | null,
+    sweepSuperseded: boolean,
+  ): Promise<{ payload: VaultPayload; failure: unknown }> {
+    const first = await exclusive(async () => {
+      const tx = requireTransaction();
+      const key = await keyForWrite("write");
+      const still = candidates === null ? null : new Set(candidates());
+      const touched = new Set<string>();
+      const { durable, payload } = commitSync("write", tx, key, (vault) => {
+        for (const [name, legacy] of observed.fresh) {
+          if ((still !== null && !still.has(name)) || vault.legacy[name] !== undefined) continue;
+          touched.add(name);
+          if (legacy === null) {
+            vault.legacy[name] = { state: "done" };
+            continue;
+          }
+          // An entry without a record would be this build's own, newer write: keep it.
+          if (vault.entries[name] === undefined) vault.entries[name] = legacy;
+          vault.legacy[name] = windows
+            ? { state: "retained" }
+            : { state: "moved", hash: hashValue(legacy) };
+        }
+        for (const [name, { hash, legacy }] of observed.retry) {
+          const record = vault.legacy[name];
+          // The state moved on (rotated or removed by this build): leave it alone.
+          if (record?.state !== "moved" || record.hash !== hash) continue;
+          touched.add(name);
+          if (windows) {
+            vault.legacy[name] = { state: "retained" };
+          } else if (legacy === null) {
+            vault.legacy[name] = { state: "done" };
+          } else if (hashValue(legacy) !== hash) {
+            // An older build wrote a newer value; adopt it only over an unrotated entry.
+            const entry = vault.entries[name];
+            if (entry !== undefined && hashValue(entry) === hash) {
+              vault.entries[name] = legacy;
+              vault.legacy[name] = { state: "moved", hash: hashValue(legacy) };
+            } else {
+              vault.legacy[name] = { state: "superseded" };
+            }
+          }
+        }
+        if (windows) {
+          for (const [name, record] of Object.entries(vault.legacy)) {
+            // Only a removal's item may go: a value in the vault may not be durable.
+            if (record.state === "superseded" && vault.entries[name] !== undefined) {
+              vault.legacy[name] = { state: "retained" };
+            }
+          }
+        }
+      });
+      const moved = [...touched].filter((name) => payload.legacy[name]?.state === "moved");
+      const verified = moved.length > 0 && durable && readBack(key, payload, moved);
+      const deletions: Deletion[] = [];
+      for (const [name, record] of Object.entries(payload.legacy)) {
+        if (record.state === "moved" && verified && moved.includes(name)) {
+          deletions.push({ name, authorisedBy: record });
+        } else if (record.state === "superseded" && (sweepSuperseded || touched.has(name))) {
+          deletions.push({ name, authorisedBy: record });
+        }
+      }
+      return { payload, deletions };
+    });
+
+    const deleted: Deletion[] = [];
+    let failure: unknown = null;
+    for (const deletion of first.deletions) {
+      try {
+        await deleteLegacy(deletion.name);
+        deleted.push(deletion);
+      } catch (err: unknown) {
+        failure = err;
+        break;
+      }
+    }
+    if (deleted.length > 0) {
+      try {
+        await exclusive(async () => {
+          const tx = requireTransaction();
+          const key = await keyForWrite("write");
+          commitSync("write", tx, key, (vault) => {
+            for (const { name, authorisedBy } of deleted) {
+              const record = vault.legacy[name];
+              const unchanged =
+                authorisedBy.state === "moved"
+                  ? record?.state === "moved" && record.hash === authorisedBy.hash
+                  : record?.state === authorisedBy.state;
+              if (unchanged) vault.legacy[name] = { state: "done" };
+            }
+          });
+        });
+      } catch (err: unknown) {
+        failure ??= err;
+      }
+    }
+    return { payload: first.payload, failure };
+  }
+
+  /** Retires the pending names the vault now records authoritatively. */
+  const retirePending = (payload: VaultPayload): void => {
+    for (const name of pending) if (payload.legacy[name] !== undefined) pending.delete(name);
+  };
+
+  /**
+   * A pending name missed the vault (spec §8.4). Outside a transaction its legacy item is
+   * migrated on the spot; inside one it is answered read-only.
+   */
+  async function pendingRead(name: string, vault: VaultPayload | null): Promise<string | null> {
+    if (vault?.legacy[name] !== undefined) {
+      // Any record, by any store or process, ends the fallback: never undo a removal.
+      pending.delete(name);
+      return vault.entries[name] ?? null;
+    }
+    let legacy: string | null;
+    try {
+      legacy = await readLegacy(name);
+    } catch (err: unknown) {
+      if (err instanceof SecretServiceUnavailableError) {
+        throw new SecretStoreError("Secret store read failed: secret service unavailable");
+      }
+      throw err;
+    }
+    if (legacy === null) {
+      // Another process may have just moved it.
+      const again = await currentPayload("read");
+      if (again !== null) retirePending(again);
+      return again?.entries[name] ?? null;
+    }
+    if (inTransaction()) return legacy;
+    try {
+      const { payload, failure } = await settle(
+        { fresh: new Map([[name, legacy]]), retry: new Map() },
+        null,
+        false,
+      );
+      retirePending(payload);
+      if (failure !== null) logMigrationFailure(failure);
+      return payload.entries[name] ?? null;
+    } catch (err: unknown) {
+      // A busy lock or a failed commit: answer the value, the name stays pending.
+      logMigrationFailure(err);
+      return legacy;
+    }
+  }
+
+  const logMigrationFailure = (err: unknown): void => {
+    const kind = err instanceof Error ? err.name : typeof err;
+    console.error(`purr: credential vault migration failed (${kind})`);
+  };
+
   return {
     kind: "keychain",
     backing(): "file" | "vault" {
@@ -331,9 +563,13 @@ export const createVaultStore = (deps: {
     },
     async get(name: string): Promise<string | null> {
       const raw = vaultText("read");
-      if (raw === null) return null;
-      const { payload } = await keyForVault("read", raw);
-      return payload.entries[name] ?? null;
+      // No vault and nothing pending: answer without touching the keychain.
+      if (raw === null && !pending.has(name)) return null;
+      const vault = raw === null ? null : (await keyForVault("read", raw)).payload;
+      const value = vault?.entries[name];
+      if (value !== undefined) return value;
+      if (!pending.has(name)) return null;
+      return await pendingRead(name, vault);
     },
     async set(name: string, value: string): Promise<void> {
       const tx = requireTransaction();
@@ -351,15 +587,41 @@ export const createVaultStore = (deps: {
         supersede(payload, name);
       });
     },
-    async exclusive<T>(fn: () => Promise<T>): Promise<T> {
-      const handle = await acquireFileLockHandle(lockPath, deps.lockOptions);
-      const tx: Transaction = { lockPath, open: true, stillHeld: () => handle.stillHeld() };
-      try {
-        return await transactions.run(tx, fn);
-      } finally {
-        tx.open = false;
-        await handle.release();
+    exclusive,
+    /**
+     * The boot run (spec §8.2): register every candidate as pending before anything can fail;
+     * open nothing when there are no candidates and no cleanup is owed; otherwise open the
+     * vault, read the unexamined legacy items outside the lock, and settle them. Memoised once
+     * it completes; a run that stopped leaves its names pending.
+     */
+    async migrateLegacy(candidates: () => readonly string[]): Promise<void> {
+      if (migrationDone) return;
+      const names = candidates();
+      for (const name of names) pending.add(name);
+      if (names.length === 0 && !hasCleanupMarker(vaultDir)) {
+        migrationDone = true;
+        return;
       }
+      const vault = (await currentPayload("read")) ?? emptyVault();
+      retirePending(vault);
+      const fresh = names.filter((name) => vault.legacy[name] === undefined);
+      const moved = Object.entries(vault.legacy).flatMap(([name, record]) =>
+        record.state === "moved" ? [{ name, hash: record.hash }] : [],
+      );
+      const superseded = Object.values(vault.legacy).some((r) => r.state === "superseded");
+      if (fresh.length === 0 && moved.length === 0 && !superseded) {
+        migrationDone = true;
+        return;
+      }
+      const observed: Observations = { fresh: new Map(), retry: new Map() };
+      for (const name of fresh) observed.fresh.set(name, await readLegacy(name));
+      for (const { name, hash } of moved) {
+        observed.retry.set(name, { hash, legacy: windows ? null : await readLegacy(name) });
+      }
+      const { payload, failure } = await settle(observed, candidates, true);
+      retirePending(payload);
+      if (failure !== null) throw failure;
+      migrationDone = true;
     },
   };
 };
