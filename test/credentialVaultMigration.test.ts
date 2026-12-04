@@ -1,7 +1,15 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, fstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   createFakeBunSecrets,
@@ -98,7 +106,9 @@ const migrationRoot = (t: TestContext) => {
   const vaultBytes = (): string | null =>
     existsSync(vaultPath) ? readFileSync(vaultPath, "utf8") : null;
   const marker = (): boolean => existsSync(join(root, CLEANUP_FILE));
+  const fallbackPath = join(root, "github.com", "credentials.json");
   return {
+    fallbackPath,
     root,
     data,
     vaultPath,
@@ -582,6 +592,50 @@ void test("migration: a pending read outside a transaction migrates the name", a
   assert.equal(await store.get(U1), "cred-1");
   assert.equal(r.legacy(U1), undefined);
   assert.equal(r.payload().entries[U1], "cred-1");
+});
+
+/** A fake whose legacy read of `name` lets another store switch the host to plaintext meanwhile. */
+const plaintextDuringRead = (r: ReturnType<typeof migrationRoot>, name: string): FakeBunSecrets => {
+  const fake = r.fake();
+  const get = fake.get.bind(fake);
+  fake.get = async (options) => {
+    const value = await get(options);
+    if (options.name === name && value !== null) {
+      mkdirSync(dirname(r.fallbackPath), { recursive: true });
+      writeFileSync(r.fallbackPath, "{}", { mode: 0o600 });
+    }
+    return value;
+  };
+  return fake;
+};
+
+void test("migration: the boot run keeps a legacy item when the host switched to plaintext meanwhile", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  const fake = plaintextDuringRead(r, U1);
+  await r.store(fake).migrateLegacy(() => [U1]);
+  assert.equal(r.legacy(U1), "cred-1", "the legacy credential survives");
+  assert.equal(r.vaultBytes(), null, "no vault beside the plaintext file");
+  assert.equal(
+    keychainCalls(fake).some((call) => call.includes(r.keyName)),
+    false,
+    "no key is created",
+  );
+});
+
+void test("migration: a pending read keeps a legacy item when the host switched to plaintext meanwhile", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  const fake = plaintextDuringRead(r, U1);
+  // The boot run's legacy read fails, so the name stays pending with no vault.
+  fake.failFor.set(U1, DENIED());
+  const store = r.store(fake);
+  await assert.rejects(store.migrateLegacy(() => [U1]));
+  fake.failFor.clear();
+  store.allowAgain();
+  assert.equal(await store.get(U1), "cred-1", "answered from the legacy item");
+  assert.equal(r.legacy(U1), "cred-1", "the legacy credential survives");
+  assert.equal(r.vaultBytes(), null);
 });
 
 void test("migration: a pending read inside a transaction answers read-only", async (t) => {

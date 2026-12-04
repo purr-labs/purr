@@ -481,13 +481,19 @@ export const createVaultStore = (deps: {
    * outside it, then the legacy deletes outside the lock, then one conditional commit of the
    * completions. A `moved` item is deleted only after a durable publish and exact read-back.
    * Returns the payload of the first commit; a failure after it is returned, not thrown.
+   * Returns null, having written and deleted nothing, when the host switched to the plaintext
+   * file while the legacy items were read: the file is the backing now, and a legacy item may
+   * hold the only copy of a sign-in.
    */
   async function settle(
     observed: Observations,
     candidates: (() => readonly string[]) | null,
     sweepSuperseded: boolean,
-  ): Promise<{ payload: VaultPayload; failure: unknown }> {
+  ): Promise<{ payload: VaultPayload; failure: unknown } | null> {
     const first = await exclusive(async () => {
+      // The switch to plaintext happens only under this lock: checked here, it holds until
+      // the deletes, since a vault that exists by then keeps the host off the file.
+      if (existsSync(deps.fallbackPath)) return null;
       const tx = requireTransaction();
       const still = candidates === null ? null : new Set(candidates());
       const touched = new Set<string>();
@@ -550,6 +556,7 @@ export const createVaultStore = (deps: {
       }
       return { payload, deletions };
     });
+    if (first === null) return null;
 
     const deleted: Deletion[] = [];
     let failure: unknown = null;
@@ -617,11 +624,14 @@ export const createVaultStore = (deps: {
     }
     if (inTransaction()) return legacy;
     try {
-      const { payload, failure } = await settle(
+      const settled = await settle(
         { fresh: new Map([[name, legacy]]), retry: new Map() },
         null,
         false,
       );
+      // The host is on the plaintext file now: answer the value read-only, keep the item.
+      if (settled === null) return legacy;
+      const { payload, failure } = settled;
       retirePending(payload);
       if (failure !== null) logMigrationFailure(failure);
       return payload.entries[name] ?? null;
@@ -706,7 +716,10 @@ export const createVaultStore = (deps: {
       for (const { name, hash } of moved) {
         observed.retry.set(name, { hash, legacy: windows ? null : await readLegacy(name) });
       }
-      const { payload, failure } = await settle(observed, candidates, true);
+      const settled = await settle(observed, candidates, true);
+      // The host is on the plaintext file now: the legacy items stay, and so do the names.
+      if (settled === null) return;
+      const { payload, failure } = settled;
       retirePending(payload);
       if (failure !== null) throw failure;
       migrationDone = true;
