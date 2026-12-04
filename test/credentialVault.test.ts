@@ -748,6 +748,48 @@ void test("vault store: two concurrent refreshes on two processes adopt one rota
   assert.match(r.payload().entries[key] ?? "", /"refreshToken":"r1"/);
 });
 
+void test("vault store: a rotation whose directory sync fails stays unsaved until a durable save", async (t) => {
+  const r = vaultRoot(t);
+  const key = "github.com:U_1";
+  const initial = { accessToken: "tok_0", refreshToken: "ref_0", expiresAt: 1, clientId: "client" };
+  await r.seed({ [key]: serializeCredential(initial) });
+  let syncFails = false;
+  const syncs: string[] = [];
+  const store = r.store(r.fake(), {
+    io: {
+      platform: "linux",
+      syncDirectory: (dir) => {
+        syncs.push(dir);
+        if (syncFails) throw new Error("EIO");
+      },
+    },
+  });
+  const credential = createAppCredential({
+    key,
+    initial,
+    store,
+    profile: hostProfile("github.com"),
+    now: () => 1_000_000,
+    clientId: "client",
+    fetch: async () => {
+      syncFails = true;
+      return new Response(
+        JSON.stringify({ access_token: "tok_1", refresh_token: "ref_1", expires_in: 28800 }),
+      );
+    },
+  });
+  await credential.refresh();
+  assert.equal(credential.current(), "tok_1");
+  assert.equal(credential.unsaved(), true, "a publish that may not survive power loss is unsaved");
+
+  syncFails = false;
+  syncs.length = 0;
+  await credential.retrySave({ force: true });
+  assert.equal(credential.unsaved(), false);
+  assert.ok(syncs.length > 0, "the retry syncs the directory again");
+  assert.match((await r.store(r.fake()).get(key)) ?? "", /"refreshToken":"ref_1"/);
+});
+
 void test("vault store: an unsaved rotation survives an inaccessible vault and is saved once access returns", async (t) => {
   // chmod cannot take access away on Windows or from root.
   if (process.platform === "win32" || process.getuid?.() === 0) return;
