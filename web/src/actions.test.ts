@@ -7132,6 +7132,48 @@ describe("review inbox actions", () => {
     expect(state.flashLine).toBe("RIGHT:12");
   });
 
+  it("jumpToThread opens a live LEFT thread on head's left side, numbered at the base", () => {
+    seedTwoCommits([makeFile("src/widget.ts")]);
+    useUi.setState({ scope: "c1oid" });
+    const thread = makeThread({
+      id: "T_left",
+      path: "src/widget.ts",
+      side: "LEFT",
+      commit: "c1oid",
+      originalCommit: "c1oid",
+      originalLine: 7,
+      line: 7,
+      isOutdated: false,
+    });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    expect(state.scope).toBe("head");
+    expect(state.focusLine).toBe("LEFT:7");
+  });
+
+  it("jumpToThread opens head without flashing a row for a live thread numbered at a force-pushed commit", () => {
+    // The anchor commit is still a since-view revision, but no longer a PR
+    // commit: head numbers the line differently and no commit view exists.
+    const rewritten = "f00dbabe00000000000000000000000000000000";
+    seedSession(queryClient, fixtureRef, makeSession({ sinceRevs: [rewritten] }));
+    useUi.setState({ scope: "head", focusLine: null, flashLine: null });
+    const thread = makeThread({
+      id: "T_pushed",
+      path: "src/widget.ts",
+      commit: rewritten,
+      originalCommit: rewritten,
+      originalLine: 12,
+      line: 12,
+      isOutdated: false,
+    });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    expect(state.scope).toBe("head");
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.focusLine).toBeNull();
+    expect(state.flashLine).toBeNull();
+  });
+
   it("jumpToThread opens changes since the commented version for an outdated comment on deleted code", () => {
     seedSession(
       queryClient,
