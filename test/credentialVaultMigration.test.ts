@@ -367,6 +367,58 @@ void test("migration: a lost lock publishes nothing and keeps the legacy item", 
   rmSync(r.lockPath, { force: true });
 });
 
+void test("migration: readers during the boot run wait for it instead of answering null", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  const store = r.store(r.fake());
+  const boot = store.migrateLegacy(() => [U1]);
+  const reads = await Promise.all([store.get(U1), store.get(U1)]);
+  await boot;
+  assert.deepEqual(reads, ["cred-1", "cred-1"]);
+});
+
+void test("migration: concurrent reads after Try again share one re-run", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  const fake = r.fake();
+  fake.failFor.set(U1, DENIED());
+  const store = r.store(fake);
+  await assert.rejects(
+    store.migrateLegacy(() => [U1]),
+    SecretStoreError,
+  );
+  await assert.rejects(store.get(U1), SecretStoreError);
+  fake.failFor.clear();
+  store.allowAgain();
+  const before = onlyLegacyCalls(fake, r.keyName).filter((c) => c === `get ${U1}`).length;
+  const reads = await Promise.all([store.get(U1), store.get(U1), store.get(U1)]);
+  assert.deepEqual(reads, ["cred-1", "cred-1", "cred-1"]);
+  const after = onlyLegacyCalls(fake, r.keyName).filter((c) => c === `get ${U1}`).length;
+  assert.equal(after - before, 1, "one run read the legacy item once");
+});
+
+void test("migration: a reader inside the lock during the boot run does not deadlock", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  const store = r.store(r.fake());
+  let inside!: () => void;
+  const entered = new Promise<void>((resolve) => (inside = resolve));
+  let bootStarted!: () => void;
+  const started = new Promise<void>((resolve) => (bootStarted = resolve));
+  // A reader holds the lock (as `refreshPair` does) when the boot run starts and needs it.
+  const reader = store.exclusive(async () => {
+    inside();
+    await started;
+    return await store.get(U1);
+  });
+  await entered;
+  const boot = store.migrateLegacy(() => [U1]);
+  bootStarted();
+  assert.equal(await reader, "cred-1");
+  await boot;
+  assert.equal(await store.get(U1), "cred-1");
+});
+
 // Races with other stores
 
 void test("migration: a removal by another store while the legacy item is read is not undone", async (t) => {

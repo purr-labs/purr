@@ -442,6 +442,8 @@ export const createVaultStore = (deps: {
   let candidates: () => readonly string[] = () => [];
   /** A run did not complete: reads fail until a run (after `allowAgain`) does. */
   let migrationOwed = false;
+  /** The run in progress, shared by every reader outside the lock that arrives meanwhile. */
+  let flight: Promise<void> | null = null;
 
   const readLegacy = (name: string): Promise<string | null> =>
     keychainCall("read", (backend) => backend.get({ service: SERVICE_NAME, name }));
@@ -536,6 +538,12 @@ export const createVaultStore = (deps: {
     if (unsynced) throw notDurableError(op);
   };
 
+  /** The shared run: the one in progress, or a new one. */
+  const migration = (): Promise<void> =>
+    (flight ??= runMigration().finally(() => {
+      flight = null;
+    }));
+
   async function runMigration(): Promise<void> {
     try {
       await migrate();
@@ -558,9 +566,11 @@ export const createVaultStore = (deps: {
       refused = false;
     },
     async get(name: string): Promise<string | null> {
-      if (migrationOwed) {
-        if (refused) throw refusedError("read");
-        await runMigration();
+      if (flight !== null || migrationOwed) {
+        if (flight === null && refused) throw refusedError("read");
+        // A reader holding the lock cannot wait for a run that needs it: it runs one itself
+        // in its transaction (a second run finds the names recorded and does nothing).
+        await (inTransaction() ? runMigration() : migration());
       }
       // A value published without a durable directory is not answered as saved: sync it
       // first, or fail (unlatched) so `refreshPair`'s retry writes it again.
@@ -598,7 +608,7 @@ export const createVaultStore = (deps: {
     exclusive,
     async migrateLegacy(names: () => readonly string[]): Promise<void> {
       candidates = names;
-      await runMigration();
+      await migration();
     },
   };
 };
