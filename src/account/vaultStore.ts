@@ -400,9 +400,15 @@ export const createVaultStore = (deps: {
     }
   }
 
-  const supersede = (payload: VaultPayload, name: string): void => {
+  /**
+   * This build wrote (`set`) or removed (`delete`) `name`: its legacy copy is obsolete and owed
+   * a delete. A Windows `retained` copy is kept only while the name is signed in: a write keeps
+   * it, a removal supersedes it, so signing out leaves no credential behind.
+   */
+  const supersede = (payload: VaultPayload, name: string, removal: boolean): void => {
     const state = payload.legacy[name]?.state;
-    if (state !== "done" && state !== "retained") payload.legacy[name] = { state: "superseded" };
+    if (state === "done" || (state === "retained" && !removal)) return;
+    payload.legacy[name] = { state: "superseded" };
   };
 
   async function exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -656,7 +662,7 @@ export const createVaultStore = (deps: {
       await withWriteKey("write", (write) =>
         commitSync("write", tx, write, (payload) => {
           payload.entries[name] = value;
-          supersede(payload, name);
+          supersede(payload, name, false);
         }),
       );
     },
@@ -665,7 +671,7 @@ export const createVaultStore = (deps: {
       await withWriteKey("delete", (write) =>
         commitSync("delete", tx, write, (payload) => {
           delete payload.entries[name];
-          supersede(payload, name);
+          supersede(payload, name, true);
         }),
       );
     },

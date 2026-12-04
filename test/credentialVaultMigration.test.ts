@@ -250,6 +250,27 @@ void test("migration: on Windows a moved item is retained, never deleted", async
   assert.deepEqual(keychainCalls(later), [`get ${r.item()}`], "never read again");
 });
 
+void test("migration: on Windows removing a retained sign-in deletes its legacy item", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  const win = { io: { platform: "win32" as const } };
+  const store = r.store(r.fake(), win);
+  await store.migrateLegacy(() => [U1]);
+  assert.equal(r.payload().legacy[U1]?.state, "retained");
+
+  // Signing out removes the name: the kept legacy copy is now obsolete and owed a delete.
+  await store.exclusive(() => store.delete(U1));
+  assert.deepEqual(r.payload().legacy, { [U1]: { state: "superseded" } });
+  assert.equal(r.marker(), true);
+
+  // A cold boot with no candidates still sweeps it.
+  const later = r.fake();
+  await r.store(later, win).migrateLegacy(() => []);
+  assert.equal(r.legacy(U1), undefined, "the legacy credential is gone");
+  assert.deepEqual(r.payload(), { entries: {}, legacy: { [U1]: { state: "done" } } });
+  assert.equal(r.marker(), false);
+});
+
 void test("migration: an absent legacy item is recorded and never read again", async (t) => {
   const r = migrationRoot(t);
   r.writePayload({ entries: {}, legacy: {} });
