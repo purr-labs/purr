@@ -687,6 +687,11 @@ export const scenarios = [
       ["key", "Ctrl+,"],
       ["assertOpen", '[role="dialog"][aria-label="Settings"]'],
       ["shot", "open"],
+      [
+        "eval",
+        `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.innerText.trim() === "7 days")?.scrollIntoView({ block: "center" })`,
+      ],
+      ["shot", "storage-segmented-controls"],
       ["key", "Escape"],
       ["assertClosed", '[role="dialog"][aria-label="Settings"]'],
       ["shot", "closed"],
