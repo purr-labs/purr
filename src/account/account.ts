@@ -285,6 +285,28 @@ const keychainRefusalParts = (
  */
 export const credentialName = (host: string, userId: string): string => `${host}:${userId}`;
 
+/**
+ * The names whose credential an older purr may have left in its own keychain item (one item
+ * per identity): every stored App or token identity, plus the active user of a legacy explicit
+ * sign-in whose identity entry was never written. gh identities never had one.
+ */
+export const legacyCredentialNames = (host: string, saved: AccountSettingsData): string[] => {
+  const names = new Set<string>();
+  for (const identity of saved.identities ?? []) {
+    if (identity.source === "app" || identity.source === "token") {
+      names.add(credentialName(host, identity.userId));
+    }
+  }
+  if (
+    typeof saved.mode === "object" &&
+    (saved.mode.source === "app" || saved.mode.source === "token") &&
+    saved.activeUserId
+  ) {
+    names.add(credentialName(host, saved.activeUserId));
+  }
+  return [...names];
+};
+
 /** The sign-in screen's copy. `again`: the user's own Try again was refused too. */
 export const keychainRefusalCopy = (
   platform: NodeJS.Platform = process.platform,
@@ -1574,6 +1596,19 @@ export const createAccount = (deps: {
   }
 
   async function runInitialLoad(): Promise<void> {
+    if (serve === "active") {
+      // Once per process, before the first credential read: move an older purr's per-identity
+      // keychain items into the vault. A failure leaves the names pending; boot continues.
+      try {
+        await secretStore.migrateLegacy?.(() =>
+          legacyCredentialNames(profile.host, settingsStore.get()),
+        );
+      } catch (err: unknown) {
+        console.error(
+          `purr: credential vault migration failed (${err instanceof Error ? err.name : typeof err})`,
+        );
+      }
+    }
     lastReadTime = deps.now();
     const saved = settingsStore.get();
     const entry = served(saved).entry;

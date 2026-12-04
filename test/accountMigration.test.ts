@@ -1,7 +1,27 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { createAccount, SignedOutError, type Viewer } from "../src/account/account.ts";
-import { createInMemorySettingsStore, type StoredIdentity } from "../src/account/settings.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { inspect } from "node:util";
+import {
+  createAccount,
+  SignedOutError,
+  type AccountServe,
+  type Lease,
+  type Viewer,
+} from "../src/account/account.ts";
+import {
+  createInMemorySettingsStore,
+  type AccountSettingsData,
+  type StoredIdentity,
+} from "../src/account/settings.ts";
+import { createSecretStore, type SecretStore } from "../src/account/secrets.ts";
+import { VAULT_FILE, decodeVault, parseVaultKey, vaultKeyName } from "../src/account/vault.ts";
+import {
+  createFakeBunSecrets,
+  keychainCalls,
+  type FakeBunSecrets,
+} from "./helpers/fakeBunSecrets.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { createConnectivity } from "../src/connectivity.ts";
 import { createGitHub } from "../src/github.ts";
@@ -550,4 +570,248 @@ void test("a legacy entry written while boot and verification both finish takes 
     h.account.identities().map((i) => [i.login, i.source]),
     [["jane", "token"]],
   );
+});
+
+// ---------------------------------------------------------------------------
+// The credential vault at boot (spec §8): createAccount over a real secret store
+// on a fake keychain.
+// ---------------------------------------------------------------------------
+
+const appIdentity = (login: string): StoredIdentity => ({ ...tokenIdentity(login), source: "app" });
+
+/** One state root and its keychain `data`; `account()` boots "a process" on a fresh fake. */
+const vaultHarness = (t: TestContext) => {
+  const dir = tmpDir(t, "purr-vault-account-");
+  const data = new Map<string, string>();
+  const vaultPath = join(dir, VAULT_FILE);
+  const keyName = vaultKeyName(vaultPath);
+  const storeOn = (secrets: FakeBunSecrets, host = "github.com"): SecretStore =>
+    createSecretStore({
+      secrets,
+      fallbackPath: join(dir, host, "credentials.json"),
+      keychainLockPath: join(dir, "credentials.lock"),
+      isServiceUnavailable: () => false,
+    });
+  const viewers = new Map<string, Viewer>();
+  const account = (opts: {
+    settings: AccountSettingsData;
+    fake?: FakeBunSecrets;
+    secrets?: SecretStore;
+    serve?: AccountServe;
+    gh?: string;
+  }) => {
+    const fake = opts.fake ?? createFakeBunSecrets({ data });
+    const settings = createInMemorySettingsStore(opts.settings);
+    const secrets = opts.secrets ?? storeOn(fake);
+    const created = createAccount({
+      host: "github.com",
+      readGhToken: async () => opts.gh ?? null,
+      listGhAccounts: async () => ({ accounts: [], supported: false, installed: true }),
+      fetchViewer: async (lease: Lease) => {
+        const token = lease.authorize("https://api.github.com/graphql");
+        const viewer = token === null ? undefined : viewers.get(token);
+        if (!viewer) throw Object.assign(new Error("Bad credentials"), { status: 401 });
+        return viewer;
+      },
+      fingerprints: createInMemoryFingerprintStore(),
+      now: () => 1_000_000,
+      settings,
+      secrets,
+      platform: "darwin",
+      ...(opts.serve ? { serve: opts.serve } : {}),
+    });
+    return { account: created, fake, settings, secrets };
+  };
+  const vaultEntries = (): Record<string, string> => {
+    const key = parseVaultKey(data.get(`purr:${keyName}`) ?? null);
+    assert.ok(key);
+    assert.ok(existsSync(vaultPath));
+    const decoded = decodeVault(key, readFileSync(vaultPath, "utf8"));
+    assert.equal(decoded.kind, "ok");
+    return decoded.kind === "ok" ? decoded.payload.entries : {};
+  };
+  /**
+   * Another host's sign-in, saved through the vault on this state root, with its cleanup done
+   * (its process booted since): no legacy delete is owed.
+   */
+  const seedOtherHost = async (): Promise<void> => {
+    const other = storeOn(createFakeBunSecrets({ data }), "ghe.example.com");
+    await other.exclusive(() => other.set("ghe.example.com:U_9", "other-host"));
+    await other.migrateLegacy?.(() => []);
+    assert.equal(existsSync(join(dir, "credential-vault.cleanup")), false);
+  };
+  return { dir, data, keyName, vaultPath, viewers, account, storeOn, vaultEntries, seedOtherHost };
+};
+
+void test("boot migrates every listed app and token identity, not gh ones", async (t) => {
+  const h = vaultHarness(t);
+  h.data.set("purr:github.com:U_alice", "tok_alice");
+  h.data.set("purr:github.com:U_bob", "tok_bob");
+  h.data.set("purr:github.com:U_octocat", "not-a-purr-item");
+  h.viewers.set("tok_alice", viewerOf("alice"));
+  const { account, fake } = h.account({
+    settings: {
+      mode: { source: "app" },
+      activeUserId: "U_alice",
+      identities: [appIdentity("alice"), tokenIdentity("bob"), ghIdentity("octocat")],
+    },
+  });
+  await account.ready;
+  const state = account.state();
+  assert.equal(state.kind === "signed-in" && state.principal.login, "alice");
+  assert.equal(h.data.has("purr:github.com:U_alice"), false);
+  assert.equal(h.data.has("purr:github.com:U_bob"), false);
+  assert.equal(
+    h.data.get("purr:github.com:U_octocat"),
+    "not-a-purr-item",
+    "a gh identity's name is untouched",
+  );
+  assert.equal(
+    keychainCalls(fake).some((c) => c.endsWith("github.com:U_octocat")),
+    false,
+    "gh identities are never candidates",
+  );
+  assert.deepEqual(h.vaultEntries(), {
+    "github.com:U_alice": "tok_alice",
+    "github.com:U_bob": "tok_bob",
+  });
+});
+
+void test("boot migrates a legacy explicit sign-in with no identities list", async (t) => {
+  const h = vaultHarness(t);
+  h.data.set("purr:github.com:U_bob", "tok_bob");
+  h.viewers.set("tok_bob", viewerOf("bob"));
+  const { account } = h.account({ settings: { mode: { source: "token" }, activeUserId: "U_bob" } });
+  await account.ready;
+  const state = account.state();
+  assert.equal(state.kind === "signed-in" && state.principal.login, "bob");
+  assert.equal(h.data.has("purr:github.com:U_bob"), false);
+  assert.deepEqual(h.vaultEntries(), { "github.com:U_bob": "tok_bob" });
+});
+
+void test("boot runs the migration once, from the default account only", async (t) => {
+  const h = vaultHarness(t);
+  const inner = createInMemorySecretStore();
+  inner.data.set("github.com:U_bob", "tok_bob");
+  h.viewers.set("tok_bob", viewerOf("bob"));
+  let migrations = 0;
+  const spy: SecretStore = {
+    get kind() {
+      return inner.kind;
+    },
+    get: (n) => inner.get(n),
+    set: (n, v) => inner.set(n, v),
+    delete: (n) => inner.delete(n),
+    exclusive: (fn) => inner.exclusive(fn),
+    allowAgain: () => inner.allowAgain(),
+    async migrateLegacy(): Promise<void> {
+      migrations++;
+    },
+  };
+  const settings: AccountSettingsData = {
+    mode: { source: "token" },
+    activeUserId: "U_bob",
+    identities: [tokenIdentity("bob")],
+  };
+  const { account } = h.account({ settings, secrets: spy });
+  await account.ready;
+  assert.equal(migrations, 1);
+  const pinned = h.account({ settings, secrets: spy, serve: { userId: "U_bob" } });
+  await pinned.account.ready;
+  assert.equal(migrations, 1, "a pinned account never runs the migration");
+});
+
+void test("a refused vault key at boot shows the keychain state, and Try again signs in from the legacy item", async (t) => {
+  const h = vaultHarness(t);
+  await h.seedOtherHost();
+  h.data.set("purr:github.com:U_bob", "tok_bob");
+  h.viewers.set("tok_bob", viewerOf("bob"));
+  const fake = createFakeBunSecrets({ data: h.data });
+  fake.failFor.set(h.keyName, new Error("User canceled the operation."));
+  const { account } = h.account({
+    settings: {
+      mode: { source: "token" },
+      activeUserId: "U_bob",
+      identities: [tokenIdentity("bob")],
+    },
+    fake,
+  });
+  const logged: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+  t.after(() => {
+    console.error = origError;
+  });
+  await account.ready;
+  const st = account.state();
+  assert.equal(st.kind, "signed-out");
+  assert.ok(st.kind === "signed-out" && st.reason === "keychain" && st.keychainRetry === true);
+  assert.equal(h.data.get("purr:github.com:U_bob"), "tok_bob", "nothing lost");
+
+  fake.failFor.clear();
+  await account.retryKeychain();
+  const after = account.state();
+  assert.equal(after.kind === "signed-in" && after.principal.login, "bob");
+  assert.equal(h.data.has("purr:github.com:U_bob"), false, "migrated on that read");
+  assert.equal(h.vaultEntries()["github.com:U_bob"], "tok_bob");
+});
+
+void test("useGh on a gh-only host beside another host's vault makes no keychain call", async (t) => {
+  const h = vaultHarness(t);
+  await h.seedOtherHost();
+  h.viewers.set("tok_octo", viewerOf("octocat"));
+  const { account, fake } = h.account({ settings: { mode: "auto" }, gh: "tok_octo" });
+  await account.ready;
+  await account.useGh(null);
+  const state = account.state();
+  assert.equal(state.kind === "signed-in" && state.principal.login, "octocat");
+  assert.deepEqual(fake.calls, []);
+});
+
+void test("an account path that logs a store error prints no sentinel", async (t) => {
+  const SENTINEL = "SENTINEL-ghu_l34ky-v4ult-k3y";
+  const leaky = (): Error =>
+    new Error(`User denied ${SENTINEL}`, {
+      cause: new Error(`middle ${SENTINEL}`, { cause: new Error(`inner ${SENTINEL}`) }),
+    });
+  const printed: string[] = [];
+  const orig = { error: console.error, warn: console.warn, log: console.log };
+  const capture = (...args: unknown[]): void => void printed.push(inspect(args, { depth: 10 }));
+  console.error = capture;
+  console.warn = capture;
+  console.log = capture;
+  t.after(() => {
+    console.error = orig.error;
+    console.warn = orig.warn;
+    console.log = orig.log;
+  });
+
+  const h = vaultHarness(t);
+  await h.seedOtherHost();
+  h.data.set("purr:github.com:U_bob", "tok_bob");
+  h.viewers.set("tok_bob", viewerOf("bob"));
+  h.viewers.set("tok_new", viewerOf("carol"));
+  const fake = createFakeBunSecrets({ data: h.data });
+  fake.failWith = leaky();
+  const { account } = h.account({
+    settings: {
+      mode: { source: "token" },
+      activeUserId: "U_bob",
+      identities: [tokenIdentity("bob")],
+    },
+    fake,
+  });
+  await account.ready; // the boot migration and the boot read both fail and are logged/shown
+  const thrown: unknown[] = [];
+  await account.activate("token", "tok_new").catch((e: unknown) => thrown.push(e));
+  await account.removeIdentity("U_bob").catch((e: unknown) => thrown.push(e));
+  await account.retryKeychain().catch((e: unknown) => thrown.push(e));
+  assert.ok(printed.some((line) => line.includes("credential vault migration failed")));
+  for (const text of [
+    ...printed,
+    ...thrown.map((e) => inspect(e, { depth: 10 })),
+    JSON.stringify(account.state()),
+  ]) {
+    assert.equal(text.includes(SENTINEL), false, text);
+  }
 });

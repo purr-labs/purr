@@ -29,6 +29,7 @@ import { GitHubNetworkError, isUnauthorized } from "../src/githubErrors.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, githubFor } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { rekeyVault } from "./helpers/fakeBunSecrets.ts";
 import {
   createFakeTimerController,
   createInMemoryFingerprintStore,
@@ -3212,9 +3213,11 @@ void test("early background refresh with a refused store does not sign out while
       ),
   });
   await account.ready;
-  assert.equal(storeReads, 1);
+  assert.equal(secretData.has("purr:github.com:U_1"), false, "the legacy item was migrated");
+  const bootReads = storeReads;
 
-  // At expiresAt - 60 s with the store refusing:
+  // At expiresAt - 60 s with the store refusing (the vault was re-keyed: a fresh key read):
+  rekeyVault(tmp, secretData);
   refuseStore = true;
   await timer.advance(3540 * 1000); // 3600s - 60s: expiresSoon is true, expired is false
 
@@ -3224,7 +3227,7 @@ void test("early background refresh with a refused store does not sign out while
   // Give background promise a turn
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(account.state().kind, "signed-in");
-  assert.equal(storeReads, 2, "store was read at most once during early refresh");
+  assert.equal(storeReads, bootReads + 1, "store was read at most once during early refresh");
 
   // Advance past expiry: now expired() is true
   await timer.advance(61 * 1000);
@@ -3234,7 +3237,7 @@ void test("early background refresh with a refused store does not sign out while
   const st2 = account.state();
   assert.equal(st2.kind, "signed-out");
   assert.equal(st2.reason, "keychain");
-  assert.equal(storeReads, 2, "no further store reads beyond the one");
+  assert.equal(storeReads, bootReads + 1, "no further store reads beyond the one");
 });
 
 void test("a save retry that cannot get the lock never rejects", async () => {

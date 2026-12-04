@@ -36,7 +36,7 @@ import {
   CredentialLockLostError,
   type AcquireFileLockOptions,
 } from "./credentialLock.ts";
-import { SecretStoreError, type BunSecrets, type SecretStore } from "./secrets.ts";
+import { SecretStoreError, type BunSecrets, type SecretStore } from "./secretStoreTypes.ts";
 import {
   decodeVault,
   emptyVault,
@@ -518,9 +518,8 @@ export const createVaultStore = (deps: {
     try {
       legacy = await readLegacy(name);
     } catch (err: unknown) {
-      if (err instanceof SecretServiceUnavailableError) {
-        throw new SecretStoreError("Secret store read failed: secret service unavailable");
-      }
+      // No secret service at all: nothing is reachable there, as before the vault.
+      if (err instanceof SecretServiceUnavailableError) return vault?.entries[name] ?? null;
       throw err;
     }
     if (legacy === null) {
