@@ -6,11 +6,32 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   symlinkSync,
+  utimesSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { tmpDir } from "./helpers/tmp.ts";
+import {
+  createFakeBunSecrets,
+  keychainCalls,
+  type FakeBunSecrets,
+} from "./helpers/fakeBunSecrets.ts";
+import { createVaultStore, type VaultStore } from "../src/account/vaultStore.ts";
+import { SecretStoreError } from "../src/account/secrets.ts";
+import {
+  CredentialLockLostError,
+  type AcquireFileLockOptions,
+} from "../src/account/credentialLock.ts";
+import {
+  createAppCredential,
+  serializeCredential,
+  type RefreshOutcome,
+} from "../src/account/appCredential.ts";
+import { hostProfile } from "../src/account/hostProfile.ts";
 import {
   CLEANUP_FILE,
   VAULT_FILE,
@@ -270,4 +291,624 @@ void test("vault: the cleanup marker is written with the owed names and removed 
   assert.equal(hasCleanupMarker(dir), false);
   writeCleanupMarker(dir, []);
   assert.equal(hasCleanupMarker(dir), false);
+});
+
+// ---------------------------------------------------------------------------
+// The vault store
+// ---------------------------------------------------------------------------
+
+const isDbus = (e: unknown): boolean => e instanceof Error && e.message.includes("D-Bus");
+const DENIED = (): Error => new Error("User denied keychain access");
+
+type StoreOpts = {
+  lockOptions?: AcquireFileLockOptions;
+  io?: Parameters<typeof createVaultStore>[0]["io"];
+  secrets?: FakeBunSecrets | null;
+};
+
+/** One state root; `store()` builds a store on it ("a process" when given a fresh fake). */
+const vaultRoot = (t: Parameters<typeof tmpDir>[0], dir?: string) => {
+  const root = dir ?? tmpDir(t, "purr-vault-store-");
+  const data = new Map<string, string>();
+  const vaultPath = join(root, VAULT_FILE);
+  const keyName = vaultKeyName(vaultPath);
+  const store = (secrets: FakeBunSecrets | null, opts?: StoreOpts): VaultStore =>
+    createVaultStore({
+      secrets,
+      vaultPath,
+      lockPath: join(root, "credentials.lock"),
+      fallbackPath: join(root, "github.com", "credentials.json"),
+      isServiceUnavailable: isDbus,
+      lockOptions: opts?.lockOptions,
+      io: opts?.io,
+    });
+  const fake = (): FakeBunSecrets => createFakeBunSecrets({ data });
+  const vaultBytes = (): string | null =>
+    existsSync(vaultPath) ? readFileSync(vaultPath, "utf8") : null;
+  const keyItem = (): string | undefined => data.get(`purr:${keyName}`);
+  const payload = (): VaultPayload => {
+    const key = parseVaultKey(keyItem() ?? null);
+    assert.ok(key, "the key item holds a key");
+    const raw = vaultBytes();
+    assert.ok(raw !== null, "a vault exists");
+    const decoded = decodeVault(key, raw);
+    assert.equal(decoded.kind, "ok");
+    return decoded.kind === "ok" ? decoded.payload : emptyVault();
+  };
+  /** Writes `entries` through a seeding store on its own fake. */
+  const seed = async (entries: Record<string, string>): Promise<void> => {
+    const s = store(fake());
+    await s.exclusive(async () => {
+      for (const [name, value] of Object.entries(entries)) await s.set(name, value);
+    });
+  };
+  return { root, data, vaultPath, keyName, store, fake, vaultBytes, keyItem, payload, seed };
+};
+
+const keyReads = (fake: FakeBunSecrets, keyName: string): number =>
+  keychainCalls(fake).filter((c) => c === `get ${keyName}`).length;
+
+// Key cache (§7.1)
+
+void test("vault store: two stores on one Bun.secrets and one root read the key once", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const fake = r.fake();
+  const a = r.store(fake);
+  const b = r.store(fake);
+  assert.equal(await a.get("github.com:U_1"), "one");
+  assert.equal(await b.get("github.com:U_1"), "one");
+  assert.equal(await a.get("github.com:U_1"), "one");
+  assert.deepEqual(keychainCalls(fake), [`get ${r.keyName}`]);
+});
+
+void test("vault store: two roots on one Bun.secrets keep two cache slots", async (t) => {
+  const rA = vaultRoot(t);
+  const rB = vaultRoot(t);
+  await rA.seed({ "github.com:U_1": "a" });
+  await rB.seed({ "github.com:U_1": "b" });
+  assert.notEqual(rA.keyName, rB.keyName);
+  const data = new Map([...rA.data, ...rB.data]);
+  const fake = createFakeBunSecrets({ data });
+  const a = rA.store(fake);
+  const b = rB.store(fake);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(await a.get("github.com:U_1"), "a");
+    assert.equal(await b.get("github.com:U_1"), "b");
+  }
+  assert.deepEqual(keychainCalls(fake), [`get ${rA.keyName}`, `get ${rB.keyName}`]);
+});
+
+void test("vault store: two spellings of one root share one key item", async (t) => {
+  if (process.platform === "win32") return;
+  const tmp = tmpDir(t, "purr-vault-alias-");
+  const real = join(tmp, "real");
+  mkdirSync(real);
+  const alias = join(tmp, "alias");
+  symlinkSync(real, alias);
+  const rReal = vaultRoot(t, real);
+  await rReal.seed({ "github.com:U_1": "one" });
+  const rAlias = vaultRoot(t, alias);
+  assert.equal(rAlias.keyName, rReal.keyName);
+  const fake = createFakeBunSecrets({ data: rReal.data });
+  assert.equal(await rAlias.store(fake).get("github.com:U_1"), "one");
+  assert.equal(await rReal.store(fake).get("github.com:U_1"), "one");
+  assert.deepEqual(keychainCalls(fake), [`get ${rReal.keyName}`]);
+});
+
+void test("vault store: concurrent first reads share one key read", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one", "github.com:U_2": "two" });
+  const fake = r.fake();
+  const a = r.store(fake);
+  const b = r.store(fake);
+  assert.deepEqual(
+    await Promise.all([a.get("github.com:U_1"), a.get("github.com:U_2"), b.get("github.com:U_1")]),
+    ["one", "two", "one"],
+  );
+  assert.equal(keyReads(fake, r.keyName), 1);
+});
+
+void test("vault store: an observed missing key is not cached", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const fake = r.fake();
+  fake.nullFor.add(r.keyName);
+  const store = r.store(fake);
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  assert.deepEqual(keychainCalls(fake), [`get ${r.keyName}`]);
+  fake.nullFor.clear();
+  store.allowAgain();
+  assert.equal(await store.get("github.com:U_1"), "one");
+  assert.deepEqual(keychainCalls(fake), [`get ${r.keyName}`, `get ${r.keyName}`]);
+  assert.equal(
+    keychainCalls(fake).some((c) => c.startsWith("set ")),
+    false,
+    "the key is never written while a vault exists",
+  );
+});
+
+void test("vault store: a refused key read latches until allowAgain", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const fake = r.fake();
+  fake.failFor.set(r.keyName, DENIED());
+  const store = r.store(fake);
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  await assert.rejects(
+    store.exclusive(() => store.set("github.com:U_1", "x")),
+    SecretStoreError,
+  );
+  assert.equal(fake.calls.length, 1, "no keychain call while latched");
+  fake.failFor.clear();
+  store.allowAgain();
+  assert.equal(await store.get("github.com:U_1"), "one");
+  assert.equal(fake.calls.length, 2);
+});
+
+void test("vault store: no vault means get answers null with no keychain call", async (t) => {
+  const r = vaultRoot(t);
+  const fake = r.fake();
+  const store = r.store(fake);
+  assert.equal(await store.get("github.com:U_1"), null);
+  assert.deepEqual(fake.calls, []);
+});
+
+// Transactions and key access (§7.2, §7.3)
+
+const isPlainLockError = (err: unknown): boolean => {
+  assert.ok(err instanceof Error);
+  assert.equal(err instanceof SecretStoreError, false);
+  assert.match(err.message, /outside the credential lock/);
+  return true;
+};
+
+void test("vault store: set outside exclusive throws a plain Error", async (t) => {
+  const r = vaultRoot(t);
+  const fake = r.fake();
+  const store = r.store(fake);
+  await assert.rejects(store.set("github.com:U_1", "x"), isPlainLockError);
+  await assert.rejects(store.delete("github.com:U_1"), isPlainLockError);
+  assert.deepEqual(fake.calls, []);
+  assert.equal(r.vaultBytes(), null);
+});
+
+void test("vault store: set inside exclusive does not deadlock", async (t) => {
+  const r = vaultRoot(t);
+  const store = r.store(r.fake(), { lockOptions: { waitMs: 100, sleep: async () => {} } });
+  await store.exclusive(async () => {
+    await store.set("github.com:U_1", "one");
+    await store.delete("github.com:U_1");
+    await store.set("github.com:U_2", "two");
+  });
+  assert.equal(await store.get("github.com:U_2"), "two");
+  assert.equal(await store.get("github.com:U_1"), null);
+});
+
+void test("vault store: an unrelated caller is rejected while another transaction holds the lock", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const fake = r.fake();
+  const a = r.store(fake);
+  const b = r.store(fake);
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  // A plain task started outside any transaction, resumed while A holds the lock.
+  const plain = gate.then(() => a.set("github.com:U_1", "plain"));
+  const other = gate.then(() => b.set("github.com:U_1", "other"));
+  await a.exclusive(async () => {
+    open();
+    await assert.rejects(plain, isPlainLockError);
+    await assert.rejects(other, isPlainLockError);
+  });
+  assert.equal(await a.get("github.com:U_1"), "one");
+});
+
+void test("vault store: a transaction is closed after release", async (t) => {
+  const r = vaultRoot(t);
+  const store = r.store(r.fake());
+  let late: Promise<void> | null = null;
+  await store.exclusive(async () => {
+    late = new Promise<void>((resolve) => setTimeout(resolve, 10)).then(() =>
+      store.set("github.com:U_1", "late"),
+    );
+  });
+  assert.ok(late);
+  await assert.rejects(late, isPlainLockError);
+  assert.equal(r.vaultBytes(), null);
+});
+
+void test("vault store: exclusive alone never touches the keychain", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "ghe.example.com:U_9": "other host" });
+  const fake = r.fake();
+  const store = r.store(fake);
+  let ran = false;
+  await store.exclusive(async () => {
+    ran = true;
+  });
+  assert.equal(ran, true);
+  assert.deepEqual(fake.calls, []);
+});
+
+const ageLockFile = (path: string): void => {
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(path, old, old);
+};
+
+void test("vault store: a paused, overtaken holder publishes nothing when it resumes", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const fake = r.fake();
+  const lockPath = join(r.root, "credentials.lock");
+  const a = r.store(fake, {
+    lockOptions: { setInterval: () => null, clearInterval: () => {} },
+  });
+  const b = r.store(fake, {
+    lockOptions: { orphanMs: 200, waitMs: 150, isAlive: () => true, sleep: async () => {} },
+  });
+  assert.equal(await a.get("github.com:U_1"), "one"); // the key is cached
+  const callsBefore = fake.calls.length;
+  await a.exclusive(async () => {
+    // A pauses past the orphan age (no heartbeat); B takes over and writes.
+    ageLockFile(lockPath);
+    await b.exclusive(() => b.set("github.com:U_1", "from B"));
+    const bBytes = r.vaultBytes();
+    // A resumes.
+    await assert.rejects(a.set("github.com:U_1", "from A"), (err: unknown) => {
+      assert.ok(err instanceof CredentialLockLostError);
+      assert.equal(err instanceof SecretStoreError, false);
+      return true;
+    });
+    await assert.rejects(a.delete("github.com:U_1"), CredentialLockLostError);
+    assert.equal(r.vaultBytes(), bBytes, "B's vault bytes are unchanged");
+  });
+  assert.equal(await a.get("github.com:U_1"), "from B", "no latch: A still reads");
+  assert.equal(fake.calls.length, callsBefore);
+});
+
+void test("vault store: the fencing check runs in the same synchronous block as the publish", async (t) => {
+  const r = vaultRoot(t);
+  const events: string[] = [];
+  let microtaskRan = false;
+  let recording = false;
+  const store = r.store(r.fake(), {
+    io: {
+      stillHeld: (check) => {
+        if (recording) {
+          events.push("stillHeld");
+          microtaskRan = false;
+          queueMicrotask(() => (microtaskRan = true));
+        }
+        return check();
+      },
+      writeFileSync: (fd, data) => {
+        if (recording) events.push(`write${microtaskRan ? " after a microtask" : ""}`);
+        writeFileSync(fd, data);
+      },
+      fsyncSync: (fd) => {
+        if (recording)
+          events.push(
+            `fsync${fstatSync(fd).isDirectory() ? " dir" : ""}${microtaskRan ? " after a microtask" : ""}`,
+          );
+      },
+      renameSync: (from, to) => {
+        if (recording) events.push(`rename${microtaskRan ? " after a microtask" : ""}`);
+        renameSync(from, to);
+      },
+    },
+  });
+  await store.exclusive(() => store.set("github.com:U_1", "one"));
+  // The legacy state and cleanup marker are unchanged by a second write of the same name.
+  recording = true;
+  await store.exclusive(() => store.set("github.com:U_1", "two"));
+  assert.deepEqual(events.slice(0, 4), ["stillHeld", "write", "fsync", "rename"]);
+  assert.equal(await store.get("github.com:U_1"), "two");
+});
+
+void test("vault store: two concurrent refreshes on two processes adopt one rotation", async (t) => {
+  const r = vaultRoot(t);
+  const key = "github.com:U_1";
+  const initial = { accessToken: "old", refreshToken: "r0", expiresAt: 1, clientId: "client" };
+  await r.seed({ [key]: serializeCredential(initial) });
+  let fetches = 0;
+  const fetchStub = async (): Promise<Response> => {
+    fetches++;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return new Response(
+      JSON.stringify({ access_token: "new", refresh_token: "r1", expires_in: 28800 }),
+    );
+  };
+  const credentialOn = (store: VaultStore) =>
+    createAppCredential({
+      key,
+      initial,
+      store,
+      profile: hostProfile("github.com"),
+      now: () => 1_000_000,
+      fetch: fetchStub,
+      clientId: "client",
+    });
+  const one = credentialOn(r.store(r.fake()));
+  const two = credentialOn(r.store(r.fake()));
+  const outcomes: RefreshOutcome[] = await Promise.all([one.refresh(), two.refresh()]);
+  assert.deepEqual(outcomes.toSorted(), ["adopted", "refreshed"]);
+  assert.equal(fetches, 1);
+  assert.equal(one.current(), "new");
+  assert.equal(two.current(), "new");
+  assert.match(r.payload().entries[key] ?? "", /"refreshToken":"r1"/);
+});
+
+// Writes and creation (§7.4, §9.1)
+
+void test("vault store: set, get and delete round-trip with no per-name keychain item", async (t) => {
+  const r = vaultRoot(t);
+  const fake = r.fake();
+  const store = r.store(fake);
+  await store.exclusive(() => store.set("github.com:U_1", "one"));
+  assert.equal(await store.get("github.com:U_1"), "one");
+  await store.exclusive(() => store.delete("github.com:U_1"));
+  assert.equal(await store.get("github.com:U_1"), null);
+  assert.deepEqual([...r.data.keys()], [`purr:${r.keyName}`]);
+  assert.equal(
+    keychainCalls(fake).some((c) => c.includes("github.com:")),
+    false,
+    "no keychain call names a credential",
+  );
+  assert.equal(statSync(r.vaultPath).mode & 0o777, 0o600);
+});
+
+void test("vault store: the first write creates the key with exactly three calls", async (t) => {
+  const r = vaultRoot(t);
+  const fake = r.fake();
+  const store = r.store(fake);
+  await store.exclusive(() => store.set("github.com:U_1", "one"));
+  assert.deepEqual(keychainCalls(fake), [
+    `get ${r.keyName}`,
+    `set ${r.keyName}`,
+    `get ${r.keyName}`,
+  ]);
+  await store.exclusive(() => store.set("github.com:U_2", "two"));
+  assert.equal(await store.get("github.com:U_1"), "one");
+  assert.equal(fake.calls.length, 3, "later writes and reads use the cached key");
+});
+
+void test("vault store: a key the keychain did not keep is never used", async (t) => {
+  const r = vaultRoot(t);
+  const fake = r.fake();
+  fake.dropSets = true;
+  const store = r.store(fake);
+  await assert.rejects(
+    store.exclusive(() => store.set("github.com:U_1", "one")),
+    SecretStoreError,
+  );
+  assert.equal(r.vaultBytes(), null, "no vault is written with an unkept key");
+  assert.equal(r.keyItem(), undefined);
+});
+
+void test("vault store: set and delete mark superseded; delete of an absent entry still records it and lists it in the cleanup marker", async (t) => {
+  const r = vaultRoot(t);
+  const store = r.store(r.fake());
+  await store.exclusive(async () => {
+    await store.set("github.com:U_1", "one");
+    await store.delete("github.com:U_7");
+  });
+  const payload = r.payload();
+  assert.deepEqual(payload.entries, { "github.com:U_1": "one" });
+  assert.deepEqual(payload.legacy, {
+    "github.com:U_1": { state: "superseded" },
+    "github.com:U_7": { state: "superseded" },
+  });
+  assert.deepEqual(JSON.parse(readFileSync(join(r.root, CLEANUP_FILE), "utf8")), {
+    owed: ["github.com:U_1", "github.com:U_7"],
+  });
+});
+
+// Failure modes (§9.2 to §9.4)
+
+void test("vault store: a temporarily invisible key preserves the vault and every entry", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one", "github.com:U_2": "two" });
+  const bytes = r.vaultBytes();
+  const keyBefore = r.keyItem();
+  const fake = r.fake();
+  fake.nullFor.add(r.keyName);
+  const store = r.store(fake);
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  store.allowAgain();
+  await assert.rejects(
+    store.exclusive(() => store.set("github.com:U_3", "three")),
+    SecretStoreError,
+  );
+  assert.equal(r.vaultBytes(), bytes);
+  assert.equal(r.keyItem(), keyBefore);
+  assert.equal(
+    keychainCalls(fake).some((c) => c.startsWith("set ")),
+    false,
+    "no key is written",
+  );
+  fake.nullFor.clear();
+  store.allowAgain();
+  assert.equal(await store.get("github.com:U_1"), "one");
+  assert.equal(await store.get("github.com:U_2"), "two");
+});
+
+void test("vault store: a malformed key is a storage error, never replaced", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const bytes = r.vaultBytes();
+  r.data.set(`purr:${r.keyName}`, "not a key");
+  const fake = r.fake();
+  const store = r.store(fake);
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  store.allowAgain();
+  await assert.rejects(
+    store.exclusive(() => store.set("github.com:U_1", "x")),
+    SecretStoreError,
+  );
+  assert.equal(r.keyItem(), "not a key");
+  assert.equal(r.vaultBytes(), bytes);
+  assert.equal(
+    keychainCalls(fake).some((c) => c.startsWith("set ")),
+    false,
+  );
+});
+
+void test("vault store: a tampered vault is a storage error and is not rewritten", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const env = envelopeOf(r.vaultBytes() ?? "");
+  const ct = Buffer.from(env.ct, "base64");
+  ct[0] = ct[0]! ^ 0x01;
+  const tampered = JSON.stringify({ ...env, ct: ct.toString("base64") });
+  writeFileSync(r.vaultPath, tampered);
+  const store = r.store(r.fake());
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  store.allowAgain();
+  await assert.rejects(
+    store.exclusive(() => store.set("github.com:U_1", "x")),
+    SecretStoreError,
+  );
+  assert.equal(r.vaultBytes(), tampered);
+});
+
+void test("vault store: a key rotated by another process is used after one fresh read", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const fake = r.fake();
+  const store = r.store(fake);
+  assert.equal(await store.get("github.com:U_1"), "one");
+  // Another process re-created the vault under a new key.
+  const fresh = generateVaultKey();
+  const freshKey = parseVaultKey(fresh);
+  assert.ok(freshKey);
+  r.data.set(`purr:${r.keyName}`, fresh);
+  writeFileSync(
+    r.vaultPath,
+    encodeVault(freshKey, { entries: { "github.com:U_1": "rotated" }, legacy: {} }),
+  );
+  assert.equal(await store.get("github.com:U_1"), "rotated");
+  assert.equal(keyReads(fake, r.keyName), 2);
+  assert.equal(await store.get("github.com:U_1"), "rotated");
+  assert.equal(keyReads(fake, r.keyName), 2);
+});
+
+void test("vault store: a vault from a newer purr is never overwritten and reads without latching", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const v1 = r.vaultBytes() ?? "";
+  const newer = JSON.stringify({ ...envelopeOf(v1), v: 2 });
+  writeFileSync(r.vaultPath, newer);
+  const fake = r.fake();
+  const store = r.store(fake);
+  await assert.rejects(store.get("github.com:U_1"), (err: unknown) => {
+    assert.ok(err instanceof SecretStoreError);
+    assert.match(err.message, /newer purr/);
+    return true;
+  });
+  await assert.rejects(
+    store.exclusive(() => store.set("github.com:U_1", "x")),
+    SecretStoreError,
+  );
+  await assert.rejects(
+    store.exclusive(() => store.delete("github.com:U_1")),
+    SecretStoreError,
+  );
+  assert.equal(r.vaultBytes(), newer);
+  assert.deepEqual(fake.calls, [], "no key is read for a newer vault");
+  // Not latched: once the vault is readable again, the next read goes to the keychain.
+  writeFileSync(r.vaultPath, v1);
+  assert.equal(await store.get("github.com:U_1"), "one");
+});
+
+void test("vault store: service unavailable with a vault present is a latched refusal", async (t) => {
+  const r = vaultRoot(t);
+  await r.seed({ "github.com:U_1": "one" });
+  const fake = r.fake();
+  fake.failWith = new Error("Cannot autolaunch D-Bus without X11 $DISPLAY");
+  const store = r.store(fake);
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(existsSync(join(r.root, "github.com", "credentials.json")), false);
+  fake.failWith = undefined;
+  store.allowAgain();
+  assert.equal(await store.get("github.com:U_1"), "one");
+});
+
+// Redaction (§9.6)
+
+const SENTINEL_KEY = "SENTINEL-KEY-c2VjcmV0LWtleQ";
+const SENTINEL_CRED = "SENTINEL-CRED-ghu_s3cr3t";
+
+const leakyError = (kind: "denied" | "dbus"): Error => {
+  const inner = new Error(`inner ${SENTINEL_KEY} ${SENTINEL_CRED}`);
+  const middle = new Error(`middle ${SENTINEL_CRED}`, { cause: inner });
+  return new Error(
+    `${kind === "dbus" ? "Cannot autolaunch D-Bus" : "User denied"} ${SENTINEL_KEY} ${SENTINEL_CRED}`,
+    { cause: middle },
+  );
+};
+
+const assertRedacted = (err: unknown): true => {
+  assert.ok(err instanceof Error);
+  assert.equal(err.cause, undefined, "no cause leaves the store");
+  assert.match(err.message, /^Secret store (read|write|delete) failed: /);
+  for (const text of [
+    JSON.stringify(err),
+    String(err),
+    inspect(err, { depth: 10 }),
+    err.stack ?? "",
+  ]) {
+    assert.equal(text.includes(SENTINEL_KEY), false, text);
+    assert.equal(text.includes(SENTINEL_CRED), false, text);
+  }
+  return true;
+};
+
+void test("vault store: no backend error, message or cause leaves the store", async (t) => {
+  const logged: string[] = [];
+  const origError = console.error;
+  const origWarn = console.warn;
+  console.error = (...args: unknown[]) => void logged.push(inspect(args, { depth: 10 }));
+  console.warn = (...args: unknown[]) => void logged.push(inspect(args, { depth: 10 }));
+  t.after(() => {
+    console.error = origError;
+    console.warn = origWarn;
+  });
+
+  for (const kind of ["denied", "dbus"] as const) {
+    // A vault exists: the key read fails.
+    const r = vaultRoot(t);
+    await r.seed({ "github.com:U_1": "one" });
+    const fake = r.fake();
+    fake.failWith = leakyError(kind);
+    const store = r.store(fake);
+    await assert.rejects(store.get("github.com:U_1"), assertRedacted);
+    store.allowAgain();
+    await assert.rejects(
+      store.exclusive(() => store.set("github.com:U_1", SENTINEL_CRED)),
+      assertRedacted,
+    );
+    store.allowAgain();
+    await assert.rejects(
+      store.exclusive(() => store.delete("github.com:U_1")),
+      assertRedacted,
+    );
+
+    // No vault: key creation fails.
+    const fresh = vaultRoot(t);
+    const freshFake = fresh.fake();
+    freshFake.failWith = leakyError(kind);
+    const freshStore = fresh.store(freshFake);
+    await assert.rejects(
+      freshStore.exclusive(() => freshStore.set("github.com:U_1", SENTINEL_CRED)),
+      assertRedacted,
+    );
+  }
+  for (const line of logged) {
+    assert.equal(line.includes(SENTINEL_KEY), false, line);
+    assert.equal(line.includes(SENTINEL_CRED), false, line);
+  }
 });
