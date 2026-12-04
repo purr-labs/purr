@@ -142,7 +142,12 @@ import {
   updateBranchSuccessToast,
 } from "./lib/mergeCopy.ts";
 import { canCompareSinceOriginalCommit, threadAnchorLine } from "./lib/threads.ts";
-import { headPathOf, lastTouchingCommit, pathAtScope } from "./lib/threadPlacement.ts";
+import {
+  anchorSource,
+  headPathOf,
+  lastTouchingCommit,
+  pathAtScope,
+} from "./lib/threadPlacement.ts";
 import { viewerHasReaction } from "./lib/reactions.ts";
 import {
   extendScopeTo,
@@ -5584,17 +5589,20 @@ const resolveThreadJump = (
   options: { split?: boolean; scope?: string } = {},
 ): JumpDestination | null => {
   const session = getSession();
-  const isEarlierCommit =
-    thread.originalCommit !== null &&
-    thread.originalCommit !== session?.head &&
-    session?.commits.some((c) => c.oid === thread.originalCommit);
-  const isOutdatedWithSince = canCompareSinceOriginalCommit(thread, session);
-
-  const defaultScope = isOutdatedWithSince
+  // A live thread opens where `anchorSource` numbers its line: head, or the
+  // earlier commit it was posted in until the next push moves it. Never its
+  // `originalCommit` — that is only the PR head when it was written, so its
+  // own diff often never touched the file (an empty diff).
+  const live = session && !thread.isOutdated ? anchorSource(thread, session) : null;
+  const liveCommit =
+    live?.side === "RIGHT" &&
+    live.rev !== session?.head &&
+    session?.commits.some((c) => c.oid === live.rev)
+      ? live.rev
+      : null;
+  const defaultScope = canCompareSinceOriginalCommit(thread, session)
     ? formatScope({ kind: "since", oid: thread.originalCommit })
-    : isEarlierCommit
-      ? thread.originalCommit!
-      : "head";
+    : (liveCommit ?? "head");
 
   const targetScope = options.scope ?? defaultScope;
   // The jump is to read this thread: it must not land on a collapsed summary.
@@ -5606,7 +5614,11 @@ const resolveThreadJump = (
       : thread.path;
 
   const targetLine =
-    targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
+    live && targetScope === liveCommit
+      ? live.line
+      : targetScope !== "head"
+        ? (thread.originalLine ?? thread.line)
+        : threadAnchorLine(thread);
 
   if (targetLine === null && thread.subjectType !== "FILE") {
     if (!thread.isOutdated) {

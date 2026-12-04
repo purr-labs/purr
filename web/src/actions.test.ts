@@ -7041,7 +7041,8 @@ describe("review inbox actions", () => {
     expect(state.focusLine).toBeNull();
   });
 
-  it("jumpToThread opens the specific version the comment was made on when on an earlier commit", () => {
+  // Two PR commits, head c2; c2 changes src/widget.ts, c1 changes `c1Files`.
+  const seedTwoCommits = (c1Files: ReturnType<typeof makeFile>[]): void => {
     seedSession(
       queryClient,
       fixtureRef,
@@ -7055,7 +7056,7 @@ describe("review inbox actions", () => {
             date: "2026-08-30",
             subject: "first commit",
             body: "",
-            files: [makeFile("src/widget.ts")],
+            files: c1Files,
             reviewedCount: 0,
             fileCount: 1,
             mode: "shown",
@@ -7085,6 +7086,10 @@ describe("review inbox actions", () => {
         ],
       }),
     );
+  };
+
+  it("jumpToThread opens a live thread written on an earlier commit at head, not that commit's own diff", () => {
+    seedTwoCommits([makeFile("src/other.ts")]);
     useUi.setState({ scope: "head" });
     const thread = makeThread({
       id: "T_c1",
@@ -7092,6 +7097,31 @@ describe("review inbox actions", () => {
       originalCommit: "c1oid",
       originalLine: 12,
       line: 15,
+      isOutdated: false,
+      // GitHub moved the live line to head on the next push.
+      commit: "c2oid",
+    });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    // c1 never touched the file: its own diff would be empty.
+    expect(state.scope).toBe("head");
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.focusLine).toBe("RIGHT:15");
+    expect(state.flashLine).toBe("RIGHT:15");
+  });
+
+  it("jumpToThread opens a live thread still numbered at the earlier commit it was posted in", () => {
+    // Posted in c1's own diff with c2 already pushed: until the next push
+    // GitHub numbers `line` at c1, where head would number it differently.
+    seedTwoCommits([makeFile("src/widget.ts")]);
+    useUi.setState({ scope: "head" });
+    const thread = makeThread({
+      id: "T_c1_live",
+      path: "src/widget.ts",
+      commit: "c1oid",
+      originalCommit: "c1oid",
+      originalLine: 12,
+      line: 12,
       isOutdated: false,
     });
     jumpToThread(thread);
