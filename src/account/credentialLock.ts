@@ -1,5 +1,14 @@
 import { closeSync, futimesSync, openSync, readFileSync } from "node:fs";
-import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  type FileHandle,
+} from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 
@@ -36,6 +45,8 @@ export interface AcquireFileLockOptions {
   setInterval?: (fn: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   now?: () => number;
+  /** Test seam: runs in `release` after the token check, before the file identity check. */
+  beforeReleaseUnlink?: () => Promise<void> | void;
 }
 
 /** A held lock. `stillHeld()` is synchronous so a publish can check it in the same block. */
@@ -63,13 +74,22 @@ const defaultIsAlive = (pid: number): boolean => {
   }
 };
 
-const writeLockFile = async (path: string, token: string, now: number): Promise<boolean> => {
+/**
+ * Creates the lock file holding `token`; null when it already exists. The descriptor stays
+ * open while the lock is held, so the file's identity (device and inode) cannot be reused by
+ * another file until release compares it.
+ */
+const writeLockFile = async (
+  path: string,
+  token: string,
+  now: number,
+): Promise<FileHandle | null> => {
   let handle;
   try {
     handle = await open(path, "wx", 0o600);
   } catch (err: unknown) {
     if (isErrorWithCode(err, "EEXIST")) {
-      return false;
+      return null;
     }
     throw err;
   }
@@ -80,8 +100,15 @@ const writeLockFile = async (path: string, token: string, now: number): Promise<
     await unlink(path).catch(() => {});
     throw err;
   }
-  await handle.close();
-  return true;
+  return handle;
+};
+
+const sameFile = async (held: FileHandle, path: string): Promise<boolean> => {
+  const [mine, current] = await Promise.all([
+    held.stat({ bigint: true }),
+    stat(path, { bigint: true }),
+  ]);
+  return mine.dev === current.dev && mine.ino === current.ino;
 };
 
 const isHolderDead = async (
@@ -153,11 +180,13 @@ const tokenIn = (raw: string): string | null => {
 const makeHandle = (
   path: string,
   token: string,
+  held: FileHandle,
   opts: {
     heartbeatMs: number;
     setInterval: (fn: () => void, ms: number) => unknown;
     clearInterval: (handle: unknown) => void;
     now: () => number;
+    beforeReleaseUnlink?: () => Promise<void> | void;
   },
 ): FileLockHandle => {
   let released = false;
@@ -199,11 +228,18 @@ const makeHandle = (
       opts.clearInterval(timer);
       try {
         const raw = await readFile(path, "utf8");
+        // Unlink only our own file: the token, then the identity of the file at the path
+        // against the descriptor we hold (a successor's file is another inode). A successor
+        // that replaces the file between this check and the unlink loses its lock file, but
+        // not its data: its next publish fails `stillHeld()` and writes nothing (fencing).
         if (tokenIn(raw) === token) {
-          await unlink(path);
+          await opts.beforeReleaseUnlink?.();
+          if (await sameFile(held, path)) await unlink(path);
         }
       } catch {
         // best-effort
+      } finally {
+        await held.close().catch(() => {});
       }
     },
   };
@@ -226,6 +262,7 @@ export const acquireFileLockHandle = async (
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the handle setInterval above returned
       ((handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>)),
     now,
+    beforeReleaseUnlink: opts?.beforeReleaseUnlink,
   };
   const token = randomUUID();
 
@@ -235,8 +272,9 @@ export const acquireFileLockHandle = async (
   let sleptMs = 0;
 
   for (;;) {
-    if (await writeLockFile(path, token, now())) {
-      return makeHandle(path, token, handleOpts);
+    const created = await writeLockFile(path, token, now());
+    if (created) {
+      return makeHandle(path, token, created, handleOpts);
     }
 
     const judgedRaw = await isHolderDead(path, orphanMs, isAlive, now());
@@ -260,8 +298,9 @@ export const acquireFileLockHandle = async (
                 throw err;
               }
             });
-          } else if (await writeLockFile(path, token, now())) {
-            return makeHandle(path, token, handleOpts);
+          } else {
+            const retaken = await writeLockFile(path, token, now());
+            if (retaken) return makeHandle(path, token, retaken, handleOpts);
           }
         } finally {
           await unlink(stalePath).catch(() => {});

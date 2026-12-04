@@ -333,3 +333,21 @@ void test("release unlinks only a lock that still holds the owner token", async 
   assert.equal(existsSync(lockPath), false, "the owner's own lock is unlinked");
   assert.equal(b.stillHeld(), false);
 });
+
+void test("release never unlinks a successor's lock swapped in after its token check", async (t) => {
+  const dir = tmpDir(t, "purr-cred-lock-release-swap-");
+  const lockPath = join(dir, "credentials.lock");
+  const successor = JSON.stringify({ pid: process.pid, at: Date.now(), token: "successor" });
+  const a = await acquireFileLockHandle(lockPath, {
+    ...manualHeartbeat(),
+    // A pauses after reading its own token; B takes over and writes its own lock file.
+    beforeReleaseUnlink: () => {
+      const next = join(dir, "next");
+      writeFileSync(next, successor);
+      renameSync(next, lockPath);
+    },
+  });
+  await a.release();
+  assert.equal(existsSync(lockPath), true, "the successor's lock file stays");
+  assert.equal(await readFile(lockPath, "utf8"), successor);
+});
