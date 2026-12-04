@@ -326,6 +326,16 @@ const threadCardRecipe = cva({
       borderStyle: "solid",
       borderColor: "hairline",
       overflow: "hidden",
+      // The boxed card frames its comments, action row and reply composer on
+      // all sides, as the new-comment composer card does; without it the
+      // actions and the composer's buttons sit on the border and `overflow:
+      // hidden` clips the textarea's focus ring. A collapsed card's summary
+      // button keeps the full width for its hover fill.
+      "&:not([data-collapsed])": {
+        paddingInline: "4",
+        paddingBlockStart: "2",
+        paddingBlockEnd: "4",
+      },
     },
   },
   variants: {
