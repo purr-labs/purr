@@ -4,10 +4,11 @@ import {
   legacyKey,
   legacyKeyAsGivenOfSlug,
   legacyKeyOfSlug,
+  refFromLegacyKey,
   refFromLocator,
 } from "./providers/github/prKeys.ts";
 import { normalizeHost } from "./account/hostProfile.ts";
-import { userIdOfNamed } from "./providers/github/identityKeys.ts";
+import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
 import { isDeepStrictEqual } from "node:util";
 import { ledgerKey, NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
@@ -49,7 +50,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   assetProxyEntry,
-  canonicalPrRef,
   canonicalWebOrigin,
   isPlainHttps,
   isUrlShaped,
@@ -250,9 +250,15 @@ import {
   actingWithKeys,
   authWithKeys,
   browseWithKeys,
-  locatedActivity,
-  locatedIdentities,
-  locatedRef,
+  refOfLocator,
+  type AuthPayloadRead,
+  type ByUserId,
+  type PrActingRead,
+  wireActivity,
+  wireIdentities,
+  wireRef,
+  wireRefs,
+  type AskedPr,
 } from "./providers/github/wireKeys.ts";
 import * as diffSearch from "./diffSearch.ts";
 import {
@@ -306,6 +312,7 @@ import {
   publishCheckAnnotationsUpdated,
   publishFormattingUpdated,
   publishMoveIndexUpdated,
+  type PurrEventPayloadMap,
 } from "./events.ts";
 export { EventBroker, publishCheckAnnotationsUpdated, publishMoveIndexUpdated };
 import {
@@ -387,7 +394,6 @@ import type {
   SearchResponse,
   SessionPayload,
   Side,
-  ScopeBaselineChangedEvent,
   StoragePayload,
   StoragePolicy,
   UsagePayload,
@@ -421,7 +427,6 @@ import type {
   RabbitHolePayload,
   RabbitHoleReturnContext,
   PrActingBody,
-  PrActingPayload,
   PrForgetRememberedBody,
 } from "@purr/api-types";
 import { dependencyChanges } from "./dependencies/changes.ts";
@@ -454,7 +459,9 @@ import {
   isIdentityTone,
   isThemePref,
   parsePrApiPath,
-  parseLocatorApiPath,
+  CLIENT_OUTDATED,
+  CLIENT_PROTOCOL,
+  CLIENT_PROTOCOL_HEADER,
   type IdentityTone,
   type ThemePref,
 } from "@purr/api-types";
@@ -2410,73 +2417,124 @@ const USER_PATH = /^\/api\/user\/([^/]+)$/;
 export const MAX_PR_KEYS = 64;
 
 /**
- * The `?prs=<key,key,…>` convention both strip-wide routes take
- * (`GET /api/activity`, `GET /api/prs/identity`): each key is the client's own
- * `prTabKey` (`owner/repo#number`), so a response entry is looked up by the
- * key that was sent, with no re-parsing on either side.
+ * The `?prs=<locator,locator,…>` convention both strip-wide routes take
+ * (`GET /api/activity`, `GET /api/prs/identity`): each entry is a tab's locator, so a response
+ * entry is keyed by the locator that was sent, with no parsing on the client.
  *
- * Deduplicated in request order and capped at `MAX_PR_KEYS` — keys past the cap
- * are DROPPED rather than 400'd (a hand-edited or buggy query string should
- * still get an answer for the strip's worth of tabs), while a key that does not
- * parse at all IS a 400: that can only be a client bug, and silently ignoring
- * it would hide it. Exported for direct unit-testing.
+ * Deduplicated in request order and capped at `MAX_PR_KEYS`: entries past the cap are DROPPED
+ * rather than 400'd (a hand-edited or buggy query string should still get an answer for the
+ * strip's worth of tabs). A locator that does not parse IS a 400: that can only be a client bug.
+ * A valid locator for another host is left out (this purr has nothing to say about it), as an
+ * untracked PR would be. A `,` never appears in a locator, so it separates them. Exported for
+ * direct unit-testing.
  */
-export const parsePrKeys = (raw: string | null, origin: string): { key: string; ref: PrRef }[] => {
+export const parsePrLocators = (raw: string | null, host: string): AskedPr[] => {
   if (!raw) return [];
-  const parsed: { key: string; ref: PrRef }[] = [];
+  const parsed: AskedPr[] = [];
   const seen = new Set<string>();
-  for (const rawKey of raw.split(",")) {
-    const key = rawKey.trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+  for (const rawLocator of raw.split(",")) {
+    const value = rawLocator.trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
     if (seen.size > MAX_PR_KEYS) break;
-    const ref = parsePrRef(key, { origin });
-    if (!ref) throw new BadRequest(`invalid PR key: ${key}`);
-    parsed.push({ key, ref });
+    if (refFromLocator(value) === null) throw new BadRequest("invalid PR locator in prs");
+    const ref = refOfLocator(host, value);
+    if (ref) parsed.push({ locator: value, ref });
   }
   return parsed;
 };
 
 /**
- * `PUT /api/ui-state/pr/:owner/:repo/:number` — durable UI state for one PR.
- * Matched on its own rather than through `parsePrPath`, because
- * every PR-SCOPED route opens a session first (a cold auto-clone: gh + a git
- * fetch, tens of seconds, and impossible offline). Persisting where the user
- * is must be instant and must work with GitHub unreachable, so this route
- * never touches a session — it only writes a JSON bucket.
+ * `?refs=`: PR references as text names them (`owner/repo#n`, comma-separated), each a PR on the
+ * served host. Text from a PR body is the client's to find but the server's to read: the answer
+ * is keyed by the reference as sent. One that names no PR is skipped.
  */
-// `\d{1,9}` rather than `\d+`: the number becomes a bucket KEY, and an
-// unbounded run of digits lets `1e21`-scale or 500-digit values in, each
-// minting its own permanent entry. Nine digits is far past any real PR.
-const UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/([\w.-]+)\/([\w.-]+)\/([1-9]\d{0,8})$/;
+export const parseTextRefs = (raw: string | null): AskedPr[] => {
+  if (!raw) return [];
+  const parsed: AskedPr[] = [];
+  const seen = new Set<string>();
+  for (const rawRef of raw.split(",")) {
+    const value = rawRef.trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    if (seen.size > MAX_PR_KEYS) break;
+    const ref = refFromLegacyKey(value);
+    if (ref) parsed.push({ locator: value, ref });
+  }
+  return parsed;
+};
+
+/**
+ * `PUT /api/ui-state/pr/<locator>` (one encoded segment): durable UI state for one PR, the bucket
+ * keyed by its locator. Matched on its own rather than through `parsePrPath`, because every
+ * PR-SCOPED route opens a session first (a cold auto-clone: gh + a git fetch, tens of seconds,
+ * and impossible offline). Persisting where the user is must be instant and must work with
+ * GitHub unreachable, so this route never touches a session; it only writes a JSON bucket. Any
+ * valid locator is accepted, whatever its host: the store is shared by every instance.
+ */
+const UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/([^/]+)$/;
+
+/** The retired `PUT /api/ui-state/pr/:owner/:repo/:number` an outdated page still sends. */
+const RETIRED_UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/[^/]+\/[^/]+\/[^/]+$/;
 
 export interface PrPathMatch {
   ref: PrRef;
   tail: string;
 }
 
-/** A PR route this server will not serve, and why: a locator that is invalid or names another host. */
-export interface PrPathRefusal {
-  refused: { status: number; code: "invalid-locator" | "unserved-host"; error: string };
-}
+/** The refusal of a write, or of a retired route, from a page older than this server's protocol. */
+const clientOutdatedRefusal = {
+  status: 409,
+  code: CLIENT_OUTDATED,
+  error: "this page is older than purr: reload it",
+} as const;
 
 /**
- * The PR a PR-scoped route names, and its tail, on the server serving `host`: the one resolution
- * step both route forms go through, `/api/pr/:owner/:repo/:number/…` and
- * `/api/pr/<locator>/…` (one encoded segment). A locator that is not valid, or names another
- * host, is a refusal: nothing is read from, or sent to, the host it names. Null for any other
- * path.
+ * Whether a request is a write the protocol gate covers: every ui-state write, a presence update,
+ * and every PR-scoped write. A page that does not speak `CLIENT_PROTOCOL` would store the shapes
+ * it knows (owner/repo keys, bare user ids), so its writes are refused before anything changes.
+ */
+export const isGatedWrite = (
+  method: string | undefined,
+  pathname: string,
+  scoped: boolean,
+): boolean =>
+  method !== "GET" &&
+  method !== "HEAD" &&
+  (scoped || pathname === "/api/presence" || pathname.startsWith("/api/ui-state/"));
+
+/** Whether the request carries this build's client protocol (`CLIENT_PROTOCOL_HEADER`). */
+const speaksCurrentProtocol = (req: IncomingMessage): boolean => {
+  const header = req.headers[CLIENT_PROTOCOL_HEADER.toLowerCase()];
+  return (Array.isArray(header) ? header[0] : header)?.trim() === CLIENT_PROTOCOL;
+};
+
+/**
+ * A PR route this server will not serve, and why: a locator that is invalid or names another
+ * host, or the retired `/api/pr/:owner/:repo/:number/…` shape an outdated page still sends.
+ */
+export interface PrPathRefusal {
+  refused: {
+    status: number;
+    code: "invalid-locator" | "unserved-host" | typeof CLIENT_OUTDATED;
+    error: string;
+  };
+}
+
+// The route shape pages before locators used; recognised only to refuse it.
+const RETIRED_PR_API_PATH = /^\/api\/pr\/[\w.-]+\/[\w.-]+\/\d+(?:\/.*)?$/;
+
+/**
+ * The PR a PR-scoped route names, and its tail, on the server serving `host`: `/api/pr/<locator>/…`
+ * (one encoded segment). A locator that is not valid, or names another host, is a refusal:
+ * nothing is read from, or sent to, the host it names. The retired owner/repo/number shape is
+ * refused as an outdated client. Null for any other path.
  */
 export const parsePrPath = (pathname: string, host: string): PrPathMatch | PrPathRefusal | null => {
-  const parsed = parsePrApiPath(pathname);
-  if (parsed) {
-    // `..` and leading-`-` segments must never reach path joins or gh argv, and
-    // case-variant URLs must hit the same session and state file: the one
-    // canonical form, shared with the web client's request scoping.
-    const ref = canonicalPrRef(parsed.ref);
-    return ref ? { ref, tail: parsed.tail } : null;
-  }
-  const named = parseLocatorApiPath(pathname);
+  // A locator always holds a `:` (plain or encoded as `%3A`), which the retired shape's
+  // segments cannot, so the retired shape is told apart first.
+  if (RETIRED_PR_API_PATH.test(pathname)) return { refused: clientOutdatedRefusal };
+  const named = parsePrApiPath(pathname);
   if (!named) return null;
   const located = refFromLocator(named.locator);
   if (!located) {
@@ -2763,7 +2821,7 @@ export const asPresenceBody = (body: unknown): PresenceBody => {
   }
   if (acting === undefined) return { window, seq, prs };
   if (!isRecord(acting) || Array.isArray(acting)) {
-    throw new BadRequest("acting must be an object of PR keys to user ids");
+    throw new BadRequest("acting must be an object of PR locators to identity keys");
   }
   const entries = Object.entries(acting);
   const shown = new Set(prs);
@@ -2771,15 +2829,15 @@ export const asPresenceBody = (body: unknown): PresenceBody => {
     (entry): entry is [string, string] => shown.has(entry[0]) && isHeaderSafeId(entry[1]),
   );
   if (entries.length > 200 || valid.length !== entries.length) {
-    throw new BadRequest("acting must map at most 200 keys of prs to user ids");
+    throw new BadRequest("acting must map at most 200 locators of prs to identity keys");
   }
   return { window, seq, prs, acting: Object.fromEntries(valid) };
 };
 
 /** `PUT …/acting`'s body: the identity the tab chose, and how far to remember it. */
-const asActingBody = (body: unknown): PrActingBody => {
-  if (!isRecord(body)) throw new BadRequest("expected { userId, remember? }");
-  const userId = requireString(body.userId, "userId");
+const asActingBody = (body: unknown, host: string): ByUserId<PrActingBody> => {
+  if (!isRecord(body)) throw new BadRequest("expected { identityKey, remember? }");
+  const userId = userIdOfBodyKey(body.identityKey, host);
   const { remember } = body;
   if (remember === undefined) return { userId };
   if (remember !== "repo" && remember !== "owner") {
@@ -2789,9 +2847,9 @@ const asActingBody = (body: unknown): PrActingBody => {
 };
 
 /** `DELETE …/acting/remembered`'s body: the remembered choice the tab shows. */
-const asForgetRememberedBody = (body: unknown): PrForgetRememberedBody => {
-  if (!isRecord(body)) throw new BadRequest("expected { scope, userId }");
-  const userId = requireString(body.userId, "userId");
+const asForgetRememberedBody = (body: unknown, host: string): ByUserId<PrForgetRememberedBody> => {
+  if (!isRecord(body)) throw new BadRequest("expected { scope, identityKey }");
+  const userId = userIdOfBodyKey(body.identityKey, host);
   const { scope } = body;
   if (scope !== "repo" && scope !== "owner") {
     throw new BadRequest('scope must be "repo" or "owner"');
@@ -2820,18 +2878,33 @@ const asGhBody = (body: unknown): { ghAccount?: string } => {
   return body.ghAccount === undefined ? {} : { ghAccount: body.ghAccount };
 };
 
-const asUserIdBody = (body: unknown): { userId: string } => {
-  if (!isRecord(body) || typeof body.userId !== "string" || body.userId === "") {
-    throw new BadRequest("expected { userId: string }", "invalid-body");
+/**
+ * The user id a body's identity key names on `host` (`userIdOfKey`), or a 400: the wire names an
+ * identity only by its key, and the server keeps it by user id.
+ */
+const userIdOfBodyKey = (value: unknown, host: string): string => {
+  if (typeof value !== "string" || value === "") {
+    throw new BadRequest("expected { identityKey: string }", "invalid-body");
   }
-  return { userId: body.userId };
+  const named = userIdOfKey(value, host);
+  if ("refused" in named) throw new BadRequest(`identityKey: ${named.refused}`, "invalid-body");
+  return named.userId;
+};
+
+/** An auth route's body `{ identityKey }`, as the user id it names on `host`. */
+const asUserIdBody = (body: unknown, host: string): { userId: string } => {
+  if (!isRecord(body)) throw new BadRequest("expected { identityKey: string }", "invalid-body");
+  return { userId: userIdOfBodyKey(body.identityKey, host) };
 };
 
 const asIdentityProfileBody = (
   body: unknown,
+  host: string,
 ): { userId: string; label?: string | null; color?: IdentityTone } => {
-  const { userId } = asUserIdBody(body);
-  if (!isRecord(body)) throw new BadRequest("expected { userId, label?, color? }", "invalid-body");
+  const { userId } = asUserIdBody(body, host);
+  if (!isRecord(body)) {
+    throw new BadRequest("expected { identityKey, label?, color? }", "invalid-body");
+  }
   const out: { userId: string; label?: string | null; color?: IdentityTone } = { userId };
   if ("label" in body && body.label !== undefined) {
     if (body.label !== null && typeof body.label !== "string") {
@@ -3504,7 +3577,7 @@ const splitOwnerRepo = (repo: string): { owner: string; name: string } => {
 const scopeChangedEvent = (
   session: Session,
   resolved: ResolvedScope,
-): ScopeBaselineChangedEvent => {
+): PurrEventPayloadMap["scope-baseline-changed"] => {
   const { owner, name } = splitOwnerRepo(session.repo);
   return {
     owner,
@@ -3574,7 +3647,7 @@ export const resetReconciles = (scope?: { account: Account; sessions: Session[] 
 export const reconcileScopes = (
   session: Session,
   historyComplete: (dir: string) => boolean | Promise<boolean>,
-  publish: (event: ScopeBaselineChangedEvent) => void,
+  publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
   deps?: ScopeDeps,
 ): Promise<boolean> => {
   const effectiveScopeDeps =
@@ -3604,7 +3677,7 @@ export const reconcileScopes = (
 const reconcileOnce = async (
   session: Session,
   historyComplete: (dir: string) => boolean | Promise<boolean>,
-  publish: (event: ScopeBaselineChangedEvent) => void,
+  publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
   deps: ScopeDeps,
   epoch: number,
   acctEpoch: number,
@@ -3702,7 +3775,7 @@ const reconcileOnce = async (
 export const resolveShallowScopes = async (
   sessions: readonly Session[],
   dir: string,
-  publish: (event: ScopeBaselineChangedEvent) => void,
+  publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
   onMoved: (session: Session) => void = () => {},
   depsOf?: (session: Session) => ScopeDeps,
 ): Promise<void> => {
@@ -3820,47 +3893,52 @@ const revisionOf = (req: IncomingMessage): string | undefined => {
 };
 
 /**
- * The identity a PR request names (`X-Purr-Identity`: the tab's), if any: a bare user id, or an
- * identity key for `host` (`github:<host>:<encoded userId>`), read by `userIdOfNamed`, which
- * asks for the stored user ids only for a value that starts like a key. The whole value must be header-safe (`isHeaderSafeId`: at most 256
- * characters); one that is not, or an identity key that is invalid or names another host, is
- * refused.
+ * The identity a PR request names (`X-Purr-Identity`: the tab's), if any: an identity key for
+ * `host` (`github:<host>:<encoded userId>`), read by `userIdOfKey`. The whole value must be
+ * header-safe (`isHeaderSafeId`: at most 256 characters); one that is not, or a key that is
+ * invalid or names another host, is refused.
  */
-const namedIdentityOf = (
-  req: IncomingMessage,
-  host: string,
-  stored: () => readonly { userId: string }[],
-): SessionIdentity | undefined => {
+const namedIdentityOf = (req: IncomingMessage, host: string): SessionIdentity | undefined => {
   const header = req.headers["x-purr-identity"];
   const value = (Array.isArray(header) ? header[0] : header)?.trim();
   if (!value) return undefined;
   if (!isHeaderSafeId(value)) {
     throw new BadRequest("X-Purr-Identity: not a header-safe id of at most 256 characters");
   }
-  const named = userIdOfNamed(value, host, (id) => stored().some((i) => i.userId === id));
+  const named = userIdOfKey(value, host);
   if ("refused" in named) throw new BadRequest(`X-Purr-Identity: ${named.refused}`);
   return { userId: named.userId };
 };
 
 /**
- * The browse list's identity filter (`?identities=a,b`, or repeated): header-safe ids, deduped,
- * at most 8. The merged browser drops any that is not an acting candidate.
+ * The user ids a request's identity keys name on `host` (`userIdOfKey`), in order, leaving out a
+ * value that is no key for this host: a filter or a routing hint, never an error.
  */
-const browseIdentitiesOf = (url: URL): string[] | undefined => {
-  const ids = url.searchParams
-    .getAll("identities")
-    .flatMap((value) => value.split(","))
-    .filter((value) => isHeaderSafeId(value));
+const userIdsOfKeys = (values: readonly string[], host: string): string[] =>
+  values.flatMap((value) => {
+    const named = userIdOfKey(value, host);
+    return "userId" in named ? [named.userId] : [];
+  });
+
+/**
+ * The browse list's identity filter (`?identities=a,b`, or repeated): identity keys, as the user
+ * ids they name, deduped, at most 8. The merged browser drops any that is not an acting candidate.
+ */
+const browseIdentitiesOf = (url: URL, host: string): string[] | undefined => {
+  const ids = userIdsOfKeys(
+    url.searchParams.getAll("identities").flatMap((value) => value.split(",")),
+    host,
+  );
   return ids.length === 0 ? undefined : [...new Set(ids)].slice(0, 8);
 };
 
 /**
- * Every header-safe `via` param on `GET …/acting`, deduped; undefined when none. Not capped
- * here: routing keeps only the entries that are candidates (a bounded set), so a flood of
- * unknown ids cannot push a real one out.
+ * Every `via` param on `GET …/acting` (identity keys, as the user ids they name), deduped;
+ * undefined when none. Not capped here: routing keeps only the entries that are candidates (a
+ * bounded set), so a flood of unknown ids cannot push a real one out.
  */
-const routeViaOf = (url: URL): readonly string[] | undefined => {
-  const ids = url.searchParams.getAll("via").filter((value) => isHeaderSafeId(value));
+const routeViaOf = (url: URL, host: string): readonly string[] | undefined => {
+  const ids = userIdsOfKeys(url.searchParams.getAll("via"), host);
   return ids.length === 0 ? undefined : [...new Set(ids)];
 };
 
@@ -3991,7 +4069,7 @@ const youOfStatuses = (statuses: readonly StoredIdentityStatus[]): string | null
     ? JSON.stringify([...new Set(statuses.map((status) => status.login.toLowerCase()))].toSorted())
     : null;
 
-const identitiesPayload = (acct: Account): IdentityPayload[] =>
+const identitiesPayload = (acct: Account): ByUserId<IdentityPayload>[] =>
   acct.identities().map((identity) => ({
     userId: identity.userId,
     login: identity.login,
@@ -4002,7 +4080,7 @@ const identitiesPayload = (acct: Account): IdentityPayload[] =>
     label: identity.label ?? null,
   }));
 
-const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
+const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => {
   const state = acct.state();
   const revision = acct.revision();
   const profile = acct.host();
@@ -5653,7 +5731,7 @@ export const startServer = async ({
   const completedHistories = new Set<string>();
   const historyComplete = async (dir: string): Promise<boolean> =>
     completedHistories.has(dir) && !(await git.depthLimited(dir));
-  const publishScopeChanged = (event: ScopeBaselineChangedEvent): void =>
+  const publishScopeChanged = (event: PurrEventPayloadMap["scope-baseline-changed"]): void =>
     eventBroker.publishScopeBaselineChanged(event);
   /**
    * What every PR request needs from the since resolver before its handler
@@ -6228,7 +6306,6 @@ export const startServer = async ({
   // watches the ops of the PRs it shows and publishes through THIS server's broker.
   const mergeOps = createMergeOpReconciler({
     store: mergeOpStore,
-    host: account.host().host,
     watched: () => poller.watched(),
     // An observation reads as the identity that started the merge while it is stored, else
     // as the PR's current binding; the records themselves are shared files, fenced on the
@@ -6505,6 +6582,7 @@ export const startServer = async ({
   };
 
   mergeService = createMergeService({
+    host: account.host().host,
     poller,
     sessions,
     mergeOpStore,
@@ -6692,6 +6770,7 @@ export const startServer = async ({
     liveFor: (userId) => identities.liveFor({ userId }),
     loaded: (ctx) => identities.loaded(ctx),
     browserOf,
+    identityKeyOf: (userId) => identityKey(account.host().host, userId),
   });
 
   // The tab strip's boot batch (`GET /api/prs/identity`): ONE gh call for every
@@ -9611,7 +9690,7 @@ export const startServer = async ({
    * reads the account's own status, so it is `authPayload`; one a retained pinned context still
    * serves (the other accounts were removed after it loaded) reads that context's health.
    */
-  const authAnswerOfAccounts = (): AuthPayload => {
+  const authAnswerOfAccounts = (): AuthPayloadRead => {
     const base = withAnyCanAct(authPayload(account, deviceFlow));
     const known = census();
     const projected =
@@ -9646,7 +9725,7 @@ export const startServer = async ({
    * the client keeps navigation open while the default is signed out but another can act. One
    * stored identity: unchanged.
    */
-  const withAnyCanAct = (payload: AuthPayload): AuthPayload => {
+  const withAnyCanAct = (payload: AuthPayloadRead): AuthPayloadRead => {
     const { severalStored, anyActing } = census();
     return severalStored ? { ...payload, anyCanAct: anyActing } : payload;
   };
@@ -9658,7 +9737,7 @@ export const startServer = async ({
    * file is opened only while two or more can act (reach work); else what is already open.
    * One identity: unchanged, no reach read.
    */
-  const withNeedsAuthorising = (payload: AuthPayload): AuthPayload => {
+  const withNeedsAuthorising = (payload: AuthPayloadRead): AuthPayloadRead => {
     const { severalStored, severalActing } = census();
     if (!severalStored) return payload;
     const reach = severalActing ? identityReach() : openedIdentityReach;
@@ -9688,7 +9767,7 @@ export const startServer = async ({
    * `team:<org>/<slug>` tokens from persisted reach (within `teamsOf`'s 7-day freshness &
    * credential match; never opening `identity-reach.json` unless two or more can act).
    */
-  const withYou = (payload: AuthPayload): AuthPayload => {
+  const withYou = (payload: AuthPayloadRead): AuthPayloadRead => {
     const logins = youLogins();
     if (logins === undefined) return payload;
     const reach = census().severalActing ? identityReach() : openedIdentityReach;
@@ -9718,7 +9797,9 @@ export const startServer = async ({
       const deliveredError = launchError;
       launchError = null;
       return {
-        initialPr: currentInitialPr ? locatedRef(account.host().host, currentInitialPr) : null,
+        initialPr: currentInitialPr
+          ? (wireRef(account.host().host, currentInitialPr) ?? null)
+          : null,
         launchError: deliveredError,
         currentRepo,
         viewer,
@@ -9854,7 +9935,7 @@ export const startServer = async ({
       req,
     ): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body);
+      const { userId } = asUserIdBody(body, account.host().host);
       const entry = account.identities().find((i) => i.userId === userId);
       try {
         await account.activateIdentity(userId);
@@ -9887,7 +9968,7 @@ export const startServer = async ({
 
     "POST /api/auth/identities/remove": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body);
+      const { userId } = asUserIdBody(body, account.host().host);
       // Reach is only ever written while two or more identities can act (spec §12), so only
       // then, or once the store is open, can the removed identity have a record to drop. Judged
       // before the removal, which may leave one: this one write is the removal's own, and the
@@ -9925,7 +10006,7 @@ export const startServer = async ({
       req,
     ): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body);
+      const { userId } = asUserIdBody(body, account.host().host);
       if (!account.identities().some((i) => i.userId === userId)) {
         throw authRouteError(new AccountChangedError("That identity is no longer stored"));
       }
@@ -9949,7 +10030,7 @@ export const startServer = async ({
     "POST /api/auth/identities/load": async (_url, body, _signal, req): Promise<AuthPayload> => {
       if (!census().severalStored) throw new NotFound("no identity to load");
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body);
+      const { userId } = asUserIdBody(body, account.host().host);
       if (!account.identities().some((i) => i.userId === userId)) {
         throw authRouteError(new AccountChangedError("That identity is no longer stored"));
       }
@@ -9969,7 +10050,7 @@ export const startServer = async ({
     /** Updates a stored identity's display label and/or color without bumping generation. */
     "POST /api/auth/identities/profile": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId, label, color } = asIdentityProfileBody(body);
+      const { userId, label, color } = asIdentityProfileBody(body, account.host().host);
       let updated: boolean;
       try {
         updated = await account.updateIdentityProfile(userId, {
@@ -9997,7 +10078,7 @@ export const startServer = async ({
      */
     "POST /api/auth/confirm": async (_url, body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
-      const { userId } = asUserIdBody(body);
+      const { userId } = asUserIdBody(body, account.host().host);
       try {
         await account.confirm(userId);
         for (const ctx of identities.live()) {
@@ -10045,7 +10126,27 @@ export const startServer = async ({
 
     /** The PRs a window shows a tab for: the PRs it leases (spec §2.5). */
     "PUT /api/presence": (_url, body): { ok: true } => {
-      const { window, seq, prs, acting } = asPresenceBody(body);
+      const presence = asPresenceBody(body);
+      const { window, seq } = presence;
+      // The wire names PRs by locator and identities by key; leases and hints keep the server's
+      // own PR keys and user ids. A PR on another host, or a key that names no identity here, is
+      // none of this purr's.
+      const host = account.host().host;
+      const keyOf = new Map<string, string>();
+      for (const value of presence.prs) {
+        const ref = refOfLocator(host, value);
+        if (ref) keyOf.set(value, refKey(ref));
+      }
+      const prs = [...new Set(keyOf.values())];
+      const acting =
+        presence.acting &&
+        Object.fromEntries(
+          Object.entries(presence.acting).flatMap(([value, key]) => {
+            const legacy = keyOf.get(value);
+            const named = userIdOfKey(key, host);
+            return legacy !== undefined && "userId" in named ? [[legacy, named.userId]] : [];
+          }),
+        );
       const accepted = owners.lease(window, seq, prs);
       // Its tab identities replace the window's hints only with a lease accepted (an older
       // update changes nothing). With one stored identity they are ignored (spec §12) and the
@@ -10130,7 +10231,7 @@ export const startServer = async ({
     // hitting this route AND the search route together, and an uncached call here
     // spent a second `gh repo view` + `gh pr list` for the identical answer.
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({
-      prs: (await cachedRecents()).map((pr) => locatedRef(account.host().host, pr)),
+      prs: wireRefs(account.host().host, await cachedRecents()),
     }),
 
     // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
@@ -10143,7 +10244,7 @@ export const startServer = async ({
         scope: parseScopeParam(url.searchParams.get("scope")),
         signal,
       });
-      return { ...answer, prs: answer.prs.map((pr) => locatedRef(account.host().host, pr)) };
+      return { ...answer, prs: wireRefs(account.host().host, answer.prs) };
     },
 
     /**
@@ -10192,10 +10293,10 @@ export const startServer = async ({
           // Nobody can act: the default's own (signed-out) answer, every identity listed.
           const { rows, total, cursor, remote } = await browsePrs(request);
           const viewer = await viewerLogin();
-          const sources = storedIdentities.map(({ userId }): BrowseSource => ({
-            userId,
-            status: "signed-out",
-          }));
+          const sources = storedIdentities.flatMap(({ userId }): BrowseSource[] => {
+            const key = identityKey(account.host().host, userId);
+            return key === undefined ? [] : [{ identityKey: key, status: "signed-out" }];
+          });
           return browseWithKeys(account.host().host, {
             rows,
             total,
@@ -10205,7 +10306,7 @@ export const startServer = async ({
             sources,
           });
         }
-        const requested = browseIdentitiesOf(url);
+        const requested = browseIdentitiesOf(url, account.host().host);
         const isAll = filter === "all";
         const chosenId = isAll
           ? pickAllBrowseIdentity({
@@ -10264,23 +10365,23 @@ export const startServer = async ({
      * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
     "GET /api/activity": (url): Record<string, PrActivityPayload> => {
-      const prs = parsePrKeys(url.searchParams.get("prs"), account.host().web);
+      const prs = parsePrLocators(url.searchParams.get("prs"), account.host().host);
       poller.noteOpen(prs.map(({ ref }) => ref));
       if (url.searchParams.has("active")) {
-        const rawActive = url.searchParams.get("active");
+        const rawActive = url.searchParams.get("active")?.trim();
         if (!rawActive) {
           poller.noteActivity(null);
         } else {
-          const activeRef = parsePrRef(rawActive.trim(), { origin: account.host().web });
-          if (!activeRef) throw new BadRequest(`invalid active PR key: ${rawActive}`);
-          poller.noteActivity(activeRef);
+          if (refFromLocator(rawActive) === null) throw new BadRequest("invalid active PR locator");
+          // A tab on another host is active: none of this purr's PRs is.
+          poller.noteActivity(refOfLocator(account.host().host, rawActive));
         }
       } else {
         poller.noteActivity(undefined);
       }
       const result: Record<string, PrActivityPayload> = {};
-      for (const { key, ref } of prs) {
-        result[key] = locatedActivity(account.host().host, ref, poller.activity(ref));
+      for (const { locator: key, ref } of prs) {
+        result[key] = wireActivity(account.host().host, ref, poller.activity(ref));
       }
       return result;
     },
@@ -10301,9 +10402,16 @@ export const startServer = async ({
      * `remote.status` that says why (`src/prIdentity.ts`).
      */
     "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
-      const prs = parsePrKeys(url.searchParams.get("prs"), account.host().web);
+      const prs = [
+        ...parsePrLocators(url.searchParams.get("prs"), account.host().host),
+        ...parseTextRefs(url.searchParams.get("refs")),
+      ];
       poller.noteOpen(prs.map(({ ref }) => ref));
-      return locatedIdentities(account.host().host, await prIdentities(prs.map(({ ref }) => ref)));
+      return wireIdentities(
+        account.host().host,
+        prs,
+        await prIdentities(prs.map(({ ref }) => ref)),
+      );
     },
 
     /**
@@ -10331,7 +10439,9 @@ export const startServer = async ({
             : `cannot parse PR reference: ${text}`,
         );
       }
-      return { ref: locatedRef(account.host().host, ref) };
+      const wired = wireRef(account.host().host, ref);
+      if (!wired) throw new BadRequest(`no pull request has the number ${ref.number}`);
+      return { ref: wired };
     },
 
     /**
@@ -10438,6 +10548,10 @@ export const startServer = async ({
       return sendJson(res, status, { error, code });
     }
     const scoped = prPath;
+    if (isGatedWrite(req.method, url.pathname, scoped !== null) && !speaksCurrentProtocol(req)) {
+      const { status, code, error } = clientOutdatedRefusal;
+      return sendJson(res, status, { error, code });
+    }
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
     // The identity a PR route is served as, resolved once, and recorded as serving the PR.
     // A resolution that fails leaves none: the route answers its error, stamped as the default.
@@ -10455,10 +10569,10 @@ export const startServer = async ({
         // A request naming another identity than its PR's binding is refused here, before
         // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
         // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
-        const named = namedIdentityOf(req, account.host().host, () => account.identities());
+        const named = namedIdentityOf(req, account.host().host);
         const isGetActing = req.method === "GET" && scoped.tail === "acting";
         const isWrite = req.method !== "GET" && req.method !== "HEAD";
-        const via = isGetActing && !named ? routeViaOf(url) : undefined;
+        const via = isGetActing && !named ? routeViaOf(url, account.host().host) : undefined;
         servedCtx = await bindings.resolve(scoped.ref, named, {
           exact: !isGetActing,
           // A GitHub-mutating write (named or not) or any named write on a PR not routed yet routes
@@ -10650,9 +10764,12 @@ export const startServer = async ({
         }
         // When a PR (or X-Purr-Identity) is named, lease from its live context without
         // building new contexts or triggering credential reads.
+        // `pr` is the PR's locator; one this purr does not serve names no binding here.
         const prParam = url.searchParams.get("pr");
-        const prRef = prParam ? parsePrRef(prParam.trim(), { origin: account.host().web }) : null;
-        const namedIdentity = namedIdentityOf(req, account.host().host, () => account.identities());
+        const prLocated = prParam ? refFromLocator(prParam) : null;
+        const prRef =
+          prLocated && prLocated.host === normalizeHost(account.host().host) ? prLocated.ref : null;
+        const namedIdentity = namedIdentityOf(req, account.host().host);
         const proxyCtx =
           (prRef ? bindings.heldBy(prRef) : null) ??
           (namedIdentity ? identities.liveFor(namedIdentity) : null);
@@ -10757,17 +10874,25 @@ export const startServer = async ({
             : await deepen.state(dir, repo),
         );
       }
+      if (req.method === "PUT" && RETIRED_UI_STATE_PR_PATH.test(url.pathname)) {
+        return sendJson(res, clientOutdatedRefusal.status, {
+          error: clientOutdatedRefusal.error,
+          code: clientOutdatedRefusal.code,
+        });
+      }
       const uiStatePrMatch = req.method === "PUT" ? UI_STATE_PR_PATH.exec(url.pathname) : null;
-      if (uiStatePrMatch?.[1] && uiStatePrMatch[2] && uiStatePrMatch[3]) {
-        const [, owner, repo, number] = uiStatePrMatch;
-        // `..` and leading-`-` segments must never become a bucket key (they
-        // never touch a path join here, but the key is user-visible in the
-        // state file and must stay a canonical PR ref).
-        if (!isValidRepoSegment(owner) || !isValidRepoSegment(repo)) {
-          throw new BadRequest(`invalid repo: ${owner}/${repo}`);
+      if (uiStatePrMatch?.[1]) {
+        let named: string;
+        try {
+          named = decodeURIComponent(uiStatePrMatch[1]);
+        } catch {
+          throw new BadRequest("invalid PR locator");
         }
+        // Only a locator purr builds becomes a bucket key: the key is the client's handle on
+        // the bucket, and a stray spelling would split one PR's state in two.
+        const key = uiStateStore.prBucketKey(named);
+        if (key === null) throw new BadRequest("invalid PR locator");
         const state = uiStateStore.load(uiStateStore.instanceKey(shell));
-        const key = uiStateStore.prKey(owner, repo, Number(number));
         const checked = asUiStatePatch(body);
         const result = uiStateStore.patchPr(state, key, checked.patch);
         uiStateStore.save(state);
@@ -11364,7 +11489,7 @@ export const startServer = async ({
       if (scoped && isActing) {
         let remembered: RememberOutcome = "skipped";
         if (req.method === "PUT") {
-          const { userId, remember } = asActingBody(body);
+          const { userId, remember } = asActingBody(body, account.host().host);
           const key = refKey(scoped.ref);
           const prevActing = bindings.acting(scoped.ref);
           const prevUnconfirmedCtx =
@@ -11391,7 +11516,7 @@ export const startServer = async ({
           const answer = await bindings.rebind(
             scoped.ref,
             { userId },
-            namedIdentityOf(req, account.host().host, () => account.identities()),
+            namedIdentityOf(req, account.host().host),
             remember,
           );
           remembered = answer.remember;
@@ -11409,7 +11534,7 @@ export const startServer = async ({
           }
         } else if (req.method === "DELETE") {
           // A stale tab naming another identity was refused at the entry (identity-changed).
-          await bindings.forget(scoped.ref, asForgetRememberedBody(body));
+          await bindings.forget(scoped.ref, asForgetRememberedBody(body, account.host().host));
         }
         const acting = bindings.acting(scoped.ref);
         if (acting === null) {
@@ -11419,7 +11544,7 @@ export const startServer = async ({
           const { account: defaultAccount } = identities.default;
           if (defaultAccount.state().kind === "signed-out") throw new SignedOutError("signed out");
           stampAccount = defaultAccount;
-          const unbound: PrActingPayload = {
+          const unbound: PrActingRead = {
             userId: null,
             login: null,
             label: null,
@@ -11428,11 +11553,11 @@ export const startServer = async ({
             notice: null,
             choices: [],
           };
-          return sendJson(res, 200, actingWithKeys(account.host().host, unbound));
+          return sendJson(res, 200, actingWithKeys(account.host().host, scoped.ref, unbound));
         }
         stampAccount = acting.ctx.account;
         const actingState = acting.ctx.account.state();
-        const payload: PrActingPayload = {
+        const payload: PrActingRead = {
           userId: acting.identity.userId,
           login: acting.login,
           label: acting.label,
@@ -11461,7 +11586,7 @@ export const startServer = async ({
               }
             : {}),
         };
-        return sendJson(res, 200, actingWithKeys(account.host().host, payload));
+        return sendJson(res, 200, actingWithKeys(account.host().host, scoped.ref, payload));
       }
       // An attachment is a PR write (spec §8.3): admitted as the PR's identity, at its
       // revision, and uploaded through its client. It needs no session, only the PR's repo.

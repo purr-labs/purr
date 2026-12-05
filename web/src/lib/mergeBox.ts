@@ -133,6 +133,7 @@ export interface MergeBoxUi {
 
 /** What step 1 captured: which PR, which offered action, and that offer's pin. */
 export interface MergeConfirmSnapshot {
+  /** The PR's locator. */
   prKey: string;
   action: MergeStartAction;
   pin: string;
@@ -381,14 +382,13 @@ export const operationNotices = (
   operations: MergeOperationView[],
   pr: {
     number: number;
-    owner: string;
-    repo: string;
+    /** The PR's locator: what an operation names its PR by. */
+    locator: string;
     /** The PR's page (GitHub's own URL, else one built on the host's origin); null while unknown. */
     url?: string | null;
   },
 ): MergeOperationNotice | null => {
-  const prKey = `${pr.owner}/${pr.repo}#${pr.number}`;
-  const mine = operations.filter((op) => op.prKey === prKey && op.origin !== "observed");
+  const mine = operations.filter((op) => op.locator === pr.locator && op.origin !== "observed");
   const active = mine.find((op) => ACTIVE_STATES.has(op.state));
   if (active !== undefined) {
     return {
@@ -561,7 +561,7 @@ const queueAwareStrip = (
 };
 
 /**
- * The whole view. `prNumber`/`owner`/`repo`/`commitCount` come from the session
+ * The whole view. `number`/`locator`/`repoPath`/`commitCount` come from the session
  * rather than the payload: the box says which PR it is about (§3.6) and spells out
  * the commit count in GitHub's explainer (§1.1), neither of which is a fact about
  * mergeability worth a second wire field.
@@ -570,8 +570,8 @@ export const mergeBoxView = (
   payload: MergeBoxPayload,
   ui: MergeBoxUi,
   pr: {
-    owner: string;
-    repo: string;
+    locator: string;
+    repoPath: string;
     number: number;
     commitCount: number;
     /** The poller's estimate for this PR's queue entry, in seconds (§3.10). */
@@ -682,8 +682,7 @@ export const mergeBoxView = (
     targetLine: mergeTargetLine({
       headRefName: payload.headRefName,
       baseRefName: target,
-      owner: pr.owner,
-      repo: pr.repo,
+      repoPath: pr.repoPath,
     }),
     // Every action whose text the user writes shows the editor, stacked PRs
     // included: the merge endpoint takes this PR's commit text, and the layers

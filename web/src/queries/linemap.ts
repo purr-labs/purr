@@ -7,7 +7,7 @@ import {
   type NotifyOnChangeProps,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { LineMapPayload, PrRefPayload } from "@purr/api-types";
+import type { LineMapPayload, PrLocated } from "@purr/api-types";
 import type { BlobRef } from "../lib/threadPlacement.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -18,7 +18,7 @@ import { snapshotApi } from "./snapshot.ts";
 export type LineMapLookup = (from: BlobRef, to: BlobRef) => LineMapPayload | "failed" | undefined;
 
 export const lineMapQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   from: BlobRef,
   to: BlobRef,
@@ -55,7 +55,7 @@ const lineMapDisabledQueryOptions = {
 };
 
 export const fetchLineMap = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   from: BlobRef,
   to: BlobRef,
@@ -85,7 +85,7 @@ export const useLineMaps = (
           notifyOnChangeProps: LINEMAP_NOTIFY_PROPS,
         };
       }),
-    [requests, hasIdentity, pr?.owner, pr?.repo, pr?.number, snapshotId, enabled],
+    [requests, hasIdentity, pr?.locator, snapshotId, enabled],
   );
 
   const combine = useCallback(

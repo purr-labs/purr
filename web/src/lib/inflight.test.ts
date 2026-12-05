@@ -13,7 +13,7 @@ import {
   subscribeInflight,
   whenSettled,
 } from "./inflight.ts";
-import { fixtureRef } from "../test/fixtures.tsx";
+import { fixtureRef, testRef } from "../test/fixtures.tsx";
 
 /** A promise plus its resolver, so a test can hold a "request" open. */
 const deferred = <T>(): {
@@ -161,7 +161,7 @@ describe("key builders", () => {
   });
 
   it("includes the PR ref where the target id isn't globally unique", () => {
-    const other = { owner: "octo", repo: "purr", number: 8 };
+    const other = testRef(8);
     expect(commentKey(fixtureRef, "a.ts", "RIGHT", 3)).not.toBe(
       commentKey(other, "a.ts", "RIGHT", 3),
     );
@@ -223,11 +223,11 @@ describe("whenSettled", () => {
   });
 
   it("isReviewWriteOf matches one PR's review writes only", () => {
-    const ref = { owner: "o", repo: "r", number: 1 };
-    const other = { owner: "o", repo: "r", number: 12 };
+    const ref = testRef(1);
+    const other = testRef(12);
     const match = isReviewWriteOf(ref);
     expect(match(marksWriteKey(ref))).toBe(true);
     expect(match(marksWriteKey(other))).toBe(false);
-    expect(match(`comment:o/r#1:a.ts:RIGHT:1`)).toBe(false);
+    expect(match(`comment:L1:a.ts:RIGHT:1`)).toBe(false);
   });
 });

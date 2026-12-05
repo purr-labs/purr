@@ -112,7 +112,7 @@ export const useActivity = (
   const activeRevision = useActivePrRevision(active);
   const statusObserver = useMemo(
     () => (active ? { ...statusQuery(active), enabled: false } : statusDisabledQueryOptions),
-    [active?.owner, active?.repo, active?.number, activeRevision],
+    [active?.locator, activeRevision],
   );
   const statusAt = useQuery(statusObserver).dataUpdatedAt;
   const seenStatus = useRef({ activeKey, statusAt });

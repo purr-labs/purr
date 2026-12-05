@@ -15,12 +15,15 @@ import {
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 
+/** The identity key the wire names `userId` by on github.com. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
 const pendingAnswer = (id: string): string =>
   pullRequest({ reviews: { nodes: [{ id, body: `${id} body` }] } });
 
 const named = (userId: string, init: RequestInit = {}): RequestInit => {
   const headers = new Headers(init.headers);
-  headers.set("x-purr-identity", userId);
+  headers.set("x-purr-identity", keyOf(userId));
   return { ...init, headers };
 };
 
@@ -61,11 +64,11 @@ const switchTab = async (
   const acting = await json<PrActingPayload>(
     await fetch(`${s.pr}/acting`, {
       method: "PUT",
-      headers: { "content-type": "application/json", "x-purr-identity": from.userId },
-      body: JSON.stringify({ userId: to.userId }),
+      headers: { "content-type": "application/json", "x-purr-identity": keyOf(from.userId) },
+      body: JSON.stringify({ identityKey: keyOf(to.userId) }),
     }),
   );
-  assert.equal(acting.userId, to.userId);
+  assert.equal(acting.identityKey, keyOf(to.userId));
   await s.identities.contextFor({ userId: to.userId }).account.ready;
   answerBuildAs(s.gh, 1, s.head.oid, to.login);
 };

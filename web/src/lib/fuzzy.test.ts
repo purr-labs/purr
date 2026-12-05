@@ -3,8 +3,7 @@ import { describe, expect, it } from "vitest";
 import { rankPrs, scorePr, scorePrScoped, type FuzzyPr } from "./fuzzy.ts";
 
 const pr = (overrides: Partial<FuzzyPr> = {}): FuzzyPr => ({
-  owner: "faux-org",
-  repo: "demo",
+  repoPath: "faux-org/demo",
   number: 42,
   title: "Theme switcher with system mode",
   branch: "theme-switch",
@@ -41,7 +40,7 @@ describe("scorePr", () => {
   });
 
   it("is case-insensitive on every field", () => {
-    const target = pr({ owner: "Faux-Org", repo: "Demo", title: "THEME Switcher" });
+    const target = pr({ repoPath: "Faux-Org/Demo", title: "THEME Switcher" });
     expect(scorePr("faux-org/demo", target)).toBeGreaterThan(0);
     expect(scorePr("Theme", target)).toBeGreaterThan(0);
   });
@@ -53,8 +52,11 @@ describe("scorePr", () => {
 
   it("weights repo+title above title-only above branch-only", () => {
     const repoAndTitle = scorePr("demo theme", pr());
-    const titleOnly = scorePr("theme", pr({ repo: "other", branch: undefined }));
-    const branchOnly = scorePr("theme", pr({ repo: "other", title: "Unrelated words" }));
+    const titleOnly = scorePr("theme", pr({ repoPath: "faux-org/other", branch: undefined }));
+    const branchOnly = scorePr(
+      "theme",
+      pr({ repoPath: "faux-org/other", title: "Unrelated words" }),
+    );
     expect(repoAndTitle).toBeGreaterThan(titleOnly);
     expect(titleOnly).toBeGreaterThan(branchOnly);
   });
@@ -87,15 +89,13 @@ describe("scorePr", () => {
 
   it("scores author with weight 16 (below branch 18) under every scope kind", () => {
     const byAuthor = pr({
-      owner: "org",
-      repo: "app",
+      repoPath: "org/app",
       title: "Unrelated",
       branch: "main",
       author: "alice-dev",
     });
     const byBranch = pr({
-      owner: "org",
-      repo: "app",
+      repoPath: "org/app",
       title: "Unrelated",
       branch: "alice-dev",
     });
@@ -111,9 +111,9 @@ describe("scorePr", () => {
 
 describe("rankPrs", () => {
   const prs = [
-    pr({ number: 1, title: "Fix flaky tests", branch: "flaky", repo: "other" }),
+    pr({ number: 1, title: "Fix flaky tests", branch: "flaky", repoPath: "faux-org/other" }),
     pr({ number: 42, title: "Theme switcher" }),
-    pr({ number: 420, title: "Unrelated", branch: "misc", repo: "third" }),
+    pr({ number: 420, title: "Unrelated", branch: "misc", repoPath: "faux-org/third" }),
   ];
 
   it("returns the input order for a blank query", () => {
@@ -176,8 +176,7 @@ describe("scorePrScoped", () => {
 describe("rankPrs with slash queries (try both, scoped wins)", () => {
   const scopedHit = pr({ number: 48, title: "Whitespace toggle", branch: "ws" });
   const branchHit = pr({
-    owner: "other",
-    repo: "tools",
+    repoPath: "other/tools",
     number: 9,
     title: "Add foo",
     branch: "feat/foo",
@@ -196,7 +195,7 @@ describe("rankPrs with slash queries (try both, scoped wins)", () => {
   });
 
   it("owner/repo with no second fragment scopes to all of that repo's results", () => {
-    const other = pr({ owner: "other", repo: "tools", number: 9, title: "Add foo" });
+    const other = pr({ repoPath: "other/tools", number: 9, title: "Add foo" });
     const a = pr({ number: 1, title: "First" });
     const b = pr({ number: 2, title: "Second" });
     // Plain parse: the single token matches repoFull; both demo PRs match.
@@ -208,8 +207,7 @@ describe("rankPrs with slash queries (try both, scoped wins)", () => {
     // `plainOnly` via its branch literally containing "demo/theme".
     const scoped = pr({ number: 1, title: "Theme switcher" });
     const plainOnly = pr({
-      owner: "other",
-      repo: "tools",
+      repoPath: "other/tools",
       number: 2,
       title: "Misc",
       branch: "demo/theme-port",
@@ -238,7 +236,7 @@ const tierOf = (entry: Tiered): number => entry.tier;
 describe("rankPrs bands and tiers", () => {
   it("ranks a strong remote match above a weaker recent/tab match, and breaks score ties by tier", () => {
     const weakRecent = tiered(1, { number: 7, title: "Theme switcher" }); // prefix match (16)
-    const strongRemote = tiered(4, { owner: "other", repo: "x", number: 42, title: "theme" }); // exact match (20)
+    const strongRemote = tiered(4, { repoPath: "other/x", number: 42, title: "theme" }); // exact match (20)
     expect(rankPrs("theme", [weakRecent, strongRemote], tierOf)).toEqual([
       strongRemote,
       weakRecent,
@@ -340,8 +338,8 @@ describe("rankPrs under a scope chip", () => {
 
   it("scope is a HARD filter — out-of-scope candidates are gone, not demoted", () => {
     const mine = pr({ number: 1 });
-    const sibling = pr({ repo: "other", number: 2 });
-    const stranger = pr({ owner: "someone", repo: "demo", number: 3 });
+    const sibling = pr({ repoPath: "faux-org/other", number: 2 });
+    const stranger = pr({ repoPath: "someone/demo", number: 3 });
     const all = [mine, sibling, stranger];
 
     expect(rankPrs("", all, undefined, { scope: REPO })).toEqual([mine]);
@@ -354,7 +352,7 @@ describe("rankPrs under a scope chip", () => {
   it("a hard filter beats even a perfect match in a better tier", () => {
     // An open TAB in another repo, matching by exact number, still disappears:
     // the chip is a statement about what the user is looking for.
-    const tab = tiered(0, { owner: "other", repo: "x", number: 42 });
+    const tab = tiered(0, { repoPath: "other/x", number: 42 });
     const inRepo = tiered(3, { number: 999, title: "Theme switcher" });
     expect(rankPrs("42", [tab, inRepo], tierOf, { scope: REPO })).toEqual([]);
   });
@@ -407,7 +405,7 @@ describe("rankPrs under a scope chip", () => {
 
   it("inside an owner the repo NAME still discriminates but the owner does not", () => {
     const demo = pr({ number: 1, title: "Nothing", branch: "b" });
-    const tools = pr({ repo: "tools", number: 2, title: "Nothing", branch: "b" });
+    const tools = pr({ repoPath: "faux-org/tools", number: 2, title: "Nothing", branch: "b" });
     // The repo name is the only thing left that separates these two.
     expect(rankPrs("demo", [demo, tools], undefined, { scope: OWNER })).toEqual([demo]);
     // The owner is constant across the scope, so querying it matches nothing.

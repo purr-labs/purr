@@ -1292,15 +1292,14 @@ describe("selectionOccurrences real pane rendering", () => {
 
   it("CommitViewer and BlobPane: marks every occurrence including the selected line and restores the selection", () => {
     const commitRef = {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
+      repoPath: fixtureRef.repoPath,
       oid: "abcdef1234567890abcdef1234567890abcdef12",
     };
     const session = makeSession();
     seedSessionFixture(queryClient, fixtureRef, session);
     queryClient.setQueryData(commitDetailKey(fixtureRef, "unbound", commitRef.oid), {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
+      owner: "octo",
+      repo: "purr",
       oid: commitRef.oid,
       short: "abcdef1",
       subject: "feat: test",
@@ -1353,8 +1352,8 @@ describe("selectionOccurrences real pane rendering", () => {
 
     const rev = "c1oid00000000000000000000000000000000000";
     queryClient.setQueryData(blobKey(fixtureRef, "unbound", path, rev), {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
+      owner: "octo",
+      repo: "purr",
       rev,
       oid: rev,
       path,

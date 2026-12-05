@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { PrIdentity, PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "./test/fixtures.tsx";
-import { stackGroupKey } from "./lib/tabGroups.ts";
 import {
   addTabsToGroup,
   autoGroupNow,
@@ -15,7 +14,6 @@ import {
   moveGroupTo,
   nextInGroup,
   openTab,
-  prTabKey,
   removeTabFromGroup,
   renameTabGroup,
   setAutoGroupByBranch,
@@ -29,12 +27,32 @@ import {
   useUi,
 } from "./store.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
-const prA2: PrRefPayload = { owner: "octo", repo: "purr", number: 2 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 2 };
-const prB2: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
-const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 3 };
-const prD: PrRefPayload = { owner: "octo", repo: "purr-docs", number: 4 };
+const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 1 };
+const prA2: PrRefPayload = { locator: "L2", repoPath: "octo/purr", repoName: "purr", number: 2 };
+const prB: PrRefPayload = {
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  number: 2,
+};
+const prB2: PrRefPayload = {
+  locator: "L4",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  number: 3,
+};
+const prC: PrRefPayload = {
+  locator: "L5",
+  repoPath: "octo/gadgets",
+  repoName: "gadgets",
+  number: 3,
+};
+const prD: PrRefPayload = {
+  locator: "L6",
+  repoPath: "octo/purr-docs",
+  repoName: "purr-docs",
+  number: 4,
+};
 
 const identity = (headRefName?: string, overrides: Partial<PrIdentity> = {}): PrIdentity => ({
   title: "Test PR",
@@ -52,10 +70,10 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       dismissedBranches: [],
       autoGroupByBranch: true,
       identities: {
-        [prTabKey(prA)]: identity(),
-        [prTabKey(prB)]: identity(),
-        [prTabKey(prC)]: identity(),
-        [prTabKey(prD)]: identity(),
+        [prA.locator]: identity(),
+        [prB.locator]: identity(),
+        [prC.locator]: identity(),
+        [prD.locator]: identity(),
       },
     });
   });
@@ -63,7 +81,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
   it("createTabGroup creates a group, deduplicates, and makes member tabs contiguous in tabs[]", () => {
     // Current tabs order: [prA, prB, prC, prD]
     // Group prA and prC: anchor is index 0. They should become contiguous at 0, 1
-    const id = createTabGroup([prTabKey(prA), prTabKey(prC)], "Core PRs", "blue");
+    const id = createTabGroup([prA.locator, prC.locator], "Core PRs", "blue");
     expect(id).toBeTruthy();
 
     const state = useUi.getState();
@@ -72,14 +90,14 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       id,
       name: "Core PRs",
       color: "blue",
-      keys: [prTabKey(prA), prTabKey(prC)],
+      keys: [prA.locator, prC.locator],
     });
     // Contiguity invariant: prA and prC are moved contiguous at anchor (0)
     expect(state.tabs).toEqual([prA, prC, prB, prD]);
   });
 
   it("renameTabGroup updates name and color", () => {
-    const id = createTabGroup([prTabKey(prA)], "Initial Name", "blue");
+    const id = createTabGroup([prA.locator], "Initial Name", "blue");
     renameTabGroup(id, "Updated Name", "purple");
 
     const group = useUi.getState().tabGroups.find((g) => g.id === id);
@@ -88,49 +106,49 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
   });
 
   it("addTabsToGroup adds tabs, removes from previous group, and keeps group contiguous", () => {
-    const id1 = createTabGroup([prTabKey(prA)], "Group 1", "blue");
-    const id2 = createTabGroup([prTabKey(prB)], "Group 2", "green");
+    const id1 = createTabGroup([prA.locator], "Group 1", "blue");
+    const id2 = createTabGroup([prB.locator], "Group 2", "green");
 
     // Move prB from Group 2 to Group 1
-    addTabsToGroup(id1, [prTabKey(prB)]);
+    addTabsToGroup(id1, [prB.locator]);
 
     const state = useUi.getState();
     // Group 2 had only prB, so it should be pruned when emptied!
     expect(state.tabGroups.find((g) => g.id === id2)).toBeUndefined();
 
     const group1 = state.tabGroups.find((g) => g.id === id1);
-    expect(group1?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+    expect(group1?.keys).toEqual([prA.locator, prB.locator]);
     // prA and prB are contiguous in tabs
     expect(state.tabs.slice(0, 2)).toEqual([prA, prB]);
   });
 
   it("removeTabFromGroup removes tab, moves it just below the group, and prunes empty groups", () => {
-    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "Group", "blue");
+    const id = createTabGroup([prA.locator, prB.locator], "Group", "blue");
     // tabs: [prA, prB, prC, prD]
-    removeTabFromGroup(prTabKey(prA));
+    removeTabFromGroup(prA.locator);
 
     const state = useUi.getState();
     const group = state.tabGroups.find((g) => g.id === id);
-    expect(group?.keys).toEqual([prTabKey(prB)]);
+    expect(group?.keys).toEqual([prB.locator]);
     // prA moved just below the group (group now has prB at index 0, prA is at index 1)
     expect(state.tabs).toEqual([prB, prA, prC, prD]);
 
     // Removing the last tab prB should prune the group
-    removeTabFromGroup(prTabKey(prB));
+    removeTabFromGroup(prB.locator);
     expect(useUi.getState().tabGroups).toHaveLength(0);
   });
 
   it("removeTabFromGroup on a branch group adds key to excluded", () => {
-    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "feat/login", "teal", "feat/login");
-    removeTabFromGroup(prTabKey(prA));
+    const id = createTabGroup([prA.locator, prB.locator], "feat/login", "teal", "feat/login");
+    removeTabFromGroup(prA.locator);
 
     const group = useUi.getState().tabGroups.find((g) => g.id === id);
-    expect(group?.keys).toEqual([prTabKey(prB)]);
-    expect(group?.excluded).toContain(prTabKey(prA));
+    expect(group?.keys).toEqual([prB.locator]);
+    expect(group?.excluded).toContain(prA.locator);
   });
 
   it("deleteTabGroup ungroups tabs in place, and adds branch to dismissedBranches if set", () => {
-    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "feat/login", "teal", "feat/login");
+    const id = createTabGroup([prA.locator, prB.locator], "feat/login", "teal", "feat/login");
     deleteTabGroup(id);
 
     const state = useUi.getState();
@@ -140,9 +158,9 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
   });
 
   it("stopFollowingBranch clears branch and excluded", () => {
-    const id = createTabGroup([prTabKey(prA)], "feat/login", "teal", "feat/login");
+    const id = createTabGroup([prA.locator], "feat/login", "teal", "feat/login");
     useUi.setState((s) => ({
-      tabGroups: s.tabGroups.map((g) => (g.id === id ? { ...g, excluded: [prTabKey(prB)] } : g)),
+      tabGroups: s.tabGroups.map((g) => (g.id === id ? { ...g, excluded: [prB.locator] } : g)),
     }));
 
     stopFollowingBranch(id);
@@ -152,7 +170,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
   });
 
   it("setTabGroupCollapsed toggles collapsed", () => {
-    const id = createTabGroup([prTabKey(prA)], "Group");
+    const id = createTabGroup([prA.locator], "Group");
     expect(useUi.getState().tabGroups[0]?.collapsed).toBeUndefined();
 
     setTabGroupCollapsed(id, true);
@@ -163,7 +181,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
   });
 
   it("setStackGroupCollapsed toggles stack collapsed state in collapsedStackKeys", () => {
-    const sKey = stackGroupKey(prA, 10);
+    const sKey = "S10";
     expect(useUi.getState().collapsedStackKeys).toEqual([]);
 
     setStackGroupCollapsed(sKey, true);
@@ -174,7 +192,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
   });
 
   it("closeTabsInGroup closes all group tabs and prunes the group", () => {
-    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "Group");
+    const id = createTabGroup([prA.locator, prB.locator], "Group");
     closeTabsInGroup(id);
 
     const state = useUi.getState();
@@ -185,28 +203,28 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
   });
 
   it("closeMergedAndClosed sweeps merged and closed tabs", () => {
-    const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "Group");
+    const id = createTabGroup([prA.locator, prB.locator], "Group");
     useUi.setState((s) => ({
       identities: {
         ...s.identities,
-        [prTabKey(prA)]: identity(undefined, { state: "MERGED" }),
-        [prTabKey(prC)]: identity(undefined, { state: "CLOSED" }),
+        [prA.locator]: identity(undefined, { state: "MERGED" }),
+        [prC.locator]: identity(undefined, { state: "CLOSED" }),
       },
     }));
 
     // Sweeping group 'id' only touches prA (prC is outside the group)
     closeMergedAndClosed(id);
     let state = useUi.getState();
-    expect(state.tabs.map(prTabKey)).toEqual([prTabKey(prB), prTabKey(prC), prTabKey(prD)]);
+    expect(state.tabs.map((ref) => ref.locator)).toEqual([prB.locator, prC.locator, prD.locator]);
 
     // Global sweep closes prC too
     closeMergedAndClosed();
     state = useUi.getState();
-    expect(state.tabs.map(prTabKey)).toEqual([prTabKey(prB), prTabKey(prD)]);
+    expect(state.tabs.map((ref) => ref.locator)).toEqual([prB.locator, prD.locator]);
   });
 
   it("sortTabs permutes tabs keeping group blocks contiguous", () => {
-    createTabGroup([prTabKey(prB), prTabKey(prD)], "Group BD");
+    createTabGroup([prB.locator, prD.locator], "Group BD");
     // Sort by repo
     sortTabs("repo");
 
@@ -214,13 +232,13 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     // octo/gadgets, octo/purr, octo/widgets
     // Group BD has prB (widgets) and prD (purr-docs)
     // Group BD must remain contiguous in tabs!
-    const idxB = state.tabs.findIndex((t) => prTabKey(t) === prTabKey(prB));
-    const idxD = state.tabs.findIndex((t) => prTabKey(t) === prTabKey(prD));
+    const idxB = state.tabs.findIndex((t) => t.locator === prB.locator);
+    const idxD = state.tabs.findIndex((t) => t.locator === prD.locator);
     expect(Math.abs(idxB - idxD)).toBe(1);
   });
 
   it("nextInGroup cycles through active PR's group tabs", () => {
-    createTabGroup([prTabKey(prA), prTabKey(prB)], "Pair");
+    createTabGroup([prA.locator, prB.locator], "Pair");
     expect(useUi.getState().pr).toEqual(prA);
 
     nextInGroup();
@@ -238,7 +256,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       dismissedBranches: [],
       autoGroupByBranch: true,
       identities: {
-        [prTabKey(prA)]: identity("feat/auto-group"),
+        [prA.locator]: identity("feat/auto-group"),
       },
     });
 
@@ -248,7 +266,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     const state = useUi.getState();
     expect(state.tabGroups).toHaveLength(1);
     expect(state.tabGroups[0]?.branch).toBe("feat/auto-group");
-    expect(state.tabGroups[0]?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+    expect(state.tabGroups[0]?.keys).toEqual([prA.locator, prB.locator]);
   });
 
   it("upsertTabIdentity triggers autoGroupByBranch when branch metadata arrives asynchronously", () => {
@@ -259,8 +277,8 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       dismissedBranches: [],
       autoGroupByBranch: true,
       identities: {
-        [prTabKey(prA)]: identity("feat/async-branch"),
-        [prTabKey(prB)]: identity(), // no branch yet
+        [prA.locator]: identity("feat/async-branch"),
+        [prB.locator]: identity(), // no branch yet
       },
     });
 
@@ -270,7 +288,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     const state = useUi.getState();
     expect(state.tabGroups).toHaveLength(1);
     expect(state.tabGroups[0]?.branch).toBe("feat/async-branch");
-    expect(state.tabGroups[0]?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+    expect(state.tabGroups[0]?.keys).toEqual([prA.locator, prB.locator]);
   });
 
   it("setAutoGroupByBranch(true) runs branch grouping immediately", () => {
@@ -281,8 +299,8 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       dismissedBranches: [],
       autoGroupByBranch: false,
       identities: {
-        [prTabKey(prA)]: identity("feat/delayed"),
-        [prTabKey(prB)]: identity("feat/delayed"),
+        [prA.locator]: identity("feat/delayed"),
+        [prB.locator]: identity("feat/delayed"),
       },
     });
     expect(useUi.getState().tabGroups).toHaveLength(0);
@@ -302,7 +320,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       autoGroupByBranch: false,
       autoGroupByTitle: true,
       identities: {
-        [prTabKey(prA)]: { title: "Refactor login screen", asOf: new Date().toISOString() },
+        [prA.locator]: { title: "Refactor login screen", asOf: new Date().toISOString() },
       },
     });
 
@@ -311,7 +329,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     const state = useUi.getState();
     expect(state.tabGroups).toHaveLength(1);
     expect(state.tabGroups[0]?.title).toBe("Refactor login screen");
-    expect(state.tabGroups[0]?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+    expect(state.tabGroups[0]?.keys).toEqual([prA.locator, prB.locator]);
   });
 
   it("upsertTabIdentity triggers autoGroupByTitle when title arrives asynchronously", () => {
@@ -324,8 +342,8 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       autoGroupByBranch: false,
       autoGroupByTitle: true,
       identities: {
-        [prTabKey(prA)]: { title: "Async Title Grouping", asOf: new Date().toISOString() },
-        [prTabKey(prB)]: identity(),
+        [prA.locator]: { title: "Async Title Grouping", asOf: new Date().toISOString() },
+        [prB.locator]: identity(),
       },
     });
 
@@ -334,7 +352,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     const state = useUi.getState();
     expect(state.tabGroups).toHaveLength(1);
     expect(state.tabGroups[0]?.title).toBe("Async Title Grouping");
-    expect(state.tabGroups[0]?.keys).toEqual([prTabKey(prA), prTabKey(prB)]);
+    expect(state.tabGroups[0]?.keys).toEqual([prA.locator, prB.locator]);
   });
 
   it("stopFollowingTitle clears title from group", () => {
@@ -347,8 +365,8 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       autoGroupByBranch: false,
       autoGroupByTitle: false,
       identities: {
-        [prTabKey(prA)]: { title: "Shared Title", asOf: new Date().toISOString() },
-        [prTabKey(prB)]: { title: "Shared Title", asOf: new Date().toISOString() },
+        [prA.locator]: { title: "Shared Title", asOf: new Date().toISOString() },
+        [prB.locator]: { title: "Shared Title", asOf: new Date().toISOString() },
       },
     });
 
@@ -364,7 +382,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
   describe("moveGroup", () => {
     it("moves a custom group down and up past singletons", () => {
       // tabs: [prA, prB, prC, prD]
-      const id = createTabGroup([prTabKey(prA), prTabKey(prB)], "Group 1", "blue");
+      const id = createTabGroup([prA.locator, prB.locator], "Group 1", "blue");
       expect(useUi.getState().tabs).toEqual([prA, prB, prC, prD]);
 
       // Move group down past singleton prC
@@ -393,7 +411,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     });
 
     it("moves a stack group down and up past singletons and other groups", () => {
-      const sKey = stackGroupKey(prA, 10);
+      const sKey = "S10";
       resetUi({
         pr: prA,
         tabs: [prA, prA2, prC, prD],
@@ -401,15 +419,36 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
         dismissedBranches: [],
         autoGroupByBranch: false,
         identities: {
-          [prTabKey(prA)]: identity(undefined, {
-            stack: { number: 10, size: 2, position: 1, baseRefName: "main", layers: [] },
+          [prA.locator]: identity(undefined, {
+            stack: {
+              key: "S10",
+              number: 10,
+              size: 2,
+              position: 1,
+              baseRefName: "main",
+              layers: [],
+            },
           }),
-          [prTabKey(prA2)]: identity(undefined, {
-            stack: { number: 10, size: 2, position: 2, baseRefName: "main", layers: [] },
+          [prA2.locator]: identity(undefined, {
+            stack: {
+              key: "S10",
+              number: 10,
+              size: 2,
+              position: 2,
+              baseRefName: "main",
+              layers: [],
+            },
           }),
-          [prTabKey(prC)]: identity(),
-          [prTabKey(prD)]: identity(undefined, {
-            stack: { number: 20, size: 1, position: 1, baseRefName: "main", layers: [] },
+          [prC.locator]: identity(),
+          [prD.locator]: identity(undefined, {
+            stack: {
+              key: "S20",
+              number: 20,
+              size: 1,
+              position: 1,
+              baseRefName: "main",
+              layers: [],
+            },
           }),
         },
       });
@@ -427,28 +466,42 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
       expect(useUi.getState().tabs).toEqual([prC, prD, prA, prA2]);
 
       // Move Stack 20 up past singleton prC
-      const s20Key = stackGroupKey(prD, 20);
+      const s20Key = "S20";
       moveGroup(s20Key, "up");
       expect(useUi.getState().tabs).toEqual([prD, prC, prA, prA2]);
     });
 
     it("moves a custom group past a stack group", () => {
-      const sKey = stackGroupKey(prB, 15);
+      const sKey = "S15";
       resetUi({
         pr: prA,
         tabs: [prA, prB, prB2, prD],
-        tabGroups: [{ id: "custom-1", name: "Custom", keys: [prTabKey(prA)] }],
+        tabGroups: [{ id: "custom-1", name: "Custom", keys: [prA.locator] }],
         dismissedBranches: [],
         autoGroupByBranch: false,
         identities: {
-          [prTabKey(prA)]: identity(),
-          [prTabKey(prB)]: identity(undefined, {
-            stack: { number: 15, size: 2, position: 1, baseRefName: "main", layers: [] },
+          [prA.locator]: identity(),
+          [prB.locator]: identity(undefined, {
+            stack: {
+              key: "S15",
+              number: 15,
+              size: 2,
+              position: 1,
+              baseRefName: "main",
+              layers: [],
+            },
           }),
-          [prTabKey(prB2)]: identity(undefined, {
-            stack: { number: 15, size: 2, position: 2, baseRefName: "main", layers: [] },
+          [prB2.locator]: identity(undefined, {
+            stack: {
+              key: "S15",
+              number: 15,
+              size: 2,
+              position: 2,
+              baseRefName: "main",
+              layers: [],
+            },
           }),
-          [prTabKey(prD)]: identity(),
+          [prD.locator]: identity(),
         },
       });
 
@@ -462,7 +515,7 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     });
 
     it("closeTabsInGroup and closeMergedAndClosed work with stack keys", () => {
-      const sKey = stackGroupKey(prA, 10);
+      const sKey = "S10";
       resetUi({
         pr: prA,
         tabs: [prA, prA2, prC],
@@ -470,15 +523,29 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
         dismissedBranches: [],
         autoGroupByBranch: false,
         identities: {
-          [prTabKey(prA)]: identity(undefined, {
+          [prA.locator]: identity(undefined, {
             state: "MERGED",
-            stack: { number: 10, size: 2, position: 1, baseRefName: "main", layers: [] },
+            stack: {
+              key: "S10",
+              number: 10,
+              size: 2,
+              position: 1,
+              baseRefName: "main",
+              layers: [],
+            },
           }),
-          [prTabKey(prA2)]: identity(undefined, {
+          [prA2.locator]: identity(undefined, {
             state: "OPEN",
-            stack: { number: 10, size: 2, position: 2, baseRefName: "main", layers: [] },
+            stack: {
+              key: "S10",
+              number: 10,
+              size: 2,
+              position: 2,
+              baseRefName: "main",
+              layers: [],
+            },
           }),
-          [prTabKey(prC)]: identity(undefined, { state: "MERGED" }),
+          [prC.locator]: identity(undefined, { state: "MERGED" }),
         },
       });
 
@@ -496,9 +563,9 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
         pr: prA,
         tabs: [prA, prB, prC, prD],
         tabGroups: [
-          { id: "g1", name: "G1", keys: [prTabKey(prA)] },
-          { id: "g2", name: "G2", keys: [prTabKey(prB)] },
-          { id: "g3", name: "G3", keys: [prTabKey(prC)] },
+          { id: "g1", name: "G1", keys: [prA.locator] },
+          { id: "g2", name: "G2", keys: [prB.locator] },
+          { id: "g3", name: "G3", keys: [prC.locator] },
         ],
         dismissedBranches: [],
         autoGroupByBranch: false,
@@ -524,10 +591,10 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
         autoGroupByBranch: false,
         autoGroupByTitle: false,
         identities: {
-          [prTabKey(prA)]: identity("feat/shared-branch"),
-          [prTabKey(prB)]: identity("feat/shared-branch"),
-          [prTabKey(prC)]: { title: "Refactor core engine", asOf: new Date().toISOString() },
-          [prTabKey(prD)]: { title: "Refactor core engine", asOf: new Date().toISOString() },
+          [prA.locator]: identity("feat/shared-branch"),
+          [prB.locator]: identity("feat/shared-branch"),
+          [prC.locator]: { title: "Refactor core engine", asOf: new Date().toISOString() },
+          [prD.locator]: { title: "Refactor core engine", asOf: new Date().toISOString() },
         },
       });
 
@@ -539,33 +606,30 @@ describe("store.ts - tabGroups and branch auto-grouping", () => {
     });
 
     it("dropTabsAt moves tabs, handles joinGroupId and leaveGroup atomically", () => {
-      const id1 = createTabGroup([prTabKey(prA)], "Group 1", "blue");
-      createTabGroup([prTabKey(prB)], "Group 2", "green");
+      const id1 = createTabGroup([prA.locator], "Group 1", "blue");
+      createTabGroup([prB.locator], "Group 2", "green");
       // tabs: [prA, prB, prC, prD]
 
       // Move prC into Group 1 at index 1
       dropTabsAt({
-        keys: [prTabKey(prC)],
+        keys: [prC.locator],
         toIndex: 1,
         joinGroupId: id1,
       });
 
       const state1 = useUi.getState();
-      expect(state1.tabGroups.find((g) => g.id === id1)?.keys).toEqual([
-        prTabKey(prA),
-        prTabKey(prC),
-      ]);
+      expect(state1.tabGroups.find((g) => g.id === id1)?.keys).toEqual([prA.locator, prC.locator]);
       expect(state1.tabs).toEqual([prA, prC, prB, prD]);
 
       // Move prC out of Group 1 to boundary at index 3
       dropTabsAt({
-        keys: [prTabKey(prC)],
+        keys: [prC.locator],
         toIndex: 3,
         leaveGroup: true,
       });
 
       const state2 = useUi.getState();
-      expect(state2.tabGroups.find((g) => g.id === id1)?.keys).toEqual([prTabKey(prA)]);
+      expect(state2.tabGroups.find((g) => g.id === id1)?.keys).toEqual([prA.locator]);
       expect(state2.tabs).toEqual([prA, prB, prD, prC]);
     });
   });

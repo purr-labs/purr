@@ -11,9 +11,10 @@ import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetEvents } from "../src/events.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import { located } from "./helpers/wireKeys.ts";
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -258,7 +259,7 @@ void test("Freshness: event published when head completed-run fingerprint change
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectSse(base);
   t.after(() => sseClient.close());
@@ -289,7 +290,7 @@ void test("Freshness: event published when head completed-run fingerprint change
     "check-annotations-updated",
     (data) => data.commit === headOid,
   );
-  assert.deepEqual(event, located({ owner: "octo", repo: "smoke", number: 1, commit: headOid }));
+  assert.deepEqual(event, { locator: "github:github.com:octo/smoke#1", commit: headOid });
 
   const eventCountAfter = sseClient.events.filter(
     (e) => e.name === "check-annotations-updated" && e.data.commit === headOid,
@@ -400,7 +401,7 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectSse(base);
   t.after(() => sseClient.close());
@@ -457,7 +458,7 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
     "check-annotations-updated",
     (data) => data.commit === commit1Oid,
   );
-  assert.deepEqual(event, located({ owner: "octo", repo: "smoke", number: 1, commit: commit1Oid }));
+  assert.deepEqual(event, { locator: "github:github.com:octo/smoke#1", commit: commit1Oid });
 
   // Now all checks on commit1 are COMPLETED.
   // Count how many times commitChecksRollups was called
@@ -568,7 +569,9 @@ void test("Freshness: a failing per-commit re-read is logged once per streak, no
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const sessionRes = await fetch(`http://127.0.0.1:${address.port}/api/pr/octo/smoke/1/session`);
+  const sessionRes = await fetch(
+    `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}/session`,
+  );
   assert.equal(sessionRes.status, 200);
 
   await new Promise((r) => setTimeout(r, 300));
@@ -652,7 +655,7 @@ void test("Freshness: nothing survives server.close()", async (t) => {
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectSse(base);
 
@@ -761,7 +764,7 @@ void test("Freshness: Session.commitChecks write is fenced across account transi
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   // Gate the re-read of commitChecksRollups
   const gate = gh.respondWhenGated(
@@ -912,7 +915,7 @@ void test("a stale hook abandoned by a newer flight does not write session.commi
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const sseClient = await connectSse(base);
   t.after(() => sseClient.close());

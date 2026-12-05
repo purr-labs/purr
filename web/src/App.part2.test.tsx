@@ -26,7 +26,12 @@ const stubSidebarRect = (): void => {
 };
 
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
-const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+const otherRef: PrRefPayload = {
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  number: 3,
+};
 
 /**
  * The HEADER's PR title — the "we are inside the PR view" probe every routing

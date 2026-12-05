@@ -31,6 +31,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
+import { prApiPath } from "@purr/api-types";
+
 import type { Viewer } from "../src/account/account.ts";
 import {
   buildInstallRepo,
@@ -54,8 +56,6 @@ import {
   unreachableFor,
 } from "./helpers/installGitHub.ts";
 import {
-  type Acting,
-  actingOf,
   type AuthPayload,
   authWhen,
   call,
@@ -68,8 +68,6 @@ import {
   PR2_KEY,
   PR3,
   PR3_KEY,
-  prHeaders,
-  prPath,
   QUEUED_BODY,
   register,
   REPLY_DRAFT,
@@ -82,6 +80,57 @@ import {
 import { tmpDir } from "./helpers/tmp.ts";
 
 type Pr = { owner: string; repo: string; number: number };
+
+// This build names PRs and identities on the wire by key: a PR by its locator, an identity by its
+// identity key, each on its host. The recordings' own helpers speak the recorded builds' shapes.
+const HOST = "github.com";
+const locatorOf = (pr: Pr, host = HOST): string =>
+  `github:${host}:${pr.owner}/${pr.repo}#${pr.number}`;
+/** A tab as this build stores and serves it. */
+const tabOf = (pr: Pr, host = HOST) => ({
+  locator: locatorOf(pr, host),
+  repoPath: `${pr.owner}/${pr.repo}`,
+  repoName: pr.repo,
+  number: pr.number,
+});
+const keyOf = (userId: string, host = HOST): string =>
+  `github:${host}:${encodeURIComponent(userId)}`;
+const routeOf = (pr: Pr, host = HOST): string => prApiPath({ locator: locatorOf(pr, host) });
+/** `record` with every key `from` names moved to `to`'s. */
+const rekeyed = (record: unknown, keys: [string, string][]): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(record ?? {}).map(([key, value]) => [
+      keys.find(([from]) => from === key)?.[1] ?? key,
+      value,
+    ]),
+  );
+
+interface WireActing {
+  identityKey: string | null;
+  login: string | null;
+  revision: string;
+}
+
+/** A PR write's headers, as a tab sends them: its identity and that identity's revision. */
+const headersOf = (acting: WireActing): Record<string, string> => ({
+  "X-Purr-Account": acting.revision,
+  ...(acting.identityKey === null ? {} : { "X-Purr-Identity": acting.identityKey }),
+});
+
+const P1 = locatorOf(PR1);
+const P2 = locatorOf(PR2);
+const P3 = locatorOf(PR3);
+const GHE_P = locatorOf(GHE_PR, GHE_HOST);
+/** The recorded builds' keys of the same PRs, as v1 ui-state holds them. */
+const LEGACY_KEYS: [string, string][] = [
+  [PR1_KEY, P1],
+  [PR2_KEY, P2],
+  [PR3_KEY, P3],
+  [GHE_PR_KEY, GHE_P],
+];
+
+const actingNow = (server: InstallServer, pr: Pr, headers: Record<string, string> = {}) =>
+  call<WireActing>(server, "GET", `${routeOf(pr)}/acting`, undefined, headers);
 
 interface Journey {
   name: string;
@@ -250,7 +299,7 @@ const assertMarkKept = async (server: InstallServer, j: Journey): Promise<void> 
   const coverage = await call<{ coverage: Record<string, { newLines: number[] }> }>(
     server,
     "GET",
-    `${prPath(PR1)}/marks?scope=head`,
+    `${routeOf(PR1)}/marks?scope=head`,
   );
   assert.deepEqual(
     coverage.coverage["src/widget.ts"]?.newLines,
@@ -264,7 +313,7 @@ const assertNoteKept = async (server: InstallServer): Promise<void> => {
   const notes = await call<{ notes: { name: string; note: string }[] }>(
     server,
     "GET",
-    `${prPath(PR1)}/notes`,
+    `${routeOf(PR1)}/notes`,
   );
   assert.deepEqual(
     notes.notes.map((n) => [n.name, n.note]),
@@ -282,7 +331,7 @@ const assertQueuedKept = async (server: InstallServer, j: Journey): Promise<void
     [[QUEUED_BODY, "octocat"]],
     "the queued comment is still queued, still octocat's",
   );
-  const review = await call<ReviewAnswer>(server, "GET", `${prPath(PR1)}/review`);
+  const review = await call<ReviewAnswer>(server, "GET", `${routeOf(PR1)}/review`);
   assert.deepEqual(
     review.threads.flatMap((th) => th.comments.map((c) => [c.body, c.local === true])),
     [[QUEUED_BODY, true]],
@@ -308,13 +357,13 @@ const assertOpensFromCache = async (
   snapshotId: unknown,
   seeded: { login: string; lastReview: boolean } | null,
 ): Promise<SessionAnswer> => {
-  const session = await call<SessionAnswer>(server, "GET", `${prPath(PR1)}/session`);
+  const session = await call<SessionAnswer>(server, "GET", `${routeOf(PR1)}/session`);
   assert.equal(session.snapshotId, snapshotId, "the cached session restored");
   assert.equal(session.head, j.repo.pr1.at(-1));
   const review = await call<{ pending: { body: string } | null }>(
     server,
     "GET",
-    `${prPath(PR1)}/review`,
+    `${routeOf(PR1)}/review`,
   );
   if (seeded?.lastReview) {
     assert.equal(
@@ -383,7 +432,7 @@ const checkMigrated = (name: string, answers: unknown): void => {
 };
 
 /** An acting answer without its per-process revision. */
-const actingView = ({ revision: _revision, ...rest }: Acting) => rest;
+const actingView = ({ revision: _revision, ...rest }: WireActing) => rest;
 
 const credentialNames = (j: Journey): string[] => {
   const path = join(j.state, "credentials.json");
@@ -435,24 +484,24 @@ const addCommentSwitchRemove = async (
     server,
     "POST",
     "/api/auth/identities/activate",
-    { userId: OCTOCAT.id },
+    { identityKey: keyOf(OCTOCAT.id) },
     accountHeaders(auth),
   );
   assert.equal(auth.login, "octocat");
   assert.equal(json(join(j.state, "settings.json")).activeUserId, OCTOCAT.id);
 
   // 3. Comment as octocat: it posts, as octocat.
-  await call(server, "GET", `${prPath(opts.commentOn)}/session`);
-  const commenter = await actingOf(server, opts.commentOn);
-  assert.equal(commenter.userId, OCTOCAT.id);
+  await call(server, "GET", `${routeOf(opts.commentOn)}/session`);
+  const commenter = await actingNow(server, opts.commentOn);
+  assert.equal(commenter.identityKey, keyOf(OCTOCAT.id));
   const before = (await server.requests()).length;
   const commentBody = `Posted after the upgrade (${j.name})`;
   await call(
     server,
     "POST",
-    `${prPath(opts.commentOn)}/review/comments`,
+    `${routeOf(opts.commentOn)}/review/comments`,
     { subjectType: "FILE", path: "README.md", body: commentBody, mode: "review" },
-    prHeaders(commenter),
+    headersOf(commenter),
   );
   const posts = async () =>
     (await server.requests()).slice(before).filter((r) => bodyOf(r.body).includes(commentBody));
@@ -464,30 +513,30 @@ const addCommentSwitchRemove = async (
   );
 
   // 4. Switch a tab to the new account; the client remembers it beside the strip.
-  await call(server, "GET", `${prPath(opts.switchPr)}/session`);
-  const current = await actingOf(server, opts.switchPr);
-  const switched = await call<Acting>(
+  await call(server, "GET", `${routeOf(opts.switchPr)}/session`);
+  const current = await actingNow(server, opts.switchPr);
+  const switched = await call<WireActing>(
     server,
     "PUT",
-    `${prPath(opts.switchPr)}/acting`,
-    { userId: added.id },
-    prHeaders(current),
+    `${routeOf(opts.switchPr)}/acting`,
+    { identityKey: keyOf(added.id) },
+    headersOf(current),
   );
-  assert.equal(switched.userId, added.id);
+  assert.equal(switched.identityKey, keyOf(added.id));
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the session bucket's tabActing
   const tabActing = (opts.session.tabActing ?? {}) as Record<string, string>;
   await call(server, "PUT", "/api/ui-state/session", {
-    tabActing: { ...tabActing, [opts.switchKey]: added.id },
+    tabActing: { ...tabActing, [opts.switchKey]: keyOf(added.id) },
   });
-  const reread = await actingOf(server, opts.switchPr);
-  assert.equal(reread.userId, added.id, "the tab is served as the new account");
+  const reread = await actingNow(server, opts.switchPr);
+  assert.equal(reread.identityKey, keyOf(added.id), "the tab is served as the new account");
 
   // 5. Remove the new account: its credential goes, and the tab falls back to octocat.
   auth = await call<AuthPayload>(
     server,
     "POST",
     "/api/auth/identities/remove",
-    { userId: added.id },
+    { identityKey: keyOf(added.id) },
     accountHeaders(auth),
   );
   assert.deepEqual(
@@ -497,8 +546,8 @@ const addCommentSwitchRemove = async (
   );
   assert.deepEqual(credentialNames(j), opts.before.credentials, "its credential is gone");
   assert.deepEqual(settingsLogins(j), opts.before.logins);
-  const fallback = await actingOf(server, opts.switchPr);
-  assert.equal(fallback.userId, OCTOCAT.id, "the tab falls back to octocat");
+  const fallback = await actingNow(server, opts.switchPr);
+  assert.equal(fallback.identityKey, keyOf(OCTOCAT.id), "the tab falls back to octocat");
   // The client drops a removed identity from its remembered tab identities.
   await call(server, "PUT", "/api/ui-state/session", { tabActing });
   return auth;
@@ -540,12 +589,12 @@ void test("an install from before identities upgrades and keeps everything (F0)"
 
   // The strip saved in the shared global bucket is this instance's now.
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(ui.session.tabs, [PR1, PR2], "both tabs are back");
-  assert.equal(ui.session.activeTab, PR1_KEY);
+  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2)], "both tabs are back");
+  assert.equal(ui.session.activeTab, P1);
   assert.equal(ui.session.tabActing, undefined, "no tab identities were remembered then");
   assert.equal(ui.global.tabs, undefined);
   assert.equal(ui.global.theme, "dark");
-  assert.deepEqual(ui.prs[PR1_KEY]?.drafts, {
+  assert.deepEqual(ui.prs[P1]?.drafts, {
     "file|src/widget.ts": "Half-written thought about the widget",
   });
   assertSecondStripKept(j);
@@ -564,7 +613,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     server,
     "POST",
     "/api/auth/confirm",
-    { userId: OCTOCAT.id },
+    { identityKey: keyOf(OCTOCAT.id) },
     accountHeaders(auth),
   );
   assert.deepEqual(
@@ -598,8 +647,8 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   checkMigrated("F0", {
     uiState: ui,
     identities: auth.identities,
-    acting: { [PR1_KEY]: actingView(await actingOf(server, PR1)) },
-    session: { [PR1_KEY]: tokenized(j, session) },
+    acting: { [P1]: actingView(await actingNow(server, PR1)) },
+    session: { [P1]: tokenized(j, session) },
   });
 
   const current = (await call<UiState>(server, "GET", "/api/ui-state")).session;
@@ -608,7 +657,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     before: { credentials: [], logins: ["octocat"] },
     commentOn: PR2,
     switchPr: PR2,
-    switchKey: PR2_KEY,
+    switchKey: P2,
     session: current,
   });
   assert.ok(
@@ -625,9 +674,9 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     [["octocat", "gh"]],
   );
   const after = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(after.session.tabs, [PR1, PR2]);
-  assert.equal(after.session.activeTab, PR1_KEY);
-  assert.deepEqual(after.prs[PR1_KEY]?.drafts, ui.prs[PR1_KEY]?.drafts);
+  assert.deepEqual(after.session.tabs, [tabOf(PR1), tabOf(PR2)]);
+  assert.equal(after.session.activeTab, P1);
+  assert.deepEqual(after.prs[P1]?.drafts, ui.prs[P1]?.drafts);
   assert.equal(after.global.theme, "dark");
   const converted = json(join(j.cache, "sessions", "octo__smoke__1.json"));
   assert.equal(converted.version, 3, "the session cache was converted to v3");
@@ -654,9 +703,15 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   });
   t.after(() => second.stop());
   const secondUi = await call<UiState>(second, "GET", "/api/ui-state");
-  assert.deepEqual(secondUi.session.tabs, SECOND_STRIP.tabs);
-  assert.equal(secondUi.session.activeTab, SECOND_STRIP.activeTab);
-  assert.deepEqual(secondUi.session.tabIdentities, SECOND_STRIP.tabIdentities);
+  assert.deepEqual(
+    secondUi.session.tabs,
+    SECOND_STRIP.tabs.map((pr) => tabOf(pr)),
+  );
+  assert.equal(secondUi.session.activeTab, locatorOf(PR2));
+  assert.deepEqual(
+    secondUi.session.tabIdentities,
+    rekeyed(SECOND_STRIP.tabIdentities, LEGACY_KEYS),
+  );
   assert.equal(secondUi.session.tabActing, undefined);
   // Shutdown is part of the offline phase too.
   await second.stop();
@@ -665,7 +720,8 @@ void test("an install from before identities upgrades and keeps everything (F0)"
 
 interface MergeOperation {
   opId: string;
-  prKey: string;
+  locator: string;
+  number: number;
   clientToken: string;
   state: string;
   origin: string;
@@ -691,12 +747,13 @@ const assertMergeKept = async (server: InstallServer, j: Journey): Promise<void>
   const { operations } = await call<{ operations: MergeOperation[] }>(
     server,
     "GET",
-    `${prPath(PR3)}/merge/operations`,
+    `${routeOf(PR3)}/merge/operations`,
   );
   assert.deepEqual(
     operations.map((op) => ({
       opId: op.opId,
-      prKey: op.prKey,
+      locator: op.locator,
+      number: op.number,
       clientToken: op.clientToken,
       target: op.target,
       requested: op.requested,
@@ -706,7 +763,8 @@ const assertMergeKept = async (server: InstallServer, j: Journey): Promise<void>
     [
       {
         opId: dir.split("/").at(-1),
-        prKey: PR3_KEY,
+        locator: P3,
+        number: 3,
         clientToken: "record-f1",
         target: "main",
         requested: { action: "merge", method: "SQUASH", bypass: false },
@@ -763,38 +821,34 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   );
 
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
-  assert.deepEqual(ui.session.tabs, [PR1, PR2, PR3]);
-  assert.equal(ui.session.activeTab, PR1_KEY);
+  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2), tabOf(PR3)]);
+  assert.equal(ui.session.activeTab, P1);
   assert.deepEqual(ui.session.tabActing, {
-    [PR1_KEY]: OCTOCAT.id,
-    [PR2_KEY]: HUBOT.id,
-    [PR3_KEY]: OCTOCAT.id,
+    [P1]: keyOf(OCTOCAT.id),
+    [P2]: keyOf(HUBOT.id),
+    [P3]: keyOf(OCTOCAT.id),
   });
   assert.deepEqual(ui.session.tabGroups, [
     {
       id: "group-widget-work",
       name: "Widget work",
       color: "blue",
-      keys: [PR1_KEY, PR2_KEY],
-      excluded: [PR3_KEY],
+      keys: [P1, P2],
+      excluded: [P3],
     },
   ]);
   assert.deepEqual(
     ui.session.tabIdentities,
-    recordedDesktop.tabIdentities,
+    rekeyed(recordedDesktop.tabIdentities, LEGACY_KEYS),
     "every tab's identity snapshot is back, title and time",
   );
-  assert.deepEqual(Object.keys(ui.session.tabIdentities ?? {}).toSorted(), [
-    PR1_KEY,
-    PR2_KEY,
-    PR3_KEY,
-  ]);
-  assert.deepEqual(ui.global.browseIdentities, [HUBOT.id]);
-  assert.deepEqual(ui.prs[PR2_KEY]?.drafts, {
-    [`review-body|${HUBOT.id}`]: UNSAVED_REVIEW_BODY,
+  assert.deepEqual(Object.keys(ui.session.tabIdentities ?? {}).toSorted(), [P1, P2, P3]);
+  assert.deepEqual(ui.global.browseIdentities, [keyOf(HUBOT.id)]);
+  assert.deepEqual(ui.prs[P2]?.drafts, {
+    [`review-body|${keyOf(HUBOT.id)}`]: UNSAVED_REVIEW_BODY,
     [REPLY_DRAFT_KEY]: REPLY_DRAFT,
   });
-  assert.deepEqual(ui.prs[PR2_KEY]?.draftMeta, { [REPLY_DRAFT_KEY]: { owner: HUBOT.id } });
+  assert.deepEqual(ui.prs[P2]?.draftMeta, { [REPLY_DRAFT_KEY]: { owner: keyOf(HUBOT.id) } });
 
   // F1's viewer file holds the pending review only: cef5c55 rewrites it after a review
   // read from a viewer read without the current login set, which drops the last-review
@@ -809,17 +863,15 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   // GitHub answers again. A restored tab names its remembered identity on its first
   // acting request.
   await reachable(server, j);
-  const acting2 = await call<Acting>(server, "GET", `${prPath(PR2)}/acting`, undefined, {
-    "X-Purr-Identity": HUBOT.id,
-  });
-  assert.equal(acting2.userId, HUBOT.id, "PR 2 is still hubot's");
-  const acting1 = await actingOf(server, PR1);
-  assert.equal(acting1.userId, OCTOCAT.id);
+  const acting2 = await actingNow(server, PR2, { "X-Purr-Identity": keyOf(HUBOT.id) });
+  assert.equal(acting2.identityKey, keyOf(HUBOT.id), "PR 2 is still hubot's");
+  const acting1 = await actingNow(server, PR1);
+  assert.equal(acting1.identityKey, keyOf(OCTOCAT.id));
   checkMigrated("F1", {
     uiState: ui,
     identities: auth.identities,
-    acting: { [PR1_KEY]: actingView(acting1), [PR2_KEY]: actingView(acting2) },
-    session: { [PR1_KEY]: tokenized(j, session) },
+    acting: { [P1]: actingView(acting1), [P2]: actingView(acting2) },
+    session: { [P1]: tokenized(j, session) },
   });
 
   auth = await addCommentSwitchRemove(server, j, auth, {
@@ -827,14 +879,12 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
     before: { credentials: [`github.com:${HUBOT.id}`], logins: ["hubot", "octocat"] },
     commentOn: PR1,
     switchPr: PR1,
-    switchKey: PR1_KEY,
+    switchKey: P1,
     session: ui.session,
   });
   // hubot was not touched: PR 2 is still its.
-  const stillHubot = await call<Acting>(server, "GET", `${prPath(PR2)}/acting`, undefined, {
-    "X-Purr-Identity": HUBOT.id,
-  });
-  assert.equal(stillHubot.userId, HUBOT.id);
+  const stillHubot = await actingNow(server, PR2, { "X-Purr-Identity": keyOf(HUBOT.id) });
+  assert.equal(stillHubot.identityKey, keyOf(HUBOT.id));
 
   // 6. Restart: a new process on the same directories, GitHub refusing PR reads again.
   await server.stop();
@@ -849,9 +899,9 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   assert.deepEqual(after.session.tabActing, ui.session.tabActing);
   assert.deepEqual(after.session.tabGroups, ui.session.tabGroups);
   assert.deepEqual(after.session.tabIdentities, ui.session.tabIdentities);
-  assert.deepEqual(after.prs[PR2_KEY]?.drafts, ui.prs[PR2_KEY]?.drafts);
-  assert.deepEqual(after.prs[PR2_KEY]?.draftMeta, ui.prs[PR2_KEY]?.draftMeta);
-  assert.deepEqual(after.global.browseIdentities, [HUBOT.id]);
+  assert.deepEqual(after.prs[P2]?.drafts, ui.prs[P2]?.drafts);
+  assert.deepEqual(after.prs[P2]?.draftMeta, ui.prs[P2]?.draftMeta);
+  assert.deepEqual(after.global.browseIdentities, [keyOf(HUBOT.id)]);
   await assertOpensFromCache(server, j, recordedCache.snapshotId, null);
   await assertMarkKept(server, j);
   await assertMergeKept(server, j);
@@ -870,15 +920,19 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   const cliAuth = await authWhen(cli, (a) => a.state === "signed-in");
   assert.equal(cliAuth.login, "octocat");
   const cliUi = await call<UiState>(cli, "GET", "/api/ui-state");
-  assert.deepEqual(cliUi.session.tabs, [GHE_PR]);
-  assert.equal(cliUi.session.activeTab, GHE_PR_KEY);
-  assert.deepEqual(cliUi.session.tabActing, { [GHE_PR_KEY]: GHE_OCTOCAT.id });
+  assert.deepEqual(cliUi.session.tabs, [tabOf(GHE_PR, GHE_HOST)]);
+  assert.equal(cliUi.session.activeTab, GHE_P);
+  assert.deepEqual(cliUi.session.tabActing, { [GHE_P]: keyOf(GHE_OCTOCAT.id, GHE_HOST) });
   assert.deepEqual(
     cliUi.session.tabIdentities,
-    recordedCli.tabIdentities,
+    rekeyed(recordedCli.tabIdentities, LEGACY_KEYS),
     "its tab's snapshot, title and time, as recorded",
   );
-  assert.deepEqual(cliUi.global.browseIdentities, [HUBOT.id], "and shares the global bucket");
+  assert.deepEqual(
+    cliUi.global.browseIdentities,
+    [keyOf(HUBOT.id)],
+    "and shares the global bucket",
+  );
   // Shutdown is part of the offline phase too.
   await cli.stop();
   assertStayedOffline(j);

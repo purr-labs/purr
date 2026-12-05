@@ -1,6 +1,10 @@
-import { parsePrApiPath, type PrRefPayload } from "@purr/api-types";
-import { canonicalPrRef } from "@purr/github-refs";
-import { prRefKey } from "./lib/prRef.ts";
+import {
+  CLIENT_PROTOCOL,
+  CLIENT_PROTOCOL_HEADER,
+  parsePrApiPath,
+  type PrLocated,
+} from "@purr/api-types";
+
 import { recordRequest } from "./perfInstrumentation.ts";
 
 /**
@@ -328,7 +332,7 @@ export const resetAccountRevisionForTests = (): void => {
 
 /**
  * What the api layer asks the tab-identity layer (`queries/acting.ts`) about a
- * PR, keyed by its `prRefKey`. Installed once at startup; without it a PR's
+ * PR, keyed by its locator. Installed once at startup; without it a PR's
  * requests and keys go under the global revision and name no identity, as
  * before tabs had identities (the web tests that do not exercise identities
  * run that way).
@@ -348,7 +352,7 @@ export interface PrScopeResolver {
    */
   isGuess(pr: string): boolean;
   /** Resolves once the PR's acting answer is current (fetched, or re-read). */
-  ensure(pr: PrRefPayload): Promise<void>;
+  ensure(pr: PrLocated): Promise<void>;
   /** Re-reads the PR's acting answer: the per-PR form of `resyncAuth`. */
   stale(pr: string): void;
 }
@@ -440,7 +444,7 @@ export const resyncAuth = async (): Promise<unknown> => {
  * Registered by the UI that can ask (the source confirmation dialog); writes
  * refused while none is registered fail with the server's refusal.
  */
-type UnconfirmedWriteHandler = (pr: PrRefPayload | null) => Promise<boolean>;
+type UnconfirmedWriteHandler = (pr: PrLocated | null) => Promise<boolean>;
 let unconfirmedWriteHandler: UnconfirmedWriteHandler | null = null;
 
 /** Registers who answers a write refused with 409 `account-unconfirmed`; returns the unregister. */
@@ -458,7 +462,7 @@ export const setUnconfirmedWriteHandler = (handler: UnconfirmedWriteHandler): ((
  * revision), false for Switch (the tab switches; the write is discarded, never
  * re-routed) or Cancel.
  */
-type UnansweredWriteHandler = (pr: PrRefPayload) => Promise<boolean>;
+type UnansweredWriteHandler = (pr: PrLocated) => Promise<boolean>;
 let unansweredWriteHandler: UnansweredWriteHandler | null = null;
 
 /** Registers who answers a write refused with 409 `identity-unanswered`; returns the unregister. */
@@ -473,7 +477,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 /** The PR a scoped request is about, as the resolver that scoped it knows it. */
 interface ScopedPr {
-  ref: PrRefPayload;
+  ref: PrLocated;
   key: string;
   resolver: PrScopeResolver;
 }
@@ -489,15 +493,14 @@ interface ExecutedFetch {
 }
 
 /**
- * The PR of a PR-scoped path while PR scoping is installed, in the canonical
- * form the server routes it by, so the key is the tab's own.
+ * The PR of a PR-scoped path while PR scoping is installed: the locator the
+ * path names, which is the tab's own key.
  */
 const scopedPrOf = (path: string): ScopedPr | null => {
   const resolver = prScope;
   if (resolver === null) return null;
   const parsed = parsePrApiPath(pathnameOf(path));
-  const ref = parsed && canonicalPrRef(parsed.ref);
-  return ref ? { ref, key: prRefKey(ref), resolver } : null;
+  return parsed ? { ref: { locator: parsed.locator }, key: parsed.locator, resolver } : null;
 };
 
 /**
@@ -567,7 +570,7 @@ const executeFetch = async (
   // header: the response is still adopted against the PR's revision.
   const accountHeader = requestRevision ?? (pr !== null ? currentRevision : null);
 
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL };
   if (options?.headers) {
     if (options.headers instanceof Headers) {
       options.headers.forEach((v, k) => {
@@ -596,7 +599,7 @@ const executeFetch = async (
     }
     response = await fetch(path, {
       ...options,
-      headers: Object.keys(headers).length > 0 ? headers : undefined,
+      headers,
     });
   } catch (cause) {
     if (rethrowAbort && options?.signal?.aborted) throw cause;

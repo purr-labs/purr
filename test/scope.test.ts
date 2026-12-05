@@ -50,6 +50,7 @@ import { createDisposerScope } from "../src/cache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { postJson } from "./helpers/prServer.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -365,7 +366,8 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  const locator = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
+  const pr = `http://127.0.0.1:${address.port}/api/pr/${encodeURIComponent(locator)}`;
 
   gh.respondWhen(
     "viewer { id login }",
@@ -462,22 +464,23 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
 
 void test("the event payload zod schema accepts a valid payload and rejects each field being missing or the wrong type", () => {
   const valid: MoveIndexUpdatedEvent = {
-    owner: "octo",
-    repo: "purr",
-    number: 123,
+    locator: "github:github.com:octo/purr#123",
+    repoPath: "octo/purr",
     scope: "head",
     base: "0123456789abcdef0123456789abcdef01234567",
     head: "fedcba9876543210fedcba9876543210fedcba98",
   };
 
-  // 1. Accepts a valid payload
+  // 1. Accepts a valid payload, and a commit's index (no PR: a null locator)
   const parsed = moveIndexUpdatedEventSchema.parse(valid);
   assert.deepEqual(parsed, valid);
   const parsedAlias = MoveIndexUpdatedEventSchema.parse(valid);
   assert.deepEqual(parsedAlias, valid);
+  const commitIndex = { ...valid, locator: null };
+  assert.deepEqual(moveIndexUpdatedEventSchema.parse(commitIndex), commitIndex);
 
   // 2. Rejects each field being missing
-  for (const field of ["owner", "repo", "number", "scope", "base", "head"] as const) {
+  for (const field of ["locator", "repoPath", "scope", "base", "head"] as const) {
     const missing = { ...valid };
     delete (missing as Record<string, unknown>)[field];
     const res = moveIndexUpdatedEventSchema.safeParse(missing);
@@ -486,19 +489,14 @@ void test("the event payload zod schema accepts a valid payload and rejects each
 
   // 3. Rejects each field being the wrong type
   assert.equal(
-    moveIndexUpdatedEventSchema.safeParse({ ...valid, owner: 123 }).success,
+    moveIndexUpdatedEventSchema.safeParse({ ...valid, locator: 123 }).success,
     false,
-    "Expected string owner",
+    "Expected string locator",
   );
   assert.equal(
-    moveIndexUpdatedEventSchema.safeParse({ ...valid, repo: true }).success,
+    moveIndexUpdatedEventSchema.safeParse({ ...valid, repoPath: true }).success,
     false,
-    "Expected string repo",
-  );
-  assert.equal(
-    moveIndexUpdatedEventSchema.safeParse({ ...valid, number: "123" }).success,
-    false,
-    "Expected number",
+    "Expected string repoPath",
   );
   assert.equal(
     moveIndexUpdatedEventSchema.safeParse({ ...valid, scope: 456 }).success,

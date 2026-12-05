@@ -55,7 +55,10 @@ const testScopeDeps = (session?: ScopeSession, extra?: Partial<ScopeDeps>): Scop
 };
 import { reconcileScopes, resolveShallowScopes, resetReconciles } from "../src/server.ts";
 import { commitShapes, warmMergeCommits } from "../src/review.ts";
-import type { ScopeBaselineChangedEvent } from "@purr/api-types";
+import type { PurrEventPayloadMap } from "../src/events.ts";
+
+/** A scope-baseline event as the server publishes it (the PR's ref; the broker adds the locator). */
+type ScopeBaselineChangedEvent = PurrEventPayloadMap["scope-baseline-changed"];
 
 const sh = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();

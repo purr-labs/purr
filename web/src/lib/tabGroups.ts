@@ -5,7 +5,6 @@
 
 import type { PrIdentity, PrRefPayload } from "@purr/api-types";
 
-import { prRefKey } from "./prRef.ts";
 import { groupByStack, type StackGroupKey } from "./stackGrouping.ts";
 
 export type TabGroupColor =
@@ -44,7 +43,7 @@ export interface TabGroupRecord {
   id: string; // crypto.randomUUID()
   name: string;
   color?: TabGroupColor;
-  keys: readonly string[]; // prTabKey members (membership only, display order adheres to tabs[])
+  keys: readonly string[]; // locator members (membership only, display order adheres to tabs[])
   branch?: string; // present if auto-grouped by headRefName
   title?: string; // present if auto-grouped by PR title
   excluded?: readonly string[]; // keys removed from branch/title-following group so they do not rejoin
@@ -52,8 +51,8 @@ export interface TabGroupRecord {
 }
 
 export interface TabGroup {
-  /** Group id for a custom group, `"owner/repo/stack:131"` for a stack group, or the lone tab's own
-   * `prRefKey` for a singleton. */
+  /** Group id for a custom group, the stack's key (server-named, `PrStackSummary.key`) for a
+   * stack group, or the lone tab's own locator for a singleton. */
   key: string;
   kind: "custom" | "stack" | "singleton";
   id?: string;
@@ -66,11 +65,6 @@ export interface TabGroup {
   /** In display order: members in tabs[] order for custom, by position for stack, or a singleton's own tab. */
   tabs: PrRefPayload[];
 }
-
-/** `owner/repo/stack:N`, lowercased like every other tab key — the group key
- * two tabs share exactly when they're the same (owner, repo, stack.number). */
-export const stackGroupKey = (ref: PrRefPayload, stackNumber: number): string =>
-  `${ref.owner}/${ref.repo}/stack:${stackNumber}`.toLowerCase();
 
 /**
  * Derives display groups off `tabs[]`, each tab's identity, and custom `tabGroups` —
@@ -96,7 +90,7 @@ export const groupTabs = (
   const tabByKey = new Map<string, PrRefPayload>();
   const tabIndex = new Map<string, number>();
   tabs.forEach((tab, i) => {
-    const key = prRefKey(tab);
+    const key = tab.locator;
     if (!tabByKey.has(key)) {
       tabByKey.set(key, tab);
       tabIndex.set(key, i);
@@ -122,8 +116,8 @@ export const groupTabs = (
     if (memberKeys.length === 0) continue;
 
     // Display order adheres to tabs[] order
-    const memberTabs = tabs.filter((tab) => memberKeys.includes(prRefKey(tab)));
-    const anchorIndex = Math.min(...memberTabs.map((t) => tabIndex.get(prRefKey(t))!));
+    const memberTabs = tabs.filter((tab) => memberKeys.includes(tab.locator));
+    const anchorIndex = Math.min(...memberTabs.map((t) => tabIndex.get(t.locator)!));
 
     customGroups.push({
       anchorIndex,
@@ -142,13 +136,13 @@ export const groupTabs = (
   }
 
   // For unclaimed tabs: partition into stack groups and singletons
-  const unclaimedTabs = tabs.filter((tab) => !claimedTabKeys.has(prRefKey(tab)));
+  const unclaimedTabs = tabs.filter((tab) => !claimedTabKeys.has(tab.locator));
 
   const keyOf = (tab: PrRefPayload): StackGroupKey => {
-    const stack = identities[prRefKey(tab)]?.stack;
-    if (!stack) return { groupKey: prRefKey(tab) };
+    const stack = identities[tab.locator]?.stack;
+    if (!stack) return { groupKey: tab.locator };
     return {
-      groupKey: stackGroupKey(tab, stack.number),
+      groupKey: stack.key,
       position: stack.position,
       stack: { number: stack.number, size: stack.size, baseRefName: stack.baseRefName },
     };
@@ -156,7 +150,7 @@ export const groupTabs = (
 
   const stackAndSingletonGroups: AnchoredGroup[] = groupByStack(unclaimedTabs, keyOf).map((sg) => {
     const isStack = Boolean(sg.stack);
-    const anchorIndex = Math.min(...sg.items.map((t) => tabIndex.get(prRefKey(t))!));
+    const anchorIndex = Math.min(...sg.items.map((t) => tabIndex.get(t.locator)!));
     return {
       anchorIndex,
       group: {

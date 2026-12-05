@@ -91,7 +91,7 @@ const LazyRabbitHolePeek = lazy(() =>
   import("./components/RabbitHole.tsx").then((m) => ({ default: m.RabbitHolePeek })),
 );
 import { Toast } from "./components/Toast.tsx";
-import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
+import { buildHash, parseHash } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
@@ -138,8 +138,8 @@ import {
   onTabClose,
   openCommandPalette,
   openExclusiveModal,
-  prTabKey,
   restoredActiveTab,
+  unresolvedLinkedPr,
   setActivePanelLocation,
   setActivePanelPath,
   setInspectorTab,
@@ -156,6 +156,7 @@ import {
   useUi,
   type UiState,
 } from "./store.ts";
+import { hashPrText, resolvePr, useResolvedPr } from "./queries/resolve.ts";
 
 /**
  * A hash change within the open PR (a link to another of its files, back or
@@ -186,6 +187,20 @@ const followWithinPr = (next: ReturnType<typeof parseHash>): void => {
 };
 
 /**
+ * Opens a PR a link named, with the link's scope. `openPr` stashes the tab being
+ * left (see `stashActive`), which is what keeps ITS place; this scope goes to the
+ * tab being OPENED — through `switchScope` like every other scope change. A
+ * just-opened tab isn't booted, so this only sets the scope and leaves the file
+ * pick to `useFileBoot` (which honours the same hash's `file=`/`dir=`) — and
+ * there is nothing to record for the newly-opened tab's previous scope, which it
+ * never had.
+ */
+const openLinkedPr = (ref: PrRefPayload, commit: string | null): void => {
+  openPr(ref);
+  if (commit) switchScope(commit);
+};
+
+/**
  * Routes on user navigation: browser back/forward and manual `#pr=` edits
  * fire `hashchange` (pushState/replaceState never do), re-routing between the
  * landing and PRs and between PRs. Within the open PR it follows the hash's
@@ -195,23 +210,35 @@ const useHashRoute = (): void => {
   useEffect(() => {
     const onHashChange = (): void => {
       const next = parseHash(location.hash);
-      if (samePrRef(next.pr, useUi.getState().pr)) {
+      const { pr, tabs } = useUi.getState();
+      if (next.pr === (pr?.locator ?? null)) {
         followWithinPr(next);
         return;
       }
-      if (next.pr) {
-        // `openPr` stashes the tab being left (see `stashActive`), which is what
-        // keeps ITS place; this scope goes to the tab being OPENED.
-        openPr(next.pr);
-        // Through `switchScope` like every other scope change. A just-opened tab
-        // isn't booted, so this only sets the scope and leaves the file pick to
-        // `useFileBoot` (which honours the same hash's `file=`/`dir=`) — and
-        // there is nothing to record for the newly-opened tab's previous scope,
-        // which it never had.
-        if (next.commit) switchScope(next.commit);
-      } else {
+      if (next.pr === null) {
         showLanding();
+        return;
       }
+      const open = tabs.find((tab) => tab.locator === next.pr);
+      if (open) {
+        openLinkedPr(open, next.commit);
+        return;
+      }
+      // A PR no tab is: the server reads the link. Only the latest hash opens.
+      const asked = location.hash;
+      void resolvePr(hashPrText(next.pr)).then(
+        (result) => {
+          if (location.hash !== asked) return;
+          if (result.ref) openLinkedPr(result.ref, next.commit);
+          else toast(`Could not open the link: ${result.reason}`);
+        },
+        (error: unknown) => {
+          if (location.hash === asked)
+            toast(
+              `Could not open the link: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        },
+      );
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -233,13 +260,13 @@ const useCloneBusyRetry = (): void => {
   const pr = useUi((state) => state.pr);
   const session = useSession();
   const busy = session.data === undefined && isCloneBusyError(session.error);
-  const clone = useClone(pr ? `${pr.owner}/${pr.repo}` : null, busy);
+  const clone = useClone(pr ? pr.repoPath : null, busy);
   const done =
     clone.data !== undefined && !(clone.data.state === "deepening" && clone.data.finishing);
   const retried = useRef(new Set<string>());
   useEffect(() => {
     if (!busy || !pr || !done) return;
-    const key = prTabKey(pr);
+    const key = pr.locator;
     if (retried.current.has(key)) return;
     retried.current.add(key);
     void session.refetch();
@@ -318,12 +345,12 @@ export const useSessionErrorEscape = (): void => {
   }, [recovered]);
   useEffect(() => {
     if (!failed || !pr || transient) return;
-    const key = prTabKey(pr);
+    const key = pr.locator;
     if (escaped.current.has(key)) return;
     if (closedInPass.current) return;
     escaped.current.add(key);
     closedInPass.current = true;
-    toast(`Could not open ${pr.owner}/${pr.repo}#${pr.number}: ${message}`);
+    toast(`Could not open ${pr.repoPath}#${pr.number}: ${message}`);
     history.replaceState(null, "", " ");
     closeTab(pr);
   }, [failed, transient, pr, message]);
@@ -345,13 +372,29 @@ export const useSessionErrorEscape = (): void => {
 const usePrRoute = (): boolean => {
   const pr = useUi((state) => state.pr);
   const applied = useRef(false);
+  // A boot link no restored tab is: the server reads it, and the PR it names
+  // is the route (an explicit destination, like any `#pr=`).
+  const linked = useResolvedPr(unresolvedLinkedPr === null ? null : hashPrText(unresolvedLinkedPr));
+  const linkPending = unresolvedLinkedPr !== null && !applied.current;
+  useEffect(() => {
+    if (applied.current || unresolvedLinkedPr === null) return;
+    if (linked.data?.ref) {
+      applied.current = true;
+      openLinkedPr(linked.data.ref, parseHash(location.hash).commit);
+    } else if (linked.data || linked.isError) {
+      applied.current = true;
+      toast(
+        `Could not open the link: ${linked.data?.ref === null ? linked.data.reason : "purr did not answer"}`,
+      );
+    }
+  }, [linked.data, linked.isError]);
   // The fast path is only for the initial route. Once a PR is (or has been)
   // open — a deep link, or any tab — the question is answered: closing the
   // last tab must land on the landing, not re-trigger the boot query and
   // reopen the pre-opened PR. A tab restored from the saved session is the one
   // exception, until the boot answer arrives below.
   if (pr !== null && !restoredActiveTab) applied.current = true;
-  const boot = useBootQuery(!applied.current);
+  const boot = useBootQuery(!applied.current && !linkPending);
   const initialPr = boot.data?.initialPr ?? null;
   const isSignedIn = boot.data?.state === "signed-in";
   const launchError = boot.data?.launchError ?? null;
@@ -608,7 +651,7 @@ const useHashSync = (settled: boolean): void => {
     // A PR-level change is a navigation — a new history entry, so browser
     // back/forward moves between PRs and the landing. Within one PR the hash
     // just tracks state in place.
-    if (samePrRef(parseHash(location.hash).pr, pr)) history.replaceState(null, "", url);
+    if (parseHash(location.hash).pr === (pr?.locator ?? null)) history.replaceState(null, "", url);
     else history.pushState(null, "", url);
   }, [settled, pr, booted, path, dir, scope, view]);
 };
@@ -1269,17 +1312,13 @@ const colResizeHandleClass = css({
   },
 });
 
-export const SessionLoadingView = ({
-  pr,
-}: {
-  pr: { owner: string; repo: string; number: number };
-}): ReactNode => {
+export const SessionLoadingView = ({ pr }: { pr: PrRefPayload }): ReactNode => {
   const [pastDelay, setPastDelay] = useState(false);
   useEffect(() => {
     setPastDelay(false);
     const timer = window.setTimeout(() => setPastDelay(true), CLONE_HINT_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [pr.owner, pr.repo, pr.number]);
+  }, [pr.locator]);
   // Under `eager` the first open really is a whole-repository clone, and
   // "cloning the repo" is the honest thing to say. Under every other policy it
   // is a fetch of just this PR's commits — usually a second or two even on a
@@ -1293,7 +1332,7 @@ export const SessionLoadingView = ({
   const shallowFirst = policy !== undefined && policy !== "eager";
   return (
     <main data-pr-loading="" className={prLoadingClass} aria-busy="true">
-      <KrakenLoadingLine text={`Opening ${pr.owner}/${pr.repo}#${pr.number}…`} startAt="bubbles" />
+      <KrakenLoadingLine text={`Opening ${pr.repoPath}#${pr.number}…`} startAt="bubbles" />
       <p data-pr-loading-hint="" className={prLoadingHintClass}>
         {shallowFirst
           ? "Fetching this PR's commits — the repo's full history downloads afterwards."
@@ -1464,7 +1503,7 @@ const AppView = (): ReactNode => {
     <SignIn />
   ) : activeCommit !== null ? (
     <CommitViewer
-      key={`${activeCommit.owner}/${activeCommit.repo}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
+      key={`${activeCommit.repoPath}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
       commit={activeCommit}
     />
   ) : pr === null ? (
@@ -1475,10 +1514,10 @@ const AppView = (): ReactNode => {
       className={prLoadingClass}
       role="alert"
       id={panelId}
-      aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+      aria-label={pr ? `${pr.repoPath}#${pr.number}` : undefined}
     >
       <p>
-        Could not open {pr.owner}/{pr.repo}#{pr.number}
+        Could not open {pr.repoPath}#{pr.number}
       </p>
       <p data-pr-loading-hint="" className={prLoadingHintClass}>
         {session.error instanceof ApiError && session.error.code === "local-copy-gone" ? (
@@ -1553,7 +1592,7 @@ const AppView = (): ReactNode => {
       data-pr-loading=""
       className={prLoadingClass}
       id={panelId}
-      aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+      aria-label={pr ? `${pr.repoPath}#${pr.number}` : undefined}
     >
       <SessionLoadingView pr={pr} />
       {/* A session that never finishes building must not hide a persisted
@@ -1565,7 +1604,7 @@ const AppView = (): ReactNode => {
       data-layout=""
       className={layoutClass}
       id={panelId}
-      aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+      aria-label={pr ? `${pr.repoPath}#${pr.number}` : undefined}
     >
       {sidebarOpen && (
         <>
@@ -1587,7 +1626,7 @@ const AppView = (): ReactNode => {
         <JumpBar />
         {/* Keyed per PR: each tab gets its own Dockview instance, restored
               from its serialized layout when the tab is (re)activated. */}
-        <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
+        <PrDock key={pr.locator} prKey={pr.locator} />
         {hasRabbitHole && (
           <Suspense fallback={null}>
             <LazyRabbitHoleDock />
@@ -1606,7 +1645,7 @@ const AppView = (): ReactNode => {
             title="Drag to resize (double-click to reset)"
             {...inspectorHandle.handleProps}
           />
-          <Inspector key={prTabKey(pr)} width={inspectorHandle.value} paneRef={inspectorRef} />
+          <Inspector key={pr.locator} width={inspectorHandle.value} paneRef={inspectorRef} />
         </>
       )}
     </main>

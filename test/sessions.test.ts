@@ -44,6 +44,12 @@ import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 let currentGh: FakeGitHub;
 beforeEach((t) => {
@@ -981,30 +987,73 @@ void test("mergeRecentPrs prefers an open PR's live title over a saved session's
 
 /* --------------------------------------------------------- pr route parsing */
 
-/** `parsePrPath` on github.com, for owner-named paths (no refusal can come back). */
-const matchPrPath = (pathname: string) => {
-  const parsed = parsePrPath(pathname, "github.com");
-  assert.ok(!parsed || !("refused" in parsed), pathname);
-  return parsed;
-};
+/** `/api/pr/<locator>/<tail>` for a raw locator string, encoded as the client encodes it. */
+const locatorPath = (locatorText: string, tail: string): string =>
+  `/api/pr/${encodeURIComponent(locatorText)}${tail ? `/${tail}` : ""}`;
 
 void test("parsePrPath extracts the ref and the scoped tail", () => {
-  assert.deepEqual(matchPrPath("/api/pr/o/r/7/session"), {
+  assert.deepEqual(parsePrPath(`${prRoute("o", "r", 7)}/session`, "github.com"), {
     ref: { owner: "o", repo: "r", number: 7 },
     tail: "session",
   });
-  assert.deepEqual(matchPrPath("/api/pr/o/my-repo.js/7/reviewed/bulk")?.tail, "reviewed/bulk");
+  const bulk = parsePrPath(`${prRoute("o", "my-repo.js", 7)}/reviewed/bulk`, "github.com");
+  assert.ok(bulk && !("refused" in bulk));
+  assert.equal(bulk.tail, "reviewed/bulk");
   assert.deepEqual(
-    matchPrPath("/api/pr/Faux-Org/Demo/1/session")?.ref,
-    { owner: "faux-org", repo: "demo", number: 1 },
-    "case-variant URLs canonicalize to one ref",
+    parsePrPath(`${prRoute("Faux-Org", "Demo", 1)}/session`, "github.com"),
+    { ref: { owner: "faux-org", repo: "demo", number: 1 }, tail: "session" },
+    "case-variant refs canonicalize to one locator",
   );
-  assert.equal(matchPrPath("/api/pr/o/r/7"), null, "a ref without a tail is not a route");
-  assert.equal(matchPrPath("/api/pr/o/r/x/session"), null);
-  assert.equal(matchPrPath("/api/session"), null);
-  assert.equal(matchPrPath("/api/pr/../r/1/session"), null, "traversal segments are rejected");
-  assert.equal(matchPrPath("/api/pr/o/../1/session"), null);
-  assert.equal(matchPrPath("/api/pr/-x/-y/1/session"), null, "flag-looking segments are rejected");
+  const invalid = {
+    refused: { status: 400, code: "invalid-locator", error: "invalid PR locator" },
+  };
+  assert.deepEqual(
+    parsePrPath(locatorPath("github:github.com:Faux-Org/Demo#1", "session"), "github.com"),
+    invalid,
+    "a locator has one spelling: a case variant is refused",
+  );
+  assert.equal(
+    parsePrPath(prRoute("o", "r", 7), "github.com"),
+    null,
+    "a ref without a tail is not a route",
+  );
+  assert.equal(parsePrPath("/api/session", "github.com"), null);
+  assert.deepEqual(
+    parsePrPath(locatorPath("github:github.com:../r#1", "session"), "github.com"),
+    invalid,
+    "traversal segments are rejected",
+  );
+  assert.deepEqual(
+    parsePrPath(locatorPath("github:github.com:o/..#1", "session"), "github.com"),
+    invalid,
+  );
+  assert.deepEqual(
+    parsePrPath(locatorPath("github:github.com:-x/-y#1", "session"), "github.com"),
+    invalid,
+    "flag-looking segments are rejected",
+  );
+  assert.deepEqual(
+    parsePrPath(locatorPath("github:example.com:o/r#7", "session"), "github.com"),
+    {
+      refused: {
+        status: 404,
+        code: "unserved-host",
+        error: "this purr serves github.com, not example.com",
+      },
+    },
+    "a locator on another host is refused",
+  );
+  assert.deepEqual(
+    parsePrPath("/api/pr/o/r/7/session", "github.com"),
+    {
+      refused: {
+        status: 409,
+        code: "client-outdated",
+        error: "this page is older than purr: reload it",
+      },
+    },
+    "the retired owner/repo/number shape is refused as an outdated client",
+  );
 });
 
 const restoreHarness = (
@@ -1352,7 +1401,7 @@ void test("injected-offline session's revision-only read never calls the default
 
   // Make a revision-only read specifying ?rev=${missingOid}
   const res = await fetch(
-    `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1/commit-checks?rev=${missingOid}`,
+    `http://127.0.0.1:${address.port}${prRoute("octo", "smoke", 1)}/commit-checks?rev=${missingOid}`,
   );
   assert.equal(res.status, 200);
 });

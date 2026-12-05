@@ -34,6 +34,12 @@ import { createStorageJanitor, savePolicy } from "../src/storage.ts";
 import { fetchPullRequest, isShallowRepository } from "../src/git.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import type { BlamePayload, ClonePayload, HistoryPolicy, SessionPayload } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -166,7 +172,7 @@ const harness = async (
     ...(deepen ? { deepen } : {}),
     dir: cloneCachePath({ owner: fixture.owner, repo: fixture.repo }),
     clonePath: `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`,
-    prPath: `${base}/api/pr/${fixture.owner}/${fixture.repo}/${fixture.number}`,
+    prPath: `${base}${prRoute(fixture.owner, fixture.repo, fixture.number)}`,
     deepenSteps,
   };
 };
@@ -333,7 +339,7 @@ void test("a second PR opened during a long deepen step waits for the step and s
     JSON.stringify({ merge_base_commit: { sha: second.baseRefOid }, files: [] }),
   );
   const openedAt = Date.now();
-  const pending = fetch(`${h.base}/api/pr/${h.fixture.owner}/${h.fixture.repo}/2/session`);
+  const pending = fetch(`${h.base}${prRoute(h.fixture.owner, h.fixture.repo, 2)}/session`);
 
   // Past the old five-second bound, with the step still running: the request is
   // waiting, not refused.

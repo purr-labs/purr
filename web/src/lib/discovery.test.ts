@@ -191,7 +191,7 @@ describe("command palette registry", () => {
     useUi.setState({
       pr: fixtureRef,
       tabs: [fixtureRef],
-      activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "c1" },
+      activeCommit: { repoPath: "octo/purr", oid: "abc", tab: "c1" },
     });
     openCommandPalette();
     await diffDashboard?.run();
@@ -234,7 +234,7 @@ describe("command palette registry", () => {
 
     // One identity (choices empty): unlisted
     queryClient.setQueryData(actingKey(fixtureRef), {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
       previousRevision: null,
@@ -247,12 +247,12 @@ describe("command palette registry", () => {
 
     // Two identities: listed, available, and running it opens the chip menu
     queryClient.setQueryData(actingKey(fixtureRef), {
-      userId: "u-octo",
+      identityKey: "u-octo",
       login: "octocat",
       revision: "rev-octo",
       previousRevision: null,
       notice: null,
-      choices: [{ userId: "u-hubot", login: "hubot" }],
+      choices: [{ identityKey: "u-hubot", login: "hubot" }],
     });
     const switchCmd = filterPaletteCommands("> switch", diffGate).find(
       (c) => c.id === "pr.switchIdentity",
@@ -605,7 +605,7 @@ describe("durable uiState & store discovery wiring", () => {
     expect(gate.inCommitTab).toBe(false);
 
     useUi.setState({
-      activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "c1" },
+      activeCommit: { repoPath: "octo/purr", oid: "abc", tab: "c1" },
       commitBlobPanelId: "blob-1",
       commitActiveSurface: "blob",
       activeModal: "selector",

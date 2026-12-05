@@ -12,7 +12,7 @@ import { checksQuery } from "../queries/checks.ts";
 import { useChecksProjection } from "../queries/checksMutations.ts";
 import { useReviewProjection } from "../queries/reviewMutations.ts";
 import { reviewQuery, sessionQuery } from "../queries.ts";
-import { prTabKey, useUi } from "../store.ts";
+import { useUi } from "../store.ts";
 import { ReviewPillPartsView, StatusLineView } from "./statusIcons.tsx";
 
 const cardClass = css({
@@ -180,7 +180,7 @@ export const TabCard = ({
   // RESTORED tab with no session and no live activity, and the reason this card
   // never has to say "open to load details" any more. A store read, not a
   // query: it was restored synchronously at boot (design §4.3).
-  const identity = useUi((state) => state.identities[prTabKey(tab)]);
+  const identity = useUi((state) => state.identities[tab.locator]);
   // Disabled observers: none of these three initiates a fetch. They read
   // whatever `useSession`/`useReview`/`useChecks` already put in the cache
   // while this tab was actually active. The `Tooltip`

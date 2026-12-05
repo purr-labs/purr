@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PrActingPayload } from "@purr/api-types";
+import { prApiPath, type PrActingPayload } from "@purr/api-types";
 import { fileIdentityChoices, IDENTITY_CHOICES_FILE } from "../src/identityChoices.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import type { PrRef } from "../src/sessions.ts";
@@ -31,14 +31,27 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { openEvents, type SseClient } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { keyed, located } from "./helpers/wireKeys.ts";
+
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
+/** `value` as the wire names its identity: the identity key in place of the user id. */
+const wireIdentity = <T extends { userId: string }>({
+  userId,
+  ...rest
+}: T): Omit<T, "userId"> & { identityKey: string } => ({ ...rest, identityKey: keyOf(userId) });
+
+/** A PR event's data as the wire carries it for `ref`: the PR's locator. */
+const locatedEvent = (ref: { owner: string; repo: string; number: number }) => ({
+  locator: `github:github.com:${ref.owner}/${ref.repo}#${ref.number}`,
+});
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
 
 const named = (userId: string, init: RequestInit = {}): RequestInit => {
   const headers = new Headers(init.headers);
-  headers.set("x-purr-identity", userId);
+  headers.set("x-purr-identity", keyOf(userId));
   return { ...init, headers };
 };
 
@@ -65,7 +78,7 @@ const putActing = (pr: string, body: Record<string, unknown>): Promise<Response>
     body: JSON.stringify(body),
   });
 
-/** Forgets the choice the tab shows (`{ scope, userId }`), naming `as` when given. */
+/** Forgets the choice the tab shows (`{ scope, userId }`, sent by identity key), naming `as` when given. */
 const forgetActing = (
   pr: string,
   shown: { scope: string; userId: string },
@@ -73,8 +86,11 @@ const forgetActing = (
 ): Promise<Response> =>
   fetch(`${pr}/acting/remembered`, {
     method: "DELETE",
-    headers: { "content-type": "application/json", ...(as ? { "x-purr-identity": as } : {}) },
-    body: JSON.stringify(shown),
+    headers: {
+      "content-type": "application/json",
+      ...(as ? { "x-purr-identity": keyOf(as) } : {}),
+    },
+    body: JSON.stringify({ scope: shown.scope, identityKey: keyOf(shown.userId) }),
   });
 
 const routingReads = (gh: FakeGitHub) =>
@@ -90,13 +106,13 @@ const addComments = (gh: FakeGitHub) =>
   gh.requests().filter((r) => queryOf(r).includes("addComment("));
 
 /** The PR's API base on the same server as `pr` (octo/smoke#1). */
-const prUrl = (pr: string, { owner, repo, number }: PrRef): string =>
-  `${new URL(pr).origin}/api/pr/${owner}/${repo}/${number}`;
+const prUrl = (pr: string, ref: PrRef): string =>
+  `${new URL(pr).origin}${prApiPath(locatedEvent(ref))}`;
 
 /** The `pr-acting` events that name `ref`. */
 const actingEventsFor = (events: SseClient, ref: PrRef) =>
   events.events.filter(
-    (e) => e.name === "pr-acting" && JSON.stringify(e.data) === JSON.stringify(located(ref)),
+    (e) => e.name === "pr-acting" && JSON.stringify(e.data) === JSON.stringify(locatedEvent(ref)),
   );
 
 /** Window `window` shows a tab for each of `refs` (`PUT /api/presence`). */
@@ -107,7 +123,7 @@ const showTabs = async (pr: string, window: string, seq: number, refs: PrRef[]):
     body: JSON.stringify({
       window,
       seq,
-      prs: refs.map((r) => `${r.owner}/${r.repo}#${r.number}`),
+      prs: refs.map((r) => locatedEvent(r).locator),
     }),
   });
   assert.equal(res.status, 200, await res.clone().text());
@@ -127,7 +143,7 @@ const startGuessed = async (t: TestContext, prefix: string) => {
   const s = await startWith(t, prefix, { others: [hubot] });
   octocatGuesses(s.gh);
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.deepEqual(acting.notice, { reason: "write-access", from: null });
   assert.equal(acting.remembered, null, "two identities: the answer says no choice applies");
   return s;
@@ -149,13 +165,13 @@ void test("Keep with remember repo writes the choice and the next new PR of that
   const s = await startGuessed(t, "purr-remember-keep-repo-");
 
   const kept = await bodyOf<PrActingPayload>(
-    await putActing(s.pr, { userId: octocat.userId, remember: "repo" }),
+    await putActing(s.pr, { identityKey: keyOf(octocat.userId), remember: "repo" }),
   );
-  assert.equal(kept.userId, octocat.userId);
+  assert.equal(kept.identityKey, keyOf(octocat.userId));
   assert.equal(kept.notice, null);
   assert.deepEqual(
     kept.remembered,
-    keyed({ scope: "repo", userId: octocat.userId, login: "octocat" }),
+    wireIdentity({ scope: "repo", userId: octocat.userId, login: "octocat" }),
   );
   assert.equal(kept.rememberRefused, undefined);
   assert.deepEqual(choicesOnDisk().lookup("octo", "smoke"), {
@@ -169,11 +185,11 @@ void test("Keep with remember repo writes the choice and the next new PR of that
   const next = await bodyOf<PrActingPayload>(
     await getActing(prUrl(s.pr, refOf("octo", "smoke", 5))),
   );
-  assert.equal(next.userId, octocat.userId);
+  assert.equal(next.identityKey, keyOf(octocat.userId));
   assert.equal(next.notice, null, "a remembered choice is no guess");
   assert.deepEqual(
     next.remembered,
-    keyed({ scope: "repo", userId: octocat.userId, login: "octocat" }),
+    wireIdentity({ scope: "repo", userId: octocat.userId, login: "octocat" }),
   );
   assert.equal(routingReads(s.gh).length, readsBefore, "decided with no routing read");
 });
@@ -182,24 +198,24 @@ void test("remember owner applies to another repo of the owner", async (t) => {
   const s = await startGuessed(t, "purr-remember-owner-");
 
   const switched = await bodyOf<PrActingPayload>(
-    await putActing(s.pr, { userId: hubot.userId, remember: "owner" }),
+    await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "owner" }),
   );
-  assert.equal(switched.userId, hubot.userId);
+  assert.equal(switched.identityKey, keyOf(hubot.userId));
   assert.equal(switched.notice, null);
   assert.deepEqual(
     switched.remembered,
-    keyed({ scope: "owner", userId: hubot.userId, login: "hubot" }),
+    wireIdentity({ scope: "owner", userId: hubot.userId, login: "hubot" }),
   );
 
   const readsBefore = routingReads(s.gh).length;
   const other = await bodyOf<PrActingPayload>(
     await getActing(prUrl(s.pr, refOf("octo", "other", 1))),
   );
-  assert.equal(other.userId, hubot.userId);
+  assert.equal(other.identityKey, keyOf(hubot.userId));
   assert.equal(other.notice, null);
   assert.deepEqual(
     other.remembered,
-    keyed({ scope: "owner", userId: hubot.userId, login: "hubot" }),
+    wireIdentity({ scope: "owner", userId: hubot.userId, login: "hubot" }),
   );
   assert.equal(routingReads(s.gh).length, readsBefore);
 
@@ -207,25 +223,30 @@ void test("remember owner applies to another repo of the owner", async (t) => {
   const elsewhere = await bodyOf<PrActingPayload>(
     await getActing(prUrl(s.pr, refOf("elsewhere", "app", 1))),
   );
-  assert.equal(elsewhere.userId, octocat.userId);
+  assert.equal(elsewhere.identityKey, keyOf(octocat.userId));
   assert.equal(elsewhere.remembered, null);
   assert.equal(routingReads(s.gh).length, readsBefore + 1);
 });
 
 void test("a repo choice outranks an owner choice", async (t) => {
   const s = await startGuessed(t, "purr-remember-precedence-");
-  await bodyOf<PrActingPayload>(await putActing(s.pr, { userId: hubot.userId, remember: "owner" }));
+  await bodyOf<PrActingPayload>(
+    await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "owner" }),
+  );
 
   // PR 3 opens by the owner choice; its tab then answers octocat for the repo.
   const pr3 = prUrl(s.pr, refOf("octo", "smoke", 3));
-  assert.equal((await bodyOf<PrActingPayload>(await getActing(pr3))).userId, hubot.userId);
-  const answered = await bodyOf<PrActingPayload>(
-    await putActing(pr3, { userId: octocat.userId, remember: "repo" }),
+  assert.equal(
+    (await bodyOf<PrActingPayload>(await getActing(pr3))).identityKey,
+    keyOf(hubot.userId),
   );
-  assert.equal(answered.userId, octocat.userId);
+  const answered = await bodyOf<PrActingPayload>(
+    await putActing(pr3, { identityKey: keyOf(octocat.userId), remember: "repo" }),
+  );
+  assert.equal(answered.identityKey, keyOf(octocat.userId));
   assert.deepEqual(
     answered.remembered,
-    keyed({
+    wireIdentity({
       scope: "repo",
       userId: octocat.userId,
       login: "octocat",
@@ -235,11 +256,15 @@ void test("a repo choice outranks an owner choice", async (t) => {
   const pr4 = await bodyOf<PrActingPayload>(
     await getActing(prUrl(s.pr, refOf("octo", "smoke", 4))),
   );
-  assert.equal(pr4.userId, octocat.userId, "the repo's choice");
+  assert.equal(pr4.identityKey, keyOf(octocat.userId), "the repo's choice");
   const other = await bodyOf<PrActingPayload>(
     await getActing(prUrl(s.pr, refOf("octo", "other", 1))),
   );
-  assert.equal(other.userId, hubot.userId, "the owner's choice, for the owner's other repos");
+  assert.equal(
+    other.identityKey,
+    keyOf(hubot.userId),
+    "the owner's choice, for the owner's other repos",
+  );
 });
 
 void test("a refused switch remembers nothing", async (t) => {
@@ -249,9 +274,12 @@ void test("a refused switch remembers nothing", async (t) => {
     others: [{ ...hubot, source: "app" }, carol],
   });
   secrets.data.delete(`github.com:${hubot.userId}`);
-  assert.equal((await bodyOf<PrActingPayload>(await getActing(s.pr))).userId, octocat.userId);
+  assert.equal(
+    (await bodyOf<PrActingPayload>(await getActing(s.pr))).identityKey,
+    keyOf(octocat.userId),
+  );
 
-  const res = await putActing(s.pr, { userId: hubot.userId, remember: "repo" });
+  const res = await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" });
   assert.equal(res.status, 400, await res.clone().text());
   assert.equal(await codeOf(res), "identity-not-signed-in");
   assert.deepEqual(s.hook.identityOf(s.ref), { userId: octocat.userId });
@@ -274,7 +302,7 @@ void test("remembering clears the guess of other open tabs in scope bound to tha
   answerRoutingAs(s.gh, octocat.login, { requestedReviewers: [], permission: "READ" });
   answerPermissionAs(s.gh, hubot.login, "WRITE");
   const guessedHubot = await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, ref4)));
-  assert.equal(guessedHubot.userId, hubot.userId);
+  assert.equal(guessedHubot.identityKey, keyOf(hubot.userId));
   assert.deepEqual(guessedHubot.notice, { reason: "write-access", from: null });
 
   // PRs 1 and 3 of octo/smoke and octo/other#1: only octocat may write, an octocat guess each.
@@ -282,24 +310,24 @@ void test("remembering clears the guess of other open tabs in scope bound to tha
   answerPermissionAs(s.gh, hubot.login, "READ");
   for (const ref of [ref1, ref3, other]) {
     const acting = await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, ref)));
-    assert.equal(acting.userId, octocat.userId);
+    assert.equal(acting.identityKey, keyOf(octocat.userId));
     assert.deepEqual(acting.notice, { reason: "write-access", from: null });
   }
   // PR 5: a tab restored as hubot, nothing to answer.
   assert.equal(
-    (await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, ref5), hubot.userId))).userId,
-    hubot.userId,
+    (await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, ref5), hubot.userId))).identityKey,
+    keyOf(hubot.userId),
   );
   await showTabs(s.pr, "w1", 1, [ref1, ref3, ref4, ref5, other]);
   // A tab of another repo opened and closed with no presence since: still bound (S4-05).
   const closed = await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, otherClosed)));
-  assert.equal(closed.userId, octocat.userId);
+  assert.equal(closed.identityKey, keyOf(octocat.userId));
   assert.deepEqual(closed.notice, { reason: "write-access", from: null });
   const events = await openEvents(new URL(s.pr).origin);
   t.after(() => events.close());
 
   await bodyOf<PrActingPayload>(
-    await putActing(s.pr, { userId: octocat.userId, remember: "repo" }),
+    await putActing(s.pr, { identityKey: keyOf(octocat.userId), remember: "repo" }),
   );
 
   // PR 3, bound to the remembered identity: its guess is answered (in the background), and its
@@ -339,7 +367,9 @@ void test("a closed tab with an unanswered guess reopens by the remembered choic
   const events = await openEvents(new URL(s.pr).origin);
   t.after(() => events.close());
 
-  await bodyOf<PrActingPayload>(await putActing(s.pr, { userId: hubot.userId, remember: "repo" }));
+  await bodyOf<PrActingPayload>(
+    await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" }),
+  );
 
   // Its binding is dropped with its per-PR state, and any client holding its answer re-reads.
   await eventually(() => s.hook.identityOf(ref3) === undefined, "PR 3 dropped");
@@ -348,7 +378,7 @@ void test("a closed tab with an unanswered guess reopens by the remembered choic
 
   const readsBefore = routingReads(s.gh).length;
   const reopened = await bodyOf<PrActingPayload>(await getActing(pr3));
-  assert.equal(reopened.userId, hubot.userId);
+  assert.equal(reopened.identityKey, keyOf(hubot.userId));
   assert.equal(reopened.notice, null);
   assert.equal(routingReads(s.gh).length, readsBefore, "the remembered choice decides");
 });
@@ -365,11 +395,13 @@ void test("forget removes the remembered choice and the acting answer shows none
   await showTabs(s.pr, "w1", 1, [s.ref, ref3]);
   const events = await openEvents(new URL(s.pr).origin);
   t.after(() => events.close());
-  await bodyOf<PrActingPayload>(await putActing(s.pr, { userId: hubot.userId, remember: "owner" }));
+  await bodyOf<PrActingPayload>(
+    await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "owner" }),
+  );
   await eventually(() => actingEventsFor(events, ref3).length > 0, "PR 3 settled");
   assert.deepEqual(s.hook.identityOf(ref3), { userId: octocat.userId }, "an open tab never moves");
   const otherActing = await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, other)));
-  assert.equal(otherActing.userId, hubot.userId);
+  assert.equal(otherActing.identityKey, keyOf(hubot.userId));
   // PR 3's tab closes; octo/other's stays open. Shown nowhere, with no session, PR 3's guessed
   // binding is evicted at that presence (S4-05), and its clients re-read.
   events.events.length = 0;
@@ -379,7 +411,7 @@ void test("forget removes the remembered choice and the acting answer shows none
   const forgotten = await bodyOf<PrActingPayload>(
     await forgetActing(s.pr, { scope: "owner", userId: hubot.userId }),
   );
-  assert.equal(forgotten.userId, hubot.userId, "the tab keeps its identity");
+  assert.equal(forgotten.identityKey, keyOf(hubot.userId), "the tab keeps its identity");
   assert.equal(forgotten.remembered, null);
   assert.equal(choicesOnDisk().lookup("octo", "smoke"), null);
   assert.equal(
@@ -396,7 +428,7 @@ void test("forget removes the remembered choice and the acting answer shows none
   const next = await bodyOf<PrActingPayload>(
     await getActing(prUrl(s.pr, refOf("octo", "smoke", 6))),
   );
-  assert.equal(next.userId, octocat.userId);
+  assert.equal(next.identityKey, keyOf(octocat.userId));
   assert.deepEqual(next.notice, { reason: "write-access", from: null });
 });
 
@@ -411,7 +443,9 @@ void test("a dropped guess's tab reading then writing as its guess is held, not 
   await showTabs(s.pr, "w1", 1, [s.ref, ref3]);
   const events = await openEvents(new URL(s.pr).origin);
   t.after(() => events.close());
-  await bodyOf<PrActingPayload>(await putActing(s.pr, { userId: hubot.userId, remember: "repo" }));
+  await bodyOf<PrActingPayload>(
+    await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" }),
+  );
   await eventually(() => actingEventsFor(events, ref3).length > 0, "PR 3 settled");
   // PR 3's tab stops showing (its window's stream is down), then the choice is forgotten.
   await showTabs(s.pr, "w1", 2, [s.ref]);
@@ -427,7 +461,7 @@ void test("a dropped guess's tab reading then writing as its guess is held, not 
     headers: {
       "content-type": "application/json",
       "x-purr-account": s.gh.account.revision(),
-      "x-purr-identity": octocat.userId,
+      "x-purr-identity": keyOf(octocat.userId),
     },
     body: JSON.stringify({ body: "hello" }),
   });
@@ -445,10 +479,10 @@ void test("the acting answer carries no remembered choice and touches no file wi
   const before = readFileSync(path, "utf8");
 
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr));
-  assert.equal(acting.userId, "U_octocat");
+  assert.equal(acting.identityKey, keyOf("U_octocat"));
   assert.ok(!("remembered" in acting), "the answer is as it was before choices existed");
   const kept = await bodyOf<PrActingPayload>(
-    await putActing(s.pr, { userId: "U_octocat", remember: "repo" }),
+    await putActing(s.pr, { identityKey: keyOf("U_octocat"), remember: "repo" }),
   );
   assert.ok(!("remembered" in kept));
   assert.ok(!("rememberRefused" in kept));
@@ -465,7 +499,7 @@ void test("the acting answer carries no remembered choice and touches no file wi
 void test("an invalid remember is a 400 and nothing moves", async (t) => {
   const s = await startGuessed(t, "purr-remember-invalid-");
   for (const remember of ["everything", 1, null]) {
-    const res = await putActing(s.pr, { userId: hubot.userId, remember });
+    const res = await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember });
     assert.equal(res.status, 400, await res.clone().text());
   }
   assert.deepEqual(s.hook.identityOf(s.ref), { userId: octocat.userId });
@@ -480,12 +514,15 @@ void test("a newer choices file is not overwritten and the switch still lands", 
   mkdirSync(join(storageRoot("state", "github.com")), { recursive: true });
   writeFileSync(choicesPath(), newer);
   octocatGuesses(s.gh);
-  assert.equal((await bodyOf<PrActingPayload>(await getActing(s.pr))).userId, octocat.userId);
+  assert.equal(
+    (await bodyOf<PrActingPayload>(await getActing(s.pr))).identityKey,
+    keyOf(octocat.userId),
+  );
 
-  const res = await putActing(s.pr, { userId: hubot.userId, remember: "repo" });
+  const res = await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" });
   assert.equal(res.status, 200, await res.clone().text());
   const switched = await bodyOf<PrActingPayload>(res);
-  assert.equal(switched.userId, hubot.userId, "the switch landed");
+  assert.equal(switched.identityKey, keyOf(hubot.userId), "the switch landed");
   assert.equal(switched.notice, null);
   assert.equal(switched.remembered, null);
   assert.equal(switched.rememberRefused, true);
@@ -510,7 +547,9 @@ void test("a dropped binding tells clients to re-read", async (t) => {
   const events = await openEvents(new URL(s.pr).origin);
   t.after(() => events.close());
 
-  await bodyOf<PrActingPayload>(await putActing(s.pr, { userId: hubot.userId, remember: "repo" }));
+  await bodyOf<PrActingPayload>(
+    await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" }),
+  );
 
   await eventually(() => s.hook.identityOf(ref3) === undefined, "the closed guessed PR dropped");
   await eventually(() => actingEventsFor(events, ref3).length > 0, "PR 3's pr-acting");
@@ -520,16 +559,16 @@ void test("a choice remembered for a removed identity is not shown", async (t) =
   const s = await startWith(t, "purr-remember-removed-", { others: [hubot, carol] });
   assert.equal(choicesOnDisk().remember("octo", "smoke", "owner", hubot.userId), true);
   const before = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
-  assert.equal(before.userId, octocat.userId, "a restored tab keeps its identity");
+  assert.equal(before.identityKey, keyOf(octocat.userId), "a restored tab keeps its identity");
   assert.deepEqual(
     before.remembered,
-    keyed({ scope: "owner", userId: hubot.userId, login: "hubot" }),
+    wireIdentity({ scope: "owner", userId: hubot.userId, login: "hubot" }),
   );
 
   await s.gh.account.removeIdentity(hubot.userId);
   const after = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.deepEqual(after.choices, [
-    keyed({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
+    wireIdentity({ userId: carol.userId, login: carol.login, color: "pink", label: null }),
   ]);
   assert.equal(after.remembered, null, "the entry is kept on disk and ignored");
   assert.deepEqual(choicesOnDisk().lookup("octo", "smoke"), {
@@ -554,11 +593,11 @@ void test("an owner remember answers no guess where a repo choice outranks it", 
 
   // octo/other's tab keeps octocat for the whole owner.
   assert.equal(
-    (await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, other)))).userId,
-    octocat.userId,
+    (await bodyOf<PrActingPayload>(await getActing(prUrl(s.pr, other)))).identityKey,
+    keyOf(octocat.userId),
   );
   await bodyOf<PrActingPayload>(
-    await putActing(prUrl(s.pr, other), { userId: octocat.userId, remember: "owner" }),
+    await putActing(prUrl(s.pr, other), { identityKey: keyOf(octocat.userId), remember: "owner" }),
   );
 
   // octo/smoke's choice is still hubot's: PR 3's guess stays asked, so no write posts unasked.
@@ -578,7 +617,9 @@ void test("forgetting a repo choice answers the guesses its owner choice now cov
   const events = await openEvents(new URL(s.pr).origin);
   t.after(() => events.close());
   // PR 1 answers hubot for the repo; PR 3 (octocat, open) keeps its guess.
-  await bodyOf<PrActingPayload>(await putActing(s.pr, { userId: hubot.userId, remember: "repo" }));
+  await bodyOf<PrActingPayload>(
+    await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" }),
+  );
   await eventually(() => actingEventsFor(events, ref3).length > 0, "PR 3 settled");
   assert.deepEqual(s.hook.notice(ref3), { reason: "write-access", from: null });
   // Octocat is remembered for the owner (another window); PR 1's tab forgets the repo's choice.
@@ -590,7 +631,7 @@ void test("forgetting a repo choice answers the guesses its owner choice now cov
   );
   assert.deepEqual(
     forgotten.remembered,
-    keyed({
+    wireIdentity({
       scope: "owner",
       userId: octocat.userId,
       login: octocat.login,
@@ -603,7 +644,9 @@ void test("forgetting a repo choice answers the guesses its owner choice now cov
 
 void test("a stale tab's forget is refused and removes nothing", async (t) => {
   const s = await startGuessed(t, "purr-remember-stale-forget-");
-  await bodyOf<PrActingPayload>(await putActing(s.pr, { userId: hubot.userId, remember: "repo" }));
+  await bodyOf<PrActingPayload>(
+    await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" }),
+  );
   const stored = { scope: "repo", userId: hubot.userId };
 
   // A tab still acting as octocat (another window switched it).
@@ -644,15 +687,15 @@ void test("a choices write that fails keeps the answer's remembered choice and s
   );
   assert.equal(choicesOnDisk().remember("octo", "smoke", "owner", octocat.userId), true);
   const opened = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
-  assert.equal(opened.userId, octocat.userId);
+  assert.equal(opened.identityKey, keyOf(octocat.userId));
 
-  const res = await putActing(s.pr, { userId: hubot.userId, remember: "repo" });
+  const res = await putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" });
   assert.equal(res.status, 200, await res.clone().text());
   const switched = await bodyOf<PrActingPayload>(res);
-  assert.equal(switched.userId, hubot.userId, "the switch landed");
+  assert.equal(switched.identityKey, keyOf(hubot.userId), "the switch landed");
   assert.deepEqual(
     switched.remembered,
-    keyed({
+    wireIdentity({
       scope: "owner",
       userId: octocat.userId,
       login: octocat.login,
@@ -679,10 +722,12 @@ void test("a remember answers without waiting for another tab's routing", async 
   await showTabs(s.pr, "w1", 1, [s.ref, ref3]);
 
   const answered = await Promise.race([
-    putActing(s.pr, { userId: hubot.userId, remember: "repo" }).then(() => "answered" as const),
+    putActing(s.pr, { identityKey: keyOf(hubot.userId), remember: "repo" }).then(
+      () => "answered" as const,
+    ),
     new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 2_000)),
   ]);
   assert.equal(answered, "answered", "the answer did not wait on PR 3's flight");
   gate.release();
-  assert.equal((await bodyOf<PrActingPayload>(await asking)).userId, octocat.userId);
+  assert.equal((await bodyOf<PrActingPayload>(await asking)).identityKey, keyOf(octocat.userId));
 });

@@ -6,7 +6,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { DefinitionPayload, PrRefPayload } from "@purr/api-types";
+import type { DefinitionPayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -19,6 +19,7 @@ import {
 } from "./keys.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
+import { isPrRepo, repoApiPath } from "../lib/prRef.ts";
 
 export type DefinitionQueryKey =
   | ReturnType<typeof definitionKey>
@@ -35,7 +36,7 @@ const definitionSearchParams = (p: DefinitionParams): URLSearchParams =>
   });
 
 const fetchDefinition = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   p: DefinitionParams,
   signal?: AbortSignal,
@@ -53,7 +54,7 @@ const fetchDefinition = (
 };
 
 export const definitionQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   p: DefinitionParams,
 ): QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey> =>
@@ -75,14 +76,13 @@ export const definitionQuery = (
  * `prStatus` for the commit diff named by `diffOid` (and `parent`).
  */
 export const repoDefinitionQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   p: DefinitionParams,
 ): QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey> =>
   defineQuery<DefinitionPayload, DefinitionQueryKey>({
     class: "snapshot",
     account: "local",
-    queryKey: repoDefinitionKey(owner, repo, p),
+    queryKey: repoDefinitionKey(repoPath, p),
     retry: false,
     staleTime: (query) => (query.state.data?.transient ? 0 : Infinity),
     refetchOnMount: (query) => Boolean(query.state.data?.transient),
@@ -91,10 +91,9 @@ export const repoDefinitionQuery = (
       if (p.diffOid) params.set("diffOid", p.diffOid);
       const parent = repoParentParam(p.parent);
       if (parent) params.set("parent", parent);
-      return api<DefinitionPayload>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/definition?${params.toString()}`,
-        { signal },
-      );
+      return api<DefinitionPayload>(`${repoApiPath(repoPath)}/definition?${params.toString()}`, {
+        signal,
+      });
     },
   });
 
@@ -128,9 +127,8 @@ export const useDefinition = (
     activeCommit === null &&
     pr !== null &&
     snapshotId !== undefined &&
-    (!p?.owner || (p.owner === pr.owner && p.repo === pr.repo));
-  const owner = p?.owner || activeCommit?.owner || "";
-  const repo = p?.repo || activeCommit?.repo || "";
+    (!p?.repoPath || isPrRepo(pr, p?.repoPath));
+  const repoPath = p?.repoPath || activeCommit?.repoPath || "";
 
   const queryOptions = useMemo((): UseQueryOptions<
     DefinitionPayload,
@@ -141,9 +139,9 @@ export const useDefinition = (
     if (p === null) return definitionDisabledQuery();
     const enabled = p.path.length > 0 && p.line >= 1 && p.column >= 0;
     if (prRoute) return { ...definitionQuery(pr, snapshotId, p), enabled };
-    if (owner && repo) return { ...repoDefinitionQuery(owner, repo, p), enabled };
+    if (repoPath) return { ...repoDefinitionQuery(repoPath, p), enabled };
     return definitionDisabledQuery();
-  }, [p, prRoute, pr, snapshotId, owner, repo]);
+  }, [p, prRoute, pr, snapshotId, repoPath]);
 
   return useQuery(queryOptions);
 };

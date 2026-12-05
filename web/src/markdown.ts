@@ -768,7 +768,8 @@ interface MarkdownParserOptions {
   mode: "comment" | "file";
   webUrl?: WebUrlBuilder;
   resolveMention?: (login: string) => string | undefined;
-  repo?: { owner: string; repo: string };
+  /** The repository bare `#123` references name (`owner/name`). */
+  repo?: string;
 }
 
 export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownItInstance => {
@@ -884,7 +885,7 @@ export const markdown = (
   text: string,
   resolveUrl?: (login: string) => string | undefined,
   resolveImageUrl?: (url: string) => string,
-  repo?: { owner: string; repo: string },
+  repo?: string,
   webUrl?: WebUrlBuilder,
 ): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };

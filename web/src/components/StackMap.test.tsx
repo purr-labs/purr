@@ -4,9 +4,10 @@ import type { PrRefPayload, PrStack, PrStackLayer } from "@purr/api-types";
 
 import { StackMap } from "./StackMap.tsx";
 
-const ref: PrRefPayload = { owner: "octo", repo: "purr", number: 128 };
+const ref: PrRefPayload = { locator: "L128", repoPath: "octo/purr", repoName: "purr", number: 128 };
 
 const layer = (overrides: Partial<PrStackLayer> = {}): PrStackLayer => ({
+  locator: `L${overrides.number ?? 100}`,
   number: 100,
   position: 1,
   title: "fix(web): settings modal toggle",
@@ -17,6 +18,7 @@ const layer = (overrides: Partial<PrStackLayer> = {}): PrStackLayer => ({
 });
 
 const stack = (overrides: Partial<PrStack> = {}): PrStack => ({
+  key: "S1",
   number: 131,
   size: 25,
   position: 23,
@@ -118,7 +120,7 @@ describe("StackMap", () => {
         ref={ref}
         stack={stack()}
         asOf={sourceAsOf}
-        openKeys={new Set(["octo/purr#127"])}
+        openKeys={new Set(["L127"])}
         onOpen={onOpen}
       />,
     );
@@ -129,7 +131,7 @@ describe("StackMap", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /fix\(web\): browse polish/ }));
     expect(onOpen).toHaveBeenCalledWith(
-      { owner: "octo", repo: "purr", number: 129 },
+      { locator: "L129", repoPath: "octo/purr", repoName: "purr", number: 129 },
       expect.objectContaining({
         headRefName: "v211/browse-polish",
         baseRefName: "v211/multiline",
@@ -165,7 +167,7 @@ describe("StackMap", () => {
         ref={ref}
         stack={stack()}
         asOf={sourceAsOf}
-        openKeys={new Set(["octo/purr#127"])}
+        openKeys={new Set(["L127"])}
         onOpen={vi.fn()}
       />,
     );

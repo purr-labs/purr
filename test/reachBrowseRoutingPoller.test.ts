@@ -19,6 +19,7 @@ import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { answerRoutingAs, asHubot, hubot, startWith } from "./helpers/multiAccountServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 import type { Session } from "../src/review.ts";
 import type { PullRequest } from "../src/github.ts";
 
@@ -128,7 +129,7 @@ void test("2e: GET /api/prs/browse with filter=all and a single selected identit
   );
 
   const res = await fetch(
-    `${origin}/api/prs/browse?filter=all&scope=repo:octo/smoke&identities=${encodeURIComponent(hubot.userId)}`,
+    `${origin}/api/prs/browse?filter=all&scope=repo:octo/smoke&identities=${encodeURIComponent(builtIdentityKey("github.com", hubot.userId))}`,
   );
   assert.equal(res.status, 200, await res.text());
   await gh.idle();

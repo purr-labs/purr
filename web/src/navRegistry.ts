@@ -1,7 +1,7 @@
 import { queryClient } from "./queryClient.ts";
 // The panes review navigation can ask for the reader's place: each diff pane
 // registers its own synchronous capture (and, for Back/Forward, its restore)
-// under its reader-place memory key, `${prTabKey}|${panelId}`.
+// under its reader-place memory key, `${locator}|${panelId}`.
 
 import type { PrRefPayload } from "@purr/api-types";
 import { parseDraftKey } from "./lib/drafts.ts";
@@ -9,7 +9,7 @@ import type { CapturedContext } from "./lib/panels.ts";
 import { pinPlace, recordJump, restoreAnchor, type Place } from "./lib/visitList.ts";
 import type { NavTx } from "./navTransaction.ts";
 import { diffQuery, sessionQuery } from "./queries.ts";
-import { effectiveContext, prTabKey, useUi, type RestoreIntent } from "./store.ts";
+import { effectiveContext, useUi, type RestoreIntent } from "./store.ts";
 
 export interface PaneApi {
   /** Captures the pane's reader context now, from the DOM, and returns it. */
@@ -35,7 +35,7 @@ export const paneApi = (key: string): PaneApi | undefined => panes.get(key);
 /** The reader-place memory key of a panel in the open PR tab. */
 export const paneKey = (panelId: string): string | null => {
   const { pr } = useUi.getState();
-  return pr ? `${prTabKey(pr)}|${panelId}` : null;
+  return pr ? `${pr.locator}|${panelId}` : null;
 };
 
 /** The active panel's id, `main` when there is no split. */
@@ -159,11 +159,11 @@ export const captureDraftPlace = (draftKey?: string): Place | null => {
 export const pinVisitedPlace = (pr: PrRefPayload | null, place: Place | null): void => {
   if (!place) return;
   useUi.setState((state) => {
-    if (!pr || (state.pr && prTabKey(state.pr) === prTabKey(pr))) {
+    if (!pr || (state.pr && state.pr.locator === pr.locator)) {
       const next = pinPlace(state.visits, place);
       return next === state.visits ? state : { visits: next };
     }
-    const tab = prTabKey(pr);
+    const tab = pr.locator;
     const snapshot = state.stash[tab];
     if (!snapshot) return state;
     const next = pinPlace(snapshot.visits, place);

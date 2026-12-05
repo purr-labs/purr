@@ -14,7 +14,12 @@ import { fixtureRef, makeMarks, makeSession, resetUi } from "../test/fixtures.ts
 import { addPending, resetPendingReview, type PendingReview } from "./pendingReview.ts";
 import { scopeRevs } from "./scope.ts";
 
-const otherRef: PrRefPayload = { owner: "octo", repo: "elsewhere", number: 9 };
+const otherRef: PrRefPayload = {
+  locator: "L9",
+  repoPath: "octo/elsewhere",
+  repoName: "elsewhere",
+  number: 9,
+};
 
 const checkOf = (path: string): PendingReview => {
   const session = makeSession();

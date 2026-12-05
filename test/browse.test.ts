@@ -9,8 +9,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { BrowsePrRow, FinderScope, PrInvolvement } from "@purr/api-types";
-import { formatGitHubAuthor, githubAuthorQualifier } from "@purr/github-refs";
+import type { BrowsePrRow, FinderScope, PrInvolvement, PrStackSummaryRead } from "@purr/api-types";
+import { formatGitHubAuthor, githubAuthorQualifier, type PrRef } from "@purr/github-refs";
+
+/** A browse row as the server reads it, before the wire names it by locator. */
+type RowRead = BrowsePrRow<PrRef, PrStackSummaryRead>;
 
 import { createGitHubBudget } from "../src/githubBudget.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -47,7 +50,7 @@ const makeBrowse = (
 const GLOBAL: FinderScope = { kind: "global" };
 const PURR: FinderScope = { kind: "repo", owner: "faux-org", repo: "demo" };
 
-const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
+const row = (overrides: Partial<RowRead> = {}): RowRead => ({
   owner: "octo",
   repo: "purr",
   number: 1,

@@ -9,7 +9,7 @@ import type {
 } from "@purr/api-types";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { effectiveReviewDecision } from "./browseCourt.ts";
-import { prRefKey } from "./prRef.ts";
+
 import { isFailingCheck, isRunningCheck } from "./checks.ts";
 import { sessionRowState } from "./sessionRow.ts";
 import { usePrRevisions } from "../queries/acting.ts";
@@ -26,7 +26,7 @@ export const useGroupStatusChecks = (
       const record: Record<string, PrChecksPayload> = {};
       for (let i = 0; i < tabs.length; i++) {
         const data = results[i]?.data;
-        if (data) record[prRefKey(tabs[i]!)] = data;
+        if (data) record[tabs[i]!.locator] = data;
       }
       return record;
     },
@@ -49,7 +49,7 @@ export const useGroupStatusChecks = (
   return useMemo(() => {
     const result: Record<string, PrChecksPayload> = {};
     for (const tab of tabs) {
-      const key = prRefKey(tab);
+      const key = tab.locator;
       const value = projectChecks(client, tab, data[key]);
       if (value) result[key] = value;
     }
@@ -66,7 +66,7 @@ export const useGroupStatusSessions = (
       const record: Record<string, SessionPayload> = {};
       for (let i = 0; i < tabs.length; i++) {
         const data = results[i]?.data;
-        if (data) record[prRefKey(tabs[i]!)] = data;
+        if (data) record[tabs[i]!.locator] = data;
       }
       return record;
     },
@@ -129,11 +129,11 @@ export const computeGroupStatusCounts = (
   const mergedItems: GroupStatusItem[] = [];
 
   for (const tab of tabs) {
-    const key = prRefKey(tab);
+    const key = tab.locator;
     const identity = identities[key];
     const act = activity?.[key];
     const branch = identity?.headRefName;
-    const repo = `${tab.owner}/${tab.repo}#${tab.number}`;
+    const repo = `${tab.repoPath}#${tab.number}`;
 
     let isMerged = identity?.state === "MERGED" || act?.prState === "MERGED";
     let isClosed = identity?.state === "CLOSED" || act?.prState === "CLOSED";
@@ -247,8 +247,13 @@ export const computeBrowseGroupStatusCounts = (rows: readonly BrowsePrRow[]): Gr
   const mergedItems: GroupStatusItem[] = [];
 
   for (const pr of rows) {
-    const tab: PrRefPayload = { owner: pr.owner, repo: pr.repo, number: pr.number };
-    const repo = `${pr.owner}/${pr.repo}#${pr.number}`;
+    const tab: PrRefPayload = {
+      locator: pr.locator,
+      repoPath: pr.repoPath,
+      repoName: pr.repoName,
+      number: pr.number,
+    };
+    const repo = `${pr.repoPath}#${pr.number}`;
     const branch = pr.headRefName || undefined;
     const rev = effectiveReviewDecision(pr);
     const reviewDecision: "approved" | "changes_requested" | undefined =

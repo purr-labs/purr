@@ -15,11 +15,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BootPayload, PrRefPayload, UiStatePayload } from "@purr/api-types";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
-const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
+const prA: PrRefPayload = { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const prB: PrRefPayload = {
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  number: 3,
+};
+const prC: PrRefPayload = {
+  locator: "L9",
+  repoPath: "octo/gadgets",
+  repoName: "gadgets",
+  number: 9,
+};
 
-const key = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${repo}#${number}`;
+const key = (ref: PrRefPayload): string => ref.locator;
 
 /**
  * Each `bootApp` case re-imports the whole module graph (`vi.resetModules`) AND
@@ -73,6 +83,8 @@ const bootApp = async (
      * where the whole point is what the strip can paint with no session at
      * all. */
     seedSessions?: boolean;
+    /** The server's reading of the URL's `pr` when no saved tab is that PR. */
+    linkedRef?: PrRefPayload;
   } = {},
 ): Promise<Store> => {
   const store = await bootStore(served, options.hash);
@@ -89,9 +101,15 @@ const bootApp = async (
     historyPolicy: "eager",
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
+  if (options.linkedRef && options.hash) {
+    const { resolvePrKey } = await import("./queries/keys.ts");
+    const { hashPrText } = await import("./queries/resolve.ts");
+    const linked = new URLSearchParams(options.hash.slice(1)).get("pr") ?? "";
+    client.setQueryData(resolvePrKey(hashPrText(linked)), { ref: options.linkedRef });
+  }
   if (options.seedSessions !== false) {
     for (const ref of [prA, prB, prC]) {
-      client.setQueryData(sessionKey(ref), makeSession({ repo: `${ref.owner}/${ref.repo}` }));
+      client.setQueryData(sessionKey(ref), makeSession({ repo: ref.repoPath }));
       client.setQueryData(reviewKey(ref), emptyReview);
     }
   }
@@ -325,17 +343,31 @@ describe("restoring the saved session", () => {
 });
 
 describe("what wins the active tab", () => {
-  it("a #pr= deep link wins, and the saved tabs stay open beside it", async () => {
-    const { useUi, restoredActiveTab } = await bootStore(savedTwoTabs, "#pr=octo/gadgets/9");
-    expect(useUi.getState().pr).toEqual(prC);
-    expect(useUi.getState().tabs).toEqual([prA, prB, prC]);
+  it("a #pr= deep link to no saved tab waits for the server's reading, restoring no active tab", async () => {
+    const { useUi, restoredActiveTab, unresolvedLinkedPr } = await bootStore(
+      savedTwoTabs,
+      "#pr=L9",
+    );
+    expect(unresolvedLinkedPr).toBe("L9");
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().tabs).toEqual([prA, prB]);
     // A deep link is the user's own destination: it settles the route outright,
     // so `purr <pr>`'s pre-opened PR is never consulted (see usePrRoute).
     expect(restoredActiveTab).toBe(false);
   });
 
+  it(
+    "a #pr= deep link wins once read, and the saved tabs stay open beside it",
+    async () => {
+      const { useUi } = await bootApp(savedTwoTabs, { hash: "#pr=L9", linkedRef: prC });
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(useUi.getState().tabs).toEqual([prA, prB, prC]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
   it("a deep link to an ALREADY-saved tab activates it without duplicating the tab", async () => {
-    const { useUi } = await bootStore(savedTwoTabs, "#pr=octo/purr/7");
+    const { useUi } = await bootStore(savedTwoTabs, "#pr=L7");
     expect(useUi.getState().pr).toEqual(prA);
     expect(useUi.getState().tabs).toEqual([prA, prB]);
     // ...and it still lands on that tab's saved place.
@@ -344,7 +376,7 @@ describe("what wins the active tab", () => {
   });
 
   it("a deep link's own commit= scope outranks the tab's saved scope", async () => {
-    const { useUi } = await bootStore(savedTwoTabs, "#pr=octo/purr/7&commit=head");
+    const { useUi } = await bootStore(savedTwoTabs, "#pr=L7&commit=head");
     expect(useUi.getState().scope).toBe("head");
   });
 
@@ -534,10 +566,10 @@ describe("what wins the active tab", () => {
     // Once the CLI's PR wins, its session (and only its) is fetched.
     await waitFor(() => expect(store.useUi.getState().pr).toEqual(prC));
     await waitFor(() =>
-      expect(requested.some((path) => path.includes("/api/pr/octo/gadgets/9/session"))).toBe(true),
+      expect(requested.some((path) => path.includes("/api/pr/L9/session"))).toBe(true),
     );
     expect(
-      requested.some((path) => path.includes("/api/pr/octo/widgets/3/session")),
+      requested.some((path) => path.includes("/api/pr/L3/session")),
       "the provisional tab's session must never have been requested",
     ).toBe(false);
   });
@@ -734,28 +766,28 @@ describe("boot restore prunes scope memory against the loaded session", () => {
 // conversation", and the head scope is what that means now.
 describe("a legacy conversation-scope link at boot", () => {
   const savedOnACommit = {
-    global: { tabs: [prA], activeTab: key(prA) },
+    session: { tabs: [prA], activeTab: key(prA) },
     prs: { [key(prA)]: { scope: "c1oid", path: "src/widget.ts", dir: null } },
   };
 
   it("outranks the saved scope, landing on head", async () => {
-    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7&commit=overview");
+    const { useUi } = await bootStore(savedOnACommit, "#pr=L7&commit=overview");
     expect(useUi.getState().scope).toBe("head");
   });
 
   it("still lets an ordinary link's own commit= win", async () => {
-    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7&commit=c2oid");
+    const { useUi } = await bootStore(savedOnACommit, "#pr=L7&commit=c2oid");
     expect(useUi.getState().scope).toBe("c2oid");
   });
 
   it("leaves the saved scope alone when the link names no scope at all", async () => {
-    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7");
+    const { useUi } = await bootStore(savedOnACommit, "#pr=L7");
     expect(useUi.getState().scope).toBe("c1oid");
   });
 
   it("opens the pane as well, once the app is mounted", async () => {
     const { useUi } = await bootApp(savedOnACommit, {
-      hash: "#pr=octo/purr/7&commit=overview",
+      hash: "#pr=L7&commit=overview",
       initialPr: null,
     });
     await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));

@@ -1,18 +1,18 @@
 import { prApiPath } from "@purr/api-types";
 import type { DefaultError } from "@tanstack/react-query";
-import type { PatchPayload, PrRefPayload } from "@purr/api-types";
+import type { PatchPayload, PrLocated } from "@purr/api-types";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { patchKey } from "./keys.ts";
 import { snapshotApi } from "./snapshot.ts";
 
-export const patchUrl = (pr: PrRefPayload, scope: string, path: string): string => {
+export const patchUrl = (pr: PrLocated, scope: string, path: string): string => {
   const params = new URLSearchParams({ path });
   if (scope !== "head") params.set("commit", scope);
   return `${prApiPath(pr)}/patch?${params}`;
 };
 
 export const patchQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   scope: string,
   path: string,

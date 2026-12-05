@@ -264,7 +264,12 @@ describe("per-PR isolation of the box's own gesture (round-2 finding 1)", () => 
    * Renders `ConversationPane` rather than `MergeBox` directly, because the `key`
    * that fixes it lives at that boundary — testing `MergeBox` alone cannot see it.
    */
-  const otherRef: PrRefPayload = { owner: "octo", repo: "purr", number: 3 };
+  const otherRef: PrRefPayload = {
+    locator: "L3",
+    repoPath: "octo/purr",
+    repoName: "purr",
+    number: 3,
+  };
 
   const seedBoth = (client: QueryClient): void => {
     for (const [ref, head] of [

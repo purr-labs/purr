@@ -5,66 +5,81 @@
 import { describe, expect, it } from "vitest";
 import type { PrIdentity, PrRefPayload } from "@purr/api-types";
 
-import { groupTabs, stackGroupKey, stackMembers } from "./tabGroups.ts";
+import { groupTabs, stackMembers } from "./tabGroups.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 105 };
-const prB: PrRefPayload = { owner: "octo", repo: "purr", number: 128 };
-const prC: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
-const prD: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+const prA: PrRefPayload = { locator: "L105", repoPath: "octo/purr", repoName: "purr", number: 105 };
+const prB: PrRefPayload = { locator: "L128", repoPath: "octo/purr", repoName: "purr", number: 128 };
+const prC: PrRefPayload = { locator: "L129", repoPath: "octo/purr", repoName: "purr", number: 129 };
+const prD: PrRefPayload = {
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  number: 3,
+};
 
 const stackIdentity = (position: number, overrides: Partial<PrIdentity> = {}): PrIdentity => ({
   title: `layer ${position}`,
   asOf: "2026-09-15T00:00:00Z",
-  stack: { number: 131, size: 25, position, baseRefName: "main", layers: [] },
+  stack: { key: "S1", number: 131, size: 25, position, baseRefName: "main", layers: [] },
   ...overrides,
 });
 
 const soloIdentity: PrIdentity = { title: "solo", asOf: "2026-09-15T00:00:00Z", stack: null };
 
-describe("stackGroupKey", () => {
-  it("is owner/repo/stack:N, lowercased", () => {
-    expect(stackGroupKey({ owner: "Octo", repo: "Purr", number: 1 }, 131)).toBe(
-      "octo/purr/stack:131",
-    );
+describe("stack group keys", () => {
+  it("are the server-named stack key, used as is", () => {
+    const identities: Record<string, PrIdentity> = {
+      L105: stackIdentity(1, {
+        stack: {
+          key: "S-opaque",
+          number: 1,
+          size: 2,
+          position: 1,
+          baseRefName: "main",
+          layers: [],
+        },
+      }),
+    };
+    expect(groupTabs([prA], identities)[0]?.key).toBe("S-opaque");
   });
 });
 
 describe("groupTabs", () => {
-  it("groups tabs sharing (owner, repo, stack.number), singleton groups otherwise", () => {
+  it("groups tabs sharing a stack key, singleton groups otherwise", () => {
     const identities: Record<string, PrIdentity> = {
-      "octo/purr#105": stackIdentity(1),
-      "octo/purr#128": stackIdentity(23),
-      "octo/purr#129": stackIdentity(24),
+      L105: stackIdentity(1),
+      L128: stackIdentity(23),
+      L129: stackIdentity(24),
     };
     const groups = groupTabs([prA, prB, prC, prD], identities);
     expect(groups).toHaveLength(2);
     expect(groups[0]).toMatchObject({
-      key: "octo/purr/stack:131",
+      key: "S1",
       stack: { number: 131, size: 25, baseRefName: "main" },
     });
     expect(groups[0]?.tabs).toEqual([prA, prB, prC]);
-    expect(groups[1]).toMatchObject({ key: "octo/widgets#3" });
+    expect(groups[1]).toMatchObject({ key: "L3" });
     expect(groups[1]?.tabs).toEqual([prD]);
   });
 
   it("orders groups by anchor (first tabs[] index of any member), sorts members by position", () => {
     const identities: Record<string, PrIdentity> = {
-      "octo/purr#105": stackIdentity(1),
-      "octo/purr#128": stackIdentity(23),
+      L105: stackIdentity(1),
+      L128: stackIdentity(23),
     };
     // prD (a singleton) opens BEFORE the stack's first member.
     const groups = groupTabs([prD, prB, prA], identities);
-    expect(groups.map((g) => g.key)).toEqual(["octo/widgets#3", "octo/purr/stack:131"]);
+    expect(groups.map((g) => g.key)).toEqual(["L3", "S1"]);
     // Within the group, position order wins over tabs[] order (prB is #23, prA is #1).
     expect(groups[1]?.tabs).toEqual([prA, prB]);
   });
 
   it("a stack group with one open member still renders as a group", () => {
-    const identities: Record<string, PrIdentity> = { "octo/purr#105": stackIdentity(1) };
+    const identities: Record<string, PrIdentity> = { L105: stackIdentity(1) };
     const groups = groupTabs([prA], identities);
     expect(groups).toEqual([
       {
-        key: "octo/purr/stack:131",
+        key: "S1",
         kind: "stack",
         stack: { number: 131, size: 25, baseRefName: "main" },
         tabs: [prA],
@@ -73,19 +88,17 @@ describe("groupTabs", () => {
   });
 
   it("no identity and stack: null both fall through to a singleton", () => {
-    expect(groupTabs([prA], {})).toEqual([
-      { key: "octo/purr#105", kind: "singleton", tabs: [prA] },
-    ]);
-    expect(groupTabs([prA], { "octo/purr#105": soloIdentity })).toEqual([
-      { key: "octo/purr#105", kind: "singleton", tabs: [prA] },
+    expect(groupTabs([prA], {})).toEqual([{ key: "L105", kind: "singleton", tabs: [prA] }]);
+    expect(groupTabs([prA], { L105: soloIdentity })).toEqual([
+      { key: "L105", kind: "singleton", tabs: [prA] },
     ]);
   });
 
   it("custom groups take precedence over stack groups and singletons", () => {
     const identities: Record<string, PrIdentity> = {
-      "octo/purr#105": stackIdentity(1),
-      "octo/purr#128": stackIdentity(23),
-      "octo/purr#129": stackIdentity(24),
+      L105: stackIdentity(1),
+      L128: stackIdentity(23),
+      L129: stackIdentity(24),
     };
     // Put prB in custom group G1
     const tabGroups = [
@@ -93,7 +106,7 @@ describe("groupTabs", () => {
         id: "custom-g1",
         name: "My Custom Group",
         color: "teal" as const,
-        keys: ["octo/purr#128"],
+        keys: ["L128"],
       },
     ];
     const groups = groupTabs([prA, prB, prC, prD], identities, tabGroups);
@@ -101,7 +114,7 @@ describe("groupTabs", () => {
 
     // Group 0: Stack group with prA and prC (prB was claimed by custom group)
     expect(groups[0]).toMatchObject({
-      key: "octo/purr/stack:131",
+      key: "S1",
       kind: "stack",
       tabs: [prA, prC],
     });
@@ -118,7 +131,7 @@ describe("groupTabs", () => {
 
     // Group 2: Singleton prD
     expect(groups[2]).toMatchObject({
-      key: "octo/widgets#3",
+      key: "L3",
       kind: "singleton",
       tabs: [prD],
     });
@@ -130,7 +143,7 @@ describe("groupTabs", () => {
       {
         id: "custom-1",
         name: "Group 1",
-        keys: ["octo/widgets#3", "octo/purr#105"], // listed in arbitrary order
+        keys: ["L3", "L105"], // listed in arbitrary order
       },
     ];
     // In tabs[], prA (purr#105) comes before prD (widgets#3)
@@ -146,10 +159,10 @@ describe("groupTabs", () => {
 describe("stackMembers", () => {
   it("returns a group's tabs in display order, or [] for an unknown key", () => {
     const identities: Record<string, PrIdentity> = {
-      "octo/purr#105": stackIdentity(1),
-      "octo/purr#128": stackIdentity(23),
+      L105: stackIdentity(1),
+      L128: stackIdentity(23),
     };
-    expect(stackMembers([prB, prA, prD], identities, "octo/purr/stack:131")).toEqual([prA, prB]);
-    expect(stackMembers([prA], identities, "no/such/stack:1")).toEqual([]);
+    expect(stackMembers([prB, prA, prD], identities, "S1")).toEqual([prA, prB]);
+    expect(stackMembers([prA], identities, "S-none")).toEqual([]);
   });
 });

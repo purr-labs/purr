@@ -294,8 +294,9 @@ void test("searchPrs maps every field the two surfaces need from one response", 
       labels: [{ name: "ui", color: "ff0000" }],
       reviewRequests: [
         { login: "reviewer", asCodeOwner: true },
-        // A team request has no login — courtOf can't attribute it to a viewer.
-        { team: "core", asCodeOwner: false },
+        // A team request has no login — courtOf can't attribute it to a viewer. It is qualified
+        // by the repo's owner, the org the team belongs to.
+        { team: "faux-org/core", asCodeOwner: false },
       ],
       latestReviews: [
         { author: "someone", state: "APPROVED", submittedAt: "2026-08-29T00:00:00Z" },

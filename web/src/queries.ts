@@ -11,6 +11,7 @@ import type {
   CommitChecksPayload,
   DiffFile,
   DiffResponse,
+  PrLocated,
   PrRefPayload,
   RangeViewPayload,
   SessionPayload,
@@ -27,7 +28,7 @@ import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { MentionParticipantsContext } from "./queries/participants.ts";
 import { DiffSurfaceContext } from "./lib/diffSurface.ts";
-import { prRefKey } from "./lib/prRef.ts";
+
 import type { SessionWithRanges } from "./lib/scope.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
 import { closeTabFullPrefetch } from "./lib/fullPrefetch.ts";
@@ -325,7 +326,7 @@ export * from "./queries/recentPrs.ts";
 export * from "./queries/prSearch.ts";
 export * from "./queries/browsePrs.ts";
 
-export const fetchCommitChecks = (ref: PrRefPayload): Promise<CommitChecksPayload> =>
+export const fetchCommitChecks = (ref: PrLocated): Promise<CommitChecksPayload> =>
   api<CommitChecksPayload>(`${prApiPath(ref)}/commit-checks`);
 
 /** One side's blob, as the diff names it, and where the server finds it. */
@@ -381,13 +382,7 @@ const useRoutedPr = (): PrRefPayload | null =>
  * a guessed repository. Returning `undefined` (not a placeholder) is what makes
  * that fallback reachable — see `lib/githubPipeline.ts`.
  */
-export const useCommentRepo = (): { owner: string; repo: string } | undefined => {
-  const pr = useRoutedPr();
-  return useMemo(
-    () => (pr ? { owner: pr.owner, repo: pr.repo } : undefined),
-    [pr?.owner, pr?.repo],
-  );
-};
+export const useCommentRepo = (): string | undefined => useRoutedPr()?.repoPath;
 
 export const useCommentLinkContext = (): CommentLinkContext => {
   const repo = useCommentRepo();
@@ -428,7 +423,7 @@ export { fetchRangeView, rangeViewQuery, rangeViewFailed, useRangeViewFailed };
 /** Every view of `ref` the cache holds data for, by scope string. */
 export const cachedRangeViews = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   session?: SessionPayload,
 ): Record<string, RangeViewPayload> => {
   const sess = session ?? client.getQueryData(sessionQuery(ref).queryKey);
@@ -490,7 +485,7 @@ export const sessionQueryOptions = sessionQuery;
 /** `ref`'s session as readers see it, from the cache: the stored payload, its cached views, and its pending review writes. */
 export const cachedSession = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
 ): SessionWithRanges | undefined => {
   const session = client.getQueryData(sessionQuery(ref).queryKey);
   if (!session) return undefined;
@@ -504,7 +499,7 @@ export const cachedSession = (
 /** `ref`'s session as the server has it: the stored payload and its cached views, without pending review writes. */
 export const serverCachedSession = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
 ): SessionWithRanges | undefined => {
   const session = client.getQueryData(sessionQuery(ref).queryKey);
   if (!session) return undefined;
@@ -830,7 +825,7 @@ export const useOpenTabCourtVerdicts = (
       const review = reviews[index]?.data;
       if (!session || !review) return;
       verdicts.set(
-        prRefKey(ref),
+        ref.locator,
         deriveCourt({
           review: session.pr.review,
           prState: session.pr.state,

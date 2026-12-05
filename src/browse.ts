@@ -22,14 +22,15 @@
 
 import {
   BROWSE_BUDGET_FLOOR,
-  isPrInvolvement,
-  isRemoteSearchable,
   type BrowsePrRow,
   type FinderScope,
+  isPrInvolvement,
+  isRemoteSearchable,
   type PrInvolvement,
+  type PrStackSummaryRead,
   type RemoteSearchState,
 } from "@purr/api-types";
-import { githubAuthorQualifier, normalizeGitHubLogins } from "@purr/github-refs";
+import { githubAuthorQualifier, normalizeGitHubLogins, type PrRef } from "@purr/github-refs";
 
 import type { Account } from "./account/account.ts";
 import type { GitHubBudget } from "./githubBudget.ts";
@@ -94,7 +95,7 @@ export interface PrBrowseRequest {
 }
 
 export interface PrBrowseOutcome {
-  rows: BrowsePrRow[];
+  rows: BrowsePrRow<PrRef, PrStackSummaryRead>[];
   total: number;
   cursor?: string;
   remote: RemoteSearchState;
@@ -121,7 +122,7 @@ export interface PrBrowseRemoteRequest {
 }
 
 export interface PrBrowseRemoteOutcome {
-  rows: BrowsePrRow[];
+  rows: BrowsePrRow<PrRef, PrStackSummaryRead>[];
   total: number;
   cursor?: string;
 }

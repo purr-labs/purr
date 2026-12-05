@@ -2,13 +2,14 @@ import { configure } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type {
-  AuthPayload,
-  BootPayload,
-  NotesPayload,
-  MergeBoxPayload,
-  PrRefPayload,
-  ReviewPayload,
+import {
+  prApiPath,
+  type AuthPayload,
+  type BootPayload,
+  type NotesPayload,
+  type MergeBoxPayload,
+  type PrRefPayload,
+  type ReviewPayload,
 } from "@purr/api-types";
 
 import { openInSplit, openPr } from "./actions.ts";
@@ -24,10 +25,13 @@ import {
   onlineConnectivity,
   resetUi,
   seedRangeView,
+  testRef,
   unchangedStatus,
 } from "./test/fixtures.tsx";
 import { resetDismissStackForTests } from "./lib/dismissStack.ts";
 import { parseHash } from "./lib/hash.ts";
+import { resolvePrKey } from "./queries/keys.ts";
+import { hashPrText } from "./queries/resolve.ts";
 import { resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
 import {
   authKey,
@@ -46,7 +50,7 @@ import { closeTab, setActivePanel, useUi } from "./store.ts";
 import { App, SessionLoadingView } from "./App.tsx";
 
 /** A second PR (with its own seeded session) for multi-tab scenarios. */
-const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
 /**
  * The landing/dashboard's own probe, replacing the old static "No pull
@@ -179,8 +183,16 @@ describe("non-blocking open", () => {
   beforeEach(() => resetUi({ pr: null, booted: false }));
 
   it("keeps the UI responsive while a session build hangs", async () => {
-    // Every unseeded fetch hangs forever — a cold auto-clone in progress.
-    const fetchMock = vi.fn(() => new Promise(() => {}));
+    // The server reads the pasted text at once; every other unseeded fetch hangs
+    // forever — a cold auto-clone in progress.
+    const slow = testRef(1, { repoPath: "slow/repo", locator: "slow-1" });
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const path = input instanceof Request ? input.url : input.toString();
+      if (path === "/api/pr/open" || path === "/api/prs/resolve") {
+        return Promise.resolve(new Response(JSON.stringify({ ref: slow })));
+      }
+      return new Promise<Response>(() => {});
+    });
     vi.stubGlobal("fetch", fetchMock);
     try {
       // Signed in on github.com: a pasted URL on that origin is a PR reference.
@@ -197,13 +209,13 @@ describe("non-blocking open", () => {
       // The selector is gone and the tab exists at once, in a loading state.
       await waitFor(() => expect(screen.getByText(/Opening slow\/repo#1/)).toBeDefined());
       expect(screen.queryByRole("combobox")).toBeNull();
-      expect(useUi.getState().tabs).toEqual([{ owner: "slow", repo: "repo", number: 1 }]);
+      expect(useUi.getState().tabs).toEqual([slow]);
       expect(fetchMock).toHaveBeenCalled(); // its session GET is hanging right now
       // Everything else stays interactive: another tab opens and switches.
       act(() => openPr(fixtureRef));
       await waitFor(() => expect(prTitle()).toBeDefined());
       // And switching back to the still-building tab shows its loading state.
-      act(() => openPr({ owner: "slow", repo: "repo", number: 1 }));
+      act(() => openPr(slow));
       await waitFor(() => expect(screen.getByText(/Opening slow\/repo#1/)).toBeDefined());
       // Both tabs live in the strip throughout.
       expect(useUi.getState().tabs).toHaveLength(2);
@@ -220,7 +232,7 @@ describe("non-blocking open", () => {
  */
 const renderLoading = (
   historyPolicy: BootPayload["historyPolicy"] = "eager",
-  pr = { owner: "slow", repo: "repo", number: 1 },
+  pr = testRef(1, { repoPath: "slow/repo", locator: "slow-1" }),
 ): ReturnType<typeof render> => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -331,7 +343,7 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
     } satisfies BootPayload);
     const { rerender } = render(
       <QueryClientProvider client={client}>
-        <SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 1 }} />
+        <SessionLoadingView pr={testRef(1, { repoPath: "slow/repo", locator: "slow-1" })} />
       </QueryClientProvider>,
     );
     act(() => {
@@ -341,7 +353,7 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
 
     rerender(
       <QueryClientProvider client={client}>
-        <SessionLoadingView pr={{ owner: "slow", repo: "repo", number: 2 }} />
+        <SessionLoadingView pr={testRef(2, { repoPath: "slow/repo", locator: "slow-2" })} />
       </QueryClientProvider>,
     );
     expect(screen.getByText(/First open of a repo may clone/)).toBeDefined();
@@ -850,7 +862,9 @@ describe("hash navigation", () => {
     renderApp({ initialPr: null });
     await waitFor(() => expect(onLanding()).toBeDefined());
 
-    changeHash("#pr=octo/purr/7");
+    // A link to no open tab: the server reads it as the PR it names.
+    queryClient.setQueryData(resolvePrKey(hashPrText("L1")), { ref: fixtureRef });
+    changeHash("#pr=L1");
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     expect(prTitle()).toBeDefined();
 
@@ -864,29 +878,29 @@ describe("hash navigation", () => {
   // be ignored until something rewrites the hash back to the old file.
   it("follows a hash change to another file of the same PR, and to its folder", async () => {
     localStorage.clear();
-    history.replaceState(null, "", "#pr=octo/purr/7&file=src%2Fwidget.ts");
+    history.replaceState(null, "", "#pr=L1&file=src%2Fwidget.ts");
     resetUi({ pr: fixtureRef, booted: false });
     renderApp({ initialPr: null });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     expect(useUi.getState().path).toBe("src/widget.ts");
 
-    changeHash("#pr=octo/purr/7&file=README.md");
+    changeHash("#pr=L1&file=README.md");
     await waitFor(() => expect(useUi.getState().path).toBe("README.md"));
     expect(parseHash(location.hash).file).toBe("README.md");
 
-    changeHash("#pr=octo/purr/7&file=src%2Fwidget.ts&dir=src");
+    changeHash("#pr=L1&file=src%2Fwidget.ts&dir=src");
     await waitFor(() => expect(useUi.getState().dir).toBe("src"));
     expect(useUi.getState().path).toBe("src/widget.ts");
 
     // A file the PR does not have is not a place to go: the pane stays.
-    changeHash("#pr=octo/purr/7&file=nope.ts");
+    changeHash("#pr=L1&file=nope.ts");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(useUi.getState().path).toBe("src/widget.ts");
   });
 
   it("follows a hash change to another file of a loaded range", async () => {
     localStorage.clear();
-    history.replaceState(null, "", "#pr=octo/purr/7&file=src%2Fwidget.ts");
+    history.replaceState(null, "", "#pr=L1&file=src%2Fwidget.ts");
     resetUi({ pr: fixtureRef, booted: false });
     renderApp({ initialPr: null });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
@@ -897,9 +911,9 @@ describe("hash navigation", () => {
       range,
       makeRangeView({ files: [makeFile("src/x.ts"), makeFile("src/y.ts")] }),
     );
-    changeHash(`#pr=octo/purr/7&file=src%2Fx.ts&commit=${range}`);
+    changeHash(`#pr=L1&file=src%2Fx.ts&commit=${range}`);
     await waitFor(() => expect(useUi.getState().scope).toBe(range));
-    changeHash(`#pr=octo/purr/7&file=src%2Fy.ts&commit=${range}`);
+    changeHash(`#pr=L1&file=src%2Fy.ts&commit=${range}`);
     await waitFor(() => expect(useUi.getState().path).toBe("src/y.ts"));
   });
 
@@ -920,19 +934,19 @@ describe("hash navigation", () => {
 
     // A second PR tab: the hash follows the active tab and its own file pick.
     act(() => openPr(otherRef));
-    await waitFor(() => expect(parseHash(location.hash).pr).toEqual(otherRef));
+    await waitFor(() => expect(parseHash(location.hash).pr).toBe(otherRef.locator));
     await waitFor(() => expect(parseHash(location.hash).file).toBe("src/widget.ts"));
 
     // Back to the first tab: its file selection was preserved.
     act(() => openPr(fixtureRef));
-    await waitFor(() => expect(parseHash(location.hash).pr).toEqual(fixtureRef));
+    await waitFor(() => expect(parseHash(location.hash).pr).toBe(fixtureRef.locator));
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().panels.panels).toHaveLength(2);
   });
 
   it("boots a dir= deep link into folder view, with file= as the active section", async () => {
     localStorage.clear();
-    history.replaceState(null, "", "#pr=octo/purr/7&file=src%2Fwidget.ts&dir=src");
+    history.replaceState(null, "", "#pr=L1&file=src%2Fwidget.ts&dir=src");
     resetUi({ pr: fixtureRef, booted: false });
     renderApp({ initialPr: null });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
@@ -944,7 +958,7 @@ describe("hash navigation", () => {
 
   it("boots an old file=-only link into single-file view (dir precedence)", async () => {
     localStorage.clear();
-    history.replaceState(null, "", "#pr=octo/purr/7&file=README.md");
+    history.replaceState(null, "", "#pr=L1&file=README.md");
     resetUi({ pr: fixtureRef, booted: false });
     renderApp({ initialPr: null });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
@@ -954,7 +968,7 @@ describe("hash navigation", () => {
 
   it("ignores a dir= naming a folder with no visible files, falling back to single-file boot", async () => {
     localStorage.clear();
-    history.replaceState(null, "", "#pr=octo/purr/7&dir=nonexistent");
+    history.replaceState(null, "", "#pr=L1&dir=nonexistent");
     resetUi({ pr: fixtureRef, booted: false });
     renderApp({ initialPr: null });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
@@ -980,7 +994,7 @@ describe("hash navigation", () => {
       ),
     );
     try {
-      resetUi({ pr: { owner: "bad", repo: "repo", number: 1 }, booted: false });
+      resetUi({ pr: testRef(1, { repoPath: "bad/repo", locator: "bad-1" }), booted: false });
       renderApp({ initialPr: null });
       await waitFor(() => expect(useUi.getState().pr).toBeNull());
       expect(screen.getByText(/Could not open bad\/repo#1/).textContent).toContain(
@@ -1289,7 +1303,7 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
       renderAppNoSessions();
       const sessionReads = (): number =>
         fetchMock.mock.calls.filter((call: unknown[]) =>
-          String(call[0]).endsWith("/octo/widgets/3/session"),
+          String(call[0]).endsWith(`${prApiPath(otherRef)}/session`),
         ).length;
       await waitFor(() => expect(sessionReads()).toBeGreaterThan(1), { timeout: 3000 });
       expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);

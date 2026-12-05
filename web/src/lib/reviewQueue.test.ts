@@ -27,7 +27,7 @@ import {
 } from "./reviewQueue.ts";
 
 describe("reviewQueue", () => {
-  const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+  const pr: PrRefPayload = { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 };
 
   const fakeIntent = {
     scope: "head",

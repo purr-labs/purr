@@ -6,7 +6,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { HistoryPayload, PrRefPayload } from "@purr/api-types";
+import type { HistoryPayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { useUi } from "../store.ts";
@@ -15,9 +15,10 @@ import { historyDisabledKey, historyKey, repoHistoryKey } from "./keys.ts";
 import { useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 import { useArmClonePoll } from "./lineHistory.ts";
+import { isPrRepo, repoApiPath } from "../lib/prRef.ts";
 
 export const historyQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   path: string,
   rev: string,
@@ -36,8 +37,7 @@ export const historyQuery = (
   });
 
 export const repoHistoryQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   path: string,
   rev: string,
 ): QueryDef<HistoryPayload, DefaultError, ReturnType<typeof repoHistoryKey>> =>
@@ -45,12 +45,10 @@ export const repoHistoryQuery = (
     class: "snapshot",
     account: "local",
     historyDependent: true,
-    queryKey: repoHistoryKey(owner, repo, path, rev),
+    queryKey: repoHistoryKey(repoPath, path, rev),
     queryFn: () => {
       const params = new URLSearchParams({ path, rev });
-      return api<HistoryPayload>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/history?${params}`,
-      );
+      return api<HistoryPayload>(`${repoApiPath(repoPath)}/history?${params}`);
     },
   });
 
@@ -73,11 +71,7 @@ export const useHistory = (
   const pr = useUi((state) => state.pr);
   const snapshotId = useSnapshotId(pr, { enabled: false });
   const hasCommitIdentity =
-    commitTarget !== null &&
-    commitTarget.owner !== "" &&
-    commitTarget.repo !== "" &&
-    path !== null &&
-    rev !== null;
+    commitTarget !== null && commitTarget.repoPath !== "" && path !== null && rev !== null;
   const hasPrIdentity =
     commitTarget === null &&
     pr !== null &&
@@ -85,13 +79,12 @@ export const useHistory = (
     rev !== null &&
     snapshotId !== undefined;
 
-  const commitOwner = commitTarget?.owner ?? "";
-  const commitRepo = commitTarget?.repo ?? "";
+  const commitRepoPath = commitTarget?.repoPath ?? "";
 
   const options = useMemo(() => {
     if (hasCommitIdentity && path !== null && rev !== null) {
       return {
-        ...repoHistoryQuery(commitOwner, commitRepo, path, rev),
+        ...repoHistoryQuery(commitRepoPath, path, rev),
         enabled: enabled && hasCommitIdentity,
       };
     }
@@ -102,17 +95,7 @@ export const useHistory = (
       };
     }
     return historyDisabledQueryOptions;
-  }, [
-    hasCommitIdentity,
-    commitOwner,
-    commitRepo,
-    hasPrIdentity,
-    pr,
-    snapshotId,
-    path,
-    rev,
-    enabled,
-  ]);
+  }, [hasCommitIdentity, commitRepoPath, hasPrIdentity, pr, snapshotId, path, rev, enabled]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const query = useQuery(options as UseQueryOptions<HistoryPayload>);
   useArmClonePoll(query.data?.history === "shallow", query.dataUpdatedAt);
@@ -124,27 +107,26 @@ export const useHistory = (
  * unchanged files and arbitrary historical revisions (e.g. `BlobPane`).
  */
 export const useRepoHistory = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   path: string | null,
   rev: string | null,
   enabled: boolean = true,
 ): UseQueryResult<HistoryPayload> => {
   const pr = useUi((state) => state.pr);
   const activeCommit = useUi((state) => state.activeCommit);
-  const hasInputs = Boolean(owner && repo && path && rev);
+  const hasInputs = Boolean(repoPath && path && rev);
   const options = useMemo(() => {
     if (hasInputs && path !== null && rev !== null) {
       return {
-        ...repoHistoryQuery(owner, repo, path, rev),
+        ...repoHistoryQuery(repoPath, path, rev),
         enabled: enabled && hasInputs,
       };
     }
     return historyDisabledQueryOptions;
-  }, [hasInputs, owner, repo, path, rev, enabled]);
+  }, [hasInputs, repoPath, path, rev, enabled]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const query = useQuery(options as UseQueryOptions<HistoryPayload>);
-  const samePrRepo = activeCommit === null && pr !== null && pr.owner === owner && pr.repo === repo;
+  const samePrRepo = activeCommit === null && isPrRepo(pr, repoPath);
   useArmClonePoll(samePrRepo && query.data?.history === "shallow", query.dataUpdatedAt);
   return query;
 };

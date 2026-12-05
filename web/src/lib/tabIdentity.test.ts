@@ -35,8 +35,9 @@ const emptyActivity: PrActivityPayload = {
 };
 
 const browseRow = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
-  owner: "octo",
-  repo: "widgets",
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
   number: 3,
   title: "Rework the gadget rail",
   branch: "feat/gadgets",
@@ -168,8 +169,9 @@ describe("identityFromBrowseRow", () => {
 describe("identityFromSearchHit", () => {
   it("maps what a hit knows, and is undefined without a title", () => {
     const hit: SearchResultPr = {
-      owner: "octo",
-      repo: "purr",
+      locator: "L7",
+      repoPath: "octo/purr",
+      repoName: "purr",
       number: 7,
       title: "Add widgets",
       branch: "feat/widgets",
@@ -187,7 +189,10 @@ describe("identityFromSearchHit", () => {
       asOf: new Date(NOW).toISOString(),
     });
     expect(
-      identityFromSearchHit({ owner: "octo", repo: "purr", number: 7, source: "open" }, NOW),
+      identityFromSearchHit(
+        { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7, source: "open" },
+        NOW,
+      ),
     ).toBeUndefined();
   });
 });
@@ -294,12 +299,14 @@ describe("asPrIdentity", () => {
 });
 
 const stack: PrStack = {
+  key: "S1",
   number: 131,
   size: 25,
   position: 23,
   baseRefName: "main",
   layers: [
     {
+      locator: "L128",
       number: 128,
       position: 23,
       title: "fix(web): open multiline comments",

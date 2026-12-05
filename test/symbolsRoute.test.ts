@@ -13,6 +13,12 @@ import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { startServer } from "../src/server.ts";
 import { HighlightService, OutlineUnavailableError } from "../src/highlightService.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -193,7 +199,7 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/symsmoke/1`;
+  const pr = `${base}${prRoute("octo", "symsmoke", 1)}`;
 
   gh.respond(prJson(headOid));
   const opened = await fetch(`${pr}/session`);
@@ -477,7 +483,7 @@ void test("GET .../symbols computes formattingOnlyRuns per change block for the 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/fmtsmoke/1`;
+  const pr = `${base}${prRoute("octo", "fmtsmoke", 1)}`;
 
   gh.respond(
     rawPrResponse({

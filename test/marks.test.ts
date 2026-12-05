@@ -39,6 +39,8 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { commitFile, initRepo, postJson, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { testLedger, withLedger } from "./helpers/ledger.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 /* ------------------------------------------------------------- state / isolation */
 
@@ -1400,7 +1402,7 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/renamesmoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "renamesmoke", number: 1 }) })}`;
 
   gh.respondWhen(
     "viewer { id login }",

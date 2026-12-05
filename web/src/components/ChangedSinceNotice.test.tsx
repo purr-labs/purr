@@ -22,7 +22,7 @@ import {
   sessionKey,
   SNIPPET_CONTEXT,
 } from "../queries.ts";
-import { openSinceNotice, prTabKey, useUi } from "../store.ts";
+import { openSinceNotice, useUi } from "../store.ts";
 import {
   fixtureRef,
   makeFile,
@@ -389,7 +389,7 @@ describe("ChangedSinceNotice", () => {
 
     await waitFor(() => expect(useUi.getState().sinceNotice).toBeNull());
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(prTabKey(fixtureRef)).not.toBe("other");
+    expect(fixtureRef.locator).not.toBe("other");
   });
 
   it("a long hunk shows 80 lines and says how many more Open shows", async () => {

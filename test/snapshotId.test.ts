@@ -6,6 +6,7 @@ import { startPrServer, initRepo, commitFile, postJson, boundOf } from "./helper
 import { setGitLauncherForTests } from "../src/git.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import { testLedger } from "./helpers/ledger.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import type { Session } from "../src/review.ts";
 import type { ReviewState } from "../src/state.ts";
@@ -540,9 +541,10 @@ void test("Refresh emits snapshot-changed", async (t) => {
   const event = await waitForEvent(sse.events, "snapshot-changed");
   assert.ok(event, "received snapshot-changed event");
   assert.ok(isRecord(event.data));
-  assert.equal(event.data.owner, "octo");
-  assert.equal(event.data.repo, "smoke");
-  assert.equal(event.data.number, 1);
+  assert.equal(
+    event.data.locator,
+    builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }),
+  );
   assert.ok(
     typeof event.data.snapshotId === "string" && event.data.snapshotId.length > 0,
     "event carries snapshotId",

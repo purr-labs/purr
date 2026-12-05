@@ -8,12 +8,7 @@ import {
   type DefaultError,
   type UseQueryOptions,
 } from "@tanstack/react-query";
-import type {
-  PrRefPayload,
-  RangeViewPayload,
-  SessionPayload,
-  WhitespaceMode,
-} from "@purr/api-types";
+import type { PrLocated, RangeViewPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
 import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { fetchedScopeQuery } from "../lib/scope.ts";
 import { SupersededAnswer, adopts } from "../lib/adoption.ts";
@@ -34,13 +29,13 @@ import { sessionQuery } from "./session.ts";
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: tracking requested scopes per PR
 const requestedScopes = new Map<string, Set<string>>();
 
-export const getRequestedRangeScopes = (ref: PrRefPayload | null): readonly string[] => {
+export const getRequestedRangeScopes = (ref: PrLocated | null): readonly string[] => {
   if (!ref) return [];
   const set = requestedScopes.get(prKey(ref));
   return set ? Array.from(set) : [];
 };
 
-export const registerRequestedRangeScope = (ref: PrRefPayload, scope: string): void => {
+export const registerRequestedRangeScope = (ref: PrLocated, scope: string): void => {
   const pKey = prKey(ref);
   let set = requestedScopes.get(pKey);
   if (!set) {
@@ -59,7 +54,7 @@ export const resetRequestedRangeScopesForTests = (): void => {
 };
 
 export const fetchRangeView = async (
-  ref: PrRefPayload,
+  ref: PrLocated,
   scope: string,
   snapshotId?: string,
   _ws?: WhitespaceMode,
@@ -74,7 +69,7 @@ export const fetchRangeView = async (
 };
 
 export const rangeViewQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   scope: string,
   ws: WhitespaceMode = "shown",
@@ -111,7 +106,7 @@ export const rangeViewQuery = (
   });
 };
 
-export const rangeViewFailed = (ref: PrRefPayload, scope: string): boolean => {
+export const rangeViewFailed = (ref: PrLocated, scope: string): boolean => {
   const sessionKeyForRef = sessionQuery(ref).queryKey;
   const session =
     queryClient.getQueryData<SessionPayload>(sessionKeyForRef) ??
@@ -123,12 +118,12 @@ export const rangeViewFailed = (ref: PrRefPayload, scope: string): boolean => {
   return state?.status === "error" && queryClient.getQueryData(def.queryKey) === undefined;
 };
 
-export const useRangeViewFailed = (ref: PrRefPayload | null, scope: string | null): boolean => {
+export const useRangeViewFailed = (ref: PrLocated | null, scope: string | null): boolean => {
   const client = useQueryClient();
   const account = useActivePrRevision(ref);
   const session = useQuery(
     {
-      ...sessionQuery(ref ?? { owner: "", repo: "", number: 0 }),
+      ...sessionQuery(ref ?? { locator: "none" }),
       enabled: false,
       placeholderData: () =>
         ref ? previousGithubData<SessionPayload>(client, sessionQuery(ref).queryKey) : undefined,
@@ -146,7 +141,7 @@ export const useRangeViewFailed = (ref: PrRefPayload | null, scope: string | nul
             queryKey: rangeDisabledKey(),
             queryFn: (): Promise<RangeViewPayload> => Promise.reject(new Error("disabled")),
           },
-    [ref?.owner, ref?.repo, ref?.number, snapshotId, scope, mode, account],
+    [ref?.locator, snapshotId, scope, mode, account],
   );
   const { isError, data } = useQuery(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion

@@ -48,12 +48,12 @@ import { css, cva } from "styled-system/css";
 import { Box, Chip, Kbd, Menu } from "@/ui";
 
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
+import { useResolvedPr } from "../queries/resolve.ts";
 import { filterPaletteCommands, type PaletteCommand } from "../lib/commandPalette.ts";
 import {
   initialScope,
   inScope,
   loadRememberedScope,
-  narrowTo,
   rememberScope,
   repoScopeOf,
   scopeLabel,
@@ -94,7 +94,7 @@ import { AddToGroupMenuSection } from "./SessionMenuItems.tsx";
 import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
-import { canonicalRefKey, prRefKey } from "../lib/prRef.ts";
+
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const overlayClass = css({
@@ -515,7 +515,7 @@ const SEARCH_DEBOUNCE_MS = 300;
  */
 const RETRY_GRACE_MS = 500;
 
-const keyOf = (pr: SearchResultPr): string => `${pr.owner}/${pr.repo}#${pr.number}`;
+const keyOf = (pr: SearchResultPr): string => pr.locator;
 
 /**
  * Source tiers (lower ranks first, see `rankPrs`): order a blank query and
@@ -537,7 +537,7 @@ const TIER_SEARCH = 4;
  */
 const open = (pr: SearchResultPr): void => {
   openPr(
-    { owner: pr.owner, repo: pr.repo, number: pr.number },
+    { locator: pr.locator, repoPath: pr.repoPath, repoName: pr.repoName, number: pr.number },
     identityFromSearchHit(pr, Date.now()),
   );
 };
@@ -546,11 +546,7 @@ const Row = ({ pr, scope }: { pr: SearchResultPr; scope: FinderScope }): ReactNo
   <>
     {/* Under a repo chip every row is in that repo: repeating it 20 times is
         noise, and the chip already says it. */}
-    {scope.kind !== "repo" && (
-      <span className={resultRepoClass}>
-        {pr.owner}/{pr.repo}
-      </span>
-    )}
+    {scope.kind !== "repo" && <span className={resultRepoClass}>{pr.repoPath}</span>}
     <span className={resultNumberClass}>#{pr.number}</span>
     <span className={resultTitleClass}>{pr.title ?? ""}</span>
     {pr.branch && <Chip>{pr.branch}</Chip>}
@@ -655,14 +651,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     chosenScope ??
     initialScope({
       // "The current one": the repo of the PR this dialog opened over.
-      currentPrRepo:
-        variant === "dialog" && currentPr ? `${currentPr.owner}/${currentPr.repo}` : null,
+      currentPrRepo: variant === "dialog" && currentPr ? currentPr.repoPath : null,
       remembered,
       bootRepo: currentRepo,
       // "The last active one": recents are server-side MRU.
-      recentRepo: recents.data?.prs?.[0]
-        ? `${recents.data.prs[0].owner}/${recents.data.prs[0].repo}`
-        : null,
+      recentRepo: recents.data?.prs?.[0]?.repoPath ?? null,
     });
 
   /** An EXPLICIT scope change: remembered, and it clears the stale selection. */
@@ -752,7 +745,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
 
   // A PR reference renders an immediate top row — no search round-trip; the same parse the
   // server's own Enter path uses. A link on another host renders "Open in browser" instead.
-  const pasted = classified?.kind === "pr" ? classified.ref : null;
+  const pasted = classified?.kind === "pr" ? classified.text : null;
+  // The pasted PR as the server reads it: its locator dedupes the row below against the list.
+  const pastedResolution = useResolvedPr(pasted);
+  const pastedLocator = pastedResolution.data?.ref?.locator ?? null;
   const externalUrl = classified?.kind === "external" ? classified.url : null;
   const pastedRow = useMemo((): ActionRow | null => {
     if (externalUrl !== null) {
@@ -764,11 +760,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       };
     }
     if (!pasted) return null;
-    const { owner, repo, number } = pasted;
     return {
-      key: `open-ref:${owner}/${repo}#${number}`,
-      label: `Open ${owner}/${repo}#${number}`,
-      run: () => openPr(pasted),
+      key: `open-ref:${pasted}`,
+      label: `Open ${pasted}`,
+      run: () => openFreeText(pasted),
       kind: "ref",
     };
   }, [pasted, externalUrl]);
@@ -788,26 +783,25 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       ? rawRemotePrs.map(({ searchRank: _dropped, ...rest }) => rest)
       : rawRemotePrs;
     return {
-      tabKeys: new Set(tabCandidates.map((pr) => keyOf(pr).toLowerCase())),
-      merged: mergeSearchPrs(canonicalRefKey, tabCandidates, recents.data?.prs ?? [], remotePrs),
+      tabKeys: new Set(tabCandidates.map(keyOf)),
+      merged: mergeSearchPrs((pr) => pr.locator, tabCandidates, recents.data?.prs ?? [], remotePrs),
     };
   }, [tabs, recents.data, remoteData, staleRemoteQuery]);
 
   const results = useMemo(() => {
     if (isCommandMode) return [];
     const tierOf = (pr: SearchResultPr): number => {
-      if (candidates.tabKeys.has(keyOf(pr).toLowerCase())) return TIER_TAB;
+      if (candidates.tabKeys.has(keyOf(pr))) return TIER_TAB;
       if (pr.source === "search") return TIER_SEARCH;
       if (pr.source === "scope") return TIER_SCOPE;
       return pr.source === "yours" ? TIER_YOURS : TIER_RECENT;
     };
     // Always deduped against the pasted row — a bare `#42` resolves to a full
     // ref now, so a recents row for the same PR can't render a second time.
-    const pastedKey = pasted ? keyOf({ ...pasted, source: "open" }) : null;
     return rankPrs(query, candidates.merged, tierOf, { scope })
-      .filter((pr) => keyOf(pr) !== pastedKey)
+      .filter((pr) => pr.locator !== pastedLocator)
       .slice(0, MAX_RESULTS);
-  }, [isCommandMode, candidates, query, pasted, scope]);
+  }, [isCommandMode, candidates, query, pastedLocator, scope]);
 
   /**
    * "Search in owner/name": the replacement for the old speculative `repo:`
@@ -993,9 +987,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       found !== -1
     ) {
       const selected = results[activeIndex - resultOffset];
-      if (selected) {
+      const narrowed = selected ? repoScopeOf(selected.repoPath) : null;
+      if (narrowed) {
         event.preventDefault();
-        chooseScope(narrowTo(selected), { clearQuery: true });
+        chooseScope(narrowed, { clearQuery: true });
       }
       return;
     }
@@ -1376,8 +1371,9 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                                   onSelect={(g, event) => {
                                     event.stopPropagation();
                                     const ref = {
-                                      owner: pr.owner,
-                                      repo: pr.repo,
+                                      locator: pr.locator,
+                                      repoPath: pr.repoPath,
+                                      repoName: pr.repoName,
                                       number: pr.number,
                                     };
                                     const identity: PrIdentity = {
@@ -1386,7 +1382,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                                       asOf: new Date().toISOString(),
                                     };
                                     openPrBackground(ref, identity);
-                                    addTabsToGroup(g.id, [prRefKey(ref)]);
+                                    addTabsToGroup(g.id, [ref.locator]);
                                     toast(`Added to ${g.name}`);
                                   }}
                                 />
@@ -1396,14 +1392,19 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                             <Menu.Item
                               onClick={(event) => {
                                 event.stopPropagation();
-                                const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
+                                const ref = {
+                                  locator: pr.locator,
+                                  repoPath: pr.repoPath,
+                                  repoName: pr.repoName,
+                                  number: pr.number,
+                                };
                                 const identity: PrIdentity = {
                                   title: pr.title ?? "",
                                   headRefName: pr.branch,
                                   asOf: new Date().toISOString(),
                                 };
                                 openPrBackground(ref, identity);
-                                createTabGroup([prRefKey(ref)], pr.title ?? `#${pr.number}`);
+                                createTabGroup([ref.locator], pr.title ?? `#${pr.number}`);
                                 toast("Created group");
                               }}
                             >

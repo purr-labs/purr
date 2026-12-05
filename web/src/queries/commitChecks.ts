@@ -9,14 +9,14 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { CommitChecksPayload, PrRefPayload } from "@purr/api-types";
+import type { CommitChecksPayload, PrLocated } from "@purr/api-types";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { commitChecksDisabledKey, commitChecksKey } from "./keys.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
 export const commitChecksQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
 ): QueryDef<CommitChecksPayload, DefaultError, ReturnType<typeof commitChecksKey>> =>
   defineQuery({

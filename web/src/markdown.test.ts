@@ -15,7 +15,7 @@ const markdown = (
   text: string,
   resolveUrl?: (login: string) => string | undefined,
   resolveImageUrl?: (url: string) => string,
-  repo?: { owner: string; repo: string },
+  repo?: string,
 ) => renderMarkdown(text, resolveUrl, resolveImageUrl, repo, GITHUB);
 
 /** Every anchor's `href` in rendered HTML, in order. */
@@ -742,8 +742,10 @@ describe("markdown", () => {
 
       const prevHash = window.location.hash;
       const prevPr = useUi.getState().pr;
-      window.history.replaceState(null, "", "#pr=faux-org/demo/42");
-      useUi.setState({ pr: { owner: "faux-org", repo: "demo", number: 42 } });
+      window.history.replaceState(null, "", "#pr=L42");
+      useUi.setState({
+        pr: { locator: "L42", repoPath: "faux-org/demo", repoName: "demo", number: 42 },
+      });
 
       let hashChangeCount = 0;
       const onHashChange = (): void => {
@@ -765,8 +767,13 @@ describe("markdown", () => {
         anchor.click();
         await new Promise((resolve) => setTimeout(resolve, 10));
         expect(hashChangeCount).toBe(0);
-        expect(window.location.hash).toBe("#pr=faux-org/demo/42");
-        expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 42 });
+        expect(window.location.hash).toBe("#pr=L42");
+        expect(useUi.getState().pr).toEqual({
+          locator: "L42",
+          repoPath: "faux-org/demo",
+          repoName: "demo",
+          number: 42,
+        });
       } finally {
         window.removeEventListener("hashchange", onHashChange);
         host.remove();
@@ -828,7 +835,7 @@ describe("markdown", () => {
 
   describe("the host's web origin", () => {
     const body = "@octocat fixed #187 (cli/cli#9) via [docs](https://x.test/a), see [top](#top)";
-    const repo = { owner: "o", repo: "r" };
+    const repo = "o/r";
 
     it("builds generated links on an Enterprise origin", () => {
       expect(hrefs(renderMarkdown(body, undefined, undefined, repo, ENTERPRISE).html)).toEqual([

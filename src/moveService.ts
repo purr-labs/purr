@@ -11,14 +11,13 @@ import type { MoveOutlinesMap } from "./symbolMoves.ts";
 import type {
   CodeMove,
   MoveComparisonResponse,
-  MoveIndexUpdatedEvent,
   MovesResponse,
   WhitespaceMode,
 } from "@purr/api-types";
 import type { MoveWorkerDetectRequest, MoveWorkerResponse } from "./moveWorker.ts";
 import { MoveCache } from "./moveCache.ts";
 import { OUTLINE_VERSION } from "./symbols/extract.ts";
-import { publishMoveIndexUpdated } from "./events.ts";
+import { publishMoveIndexUpdated, type PurrEventPayloadMap } from "./events.ts";
 import { createCache, type Cache, type DisposerScope } from "./cache.ts";
 
 export { DETECTOR_VERSION };
@@ -89,7 +88,9 @@ export interface MoveDetectionProgress {
   pass: 1 | 2 | 3;
 }
 
-export type MoveEventPublisher = (event: MoveIndexUpdatedEvent) => void | Promise<void>;
+export type MoveEventPublisher = (
+  event: PurrEventPayloadMap["move-index-updated"],
+) => void | Promise<void>;
 
 export interface DetectMovesScopeOptions {
   repoDir: string;
@@ -262,7 +263,7 @@ export class MoveService {
 
   private progressNotifyTimer?: NodeJS.Timeout;
   private pendingProgressEvent?: {
-    event: MoveIndexUpdatedEvent;
+    event: PurrEventPayloadMap["move-index-updated"];
     publish?: MoveEventPublisher;
   };
 
@@ -998,7 +999,7 @@ export class MoveService {
     const prRef = options.prRef;
     if (!prRef) return;
 
-    const event: MoveIndexUpdatedEvent = {
+    const event: PurrEventPayloadMap["move-index-updated"] = {
       owner: prRef.owner,
       repo: prRef.repo,
       number: prRef.number,
@@ -1040,7 +1041,10 @@ export class MoveService {
     this.pendingProgressEvent = undefined;
   }
 
-  private emitEvent(event: MoveIndexUpdatedEvent, customPublisher?: MoveEventPublisher): void {
+  private emitEvent(
+    event: PurrEventPayloadMap["move-index-updated"],
+    customPublisher?: MoveEventPublisher,
+  ): void {
     const publisher = customPublisher ?? this.publisher;
     if (publisher) {
       try {
@@ -1232,7 +1236,7 @@ export class MoveService {
           );
           return;
         }
-        const event: MoveIndexUpdatedEvent = {
+        const event: PurrEventPayloadMap["move-index-updated"] = {
           owner: prRef.owner,
           repo: prRef.repo,
           number: prRef.number,
@@ -1848,7 +1852,7 @@ export class MoveService {
           const publisher = job.publish ?? this.publisher;
           const prRef = job.prRef;
           if (prRef) {
-            const event: MoveIndexUpdatedEvent = {
+            const event: PurrEventPayloadMap["move-index-updated"] = {
               owner: prRef.owner,
               repo: prRef.repo,
               number: prRef.number,

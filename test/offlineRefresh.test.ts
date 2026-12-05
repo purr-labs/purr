@@ -29,6 +29,8 @@ import { setGitLauncherForTests, GitError } from "../src/git.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import type { ConnectivityPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -143,7 +145,7 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   // 1. Open the session while online: one gh call (pr view).
   queueNext(prJson(headOid));
@@ -238,7 +240,7 @@ void test("POST refresh failing on git fetch network error flips connectivity of
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   // 1. Open the session while online.
   queueNext(prJson(headOid));
@@ -398,7 +400,7 @@ void test("offline review payload is unchanged by the split", async (t) => {
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  const pr = `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   assert.equal((await fetch(`${pr}/session`)).status, 200);
   // A successful read: the answer every later offline read falls back to.

@@ -3,10 +3,10 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactNode } from "react";
-import type { CheckAnnotationsPayload, PrRefPayload } from "@purr/api-types";
+import { prApiPath, type CheckAnnotationsPayload, type PrRefPayload } from "@purr/api-types";
 
 import { queryClient } from "./queryClient.ts";
-import { fixtureRef, makeSession, resetUi } from "./test/fixtures.tsx";
+import { fixtureRef, makeSession, resetUi, testRef } from "./test/fixtures.tsx";
 import { checkAnnotationsKey, sessionKey, useCheckAnnotations } from "./queries.ts";
 import { handleCheckAnnotationsUpdated } from "./lib/events.ts";
 
@@ -46,10 +46,10 @@ describe("useCheckAnnotations", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     const sid = session.snapshotId!;
-    // Verify query key: ["pr", prKey, "annotations", snapshotId, "head"]
+    // Verify query key: ["pr", locator, "annotations", snapshotId, "head"]
     expect(checkAnnotationsKey(pr, sid, "head")).toEqual([
       "pr",
-      `${pr.owner}/${pr.repo}#${pr.number}`,
+      pr.locator,
       "annotations",
       sid,
       "head",
@@ -60,7 +60,7 @@ describe("useCheckAnnotations", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
-    expect(calledUrl.pathname).toBe(`/api/pr/${pr.owner}/${pr.repo}/${pr.number}/annotations`);
+    expect(calledUrl.pathname).toBe(`${prApiPath(pr)}/annotations`);
     expect(calledUrl.searchParams.get("scope")).toBe("head");
     expect(calledUrl.searchParams.get("snapshot")).toBe(sid);
   });
@@ -105,7 +105,7 @@ describe("useCheckAnnotations", () => {
       truncated: [],
     });
 
-    const otherPr = { owner: "other", repo: "repo", number: 99 };
+    const otherPr = testRef(99, { repoPath: "other/repo" });
     const otherPrKey = checkAnnotationsKey(otherPr, sid, "head");
     queryClient.setQueryData(otherPrKey, {
       scope: "head",
@@ -119,9 +119,7 @@ describe("useCheckAnnotations", () => {
     // 1. Event for another PR: should not invalidate
     handleCheckAnnotationsUpdated(
       JSON.stringify({
-        owner: "other",
-        repo: "repo",
-        number: 99,
+        locator: otherPr.locator,
         commit: HEAD,
       }),
     );
@@ -132,9 +130,7 @@ describe("useCheckAnnotations", () => {
     // 2. Event for routed PR: should invalidate annotations prefix
     handleCheckAnnotationsUpdated(
       JSON.stringify({
-        owner: pr.owner,
-        repo: pr.repo,
-        number: pr.number,
+        locator: pr.locator,
         commit: HEAD,
       }),
     );

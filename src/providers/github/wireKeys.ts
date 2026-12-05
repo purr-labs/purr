@@ -5,113 +5,310 @@
 // what no key can name; the field is then left out, and the payload goes out as it did before.
 
 import type {
+  ActingChoice,
+  ActingNeedsAuthorisingPayload,
   AuthPayload,
   BrowsePayload,
+  IdentityPayload,
   PrActingPayload,
   PrActivityPayload,
   PrIdentitiesPayload,
+  PrIdentity,
+  PrRefPayload,
   PrStack,
+  PrStackRead,
+  PrStackSummary,
+  PrStackSummaryRead,
+  RememberedPayload,
+  TabNoticePayload,
 } from "@purr/api-types";
 
 import { identityKey } from "./identityKeys.ts";
-import { locator, refFromLegacyKey, type PrKeyRef } from "./prKeys.ts";
+import { normalizeHost } from "../../account/hostProfile.ts";
+import {
+  legacyKey,
+  locator,
+  refFromLegacyKey,
+  refFromLocator,
+  stackKey,
+  type PrKeyRef,
+} from "./prKeys.ts";
 
-/** `{ locator }`, or nothing when there is none. */
-const locatorField = (value: string | undefined): { locator?: string } =>
-  value === undefined ? {} : { locator: value };
-
-/** `ref` with its locator on `host` added when it has one, every other field kept. */
-export const locatedRef = <T extends PrKeyRef>(host: string, ref: T): T & { locator?: string } => ({
-  ...ref,
-  ...locatorField(locator(host, ref)),
-});
-
-/** A stack's layers, each with its locator: a layer is a PR in the repo of the PR `of`. */
-const locatedLayers = (host: string, of: PrKeyRef, stack: PrStack): PrStack => ({
-  ...stack,
-  layers: stack.layers.map((layer) => ({
-    ...layer,
-    ...locatorField(locator(host, { owner: of.owner, repo: of.repo, number: layer.number })),
-  })),
-});
-
-/** `GET /api/prs/identity`'s answer, each full stack's layers located. */
-export const locatedIdentities = (
-  host: string,
-  payload: PrIdentitiesPayload,
-): PrIdentitiesPayload => ({
-  ...payload,
-  identities: Object.fromEntries(
-    Object.entries(payload.identities).map(([key, identity]) => {
-      const of = refFromLegacyKey(key);
-      return [
-        key,
-        of && identity.stack
-          ? { ...identity, stack: locatedLayers(host, of, identity.stack) }
-          : identity,
-      ];
-    }),
-  ),
-});
-
-/** One `GET /api/activity` entry for `ref`, its full stack's layers located. */
-export const locatedActivity = (
-  host: string,
-  ref: PrKeyRef,
-  activity: PrActivityPayload,
-): PrActivityPayload =>
-  activity.stack && "layers" in activity.stack
-    ? { ...activity, stack: locatedLayers(host, ref, activity.stack) }
-    : activity;
-
-/** `{ identityKey }`, or nothing when there is none. */
-const identityKeyField = (value: string | undefined): { identityKey?: string } =>
-  value === undefined ? {} : { identityKey: value };
-
-/** `value` with the identity key of its `userId` on `host` added when it has one. */
-export const keyedIdentity = <T extends { userId: string }>(
-  host: string,
-  value: T,
-): T & { identityKey?: string } => ({
-  ...value,
-  ...identityKeyField(identityKey(host, value.userId)),
-});
+/** A server value carrying a ref, as the wire carries it: `PrRefPayload` in place of the ref. */
+export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & PrRefPayload;
 
 /**
- * `GET /api/prs/browse`'s answer: each row located, each source keyed. A row's `as` and `via`
- * stay bare: pages are merged by `as` on both sides (`mergeBrowsePages`), and a list of keys
- * beside it would fall out of step there.
+ * `ref` as the wire names it: `{ locator, repoPath, number }` in place of its owner and repo,
+ * every other field kept. Undefined when no locator names it (`locator`): an answer leaves such
+ * a ref out rather than send a PR the client could not address or compare.
  */
-export const browseWithKeys = (host: string, payload: BrowsePayload): BrowsePayload => ({
+export const wireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | undefined => {
+  const located = locator(host, ref);
+  if (located === undefined) return undefined;
+  const { owner, repo, number, ...rest } = ref;
+  return {
+    locator: located,
+    // The repo as the provider spells it, for display: the locator alone is the PR's name.
+    repoPath: `${owner}/${repo}`,
+    repoName: repo,
+    number,
+    ...rest,
+  };
+};
+
+/** Each of `refs` on the wire (`wireRef`), in order, leaving out any no locator names. */
+export const wireRefs = <T extends PrKeyRef>(host: string, refs: readonly T[]): WireOf<T>[] =>
+  refs.flatMap((ref) => {
+    const wired = wireRef(host, ref);
+    return wired === undefined ? [] : [wired];
+  });
+
+/**
+ * A stack summary as the wire names it: with its `key` (`stackKey`), the stack being in the repo
+ * of the PR `of`. Undefined when no key names it: the answer then says nothing of the stack, as a
+ * source that does not know it would.
+ */
+const wireStackSummary = (
+  host: string,
+  of: PrKeyRef,
+  stack: PrStackSummaryRead,
+): PrStackSummary | undefined => {
+  const key = stackKey(host, of, stack.number);
+  return key === undefined ? undefined : { ...stack, key };
+};
+
+/** A full stack as the wire names it: its `key`, and each layer's locator (layers none names are left out). */
+const wireStack = (host: string, of: PrKeyRef, stack: PrStackRead): PrStack | undefined => {
+  const summary = wireStackSummary(host, of, stack);
+  if (summary === undefined) return undefined;
+  return {
+    ...summary,
+    layers: stack.layers.flatMap((layer) => {
+      const located = locator(host, { owner: of.owner, repo: of.repo, number: layer.number });
+      return located === undefined ? [] : [{ ...layer, locator: located }];
+    }),
+  };
+};
+
+/** `value` with its `stack` put on the wire by `wire`; a stack no key names is left out. */
+const withWireStack = <T extends { stack?: S | null }, S, W>(
+  value: T,
+  wire: (stack: S) => W | undefined,
+): Omit<T, "stack"> & { stack?: W | null } => {
+  const { stack, ...rest } = value;
+  if (stack === undefined) return rest;
+  if (stack === null) return { ...rest, stack: null };
+  const wired = wire(stack);
+  return wired === undefined ? rest : { ...rest, stack: wired };
+};
+
+/** One located PR the client asked about: the locator it sent and the ref it names. */
+export interface AskedPr {
+  /** What the request named the PR by: its locator, or a text reference as sent (`?refs=`). */
+  locator: string;
+  ref: PrKeyRef;
+}
+
+/**
+ * `GET /api/prs/identity`'s answer for the PRs `asked`: keyed (and `inaccessible` listed) by the
+ * locators the client sent, each full stack on the wire. The server's own answer is keyed by
+ * `legacyKey`; a key no asked PR has is left out.
+ */
+export const wireIdentities = (
+  host: string,
+  asked: readonly AskedPr[],
+  payload: PrIdentitiesPayload<PrStackRead>,
+): PrIdentitiesPayload => {
+  const byKey = new Map(asked.map((pr) => [legacyKey(pr.ref), pr]));
+  const identities: Record<string, PrIdentity> = {};
+  for (const [key, identity] of Object.entries(payload.identities)) {
+    const pr = byKey.get(key);
+    if (pr)
+      identities[pr.locator] = withWireStack<PrIdentity<PrStackRead>, PrStackRead, PrStack>(
+        identity,
+        (stack) => wireStack(host, pr.ref, stack),
+      );
+  }
+  const { inaccessible, ...rest } = payload;
+  return {
+    ...rest,
+    identities,
+    ...(inaccessible === undefined
+      ? {}
+      : {
+          inaccessible: inaccessible.flatMap((key) => {
+            const pr = byKey.get(key);
+            return pr ? [pr.locator] : [];
+          }),
+        }),
+  };
+};
+
+/** One `GET /api/activity` entry for `ref`, its stack on the wire. */
+export const wireActivity = (
+  host: string,
+  ref: PrKeyRef,
+  activity: PrActivityPayload<PrStackSummaryRead, PrStackRead>,
+): PrActivityPayload =>
+  withWireStack<
+    PrActivityPayload<PrStackSummaryRead, PrStackRead>,
+    PrStackSummaryRead | PrStackRead,
+    PrStackSummary | PrStack
+  >(activity, (stack) =>
+    "layers" in stack ? wireStack(host, ref, stack) : wireStackSummary(host, ref, stack),
+  );
+
+/**
+ * A server value naming an identity by its user id, as the server keeps it: the wire's type with
+ * `userId` in place of `identityKey`. On disk and inside the server an identity is a bare user id
+ * (on its host's files); only an answer names it by key.
+ */
+export type ByUserId<T extends { identityKey: string }> = Omit<T, "identityKey"> & {
+  userId: string;
+};
+
+/** An auth answer as the server builds it: its identities by user id. */
+export type AuthPayloadRead<T extends AuthPayload = AuthPayload> = Omit<T, "identities"> & {
+  identities: ByUserId<IdentityPayload>[];
+};
+
+/** `…/acting`'s answer as the server builds it: every identity in it by user id. */
+export type PrActingRead = Omit<
+  PrActingPayload,
+  "identityKey" | "scopes" | "notice" | "choices" | "remembered" | "needsAuthorising"
+> & {
+  userId: string | null;
+  notice:
+    | (Omit<TabNoticePayload, "from"> & {
+        from: ByUserId<NonNullable<TabNoticePayload["from"]>> | null;
+      })
+    | null;
+  choices: ByUserId<ActingChoice>[];
+  remembered?: ByUserId<RememberedPayload> | null;
+  needsAuthorising?: ByUserId<ActingNeedsAuthorisingPayload>[];
+};
+
+/**
+ * `value` as the wire names it: its identity key on `host` in place of its user id. Undefined
+ * when no key names it (`identityKey`): the answer then leaves that identity out (or, for a
+ * single bound identity, says none), and never sends the client a bare user id.
+ */
+export const keyedIdentity = <T extends { identityKey: string }>(
+  host: string,
+  value: ByUserId<T>,
+): T | undefined => {
+  const { userId, ...rest } = value;
+  const key = identityKey(host, userId);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- ByUserId<T> with the key put back is T
+  return key === undefined ? undefined : ({ ...rest, identityKey: key } as unknown as T);
+};
+
+/** Each of `values` keyed (`keyedIdentity`), in order, leaving out any no key names. */
+const keyedIdentities = <T extends { identityKey: string }>(
+  host: string,
+  values: readonly ByUserId<T>[],
+): T[] =>
+  values.flatMap((value) => {
+    const keyed = keyedIdentity<T>(host, value);
+    return keyed === undefined ? [] : [keyed];
+  });
+
+/** `GET /api/prs/browse`'s answer: each row located and its stack keyed. Sources and `as`/`via` are already keyed. */
+export const browseWithKeys = (
+  host: string,
+  payload: BrowsePayload<PrKeyRef, PrStackSummaryRead>,
+): BrowsePayload => ({
   ...payload,
-  rows: payload.rows.map((row) => locatedRef(host, row)),
-  ...(payload.sources === undefined
-    ? {}
-    : { sources: payload.sources.map((source) => keyedIdentity(host, source)) }),
+  rows: payload.rows.flatMap((row) => {
+    const wired = wireRef(host, row);
+    return wired === undefined
+      ? []
+      : [
+          withWireStack<typeof wired, PrStackSummaryRead, PrStackSummary>(wired, (stack) =>
+            wireStackSummary(host, row, stack),
+          ),
+        ];
+  }),
 });
 
 /** An auth answer (and so the boot's), each stored identity keyed. `you` holds logins: as given. */
-export const authWithKeys = <T extends AuthPayload>(host: string, payload: T): T => ({
-  ...payload,
-  identities: payload.identities.map((identity) => keyedIdentity(host, identity)),
-});
+export const authWithKeys = <T extends AuthPayload>(
+  host: string,
+  payload: AuthPayloadRead<T>,
+): T => {
+  const { identities, ...rest } = payload;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- AuthPayloadRead<T> with its identities keyed is T
+  return {
+    ...rest,
+    identities: keyedIdentities<IdentityPayload>(host, identities),
+  } as unknown as T;
+};
 
 /**
  * `…/acting`'s answer: the bound identity, each choice, the remembered choice, each identity
- * needing authorising, and the identity a notice moved the tab off, each keyed.
+ * needing authorising, and the identity a notice moved the tab off, each named by key.
  */
-export const actingWithKeys = (host: string, payload: PrActingPayload): PrActingPayload => {
-  const { notice, remembered, needsAuthorising } = payload;
+export const actingWithKeys = (
+  host: string,
+  ref: PrKeyRef,
+  payload: PrActingRead,
+): PrActingPayload => {
+  const { userId, notice, choices, remembered, needsAuthorising, ...rest } = payload;
   return {
-    ...payload,
-    ...(payload.userId === null
-      ? { identityKey: null }
-      : identityKeyField(identityKey(host, payload.userId))),
-    notice: notice?.from == null ? notice : { ...notice, from: keyedIdentity(host, notice.from) },
-    choices: payload.choices.map((choice) => keyedIdentity(host, choice)),
-    ...(remembered == null ? {} : { remembered: keyedIdentity(host, remembered) }),
+    ...rest,
+    scopes: {
+      repo: { key: `${ref.owner}/${ref.repo}`.toLowerCase(), label: `${ref.owner}/${ref.repo}` },
+      owner: { key: ref.owner.toLowerCase(), label: ref.owner },
+    },
+    identityKey: userId === null ? null : (identityKey(host, userId) ?? null),
+    notice:
+      notice === null
+        ? null
+        : {
+            ...notice,
+            from:
+              notice.from === null
+                ? null
+                : (keyedIdentity<NonNullable<TabNoticePayload["from"]>>(host, notice.from) ?? null),
+          },
+    choices: keyedIdentities<ActingChoice>(host, choices),
+    ...(remembered === undefined
+      ? {}
+      : {
+          remembered:
+            remembered === null
+              ? null
+              : (keyedIdentity<RememberedPayload>(host, remembered) ?? null),
+        }),
     ...(needsAuthorising === undefined
       ? {}
-      : { needsAuthorising: needsAuthorising.map((entry) => keyedIdentity(host, entry)) }),
+      : {
+          needsAuthorising: keyedIdentities<ActingNeedsAuthorisingPayload>(host, needsAuthorising),
+        }),
   };
+};
+
+/**
+ * A merge operation as the wire names it: its locator in place of the PR key the server keeps it
+ * under. Undefined for a PR no locator names: the answer leaves the operation out.
+ */
+export const wireMergeOp = <T extends { prKey: string }>(
+  host: string,
+  view: T,
+): (Omit<T, "prKey"> & { locator: string; number: number }) | undefined => {
+  const { prKey, ...rest } = view;
+  const ref = refFromLegacyKey(prKey);
+  const located = ref === null ? undefined : locator(host, ref);
+  return ref === null || located === undefined
+    ? undefined
+    : { locator: located, number: ref.number, ...rest };
+};
+
+/**
+ * What a request names by a locator, on the server serving `host`: the PR, or null for a locator
+ * that is invalid or names another host. The one way a locator from the client becomes a ref.
+ */
+export const refOfLocator = (host: string, value: string): PrKeyRef | null => {
+  const located = refFromLocator(value);
+  return located !== null && located.host === normalizeHost(host) ? located.ref : null;
 };

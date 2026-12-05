@@ -9,7 +9,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrRefPayload, RabbitHolePayload } from "@purr/api-types";
+import type { PrLocated, RabbitHolePayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -22,6 +22,7 @@ import {
 } from "./keys.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
+import { isPrRepo, repoApiPath } from "../lib/prRef.ts";
 
 export type { RabbitHoleQueryParams } from "./keys.ts";
 
@@ -64,7 +65,7 @@ const rabbitHoleSearchParams = (p: RabbitHoleQueryParams): URLSearchParams => {
 };
 
 const fetchRabbitHole = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   p: RabbitHoleQueryParams,
   signal?: AbortSignal,
@@ -82,7 +83,7 @@ const fetchRabbitHole = (
 };
 
 export const rabbitHoleQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   snapshotId: string,
   p: RabbitHoleQueryParams,
 ): QueryDef<RabbitHolePayload, DefaultError, RabbitHoleQueryKey> =>
@@ -99,14 +100,13 @@ export const rabbitHoleQuery = (
   });
 
 export const repoRabbitHoleQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   p: RabbitHoleQueryParams,
 ): QueryDef<RabbitHolePayload, DefaultError, RabbitHoleQueryKey> =>
   defineQuery<RabbitHolePayload, RabbitHoleQueryKey>({
     class: "snapshot",
     account: "local",
-    queryKey: repoRabbitHoleKey(owner, repo, p),
+    queryKey: repoRabbitHoleKey(repoPath, p),
     retry: false,
     staleTime: (query) => (query.state.data?.transient ? 0 : Infinity),
     refetchOnMount: (query) => Boolean(query.state.data?.transient),
@@ -115,10 +115,9 @@ export const repoRabbitHoleQuery = (
       if (p.diffOid) params.set("diffOid", p.diffOid);
       const parent = repoParentParam(p.parent);
       if (parent) params.set("parent", parent);
-      return api<RabbitHolePayload>(
-        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/rabbit-hole?${params.toString()}`,
-        { signal },
-      );
+      return api<RabbitHolePayload>(`${repoApiPath(repoPath)}/rabbit-hole?${params.toString()}`, {
+        signal,
+      });
     },
   });
 
@@ -187,11 +186,10 @@ const useRabbitHoleRouteContext = (overrideSnapshotId?: string) => {
         activeCommit === null &&
         pr !== null &&
         snapshotId !== undefined &&
-        (!p.owner || (p.owner === pr.owner && p.repo === pr.repo));
+        (!p.repoPath || isPrRepo(pr, p.repoPath));
       if (prRoute) return rabbitHoleQuery(pr, snapshotId, p);
-      const owner = p.owner || activeCommit?.owner || "";
-      const repo = p.repo || activeCommit?.repo || "";
-      if (owner && repo) return repoRabbitHoleQuery(owner, repo, p);
+      const repoPath = p.repoPath || activeCommit?.repoPath || "";
+      if (repoPath) return repoRabbitHoleQuery(repoPath, p);
       return null;
     },
     [activeCommit, pr, snapshotId],

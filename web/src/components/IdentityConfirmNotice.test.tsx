@@ -31,7 +31,9 @@ const authPayload = (over: Partial<AuthPayload> = {}): AuthPayload => ({
   credentialStorage: null,
   device: null,
   appAvailable: true,
-  identities: [{ userId: "1", login: "octocat", source: "gh", status: "active", confirmed: false }],
+  identities: [
+    { identityKey: "1", login: "octocat", source: "gh", status: "active", confirmed: false },
+  ],
   confirmed: false,
   ...over,
 });
@@ -140,7 +142,13 @@ describe("IdentityConfirmBanner", () => {
       authPayload({
         source: "token",
         identities: [
-          { userId: "1", login: "octocat", source: "token", status: "active", confirmed: false },
+          {
+            identityKey: "1",
+            login: "octocat",
+            source: "token",
+            status: "active",
+            confirmed: false,
+          },
         ],
       }),
     );
@@ -163,7 +171,7 @@ describe("IdentityConfirmBanner", () => {
     expect(screen.queryByText(COPY)).toBeNull();
   });
 
-  it("Keep posts confirm with the active identity's userId, then hides", async () => {
+  it("Keep posts confirm with the active identity's identityKey, then hides", async () => {
     stubFetch((call) => {
       if (call.url !== "/api/auth/confirm") return json(404, {});
       auth = authPayload({ confirmed: true });
@@ -175,7 +183,7 @@ describe("IdentityConfirmBanner", () => {
     await waitFor(() => expect(screen.queryByText(COPY)).toBeNull());
     const confirms = callsTo("/api/auth/confirm");
     expect(confirms).toHaveLength(1);
-    expect(confirms[0]).toMatchObject({ method: "POST", body: { userId: "1" } });
+    expect(confirms[0]).toMatchObject({ method: "POST", body: { identityKey: "1" } });
   });
 
   it("a re-render above it leaves its Keep write's observer alone", () => {
@@ -226,7 +234,7 @@ describe("the first write while unconfirmed", () => {
 
     await expect(write).resolves.toEqual({ done: true });
     expect(callsTo("/api/auth/confirm")).toHaveLength(1);
-    expect(callsTo("/api/auth/confirm")[0]!.body).toEqual({ userId: "1" });
+    expect(callsTo("/api/auth/confirm")[0]!.body).toEqual({ identityKey: "1" });
     const sent = callsTo("/api/thing");
     expect(sent).toHaveLength(2);
     expect(sent[1]).toMatchObject({ method: "POST", body: { a: 1 }, revision: "rev.1" });
@@ -361,7 +369,7 @@ describe("the first write while unconfirmed", () => {
 });
 
 describe("a PR write whose tab identity is unconfirmed", () => {
-  const PR = "/api/pr/octo/purr/7";
+  const PR = "/api/pr/L1";
   let uninstall: (() => void) | undefined;
   afterEach(() => {
     uninstall?.();
@@ -373,8 +381,8 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     auth = authPayload({
       confirmed: true,
       identities: [
-        { userId: "1", login: "octocat", source: "gh", status: "active", confirmed: true },
-        { userId: "2", login: "mona", source: "app", status: "available", confirmed: false },
+        { identityKey: "1", login: "octocat", source: "gh", status: "active", confirmed: true },
+        { identityKey: "2", login: "mona", source: "app", status: "available", confirmed: false },
       ],
     });
     let writes = 0;
@@ -382,7 +390,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
       if (call.url === `${PR}/acting`)
         return json(
           200,
-          { userId: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
+          { identityKey: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
           "rev.m",
         );
       if (call.url === "/api/auth/confirm") return json(200, auth);
@@ -406,7 +414,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     const confirm = callsTo("/api/auth/confirm");
     expect(confirm).toHaveLength(1);
     // A global write: it carries the global revision, never the PR's.
-    expect(confirm[0]).toMatchObject({ body: { userId: "2" }, revision: "rev.1" });
+    expect(confirm[0]).toMatchObject({ body: { identityKey: "2" }, revision: "rev.1" });
     const sent = callsTo(`${PR}/review/comments`);
     expect(sent).toHaveLength(2);
     expect(sent.map((call) => call.revision)).toEqual(["rev.m", "rev.m"]);
@@ -416,8 +424,8 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     uninstall = installPrScope();
     auth = authPayload({
       identities: [
-        { userId: "1", login: "octocat", source: "gh", status: "active", confirmed: false },
-        { userId: "2", login: "mona", source: "app", status: "available", confirmed: false },
+        { identityKey: "1", login: "octocat", source: "gh", status: "active", confirmed: false },
+        { identityKey: "2", login: "mona", source: "app", status: "available", confirmed: false },
       ],
     });
     const refused = new Set<string>();
@@ -425,7 +433,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
       if (call.url === `${PR}/acting`)
         return json(
           200,
-          { userId: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
+          { identityKey: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
           "rev.m",
         );
       if (call.url === "/api/auth/confirm") return json(200, auth);
@@ -451,8 +459,8 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     fireEvent.click(within(dialog()).getByRole("button", { name: "Keep" }));
     await expect(prWrite).resolves.toEqual({ url: `${PR}/review/comments` });
     expect(callsTo("/api/auth/confirm").map((call) => call.body)).toEqual([
-      { userId: "1" },
-      { userId: "2" },
+      { identityKey: "1" },
+      { identityKey: "2" },
     ]);
   });
 
@@ -460,8 +468,8 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     uninstall = installPrScope();
     auth = authPayload({
       identities: [
-        { userId: "1", login: "octocat", source: "gh", status: "active", confirmed: false },
-        { userId: "2", login: "mona", source: "app", status: "available", confirmed: false },
+        { identityKey: "1", login: "octocat", source: "gh", status: "active", confirmed: false },
+        { identityKey: "2", login: "mona", source: "app", status: "available", confirmed: false },
       ],
     });
     let resolveFirstConfirm!: () => void;
@@ -485,7 +493,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
           return Promise.resolve(
             json(
               200,
-              { userId: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
+              { identityKey: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
               "rev.m",
             ),
           );
@@ -514,7 +522,9 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     await expect(globalWrite).rejects.toBeInstanceOf(DiscardedResponseError);
 
     // Mona's queued question opens next.
-    await waitFor(() => expect(useUi.getState().pendingConfirmation?.identity?.userId).toBe("2"));
+    await waitFor(() =>
+      expect(useUi.getState().pendingConfirmation?.identity?.identityKey).toBe("2"),
+    );
     expect(
       await within(dialog()).findByText(
         "purr is using @mona for github.com, signed in via purr's sign-in.",
@@ -524,7 +534,7 @@ describe("a PR write whose tab identity is unconfirmed", () => {
     // Octocat's late Keep resolves: it must NOT settle mona's open question.
     resolveFirstConfirm();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(useUi.getState().pendingConfirmation?.identity?.userId).toBe("2");
+    expect(useUi.getState().pendingConfirmation?.identity?.identityKey).toBe("2");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(callsTo(`${PR}/review/comments`)).toHaveLength(1);
 

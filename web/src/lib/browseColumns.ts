@@ -21,7 +21,7 @@
 // id and rendered through this list, so the guarantee rests on React's own
 // keyed reconciliation, and anything that breaks keying breaks the mapping
 // too. A DUPLICATE ROW key is the live example: two rows sharing a
-// `prRefKey` (a "load more" page overlapping the first, which happens when a
+// locator (a "load more" page overlapping the first, which happens when a
 // PR is updated between the two fetches) made React reuse one row's DOM for
 // the other during a resize, desyncing 7 rows for a frame. `PrBrowser`
 // therefore dedupes its rows by key before rendering them — see `rows`

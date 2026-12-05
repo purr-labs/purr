@@ -101,7 +101,8 @@ export const useWebUrl = (): WebUrlBuilder | undefined => {
 export const servedByAnotherIdentity = (
   acting: PrActingPayload | undefined,
   globalRevision: string | null,
-): boolean => acting !== undefined && acting.userId !== null && acting.revision !== globalRevision;
+): boolean =>
+  acting !== undefined && acting.identityKey !== null && acting.revision !== globalRevision;
 
 /**
  * What write rows name as "as @login" when two or more identities are
@@ -219,8 +220,8 @@ export function useAuthMutation<T>(
  * multi-identity chunk: with one identity nothing needs authorizing.
  */
 export const useRefreshIdentityReach = (): {
-  refresh: (userId: string) => Promise<boolean>;
-  busyUserId: string | null;
+  refresh: (identityKey: string) => Promise<boolean>;
+  busyIdentityKey: string | null;
   error: string | null;
   clearResult: () => void;
 } => {
@@ -228,15 +229,15 @@ export const useRefreshIdentityReach = (): {
   const [error, setError] = useState<string | null>(null);
   const mutation = useMutation({
     mutationKey: ["identity-reach", "refresh"],
-    mutationFn: (userId: string) =>
-      post<AuthPayload>("/api/auth/identities/reach-refresh", { userId }),
+    mutationFn: (identityKey: string) =>
+      post<AuthPayload>("/api/auth/identities/reach-refresh", { identityKey }),
     onSuccess: () =>
       Promise.all([client.invalidateQueries({ queryKey: authKey() }), rereadActing()]),
   });
-  const refresh = async (userId: string): Promise<boolean> => {
+  const refresh = async (identityKey: string): Promise<boolean> => {
     setError(null);
     try {
-      await mutation.mutateAsync(userId);
+      await mutation.mutateAsync(identityKey);
       return true;
     } catch (err) {
       // An answer for an account that has since changed: nothing to show.
@@ -250,7 +251,7 @@ export const useRefreshIdentityReach = (): {
   const clearResult = useCallback(() => setError(null), []);
   return {
     refresh,
-    busyUserId: mutation.isPending ? (mutation.variables ?? null) : null,
+    busyIdentityKey: mutation.isPending ? (mutation.variables ?? null) : null,
     error,
     clearResult,
   };

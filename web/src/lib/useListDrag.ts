@@ -7,7 +7,7 @@ import {
 } from "react";
 import type { PrRefPayload } from "@purr/api-types";
 import type { TabGroup } from "./tabGroups.ts";
-import { prRefKey } from "./prRef.ts";
+
 import {
   autoscrollDirection,
   AUTOSCROLL_INTERVAL_MS,
@@ -130,11 +130,11 @@ export const useListDrag = ({
 
       let draggedKeys: readonly string[];
       if (isGroup) {
-        draggedKeys = group.tabs.map(prRefKey);
+        draggedKeys = group.tabs.map((ref) => ref.locator);
       } else {
-        const owningGroup = groups.find((g) => g.tabs.some((t) => prRefKey(t) === draggedKey));
+        const owningGroup = groups.find((g) => g.tabs.some((t) => t.locator === draggedKey));
         if (owningGroup?.kind === "stack" && owningGroup.tabs.length > 1) {
-          draggedKeys = owningGroup.tabs.map(prRefKey);
+          draggedKeys = owningGroup.tabs.map((ref) => ref.locator);
         } else {
           draggedKeys = [draggedKey];
         }
@@ -366,8 +366,8 @@ export const useListDrag = ({
               if (targetItem.groupId) {
                 addTabsToGroup(targetItem.groupId, drag.draggedKeys);
               }
-              const remaining = tabs.filter((t) => !drag.draggedKeys.includes(prRefKey(t)));
-              const targetTabIdx = remaining.findIndex((t) => prRefKey(t) === targetItem.key);
+              const remaining = tabs.filter((t) => !drag.draggedKeys.includes(t.locator));
+              const targetTabIdx = remaining.findIndex((t) => t.locator === targetItem.key);
               if (targetTabIdx !== -1) {
                 const insertIdx = placement === "after" ? targetTabIdx + 1 : targetTabIdx;
                 moveTabs(drag.draggedKeys, insertIdx);
@@ -376,9 +376,9 @@ export const useListDrag = ({
               // Header with placement === "before" or non-custom header
               const targetGroup = groups.find((g) => g.key === targetItem.key);
               const refTab = targetGroup?.tabs[0];
-              const remaining = tabs.filter((t) => !drag.draggedKeys.includes(prRefKey(t)));
+              const remaining = tabs.filter((t) => !drag.draggedKeys.includes(t.locator));
               const targetTabIdx = refTab
-                ? remaining.findIndex((t) => prRefKey(t) === prRefKey(refTab))
+                ? remaining.findIndex((t) => t.locator === refTab.locator)
                 : 0;
               const insertIdx = placement === "after" ? targetTabIdx + 1 : targetTabIdx;
               moveTabs(drag.draggedKeys, insertIdx);

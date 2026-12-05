@@ -45,8 +45,13 @@ import { resetReviewDemandForTests } from "../lib/reviewDemand.ts";
 
 describe("account changes, query cache invalidation, and tab survival", () => {
   let harness: ProductionHarness;
-  const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-  const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 12 };
+  const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+  const prB: PrRefPayload = {
+    locator: "L12",
+    repoPath: "octo/widgets",
+    repoName: "widgets",
+    number: 12,
+  };
 
   beforeEach(async () => {
     resetUi();
@@ -150,8 +155,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     // A. Tabs survive and tab identities are not wiped
     expect(useUi.getState().tabs).toHaveLength(2);
     expect(Object.keys(useUi.getState().identities)).toHaveLength(2);
-    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("PR A Title");
-    expect(useUi.getState().identities["octo/widgets#12"]?.title).toBe("PR B Title");
+    expect(useUi.getState().identities[prA.locator]?.title).toBe("PR A Title");
+    expect(useUi.getState().identities[prB.locator]?.title).toBe("PR B Title");
 
     // B. An old-account result is inert after revision.
     response.resolve({ body: "draft" });
@@ -312,8 +317,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
   it("identity observer refreshes store while retaining tabs on revision", async () => {
     openPr(prA, { title: "old title", state: "OPEN", asOf: "2026-01-01T00:00:00Z" });
-    const key = `${prA.owner}/${prA.repo}#${prA.number}`;
-    seed(identityQuery(key), {
+    const key = prA.locator;
+    seed(identityQuery("prs", key), {
       identities: { [key]: { title: "old title", state: "OPEN", asOf: "2026-01-01T00:00:00Z" } },
       nextAttemptAt: null,
     });
@@ -365,7 +370,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     const { unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
     const href = screen.getByRole("link", { name: /Enterprise PR/ }).getAttribute("href");
     unmount();
-    expect(href).toBe(`https://ghe.example:8443/${prA.owner}/${prA.repo}/pull/${prA.number}`);
+    expect(href).toBe(`https://ghe.example:8443/${prA.repoPath}/pull/${prA.number}`);
   });
 
   it("identity-only header links nowhere while the web origin is unknown", () => {
@@ -548,8 +553,8 @@ describe("account changes, query cache invalidation, and tab survival", () => {
 
     expect(useUi.getState().tabs).toHaveLength(2);
     expect(Object.keys(useUi.getState().identities)).toHaveLength(2);
-    expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("Title A");
-    expect(useUi.getState().identities["octo/widgets#12"]?.title).toBe("Title B");
+    expect(useUi.getState().identities[prA.locator]?.title).toBe("Title A");
+    expect(useUi.getState().identities[prB.locator]?.title).toBe("Title B");
   });
 
   it("same-revision error keeps data and error identity", () => {

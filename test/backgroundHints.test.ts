@@ -19,6 +19,8 @@ import {
   ref2,
   startWith,
 } from "./helpers/multiAccountServer.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
+import { siblingPrUrl } from "./helpers/prServer.ts";
 import { openEvents, type SseClient } from "./helpers/sseClient.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -35,7 +37,13 @@ import type { PrIdentitiesPayload } from "@purr/api-types";
 import type { PrRef } from "../src/sessions.ts";
 
 const ref3: PrRef = { owner: "octo", repo: "smoke", number: 3 };
+/** PR 3's key inside the server (hints, leases), and the PRs and identities as requests name them. */
 const KEY3 = "octo/smoke#3";
+const locOf = (number: number): string =>
+  builtLocator("github.com", { owner: "octo", repo: "smoke", number });
+const LOC3 = locOf(3);
+const HUBOT = builtIdentityKey("github.com", hubot.userId);
+const OCTOCAT = builtIdentityKey("github.com", "U_octocat");
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const jsonOf = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -96,7 +104,7 @@ const originOf = (s: Started): string => new URL(s.pr).origin;
 
 /** The tab strip's batch for PR `number`: its title as the server answers it. */
 const stripTitle = async (s: Started, number: number): Promise<string | undefined> => {
-  const key = `octo/smoke#${number}`;
+  const key = locOf(number);
   const res = await fetch(`${originOf(s)}/api/prs/identity?prs=${encodeURIComponent(key)}`);
   assert.equal(res.status, 200, await res.clone().text());
   return (await jsonOf<PrIdentitiesPayload>(res)).identities[key]?.title;
@@ -126,8 +134,8 @@ const prActingFor = (events: SseClient, number: number): number =>
       event.name === "pr-acting" &&
       typeof event.data === "object" &&
       event.data !== null &&
-      "number" in event.data &&
-      event.data.number === number,
+      "locator" in event.data &&
+      event.data.locator === locOf(number),
   ).length;
 
 /** Makes hubot live: a tab binds PR 2 to it, which builds its context. */
@@ -160,7 +168,7 @@ void test("a restored tab hinted as live hubot has its identity batch read as hu
   assert.equal(await stripTitle(s, 3), "PR 3 as octocat");
 
   const before = s.gh.requests().length;
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), s.identities.liveFor(asHubot));
   // Forgotten and re-read as hubot, its tabs told.
   await eventually(() => recordTitle(s, ref3) === "PR 3 as hubot", "PR 3 re-read as hubot");
@@ -176,7 +184,7 @@ void test("a restored tab hinted as live hubot is read as hubot while the defaul
   await s.gh.account.reportUnauthorized(lease, fingerprint("token_octocat"));
   assert.equal(s.gh.account.state().kind, "signed-out");
 
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(
     s.hook.contextOf(ref3),
     hubotCtx,
@@ -195,7 +203,7 @@ void test("a hint naming an identity with no live context reads as the default, 
   const reads = { secrets: secretReads(), gh: s.gh.account.ghReads.length };
   const before = s.gh.requests().length;
 
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), s.identities.default);
   assert.equal(await stripTitle(s, 3), "PR 3 as octocat");
   await s.gh.idle();
@@ -213,8 +221,8 @@ void test("an unbound PR read as the default, then bound to hubot, is forgotten 
   const before = s.gh.requests().length;
 
   // The restored tab's first acting read names hubot: its first bind (no leave runs).
-  const acting = await fetch(`${s.pr.replace(/\/1$/, "/3")}/acting`, {
-    headers: { "x-purr-identity": hubot.userId },
+  const acting = await fetch(`${siblingPrUrl(s.pr, 3)}/acting`, {
+    headers: { "x-purr-identity": HUBOT },
   });
   assert.equal(acting.status, 200, await acting.clone().text());
   assert.deepEqual(s.hook.identityOf(ref3), asHubot);
@@ -236,12 +244,12 @@ void test("a PR bound to hubot while the default's strip read of it is in flight
   );
   t.after(() => gate.release());
   const before = s.gh.requests().length;
-  const strip = fetch(`${originOf(s)}/api/prs/identity?prs=${encodeURIComponent(KEY3)}`);
+  const strip = fetch(`${originOf(s)}/api/prs/identity?prs=${encodeURIComponent(LOC3)}`);
   await gate.reached();
 
   // The active tab's first request binds PR 3 to hubot before GitHub answers the default.
-  const acting = await fetch(`${s.pr.replace(/\/1$/, "/3")}/acting`, {
-    headers: { "x-purr-identity": hubot.userId },
+  const acting = await fetch(`${siblingPrUrl(s.pr, 3)}/acting`, {
+    headers: { "x-purr-identity": HUBOT },
   });
   assert.equal(acting.status, 200, await acting.clone().text());
   gate.release();
@@ -256,14 +264,14 @@ void test("a PR bound to hubot while the default's strip read of it is in flight
 
 void test("a hinted PR whose own tab binds the hinted identity, not live yet, is read once as it and told once", async (t) => {
   const { s, events } = await startHinting(t, "purr-hints-own-bind-");
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(await stripTitle(s, 3), "PR 3 as octocat", "hubot is not live yet");
   assert.equal(s.identities.liveFor(asHubot), null);
   const before = s.gh.requests().length;
 
   // The user clicks PR 3's tab: its acting read names hubot, which builds hubot's context.
-  const acting = await fetch(`${s.pr.replace(/\/1$/, "/3")}/acting`, {
-    headers: { "x-purr-identity": hubot.userId },
+  const acting = await fetch(`${siblingPrUrl(s.pr, 3)}/acting`, {
+    headers: { "x-purr-identity": HUBOT },
   });
   assert.equal(acting.status, 200, await acting.clone().text());
   await eventually(() => recordTitle(s, ref3) === "PR 3 as hubot", "PR 3 re-read as hubot");
@@ -277,7 +285,7 @@ void test("a hinted PR whose own tab binds the hinted identity, not live yet, is
 
 void test("when the hinted identity becomes live through a tab binding it, the hinted PR moves the same way", async (t) => {
   const { s, events } = await startHinting(t, "purr-hints-created-");
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(await stripTitle(s, 3), "PR 3 as octocat", "hubot is not live yet");
   assert.equal(s.identities.liveFor(asHubot), null);
   const before = s.gh.requests().length;
@@ -291,7 +299,7 @@ void test("when the hinted identity becomes live through a tab binding it, the h
 
 void test("a hinted identity whose new context settles signed out moves nothing yet", async (t) => {
   const { s, events } = await startHinting(t, "purr-hints-created-signed-out-");
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(await stripTitle(s, 3), "PR 3 as octocat");
   // gh no longer holds hubot's token: the context built for it settles signed out.
   s.gh.account.ghLogout(hubot.login);
@@ -309,22 +317,22 @@ void test("a presence without acting clears that window's hints; a lapsed window
   const owners = createPrOwners({ now: () => clock });
   const { s } = await startHinting(t, "purr-hints-lease-", { others: [hubot] }, { owners });
   const hubotCtx = await hubotLive(s);
-  const hint = { [KEY3]: hubot.userId };
+  const hint = { [LOC3]: HUBOT };
 
-  await putPresence(s, { window: "w1", seq: 5, prs: [KEY3], acting: hint });
+  await putPresence(s, { window: "w1", seq: 5, prs: [LOC3], acting: hint });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
   // An older update is not accepted: neither its missing acting nor anything else applies.
-  await putPresence(s, { window: "w1", seq: 4, prs: [KEY3] });
+  await putPresence(s, { window: "w1", seq: 4, prs: [LOC3] });
   assert.equal(s.hook.contextOf(ref3), hubotCtx, "an unaccepted update cleared the hints");
   // An accepted update without acting (the window's gate closed) clears its hints.
-  await putPresence(s, { window: "w1", seq: 6, prs: [KEY3] });
+  await putPresence(s, { window: "w1", seq: 6, prs: [LOC3] });
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "the hint outlived its window");
 
-  await putPresence(s, { window: "w1", seq: 7, prs: [KEY3], acting: hint });
+  await putPresence(s, { window: "w1", seq: 7, prs: [LOC3], acting: hint });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
   // A second window shows the PR too, naming no identity (its gate is closed).
   clock += 30_000;
-  await putPresence(s, { window: "w2", seq: 1, prs: [KEY3] });
+  await putPresence(s, { window: "w2", seq: 1, prs: [LOC3] });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
   // No stream ever opened for w1: its lease lapses a minute after its last update, while w2
   // still shows the PR.
@@ -337,16 +345,16 @@ void test("a presence without acting clears that window's hints; a lapsed window
 void test("two windows naming different identities: the most recent change wins", async (t) => {
   const { s } = await startHinting(t, "purr-hints-two-windows-");
   const hubotCtx = await hubotLive(s);
-  await putPresence(s, { window: "w2", seq: 1, prs: [KEY3], acting: { [KEY3]: "U_octocat" } });
+  await putPresence(s, { window: "w2", seq: 1, prs: [LOC3], acting: { [LOC3]: OCTOCAT } });
   assert.equal(s.hook.contextOf(ref3), s.identities.default);
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), hubotCtx, "w1's later update wins");
   // w2's 30-second resend of the same map keeps its place: w1 still wins, nothing moves.
-  await putPresence(s, { window: "w2", seq: 2, prs: [KEY3], acting: { [KEY3]: "U_octocat" } });
+  await putPresence(s, { window: "w2", seq: 2, prs: [LOC3], acting: { [LOC3]: OCTOCAT } });
   assert.equal(s.hook.contextOf(ref3), hubotCtx, "an unchanged resend took precedence");
   // A changed map re-takes precedence.
-  const both = { [KEY3]: "U_octocat", "octo/smoke#4": "U_octocat" };
-  await putPresence(s, { window: "w2", seq: 3, prs: [KEY3, "octo/smoke#4"], acting: both });
+  const both = { [LOC3]: OCTOCAT, [locOf(4)]: OCTOCAT };
+  await putPresence(s, { window: "w2", seq: 3, prs: [LOC3, locOf(4)], acting: both });
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "w2's later change wins");
 });
 
@@ -377,13 +385,18 @@ void test("an unbound hinted PR with a non-moving flight in flight when its hint
   assert.deepEqual(moved, [[KEY3]], "nobody reported PR 3's move");
 });
 
-void test("a binding outranks a hint; an unknown userId is ignored; a PR no window shows is ignored", async (t) => {
+void test("a binding outranks a hint; an unknown identity is ignored; a PR no window shows is ignored", async (t) => {
   const { s } = await startHinting(t, "purr-hints-ignored-");
   const hubotCtx = await hubotLive(s);
   const contexts = s.identities.live().length;
 
   // A hint naming a user that is not stored counts for nothing and builds nothing.
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: "U_nobody" } });
+  await putPresence(s, {
+    window: "w1",
+    seq: 1,
+    prs: [LOC3],
+    acting: { [LOC3]: builtIdentityKey("github.com", "U_nobody") },
+  });
   assert.equal(s.hook.contextOf(ref3), s.identities.default);
   assert.equal(s.identities.live().length, contexts, "a context was built");
 
@@ -393,10 +406,10 @@ void test("a binding outranks a hint; an unknown userId is ignored; a PR no wind
   assert.equal(s.hook.contextOf(ref9), s.identities.default, "a PR no window shows was hinted");
 
   // A binding outranks the hint.
-  await putPresence(s, { window: "w1", seq: 2, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 2, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
-  const acting = await fetch(`${s.pr.replace(/\/1$/, "/3")}/acting`, {
-    headers: { "x-purr-identity": "U_octocat" },
+  const acting = await fetch(`${siblingPrUrl(s.pr, 3)}/acting`, {
+    headers: { "x-purr-identity": OCTOCAT },
   });
   assert.equal(acting.status, 200, await acting.clone().text());
   assert.deepEqual(s.hook.identityOf(ref3), { userId: "U_octocat" });
@@ -404,13 +417,13 @@ void test("a binding outranks a hint; an unknown userId is ignored; a PR no wind
 
   // So does a binding with no record: PR 1, bound to octocat, after the default moved to hubot.
   const ref1: PrRef = { owner: "octo", repo: "smoke", number: 1 };
-  const bound1 = await fetch(`${s.pr}/acting`, { headers: { "x-purr-identity": "U_octocat" } });
+  const bound1 = await fetch(`${s.pr}/acting`, { headers: { "x-purr-identity": OCTOCAT } });
   assert.equal(bound1.status, 200, await bound1.clone().text());
   await putPresence(s, {
     window: "w1",
     seq: 3,
-    prs: [KEY3, "octo/smoke#1"],
-    acting: { "octo/smoke#1": hubot.userId },
+    prs: [LOC3, locOf(1)],
+    acting: { [locOf(1)]: HUBOT },
   });
   await s.gh.account.activateIdentity(hubot.userId);
   assert.equal(s.hook.servedBy(ref1), null, "PR 1 left its record");
@@ -446,21 +459,21 @@ void test("with fewer than two identities that can act, a presence's acting is i
   await hubotCtx.account.reportUnauthorized(lease, fingerprint("token_hubot"));
   assert.equal(hubotCtx.account.state().kind, "signed-out");
 
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "a hint counted with one identity");
 });
 
 void test("hints stored while two identities could act stop counting once an accepted presence arrives with one", async (t) => {
   const { s } = await startHinting(t, "purr-hints-gate-clears-");
   const hubotCtx = await hubotLive(s);
-  const hint = { [KEY3]: hubot.userId };
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: hint });
+  const hint = { [LOC3]: HUBOT };
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: hint });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
   const lease = await hubotCtx.account.lease();
   await hubotCtx.account.reportUnauthorized(lease, fingerprint("token_hubot"));
   assert.equal(hubotCtx.account.state().kind, "signed-out");
 
-  await putPresence(s, { window: "w1", seq: 2, prs: [KEY3], acting: hint });
+  await putPresence(s, { window: "w1", seq: 2, prs: [LOC3], acting: hint });
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "the stored hint kept counting");
 });
 
@@ -491,8 +504,8 @@ void test("a retiring pinned context's served PRs are forgotten", async (t) => {
   await putPresence(s, {
     window: "w1",
     seq: 1,
-    prs: ["octo/smoke#2", KEY3],
-    acting: { [KEY3]: hubot.userId },
+    prs: [locOf(2), LOC3],
+    acting: { [LOC3]: HUBOT },
   });
   assert.equal(await stripTitle(s, 3), "PR 3 as hubot");
   const published = prActingFor(events, 3);
@@ -534,7 +547,7 @@ void test("three identities, a hint naming hubot whose live context is signed ou
   const before = s.gh.requests().length;
 
   // octocat and carol can act: the hint is accepted, but hubot cannot serve it.
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "a signed-out context took PR 3");
   const poller = pollerOf(s.server);
   assert.ok(poller);
@@ -562,11 +575,11 @@ void test("two identities, hubot's keychain refused after the hint: Try again wi
   });
   // Launch: the strip reads the restored tab as the default, then the window names it hubot.
   assert.equal(await stripTitle(s, 3), "PR 3 as octocat");
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   // Another restored tab's acting read names hubot and builds its context: the keychain
   // refuses it, and that tab stays bound to hubot.
   readyPr2(s.root, s.head.oid);
-  const acting = await fetch(`${s.pr2}/acting`, { headers: { "x-purr-identity": hubot.userId } });
+  const acting = await fetch(`${s.pr2}/acting`, { headers: { "x-purr-identity": HUBOT } });
   assert.equal(acting.status, 200, await acting.clone().text());
   const hubotCtx = s.identities.liveFor(asHubot);
   assert.ok(hubotCtx);
@@ -597,7 +610,7 @@ void test("three identities, hubot signing out mid-session: its hinted PR falls 
   const { s, events } = await startHinting(t, "purr-hints-signs-out-", { others: [hubot, carol] });
   const hubotCtx = await hubotLive(s);
   assert.equal(await stripTitle(s, 3), "PR 3 as octocat");
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   await eventually(() => recordTitle(s, ref3) === "PR 3 as hubot", "PR 3 read as hubot");
   await eventually(() => prActingFor(events, 3) === 1, "pr-acting for the hint");
   await s.gh.idle();
@@ -674,37 +687,37 @@ void test("a pinned context retired as its first load settles signed in reports 
 });
 
 void test("asPresenceBody rejects acting keys outside prs and non-header-safe ids, and answers exactly { window, seq, prs } without acting", () => {
-  const plain = asPresenceBody({ window: "w1", seq: 1, prs: [KEY3] });
+  const plain = asPresenceBody({ window: "w1", seq: 1, prs: [LOC3] });
   assert.deepEqual(Object.keys(plain).toSorted(), ["prs", "seq", "window"]);
-  assert.deepEqual(plain, { window: "w1", seq: 1, prs: [KEY3] });
+  assert.deepEqual(plain, { window: "w1", seq: 1, prs: [LOC3] });
 
   assert.deepEqual(
-    asPresenceBody({ window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } }),
-    { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } },
+    asPresenceBody({ window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } }),
+    { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } },
   );
   for (const acting of [
-    { "octo/smoke#4": hubot.userId },
-    { [KEY3]: "U hubot" },
-    { [KEY3]: "" },
-    { [KEY3]: 7 },
-    [hubot.userId],
-    "U_hubot",
+    { [locOf(4)]: HUBOT },
+    { [LOC3]: "U hubot" },
+    { [LOC3]: "" },
+    { [LOC3]: 7 },
+    [HUBOT],
+    HUBOT,
     null,
   ]) {
     assert.throws(
-      () => asPresenceBody({ window: "w1", seq: 1, prs: [KEY3], acting }),
+      () => asPresenceBody({ window: "w1", seq: 1, prs: [LOC3], acting }),
       BadRequest,
       JSON.stringify(acting),
     );
   }
-  const many = Array.from({ length: 201 }, (_, i) => `octo/smoke#${i + 1}`);
+  const many = Array.from({ length: 201 }, (_, i) => locOf(i + 1));
   assert.throws(
     () =>
       asPresenceBody({
         window: "w1",
         seq: 1,
         prs: many.slice(0, 200),
-        acting: Object.fromEntries(many.map((key) => [key, hubot.userId])),
+        acting: Object.fromEntries(many.map((key) => [key, HUBOT])),
       }),
     BadRequest,
   );

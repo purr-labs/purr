@@ -62,7 +62,6 @@ import {
   loadLargeDiff,
   openBlobPanel,
   openSplitPanel,
-  prTabKey,
   setActivePanel,
   setActivePanelLocation,
   setActivePanelPath,
@@ -276,7 +275,7 @@ export const landOn = (
         ...(pr && opened
           ? {
               revealRequest: {
-                prTab: prTabKey(pr),
+                prTab: pr.locator,
                 panelId,
                 path: target.path,
                 scroll: "line" as const,
@@ -297,7 +296,7 @@ export const landOn = (
         ...(pr && opened
           ? {
               revealRequest: {
-                prTab: prTabKey(pr),
+                prTab: pr.locator,
                 panelId,
                 path: target.path,
                 scroll: "thread" as const,
@@ -316,7 +315,7 @@ export const landOn = (
         ...(pr && opened
           ? {
               revealRequest: {
-                prTab: prTabKey(pr),
+                prTab: pr.locator,
                 panelId,
                 path: target.path,
                 scroll: "file-start" as const,
@@ -419,7 +418,7 @@ export const jump = (
 ): Promise<void> => {
   const initState = useUi.getState();
   const startPr = initState.pr;
-  const startTab = startPr ? prTabKey(startPr) : null;
+  const startTab = startPr ? startPr.locator : null;
   const shouldRecord =
     (options.record ?? true) && startPr !== null && initState.activeCommit === null;
   const departure = shouldRecord ? capturePlace() : null;
@@ -518,7 +517,7 @@ export const jump = (
     }
     void landing.then((outcome) => {
       const currentPr = useUi.getState().pr;
-      const sameTab = startTab !== null && currentPr !== null && prTabKey(currentPr) === startTab;
+      const sameTab = startTab !== null && currentPr !== null && currentPr.locator === startTab;
       if (outcome === "ok" && isCurrent(tx) && shouldRecord && sameTab) {
         recordVisit(tx);
       }
@@ -740,7 +739,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     });
     return "ok";
   }
-  const prTab = prTabKey(state.pr);
+  const prTab = state.pr.locator;
   const diffPanel =
     state.panels.panels.find((panel) => panel.id === place.panelId && panel.kind !== "blob") ??
     state.panels.panels.find(

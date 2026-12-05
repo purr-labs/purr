@@ -7,7 +7,7 @@ import type {
   PrRefPayload,
 } from "@purr/api-types";
 
-import { moveTabs, prTabKey } from "../store.ts";
+import { moveTabs } from "../store.ts";
 import {
   dotKind,
   tabActivity,
@@ -19,10 +19,10 @@ import {
 import { summarizeDiffSize, type DiffSizeStats } from "./diffSize.ts";
 import { isTrackedActivity } from "./tabCard.ts";
 
-export const sessionLabel = ({ repo, number }: PrRefPayload): string => `${repo}#${number}`;
+/** A tab row's ref text, `repo#n`: the repo's own name as the server sends it. */
+export const sessionLabel = ({ repoName, number }: PrRefPayload): string => `${repoName}#${number}`;
 
-export const sessionTitle = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner}/${repo}#${number}`;
+export const sessionTitle = ({ repoPath, number }: PrRefPayload): string => `${repoPath}#${number}`;
 
 const STATE_ARIA_SUFFIX: Partial<Record<SessionRowState, string>> = {
   ready: "ready to merge",
@@ -60,7 +60,7 @@ export const unseenSessionCount = (
 ): number => {
   let count = 0;
   for (const tab of tabs) {
-    const key = prTabKey(tab);
+    const key = tab.locator;
     const payload = activity?.[key];
     const mark = lastSeen?.[key];
     const act = tabActivity(payload, mark);
@@ -219,16 +219,16 @@ export const commitSessionDisplayMove = ({
   tabs: readonly PrRefPayload[];
 }): number | null => {
   const keySet = new Set(keys);
-  const blockAt = displayTabs.findIndex((tab) => keySet.has(prTabKey(tab)));
+  const blockAt = displayTabs.findIndex((tab) => keySet.has(tab.locator));
   if (blockAt === -1) return null;
-  const remainingDisplay = displayTabs.filter((tab) => !keySet.has(prTabKey(tab)));
+  const remainingDisplay = displayTabs.filter((tab) => !keySet.has(tab.locator));
   const clamped = Math.max(0, Math.min(at, remainingDisplay.length));
   if (clamped === blockAt) return null;
-  const trailing = new Set(remainingDisplay.slice(clamped).map(prTabKey));
-  const remainingStore = tabs.filter((tab) => !keySet.has(prTabKey(tab)));
-  const firstTrailing = remainingStore.findIndex((tab) => trailing.has(prTabKey(tab)));
+  const trailing = new Set(remainingDisplay.slice(clamped).map((ref) => ref.locator));
+  const remainingStore = tabs.filter((tab) => !keySet.has(tab.locator));
+  const firstTrailing = remainingStore.findIndex((tab) => trailing.has(tab.locator));
   moveTabs(keys, firstTrailing === -1 ? remainingStore.length : firstTrailing);
   if (!moved) return clamped;
-  const offset = Math.max(0, keys.indexOf(prTabKey(moved)));
+  const offset = Math.max(0, keys.indexOf(moved.locator));
   return clamped + offset;
 };

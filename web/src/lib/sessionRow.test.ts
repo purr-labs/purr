@@ -11,9 +11,14 @@ import {
   unseenSessionCount,
 } from "./sessionRow.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
-const prC: PrRefPayload = { owner: "other", repo: "tool", number: 42 };
+const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const prB: PrRefPayload = {
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  number: 3,
+};
+const prC: PrRefPayload = { locator: "L42", repoPath: "other/tool", repoName: "tool", number: 42 };
 
 describe("sessionRow", () => {
   describe("sessionLabel", () => {
@@ -79,13 +84,13 @@ describe("sessionRow", () => {
       const past = new Date(Date.now() - 60_000).toISOString();
 
       const activity: Record<string, PrActivityPayload> = {
-        "octo/purr#7": {
+        L1: {
           updatedAt: future,
           headOid: "bbb",
           checksOverall: "none",
           events: [{ type: "commits", at: future, from: "aaa", to: "bbb" }],
         },
-        "octo/widgets#3": {
+        L3: {
           updatedAt: past,
           headOid: "111",
           checksOverall: "none",
@@ -94,12 +99,12 @@ describe("sessionRow", () => {
       };
 
       const lastSeen = {
-        "octo/purr#7": {
+        L1: {
           seenAt: past,
           updatedAt: past,
           headOid: "aaa",
         },
-        "octo/widgets#3": {
+        L3: {
           seenAt: future,
           updatedAt: future,
           headOid: "111",
@@ -276,8 +281,9 @@ describe("sessionSince", () => {
 
     it("maps BrowsePrRow states with identical badge precedence in browseRowState", () => {
       const baseRow: BrowsePrRow = {
-        owner: "octo",
-        repo: "purr",
+        locator: "L1",
+        repoPath: "octo/purr",
+        repoName: "purr",
         number: 7,
         title: "PR",
         branch: "feat/x",

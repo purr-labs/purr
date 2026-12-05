@@ -27,7 +27,7 @@ import type { ClonePayload, SessionClonePayload } from "@purr/api-types";
 
 import { cancelCloneDeepen, cloneKey, startCloneDeepen, useClone, useSession } from "../queries.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
-import { keyPr, prKey } from "../queries/keys.ts";
+import { keyPr, prKey, repoKeyOf } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
 import { Tooltip } from "@/ui";
 import { Spinner } from "./Spinner.tsx";
@@ -244,9 +244,7 @@ export const HistoryIndicator = (): ReactNode => {
         predicate: (query) =>
           query.meta?.historyDependent === true &&
           (keyPr(query.queryKey) === prKey(pr) ||
-            (query.queryKey[0] === "repo" &&
-              query.queryKey[1] === pr.owner &&
-              query.queryKey[2] === pr.repo)),
+            (query.queryKey[0] === "repo" && query.queryKey[1] === repoKeyOf(pr.repoPath))),
       });
     }
   }, [state, pr, client]);

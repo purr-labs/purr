@@ -28,6 +28,12 @@ import {
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's API path, named by its locator on the fake GitHub's host. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -244,19 +250,19 @@ void test("disk session cache restores session and review instantly on reopen, r
   // Run 1: first server open
   const run1 = await startTestServer(fakeGh);
   try {
-    const res1 = await fetch(`${run1.url}/api/pr/octo/diskcacheroute/1/session`);
+    const res1 = await fetch(`${run1.url}${prRoute("octo", "diskcacheroute", 1)}/session`);
     assert.equal(res1.status, 200);
     const session1 = await json<SessionPayload>(res1);
     assert.equal(session1.repo, "octo/diskcacheroute");
     assert.equal(session1.head, headOid);
 
-    const reviewRes1 = await fetch(`${run1.url}/api/pr/octo/diskcacheroute/1/review`);
+    const reviewRes1 = await fetch(`${run1.url}${prRoute("octo", "diskcacheroute", 1)}/review`);
     assert.equal(reviewRes1.status, 200);
     const review1 = await json<ReviewPayload>(reviewRes1);
     assert.ok(Array.isArray(review1.threads));
 
     // Mark file.txt as reviewed in run 1
-    const markRes = await postJson(`${run1.url}/api/pr/octo/diskcacheroute/1/reviewed`, {
+    const markRes = await postJson(`${run1.url}${prRoute("octo", "diskcacheroute", 1)}/reviewed`, {
       path: "file.txt",
       reviewed: true,
       expectedHead: headOid,
@@ -328,7 +334,7 @@ void test("disk session cache restores session and review instantly on reopen, r
 
   try {
     // GET session on run2 should hit disk cache!
-    const res2 = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/session`);
+    const res2 = await fetch(`${run2.url}${prRoute("octo", "diskcacheroute", 1)}/session`);
     assert.equal(res2.status, 200);
     const session2 = await json<SessionPayload>(res2);
     assert.equal(session2.repo, "octo/diskcacheroute");
@@ -348,7 +354,7 @@ void test("disk session cache restores session and review instantly on reopen, r
     );
 
     // GET review on run2 should hit disk cache immediately!
-    const reviewRes2 = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/review`);
+    const reviewRes2 = await fetch(`${run2.url}${prRoute("octo", "diskcacheroute", 1)}/review`);
     assert.equal(reviewRes2.status, 200);
     const review2 = await json<ReviewPayload>(reviewRes2);
     assert.deepEqual(review2.threads, []);
@@ -389,7 +395,7 @@ void test("disk session cache restores session and review instantly on reopen, r
     // Now test POST /refresh on run2: user explicitly asks for refresh
     mockGhReviewResponses(fakeGh, headOid, "Smoke PR (Updated)");
 
-    const refreshRes = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/refresh`, {
+    const refreshRes = await fetch(`${run2.url}${prRoute("octo", "diskcacheroute", 1)}/refresh`, {
       method: "POST",
     });
     assert.equal(refreshRes.status, 200);
@@ -397,7 +403,9 @@ void test("disk session cache restores session and review instantly on reopen, r
     assert.equal(refreshedSession.pr.title, "Smoke PR (Updated)");
 
     // Subsequent GET review fetches fresh
-    const refreshedReviewRes = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/review`);
+    const refreshedReviewRes = await fetch(
+      `${run2.url}${prRoute("octo", "diskcacheroute", 1)}/review`,
+    );
     assert.equal(refreshedReviewRes.status, 200);
     assert.ok(
       fakeGh.requests().length > callsAfterRun2,
@@ -427,19 +435,23 @@ void test("disk session cache restores session and review instantly on reopen, r
   const run3 = await startTestServer(fakeGh);
 
   try {
-    const offlineSessionRes = await fetch(`${run3.url}/api/pr/octo/diskcacheroute/1/session`);
+    const offlineSessionRes = await fetch(
+      `${run3.url}${prRoute("octo", "diskcacheroute", 1)}/session`,
+    );
     assert.equal(offlineSessionRes.status, 200);
     const offlineSession = await json<SessionPayload>(offlineSessionRes);
     assert.equal(offlineSession.repo, "octo/diskcacheroute");
     assert.equal(offlineSession.pr.title, "Smoke PR (Updated)");
 
-    const offlineReviewRes = await fetch(`${run3.url}/api/pr/octo/diskcacheroute/1/review`);
+    const offlineReviewRes = await fetch(
+      `${run3.url}${prRoute("octo", "diskcacheroute", 1)}/review`,
+    );
     assert.equal(offlineReviewRes.status, 200);
     const offlineReview = await json<ReviewPayload>(offlineReviewRes);
     assert.equal(offlineReview.offline, true);
 
     // Local git diff also works offline from the local clone!
-    const diffRes = await fetch(`${run3.url}/api/pr/octo/diskcacheroute/1/diff`);
+    const diffRes = await fetch(`${run3.url}${prRoute("octo", "diskcacheroute", 1)}/diff`);
     assert.equal(diffRes.status, 200);
   } finally {
     await closeServer(run3.server);

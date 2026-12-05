@@ -4,14 +4,14 @@
 
 import { createContext, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { PrRefPayload } from "@purr/api-types";
+import type { PrLocated, PrRefPayload } from "@purr/api-types";
 import { buildParticipantKinds, type ParticipantKind } from "../lib/mentionLinks.ts";
 import { DISABLED_REVIEW_QUERY_OPTIONS, reviewQuery } from "./review.ts";
 import { DISABLED_SESSION_QUERY_OPTIONS, sessionQuery } from "./session.ts";
 import { useReviewProjection } from "./reviewMutations.ts";
 
 /** A ref no review is ever cached under, while no PR is open. */
-const NO_PR: PrRefPayload = { owner: "", repo: "", number: 0 };
+const NO_PR: PrRefPayload = { locator: "none", repoPath: "", repoName: "", number: 0 };
 
 /**
  * The active PR's confirmed participants (`buildParticipantKinds`): its author from the
@@ -29,18 +29,18 @@ export const MentionParticipantsContext = createContext<ReadonlyMap<
  * observers (fetching nothing), once for the app.
  */
 export const useMentionParticipantsValue = (
-  pr: PrRefPayload | null,
+  pr: PrLocated | null,
   revision: string | null | undefined,
 ): ReadonlyMap<string, ParticipantKind> => {
   const reviewOptions = useMemo(
     () => (pr ? { ...reviewQuery(pr, revision), enabled: false } : DISABLED_REVIEW_QUERY_OPTIONS),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed by the ref's value
-    [pr?.owner, pr?.repo, pr?.number, revision],
+    [pr?.locator, revision],
   );
   const sessionOptions = useMemo(
     () => (pr ? { ...sessionQuery(pr, revision), enabled: false } : DISABLED_SESSION_QUERY_OPTIONS),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed by the ref's value
-    [pr?.owner, pr?.repo, pr?.number, revision],
+    [pr?.locator, revision],
   );
   const cached = useQuery(reviewOptions).data;
   // The review as `useReview` displays it: the cached answer with this PR's accepted and

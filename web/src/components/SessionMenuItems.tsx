@@ -14,7 +14,6 @@ import {
   createTabGroup,
   deleteTabGroup,
   moveGroup,
-  prTabKey,
   removeTabFromGroup,
   stopFollowingBranch,
   stopFollowingTitle,
@@ -111,7 +110,7 @@ export const SessionRowMenuItems = ({
   onEnsureOpen,
   onClose,
 }: SessionRowMenuItemsProps): ReactNode => {
-  const key = prTabKey(tab);
+  const key = tab.locator;
   const fullRef = sessionTitle(tab);
   const availableGroups = tabGroups.filter((g) => !g.keys.includes(key));
 

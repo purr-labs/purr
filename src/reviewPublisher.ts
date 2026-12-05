@@ -11,7 +11,7 @@
 // and that is the one the client reads next. A rebuild still in flight keeps
 // a newer last review itself (`sessions.rebuild`).
 
-import type { LastReviewChangedEvent } from "@purr/api-types";
+import type { PurrEventPayloadMap } from "./events.ts";
 import type { Session } from "./review.ts";
 import type { PrRef } from "./sessions.ts";
 
@@ -20,7 +20,7 @@ export interface ReviewPublisherDeps {
   served: (ref: PrRef) => Session | undefined;
   /** Re-reads a session's last review; answers whether it moved. */
   reread: (session: Session) => Promise<boolean>;
-  publish: (event: LastReviewChangedEvent) => void;
+  publish: (event: PurrEventPayloadMap["last-review-changed"]) => void;
 }
 
 /** Best-effort: the post itself already succeeded, so nothing here fails it. */

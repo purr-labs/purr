@@ -6,7 +6,7 @@ import {
   type NotifyOnChangeProps,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrRefPayload, ReviewPayload } from "@purr/api-types";
+import type { PrLocated, PrRefPayload, ReviewPayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { reviewDisabledKey, reviewKey } from "./keys.ts";
@@ -15,7 +15,7 @@ import { useActivePrRevision } from "./acting.ts";
 import { useReviewProjection } from "./reviewMutations.ts";
 
 export const ReviewContext = createContext<ReviewPayload | undefined>(undefined);
-const emptyRef: PrRefPayload = { owner: "", repo: "", number: 0 };
+const emptyRef: PrRefPayload = { locator: "none", repoPath: "", repoName: "", number: 0 };
 const emptyReview: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
 /* oxlint-disable typescript/no-unsafe-type-assertion */
@@ -43,7 +43,7 @@ const reviewSuccessQuery = (review: ReviewPayload): UseQueryResult<ReviewPayload
  */
 // This answer uses opaque process stamps for mutation retirement.
 export const reviewQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   revision?: string | null,
 ): QueryDef<ReviewPayload, DefaultError, ReturnType<typeof reviewKey>> =>
   defineQuery({
@@ -79,7 +79,7 @@ export const useReview = (): UseQueryResult<ReviewPayload> => {
             enabled: account !== undefined,
           }
         : DISABLED_REVIEW_QUERY_OPTIONS,
-    [isEnabled, pr?.owner, pr?.repo, pr?.number, account],
+    [isEnabled, pr?.locator, account],
   );
   const queryResult = useQuery(queryOptions);
   const displayed = useReviewProjection(

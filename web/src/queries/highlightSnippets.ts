@@ -4,18 +4,19 @@ import type {
   HighlightSnippetResult,
   HighlightSnippetsBody,
   HighlightSnippetsPayload,
-  PrRefPayload,
+  PrLocated,
 } from "@purr/api-types";
 import { api, DiscardedResponseError } from "../api.ts";
 import { captureAccountFence } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { highlightSnippetKey, prKey } from "./keys.ts";
+import { repoApiPath } from "../lib/prRef.ts";
 
 export type CachedHighlightSnippet = Exclude<HighlightSnippetResult, { status: "busy" }>;
 
 export type HighlightSnippetsTarget =
-  | { kind: "pr"; pr: PrRefPayload }
-  | { kind: "repo"; owner: string; repo: string };
+  | { kind: "pr"; pr: PrLocated }
+  | { kind: "repo"; repoPath: string };
 
 export class SnippetBusyError extends Error {
   constructor() {
@@ -31,7 +32,7 @@ export const snippetBusyRetryDelay = (failures: number): number => 250 * 2 ** fa
 export const highlightSnippetsPath = (target: HighlightSnippetsTarget): string =>
   target.kind === "pr"
     ? `${prApiPath(target.pr)}/highlight/snippets`
-    : `/api/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/highlight/snippets`;
+    : `${repoApiPath(target.repoPath)}/highlight/snippets`;
 
 export const highlightSnippetQuery = (
   target: HighlightSnippetsTarget,

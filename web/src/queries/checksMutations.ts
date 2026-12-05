@@ -6,7 +6,7 @@ import {
   type Mutation,
   type QueryClient,
 } from "@tanstack/react-query";
-import type { PrChecksPayload, PrRefPayload } from "@purr/api-types";
+import type { PrChecksPayload, PrLocated } from "@purr/api-types";
 import { DiscardedResponseError, revisionOfPr } from "../api.ts";
 import { includesAcknowledgement, isNewerStamp } from "../lib/stamp.ts";
 import { withPatchedReviewers } from "../lib/reviewBuckets.ts";
@@ -21,7 +21,7 @@ interface Variables {
   closed: boolean;
   dispose: () => void;
 }
-const key = (ref: PrRefPayload) => [...checksKey(ref), "write"] as const;
+const key = (ref: PrLocated) => [...checksKey(ref), "write"] as const;
 const select = (mutation: Mutation) => ({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to checks mutations
   variables: mutation.state.variables as Variables | undefined,
@@ -122,24 +122,24 @@ function fallback(
   return answer;
 }
 
-const hasErrored = (client: QueryClient, ref: PrRefPayload): boolean => {
+const hasErrored = (client: QueryClient, ref: PrLocated): boolean => {
   const state = client.getQueryState(checksKey(ref));
   return state?.status === "error" || (state?.errorUpdateCount ?? 0) > 0;
 };
 
 export function projectChecks(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload,
 ): PrChecksPayload;
 export function projectChecks(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload | undefined,
 ): PrChecksPayload | undefined;
 export function projectChecks(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload | undefined,
 ): PrChecksPayload | undefined {
   const states = client
@@ -151,13 +151,13 @@ export function projectChecks(
   return base && project(base, states, account);
 }
 
-export function useChecksProjection(ref: PrRefPayload, data: PrChecksPayload): PrChecksPayload;
+export function useChecksProjection(ref: PrLocated, data: PrChecksPayload): PrChecksPayload;
 export function useChecksProjection(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload | undefined,
 ): PrChecksPayload | undefined;
 export function useChecksProjection(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: PrChecksPayload | undefined,
 ): PrChecksPayload | undefined {
   const client = useQueryClient();
@@ -175,15 +175,15 @@ export function useChecksProjection(
         client.getMutationCache().remove(mutation);
       }
     }
-  }, [client, data, ref.owner, ref.repo, ref.number, states]);
+  }, [client, data, ref.locator, states]);
   return useMemo(() => {
     const base = data ?? (hasErrored(client, ref) ? undefined : fallback(states, account));
     return base && project(base, states, account);
-  }, [client, data, ref.owner, ref.repo, ref.number, states, account]);
+  }, [client, data, ref.locator, states, account]);
 }
 export function runChecksMutation(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   edit: ChecksEdit | undefined,
   fn: () => Promise<PrChecksPayload>,
   scopeId?: string,
@@ -277,7 +277,7 @@ export function runChecksMutation(
 
 export async function adoptRefreshChecks(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   checks: PrChecksPayload,
 ): Promise<void> {
   const stamp = checks.stamp;

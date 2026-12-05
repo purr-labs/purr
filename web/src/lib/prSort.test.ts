@@ -5,8 +5,9 @@ import { isSortDirection } from "./files.ts";
 import { isSortField, sortRows } from "./prSort.ts";
 
 const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
-  owner: "octo",
-  repo: "purr",
+  locator: `L${overrides.number ?? 1}`,
+  repoPath: "octo/purr",
+  repoName: "purr",
   number: 1,
   source: "search",
   createdAt: "2026-08-01T00:00:00Z",

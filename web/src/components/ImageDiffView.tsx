@@ -18,6 +18,7 @@ import {
 import { Spinner } from "./Spinner.tsx";
 
 import { isSvgFilename } from "../lib/diff.ts";
+import { repoApiPath } from "../lib/prRef.ts";
 
 export type { ImageDiffMode, ImageZoomMode };
 
@@ -378,7 +379,7 @@ export const ImageDiffView = ({
   const beforeUrl =
     surface.kind === "commit"
       ? hasBefore && baseRev !== null && baseRev !== ""
-        ? `/api/repos/${encodeURIComponent(surface.owner)}/${encodeURIComponent(surface.repo)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
+        ? `${repoApiPath(surface.repoPath)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
         : null
       : hasBefore && pr && baseRev !== null
         ? `${prApiPath(pr)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
@@ -387,7 +388,7 @@ export const ImageDiffView = ({
   const afterUrl =
     surface.kind === "commit"
       ? hasAfter && headRev !== ""
-        ? `/api/repos/${encodeURIComponent(surface.owner)}/${encodeURIComponent(surface.repo)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
+        ? `${repoApiPath(surface.repoPath)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
         : null
       : hasAfter && pr
         ? `${prApiPath(pr)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`

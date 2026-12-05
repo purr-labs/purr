@@ -51,7 +51,12 @@ import { diffQuery } from "./diff.ts";
 import { commitChecksKey, identityPrefix, prKey } from "./keys.ts";
 import { useUi } from "../store.ts";
 
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 128 };
+const prB: PrRefPayload = {
+  locator: "L128",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  number: 128,
+};
 const fixedNow = () => Date.parse("2026-10-24T12:00:00.000Z");
 
 const makeAccountIdentityPayload = (title: string): PrIdentitiesPayload => ({
@@ -484,7 +489,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       };
     });
 
-    renderHook(() => useQuery(identityQuery("o/r#1")), { wrapper: harness.wrapper });
+    renderHook(() => useQuery(identityQuery("prs", "L1")), { wrapper: harness.wrapper });
     await harness.advance(0);
     expect(calls).toBe(1);
     await harness.advance(30_001);
@@ -502,7 +507,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       nextAttemptAt: ++calls === 1 ? new Date(deadline).toISOString() : null,
     }));
 
-    renderHook(() => useQuery(identityQuery("o/r#1")), { wrapper: harness.wrapper });
+    renderHook(() => useQuery(identityQuery("prs", "L1")), { wrapper: harness.wrapper });
     await harness.advance(0);
     expect(calls).toBe(1);
     await harness.advance(4999);
@@ -559,7 +564,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       const targetClient = secondary
         ? new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
         : client;
-      const d = identityQuery(prKey(pr));
+      const d = identityQuery("prs", prKey(pr));
       const key = prKey(pr);
       const now = Date.now();
       const payload: PrActivityPayload = {
@@ -608,7 +613,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   );
 
   it("first stack event after an empty ring is not lost to client clock skew", async () => {
-    const d = identityQuery(prKey(pr));
+    const d = identityQuery("prs", prKey(pr));
     const key = prKey(pr);
     const now = Date.now();
     const payload: PrActivityPayload = {
@@ -648,7 +653,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   it("tab identity adoption does not lose changed data in the same millisecond", async () => {
     const at = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(at);
-    const d = identityQuery(prKey(pr));
+    const d = identityQuery("prs", prKey(pr));
     const first: PrIdentitiesPayload = {
       identities: {
         [prKey(pr)]: {
@@ -764,7 +769,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       });
       const count = renders;
       const before = r.result.current;
-      const otherRef = { ...pr, number: pr.number + 1 };
+      const otherRef = { ...pr, locator: "L-other", number: pr.number + 1 };
       await act(async () => {
         if (isChecks) {
           client.setQueryData(checksQuery(otherRef).queryKey, checksValue);
@@ -865,7 +870,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
             json: async () => ({ error: "missing" }),
           },
     );
-    renderHook(() => useQuery(identityQuery("o/r#1")), { wrapper: harness.wrapper });
+    renderHook(() => useQuery(identityQuery("prs", "L1")), { wrapper: harness.wrapper });
     await harness.advance(0);
     expect(calls).toBe(1);
     await harness.advance(1000);
@@ -875,7 +880,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   });
 
   it("telemetry remount seeds the existing ring without replaying old stack events", async () => {
-    const id = identityQuery(prKey(pr));
+    const id = identityQuery("prs", prKey(pr));
     const actQ = activityQuery([pr]);
     const now = new Date().toISOString();
     client.setQueryData(id.queryKey, {
@@ -920,7 +925,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   });
 
   it("identity adoption re-arms after removing and readding tabs", async () => {
-    const id = identityQuery(prKey(pr));
+    const id = identityQuery("prs", prKey(pr));
     const payload: PrIdentitiesPayload = {
       identities: {
         [prKey(pr)]: {
@@ -956,7 +961,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   });
 
   it("identity adoption accepts the new payload after account cleanup with unchanged tabs", async () => {
-    const id = identityQuery(prKey(pr));
+    const id = identityQuery("prs", prKey(pr));
     client.setQueryData(id.queryKey, makeAccountIdentityPayload("old account"));
     vi.stubGlobal(
       "fetch",
@@ -1066,7 +1071,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
   });
 
   it("stack activity-ring event invalidates identity definition", async () => {
-    const identDef = identityQuery(prKey(fixtureRef));
+    const identDef = identityQuery("prs", prKey(fixtureRef));
     client.setQueryData(identDef.queryKey, {
       identities: {},
       remote: { status: "ok" },

@@ -2,7 +2,7 @@ import type {
   ChecksOverallState,
   PrActivityEvent,
   PrGithubState,
-  PrStackSummary,
+  PrStackSummaryRead,
   ReviewerState,
 } from "@purr/api-types";
 import { SUBMITTED_REVIEW_STATES, type PrStatus } from "./types.ts";
@@ -13,7 +13,7 @@ export interface EventBaseline {
   baseRefName?: string;
   prState?: PrGithubState;
   isDraft?: boolean;
-  stack?: PrStackSummary | null;
+  stack?: PrStackSummaryRead | null;
   updatedAt: string;
 }
 
@@ -22,13 +22,13 @@ export interface SharedObservationFields {
   baseRefName?: string;
   prState?: PrGithubState;
   isDraft?: boolean;
-  stack?: PrStackSummary | null;
+  stack?: PrStackSummaryRead | null;
   updatedAt?: string;
 }
 
 export const toStackSummary = (
-  stack: PrStackSummary | null | undefined,
-): PrStackSummary | null | undefined => {
+  stack: PrStackSummaryRead | null | undefined,
+): PrStackSummaryRead | null | undefined => {
   if (stack === undefined) return undefined;
   if (stack === null) return null;
   return {
@@ -39,7 +39,10 @@ export const toStackSummary = (
   };
 };
 
-export const stackDiffers = (a: PrStackSummary | null, b: PrStackSummary | null): boolean => {
+export const stackDiffers = (
+  a: PrStackSummaryRead | null,
+  b: PrStackSummaryRead | null,
+): boolean => {
   if (a === null && b === null) return false;
   if (a === null || b === null) return true;
   return (

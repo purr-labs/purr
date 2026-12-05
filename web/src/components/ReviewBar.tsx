@@ -610,11 +610,13 @@ export const ReviewBar = (): ReactNode => {
   // The review shown is read under the acting answer's revision, so it is the
   // acting identity's view: drafts are judged against it as that identity only.
   const activeActing = useContext(ActivePrActingContext);
-  const actingUserId =
-    pr !== null && activeActing?.pr === prKey(pr) ? (activeActing.acting?.userId ?? null) : null;
+  const actingIdentityKey =
+    pr !== null && activeActing?.pr === prKey(pr)
+      ? (activeActing.acting?.identityKey ?? null)
+      : null;
   useEffect(() => {
-    const { orphaned, unowned } = draftUpkeep(drafts, draftMeta, review, actingUserId);
-    if (actingUserId !== null) recordDraftOwner(unowned, actingUserId);
+    const { orphaned, unowned } = draftUpkeep(drafts, draftMeta, review, actingIdentityKey);
+    if (actingIdentityKey !== null) recordDraftOwner(unowned, actingIdentityKey);
     const orphans = orphaned.filter((key) => {
       const parsed = parseDraftKey(key);
       if (parsed?.kind === "reply") return !isInflight(replyKey(parsed.threadId));
@@ -622,7 +624,7 @@ export const ReviewBar = (): ReactNode => {
       return false;
     });
     if (orphans.length > 0) clearDrafts(orphans);
-  }, [drafts, draftMeta, review, actingUserId]);
+  }, [drafts, draftMeta, review, actingIdentityKey]);
   /** WHICH event's submission is in flight — local state, since the registry's
    * per-PR submit key can't say which of the three buttons started it. Whether
    * one is in flight at all comes from the registry (below), which is what also
@@ -659,7 +661,7 @@ export const ReviewBar = (): ReactNode => {
     onSettled: (value, origin) => {
       if (!origin.pr || savedBody.current === value) return;
       savedBody.current = value;
-      void setReviewBody(value, origin.pr, origin.userId).then((attempted) => {
+      void setReviewBody(value, origin.pr, origin.identityKey).then((attempted) => {
         if (!attempted && savedBody.current === value) savedBody.current = null;
       });
     },
@@ -715,7 +717,7 @@ export const ReviewBar = (): ReactNode => {
   // The acting user's body that could not be saved earlier is what they last
   // wrote, so it is shown in place of the saved one until it lands.
   const savedPendingBody = review.pending?.body ?? "";
-  const bodyDraftKey = reviewBodyDraftKey(actingUserId);
+  const bodyDraftKey = reviewBodyDraftKey(actingIdentityKey);
   const bodyDraft = drafts[bodyDraftKey];
   const pending = pendingComments(review.threads);
   const pendingCount = pending.length;

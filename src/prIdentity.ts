@@ -7,10 +7,11 @@
 // requested PRs; null while every requested PR is skipped or when every deadline is null).
 // Saved titles remain the floor for PRs never observed.
 
+import type { PrRef } from "@purr/github-refs";
 import type {
   PrIdentitiesPayload,
   PrIdentity,
-  PrRefPayload,
+  PrStackRead,
   RemoteSearchState,
   RemoteSearchStatus,
 } from "@purr/api-types";
@@ -21,19 +22,19 @@ import { stackDiffers, toStackSummary } from "./poller/events.ts";
 
 export interface PrIdentityDeps {
   poller: Poller;
-  saved: (ref: PrRefPayload) => PrIdentity | null;
+  saved: (ref: PrRef) => PrIdentity<PrStackRead> | null;
   /** `ref` is skipped: no account serves it, or its own serving account is signed out. */
-  skips: (ref: PrRefPayload) => boolean;
+  skips: (ref: PrRef) => boolean;
 }
 
-export type PrIdentityProvider = (refs: PrRefPayload[]) => Promise<PrIdentitiesPayload>;
+export type PrIdentityProvider = (refs: PrRef[]) => Promise<PrIdentitiesPayload<PrStackRead>>;
 
 /** `owner/repo#number`, the key the route was given and the key the payload answers with. */
-const identityKey = (ref: PrRefPayload): string => legacyKey(ref);
+const identityKey = (ref: PrRef): string => legacyKey(ref);
 
 /** Deduplicates `refs` preserving request order. */
-const dedupe = (refs: readonly PrRefPayload[]): PrRefPayload[] => {
-  const byKey = new Map<string, PrRefPayload>();
+const dedupe = (refs: readonly PrRef[]): PrRef[] => {
+  const byKey = new Map<string, PrRef>();
   for (const ref of refs) byKey.set(identityKey(ref), ref);
   return [...byKey.values()];
 };
@@ -44,7 +45,7 @@ const dedupe = (refs: readonly PrRefPayload[]): PrRefPayload[] => {
  * its layer position/size changed). Used so `GET /api/prs/identity` fetches a
  * fresh full `PrStack` (including `layers`) instead of serving the stale record.
  */
-const statusStackDiverged = (poller: Poller, ref: PrRefPayload): boolean => {
+const statusStackDiverged = (poller: Poller, ref: PrRef): boolean => {
   const identityRec = poller.identityRecord(ref);
   if (identityRec === null || "inaccessible" in identityRec.value) return false;
   const statusRec = poller.statusRecord(ref);
@@ -60,8 +61,8 @@ export const createPrIdentityProvider = ({
   saved,
   skips,
 }: PrIdentityDeps): PrIdentityProvider => {
-  const savedFallbacks = (refs: readonly PrRefPayload[]): Record<string, PrIdentity> => {
-    const identities: Record<string, PrIdentity> = {};
+  const savedFallbacks = (refs: readonly PrRef[]): Record<string, PrIdentity<PrStackRead>> => {
+    const identities: Record<string, PrIdentity<PrStackRead>> = {};
     for (const ref of refs) {
       const fallback = saved(ref);
       if (fallback) identities[identityKey(ref)] = fallback;
@@ -69,7 +70,7 @@ export const createPrIdentityProvider = ({
     return identities;
   };
 
-  return async (refs: PrRefPayload[]): Promise<PrIdentitiesPayload> => {
+  return async (refs: PrRef[]): Promise<PrIdentitiesPayload<PrStackRead>> => {
     const requested = dedupe(refs);
     if (requested.length === 0) {
       return { identities: {}, remote: { status: "ok", remaining: null } };
@@ -88,8 +89,8 @@ export const createPrIdentityProvider = ({
     // Step 1: synchronously ensure never-observed PRs (respecting backoff and joining in-flight),
     // and force-refresh PRs whose identity was explicitly invalidated (e.g. POST /refresh)
     // or whose status tier observed a newer stack membership than the cached identity record.
-    const unobserved: PrRefPayload[] = [];
-    const stale: PrRefPayload[] = [];
+    const unobserved: PrRef[] = [];
+    const stale: PrRef[] = [];
     for (const ref of requested) {
       if (poller.identityRecord(ref) === null) {
         unobserved.push(ref);
@@ -103,7 +104,7 @@ export const createPrIdentityProvider = ({
     ]);
 
     // Step 2: projection per requested ref
-    const identities: Record<string, PrIdentity> = {};
+    const identities: Record<string, PrIdentity<PrStackRead>> = {};
     const inaccessible: string[] = [];
 
     for (const ref of requested) {

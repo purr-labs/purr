@@ -6,7 +6,7 @@ import { epochOf, onOwnerChange, resetReviewOwners, seeEpoch } from "./reviewOwn
 import { closeTab } from "../queries.ts";
 
 describe("reviewOwners", () => {
-  const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+  const pr: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
 
   beforeEach(() => {
     resetReviewOwners();
@@ -62,11 +62,23 @@ describe("reviewOwners", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
-  it("treats owner and repo case-insensitively", () => {
-    const prUpper: PrRefPayload = { owner: "OCTO", repo: "Purr", number: 7 };
+  it("keys a PR by its locator alone", () => {
+    const sameLocator: PrRefPayload = {
+      locator: "L1",
+      repoPath: "OCTO/Purr",
+      repoName: "Purr",
+      number: 7,
+    };
+    const otherLocator: PrRefPayload = {
+      locator: "L2",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      number: 7,
+    };
     seeEpoch(pr, 3);
-    expect(epochOf(prUpper)).toBe(3);
-    expect(seeEpoch(prUpper, 3)).toBe("same");
+    expect(epochOf(sameLocator)).toBe(3);
+    expect(seeEpoch(sameLocator, 3)).toBe("same");
+    expect(epochOf(otherLocator)).toBe(0);
   });
 
   it("resetReviewOwners clears all recorded epochs and listeners", () => {
@@ -86,7 +98,7 @@ describe("reviewOwners", () => {
   it("drops recorded epoch when tab closes", () => {
     seeEpoch(pr, 3);
     expect(epochOf(pr)).toBe(3);
-    closeTab("octo/purr#7");
+    closeTab(pr.locator);
     expect(epochOf(pr)).toBe(0);
   });
 

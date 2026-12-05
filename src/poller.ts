@@ -9,7 +9,7 @@
 // long-lived server never spends `gh` calls on abandoned tabs, however many
 // PRs it has ever opened.
 
-import type { PrActivityEvent, PrIdentity } from "@purr/api-types";
+import type { PrActivityEvent, PrIdentity, PrStackRead } from "@purr/api-types";
 import { AccountChangedError, type Account } from "./account/account.ts";
 import {
   captureCurrency,
@@ -315,7 +315,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
   const classifyMerge = (
     ref: PrRef,
-    status: PrStatus | (PrIdentity & { headRefOid?: string }),
+    status: PrStatus | (PrIdentity<PrStackRead> & { headRefOid?: string }),
     events: PrActivityEvent[],
     own: OwnMergeState | null,
   ): MergeClassification => {

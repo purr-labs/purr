@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { RecentPr, SearchPrsPayload } from "@purr/api-types";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { PrRefPayload, RecentPr, SearchPrsPayload } from "@purr/api-types";
 
 import { bootKey, prSearchKey, prSearchPrefix, recentPrsKey, sessionKey } from "../queries.ts";
 import { authKey } from "../queries/keys.ts";
@@ -14,15 +14,23 @@ import { PrSelector } from "./PrSelector.tsx";
 
 const recents: RecentPr[] = [
   {
-    owner: "faux-org",
-    repo: "demo",
+    locator: "L42",
+    repoPath: "faux-org/demo",
+    repoName: "demo",
     number: 42,
     title: "Theme switcher",
     branch: "theme-switch",
     updatedAt: new Date().toISOString(),
     source: "open",
   },
-  { owner: "other", repo: "tools", number: 5, title: "Fix flaky tests", source: "session" },
+  {
+    locator: "L5",
+    repoPath: "other/tools",
+    repoName: "tools",
+    number: 5,
+    title: "Fix flaky tests",
+    source: "session",
+  },
 ];
 
 /** A seeded search payload; `remote` defaults to a plain successful search. */
@@ -132,6 +140,31 @@ const stubFetch = (): ReturnType<typeof vi.fn> => {
   return fetchMock;
 };
 
+/**
+ * A fetch stub for the server's reading of PR text: `POST /api/pr/open` and
+ * `POST /api/prs/resolve` answer with the ref `refs` maps the text to (the
+ * server, not the client, decides which PR a text names); every PR search
+ * answers with nothing.
+ */
+const stubPrText = (refs: Record<string, PrRefPayload>): ReturnType<typeof vi.fn> => {
+  const answer = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) });
+  const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+    const parsed: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    const sent: { ref?: string; text?: string } =
+      typeof parsed === "object" && parsed !== null ? parsed : {};
+    if (path === "/api/pr/open") return Promise.resolve(answer({ ref: refs[sent.ref ?? ""] }));
+    if (path === "/api/prs/resolve") {
+      const ref = refs[sent.text ?? ""];
+      return Promise.resolve(
+        answer(ref ? { ref } : { ref: null, refusal: "unresolved", reason: "not a PR" }),
+      );
+    }
+    return Promise.resolve(answer({ prs: [], remote: { status: "skipped" } }));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+};
+
 const rowTexts = (): string[] =>
   screen.getAllByRole("option").map((option) => option.textContent ?? "");
 
@@ -185,11 +218,16 @@ describe("PrSelector", () => {
     // sourced recent; see `sessions.test.ts`'s `mergeRecentPrs` coverage).
     expect(options[1]?.textContent).toContain("Fix flaky tests");
     fireEvent.mouseDown(options[1]!);
-    expect(useUi.getState().pr).toEqual({ owner: "other", repo: "tools", number: 5 });
+    expect(useUi.getState().pr).toEqual({
+      locator: "L5",
+      repoPath: "other/tools",
+      repoName: "tools",
+      number: 5,
+    });
     // The hit's own title seeds the new tab's identity snapshot (tab-identity
     // design §5) — the strip's label reads right from the first frame, without
     // waiting for the session it just started building.
-    expect(useUi.getState().identities["other/tools#5"]).toMatchObject({
+    expect(useUi.getState().identities["L5"]).toMatchObject({
       title: "Fix flaky tests",
     });
   });
@@ -200,7 +238,9 @@ describe("PrSelector", () => {
     // session with no title CAN show.
     renderSelector({
       global: true,
-      recentPrs: [{ owner: "other", repo: "tools", number: 9, source: "session" }],
+      recentPrs: [
+        { locator: "L9", repoPath: "other/tools", repoName: "tools", number: 9, source: "session" },
+      ],
     });
     const [option] = screen.getAllByRole("option");
     expect(option?.textContent).toContain("other/tools");
@@ -225,7 +265,12 @@ describe("PrSelector", () => {
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input(), { key: "ArrowUp" }); // wraps to the last
     fireEvent.keyDown(input(), { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({ owner: "other", repo: "tools", number: 5 });
+    expect(useUi.getState().pr).toEqual({
+      locator: "L5",
+      repoPath: "other/tools",
+      repoName: "tools",
+      number: 5,
+    });
   });
 
   /* ------------------------------------------------------------ the chip */
@@ -317,7 +362,10 @@ describe("PrSelector", () => {
       expect(chipText()).toBe("faux-org");
       // …but not the dialog variant, which has its own memory and its own PR.
       cleanup();
-      resetUi({ pr: { owner: "cli", repo: "cli", number: 9 }, booted: true });
+      resetUi({
+        pr: { locator: "L9b", repoPath: "cli/cli", repoName: "cli", number: 9 },
+        booted: true,
+      });
       renderSelector({ variant: "dialog" });
       expect(chipText()).toBe("cli/cli");
     });
@@ -432,17 +480,25 @@ describe("PrSelector", () => {
 
   /* ------------------------------------------------- the pasted-ref row */
 
-  it("renders an immediate Open row for a pasted PR URL — no search round-trip", () => {
-    renderSelector({ webOrigin: "https://github.com" });
-    type("https://github.com/faux-org/demo/pull/48");
-    const options = screen.getAllByRole("option");
-    expect(options[0]?.textContent).toContain("Open faux-org/demo#48");
-    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
-    // The list never says "no matches" for a parseable ref.
-    expect(screen.queryByText(/No matches/)).toBeNull();
-    fireEvent.keyDown(input(), { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 48 });
-    expect(useUi.getState().activeModal).toBeNull();
+  it("renders an immediate Open row for a pasted PR URL — no search round-trip", async () => {
+    const ref = { locator: "L48", repoPath: "faux-org/demo", repoName: "demo", number: 48 };
+    const fetchMock = stubPrText({ "faux-org/demo#48": ref });
+    try {
+      renderSelector({ webOrigin: "https://github.com" });
+      type("https://github.com/faux-org/demo/pull/48");
+      const options = screen.getAllByRole("option");
+      expect(options[0]?.textContent).toContain("Open faux-org/demo#48");
+      expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+      // The list never says "no matches" for a parseable ref.
+      expect(screen.queryByText(/No matches/)).toBeNull();
+      fireEvent.keyDown(input(), { key: "Enter" });
+      // The server reads the text; the PR it names is opened.
+      await waitFor(() => expect(useUi.getState().pr).toEqual(ref));
+      expect(useUi.getState().activeModal).toBeNull();
+      expect(searchRequests(fetchMock).some((url) => url.includes("pull"))).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders the immediate Open row for a PR URL on an Enterprise origin, and none for another host's", () => {
@@ -465,25 +521,49 @@ describe("PrSelector", () => {
     expect(screen.queryByText(/Open octocat\/purr#48/)).toBeNull();
   });
 
-  it("renders the immediate row for owner/repo#N and dedupes a matching result", () => {
-    renderSelector();
-    type("faux-org/demo#42"); // #42 is also in recents
-    const texts = rowTexts();
-    expect(texts[0]).toContain("Open faux-org/demo#42");
-    // The recents duplicate of the same PR is dropped, not listed twice.
-    expect(texts.filter((text) => text.includes("42"))).toHaveLength(1);
+  it("renders the immediate row for owner/repo#N and dedupes a matching result", async () => {
+    // The server names the pasted PR by the same locator as the recents entry.
+    stubPrText({
+      "faux-org/demo#42": {
+        locator: "L42",
+        repoPath: "faux-org/demo",
+        repoName: "demo",
+        number: 42,
+      },
+    });
+    try {
+      renderSelector();
+      type("faux-org/demo#42"); // #42 is also in recents
+      expect(rowTexts()[0]).toContain("Open faux-org/demo#42");
+      // The recents duplicate of the same PR is dropped, not listed twice.
+      await waitFor(() => expect(rowTexts().filter((text) => text.includes("42"))).toHaveLength(1));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
-  it("a full owner/repo#N ignores the chip — it is explicit", () => {
-    renderSelector();
-    expect(chipText()).toBe("faux-org/demo");
-    type("cli/cli#9");
-    expect(rowTexts()[0]).toContain("Open cli/cli#9");
-    fireEvent.keyDown(input(), { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({ owner: "cli", repo: "cli", number: 9 });
+  it("a full owner/repo#N ignores the chip — it is explicit", async () => {
+    const ref = { locator: "L9b", repoPath: "cli/cli", repoName: "cli", number: 9 };
+    const fetchMock = stubPrText({ "cli/cli#9": ref });
+    try {
+      renderSelector();
+      expect(chipText()).toBe("faux-org/demo");
+      type("cli/cli#9");
+      expect(rowTexts()[0]).toContain("Open cli/cli#9");
+      fireEvent.keyDown(input(), { key: "Enter" });
+      await waitFor(() => expect(useUi.getState().pr).toEqual(ref));
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/pr/open",
+        expect.objectContaining({ body: JSON.stringify({ ref: "cli/cli#9" }) }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
-  it("scopes a bare number to the CHIP's repo, not only to the boot repo", () => {
+  it("scopes a bare number to the CHIP's repo, not only to the boot repo", async () => {
+    const ref = { locator: "L5", repoPath: "other/tools", repoName: "tools", number: 5 };
+    const fetchMock = stubPrText({ "other/tools#5": ref });
     // The chip is the more specific statement of intent: after narrowing to
     // other/tools, `#5` must mean other/tools#5 even though boot says
     // faux-org/demo.
@@ -498,7 +578,12 @@ describe("PrSelector", () => {
     type("#5");
     expect(rowTexts()[0]).toContain("Open other/tools#5");
     fireEvent.keyDown(input(), { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({ owner: "other", repo: "tools", number: 5 });
+    await waitFor(() => expect(useUi.getState().pr).toEqual(ref));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/pr/open",
+      expect.objectContaining({ body: JSON.stringify({ ref: "other/tools#5" }) }),
+    );
+    vi.unstubAllGlobals();
   });
 
   it("falls back to the boot repo for a bare number when the chip names no repo", () => {
@@ -735,15 +820,17 @@ describe("PrSelector", () => {
           "all demo": {
             prs: [
               {
-                owner: "faux-org",
-                repo: "demo",
+                locator: "L42",
+                repoPath: "faux-org/demo",
+                repoName: "demo",
                 number: 42,
                 title: "Theme switcher",
                 source: "open",
               },
               {
-                owner: "cli",
-                repo: "demokit",
+                locator: "L9c",
+                repoPath: "cli/demokit",
+                repoName: "demokit",
                 number: 9,
                 title: "New demo thing",
                 source: "search",
@@ -786,7 +873,12 @@ describe("PrSelector", () => {
       const options = screen.getAllByRole("option");
       expect(options).toHaveLength(1);
       fireEvent.mouseDown(options[0]!);
-      expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 42 });
+      expect(useUi.getState().pr).toEqual({
+        locator: "L42",
+        repoPath: "faux-org/demo",
+        repoName: "demo",
+        number: 42,
+      });
     });
 
     it("names the budget when purr, not GitHub, is the one refusing", () => {
@@ -839,7 +931,16 @@ describe("PrSelector", () => {
         global: true,
         searchPayloads: {
           "all zebra": {
-            prs: [{ owner: "zoo", repo: "zebra", number: 3, title: "Zebra", source: "search" }],
+            prs: [
+              {
+                locator: "L3",
+                repoPath: "zoo/zebra",
+                repoName: "zebra",
+                number: 3,
+                title: "Zebra",
+                source: "search",
+              },
+            ],
             remote: { status: "error", message: "gh exploded" },
             remoteError: "gh exploded",
           },
@@ -948,7 +1049,7 @@ describe("PrSelector", () => {
   });
 
   describe("bands and recency tiers", () => {
-    const tab = { owner: "faux-org", repo: "demo", number: 99 };
+    const tab = { locator: "L99", repoPath: "faux-org/demo", repoName: "demo", number: 99 };
 
     it("breaks score ties in band 0 by tier: open tabs → recents → yours → scope → search", () => {
       resetUi({ pr: null, booted: false, tabs: [tab] });
@@ -957,10 +1058,31 @@ describe("PrSelector", () => {
         searchPayloads: {
           "all demo": {
             prs: [
-              // Equal match score on "demo" (repoName exact = 25), in each remote tier.
-              { owner: "me", repo: "demo", number: 8, title: "demo", source: "yours" },
-              { owner: "org", repo: "demo", number: 6, title: "demo", source: "scope" },
-              { owner: "cli", repo: "demo", number: 7, title: "demo", source: "search" },
+              // Equal match score on "demo" (the repo path's name word), in each remote tier.
+              {
+                locator: "L8",
+                repoPath: "me/demo",
+                repoName: "demo",
+                number: 8,
+                title: "demo",
+                source: "yours",
+              },
+              {
+                locator: "L6",
+                repoPath: "org/demo",
+                repoName: "demo",
+                number: 6,
+                title: "demo",
+                source: "scope",
+              },
+              {
+                locator: "L7",
+                repoPath: "cli/demo",
+                repoName: "demo",
+                number: 7,
+                title: "demo",
+                source: "search",
+              },
             ],
           },
         },
@@ -990,8 +1112,9 @@ describe("PrSelector", () => {
               prs: [
                 // GitHub text-search hit (band 1) — lands below the strong local matches.
                 {
-                  owner: "cli",
-                  repo: "cli",
+                  locator: "L9b",
+                  repoPath: "cli/cli",
+                  repoName: "cli",
                   number: 9,
                   title: "Body match",
                   source: "search",
@@ -1026,7 +1149,7 @@ describe("PrSelector", () => {
       resetUi({
         pr: null,
         booted: false,
-        tabs: [{ owner: "faux-org", repo: "demo", number: 77 }],
+        tabs: [{ locator: "L77", repoPath: "faux-org/demo", repoName: "demo", number: 77 }],
       });
       vi.useFakeTimers();
       try {
@@ -1038,16 +1161,18 @@ describe("PrSelector", () => {
                 // #5 is in recents (title "Fix flaky tests") and #77 is an open tab;
                 // neither matches "cache" locally, but GitHub text search matched both.
                 {
-                  owner: "faux-org",
-                  repo: "demo",
+                  locator: "L77",
+                  repoPath: "faux-org/demo",
+                  repoName: "demo",
                   number: 77,
                   title: "Worker pool",
                   source: "scope",
                   searchRank: 1,
                 },
                 {
-                  owner: "other",
-                  repo: "tools",
+                  locator: "L5",
+                  repoPath: "other/tools",
+                  repoName: "tools",
                   number: 5,
                   title: "Fix flaky tests",
                   source: "scope",
@@ -1075,8 +1200,22 @@ describe("PrSelector", () => {
       // recents entry lacked, so it moves WITHIN the recents tier. A keyed
       // selection follows the PR; a preserved index would land on another.
       const locals: RecentPr[] = [
-        { owner: "o", repo: "alpha", number: 1, title: "Theme alpha", source: "open" },
-        { owner: "o", repo: "beta", number: 2, branch: "theme-b", source: "session" },
+        {
+          locator: "L1",
+          repoPath: "o/alpha",
+          repoName: "alpha",
+          number: 1,
+          title: "Theme alpha",
+          source: "open",
+        },
+        {
+          locator: "L2",
+          repoPath: "o/beta",
+          repoName: "beta",
+          number: 2,
+          branch: "theme-b",
+          source: "session",
+        },
       ];
       vi.useFakeTimers();
       try {
@@ -1088,9 +1227,23 @@ describe("PrSelector", () => {
             "user:o theme": {
               prs: [
                 // Backfills beta#2's missing title with an EXACT match…
-                { owner: "o", repo: "beta", number: 2, title: "theme", source: "search" },
+                {
+                  locator: "L2",
+                  repoPath: "o/beta",
+                  repoName: "beta",
+                  number: 2,
+                  title: "theme",
+                  source: "search",
+                },
                 // …and streams a remote hit in below both tiers.
-                { owner: "o", repo: "gamma", number: 9, title: "theme stuff", source: "search" },
+                {
+                  locator: "L9d",
+                  repoPath: "o/gamma",
+                  repoName: "gamma",
+                  number: 9,
+                  title: "theme stuff",
+                  source: "search",
+                },
               ],
             },
           },
@@ -1128,7 +1281,14 @@ describe("PrSelector", () => {
       vi.useRealTimers();
       const fresh = [
         recents[1]!,
-        { owner: "other", repo: "tools", number: 7, title: "Just closed", source: "session" },
+        {
+          locator: "L7b",
+          repoPath: "other/tools",
+          repoName: "tools",
+          number: 7,
+          title: "Just closed",
+          source: "session",
+        },
       ];
       const fetchMock = vi.fn().mockResolvedValue({
         ok: true,
@@ -1460,8 +1620,9 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
             prs: [
               // Body-only hit for "cache" (no local match on "cache" or "cachez")
               {
-                owner: "octo",
-                repo: "purr",
+                locator: "L88",
+                repoPath: "octo/purr",
+                repoName: "purr",
                 number: 88,
                 title: "Worker pool",
                 source: "search",
@@ -1469,8 +1630,9 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
               },
               // Title match for both "cache" and "cachez"
               {
-                owner: "octo",
-                repo: "purr",
+                locator: "L89",
+                repoPath: "octo/purr",
+                repoName: "purr",
                 number: 89,
                 title: "Fix cachez invalidation",
                 source: "search",
@@ -1507,8 +1669,9 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
             Promise.resolve({
               prs: [
                 {
-                  owner: "octo",
-                  repo: "purr",
+                  locator: "L90",
+                  repoPath: "octo/purr",
+                  repoName: "purr",
                   number: 90,
                   title: "Unrelated title",
                   source: "search",
@@ -1543,7 +1706,16 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     });
     renderSelector({
       variant: "dialog",
-      recentPrs: [{ owner: "octo", repo: "purr", number: 42, title: "Palette PR", source: "open" }],
+      recentPrs: [
+        {
+          locator: "L42b",
+          repoPath: "octo/purr",
+          repoName: "purr",
+          number: 42,
+          title: "Palette PR",
+          source: "open",
+        },
+      ],
     });
 
     const menuBtn = screen.getByRole("button", { name: "Actions for #42" });
@@ -1559,7 +1731,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     expect(state.activeModal).toBe("selector");
     expect(state.tabs).toHaveLength(1);
     expect(state.tabs[0]?.number).toBe(42);
-    expect(state.tabGroups[0]?.keys).toContain("octo/purr#42");
+    expect(state.tabGroups[0]?.keys).toContain("L42b");
   });
 });
 

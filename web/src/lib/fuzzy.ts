@@ -29,8 +29,7 @@ import type { FinderScope } from "@purr/api-types";
 import { inScope } from "./finderScope.ts";
 
 export interface FuzzyPr {
-  owner: string;
-  repo: string;
+  repoPath: string;
   number: number;
   title?: string;
   branch?: string;
@@ -106,9 +105,10 @@ interface Candidate {
 
 const toCandidate = (pr: FuzzyPr): Candidate => ({
   numberStr: String(pr.number),
-  repoFull: `${pr.owner}/${pr.repo}`.toLowerCase(),
-  repoName: pr.repo.toLowerCase(),
-  owner: pr.owner.toLowerCase(),
+  repoFull: pr.repoPath.toLowerCase(),
+  // The display path's first and last parts: what the user types for an owner or a repo.
+  repoName: pr.repoPath.slice(pr.repoPath.lastIndexOf("/") + 1).toLowerCase(),
+  owner: pr.repoPath.slice(0, Math.max(0, pr.repoPath.indexOf("/"))).toLowerCase(),
   title: pr.title?.toLowerCase(),
   branch: pr.branch?.toLowerCase(),
   author: pr.author?.toLowerCase(),

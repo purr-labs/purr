@@ -26,9 +26,9 @@ import {
 import { activePanelId, paneKey, pinCurrentPlace, registerPane } from "./navRegistry.ts";
 import type { Place } from "./lib/visitList.ts";
 import { closePanelById, useUi } from "./store.ts";
-import { makeFile, makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
+import { makeFile, makeRangeView, makeSession, resetUi, testRef } from "./test/fixtures.tsx";
 
-const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+const pr: PrRefPayload = testRef(7);
 
 /** A file's diff: `adds` new-side line numbers, each an added line. */
 const diffOf = (path: string, adds: number[]): DiffResponse => ({
@@ -801,7 +801,7 @@ describe("Back / Forward", () => {
   it("a thread jump from a commit tab lands in the PR review, which places threads", () => {
     seed([fileView("a.ts", 1)], "a.ts");
     const ref = useUi.getState().pr;
-    openCommitSession(ref!.owner, ref!.repo, "c1oid", "a.ts");
+    openCommitSession(ref!.repoPath, "c1oid", "a.ts");
     expect(useUi.getState().activeCommit?.oid).toBe("c1oid");
     void jump(() => ({
       kind: "diff",
@@ -818,7 +818,7 @@ describe("Back / Forward", () => {
   it("a FILE thread's jump from a commit tab opens its file in the PR review", () => {
     seed([fileView("a.ts", 1)], "a.ts");
     const ref = useUi.getState().pr;
-    openCommitSession(ref!.owner, ref!.repo, "c1oid", "a.ts");
+    openCommitSession(ref!.repoPath, "c1oid", "a.ts");
     void jump(() => ({ kind: "diff", path: "a.ts", target: { kind: "file-start" }, thread: "F1" }));
     const state = useUi.getState();
     expect(state.activeCommit).toBeNull();
@@ -860,7 +860,7 @@ describe("Back / Forward", () => {
     }
 
     // 2. Open standalone Commit Viewer -> goBack returns to the PR review!
-    openCommitSession(pr.owner, pr.repo, "c1oid", "src/a.ts");
+    openCommitSession(pr.repoPath, "c1oid", "src/a.ts");
     expect(useUi.getState().activeCommit?.oid).toBe("c1oid");
     await goBack();
     expect(useUi.getState().activeCommit).toBeNull();

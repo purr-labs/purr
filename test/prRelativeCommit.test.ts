@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 const sh = (cwd: string, c: string): string =>
   execFileSync("/bin/sh", ["-c", c], { cwd, encoding: "utf8" }).trim();
 
@@ -322,7 +324,7 @@ void test("GET diff?commit=<merge> returns 200 and zero files for clean merge", 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const pr = `${baseUrl}/api/pr/octo/prrel/1`;
+  const pr = `${baseUrl}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "prrel", number: 1 }) })}`;
 
   gh.respond(
     rawPrResponse({
@@ -413,7 +415,7 @@ void test("GET diff?commit=<merge> returns conflict resolution files", async (t)
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const pr = `${baseUrl}/api/pr/octo/prrel8/8`;
+  const pr = `${baseUrl}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "prrel8", number: 8 }) })}`;
 
   gh.respond(
     rawPrResponse({

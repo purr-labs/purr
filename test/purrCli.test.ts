@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -224,8 +225,11 @@ void test("signed-out start with target 123 -> after activate, boot/initialPr yi
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const initialPr = boot2.initialPr as Record<string, unknown>;
   assert.equal(initialPr.number, 123);
-  assert.equal(initialPr.owner, "octo");
-  assert.equal(initialPr.repo, "smoke");
+  assert.equal(initialPr.repoPath, "octo/smoke");
+  assert.equal(
+    initialPr.locator,
+    builtLocator("github.com", { owner: "octo", repo: "smoke", number: 123 }),
+  );
 });
 
 void test("signed-out start with PR URL target -> after useGh, boot/initialPr yields the PR", async (t) => {
@@ -270,8 +274,11 @@ void test("signed-out start with PR URL target -> after useGh, boot/initialPr yi
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const initialPr = boot2.initialPr as Record<string, unknown>;
   assert.equal(initialPr.number, 42);
-  assert.equal(initialPr.owner, "octo");
-  assert.equal(initialPr.repo, "smoke");
+  assert.equal(initialPr.repoPath, "octo/smoke");
+  assert.equal(
+    initialPr.locator,
+    builtLocator("github.com", { owner: "octo", repo: "smoke", number: 42 }),
+  );
 });
 
 void test("purr list when unverified does NOT print the signed-out copy", (t) => {
@@ -808,8 +815,8 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const boot = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
   assert.deepEqual(boot.initialPr, {
-    owner: "o",
-    repo: "r",
+    repoPath: "o/r",
+    repoName: "r",
     number: 1,
     locator: "github:ghe.example:8443:o/r#1",
   });
@@ -827,7 +834,7 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
   const res = await open(ENTERPRISE_PR_URL);
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), {
-    ref: { owner: "o", repo: "r", number: 1, locator: "github:ghe.example:8443:o/r#1" },
+    ref: { repoPath: "o/r", repoName: "r", number: 1, locator: "github:ghe.example:8443:o/r#1" },
   });
   for (const foreign of ["https://github.com/o/r/pull/1", "https://ghe.example/o/r/pull/1"]) {
     assert.equal((await open(foreign)).status, 400, foreign);

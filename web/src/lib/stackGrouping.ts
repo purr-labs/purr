@@ -19,8 +19,8 @@ export interface StackGroupStack {
  * data. `null` means "this item is not part of any stack" — the caller gets
  * its own singleton group, keyed internally off the item's index using the
  * `singleton#<index>` sentinel, which can never collide with a real
- * `groupKey` since those always contain `/stack:` (see `stackGroupKey` in
- * `tabGroups.ts` and `rowStackKeyOf` in `PrBrowser.tsx`), since a generic
+ * `groupKey` since a stack's key always contains `/stack:` (`PrStackSummary.key`,
+ * read by `groupTabs` in `tabGroups.ts` and `rowStackKeyOf` in `PrBrowser.tsx`), since a generic
  * helper has no notion of that item's own natural identity. */
 export interface StackGroupKey {
   groupKey: string;

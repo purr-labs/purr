@@ -10,7 +10,9 @@ import { getFreePort } from "../.smoke/cdp.mjs";
 import { APP_DIR, BIG_FILE, BIG_MD, LOCKFILE, bootFixture } from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
 
-const PR = "octo%2Fsmoke%2F42";
+/** The fixture PR's locator (the server's name for it), as a hash `pr=` value. */
+const locatorOf = (number) => `github:github.com:octo/smoke#${number}`;
+const PR = encodeURIComponent(locatorOf(42));
 const hashFor = ({ file, dir }) =>
   `#pr=${PR}&file=${encodeURIComponent(file)}&view=split${dir === undefined ? "" : `&dir=${encodeURIComponent(dir)}`}`;
 
@@ -468,7 +470,7 @@ export const SCENARIOS = [
         for (let i = 0; i < 2; i++) {
           location.hash = "";
           await wait(300);
-          location.hash = "#pr=octo%2Fsmoke%2F42";
+          location.hash = "#pr=${PR}";
           await until(() => document.querySelector("[data-pr-number], .pr-number"), 15000);
           await wait(300);
         }
@@ -605,7 +607,7 @@ export const SCENARIOS = [
         await evaluate(`(async () => {
           ${HELPERS}
           // View #101 and wait for full-context idle prefetch
-          location.hash = "#pr=octo%2Fsmoke%2F101";
+          location.hash = "#pr=${encodeURIComponent(locatorOf(101))}";
           await until(() => {
             const el = document.querySelector("[data-pr-number], .pr-number");
             return el && el.textContent.includes("#101") && pane() && rows() > 0;
@@ -616,7 +618,7 @@ export const SCENARIOS = [
           await until(
             () =>
               fullPrefetchMatchesObservedView(window.__purrPerf.entries(), {
-                pr: "octo/smoke#101",
+                pr: "${locatorOf(101)}",
                 path: "src/app/mod-00.ts",
               }),
             10000,
@@ -624,7 +626,7 @@ export const SCENARIOS = [
 
           // View remaining PRs #102 through #106
           for (let p = 102; p <= 106; p++) {
-            location.hash = "#pr=octo%2Fsmoke%2F" + p;
+            location.hash = "#pr=" + encodeURIComponent("${locatorOf(0).slice(0, -1)}" + p);
             await until(() => {
               const el = document.querySelector("[data-pr-number], .pr-number");
               return el && el.textContent.includes("#" + p) && pane() && rows() > 0;
@@ -669,7 +671,7 @@ export const SCENARIOS = [
           // Assert background tabs never received a session or diff request across the full cycle
           const bgRequests = window.__purrPerf.requests(${cpCycle}).filter((r) =>
             (r.route === "session" || r.route === "diff") &&
-            (r.pr === "octo/smoke#107" || r.pr === "octo/smoke#108"),
+            (r.pr === "${locatorOf(107)}" || r.pr === "${locatorOf(108)}"),
           );
           if (bgRequests.length > 0) {
             throw new Error("Background tabs received requests: " + JSON.stringify(bgRequests));

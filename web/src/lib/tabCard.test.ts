@@ -277,7 +277,7 @@ describe("buildTabCard — activity's prState overrides a stale cached session",
     });
     const identity: PrIdentity = {
       title: "Add widgets",
-      stack: { number: 9, size: 3, position: 2, baseRefName: "main", layers: [] },
+      stack: { key: "S1", number: 9, size: 3, position: 2, baseRefName: "main", layers: [] },
       asOf: new Date(NOW).toISOString(),
     };
     const model = buildTabCard(
@@ -866,7 +866,14 @@ describe("buildTabCard — stack chip", () => {
         identity: {
           title: "fix(web): open multiline comments",
           asOf: "2026-09-02T10:00:00Z",
-          stack: { number: 131, size: 25, position: 23, baseRefName: "main", layers: [] },
+          stack: {
+            key: "S1",
+            number: 131,
+            size: 25,
+            position: 23,
+            baseRefName: "main",
+            layers: [],
+          },
         },
       }),
     );

@@ -50,6 +50,8 @@ import {
   lastBox,
 } from "./helpers/mergeRouteFixture.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 /* ----------------------------- finding 3: the kill switch's value parsing */
 
@@ -676,7 +678,7 @@ void test("GET merge returns persisted operations with box:null on a cold server
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  const pr = `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}`;
 
   const res = await fetch(`${pr}/merge`);
   assert.equal(res.status, 200);

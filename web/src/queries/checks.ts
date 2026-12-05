@@ -7,7 +7,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrChecksPayload, PrRefPayload } from "@purr/api-types";
+import type { PrChecksPayload, PrLocated, PrRefPayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import { checksDisabledKey, checksKey } from "./keys.ts";
@@ -17,11 +17,11 @@ import { previousGithubData } from "./account.ts";
 import { useActivePrRevision } from "./acting.ts";
 import { useChecksProjection } from "./checksMutations.ts";
 
-const emptyRef: PrRefPayload = { owner: "", repo: "", number: 0 };
+const emptyRef: PrRefPayload = { locator: "none", repoPath: "", repoName: "", number: 0 };
 
 // This answer uses opaque process stamps for mutation retirement.
 export const checksQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
 ): QueryDef<PrChecksPayload, DefaultError, ReturnType<typeof checksKey>> =>
   defineQuery({
     class: "live",

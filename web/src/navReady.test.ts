@@ -15,7 +15,7 @@ import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 import { makeFile, makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
 
-const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+const pr: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
 const head: NavInputs = { pr, scope: "head", context: 3, hideWhitespace: false, view: "unified" };
 const range: NavInputs = { ...head, scope: `${"a".repeat(40)}..${"b".repeat(40)}` };
 const file = makeFile("a.ts", { additions: 1, deletions: 0 });

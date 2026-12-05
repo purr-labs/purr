@@ -19,7 +19,12 @@ import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { FakeGh } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { MULTI_LINE_AT_COMMIT_REFUSAL, SINGLE_WHILE_PENDING_REFUSAL } from "@purr/api-types";
+import {
+  MULTI_LINE_AT_COMMIT_REFUSAL,
+  prApiPath,
+  SINGLE_WHILE_PENDING_REFUSAL,
+} from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import { startServer } from "../src/server.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -181,7 +186,7 @@ const setup = async (
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  const pr = `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }) })}`;
   gh.respondWhen("PurrPullRequest", prJson(repo));
   const opened = await fetch(`${pr}/session`);
   assert.equal(opened.status, 200, await opened.clone().text());

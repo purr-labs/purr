@@ -5,7 +5,6 @@
 
 import type { PrRefPayload } from "@purr/api-types";
 import { cssEscape } from "./cssEscape.ts";
-import { prRefKey } from "./prRef.ts";
 
 export type PanelKind = "diff" | "blob";
 
@@ -871,7 +870,7 @@ export const copyPanelScrollMemory = (
   targetPanelId: string,
   targetPath?: string | null,
 ): string | null => {
-  const prKey = prRef ? prRefKey(prRef) : "none";
+  const prKey = prRef ? prRef.locator : "none";
   const sourceMemoryKey = `${prKey}|${sourcePanelId ?? "main"}`;
   const targetMemoryKey = `${prKey}|${targetPanelId}`;
   const sourcePrefix = `${sourceMemoryKey}|`;

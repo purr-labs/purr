@@ -124,14 +124,18 @@ const pendingReview = () =>
 configureTestingLibrary({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 30_000 });
 
-/** An acting answer naming `userId`, at its own revision. */
-const answer = (userId: string) => ({
-  userId,
-  login: userId,
-  revision: `rev-${userId}`,
+/** An acting answer naming `identityKey`, at its own revision. */
+const answer = (identityKey: string) => ({
+  identityKey,
+  login: identityKey,
+  revision: `rev-${identityKey}`,
   notice: null,
   choices: [],
   previousRevision: null,
+  scopes: {
+    repo: { key: "octo/purr", label: "octo/purr" },
+    owner: { key: "octo", label: "octo" },
+  },
 });
 
 /** The drawer rendered against one identity's review view. */
@@ -927,9 +931,7 @@ describe("ReviewBar", () => {
       await waitFor(() => expect(setBody).toHaveBeenCalled());
       // An explicit ref, not a late `activePr()` lookup that could have moved on.
       expect(setBody.mock.calls[0]?.[1]).toMatchObject({
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
       });
     });
 
@@ -957,13 +959,16 @@ describe("ReviewBar", () => {
     let uninstall: (() => void) | undefined;
     afterEach(() => uninstall?.());
 
-    /** Seeds `userId` as the PR's acting identity. */
-    const actAs = (userId: string): void => {
-      queryClient.setQueryData(actingKey(fixtureRef), answer(userId));
+    /** Seeds `identityKey` as the PR's acting identity. */
+    const actAs = (identityKey: string): void => {
+      queryClient.setQueryData(actingKey(fixtureRef), answer(identityKey));
     };
-    const switchTo = async (userId: string): Promise<void> => {
+    const switchTo = async (identityKey: string): Promise<void> => {
       await act(async () => {
-        queryClient.setQueryData(actingKey(fixtureRef), adoptActing(fixtureRef, answer(userId)));
+        queryClient.setQueryData(
+          actingKey(fixtureRef),
+          adoptActing(fixtureRef, answer(identityKey)),
+        );
       });
     };
 

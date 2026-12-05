@@ -1063,8 +1063,8 @@ export const MergeBox = (): ReactNode => {
             payload,
             ui,
             {
-              owner: pr.owner,
-              repo: pr.repo,
+              locator: pr.locator,
+              repoPath: pr.repoPath,
               number: pr.number,
               commitCount: session.commits.length,
               queueEstimateSeconds: status?.queueEstimateSeconds ?? null,
@@ -1342,7 +1342,7 @@ export const MergeBox = (): ReactNode => {
                 );
                 if (offer === undefined) return;
                 expand(payload.headRefOid, {
-                  prKey: `${pr.owner}/${pr.repo}#${pr.number}`,
+                  prKey: pr.locator,
                   action: offer.action,
                   pin: offer.pin,
                 });

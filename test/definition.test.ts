@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import type { DefinitionPayload, DiffFile, SymbolKind } from "@purr/api-types";
+import { prApiPath, type DefinitionPayload, type DiffFile, type SymbolKind } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { matchSpans, parseSearchQuery } from "@purr/search-query";
 import { findUsesQuery, identifierAt } from "@purr/symbols";
@@ -37,6 +37,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 
 const sharedTestEngine = createEngine({ grammarsDir: testGrammarsDir() });
 
@@ -692,7 +693,7 @@ void test("definition lookup recovers after transient failure: failing once then
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
 
-void test("GET /api/pr/:owner/:repo/:number/definition route: ROUTE_SCOPES, real git grep -w, rev/side/scope", async (t) => {
+void test("GET /api/pr/:locator/definition route: ROUTE_SCOPES, real git grep -w, rev/side/scope", async (t) => {
   assert.deepEqual(routeScopeParams("GET definition"), ["query.scope"]);
 
   const root = tmpDir(t, "purr-definition-route-");
@@ -835,7 +836,7 @@ void test("GET /api/pr/:owner/:repo/:number/definition route: ROUTE_SCOPES, real
 
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const prUrl = `http://127.0.0.1:${address.port}/api/pr/octo/defsmoke/1`;
+  const prUrl = `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "defsmoke", number: 1 }) })}`;
 
   gh.respond(
     rawPrResponse({
@@ -1022,7 +1023,7 @@ void test("GET /api/pr/:owner/:repo/:number/definition route: ROUTE_SCOPES, real
   t.after(() => interimServer.close());
   const interimAddr = interimServer.address();
   assert.ok(interimAddr && typeof interimAddr !== "string");
-  const interimPrUrl = `http://127.0.0.1:${interimAddr.port}/api/pr/octo/defsmoke/1`;
+  const interimPrUrl = `http://127.0.0.1:${interimAddr.port}${prApiPath({ locator: builtLocator(ghInterim.account.host().host, { owner: "octo", repo: "defsmoke", number: 1 }) })}`;
   ghInterim.respond(
     rawPrResponse({
       id: "PR_defsmoke1",
@@ -1161,7 +1162,7 @@ void test("GET .../definition resolves same-file and cross-file candidates throu
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const prUrl = `http://127.0.0.1:${address.port}/api/pr/octo/defreal/1`;
+  const prUrl = `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "defreal", number: 1 }) })}`;
 
   gh.respond(
     rawPrResponse({

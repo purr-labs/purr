@@ -25,13 +25,7 @@ import {
 import { EMPTY_FILE_FILTER, fileFilter } from "../lib/files.ts";
 import { queryClient } from "../queryClient.ts";
 import { openFolderView, switchScope } from "../actions.ts";
-import {
-  openSplitPanel,
-  prTabKey,
-  setActivePanelPath,
-  toggleConversation,
-  useUi,
-} from "../store.ts";
+import { openSplitPanel, setActivePanelPath, toggleConversation, useUi } from "../store.ts";
 import { initialLayout } from "../lib/panels.ts";
 import { readPr } from "../lib/uiState.ts";
 import { iconText } from "../test/iconText.ts";
@@ -236,7 +230,7 @@ vi.mock("dockview-react", () => ({
 const { PrDock, PrDockTab } = await import("./PrDock.tsx");
 type PrDockTabApi = import("./PrDock.tsx").PrDockTabApi;
 
-const prKey = prTabKey({ owner: "octo", repo: "purr", number: 7 });
+const prKey = fixtureRef.locator;
 
 afterEach(() => {
   cleanup();
@@ -249,7 +243,7 @@ describe("PrDock reconciliation after closing the last panel", () => {
   it("re-adds a replacement panel instead of throwing on a stale activePanel reference", async () => {
     const layout = initialLayout("a.ts");
     const onlyPanelId = layout.panels[0]!.id;
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 7 }, panels: layout, booted: true });
+    resetUi({ pr: fixtureRef, panels: layout, booted: true });
 
     render(<PrDock prKey={prKey} />);
     await waitFor(() => expect(latestApi).toBeDefined());
@@ -277,7 +271,7 @@ describe("PrDock reconciliation after closing the last panel", () => {
   it("keeps working for further opens after the last-panel close", async () => {
     const layout = initialLayout("a.ts");
     const onlyPanelId = layout.panels[0]!.id;
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 7 }, panels: layout, booted: true });
+    resetUi({ pr: fixtureRef, panels: layout, booted: true });
 
     render(<PrDock prKey={prKey} />);
     await waitFor(() => expect(latestApi).toBeDefined());
@@ -377,7 +371,7 @@ const titleSession = (): SessionPayload =>
   });
 
 describe("PrDock panel titles across scope changes (bug #10)", () => {
-  const ref = { owner: "octo", repo: "purr", number: 7 };
+  const ref = fixtureRef;
 
   const mount = async (session: SessionPayload = makeSession()): Promise<FakeDockviewApi> => {
     seedSession(queryClient, fixtureRef, session);
@@ -487,7 +481,7 @@ describe("PrDock panel titles across scope changes (bug #10)", () => {
 describe("PrDock lone-panel header visibility", () => {
   it("hides header for lone panel, shows on second", async () => {
     const layout = initialLayout("a.ts");
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 7 }, panels: layout, booted: true });
+    resetUi({ pr: fixtureRef, panels: layout, booted: true });
 
     render(<PrDock prKey={prKey} />);
     await waitFor(() => expect(latestApi).toBeDefined());
@@ -520,7 +514,7 @@ describe("PrDock lone-panel header visibility", () => {
     vi.useFakeTimers();
     try {
       const layout = initialLayout("a.ts");
-      resetUi({ pr: { owner: "octo", repo: "purr", number: 7 }, panels: layout, booted: true });
+      resetUi({ pr: fixtureRef, panels: layout, booted: true });
 
       render(<PrDock prKey={prKey} />);
       const api = latestApi!;

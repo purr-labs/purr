@@ -21,14 +21,7 @@ import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
-import {
-  closeSinceNotice,
-  openHelpTab,
-  openSinceNotice,
-  prTabKey,
-  showAllSince,
-  useUi,
-} from "../store.ts";
+import { closeSinceNotice, openHelpTab, openSinceNotice, showAllSince, useUi } from "../store.ts";
 import { HStack } from "@/ui";
 import { Button } from "../ui/Button/Button.tsx";
 import { Popover } from "../ui/Popover/Popover.tsx";
@@ -248,7 +241,7 @@ export const ChangedSinceNotice = (): ReactNode => {
   const unplaced = session?.summary.unplacedReviews ?? 0;
   const carryOver = session?.summary.carryOver ?? null;
   const visible = scope === "head" && (entries.length > 0 || unplaced > 0 || carryOver !== null);
-  const open = visible && pr !== null && notice?.prKey === prTabKey(pr);
+  const open = visible && pr !== null && notice?.prKey === pr.locator;
   const only = notice?.only ?? null;
   const matching =
     only === null

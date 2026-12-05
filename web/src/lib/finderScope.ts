@@ -61,26 +61,23 @@ export const widen = (scope: FinderScope): FinderScope => {
   return { kind: "global" };
 };
 
-/** Tab on a row, or a click in the chip menu: narrow to one repo. */
-export const narrowTo = ({ owner, repo }: { owner: string; repo: string }): FinderScope => ({
-  kind: "repo",
-  owner: owner.toLowerCase(),
-  repo: repo.toLowerCase(),
-});
-
-/** A repo scope from an `owner/name` string — null when it isn't one. */
+/**
+ * A repo scope from an `owner/name` string — null when it isn't one. Tab on a row, and a click
+ * in the chip menu, narrow through this: the scope is GitHub search text (`repo:owner/name`).
+ */
 export const repoScopeOf = (nameWithOwner: string | null | undefined): FinderScope | null => {
   const [owner, repo, ...rest] = (nameWithOwner ?? "").split("/");
   if (!owner || !repo || rest.length) return null;
   if (!isValidRepoSegment(owner) || !isValidRepoSegment(repo)) return null;
-  return narrowTo({ owner, repo });
+  return { kind: "repo", owner: owner.toLowerCase(), repo: repo.toLowerCase() };
 };
 
 /** Whether a candidate survives the chip. Global keeps everything. */
-export const inScope = (scope: FinderScope, pr: { owner: string; repo: string }): boolean => {
+export const inScope = (scope: FinderScope, pr: { repoPath: string }): boolean => {
+  const repoPath = pr.repoPath.toLowerCase();
   if (scope.kind === "global") return true;
-  if (scope.owner !== pr.owner.toLowerCase()) return false;
-  return scope.kind === "owner" || scope.repo === pr.repo.toLowerCase();
+  if (scope.kind === "owner") return repoPath.startsWith(`${scope.owner}/`);
+  return repoPath === `${scope.owner}/${scope.repo}`;
 };
 
 /** What the initial scope is decided from — every source, in one place. */
@@ -170,11 +167,11 @@ const MAX_MENU_REPOS = 8;
  */
 export const menuRepos = (
   tabs: readonly PrRefPayload[],
-  recents: readonly { owner: string; repo: string }[],
+  recents: readonly { repoPath: string }[],
 ): string[] => {
   const seen: string[] = [];
-  for (const { owner, repo } of [...tabs, ...recents]) {
-    const name = `${owner}/${repo}`.toLowerCase();
+  for (const { repoPath } of [...tabs, ...recents]) {
+    const name = repoPath.toLowerCase();
     if (!seen.includes(name)) seen.push(name);
     if (seen.length === MAX_MENU_REPOS) break;
   }
@@ -202,7 +199,7 @@ export interface ScopeMenuChoice {
 export const scopeMenuChoices = (
   scope: FinderScope,
   tabs: readonly PrRefPayload[],
-  recents: readonly { owner: string; repo: string }[],
+  recents: readonly { repoPath: string }[],
   chooseScope: (next: FinderScope) => void,
 ): ScopeMenuChoice[] => {
   const choices: ScopeMenuChoice[] = menuRepos(tabs, recents).map((name) => ({

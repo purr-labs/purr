@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import type { PrResolveResult } from "@purr/api-types";
 
 import { resolvePrText, type PrResolveDeps } from "../src/prResolve.ts";
-import { locatorApiPath } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
 
 import { parsePrPath, startServer } from "../src/server.ts";
 import { isRecord } from "../src/moveService.ts";
@@ -42,7 +42,12 @@ const resolver = (currentRepo: string | null = "octo/smoke") => {
 };
 
 const located = (owner: string, repo: string, number: number) => ({
-  ref: { owner, repo, number, locator: `github:${GHE}:${owner}/${repo}#${number}` },
+  ref: {
+    locator: `github:${GHE}:${owner}/${repo}#${number}`,
+    repoPath: `${owner}/${repo}`,
+    repoName: repo,
+    number,
+  },
 });
 
 void test("resolve accepts every input form and mints the locator", async () => {
@@ -136,9 +141,13 @@ void test("every locator resolve answers routes to the same PR", async () => {
     const answer = await resolve(text);
     if (answer.ref === null) continue;
     found += 1;
-    const routed = parsePrPath(`${locatorApiPath(answer.ref.locator)}/session`, GHE);
-    const { locator: _locator, ...ref } = answer.ref;
-    assert.deepEqual(routed, { ref, tail: "session" }, text);
+    const routed = parsePrPath(`${prApiPath(answer.ref)}/session`, GHE);
+    const [owner, repo] = answer.ref.repoPath.split("/");
+    assert.deepEqual(
+      routed,
+      { ref: { owner, repo, number: answer.ref.number }, tail: "session" },
+      text,
+    );
   }
   assert.equal(found, 6, "the locatable inputs were found");
 });

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PrRefPayload } from "@purr/api-types";
+import { prApiPath, type PrRefPayload } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
-import { makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
+import { makeRangeView, makeSession, resetUi, testRef } from "../test/fixtures.tsx";
 import { identityPrefix, rangeViewKey, prKey } from "./keys.ts";
 import { createElement, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -22,9 +22,9 @@ import { refreshPr } from "../actions.ts";
 import { elsewhere, onSnapshotChanged } from "./snapshot.ts";
 import { cachedSession, nextEpoch } from "../queries.ts";
 import { scopeResolutionOf } from "../lib/scope.ts";
-import { createProductionHarness } from "../test/productionHarness.tsx";
+import { createProductionHarness, singleIdentityActing } from "../test/productionHarness.tsx";
 
-const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 42 };
+const fixtureRef: PrRefPayload = testRef(42);
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: queryClient }, children);
@@ -297,7 +297,7 @@ describe("session query definition and lifecycle adoption", () => {
   });
 
   it("a context for PR A does not supply the snapshot for PR B", () => {
-    const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+    const other = { ...fixtureRef, locator: "L43", number: fixtureRef.number + 1 };
     queryClient.setQueryData(sessionQuery(other).queryKey, makeSession({ snapshotId: "B" }));
     // oxlint-disable-next-line unicorn/consistent-function-scoping
     const w = ({ children }: { children: ReactNode }) =>
@@ -345,7 +345,7 @@ describe("session query definition and lifecycle adoption", () => {
   it.each(["absent", "different"])(
     "consumer session falls back to a real observer when context is %s",
     (kind) => {
-      const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+      const other = { ...fixtureRef, locator: "L43", number: fixtureRef.number + 1 };
       queryClient.setQueryData(
         sessionQuery(fixtureRef).queryKey,
         makeSession({ snapshotId: "target" }),
@@ -377,7 +377,7 @@ describe("session query definition and lifecycle adoption", () => {
   );
 
   it("range aggregate uses the known requested identity when context belongs to another PR", () => {
-    const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+    const other = { ...fixtureRef, locator: "L43", number: fixtureRef.number + 1 };
     const scope = "since:" + "a".repeat(40);
     resetUi({ pr: other, scope });
     queryClient.setQueryData(sessionQuery(other).queryKey, makeSession({ snapshotId: "B" }));
@@ -467,6 +467,7 @@ describe("session query definition and lifecycle adoption", () => {
     try {
       let calls = 0;
       let shouldRecover = false;
+      h.network.respond(prApiPath(fixtureRef) + "/acting", singleIdentityActing);
       h.network.respond(/\/session/, () => {
         calls++;
         if (shouldRecover) {

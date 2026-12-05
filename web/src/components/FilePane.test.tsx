@@ -16,7 +16,7 @@ import { queryClient } from "../queryClient.ts";
 import { fileFilter } from "../lib/files.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import { prTabKey, useUi } from "../store.ts";
+import { useUi } from "../store.ts";
 import { FilePane } from "./FilePane.tsx";
 import { iconText } from "../test/iconText.ts";
 
@@ -1224,7 +1224,7 @@ describe("FilePane changed-since-review marker", () => {
 
     fireEvent.click(marker);
     expect(useUi.getState().sinceNotice).toEqual({
-      prKey: prTabKey(fixtureRef),
+      prKey: fixtureRef.locator,
       only: ["src/widget.ts"],
     });
     expect(useUi.getState().path).toBe("README.md");

@@ -309,7 +309,12 @@ describe("buildMarkdownDiff", () => {
   });
 
   it("preserves startSide through resolveCommentAnchor, commentAnchorQuery, and useCommentAnchor in head and mapped scopes, while keeping existing same-side atCommit ranges intact (Review Focus #4)", async () => {
-    const pr: PrRefPayload = { owner: "octo", repo: "smoke", number: 42 };
+    const pr: PrRefPayload = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      number: 42,
+    };
     const fileView = makeFile("docs/deploying.md", { additions: 5, deletions: 5 });
     const session = makeSession({
       snapshotId: "snap-1",
@@ -541,7 +546,12 @@ describe("buildMarkdownDiff", () => {
   });
 
   it("retains cross-side composer drafts across scope switches, reopens failed cross-side submissions, and isolates completion by startSide", async () => {
-    const pr: PrRefPayload = { owner: "octo", repo: "smoke", number: 42 };
+    const pr: PrRefPayload = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      number: 42,
+    };
     const fileView = makeFile("docs/deploying.md", { additions: 5, deletions: 5 });
     const session = makeSession({
       snapshotId: "snap-1",

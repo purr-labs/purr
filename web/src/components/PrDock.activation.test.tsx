@@ -13,8 +13,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { resetUi } from "../test/fixtures.tsx";
-import { openSplitPanel, prTabKey, setActivePanel, useUi } from "../store.ts";
+import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { openSplitPanel, setActivePanel, useUi } from "../store.ts";
 import { initialLayout } from "../lib/panels.ts";
 
 vi.mock("./DiffPane.tsx", () => ({
@@ -27,7 +27,7 @@ vi.mock("./FindBar.tsx", () => ({ FindBar: (): ReactNode => null }));
 
 const { PrDock } = await import("./PrDock.tsx");
 
-const pr = { owner: "octo", repo: "purr", number: 7 };
+const pr = fixtureRef;
 
 afterEach(() => {
   cleanup();
@@ -71,7 +71,7 @@ describe("activating a split panel", () => {
     const first = useUi.getState().panels.active;
     const second = openSplitPanel("b.ts");
 
-    render(<PrDock prKey={prTabKey(pr)} />);
+    render(<PrDock prKey={pr.locator} />);
     await waitFor(() => {
       expect(document.querySelector(`[data-testid=pane-${first}]`)).not.toBeNull();
       expect(document.querySelector(`[data-testid=pane-${second}]`)).not.toBeNull();

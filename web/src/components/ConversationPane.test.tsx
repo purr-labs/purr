@@ -892,7 +892,11 @@ describe("ConversationPane surface", () => {
 
     // Another PR's pane starts at the top rather than inheriting that offset.
     cleanup();
-    act(() => useUi.setState({ pr: { owner: "octo", repo: "widgets", number: 3 } }));
+    act(() =>
+      useUi.setState({
+        pr: { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
+      }),
+    );
     renderPane();
     expect(document.querySelector<HTMLElement>("[data-conversation-pane]")!.scrollTop).toBe(0);
   });

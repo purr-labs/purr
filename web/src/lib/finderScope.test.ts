@@ -6,7 +6,6 @@ import {
   inScope,
   loadRememberedScope,
   menuRepos,
-  narrowTo,
   parseScopeParam,
   rememberScope,
   repoScopeOf,
@@ -56,7 +55,7 @@ describe("scope params and labels", () => {
 
   it("canonicalizes case, since GitHub names are case-insensitive", () => {
     expect(repoScopeOf("Faux-org/Demo")).toEqual(PURR);
-    expect(narrowTo({ owner: "FAUX-ORG", repo: "DEMO" })).toEqual(PURR);
+    expect(repoScopeOf("FAUX-ORG/DEMO")).toEqual(PURR);
     expect(parseScopeParam("REPO:Faux-org/Demo")).toEqual(PURR);
   });
 });
@@ -69,7 +68,9 @@ describe("the widen state machine", () => {
   });
 });
 
-const pr = (owner: string, repo: string): { owner: string; repo: string } => ({ owner, repo });
+const pr = (owner: string, repo: string): { repoPath: string } => ({
+  repoPath: `${owner}/${repo}`,
+});
 
 describe("inScope, the hard filter", () => {
   it("keeps only the chip's repo under a repo scope", () => {
@@ -184,19 +185,13 @@ describe("remembering an explicit choice", () => {
 describe("the chip menu's repo list", () => {
   it("puts open tabs first, then recents, MRU, deduped and capped", () => {
     const tabs = [
-      { owner: "faux-org", repo: "demo", number: 1 },
-      { owner: "faux-org", repo: "demo", number: 2 },
+      { locator: "L1", repoPath: "faux-org/demo", repoName: "demo", number: 1 },
+      { locator: "L2", repoPath: "faux-org/demo", repoName: "demo", number: 2 },
     ];
-    const recents = [
-      { owner: "faux-org", repo: "demo" },
-      { owner: "other", repo: "tools" },
-    ];
+    const recents = [{ repoPath: "faux-org/demo" }, { repoPath: "other/tools" }];
     expect(menuRepos(tabs, recents)).toEqual(["faux-org/demo", "other/tools"]);
 
-    const many = Array.from({ length: 20 }, (_unused, index) => ({
-      owner: "o",
-      repo: `r${index}`,
-    }));
+    const many = Array.from({ length: 20 }, (_unused, index) => ({ repoPath: `o/r${index}` }));
     expect(menuRepos([], many)).toHaveLength(8);
   });
 });

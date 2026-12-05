@@ -289,11 +289,14 @@ try {
         memoryBase.run({
           ...ctx,
           evaluate: async (expr) => {
-            if (!injected && expr.includes('location.hash = "#pr=octo%2Fsmoke%2F101"')) {
+            if (
+              !injected &&
+              expr.includes('location.hash = "#pr=github%3Agithub.com%3Aocto%2Fsmoke%23101"')
+            ) {
               injected = true;
               expr = expr.replace(
-                'location.hash = "#pr=octo%2Fsmoke%2F101"',
-                'location.hash = "#pr=octo%2Fsmoke%2F107"; await wait(500); location.hash = "#pr=octo%2Fsmoke%2F101"',
+                'location.hash = "#pr=github%3Agithub.com%3Aocto%2Fsmoke%23101"',
+                'location.hash = "#pr=github%3Agithub.com%3Aocto%2Fsmoke%23107"; await wait(500); location.hash = "#pr=github%3Agithub.com%3Aocto%2Fsmoke%23101"',
               );
             }
             return ctx.evaluate(expr);

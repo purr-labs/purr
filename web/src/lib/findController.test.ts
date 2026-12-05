@@ -512,7 +512,7 @@ describe("lastAboveRow", () => {
 });
 
 it("keeps the standalone commit controller through panel changes and disposes it on exit", () => {
-  resetUi({ activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "commit" } });
+  resetUi({ activeCommit: { repoPath: "octo/purr", oid: "abc", tab: "commit" } });
   const controller = findController(COMMIT_MAIN_PANEL_ID);
   useUi.setState({ panels: { ...useUi.getState().panels, active: "blob" } });
   expect(peekFindController(COMMIT_MAIN_PANEL_ID)).toBe(controller);
@@ -522,7 +522,7 @@ it("keeps the standalone commit controller through panel changes and disposes it
 });
 
 it("disposes an unmounted commit surface after allowing Strict Mode to remount", async () => {
-  resetUi({ activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "commit" } });
+  resetUi({ activeCommit: { repoPath: "octo/purr", oid: "abc", tab: "commit" } });
   const surface = {
     docId: () => "commit",
     activePath: () => null,

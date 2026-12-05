@@ -4,7 +4,7 @@ import { adopts, SupersededAnswer, type Stamped } from "./adoption.ts";
 import { onOwnerChange, resetReviewOwners, seeEpoch } from "./reviewOwners.ts";
 
 describe("adopts truth table", () => {
-  const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+  const pr: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
 
   beforeEach(() => {
     resetReviewOwners();

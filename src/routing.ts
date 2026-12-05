@@ -4,7 +4,8 @@
  * router that gathers the decision's inputs.
  */
 
-import type { PrRefPayload, TabNoticeReason } from "@purr/api-types";
+import type { PrRef } from "@purr/github-refs";
+import type { TabNoticeReason } from "@purr/api-types";
 import { GitHubTimeoutError } from "./githubErrors.ts";
 import type { IdentityChoices } from "./identityChoices.ts";
 import { identityCensus, type IdentityContext, type IdentityContexts } from "./identityContexts.ts";
@@ -390,7 +391,7 @@ export interface Router {
    * Never throws: an unexpected error is an `unchecked` decision.
    */
   route(
-    ref: PrRefPayload,
+    ref: PrRef,
     input: { via?: readonly string[]; exclude?: string },
   ): Promise<RouteResult | null>;
 }
@@ -568,7 +569,7 @@ export const createRouter = (deps: {
   const readAll = async (
     base: RoutingInput,
     { candidates, trial, generations, credentialAt }: Gathered,
-    ref: PrRefPayload,
+    ref: PrRef,
   ): Promise<RoutingInput> => {
     const repo = `${ref.owner}/${ref.repo}`;
     const ownerLower = ref.owner.toLowerCase();

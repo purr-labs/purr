@@ -5,11 +5,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { MergeOperationView } from "@purr/api-types";
 import { tmpDir } from "./helpers/tmp.ts";
 import { T0, claim, accepted } from "./helpers/mergeOpFixtures.ts";
-import { createMergeOpStore, MergeOpStoreError } from "../src/mergeOps.ts";
+import { createMergeOpStore, MergeOpStoreError, type MergeOperationRead } from "../src/mergeOps.ts";
 import { createMergeOpReconciler } from "../src/mergeOpReconciler.ts";
+import { wireMergeOp } from "../src/providers/github/wireKeys.ts";
 import type { AsyncMergeResponse } from "../src/github.ts";
 import { GitHubTimeoutError } from "../src/githubErrors.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -17,12 +17,11 @@ import { createDisposerScope } from "../src/cache.ts";
 
 const watched = () => [{ owner: "o", repo: "r", number: 1 }];
 const make = (root: string, over: Partial<Parameters<typeof createMergeOpReconciler>[0]> = {}) => {
-  const published: MergeOperationView[] = [];
+  const published: MergeOperationRead[] = [];
   let now = T0;
   const account = over.account ?? fakeAccount();
   const scope = over.scope ?? createDisposerScope();
   const recon = createMergeOpReconciler({
-    host: "github.com",
     store: createMergeOpStore(root),
     watched,
     getResult: async () => ({ httpStatus: 200, status: "pending" }),
@@ -53,15 +52,19 @@ void test("discovers another process's op and emits it without any file event", 
   assert.deepEqual([published.at(-1)?.opId, published.at(-1)?.state], [opId, "submitting"]);
 });
 
-void test("every view carries its PR's locator next to prKey, read and published alike", async (t) => {
+void test("every view keeps its prKey and goes out with its PR's locator in place of it, read and published alike", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
   const writer = createMergeOpStore(root);
-  const { recon, published } = make(root, { host: "GHE.example:8443" });
+  const { recon, published } = make(root);
   await writer.writeClaim("O/R#1", writer.newOpId(), claim());
   await recon.publishChanged("O/R#1");
   const [read] = await recon.viewsFor("O/R#1");
   for (const view of [published.at(-1), read]) {
-    assert.deepEqual([view?.prKey, view?.locator], ["O/R#1", "github:ghe.example:8443:o/r#1"]);
+    assert.ok(view, "a view");
+    assert.equal(view.prKey, "O/R#1");
+    const wire = wireMergeOp("GHE.example:8443", view);
+    assert.deepEqual([wire?.locator, wire?.number], ["github:ghe.example:8443:o/r#1", 1]);
+    assert.ok(wire !== undefined && !("prKey" in wire), "the wire names no prKey");
   }
 });
 
@@ -336,7 +339,6 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
 
   let tickCount = 0;
   const recon = createMergeOpReconciler({
-    host: "github.com",
     store: createMergeOpStore(root),
     watched: () => [{ owner: "o", repo: "r", number: 1 }],
     getResult: async () => {

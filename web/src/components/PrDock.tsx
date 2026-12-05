@@ -38,9 +38,9 @@ import {
 } from "dockview-react";
 
 import type { PanelLayout, PanelState } from "../lib/panels.ts";
-import { parsePrRefKey } from "../lib/prRef.ts";
+
 import { persistPr, readPr } from "../lib/uiState.ts";
-import { closePanelById, prTabKey, setActivePanel, useUi } from "../store.ts";
+import { closePanelById, setActivePanel, useUi } from "../store.ts";
 import { recordRender } from "../perfInstrumentation.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { BlobPane } from "./BlobPane.tsx";
@@ -470,7 +470,7 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
       // layouts may even reuse panel ids.
       const isCurrent = (): boolean => {
         const pr = useUi.getState().pr;
-        return pr !== null && prTabKey(pr) === prKey;
+        return pr !== null && pr.locator === prKey;
       };
 
       /**
@@ -549,7 +549,7 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
       // PR, so the final save reads this PR's freshly stashed snapshot.
       const layoutToSave = (): PanelLayout | null => {
         const state = useUi.getState();
-        if (state.pr && prTabKey(state.pr) === prKey) return state.panels;
+        if (state.pr && state.pr.locator === prKey) return state.panels;
         return state.stash[prKey]?.panels ?? null;
       };
 
@@ -557,17 +557,18 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
       const persist = (): void => {
         const layout = layoutToSave();
         if (!layout) return;
-        const ref = parsePrRefKey(prKey);
-        if (!ref) return;
         try {
-          persistPr(ref, {
-            layout: {
-              version: 2,
-              dock: api.toJSON(),
-              panels: [...layout.panels],
-              active: layout.active,
+          persistPr(
+            { locator: prKey },
+            {
+              layout: {
+                version: 2,
+                dock: api.toJSON(),
+                panels: [...layout.panels],
+                active: layout.active,
+              },
             },
-          });
+          );
         } catch {
           // A disposed api (unmount race) just skips this save.
         }

@@ -9,14 +9,14 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { MentionablePayload, PrRefPayload } from "@purr/api-types";
+import type { MentionablePayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { mentionableDisabledKey, mentionableKey } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
 
 export const mentionableQuery = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   query: string,
   revision?: string | null,
 ): QueryDef<MentionablePayload, DefaultError, ReturnType<typeof mentionableKey>> =>

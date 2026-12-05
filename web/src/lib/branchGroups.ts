@@ -2,7 +2,7 @@
 // Pure and tested: automatically groups open PR tabs that share the same headRefName across repos.
 
 import type { PrIdentity, PrRefPayload } from "@purr/api-types";
-import { prRefKey } from "./prRef.ts";
+
 import type { TabGroupRecord } from "./tabGroups.ts";
 
 export const TRUNK_BRANCHES: ReadonlySet<string> = new Set([
@@ -36,9 +36,9 @@ export const makeContiguous = (
   to: number,
 ): readonly PrRefPayload[] => {
   const keySet = new Set(keys);
-  const moving = tabs.filter((t) => keySet.has(prRefKey(t)));
+  const moving = tabs.filter((t) => keySet.has(t.locator));
   if (moving.length === 0) return tabs;
-  const remaining = tabs.filter((t) => !keySet.has(prRefKey(t)));
+  const remaining = tabs.filter((t) => !keySet.has(t.locator));
   const clamped = Math.max(0, Math.min(to, remaining.length));
   return [...remaining.slice(0, clamped), ...moving, ...remaining.slice(clamped)];
 };
@@ -64,10 +64,10 @@ export const applyBranchRules = (state: BranchRulesState): BranchRulesResult => 
   }
 
   // 3. For eligible tabs not in any custom group, gather candidates by headRefName
-  const branchCandidates = new Map<string, string[]>(); // branch -> prTabKeys
+  const branchCandidates = new Map<string, string[]>(); // branch -> locators
 
   for (const tab of tabs) {
-    const key = prRefKey(tab);
+    const key = tab.locator;
     if (customGroupKeys.has(key)) continue;
 
     const identity = identities[key];
@@ -112,7 +112,7 @@ export const applyBranchRules = (state: BranchRulesState): BranchRulesResult => 
         // Enforce contiguity: move all updatedGroup.keys to the group's anchor in nextTabs
         const anchor = Math.min(
           ...updatedGroup.keys
-            .map((k) => nextTabs.findIndex((t) => prRefKey(t) === k))
+            .map((k) => nextTabs.findIndex((t) => t.locator === k))
             .filter((idx) => idx !== -1),
         );
         if (anchor !== -1) {
@@ -137,7 +137,7 @@ export const applyBranchRules = (state: BranchRulesState): BranchRulesResult => 
         // Enforce contiguity: move candidateKeys to the anchor in nextTabs
         const anchor = Math.min(
           ...candidateKeys
-            .map((k) => nextTabs.findIndex((t) => prRefKey(t) === k))
+            .map((k) => nextTabs.findIndex((t) => t.locator === k))
             .filter((idx) => idx !== -1),
         );
         if (anchor !== -1) {

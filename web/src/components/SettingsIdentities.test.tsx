@@ -17,7 +17,7 @@ import { queryClient } from "../queryClient.ts";
 import { fixtureRef } from "../test/fixtures.tsx";
 
 const identity = (
-  over: Partial<IdentityPayload> & Pick<IdentityPayload, "userId" | "login">,
+  over: Partial<IdentityPayload> & Pick<IdentityPayload, "identityKey" | "login">,
 ): IdentityPayload => ({
   source: "gh",
   status: "available",
@@ -36,7 +36,7 @@ const authPayload = (over: Partial<AuthPayload> = {}): AuthPayload => ({
   credentialStorage: null,
   device: null,
   appAvailable: true,
-  identities: [identity({ userId: "1", login: "octocat", status: "active" })],
+  identities: [identity({ identityKey: "1", login: "octocat", status: "active" })],
   confirmed: true,
   ...over,
 });
@@ -88,9 +88,9 @@ describe("SettingsIdentities", () => {
 
   const three = authPayload({
     identities: [
-      identity({ userId: "1", login: "octocat", source: "gh", status: "active" }),
-      identity({ userId: "2", login: "mona", source: "app", status: "available" }),
-      identity({ userId: "3", login: "alice", source: "token", status: "needs-sign-in" }),
+      identity({ identityKey: "1", login: "octocat", source: "gh", status: "active" }),
+      identity({ identityKey: "2", login: "mona", source: "app", status: "available" }),
+      identity({ identityKey: "3", login: "alice", source: "token", status: "needs-sign-in" }),
     ],
   });
 
@@ -146,8 +146,8 @@ describe("SettingsIdentities", () => {
       login: "mona",
       source: "app",
       identities: [
-        identity({ userId: "1", login: "octocat", status: "available" }),
-        identity({ userId: "2", login: "mona", source: "app", status: "active" }),
+        identity({ identityKey: "1", login: "octocat", status: "available" }),
+        identity({ identityKey: "2", login: "mona", source: "app", status: "active" }),
       ],
     });
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -163,8 +163,8 @@ describe("SettingsIdentities", () => {
     renderSection(
       authPayload({
         identities: [
-          identity({ userId: "1", login: "octocat", status: "active" }),
-          identity({ userId: "2", login: "mona", source: "app", status: "available" }),
+          identity({ identityKey: "1", login: "octocat", status: "active" }),
+          identity({ identityKey: "2", login: "mona", source: "app", status: "available" }),
         ],
       }),
     );
@@ -172,7 +172,7 @@ describe("SettingsIdentities", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use @mona" }));
 
     await waitFor(() => expect(getAccountRevision()).toBe("rev.2"));
-    expect(JSON.parse(body)).toEqual({ userId: "2" });
+    expect(JSON.parse(body)).toEqual({ identityKey: "2" });
     // Adopted, not discarded: a discard would surface as an error on the row.
     expect(screen.queryByRole("alert")).toBeNull();
     await waitFor(() => expect(client.getQueryData<AuthPayload>(authKey())?.login).toBe("mona"));
@@ -196,7 +196,7 @@ describe("SettingsIdentities", () => {
     });
     renderSection(authPayload());
     fireEvent.click(screen.getByRole("button", { name: "Disconnect @octocat" }));
-    await waitFor(() => expect(JSON.parse(body)).toEqual({ userId: "1" }));
+    await waitFor(() => expect(JSON.parse(body)).toEqual({ identityKey: "1" }));
   });
 
   it("Disconnect marks the PR lists stale, so the removed identity's rows leave them", async () => {
@@ -222,10 +222,10 @@ describe("SettingsIdentities", () => {
       reads.push(url);
       if (url.endsWith("/api/auth/identities/remove"))
         return Promise.resolve(json(authPayload(), "rev.1"));
-      if (url === "/api/pr/octo/purr/7/acting")
+      if (url === "/api/pr/L1/acting")
         return Promise.resolve(
           json(
-            { userId: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
+            { identityKey: "2", login: "mona", revision: "rev.m", notice: null, choices: [] },
             "rev.m",
           ),
         );
@@ -237,7 +237,7 @@ describe("SettingsIdentities", () => {
       reads.length = 0;
       renderSection(authPayload());
       fireEvent.click(screen.getByRole("button", { name: "Disconnect @octocat" }));
-      await waitFor(() => expect(reads).toContain("/api/pr/octo/purr/7/acting"));
+      await waitFor(() => expect(reads).toContain("/api/pr/L1/acting"));
     } finally {
       uninstall();
       queryClient.clear();
@@ -305,9 +305,9 @@ describe("SettingsIdentities", () => {
     const ACME_SSO = "https://github.com/orgs/acme/sso";
     const needing = authPayload({
       identities: [
-        identity({ userId: "1", login: "octocat", status: "active" }),
+        identity({ identityKey: "1", login: "octocat", status: "active" }),
         identity({
-          userId: "2",
+          identityKey: "2",
           login: "mona",
           source: "app",
           needsAuthorising: [
@@ -319,8 +319,8 @@ describe("SettingsIdentities", () => {
     });
     const cleared = authPayload({
       identities: [
-        identity({ userId: "1", login: "octocat", status: "active" }),
-        identity({ userId: "2", login: "mona", source: "app" }),
+        identity({ identityKey: "1", login: "octocat", status: "active" }),
+        identity({ identityKey: "2", login: "mona", source: "app" }),
       ],
     });
 
@@ -345,9 +345,9 @@ describe("SettingsIdentities", () => {
       renderSection(
         authPayload({
           identities: [
-            identity({ userId: "1", login: "octocat", status: "active" }),
+            identity({ identityKey: "1", login: "octocat", status: "active" }),
             identity({
-              userId: "2",
+              identityKey: "2",
               login: "mona",
               source: "app",
               needsAuthorising: [{ id: "4242", org: null, url: null }],
@@ -370,9 +370,9 @@ describe("SettingsIdentities", () => {
       renderSection(
         authPayload({
           identities: [
-            identity({ userId: "1", login: "octocat", status: "active" }),
+            identity({ identityKey: "1", login: "octocat", status: "active" }),
             identity({
-              userId: "2",
+              identityKey: "2",
               login: "mona",
               source: "app",
               status: "needs-sign-in",
@@ -403,10 +403,10 @@ describe("SettingsIdentities", () => {
         });
         if (url.endsWith("/api/auth/identities/reach-refresh")) return Promise.resolve(refresh());
         if (url.endsWith("/api/auth")) return Promise.resolve(json(auth, "rev.1"));
-        if (url === "/api/pr/octo/purr/7/acting")
+        if (url === "/api/pr/L1/acting")
           return Promise.resolve(
             json(
-              { userId: "1", login: "octocat", revision: "rev.1", notice: null, choices: [] },
+              { identityKey: "1", login: "octocat", revision: "rev.1", notice: null, choices: [] },
               "rev.1",
             ),
           );
@@ -421,9 +421,9 @@ describe("SettingsIdentities", () => {
       // says it and another org are still withheld. Only the re-read is shown.
       const reread = authPayload({
         identities: [
-          identity({ userId: "1", login: "octocat", status: "active" }),
+          identity({ identityKey: "1", login: "octocat", status: "active" }),
           identity({
-            userId: "2",
+            identityKey: "2",
             login: "mona",
             source: "app",
             needsAuthorising: [
@@ -454,11 +454,11 @@ describe("SettingsIdentities", () => {
         );
         expect(
           calls.filter((call) => call.method === "POST").map(({ url, body }) => ({ url, body })),
-        ).toEqual([{ url: "/api/auth/identities/reach-refresh", body: { userId: "2" } }]);
+        ).toEqual([{ url: "/api/auth/identities/reach-refresh", body: { identityKey: "2" } }]);
         const posted = calls.findIndex((call) => call.method === "POST");
         const after = calls.slice(posted + 1).map((call) => call.url);
         expect(after).toContain("/api/auth");
-        expect(after).toContain("/api/pr/octo/purr/7/acting");
+        expect(after).toContain("/api/pr/L1/acting");
         expect(adopted).not.toContainEqual(cleared);
         expect(document.querySelector("[data-identity-reach]")).not.toBeNull();
         expect(screen.queryByRole("alert")).toBeNull();
@@ -538,20 +538,38 @@ describe("SettingsIdentities", () => {
     await setAccountRevision("rev.1");
     const initial = authPayload({
       identities: [
-        identity({ userId: "1", login: "octocat", status: "active", color: "purple", label: null }),
-        identity({ userId: "2", login: "mona", status: "available", color: "teal", label: "Work" }),
+        identity({
+          identityKey: "1",
+          login: "octocat",
+          status: "active",
+          color: "purple",
+          label: null,
+        }),
+        identity({
+          identityKey: "2",
+          login: "mona",
+          status: "available",
+          color: "teal",
+          label: "Work",
+        }),
       ],
     });
     const updated = authPayload({
       identities: [
         identity({
-          userId: "1",
+          identityKey: "1",
           login: "octocat",
           status: "active",
           color: "amber",
           label: "Personal",
         }),
-        identity({ userId: "2", login: "mona", status: "available", color: "teal", label: "Work" }),
+        identity({
+          identityKey: "2",
+          login: "mona",
+          status: "available",
+          color: "teal",
+          label: "Work",
+        }),
       ],
     });
     const posted: { url: string; body: unknown }[] = [];
@@ -587,7 +605,7 @@ describe("SettingsIdentities", () => {
     expect(posted).toEqual([
       {
         url: "/api/auth/identities/profile",
-        body: { userId: "1", label: "Personal", color: "amber" },
+        body: { identityKey: "1", label: "Personal", color: "amber" },
       },
     ]);
     expect(document.querySelector('[data-identity-dot="amber"]')).not.toBeNull();

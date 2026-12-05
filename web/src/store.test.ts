@@ -32,7 +32,6 @@ import {
   openSplitPanel,
   openTab,
   openTabBackground,
-  prTabKey,
   projectFind,
   expandThread,
   setActivePanel,
@@ -53,8 +52,13 @@ import {
   type UiState,
 } from "./store.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const prB: PrRefPayload = {
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  number: 3,
+};
 
 /**
  * Re-evaluates the store module with `patch` in the ui-state cache and returns
@@ -188,11 +192,11 @@ describe("PR tabs", () => {
     openTab(prA);
     openTab(prB);
     expect(readSession().tabs).toEqual([prA, prB]);
-    expect(readSession().activeTab).toBe(prTabKey(prB));
+    expect(readSession().activeTab).toBe(prB.locator);
 
     closeTab(prB);
     expect(readSession().tabs).toEqual([prA]);
-    expect(readSession().activeTab).toBe(prTabKey(prA));
+    expect(readSession().activeTab).toBe(prA.locator);
 
     closeTab(prA);
     expect(readSession().tabs).toEqual([]);
@@ -282,7 +286,12 @@ describe("PR tabs", () => {
   });
 });
 
-const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 11 };
+const prC: PrRefPayload = {
+  locator: "L11",
+  repoPath: "octo/gadgets",
+  repoName: "gadgets",
+  number: 11,
+};
 
 /** The strip's tabs, as a plain array to compare against. */
 const refs = (): PrRefPayload[] => [...useUi.getState().tabs];
@@ -295,16 +304,16 @@ describe("tabActing — the identity each tab is served as", () => {
   it("tabActing is pruned with tabs", () => {
     openTab(prA);
     openTab(prB);
-    setTabActing(prTabKey(prA), "u-work");
-    setTabActing(prTabKey(prB), "u-home");
+    setTabActing(prA.locator, "u-work");
+    setTabActing(prB.locator, "u-home");
     expect(readSession().tabActing).toEqual({
-      [prTabKey(prA)]: "u-work",
-      [prTabKey(prB)]: "u-home",
+      [prA.locator]: "u-work",
+      [prB.locator]: "u-home",
     });
 
     closeTab(prB);
-    expect(readSession().tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
-    expect(useUi.getState().tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
+    expect(readSession().tabActing).toEqual({ [prA.locator]: "u-work" });
+    expect(useUi.getState().tabActing).toEqual({ [prA.locator]: "u-work" });
 
     closeTab(prA);
     expect(readSession().tabActing).toEqual({});
@@ -317,28 +326,28 @@ describe("tabActing — the identity each tab is served as", () => {
       return new Response("{}");
     });
     openTab(prA);
-    setTabActing(prTabKey(prA), "u-work");
-    setTabActing(prTabKey(prB), "u-home");
+    setTabActing(prA.locator, "u-work");
+    setTabActing(prB.locator, "u-home");
     await flushUiState();
-    expect(useUi.getState().tabActing[prTabKey(prB)]).toBe("u-home");
+    expect(useUi.getState().tabActing[prB.locator]).toBe("u-home");
     // What the file gets, not just what a validated read keeps.
-    expect(written.at(-1)?.tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
-    expect(readSession().tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
+    expect(written.at(-1)?.tabActing).toEqual({ [prA.locator]: "u-work" });
+    expect(readSession().tabActing).toEqual({ [prA.locator]: "u-work" });
     // Opened later, the tab is persisted with it.
     openTab(prB);
     expect(readSession().tabActing).toEqual({
-      [prTabKey(prA)]: "u-work",
-      [prTabKey(prB)]: "u-home",
+      [prA.locator]: "u-work",
+      [prB.locator]: "u-home",
     });
   });
 
   it("an unchanged identity is the same state, and null forgets it", () => {
     openTab(prA);
-    setTabActing(prTabKey(prA), "u-work");
+    setTabActing(prA.locator, "u-work");
     const before = useUi.getState();
-    setTabActing(prTabKey(prA), "u-work");
+    setTabActing(prA.locator, "u-work");
     expect(useUi.getState()).toBe(before);
-    setTabActing(prTabKey(prA), null);
+    setTabActing(prA.locator, null);
     expect(useUi.getState().tabActing).toEqual({});
     expect(readSession().tabActing).toEqual({});
   });
@@ -348,10 +357,10 @@ describe("tabActing — the identity each tab is served as", () => {
     const uiState = await import("./lib/uiState.ts");
     uiState.persistSession({
       tabs: [prA, prB],
-      tabActing: { [prTabKey(prA)]: "u-work" },
+      tabActing: { [prA.locator]: "u-work" },
     });
     const fresh = await import("./store.ts");
-    expect(fresh.useUi.getState().tabActing).toEqual({ [prTabKey(prA)]: "u-work" });
+    expect(fresh.useUi.getState().tabActing).toEqual({ [prA.locator]: "u-work" });
   });
 
   it("a strip restored from a file without tabActing remembers no identity", async () => {
@@ -409,8 +418,8 @@ describe("moveTab — reordering the strip", () => {
 
     expect(refs()).toEqual([prC, prA, prB]);
     expect(useUi.getState().pr).toEqual(prC);
-    expect(useUi.getState().identities[prTabKey(prA)]?.title).toBe("A's title");
-    expect(useUi.getState().identities[prTabKey(prC)]?.title).toBe("C's title");
+    expect(useUi.getState().identities[prA.locator]?.title).toBe("A's title");
+    expect(useUi.getState().identities[prC.locator]?.title).toBe("C's title");
     // Per-tab state is keyed by ref, never by position: prA's stashed file
     // survives its new index.
     openTab(prA);
@@ -427,8 +436,8 @@ describe("moveTab — reordering the strip", () => {
 
     // The ONE session write the subscription already makes carries all three.
     expect(readSession().tabs).toEqual([prB, prA]);
-    expect(readSession().activeTab).toBe(prTabKey(prB));
-    expect(readSession().tabIdentities?.[prTabKey(prA)]?.title).toBe("A's title");
+    expect(readSession().activeTab).toBe(prB.locator);
+    expect(readSession().tabIdentities?.[prA.locator]?.title).toBe("A's title");
   });
 
   it("round-trips the reordered strip through a boot-shaped read of the session bucket", () => {
@@ -448,7 +457,7 @@ describe("moveTabs — dragging a contiguous block", () => {
 
   it("moves a contiguous block of keys to a new index, preserving their relative order", () => {
     useUi.setState({ tabs: [prA, prB, prC] });
-    moveTabs([prTabKey(prC), prTabKey(prA)], 0);
+    moveTabs([prC.locator, prA.locator], 0);
     // prA and prC move as a block, IN THE ORDER THEY APPEARED (prA before
     // prC), not in the order their keys were listed.
     expect(refs()).toEqual([prA, prC, prB]);
@@ -458,15 +467,15 @@ describe("moveTabs — dragging a contiguous block", () => {
     useUi.setState({ tabs: [prA, prB, prC] });
     // Removing prA leaves [prB, prC]; inserting the one-tab block at index 1
     // lands it between prB and prC.
-    moveTabs([prTabKey(prA)], 1);
+    moveTabs([prA.locator], 1);
     expect(refs()).toEqual([prB, prA, prC]);
   });
 
   it("clamps an out-of-range `to` rather than throwing", () => {
     useUi.setState({ tabs: [prA, prB, prC] });
-    moveTabs([prTabKey(prA)], 99);
+    moveTabs([prA.locator], 99);
     expect(refs()).toEqual([prB, prC, prA]);
-    moveTabs([prTabKey(prA)], -5);
+    moveTabs([prA.locator], -5);
     expect(refs()).toEqual([prA, prB, prC]);
   });
 
@@ -484,10 +493,10 @@ describe("moveTabs — dragging a contiguous block", () => {
     openTab(prB);
     openTab(prC);
     upsertTabIdentity(prC, { title: "C's title", asOf: "2026-09-03T00:00:00Z" });
-    moveTabs([prTabKey(prB), prTabKey(prC)], 0);
+    moveTabs([prB.locator, prC.locator], 0);
     expect(refs()).toEqual([prB, prC, prA]);
     expect(useUi.getState().pr).toEqual(prC);
-    expect(useUi.getState().identities[prTabKey(prC)]?.title).toBe("C's title");
+    expect(useUi.getState().identities[prC.locator]?.title).toBe("C's title");
   });
 });
 
@@ -657,19 +666,19 @@ describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
   beforeEach(() => resetUi({ pr: prA, tabs: [prA, prB] }));
 
   it("starts with no entry for a tab that was never marked seen", () => {
-    expect(useUi.getState().lastSeen[prTabKey(prA)]).toBeUndefined();
+    expect(useUi.getState().lastSeen[prA.locator]).toBeUndefined();
   });
 
   it("markSeen advances the in-memory map to exactly the caller-supplied mark", () => {
     // Unlike the old localStorage mirror, markSeen no longer stamps `seenAt`
     // itself — the caller (PrTabs.tsx, refreshPr) supplies it, from the
     // payload it actually displayed, never wall-clock "now".
-    markSeen(prTabKey(prA), {
+    markSeen(prA.locator, {
       seenAt: "2026-09-02T12:00:00Z",
       updatedAt: "2026-09-02T11:00:00Z",
       headOid: "abc123",
     });
-    expect(useUi.getState().lastSeen[prTabKey(prA)]).toEqual({
+    expect(useUi.getState().lastSeen[prA.locator]).toEqual({
       seenAt: "2026-09-02T12:00:00Z",
       updatedAt: "2026-09-02T11:00:00Z",
       headOid: "abc123",
@@ -677,22 +686,22 @@ describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
   });
 
   it("marking one tab seen never touches another tab's watermark", () => {
-    markSeen(prTabKey(prA), { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
-    expect(useUi.getState().lastSeen[prTabKey(prB)]).toBeUndefined();
+    markSeen(prA.locator, { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
+    expect(useUi.getState().lastSeen[prB.locator]).toBeUndefined();
   });
 
   it("a later markSeen call for the same tab overwrites (advances) its mark", () => {
-    markSeen(prTabKey(prA), { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
-    markSeen(prTabKey(prA), { seenAt: "t0b", updatedAt: "t2", headOid: "bbb" });
-    expect(useUi.getState().lastSeen[prTabKey(prA)]).toMatchObject({
+    markSeen(prA.locator, { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
+    markSeen(prA.locator, { seenAt: "t0b", updatedAt: "t2", headOid: "bbb" });
+    expect(useUi.getState().lastSeen[prA.locator]).toMatchObject({
       updatedAt: "t2",
       headOid: "bbb",
     });
   });
 
   it("persists every markSeen call via lib/uiState.ts's persistPr (PrUiState.lastSeen), not localStorage", () => {
-    markSeen(prTabKey(prA), { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
-    expect(readPr(prTabKey(prA)).lastSeen).toEqual({
+    markSeen(prA.locator, { seenAt: "t0", updatedAt: "t1", headOid: "aaa" });
+    expect(readPr(prA.locator).lastSeen).toEqual({
       seenAt: "t0",
       updatedAt: "t1",
       headOid: "aaa",
@@ -709,11 +718,11 @@ describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
     uiState.persistPr(prA, { lastSeen: { seenAt: "s0", updatedAt: "t1", headOid: "aaa" } });
     uiState.persistPr(prB, { lastSeen: { seenAt: "s0", updatedAt: "t2", headOid: "bbb" } });
     const fresh = await import("./store.ts");
-    expect(fresh.useUi.getState().lastSeen[prTabKey(prA)]).toMatchObject({
+    expect(fresh.useUi.getState().lastSeen[prA.locator]).toMatchObject({
       updatedAt: "t1",
       headOid: "aaa",
     });
-    expect(fresh.useUi.getState().lastSeen[prTabKey(prB)]).toMatchObject({
+    expect(fresh.useUi.getState().lastSeen[prB.locator]).toMatchObject({
       updatedAt: "t2",
       headOid: "bbb",
     });
@@ -724,7 +733,7 @@ describe("the tab indicator's watermark (lastSeen/markSeen)", () => {
     const uiState = await import("./lib/uiState.ts");
     uiState.persistSession({ tabs: [prA] }); // never persisted a lastSeen for prA
     const fresh = await import("./store.ts");
-    expect(fresh.useUi.getState().lastSeen[prTabKey(prA)]).toBeUndefined();
+    expect(fresh.useUi.getState().lastSeen[prA.locator]).toBeUndefined();
   });
 });
 
@@ -818,7 +827,7 @@ describe("durable scope memory", () => {
     useUi.setState({
       locations: { head: { active: panel, panels: { [panel]: { path: "a.ts", dir: null } } } },
     });
-    expect(readPr(prTabKey(prA)).locations?.head?.panels[panel]?.path).toBe("a.ts");
+    expect(readPr(prA.locator).locations?.head?.panels[panel]?.path).toBe("a.ts");
   });
 });
 
@@ -1092,7 +1101,7 @@ describe("durable comment collapse", () => {
     openTab(prA);
     setThreadCollapsed("T1", true);
     expect(useUi.getState().collapsedThreads).toEqual({ T1: true });
-    expect(readPr(prTabKey(prA)).collapsedThreads).toEqual({ T1: true });
+    expect(readPr(prA.locator).collapsedThreads).toEqual({ T1: true });
   });
 
   it("a bulk mode change clears every override, and persists both", () => {
@@ -1100,7 +1109,7 @@ describe("durable comment collapse", () => {
     setThreadCollapsed("T1", false);
     setCommentsMode("collapsed");
     expect(useUi.getState().collapsedThreads).toEqual({});
-    expect(readPr(prTabKey(prA))).toMatchObject({
+    expect(readPr(prA.locator)).toMatchObject({
       commentsMode: "collapsed",
       collapsedThreads: {},
     });
@@ -1208,8 +1217,8 @@ describe("find state and actions", () => {
     openTab(prA);
     expect(useUi.getState().find).toEqual({});
 
-    expect("find" in readPr(prTabKey(prA))).toBe(false);
-    expect("searchPrefill" in readPr(prTabKey(prA))).toBe(false);
+    expect("find" in readPr(prA.locator)).toBe(false);
+    expect("searchPrefill" in readPr(prA.locator)).toBe(false);
     expect("find" in readGlobal()).toBe(false);
     expect("searchPrefill" in readGlobal()).toBe(false);
   });

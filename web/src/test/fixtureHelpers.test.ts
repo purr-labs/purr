@@ -31,18 +31,15 @@ describe("expectMutationCount", () => {
 
 describe("the review route matcher", () => {
   it("matches the canonical review route, with or without a query", () => {
-    expect(isReviewUrl("/api/pr/octo/purr/7/review")).toBe(true);
-    expect(isReviewUrl("/api/pr/octo/purr/7/review?refresh=1")).toBe(true);
-    expect(parsePrFromReviewUrl("/api/pr/octo/purr/7/review")).toEqual({
-      owner: "octo",
-      repo: "purr",
-      number: 7,
+    expect(isReviewUrl("/api/pr/L1/review")).toBe(true);
+    expect(isReviewUrl("/api/pr/L1/review?refresh=1")).toBe(true);
+    expect(parsePrFromReviewUrl(`/api/pr/${encodeURIComponent("a:b/c#1")}/review`)).toEqual({
+      locator: "a:b/c#1",
     });
   });
 
   it("does not match a path that merely contains the review route", () => {
-    expect(isReviewUrl("/api/not-a-route/api/pr/octo/purr/7/review")).toBe(false);
-    expect(isReviewUrl("/api/pr/octo/purr/7/review/comments")).toBe(false);
-    expect(isReviewUrl("/api/pr/octo/purr/0/review")).toBe(false);
+    expect(isReviewUrl("/api/not-a-route/api/pr/L1/review")).toBe(false);
+    expect(isReviewUrl("/api/pr/L1/review/comments")).toBe(false);
   });
 });

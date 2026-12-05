@@ -35,6 +35,12 @@ import {
   createInMemoryFingerprintStore,
   createInMemorySecretStore,
 } from "./helpers/accountFakes.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 void test("parseStoredCredential & serializeCredential: round trip and legacy parsing", () => {
   const legacy = "ghu_classic_token_123";
@@ -3013,7 +3019,7 @@ void test("lock busy is not reported as offline", async (t) => {
   assert.ok(addr && typeof addr !== "string");
   const base = `http://127.0.0.1:${addr.port}`;
 
-  const res = await fetch(`${base}/api/pr/octo/widgets/7/attachments`, {
+  const res = await fetch(`${base}${prRoute("octo", "widgets", 7)}/attachments`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

@@ -20,7 +20,7 @@ import { fixtureRef, makeCheckStatus, renderWithData, resetUi } from "../test/fi
 import * as sanitizeHtmlMod from "./sanitizeHtml.ts";
 import { useFenceHighlight, type UseFenceHighlightOptions } from "./useFenceHighlight.ts";
 
-const PR_SNIPPETS_PATH = "/api/pr/octo/purr/7/highlight/snippets";
+const PR_SNIPPETS_PATH = "/api/pr/L1/highlight/snippets";
 
 const parseSnippetsBody = (init?: RequestInit): HighlightSnippetsBody =>
   typeof init?.body === "string" ? JSON.parse(init.body) : { snippets: [] };
@@ -155,7 +155,7 @@ describe("useFenceHighlight", () => {
   it("uses the repo-scoped snippets route when outside a PR context", async () => {
     resetUi({
       pr: null,
-      activeCommit: { owner: "octo", repo: "purr", oid: "a".repeat(40), tab: "commit-1" },
+      activeCommit: { repoPath: "octo/purr", oid: "a".repeat(40), tab: "commit-1" },
     });
     const urls: string[] = [];
     vi.stubGlobal(

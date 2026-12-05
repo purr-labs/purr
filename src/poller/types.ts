@@ -6,17 +6,18 @@ import type {
   MergeStateStatus,
   PrActivityEvent,
   PrActivityPayload,
+  PrAutoMergePayload,
   PrChecksPayload,
   PrGithubState,
-  PrAutoMergePayload,
+  PrIdentity,
   PrLifecyclePayload,
   PrQueueEntryPayload,
   PrQueueSummary,
+  PrStackRead,
+  PrStackSummaryRead,
   PrStatusPayload,
   ReviewerState,
   ReviewStatePayload,
-  PrIdentity,
-  PrStackSummary,
 } from "@purr/api-types";
 import type { Account } from "../account/account.ts";
 import type { CurrencyCheck } from "../cache.ts";
@@ -30,7 +31,7 @@ export type ObservationTier = "status" | "identity";
 
 export type StatusObservationOutcome = { kind: "ok"; value: PrStatus } | { kind: "failed" };
 
-export type IdentityObservationValue = PrIdentity & {
+export type IdentityObservationValue = PrIdentity<PrStackRead> & {
   headRefOid: string;
   selfReady?: boolean;
   stackLayers?: StackLayerMergeFacts[];
@@ -153,7 +154,7 @@ export interface PrStatus {
    * BOTH sides are defined.
    */
   baseRefName?: string;
-  stack?: PrStackSummary | null;
+  stack?: PrStackSummaryRead | null;
   inMergeQueue?: boolean;
   autoMergeEnabled?: boolean;
   stackLayers?: StackLayerMergeFacts[];
@@ -463,7 +464,7 @@ export interface Poller {
    * never a `gh` call of its own. Reading this does not keep the PR hot;
    * route-level `noteOpen`/`noteActivity` manage open tabs and heat instead.
    */
-  activity: (ref: PrRef) => PrActivityPayload;
+  activity: (ref: PrRef) => PrActivityPayload<PrStackSummaryRead, PrStackRead>;
   /**
    * The PRs currently selected as hot (via modern active leases or legacy
    * idle-window touched refs). The merge-operation reconciler watches exactly

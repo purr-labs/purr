@@ -326,7 +326,7 @@ describe("queries account revision protocol", () => {
       // 4. Next GitHub-writing POST carries B AND the server accepts it (assert response status):
       const attachmentRes = await send<AttachmentPayload>(
         "POST",
-        "/api/pr/octo/widgets/1/attachments",
+        `/api/pr/${encodeURIComponent("github:github.com:octo/widgets#1")}/attachments`,
         {
           name: "shot.png",
           contentType: "image/png",

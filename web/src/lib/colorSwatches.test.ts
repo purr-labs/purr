@@ -172,10 +172,7 @@ describe("escapeHtmlWithSwatches & Markdown / Diff surfaces", () => {
       "Switched `#0969da` to rgba(16, 185, 129, 0.5) in #123456 and [#ff0055](https://example.com) and www.example.com/#10b981",
       undefined,
       undefined,
-      {
-        owner: "octo",
-        repo: "purr",
-      },
+      "octo/purr",
       (path) => webUrl("https://github.com", path),
     );
     expect(comment.html).toContain(

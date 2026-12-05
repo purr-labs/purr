@@ -112,7 +112,7 @@ export const useFenceHighlight = (
   html?: { readonly __html: string } | string,
   options?: UseFenceHighlightOptions,
 ): ReactNode => {
-  const target = useHighlightSnippetsTarget(options?.repo);
+  const target = useHighlightSnippetsTarget(options?.repoPath);
   const enabled = useSnippetSettled(fences, options?.delayMs);
 
   const [elements, setElements] = useState<readonly HTMLElement[]>(EMPTY_ELEMENTS);

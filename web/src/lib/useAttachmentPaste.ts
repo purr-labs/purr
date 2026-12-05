@@ -80,13 +80,13 @@ export interface UseAttachmentPasteOptions {
 
 /**
  * Where a settled upload was pasted or dropped: the tab's PR then and the user
- * acting for that PR then (`actingOf(pr).userId`, null with no acting answer).
+ * acting for that PR then (`actingOf(pr).identityKey`, null with no acting answer).
  * A composer that writes on settle binds its write to that same user rather
  * than to whoever acts for the PR when the upload ends.
  */
 export interface AttachmentOrigin {
   readonly pr: PrRefPayload | null;
-  readonly userId: string | null;
+  readonly identityKey: string | null;
 }
 
 export const useAttachmentPaste = (
@@ -151,7 +151,7 @@ export const useAttachmentPaste = (
       const activePr = useUi.getState().pr;
       const origin: AttachmentOrigin = {
         pr: activePr,
-        userId: activePr ? (actingOf(activePr)?.userId ?? null) : null,
+        identityKey: activePr ? (actingOf(activePr)?.identityKey ?? null) : null,
       };
       for (const file of files) {
         const rejection = attachmentRejection(file);

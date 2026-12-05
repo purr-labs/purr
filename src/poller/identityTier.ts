@@ -1,4 +1,4 @@
-import type { PrActivityEvent, PrIdentity } from "@purr/api-types";
+import type { PrActivityEvent, PrIdentity, PrStackRead } from "@purr/api-types";
 import { AccountChangedError, type Account } from "../account/account.ts";
 import { DisposedError, type CurrencyCheck } from "../cache.ts";
 import { RateLimitedError, type DetailedIdentitiesResult } from "../github.ts";
@@ -47,7 +47,7 @@ export interface IdentityTierDeps {
   log: (message: string) => void;
   classifyMerge?: (
     ref: PrRef,
-    status: PrStatus | (PrIdentity & { headRefOid?: string }),
+    status: PrStatus | (PrIdentity<PrStackRead> & { headRefOid?: string }),
     events: PrActivityEvent[],
     own: OwnMergeState | null,
   ) => MergeClassification;

@@ -15,6 +15,8 @@ import { join } from "node:path";
 import type { MergeReadPayload } from "@purr/api-types";
 
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -72,7 +74,11 @@ const startChild = (
       const match = /PORT=(\d+)/.exec(buffered);
       if (match) {
         const base = `http://127.0.0.1:${match[1]}`;
-        resolve({ base, pr: `${base}/api/pr/octo/smoke/1`, proc });
+        resolve({
+          base,
+          pr: `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}`,
+          proc,
+        });
       }
     });
     proc.on("exit", (code) => reject(new Error(`child exited before listening (${code})`)));

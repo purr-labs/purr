@@ -38,7 +38,8 @@ import { tabActivity, type LastSeenMark } from "./activity.ts";
 import { checksCounts } from "./checks.ts";
 import { deriveCourt } from "./court.ts";
 import { inboxProgress } from "./inbox.ts";
-import { prRefKey } from "./prRef.ts";
+
+import { prLabel } from "./prRef.ts";
 import { prStatusChip, type PrStatusChip } from "./prState.ts";
 import {
   LATEST_VERB,
@@ -489,7 +490,7 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
   return {
     title,
     identity: {
-      ref: prRefKey(ref),
+      ref: prLabel(ref),
       chip,
       // A ghost author (`null`) drops the slot, like an unknown one — there is
       // no login to print either way.

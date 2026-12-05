@@ -18,7 +18,6 @@ import type { PrRefPayload } from "@purr/api-types";
 
 import { panelLayoutOf, type SavedLayout } from "../lib/layoutStorage.ts";
 import { newPanelId } from "../lib/panels.ts";
-import { prRefKey } from "../lib/prRef.ts";
 import {
   flushUiState,
   loadUiState,
@@ -28,8 +27,8 @@ import {
   restoreUiStateTransport,
 } from "../lib/uiState.ts";
 
-const ref: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const key = prRefKey(ref);
+const ref: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const key = ref.locator;
 
 const makeDock = (width = 1200, height = 600): { dock: DockviewComponent; api: DockviewApi } => {
   const container = document.createElement("div");

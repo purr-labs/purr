@@ -40,6 +40,8 @@ import { testLedger } from "./ledger.ts";
 import { createScopeDeps } from "../../src/scopeResolver.ts";
 import { createDisposerScope } from "../../src/cache.ts";
 import { builderGitInit, builderGitQuiet } from "./fixtureGit.ts";
+import { builtLocator } from "./builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 import { rawPrResponse } from "./rawPrFixture.ts";
 
 /** Whether a file-system call names the remembered-choices file (the `choicesFsCalls` spy). */
@@ -520,7 +522,11 @@ export const startPrServer = async (
   t.after(() => {
     lastPrServerAccount = null;
   });
-  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  // The PR's routes, named by its locator on the served host, as the client names them.
+  const servedHost = (opts.account ?? gh.account).host().host;
+  const pr = `http://127.0.0.1:${address.port}${prApiPath({
+    locator: builtLocator(servedHost, { owner: "octo", repo: "smoke", number: 1 }),
+  })}`;
   /**
    * A push the running server learns of by Refresh: the PR head moves to
    * `headOid` in the same process, so what the server keeps in memory (the
@@ -553,6 +559,18 @@ export const startPrServer = async (
     reachCalls,
     reachFsCalls,
   };
+};
+
+/**
+ * The URL of another PR in the same repo as `prUrl` (a `startPrServer` `pr`, named by locator):
+ * the locator's number is its last part (`…%23<n>`).
+ */
+export const siblingPrUrl = (prUrl: string, number: number): string => {
+  const sibling = prUrl.replace(/%23\d+$/, `%23${number}`);
+  if (sibling === prUrl && !prUrl.endsWith(`%23${number}`)) {
+    throw new Error(`not a locator-named PR URL: ${prUrl}`);
+  }
+  return sibling;
 };
 
 export let lastPrServerAccount: Account | null = null;

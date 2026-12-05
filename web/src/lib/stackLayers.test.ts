@@ -3,9 +3,10 @@ import type { PrRefPayload, PrStack, PrStackLayer } from "@purr/api-types";
 
 import { layerIdentity, layerRef, stackChipLabel } from "./stackLayers.ts";
 
-const ref: PrRefPayload = { owner: "octo", repo: "purr", number: 128 };
+const ref: PrRefPayload = { locator: "L128", repoPath: "octo/purr", repoName: "purr", number: 128 };
 
 const layer = (overrides: Partial<PrStackLayer> = {}): PrStackLayer => ({
+  locator: `L${overrides.number ?? 100}`,
   number: 100,
   position: 1,
   title: "fix(web): settings modal toggle",
@@ -16,6 +17,7 @@ const layer = (overrides: Partial<PrStackLayer> = {}): PrStackLayer => ({
 });
 
 const stack = (overrides: Partial<PrStack> = {}): PrStack => ({
+  key: "S1",
   number: 131,
   size: 25,
   position: 23,
@@ -30,10 +32,11 @@ const stack = (overrides: Partial<PrStack> = {}): PrStack => ({
 });
 
 describe("layerRef", () => {
-  it("keeps owner/repo, swaps in the layer's PR number", () => {
-    expect(layerRef(ref, layer({ number: 129 }))).toEqual({
-      owner: "octo",
-      repo: "purr",
+  it("keeps the repo path, takes the layer's server-named locator and number", () => {
+    expect(layerRef(ref, layer({ number: 129, locator: "L-layer" }))).toEqual({
+      locator: "L-layer",
+      repoPath: "octo/purr",
+      repoName: "purr",
       number: 129,
     });
   });

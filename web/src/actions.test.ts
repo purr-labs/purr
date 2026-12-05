@@ -24,6 +24,7 @@ import type {
   SearchResult,
   UndoResult,
 } from "@purr/api-types";
+import { prApiPath } from "@purr/api-types";
 
 import {
   uploadAttachment,
@@ -167,6 +168,7 @@ import {
   resetUi,
   seedRangeView,
   seedSession,
+  testRef,
 } from "./test/fixtures.tsx";
 import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
 import { acknowledge, addPending, pendingFor } from "./lib/pendingReview.ts";
@@ -182,7 +184,6 @@ import {
   lineDraftKey,
   openSplitPanel,
   openTab,
-  prTabKey,
   replyDraftKey,
   saveDraft,
   setActivePanel,
@@ -635,7 +636,7 @@ const cloneBusyResponse = (): { ok: boolean; json: () => Promise<unknown> } => (
 
 /** `GET /api/storage/clone/:owner/:repo`, mid-finisher or done. */
 const cloneStatePayload = (finishing: boolean): unknown => ({
-  repo: `${fixtureRef.owner}/${fixtureRef.repo}`,
+  repo: fixtureRef.repoPath,
   state: finishing ? "deepening" : "full",
   progress: null,
   error: null,
@@ -4968,7 +4969,7 @@ describe("file checks apply the server's per-view updates", () => {
           identities: { head: "head-identity" },
         });
 
-        const otherPr: PrRefPayload = { owner: "other", repo: "repo", number: 99 };
+        const otherPr: PrRefPayload = testRef(99, { repoPath: "other/repo" });
         useUi.setState({ pr: otherPr, tabs: [fixtureRef, otherPr] });
 
         const undoing = undoLastReview(undefined, fixtureRef);
@@ -5013,7 +5014,7 @@ describe("file checks apply the server's per-view updates", () => {
           identities: { head: "head-identity" },
         });
 
-        const otherPr: PrRefPayload = { owner: "other", repo: "repo", number: 99 };
+        const otherPr: PrRefPayload = testRef(99, { repoPath: "other/repo" });
         useUi.setState({ pr: otherPr, tabs: [fixtureRef, otherPr] });
 
         const undoing = undoLastReview(undefined, fixtureRef);
@@ -5176,7 +5177,7 @@ const deferredFetch = (body: unknown): (() => void) => {
 };
 
 describe("mid-flight tab switch", () => {
-  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+  const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
   beforeEach(() => {
     localStorage.clear();
@@ -5295,7 +5296,7 @@ describe("mid-flight tab switch", () => {
 });
 
 describe("mutation failure surfacing", () => {
-  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+  const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
   beforeEach(() => {
     resetUi({ path: "src/widget.ts", composer: { path: "src/widget.ts", side: "RIGHT", line: 3 } });
@@ -6629,7 +6630,7 @@ describe("review inbox actions", () => {
   });
 
   it("reply & resolve targets the ORIGIN PR even when tabs switch mid-flight", async () => {
-    const otherRef: PrRefPayload = { owner: "acme", repo: "elsewhere", number: 9 };
+    const otherRef: PrRefPayload = testRef(9, { repoPath: "acme/elsewhere" });
     const resolvedB = { ...threadB, isResolved: true };
     const spy = vi.fn<FakeFetch>((url) => {
       // The reply's round-trip is when the user switches tabs.
@@ -6650,7 +6651,7 @@ describe("review inbox actions", () => {
       .map(([url]) => url)
       .find((url) => url.includes("/review/resolve"));
     // Origin-PR keyed: the resolve posts to octo/purr#7, not the new tab.
-    expect(resolveUrl).toContain("/pr/octo/purr/7/");
+    expect(resolveUrl).toContain(`${prApiPath(fixtureRef)}/`);
     // And the cursor auto-advance never touches the OTHER tab's state.
     expect(useUi.getState().inboxCursor).toBeNull();
   });
@@ -8463,7 +8464,7 @@ const collectToasts = (): { toasts: string[]; stop: () => void } => {
 };
 
 describe("mergePullRequest — the one irreversible action", () => {
-  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+  const otherRef: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
 
   /**
    * Defers the `POST .../merge` response while answering the review re-fetch the
@@ -8554,7 +8555,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     release();
     await pending;
     const [url, init] = spy.mock.calls[0]!;
-    expect(url).toBe("/api/pr/octo/purr/7/merge");
+    expect(url).toBe("/api/pr/L1/merge");
     expect(init?.method).toBe("POST");
     if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
     expect(JSON.parse(init.body)).toEqual({
@@ -8855,7 +8856,7 @@ describe("deleteHeadBranch", () => {
     expect(isInflight(mergeKey(fixtureRef))).toBe(false);
     gate.resolve();
     await pending;
-    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/delete-branch");
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/L1/merge/delete-branch");
     expect(useUi.getState().toast?.message).toBe("Branch deleted");
   });
 
@@ -8920,7 +8921,7 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     release();
     await Promise.all([first, second]);
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/enable-auto");
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/L1/merge/enable-auto");
     expect(useUi.getState().toast?.message).toContain("Auto-merge enabled for #7 (squash)");
   });
 
@@ -8960,7 +8961,7 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     );
     vi.stubGlobal("fetch", spy);
     await disableAutoMerge();
-    expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/disable-auto");
+    expect(spy.mock.calls[0]![0]).toBe("/api/pr/L1/merge/disable-auto");
     expect(useUi.getState().toast?.message).toContain("Auto-merge disabled for #7");
   });
 });
@@ -10219,7 +10220,7 @@ describe("marks actions", () => {
         path: "README.md",
         scope: "head",
         booted: true,
-        sinceNotice: { prKey: prTabKey(fixtureRef), only: null },
+        sinceNotice: { prKey: fixtureRef.locator, only: null },
       });
 
       openChangedSince(entry.groups[0]!);
@@ -10282,7 +10283,7 @@ describe("marks actions", () => {
         path: "README.md",
         scope: "c1oid",
         booted: true,
-        sinceNotice: { prKey: prTabKey(fixtureRef), only: null },
+        sinceNotice: { prKey: fixtureRef.locator, only: null },
       });
 
       openChangedSinceHead("src/widget.ts");
@@ -10376,7 +10377,7 @@ describe("checking a file changed since review (spec §3.3)", () => {
     await setReviewed("src/widget.ts", true);
     expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
     expect(useUi.getState().sinceNotice).toEqual({
-      prKey: prTabKey(fixtureRef),
+      prKey: fixtureRef.locator,
       only: ["src/widget.ts"],
     });
     expect(useUi.getState().toast?.message).toBe("2 lines changed since your review");
@@ -10434,7 +10435,7 @@ describe("checking a file changed since review (spec §3.3)", () => {
     expect(shown?.message).toBe("Marked reviewed; 2 lines changed since your review");
     expect(shown?.action?.label).toBe("Undo");
     expect(useUi.getState().sinceNotice).toEqual({
-      prKey: prTabKey(fixtureRef),
+      prKey: fixtureRef.locator,
       only: ["src/widget.ts"],
     });
   });
@@ -11001,9 +11002,9 @@ describe("a comment drafted on rows from before a push", () => {
   });
 });
 
-const actingAnswerAs = (userId: string, revision: string) => ({
-  userId,
-  login: userId,
+const actingAnswerAs = (identityKey: string, revision: string) => ({
+  identityKey,
+  login: identityKey,
   revision,
   notice: null,
   choices: [],
@@ -11031,12 +11032,10 @@ describe("uploadAttachment", () => {
       }),
     );
     const file = new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
-    await expect(uploadAttachment(file, { owner: "octo", repo: "purr", number: 9 })).resolves.toBe(
-      "https://x.test/a.png",
-    );
+    await expect(uploadAttachment(file, testRef(9))).resolves.toBe("https://x.test/a.png");
     expect(calls).toEqual([
       {
-        url: "/api/pr/octo/purr/9/attachments",
+        url: "/api/pr/L9/attachments",
         body: { name: "a.png", contentType: "image/png", data: "AQID" },
       },
     ]);
@@ -11044,7 +11043,7 @@ describe("uploadAttachment", () => {
 
   it("is bound to the tab's identity at the paste: registered at once, refused once it moves", async () => {
     const uninstall = installPrScope();
-    const ref = { owner: "octo", repo: "purr", number: 9 };
+    const ref = testRef(9);
     try {
       const posts = vi.fn(() => Promise.resolve(new Response("{}")));
       vi.stubGlobal("fetch", posts);

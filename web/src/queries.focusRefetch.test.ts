@@ -14,7 +14,7 @@ import { resetUi } from "./test/fixtures.tsx";
 import { useActivity, useStatus } from "./queries.ts";
 import { queryClient as appClient } from "./queryClient.ts";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 105 };
+const prA: PrRefPayload = { locator: "L105", repoPath: "octo/purr", repoName: "purr", number: 105 };
 
 const requests = (fetchMock: { mock: { calls: unknown[][] } }, prefix: string): number =>
   fetchMock.mock.calls.filter((call) => typeof call[0] === "string" && call[0].startsWith(prefix))
@@ -47,10 +47,10 @@ describe("focus refetch", () => {
   it("useStatus re-asks when the window regains focus", async () => {
     const { result } = renderHook(() => useStatus(), { wrapper });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(requests(fetchMock, "/api/pr/octo/purr/105/status")).toBe(1);
+    expect(requests(fetchMock, "/api/pr/L105/status")).toBe(1);
 
     refocus();
-    await waitFor(() => expect(requests(fetchMock, "/api/pr/octo/purr/105/status")).toBe(2));
+    await waitFor(() => expect(requests(fetchMock, "/api/pr/L105/status")).toBe(2));
   });
 
   it("useActivity re-asks when the window regains focus", async () => {

@@ -180,7 +180,7 @@ describe("Keybar", () => {
   it("renders Commit items when activeCommit is set", () => {
     resetUi({
       pr: fixtureRef,
-      activeCommit: { owner: "octo", repo: "purr", oid: "abc1234", tab: "tab-1" },
+      activeCommit: { repoPath: "octo/purr", oid: "abc1234", tab: "tab-1" },
       activeModal: null,
       showKeybar: true,
     });

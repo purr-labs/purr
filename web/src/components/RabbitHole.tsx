@@ -1168,8 +1168,7 @@ const seedToQueryParams = (
   ...(seed.transferLabel !== undefined ? { transferLabel: seed.transferLabel } : {}),
   ...(seed.returnTo !== undefined ? { returnTo: seed.returnTo } : {}),
   ...(seed.returnStack !== undefined ? { returnStack: seed.returnStack } : {}),
-  ...(seed.owner ? { owner: seed.owner } : {}),
-  ...(seed.repo ? { repo: seed.repo } : {}),
+  ...(seed.repoPath ? { repoPath: seed.repoPath } : {}),
   ...(seed.surface ? { surface: seed.surface } : {}),
   ...(limits?.maxCallsiteFiles !== undefined ? { maxCallsiteFiles: limits.maxCallsiteFiles } : {}),
   ...(limits?.maxCandidates !== undefined ? { maxCandidates: limits.maxCandidates } : {}),
@@ -1200,8 +1199,7 @@ const edgeToQueryParams = (
   ...(edge.cursor.transferLabel !== undefined ? { transferLabel: edge.cursor.transferLabel } : {}),
   ...(edge.cursor.returnTo !== undefined ? { returnTo: edge.cursor.returnTo } : {}),
   ...(edge.cursor.returnStack !== undefined ? { returnStack: edge.cursor.returnStack } : {}),
-  ...(base.owner ? { owner: base.owner } : {}),
-  ...(base.repo ? { repo: base.repo } : {}),
+  ...(base.repoPath ? { repoPath: base.repoPath } : {}),
   ...(base.surface ? { surface: base.surface } : {}),
   ...(limits?.maxCallsiteFiles !== undefined ? { maxCallsiteFiles: limits.maxCallsiteFiles } : {}),
   ...(limits?.maxCandidates !== undefined ? { maxCandidates: limits.maxCandidates } : {}),
@@ -1220,8 +1218,7 @@ const appearanceToSeed = (
   column: app.col,
   side: scope.side,
   surface: base.surface,
-  ...(base.owner ? { owner: base.owner } : {}),
-  ...(base.repo ? { repo: base.repo } : {}),
+  ...(base.repoPath ? { repoPath: base.repoPath } : {}),
   ...(base.diffOid ? { diffOid: base.diffOid } : {}),
   ...(base.parent ? { parent: base.parent } : {}),
   ...(scope.binding.elementCarrier ? { elementCarrier: scope.binding.elementCarrier } : {}),
@@ -1682,19 +1679,18 @@ const isAppearanceUnreviewed = (r: AppearanceTreeItem): boolean =>
 /** A blob permalink on the host's web origin; the bare `path#Lline` while it is unknown. */
 const buildGithubPermalink = (
   webUrl: WebUrlBuilder | undefined,
-  owner: string,
-  repo: string,
+  repoPath: string,
   sha: string,
   path: string,
   line: number,
 ): string => {
-  if (!webUrl || !owner || !repo || !sha) return `${path}#L${line}`;
+  if (!webUrl || !repoPath || !sha) return `${path}#L${line}`;
   const encodedPath = path
     .split("/")
     .map((part) => encodeURIComponent(part))
     .join("/");
   return webUrl(
-    `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blob/${encodeURIComponent(sha)}/${encodedPath}#L${line}`,
+    `/${encodeURIComponent(repoPath).replace(/%2F/gi, "/")}/blob/${encodeURIComponent(sha)}/${encodedPath}#L${line}`,
   );
 };
 
@@ -1821,10 +1817,9 @@ const RabbitHolePreview = ({
       commit: seed.commit,
       side: scope.side,
       surface: seed.surface,
-      ...(seed.owner ? { owner: seed.owner } : {}),
-      ...(seed.repo ? { repo: seed.repo } : {}),
+      ...(seed.repoPath ? { repoPath: seed.repoPath } : {}),
     }),
-    [seed.commit, scope.side, seed.surface, seed.owner, seed.repo],
+    [seed.commit, scope.side, seed.surface, seed.repoPath],
   );
 
   const { htmlLines, plainLines } = useCandidateFileLines(
@@ -1948,16 +1943,14 @@ const RabbitHolePreview = ({
     [onSetComposerMode],
   );
 
-  const [sessionOwner = "", sessionRepo = ""] = (session?.repo ?? "").split("/");
-  const owner = seed.owner || pr?.owner || sessionOwner;
-  const repo = seed.repo || pr?.repo || sessionRepo;
+  const repoPath = seed.repoPath || pr?.repoPath || session?.repo || "";
   const sha = seed.commit || session?.head || "";
 
   const chosenAncestor = changedAncestors[selectedAncestorIdx] ?? changedAncestors[0] ?? null;
 
   const buildDefaultAncestorDraft = useCallback(
     (ancestorStep: TrailStep | null): string => {
-      const permalink = buildGithubPermalink(webUrl, owner, repo, sha, scope.path, app.line);
+      const permalink = buildGithubPermalink(webUrl, repoPath, sha, scope.path, app.line);
       if (!ancestorStep) return `Downstream in ${permalink}\n\n`;
       const idx = trail.findIndex(
         (s) =>
@@ -1969,7 +1962,7 @@ const RabbitHolePreview = ({
         .join(" → ");
       return `Downstream in ${permalink}\n\nTrail: ${breadcrumb}\n\n`;
     },
-    [webUrl, owner, repo, sha, scope, app, trail],
+    [webUrl, repoPath, sha, scope, app, trail],
   );
 
   // The template is written when the composer opens or its target changes, never when only
@@ -4132,7 +4125,7 @@ export const RabbitHoleExplorer = ({
   const canReview = pr !== null && activeCommit === null;
   const session = useConsumerSession(pr);
   const sessionContextValue = useMemo(
-    () => (pr && session ? { prKey: prKey(pr), session } : session),
+    () => (pr && session ? { prKey: prKey(pr), session } : undefined),
     [pr, session],
   );
 
