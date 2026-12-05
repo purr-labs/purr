@@ -11,8 +11,8 @@ import {
   storageStem,
   storageStemAsGiven,
   storageStemOfKey,
+  storageStemOfSlug,
   type PrKeyRef,
-  type PrKeySource,
 } from "./providers/github/prKeys.ts";
 
 /** A PR's review state, the file `listSessions` scans for. */
@@ -29,17 +29,17 @@ export const OUTBOX_SUFFIX = ".outbox.json";
 const inState = (host: string, stem: string, suffix: string): string =>
   join(storageRoot("state", host), `${stem}${suffix}`);
 
-/** `<state>/<host>/owner__repo__N.json`. */
-export const stateFile = (host: string, pr: PrKeySource): string =>
-  inState(host, storageStem(pr), STATE_SUFFIX);
+/** `<state>/<host>/owner__repo__N.json`, from the PR's `owner/repo` slug. */
+export const stateFile = (host: string, slug: string, number: number): string =>
+  inState(host, storageStemOfSlug(slug, number), STATE_SUFFIX);
 
 /** `<state>/<host>/owner__repo__N.lock`. */
-export const lockFile = (host: string, pr: PrKeySource): string =>
-  inState(host, storageStem(pr), LOCK_SUFFIX);
+export const lockFile = (host: string, slug: string, number: number): string =>
+  inState(host, storageStemOfSlug(slug, number), LOCK_SUFFIX);
 
 /** `<state>/<host>/owner__repo__N.owner.json`. */
-export const ownerFile = (host: string, pr: PrKeySource): string =>
-  inState(host, storageStem(pr), OWNER_SUFFIX);
+export const ownerFile = (host: string, slug: string, number: number): string =>
+  inState(host, storageStemOfSlug(slug, number), OWNER_SUFFIX);
 
 /**
  * `<state>/<host>/owner__repo__N.viewed.json`, named from the PR's legacy key as the key is
@@ -48,9 +48,9 @@ export const ownerFile = (host: string, pr: PrKeySource): string =>
 export const viewedFile = (host: string, key: string): string =>
   inState(host, storageStemOfKey(key), VIEWED_SUFFIX);
 
-/** `<dir>/owner__repo__N.outbox.json`. */
-export const outboxFile = (dir: string, pr: PrKeySource): string =>
-  join(dir, `${storageStem(pr)}${OUTBOX_SUFFIX}`);
+/** `<dir>/owner__repo__N.outbox.json`, from the PR's `owner/repo` slug. */
+export const outboxFile = (dir: string, slug: string, number: number): string =>
+  join(dir, `${storageStemOfSlug(slug, number)}${OUTBOX_SUFFIX}`);
 
 /** `<root>/Owner__Repo__N`: the merge-op directory keeps the ref's spelling. */
 export const mergeOpDir = (root: string, ref: PrKeyRef): string =>
