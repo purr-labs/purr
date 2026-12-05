@@ -807,7 +807,12 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
   const { base } = await startEnterpriseServer(t, ENTERPRISE_PR_URL);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const boot = (await (await fetch(`${base}/api/boot`)).json()) as Record<string, unknown>;
-  assert.deepEqual(boot.initialPr, { owner: "o", repo: "r", number: 1 });
+  assert.deepEqual(boot.initialPr, {
+    owner: "o",
+    repo: "r",
+    number: 1,
+    locator: "github:ghe.example:8443:o/r#1",
+  });
   assert.equal(boot.launchError ?? null, null);
 });
 
@@ -821,7 +826,9 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
     });
   const res = await open(ENTERPRISE_PR_URL);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { ref: { owner: "o", repo: "r", number: 1 } });
+  assert.deepEqual(await res.json(), {
+    ref: { owner: "o", repo: "r", number: 1, locator: "github:ghe.example:8443:o/r#1" },
+  });
   for (const foreign of ["https://github.com/o/r/pull/1", "https://ghe.example/o/r/pull/1"]) {
     assert.equal((await open(foreign)).status, 400, foreign);
   }

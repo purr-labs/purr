@@ -245,6 +245,8 @@ import {
 import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
+import { resolvePrText } from "./prResolve.ts";
+import { locatedRef } from "./providers/github/wireKeys.ts";
 import * as diffSearch from "./diffSearch.ts";
 import {
   findDefinitions,
@@ -359,6 +361,8 @@ import type {
   MoveComparisonResponse,
   MovesResponse,
   OpenPrResult,
+  PrResolveBody,
+  PrResolveResult,
   PresenceBody,
   PrActivityPayload,
   PrIdentitiesPayload,
@@ -2785,6 +2789,13 @@ const asForgetRememberedBody = (body: unknown): PrForgetRememberedBody => {
 const asOpenBody = (body: unknown): OpenBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return { ref: requireString(body.ref, "ref") };
+};
+
+/** `POST /api/prs/resolve`'s body: `{ text }`, at most 4096 characters. */
+const asResolveBody = (body: unknown): PrResolveBody => {
+  if (!isRecord(body) || typeof body.text !== "string") throw new BadRequest("expected { text }");
+  if (body.text.length > 4096) throw new BadRequest("text must be at most 4096 characters");
+  return { text: body.text };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */
@@ -9692,7 +9703,7 @@ export const startServer = async ({
       const deliveredError = launchError;
       launchError = null;
       return {
-        initialPr: currentInitialPr ?? null,
+        initialPr: currentInitialPr ? locatedRef(account.host().host, currentInitialPr) : null,
         launchError: deliveredError,
         currentRepo,
         viewer,
@@ -10296,7 +10307,23 @@ export const startServer = async ({
             : `cannot parse PR reference: ${text}`,
         );
       }
-      return { ref };
+      return { ref: locatedRef(account.host().host, ref) };
+    },
+
+    /**
+     * Text naming a PR (pasted text, a PR URL, a legacy `#pr=owner/repo/N` hash, a command-line
+     * argument) to a ref with its locator, or why none (`src/prResolve.ts`). Parse only, like
+     * `POST /api/pr/open`: no session is built.
+     */
+    "POST /api/prs/resolve": async (_url, body): Promise<PrResolveResult> => {
+      const { text } = asResolveBody(body);
+      return resolvePrText(text, {
+        host: account.host().host,
+        origin: account.host().web,
+        currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
+        resolveArgument: (argument) =>
+          resolveLaunchTarget(unadmittedRootGithub, argument, { origin: account.host().web }),
+      });
     },
 
     /** Settings → Storage's data source (design §5), and `purr list`'s cache line. */

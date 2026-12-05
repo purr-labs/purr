@@ -2794,6 +2794,28 @@ export interface OpenPrResult {
   ref: PrRefPayload;
 }
 
+/** `POST /api/prs/resolve`'s body: text naming a PR, as a person pasted or typed it. */
+export interface PrResolveBody {
+  text: string;
+}
+
+/**
+ * Why `POST /api/prs/resolve` named no PR: nothing given; a bare number with no repo to scope it
+ * to; a link that is not a PR on the served host; or text that names no PR purr can find.
+ */
+export type PrResolveRefusal = "empty" | "needs-repo" | "not-on-host" | "unresolved";
+
+/**
+ * `POST /api/prs/resolve`'s answer: the PR the text names (its ref carries `locator`), or why
+ * there is none. It accepts what the finder takes (a PR URL on the served host, `owner/repo#N`, a
+ * bare number scoped to the server's repo), a legacy location hash (`#pr=owner/repo/N&…`), and a
+ * command-line argument (a branch of the server's repo too). Nothing is fetched from a host the
+ * text names.
+ */
+export type PrResolveResult =
+  | { ref: PrRefPayload & { locator: string } }
+  | { ref: null; refusal: PrResolveRefusal; reason: string };
+
 /**
  * One bucket of durable UI state. Values are OPAQUE on the wire — the schema
  * lives in `web/src/lib/uiState.ts` and the server passes top-level keys
