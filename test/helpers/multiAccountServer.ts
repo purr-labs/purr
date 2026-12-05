@@ -3,6 +3,7 @@
 // hook. `startSingleIdentity` is the one-identity server: octocat
 // signed in through purr's OAuth app, with sign-ins, refreshes and the keychain faked.
 
+import type { CapabilitySource } from "../../src/providers/capabilities.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -344,6 +345,7 @@ export const startWith = async (
     wrapChoices?: (choices: IdentityChoices) => IdentityChoices;
     reachRefresh?: boolean;
     owners?: PrOwners;
+    capabilities?: CapabilitySource;
   } = {},
 ) => {
   const root = initRepo(t, prefix);
@@ -360,6 +362,7 @@ export const startWith = async (
     ...(server.wrapChoices ? { wrapChoices: server.wrapChoices } : {}),
     ...(server.reachRefresh !== undefined ? { reachRefresh: server.reachRefresh } : {}),
     ...(server.owners ? { owners: server.owners } : {}),
+    ...(server.capabilities ? { capabilities: server.capabilities } : {}),
   });
   answerReviews(gh);
   answerRoutingByDefault(gh);

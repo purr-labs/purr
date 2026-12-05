@@ -4,6 +4,7 @@
 // pointing at the clone. Extracted from `marks.test.ts`'s batch-route test,
 // which several other `*Route.test.ts` files duplicate the shape of.
 
+import type { CapabilitySource } from "../../src/providers/capabilities.ts";
 import type { TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -203,6 +204,8 @@ export const startPrServer = async (
     reachRefresh?: boolean;
     /** Runs after the PR state file is seeded in `stateDirectory`, before `startServer` boots. */
     beforeStart?: (stateDirectory: string) => void;
+    /** Where the server reads its providers' capabilities from (the providers' own by default). */
+    capabilities?: CapabilitySource;
   },
 ): Promise<{
   pr: string;
@@ -514,6 +517,7 @@ export const startPrServer = async (
     identityReach,
     reachRefresh: opts.reachRefresh ?? false,
     jsonFs,
+    ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");

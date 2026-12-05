@@ -1,4 +1,9 @@
 import { EMPTY_VISITS } from "../lib/visitList.ts";
+import {
+  PROVIDER_CAPABILITY_NAMES,
+  type ProviderCapabilities,
+  type ProviderCapability,
+} from "@purr/api-types";
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
@@ -254,6 +259,38 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
   };
 };
 
+/** What the server sends for a GitHub host: GitHub's column, as the server declares it. */
+export const GITHUB_CAPABILITIES: ProviderCapabilities = {
+  reviewedFiles: true,
+  batchedReview: true,
+  mergeQueue: true,
+  autoMerge: true,
+  nativeStacks: true,
+  ciAnnotations: true,
+  reactions: true,
+  updateFromBase: true,
+  draftState: true,
+  attachments: true,
+};
+
+/**
+ * A test column declaring only `on` true: a positive control that does not depend on what any
+ * provider's own column declares.
+ */
+export const capabilitiesWith = (...on: ProviderCapability[]): ProviderCapabilities => {
+  const column: Record<ProviderCapability, boolean> = {
+    ...capabilitiesWithout(...PROVIDER_CAPABILITY_NAMES),
+  };
+  for (const name of on) column[name] = true;
+  return column;
+};
+
+/** GitHub's column with `off` declared false. */
+export const capabilitiesWithout = (...off: ProviderCapability[]): ProviderCapabilities => ({
+  ...GITHUB_CAPABILITIES,
+  ...Object.fromEntries(off.map((name) => [name, false])),
+});
+
 /** A signed-in GitHub identity whose credential source is confirmed: what `GET /api/auth` answers once set up. */
 export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => ({
   revision: "rev.1",
@@ -269,6 +306,7 @@ export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => (
   identities: [
     { identityKey: "1", login: "octocat", source: "gh", status: "active", confirmed: true },
   ],
+  capabilities: GITHUB_CAPABILITIES,
   confirmed: true,
   ...overrides,
 });
@@ -298,6 +336,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
       assignees: [],
     },
     commits,
+    capabilities: GITHUB_CAPABILITIES,
     commitsLoading: overrides.commitsLoading ?? false,
     commitsTotal: overrides.commitsTotal ?? commits.length,
     headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],

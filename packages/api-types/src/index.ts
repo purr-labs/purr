@@ -1295,6 +1295,51 @@ export const stampSchema: z.ZodType<Stamp> = z.object({
   revision: z.number().int().nonnegative(),
 });
 
+/**
+ * The provider features purr can offer, by name. Each provider declares every one, true or
+ * false; an absent feature has no surface at all: no read, write or background work on the
+ * server, and no query, component, command or shortcut on the client. Verdicts are not one of
+ * them. Names describe the feature, not any one provider's word for it.
+ */
+export const PROVIDER_CAPABILITY_NAMES = [
+  /** Per-file "reviewed" marks kept by the provider; purr's progress follows them both ways. */
+  "reviewedFiles",
+  /** Review comments held unpublished and submitted together, with a body and a verdict. */
+  "batchedReview",
+  /** A merge queue: enqueue and dequeue. */
+  "mergeQueue",
+  /** Auto-merge: enable and disable. */
+  "autoMerge",
+  /** The provider's own stacked pull requests: stack merge, "Rebase stack", stack grouping. */
+  "nativeStacks",
+  /** CI results pinned to lines, shown on the diff. */
+  "ciAnnotations",
+  /** Emoji reactions on comments. */
+  "reactions",
+  /** The provider brings the base's changes into the head on request. */
+  "updateFromBase",
+  /** A change can be marked draft and later ready for review (the draft filter). */
+  "draftState",
+  /** File and image uploads into comments. */
+  "attachments",
+] as const;
+
+export type ProviderCapability = (typeof PROVIDER_CAPABILITY_NAMES)[number];
+
+/**
+ * What a provider supports: its column, looked up on the server by host. Sent per PR on
+ * `SessionPayload` and per host on `AuthPayload`; the client never infers it.
+ *
+ * Adapter contract: a provider adapter sends no data for a capability its column declares
+ * false. No field, event, count or state that belongs to an absent feature reaches purr from
+ * its reads, so nothing downstream can show or act on it. The server's narrowing of raw reads
+ * is a safety net behind this contract, not the guarantee.
+ */
+export type ProviderCapabilities = Readonly<Record<ProviderCapability, boolean>>;
+
+/** The `code` a route answers (404) for a feature its PR's provider does not offer. */
+export const UNSUPPORTED_CODE = "unsupported";
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */
@@ -1339,6 +1384,8 @@ export interface SessionPayload {
   complete: boolean;
   undoTop: UndoTop | null;
   mode: WhitespaceMode;
+  /** What the PR's provider supports (host, then repo). */
+  capabilities: ProviderCapabilities;
 }
 
 /**
@@ -2780,6 +2827,8 @@ export interface AuthPayload {
   device: DeviceAuthPayload | null;
   appAvailable: boolean;
   identities: IdentityPayload[];
+  /** What the host's provider supports: the surfaces with no PR of their own (browse, inbox). */
+  capabilities: ProviderCapabilities;
   /** The active identity's source is confirmed (spec §13); true when signed out. */
   confirmed: boolean;
   /**

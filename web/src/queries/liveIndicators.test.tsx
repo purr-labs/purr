@@ -26,6 +26,7 @@ import {
   makeChecksPayload,
   makeSession,
   resetUi,
+  GITHUB_CAPABILITIES,
 } from "../test/fixtures.tsx";
 import { nextEpoch, handleAccountRevisionChange } from "../queries.ts";
 import { createProductionHarness, type ProductionHarness } from "../test/productionHarness.tsx";
@@ -212,6 +213,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
     await setAccountRevision("rev-1");
     const oldAuth = {
       revision: "rev-1",
+      capabilities: GITHUB_CAPABILITIES,
       state: "signed-out" as const,
       reason: null,
       login: null,
@@ -260,6 +262,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       await setAccountRevision("rev-1");
       const auth = {
         revision: "rev-1",
+        capabilities: GITHUB_CAPABILITIES,
         state: "signed-out" as const,
         reason: null,
         login: null,

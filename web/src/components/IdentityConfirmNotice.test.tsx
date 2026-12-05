@@ -17,11 +17,13 @@ import { installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
 import { settleIdentityConfirmation, useUi } from "../store.ts";
 import { IdentityConfirmBanner, IdentityConfirmDialog } from "./IdentityConfirmNotice.tsx";
+import { GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
 const COPY = "purr is using @octocat for github.com, signed in via GitHub CLI.";
 
 const authPayload = (over: Partial<AuthPayload> = {}): AuthPayload => ({
   revision: "rev.1",
+  capabilities: GITHUB_CAPABILITIES,
   state: "signed-in",
   reason: null,
   source: "gh",

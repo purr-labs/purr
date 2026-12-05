@@ -14,7 +14,7 @@ import { getAccountRevision, setAccountRevision } from "../api.ts";
 import { useUi } from "../store.ts";
 import { ensureActing, installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
-import { fixtureRef } from "../test/fixtures.tsx";
+import { fixtureRef, GITHUB_CAPABILITIES } from "../test/fixtures.tsx";
 
 const identity = (
   over: Partial<IdentityPayload> & Pick<IdentityPayload, "identityKey" | "login">,
@@ -27,6 +27,7 @@ const identity = (
 
 const authPayload = (over: Partial<AuthPayload> = {}): AuthPayload => ({
   revision: "rev.1",
+  capabilities: GITHUB_CAPABILITIES,
   state: "signed-in",
   reason: null,
   source: "gh",

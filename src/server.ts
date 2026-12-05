@@ -430,7 +430,9 @@ import type {
   RabbitHoleReturnContext,
   PrActingBody,
   PrForgetRememberedBody,
+  ProviderCapabilities,
 } from "@purr/api-types";
+import { providerCapabilities, type CapabilitySource } from "./providers/capabilities.ts";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
   createInsightService,
@@ -1997,7 +1999,7 @@ const sessionPayloadOf = async (
   session: Session,
   commitViewsFn: (mode: WhitespaceMode) => Promise<CommitView[]>,
   mode: WhitespaceMode,
-): Promise<Omit<SessionPayload, "stamp" | "ref">> => {
+): Promise<Omit<SessionPayload, "stamp" | "ref" | "capabilities">> => {
   const collector = createReadCollector();
   return withReadCollector(collector, async () => {
     const commits = await commitViewsFn(mode);
@@ -2712,6 +2714,11 @@ export interface StartServerOptions {
    * builds must take it; one that reads the file through `node:fs` directly would go unseen.
    */
   jsonFs?: JsonFileSystem;
+  /**
+   * Test hook: where the server looks its host's column up. Defaults to the providers' own
+   * columns (`providerCapabilities`); only tests pass another source.
+   */
+  capabilities?: CapabilitySource;
 }
 
 /**
@@ -4082,7 +4089,11 @@ const identitiesPayload = (acct: Account): ByUserId<IdentityPayload>[] =>
     label: identity.label ?? null,
   }));
 
-const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => {
+const authPayload = (
+  acct: Account,
+  capabilities: ProviderCapabilities,
+  df?: DeviceFlowManager,
+): AuthPayloadRead => {
   const state = acct.state();
   const revision = acct.revision();
   const profile = acct.host();
@@ -4112,6 +4123,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => 
       device,
       appAvailable,
       identities,
+      capabilities,
       confirmed,
     };
   }
@@ -4128,6 +4140,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => 
       device,
       appAvailable,
       identities,
+      capabilities,
       confirmed,
     };
   }
@@ -4145,6 +4158,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayloadRead => 
     device,
     appAvailable,
     identities,
+    capabilities,
     confirmed,
   };
 };
@@ -4421,8 +4435,11 @@ export const startServer = async ({
   identityReach: explicitIdentityReach,
   reachRefresh = true,
   jsonFs,
+  capabilities: capabilitySource = providerCapabilities,
 }: StartServerOptions): Promise<PurrServer> => {
   const account = explicitAccount ?? unadmittedRootGithub.account;
+  /** What the server's host's provider supports: its column, for every PR, read and route. */
+  const hostCapabilities = (): ProviderCapabilities => capabilitySource(account.host().host);
   if (explicitIdentities && explicitIdentities.default.account !== account) {
     throw new Error("identity contexts must be built over the server's account");
   }
@@ -7853,7 +7870,7 @@ export const startServer = async ({
         ),
       );
       rememberSessionShapes(entry.session);
-      return { ...value, ref: sessionRef(ref), stamp };
+      return { ...value, ref: sessionRef(ref), stamp, capabilities: hostCapabilities() };
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
@@ -9019,6 +9036,7 @@ export const startServer = async ({
         ...value,
         ref: sessionRef(ref),
         stamp,
+        capabilities: hostCapabilities(),
         ...(checks.stamp ? { refreshedChecks: checks } : {}),
       };
     },
@@ -9711,7 +9729,7 @@ export const startServer = async ({
    * serves (the other accounts were removed after it loaded) reads that context's health.
    */
   const authAnswerOfAccounts = (): AuthPayloadRead => {
-    const base = withAnyCanAct(authPayload(account, deviceFlow));
+    const base = withAnyCanAct(authPayload(account, hostCapabilities(), deviceFlow));
     const known = census();
     const projected =
       known.severalStored ||
