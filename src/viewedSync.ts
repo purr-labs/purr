@@ -171,7 +171,8 @@ export interface OwedRecordFiles {
   write: (file: string, record: OwedRecord | null) => void;
 }
 
-const owedFileFor = (key: string, host: string): string =>
+/** Where `key`'s owed-sync record lives under `host`'s state directory. */
+export const owedFileFor = (key: string, host: string): string =>
   join(storageRoot("state", host), `${key.replace("/", "__").replace("#", "__")}.viewed.json`);
 
 /** What the file holds; a missing, unreadable or unknown-format file owes nothing. */
