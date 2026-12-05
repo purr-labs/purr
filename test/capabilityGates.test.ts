@@ -14,16 +14,13 @@ import type {
   ProviderCapability,
   SessionPayload,
 } from "@purr/api-types";
-import {
-  PROVIDER_COLUMNS,
-  providerCapabilities,
-  type CapabilitySource,
-} from "../src/providers/capabilities.ts";
+import { NO_CAPABILITIES, type CapabilitySource } from "../src/providers/capabilities.ts";
 import * as review from "../src/review.ts";
 import { pollerOf } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 import {
   asyncMergeJson,
   autoMergeBody,
@@ -43,12 +40,20 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 
-/** A column like GitHub's with each of `off` declared false, for every host. */
-const without =
-  (...off: ProviderCapability[]): CapabilitySource =>
+/** The PR the gates are exercised on, by its locator. */
+const SMOKE_1 = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
+/** Its stack's key on the wire. */
+const STACK_99 = "github:github.com:octo/smoke/stack:99";
+
+/**
+ * A test column declaring only `on` true, for every host: a control that does not depend on
+ * what any provider's own column declares.
+ */
+const only =
+  (...on: ProviderCapability[]): CapabilitySource =>
   () => ({
-    ...PROVIDER_COLUMNS.github,
-    ...Object.fromEntries(off.map((name) => [name, false])),
+    ...NO_CAPABILITIES,
+    ...Object.fromEntries(on.map((name) => [name, true])),
   });
 
 const withDebounce = (t: TestContext, ms: number): void => {
@@ -373,7 +378,7 @@ const ROWS: Row[] = [
       withDebounce(t, 0);
       // Two identities, so a switch can show the owed record is kept.
       const s = await startWith(t, "purr-cap-viewed-", { others: [hubot] }, { capabilities });
-      const asOctocat = { "x-purr-identity": "U_octocat" };
+      const asOctocat = { "x-purr-identity": builtIdentityKey("github.com", "U_octocat") };
       // GitHub shows file.txt Viewed (an import would check it) and accepts every push.
       s.gh.respondAlways(
         "viewerViewedState",
@@ -438,7 +443,7 @@ const ROWS: Row[] = [
       const switched = await fetch(`${s.pr}/acting`, {
         method: "PUT",
         headers: { ...asOctocat, "content-type": "application/json" },
-        body: JSON.stringify({ userId: hubot.userId }),
+        body: JSON.stringify({ identityKey: builtIdentityKey("github.com", hubot.userId) }),
       });
       answers.push(await answerOf(switched));
       await settle();
@@ -807,8 +812,15 @@ const ROWS: Row[] = [
       facts: {
         stack: true,
         rebase: true,
-        statusStack: { number: 99, size: 3, baseRefName: "main", position: 1 },
-        identityStack: { number: 99, size: 2, position: 1, baseRefName: "main", layers: [] },
+        statusStack: { key: STACK_99, number: 99, size: 3, baseRefName: "main", position: 1 },
+        identityStack: {
+          key: STACK_99,
+          number: 99,
+          size: 2,
+          position: 1,
+          baseRefName: "main",
+          layers: [],
+        },
       },
     },
     run: async (t, capabilities) => {
@@ -836,7 +848,7 @@ const ROWS: Row[] = [
       );
       // The tab strip's identity read.
       const strip = await fetch(
-        `${new URL(pr).origin}/api/prs/identity?prs=${encodeURIComponent("octo/smoke#1")}`,
+        `${new URL(pr).origin}/api/prs/identity?prs=${encodeURIComponent(SMOKE_1)}`,
       );
       const identities = await fieldsOf(strip);
       answers.push(await answerOf(strip));
@@ -853,7 +865,7 @@ const ROWS: Row[] = [
       await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
       // The tab strip's activity read, from that poll.
       const activity = await fetch(
-        `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`,
+        `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent(SMOKE_1)}`,
       );
       const polled: unknown = Object.values(await fieldsOf(activity))[0];
       const statusStack =
@@ -914,7 +926,7 @@ const ROWS: Row[] = [
       const box = await mergeBoxOf(read);
       const answers = [await answerOf(read)];
       const strip = await fetch(
-        `${new URL(pr).origin}/api/prs/identity?prs=${encodeURIComponent("octo/smoke#1")}`,
+        `${new URL(pr).origin}/api/prs/identity?prs=${encodeURIComponent(SMOKE_1)}`,
       );
       const identities = await fieldsOf(strip);
       answers.push(await answerOf(strip));
@@ -922,7 +934,7 @@ const ROWS: Row[] = [
       assert.ok(poller);
       await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
       const activity = await fetch(
-        `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`,
+        `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent(SMOKE_1)}`,
       );
       const polled: unknown = Object.values(await fieldsOf(activity))[0];
       answers.push(await answerOf(activity));
@@ -979,11 +991,11 @@ const ROWS: Row[] = [
 
 for (const row of ROWS) {
   void test(`${row.capability} off: no surface on the server, no provider request, no background work`, async (t) => {
-    assert.deepEqual(await row.run(t, without(row.capability)), row.off);
+    assert.deepEqual(await row.run(t, only()), row.off);
   });
 
-  void test(`${row.capability} on (GitHub): the same scenario reaches the capability`, async (t) => {
-    assert.deepEqual(await row.run(t, providerCapabilities), row.on);
+  void test(`${row.capability} on: the same scenario reaches the capability`, async (t) => {
+    assert.deepEqual(await row.run(t, only(row.capability)), row.on);
   });
 }
 
@@ -1037,7 +1049,7 @@ const queueBatchScenario = async (t: TestContext, capabilities: CapabilitySource
   poller.touch({ owner: "octo", repo: "smoke", number: 4 }, baseline);
   await settle(200);
   const activity = await fetch(
-    `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`,
+    `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent(SMOKE_1)}`,
   );
   const polled: unknown = Object.values(await fieldsOf(activity))[0];
   const events =
@@ -1067,28 +1079,28 @@ const QUEUED_ONLY = {
 const ARMED_ONLY = { queued: false, position: null, autoMerge: true, state: null, entryId: null };
 
 void test("autoMerge without mergeQueue: the queue batch still runs and auto-merge changes are noticed", async (t) => {
-  assert.deepEqual(await queueBatchScenario(t, without("mergeQueue")), {
+  assert.deepEqual(await queueBatchScenario(t, only("autoMerge")), {
     batches: 2,
     changes: [ARMED_ONLY],
   });
 });
 
 void test("mergeQueue without autoMerge: queue changes are noticed, auto-merge never is", async (t) => {
-  assert.deepEqual(await queueBatchScenario(t, without("autoMerge")), {
+  assert.deepEqual(await queueBatchScenario(t, only("mergeQueue")), {
     batches: 2,
     changes: [QUEUED_ONLY],
   });
 });
 
 void test("neither mergeQueue nor autoMerge: no queue batch at all", async (t) => {
-  assert.deepEqual(await queueBatchScenario(t, without("mergeQueue", "autoMerge")), {
+  assert.deepEqual(await queueBatchScenario(t, only()), {
     batches: 0,
     changes: [],
   });
 });
 
 void test("both (GitHub): the queue batch notices the entry and the auto-merge request", async (t) => {
-  assert.deepEqual(await queueBatchScenario(t, providerCapabilities), {
+  assert.deepEqual(await queueBatchScenario(t, only("mergeQueue", "autoMerge")), {
     batches: 2,
     changes: [{ ...QUEUED_ONLY, autoMerge: true }],
   });
@@ -1137,11 +1149,14 @@ void test("nativeStacks off: a stacked layer's merge targets its own base, not t
     return { queueReads: queueReadBranches(gh.requests()), queueTarget: box?.queueTarget };
   };
   // The session's base is `main`: only a target other than it takes a targeted read.
-  assert.deepEqual(await target(without("nativeStacks")), {
+  assert.deepEqual(await target(only("mergeQueue")), {
     queueReads: ["release"],
     queueTarget: false,
   });
-  assert.deepEqual(await target(providerCapabilities), { queueReads: [], queueTarget: true });
+  assert.deepEqual(await target(only("nativeStacks", "mergeQueue")), {
+    queueReads: [],
+    queueTarget: true,
+  });
 });
 
 void test("nativeStacks off: the status adopted after purr's own mutation brings no stack back", async (t) => {
@@ -1170,14 +1185,15 @@ void test("nativeStacks off: the status adopted after purr's own mutation brings
     const enabled = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
     assert.equal(enabled.status, 200, await enabled.clone().text());
     const activity = await fetch(
-      `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`,
+      `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent(SMOKE_1)}`,
     );
     const polled: unknown = Object.values(await fieldsOf(activity))[0];
     await settle();
     return typeof polled === "object" && polled !== null && "stack" in polled ? polled.stack : null;
   };
-  assert.equal(await stackAfterMutation(without("nativeStacks")), null);
-  assert.deepEqual(await stackAfterMutation(providerCapabilities), {
+  assert.equal(await stackAfterMutation(only("autoMerge")), null);
+  assert.deepEqual(await stackAfterMutation(only("autoMerge", "nativeStacks")), {
+    key: STACK_99,
     number: 99,
     size: 3,
     baseRefName: "main",
@@ -1230,12 +1246,67 @@ void test("batchedReview off: a review-mode outbox entry stays queued with its r
       kept: (loadOutbox("octo/smoke", 1, stateDir)?.entries ?? []).map((entry) => entry.syncError),
     };
   };
-  assert.deepEqual(await replay(without("batchedReview")), {
+  assert.deepEqual(await replay(only()), {
     requests: [],
     kept: ["this provider does not support batchedReview"],
   });
-  assert.deepEqual(await replay(providerCapabilities), {
+  assert.deepEqual(await replay(only("batchedReview")), {
     requests: ["reviews(states:[PENDING]", "addPullRequestReviewThread("],
     kept: [],
   });
+});
+
+// A refusal needs only the host's column, so it is decided before the PR is opened or, with
+// more than one identity, routed: on a PR no session holds yet, not one provider request is
+// made, even where the refusal depends on the body (a review-mode comment, an enqueue).
+void test("a refusal comes before the PR is opened or routed", async (t) => {
+  const refused = async (
+    capabilities: CapabilitySource,
+    tail: string,
+    body: unknown,
+    others: (typeof hubot)[] = [],
+  ) => {
+    const s = await startWith(t, "purr-cap-cold-", { others }, { capabilities });
+    const before = s.gh.requests().length;
+    const answer = await answerOf(await write(s, "POST", tail, body));
+    return { answer, requests: s.gh.requests().length - before };
+  };
+  const comment = { path: "file.txt", line: 2, side: "RIGHT", body: "hm", mode: "review" };
+  assert.deepEqual(await refused(only(), "review/comments", comment), {
+    answer: "404 unsupported",
+    requests: 0,
+  });
+  const enqueue = { action: "enqueue", expectedHeadOid: "0".repeat(40) };
+  assert.deepEqual(await refused(only(), "merge", enqueue), {
+    answer: "404 unsupported",
+    requests: 0,
+  });
+  const writes: [ProviderCapability, string, unknown][] = [
+    ["batchedReview", "review/comments", comment],
+    ["mergeQueue", "merge", enqueue],
+    ["batchedReview", "review/submit", { event: "COMMENT" }],
+    ["updateFromBase", "merge/update-branch", { expectedHeadOid: "0".repeat(40) }],
+  ];
+  for (const [capability, tail, body] of writes) {
+    assert.deepEqual(
+      await refused(only(), tail, body, [hubot]),
+      { answer: "404 unsupported", requests: 0 },
+      `${tail}, two identities`,
+    );
+    // The control: where the provider has it, the same write is routed and asks GitHub.
+    const routed = await startWith(
+      t,
+      "purr-cap-routed-",
+      { others: [hubot] },
+      { capabilities: only(capability) },
+    );
+    await write(routed, "POST", tail, body);
+    assert.ok(
+      routed.gh.requests().some((r) => queryOf(r).includes("PurrPullRequestRouting")),
+      `${tail}: an unbound write with two identities is routed`,
+    );
+  }
+  // And with one identity, the body-dependent writes open the PR and ask GitHub.
+  assert.notEqual((await refused(only("batchedReview"), "review/comments", comment)).requests, 0);
+  assert.notEqual((await refused(only("mergeQueue"), "merge", enqueue)).requests, 0);
 });

@@ -2807,8 +2807,8 @@ const MUTATION_ROUTES = new Set([
 
 /**
  * The PR routes that exist only where the PR's provider offers a capability: for a PR whose
- * provider does not, each answers 404 `unsupported` before it reads a body's meaning, resolves
- * the PR's identity, opens a session or makes any provider request.
+ * provider does not, each answers 404 `unsupported` before it resolves the PR's identity, reads
+ * its body, opens a session or makes any provider request.
  */
 const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "GET sync-status": "reviewedFiles",
@@ -2823,6 +2823,33 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "POST merge/disable-auto": "autoMerge",
   "POST merge/dequeue": "mergeQueue",
   "POST merge/rebase-stack": "nativeStacks",
+};
+
+/**
+ * The PR routes whose body can ask for a capability, and which one: a review-mode comment joins
+ * a pending review, and an enqueue joins a merge queue. Neither is a write the operation ledger
+ * registers before its body (`WRITE_TAILS`).
+ */
+const BODY_CAPABILITY_ROUTES: Readonly<Record<string, ProviderCapability>> = {
+  "POST review/comments": "batchedReview",
+  "POST merge": "mergeQueue",
+};
+
+/**
+ * What a PR route's body asks for that only some providers offer (`BODY_CAPABILITY_ROUTES`).
+ * Read from the body alone, so the refusal comes before a session is opened or any provider
+ * request is made.
+ */
+const bodyCapability = (routeKey: string, body: unknown): ProviderCapability | undefined => {
+  if (routeKey === "POST review/comments") {
+    // Read, not validated: the route still validates the body, after the dispatcher's own checks.
+    const mode = isRecord(body) ? (body.mode ?? "review") : undefined;
+    return mode === "review" ? "batchedReview" : undefined;
+  }
+  if (routeKey === "POST merge") {
+    return isRecord(body) && body.action === "enqueue" ? "mergeQueue" : undefined;
+  }
+  return undefined;
 };
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
@@ -8535,9 +8562,9 @@ export const startServer = async ({
     "POST review/comments": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
       const session = entry.session;
       const comment = asReviewCommentBody(body);
+      // A review-mode comment was refused before the open where the provider has no pending
+      // reviews (`bodyCapability`).
       const mode = comment.mode ?? "review";
-      // A review-mode comment joins a pending review: refused where the provider has none.
-      if (mode === "review") requireCapability(hostCapabilities(), "batchedReview");
       // Normalized once, shared verbatim by the online mutation and the
       // outbox entry — a replayed comment must be the same thread the online
       // path would have opened.
@@ -9443,9 +9470,7 @@ export const startServer = async ({
       req,
       gh,
     ): Promise<MergeResultPayload> => {
-      if (isRecord(body) && body.action === "enqueue") {
-        requireCapability(hostCapabilities(), "mergeQueue");
-      }
+      // An enqueue was refused before the open where the provider has no merge queues.
       return mergeService.startMerge(session, ref, body, { gh: gh! });
     },
 
@@ -10695,18 +10720,41 @@ export const startServer = async ({
       return sendJson(res, status, { error, code });
     }
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
+    // A route's own capability is refused from the host's column alone: before the PR's
+    // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
+    const routeCapability = scoped ? ROUTE_CAPABILITIES[routeKey] : undefined;
+    let refusal: UnsupportedCapabilityError | null =
+      routeCapability && !hostCapabilities()[routeCapability]
+        ? new UnsupportedCapabilityError(routeCapability)
+        : null;
+    // The body, when it was read before the resolve: only for a route whose body can ask for a
+    // capability the host's column declares false, so that refusal comes before routing too.
+    let earlyBody: { body: unknown } | { error: unknown } | null = null;
     // The identity a PR route is served as, resolved once, and recorded as serving the PR.
     // A resolution that fails leaves none: the route answers its error, stamped as the default.
     let servedCtx: IdentityContext | undefined;
     // The served account's generation when it was resolved: reach is recorded only in it.
     let servedGeneration = 0;
     let unservedError: unknown = null;
-    if (scoped) {
+    if (scoped && refusal === null) {
       // The request uses the PR's binding until its response ends: no eviction drops it (or
       // the notice a write must ask about) between the resolve and the route (S4-05).
       const release = bindings.hold(scoped.ref);
       if (res.closed || res.destroyed) release();
       else res.on("close", release);
+      const bodyRouteCapability = BODY_CAPABILITY_ROUTES[routeKey];
+      if (bodyRouteCapability && !hostCapabilities()[bodyRouteCapability]) {
+        try {
+          const body = await readBody(req);
+          earlyBody = { body };
+          const needs = bodyCapability(routeKey, body);
+          if (needs) refusal = new UnsupportedCapabilityError(needs);
+        } catch (error) {
+          earlyBody = { error };
+        }
+      }
+    }
+    if (scoped && refusal === null) {
       try {
         // A request naming another identity than its PR's binding is refused here, before
         // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
@@ -10827,10 +10875,13 @@ export const startServer = async ({
       writeOpContext = { ledger, ops: ledger.ops, id: op };
     }
     try {
+      if (refusal !== null) throw refusal;
       if (unservedError !== null) throw unservedError;
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       let body: unknown = null;
-      if (hasBody) {
+      if (earlyBody && "error" in earlyBody) throw earlyBody.error;
+      if (earlyBody) body = earlyBody.body;
+      else if (hasBody) {
         try {
           body = await readBody(req);
         } catch (error) {
@@ -10840,10 +10891,10 @@ export const startServer = async ({
           throw error;
         }
       }
-      const neededCapability = scoped ? ROUTE_CAPABILITIES[routeKey] : undefined;
-      if (scoped && neededCapability) {
-        requireCapability(hostCapabilities(), neededCapability);
-      }
+      // What the body asks for is refused here, before a session is opened or GitHub is asked
+      // anything.
+      const bodyNeeds = scoped ? bodyCapability(routeKey, body) : undefined;
+      if (bodyNeeds) requireCapability(hostCapabilities(), bodyNeeds);
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) {
         const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
