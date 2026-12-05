@@ -171,9 +171,6 @@ export interface OwedRecordFiles {
   write: (file: string, record: OwedRecord | null) => void;
 }
 
-/** Where `key`'s owed-sync record lives under `host`'s state directory. */
-export const owedFileFor = (key: string, host: string): string => viewedFile(host, key);
-
 /** What the file holds; a missing, unreadable or unknown-format file owes nothing. */
 const readRecord = (file: string): OwedRecord | null => {
   try {
@@ -373,7 +370,7 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
   };
 
   const recordFile = (key: string): string | null =>
-    account ? owedFileFor(key, account.host().host) : null;
+    account ? viewedFile(account.host().host, key) : null;
 
   /** Creates, replaces or removes the PR's record on disk, only while this process owns the PR. */
   const writeOwned = (key: string, file: string, record: OwedRecord | null): void => {

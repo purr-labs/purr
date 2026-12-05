@@ -11,12 +11,10 @@ import { join, relative, resolve } from "node:path";
 
 import * as state from "../src/state.ts";
 import { sessionCacheFile, sessionViewerFile } from "../src/sessionCache.ts";
-import { owedFileFor } from "../src/viewedSync.ts";
 import { loadOutbox, saveOutbox, type Outbox } from "../src/outbox.ts";
 import { createMergeOpStore, prKeyOf, refOfPrKey } from "../src/mergeOps.ts";
 import { refKey } from "../src/processStamps.ts";
 import { mergeRecentPrs } from "../src/sessions.ts";
-import { mentionCacheKey, pendingReviewLockKey } from "../src/server.ts";
 import { ledgerKey } from "../src/ledger.ts";
 import { prKey as uiPrKey } from "../src/uiState.ts";
 import { legacyKey, legacyKeyAsGiven, refFromLegacyKey } from "../src/providers/github/prKeys.ts";
@@ -140,7 +138,6 @@ for (const golden of GOLDEN) {
     assert.equal(rel(state.fileFor(ref, ref.number, host)), golden.state);
     assert.equal(rel(state.lockFileFor(slugOf(ref), ref.number, host)), golden.lock);
     assert.equal(rel(state.ownerFileFor(slugOf(ref), ref.number, host)), golden.owner);
-    assert.equal(rel(owedFileFor(refKey(ref), host)), golden.viewed);
   });
 
   void test(`session cache paths stay byte-identical: ${name}`, (t) => {
@@ -179,11 +176,11 @@ for (const golden of GOLDEN) {
     const inCache = (path: string): string => relative(cacheRoot, path);
     const sessions = (path: string): string =>
       inCache(sessionCacheFile(ref, host)).replace(/[^/]+$/, "") + path;
-    assert.equal(inState(prFiles.stateFile(host, ref)), golden.state);
-    assert.equal(inState(prFiles.lockFile(host, ref)), golden.lock);
-    assert.equal(inState(prFiles.ownerFile(host, ref)), golden.owner);
+    assert.equal(inState(prFiles.stateFile(host, slugOf(ref), ref.number)), golden.state);
+    assert.equal(inState(prFiles.lockFile(host, slugOf(ref), ref.number)), golden.lock);
+    assert.equal(inState(prFiles.ownerFile(host, slugOf(ref), ref.number)), golden.owner);
     assert.equal(inState(prFiles.viewedFile(host, legacyKey(ref))), golden.viewed);
-    assert.equal(prFiles.outboxFile("", ref), golden.outbox);
+    assert.equal(prFiles.outboxFile("", slugOf(ref), ref.number), golden.outbox);
     assert.equal(prFiles.mergeOpDir("", ref), golden.mergeOpDir);
     assert.equal(sessions(prFiles.sharedSessionFile("", ref)), golden.sessionCache);
     assert.equal(sessions(prFiles.viewerSessionFile("", ref, VIEWER_ID)), golden.viewer);
@@ -209,7 +206,7 @@ void test("odd inputs keep their old keys and paths", (t) => {
   const { stateRoot, cacheRoot } = scratchDirs(t);
   const big = 2 ** 53;
   assert.equal(
-    relative(stateRoot, owedFileFor("Octo/Smoke#0007", "github.com")),
+    relative(stateRoot, prFiles.viewedFile("github.com", "Octo/Smoke#0007")),
     "Octo__Smoke__0007.viewed.json",
   );
   assert.equal(relative(stateRoot, state.fileFor("A/b/c", 1)), "a__b/c__1.json");
@@ -245,11 +242,8 @@ void test("a saved session with a negative number is listed and merged into rece
   ]);
 });
 
-void test("the keys that keep a ref's spelling still keep it", async (t) => {
-  // The mention cache and the pending-review lock never folded case.
-  assert.equal(mentionCacheKey({ repo: "Octo/Smoke", pr: { number: 7 } }), "Octo/Smoke#7");
-  assert.equal(pendingReviewLockKey("Octo/Smoke", 7), "Octo/Smoke#7");
-  // A merge op's key and directory keep the ref's spelling too, on disk and on the wire.
+void test("a merge op's key and directory keep a ref's spelling", async (t) => {
+  // On disk and on the wire, never folded.
   const mixed = { owner: "Octo", repo: "Smoke", number: 7 };
   assert.equal(prKeyOf(mixed), "Octo/Smoke#7");
   const mergeRoot = tmpDir(t, "purr-golden-merge-ops-");

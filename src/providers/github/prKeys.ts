@@ -21,24 +21,22 @@ export interface PrKeyRef {
   number: number;
 }
 
-/** A ref given as one `owner/repo` slug and a number, as sessions and stores hold it. */
-export interface PrKeySlug {
-  slug: string;
-  number: number;
-}
+// Each role has an entry point per input shape, a ref (`owner`, `repo`, `number`) or a slug
+// (`owner/repo`) and a number, and every caller names the one its replaced copy used.
 
-export type PrKeySource = PrKeyRef | PrKeySlug;
+/** `owner/repo#number` spelled as given. */
+export const legacyKeyAsGiven = ({ owner, repo, number }: PrKeyRef): string =>
+  `${owner}/${repo}#${number}`;
 
-const isSlug = (source: PrKeySource): source is PrKeySlug => "slug" in source;
-
-/** `owner/repo#number` (or `slug#number`) spelled as given. */
-export const legacyKeyAsGiven = (source: PrKeySource): string =>
-  isSlug(source)
-    ? `${source.slug}#${source.number}`
-    : `${source.owner}/${source.repo}#${source.number}`;
+/** `slug#number` spelled as given. */
+export const legacyKeyAsGivenOfSlug = (slug: string, number: number): string => `${slug}#${number}`;
 
 /** `legacyKeyAsGiven`, the whole string lowercased: most maps, locks and wire answers. */
-export const legacyKey = (source: PrKeySource): string => legacyKeyAsGiven(source).toLowerCase();
+export const legacyKey = (ref: PrKeyRef): string => legacyKeyAsGiven(ref).toLowerCase();
+
+/** `legacyKeyAsGivenOfSlug`, the whole string lowercased. */
+export const legacyKeyOfSlug = (slug: string, number: number): string =>
+  legacyKeyAsGivenOfSlug(slug, number).toLowerCase();
 
 /**
  * `owner/repo#number` with only the owner and repo lowercased: the ui-state bucket key and the
@@ -58,13 +56,18 @@ export const refFromLegacyKey = (key: string): PrKeyRef | null => {
 };
 
 /**
- * `owner__repo__number`, lowercased: the stem of every per-PR state and cache file. A slug
- * has its first `/` replaced; a ref has its owner and repo lowercased, its number as written.
+ * `owner__repo__number` with the owner and repo lowercased, the number as written: the stem of
+ * the session cache files.
  */
-export const storageStem = (source: PrKeySource): string =>
-  isSlug(source)
-    ? `${source.slug.toLowerCase().replace("/", "__")}__${source.number}`
-    : `${source.owner.toLowerCase()}__${source.repo.toLowerCase()}__${source.number}`;
+export const storageStem = ({ owner, repo, number }: PrKeyRef): string =>
+  `${owner.toLowerCase()}__${repo.toLowerCase()}__${number}`;
+
+/**
+ * The slug lowercased with its first `/` replaced by `__`, then `__number`: the stem of the state
+ * directory's per-PR files and the outbox.
+ */
+export const storageStemOfSlug = (slug: string, number: number): string =>
+  `${slug.toLowerCase().replace("/", "__")}__${number}`;
 
 /** `owner__repo__number` spelled as the ref spells it: the merge-op directory's name. */
 export const storageStemAsGiven = ({ owner, repo, number }: PrKeyRef): string =>

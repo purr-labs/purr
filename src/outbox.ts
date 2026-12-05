@@ -152,7 +152,7 @@ const fileFor = (
   repo: string,
   number: number,
   store: string = storageRoot("state", "github.com"),
-): string => outboxFile(store, { slug: repo, number });
+): string => outboxFile(store, repo, number);
 
 export const loadOutbox = (
   repo: string,

@@ -26,7 +26,6 @@ import type {
 } from "@purr/api-types";
 import { storageRoot, stateDir } from "./hostStorage.ts";
 import { isStateFileName, lockFile, ownerFile, stateFile } from "./prFiles.ts";
-import type { PrKeySlug } from "./providers/github/prKeys.ts";
 export { stateDir } from "./hostStorage.ts";
 export type { FileAck, Mark, NameObservation } from "@purr/api-types";
 
@@ -157,21 +156,16 @@ export const normalizeRepo = (target: RepoTarget): string => {
 
 // The files are named by `prFiles.ts`, lowercased: GitHub repo names are case-insensitive,
 // and case-variant refs must not split one PR's history across two files.
-const refOf = (repo: RepoTarget, pr: number): PrKeySlug => ({
-  slug: normalizeRepo(repo),
-  number: pr,
-});
-
 export const fileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  stateFile(host, refOf(repo, pr));
+  stateFile(host, normalizeRepo(repo), pr);
 
 /** The PR's ownership lock (`prLock.ts`), next to its state file. */
 export const lockFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  lockFile(host, refOf(repo, pr));
+  lockFile(host, normalizeRepo(repo), pr);
 
 /** Who owns the PR now (`prOwners.ts`): read by a process the lock refused. */
 export const ownerFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  ownerFile(host, refOf(repo, pr));
+  ownerFile(host, normalizeRepo(repo), pr);
 
 const EMPTY: ReviewState = { collapsed: [], notes: [], marks: [], acks: [], names: [] };
 

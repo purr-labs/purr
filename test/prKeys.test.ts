@@ -11,11 +11,14 @@ import { join } from "node:path";
 import {
   legacyKey,
   legacyKeyAsGiven,
+  legacyKeyAsGivenOfSlug,
   legacyKeyNamesFolded,
+  legacyKeyOfSlug,
   refFromLegacyKey,
   storageStem,
   storageStemAsGiven,
   storageStemOfKey,
+  storageStemOfSlug,
   type PrKeyRef,
 } from "../src/providers/github/prKeys.ts";
 import {
@@ -72,13 +75,30 @@ void test("every role returns what the copy it replaced returned, odd inputs inc
     assert.equal(storageStem(ref), before.cacheStem(ref), name);
     assert.equal(storageStemAsGiven(ref), before.mergeDir(ref), name);
     for (const slug of ODD_SLUGS) {
-      const pr = { slug, number: ref.number };
-      assert.equal(legacyKey(pr), before.slugKey(slug, ref.number), `${slug} ${name}`);
-      assert.equal(legacyKeyAsGiven(pr), before.slugKeyAsGiven(slug, ref.number), slug);
-      assert.equal(storageStem(pr), before.stateStem(slug, ref.number), `${slug} ${name}`);
+      const n = ref.number;
+      assert.equal(legacyKeyOfSlug(slug, n), before.slugKey(slug, n), `${slug} ${name}`);
+      assert.equal(legacyKeyAsGivenOfSlug(slug, n), before.slugKeyAsGiven(slug, n), slug);
+      assert.equal(storageStemOfSlug(slug, n), before.stateStem(slug, n), `${slug} ${name}`);
     }
   }
   for (const key of ODD_KEYS) assert.equal(storageStemOfKey(key), before.viewedStem(key), key);
+});
+
+void test("a ref that also carries a slug is formatted as a ref", () => {
+  // Objects reach the ref roles with more fields than a ref; nothing but owner, repo and number
+  // may decide the key, an extra `slug` (set or undefined) included.
+  const refs = [
+    { owner: "Octo", repo: "Smoke", number: 7, slug: "Else/Where" },
+    { owner: "Octo", repo: "Smoke", number: 7, slug: undefined },
+  ];
+  for (const ref of refs) {
+    assert.equal(legacyKey(ref), before.refKey(ref));
+    assert.equal(legacyKey(ref), "octo/smoke#7");
+    assert.equal(legacyKeyAsGiven(ref), before.refKeyAsGiven(ref));
+    assert.equal(storageStem(ref), before.cacheStem(ref));
+    assert.equal(storageStem(ref), "octo__smoke__7");
+    assert.equal(sharedSessionFile("/c", ref), join("/c", "octo__smoke__7.json"));
+  }
 });
 
 void test("the owed-Viewed stem substitutes delimiters verbatim, no folding or parse", () => {
@@ -89,12 +109,12 @@ void test("legacyKey folds case; legacyKeyAsGiven keeps the ref's spelling", () 
   assert.equal(legacyKey(MIXED), "octo-cat/smoke.test_1#42");
   assert.equal(legacyKeyAsGiven(MIXED), "Octo-Cat/Smoke.Test_1#42");
   assert.equal(legacyKey(LOWER), legacyKeyAsGiven(LOWER));
-  assert.equal(legacyKey({ slug: "Octo-Cat/Smoke.Test_1", number: 42 }), legacyKey(MIXED));
+  assert.equal(legacyKeyOfSlug("Octo-Cat/Smoke.Test_1", 42), legacyKey(MIXED));
 });
 
 void test("storageStem folds case; storageStemAsGiven keeps the ref's spelling", () => {
   assert.equal(storageStem(MIXED), "octo-cat__smoke.test_1__42");
-  assert.equal(storageStem({ slug: "Octo-Cat/Smoke.Test_1", number: 42 }), storageStem(MIXED));
+  assert.equal(storageStemOfSlug("Octo-Cat/Smoke.Test_1", 42), storageStem(MIXED));
   assert.equal(storageStemAsGiven(MIXED), "Octo-Cat__Smoke.Test_1__42");
   assert.equal(storageStem(DOUBLE_UNDERSCORE), "mona_octo__wid__gets__7");
 });
@@ -117,11 +137,7 @@ void test("refFromLegacyKey refuses a string of another shape", () => {
 });
 
 void test("per-PR files are named from the stem, in the directory given", () => {
-  assert.equal(outboxFile("/s", MIXED), join("/s", "octo-cat__smoke.test_1__42.outbox.json"));
-  assert.equal(
-    outboxFile("/s", { slug: "Octo/Smoke", number: 3 }),
-    join("/s", "octo__smoke__3.outbox.json"),
-  );
+  assert.equal(outboxFile("/s", "Octo/Smoke", 3), join("/s", "octo__smoke__3.outbox.json"));
   assert.equal(mergeOpDir("/m", MIXED), join("/m", "Octo-Cat__Smoke.Test_1__42"));
   assert.equal(sharedSessionFile("/c", MIXED), join("/c", "octo-cat__smoke.test_1__42.json"));
   assert.equal(viewerSessionPrefix(MIXED), "octo-cat__smoke.test_1__42.viewer.");
