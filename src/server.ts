@@ -7312,8 +7312,13 @@ export const startServer = async ({
         ctx.account.confirmed()
       );
     },
-    addReviewComment: (repo, number, pullRequestId, input) =>
-      addPendingReviewComment(repo, number, pullRequestId, input, gh),
+    // A review-mode entry queued while the PR's provider had pending reviews: refused where it
+    // has none, so the entry stays queued with that reason (its `syncError`) for the viewer to
+    // edit or delete, and no pending review is started.
+    addReviewComment: async (repo, number, pullRequestId, input) => {
+      requireCapability(hostCapabilities(), "batchedReview");
+      return addPendingReviewComment(repo, number, pullRequestId, input, gh);
+    },
     addSingleComment: (target, commitId, input) => gh.createSingleComment(target, commitId, input),
     replyToThread: (threadId, text) => gh.replyToThread(threadId, text),
     addConversationComment: (pullRequestId, text) => gh.addConversationComment(pullRequestId, text),

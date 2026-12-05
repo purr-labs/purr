@@ -38,7 +38,10 @@ import {
   stackPin,
 } from "./helpers/mergeRouteFixture.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
-import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
+import { eventually, hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
+import { storageRoot } from "../src/hostStorage.ts";
+import { addEntry, loadOutbox } from "../src/outbox.ts";
 
 /** A column like GitHub's with each of `off` declared false, for every host. */
 const without =
@@ -1179,5 +1182,60 @@ void test("nativeStacks off: the status adopted after purr's own mutation brings
     size: 3,
     baseRefName: "main",
     position: 1,
+  });
+});
+
+void test("batchedReview off: a review-mode outbox entry stays queued with its reason and starts no pending review", async (t) => {
+  const replay = async (capabilities: CapabilitySource) => {
+    const s = await startWith(t, "purr-cap-outbox-", {}, { capabilities });
+    s.gh.respondAlways(
+      "reviews(states:[PENDING]",
+      JSON.stringify({
+        data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      }),
+    );
+    for (const needle of PENDING_WRITES) {
+      s.gh.respondAlways(needle, PENDING_ANSWERS[needle] ?? "{}");
+    }
+    const stateDir = storageRoot("state", "github.com");
+    // Queued offline while the provider still had pending reviews.
+    addEntry(
+      "octo/smoke",
+      1,
+      "PR_smoke1",
+      {
+        kind: "comment",
+        comment: {
+          path: "file.txt",
+          subjectType: "LINE",
+          line: 2,
+          side: "RIGHT",
+          body: "queued",
+          mode: "review",
+        },
+      },
+      { host: "github.com", userId: "U_octocat", login: "octocat" },
+      stateDir,
+    );
+    // GitHub comes back: the outbox replays.
+    s.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+    s.gh.connectivity.reportGitHubSuccess();
+    await eventually(() => {
+      const entries = loadOutbox("octo/smoke", 1, stateDir)?.entries ?? [];
+      return entries.length === 0 || entries.some((entry) => entry.syncError !== undefined);
+    }, "the replay settles the entry");
+    await quiet(s);
+    return {
+      requests: [...new Set(matching(s.gh.requests(), PENDING_REQUESTS))],
+      kept: (loadOutbox("octo/smoke", 1, stateDir)?.entries ?? []).map((entry) => entry.syncError),
+    };
+  };
+  assert.deepEqual(await replay(without("batchedReview")), {
+    requests: [],
+    kept: ["this provider does not support batchedReview"],
+  });
+  assert.deepEqual(await replay(providerCapabilities), {
+    requests: ["reviews(states:[PENDING]", "addPullRequestReviewThread("],
+    kept: [],
   });
 });
