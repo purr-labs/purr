@@ -43,11 +43,11 @@ import type {
   PrStackSummary,
 } from "@purr/api-types";
 
-import { legacyKey } from "./providers/github/prKeys.ts";
+import { legacyKeyNamesFolded } from "./providers/github/prKeys.ts";
 
-/** A stack's key in its repository: the legacy key format, numbered by the stack. */
+/** A stack's key in its repository: the legacy key (names folded), numbered by the stack. */
 const stackKey = (row: BrowsePrRow, stackNumber: number): string =>
-  legacyKey({ owner: row.owner, repo: row.repo, number: stackNumber });
+  legacyKeyNamesFolded({ owner: row.owner, repo: row.repo, number: stackNumber });
 
 export const graphqlRollupToChecksOverall = (
   raw: string | null | undefined,

@@ -1,6 +1,6 @@
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
-import { legacyKey, legacyKeyAsGiven, refFromSlug } from "./providers/github/prKeys.ts";
+import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
 import { isDeepStrictEqual } from "node:util";
 import { ledgerKey, NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
@@ -2104,8 +2104,20 @@ export const reconcilePendingComments = (
 ): ReviewPayload =>
   isRecentPendingDiscard(key, now, discards) ? dropStalePendingComments(payload) : payload;
 
+/**
+ * The mention cache's per-PR key: the session's slug spelled as given, as it always was. Sessions
+ * hold lowercase refs, so the spelling only matters to a caller passing another.
+ */
+export const mentionCacheKey = (session: { repo: string; pr: { number: number } }): string =>
+  legacyKeyAsGiven({ slug: session.repo, number: session.pr.number });
+
+/** The per-PR pending-review lock's key: `repo#number` spelled as given, as it always was. */
+export const pendingReviewLockKey = (repo: string, number: number): string =>
+  legacyKeyAsGiven({ slug: repo, number });
+
 /** Per-PR key for pending-review discard bookkeeping. */
-const prKey = (session: Session): string => legacyKey(refFromSlug(session.repo, session.pr.number));
+const prKey = (session: Session): string =>
+  legacyKey({ slug: session.repo, number: session.pr.number });
 
 /**
  * The whole comment picture for a PR, fetched fresh from GitHub — pending
@@ -6313,7 +6325,7 @@ export const startServer = async ({
   let nextAckSeq = 0;
   const boundedAckTokens = new Map<string, string>();
   const acknowledgeOwnUpdateBounded = async (ref: PrRef): Promise<void> => {
-    const key = refKey(ref);
+    const key = legacyKey(ref);
     const ackAccount = bindings.contextOf(ref).account;
     const tag = `${ackAccount.key()}:${ackAccount.generation()}`;
     const token = `${tag}:${++nextAckSeq}`;
@@ -6633,7 +6645,7 @@ export const startServer = async ({
   // typed fragment, and gh's mentionableUsers round-trip is too slow to pay
   // per keystroke.
   const mentionable = createMentionableProvider<Session>({
-    key: (session) => legacyKeyAsGiven(refFromSlug(session.repo, session.pr.number)),
+    key: mentionCacheKey,
     participants: (s) => mentionParticipants(s, getReviewPayload),
     remote: (session, query) => ctxOf(session).github.listMentionableUsers(session.repo, query),
     // Well-known GitHub Apps (`@copilot`, `@claude`, `@dependabot`…) — always
@@ -6917,7 +6929,7 @@ export const startServer = async ({
     create: (() => Promise<string>) | null,
     gh: GitHub,
   ): Promise<{ id: string | null; body: string; created: boolean }> =>
-    withPendingReviewLock(legacyKeyAsGiven(refFromSlug(repo, number)), gh.account, async () => {
+    withPendingReviewLock(pendingReviewLockKey(repo, number), gh.account, async () => {
       const pending = await gh.getPendingReview(repo, number);
       if (pending) return { ...pending, created: false };
       if (!create) return { id: null, body: "", created: false };

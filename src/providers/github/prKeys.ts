@@ -7,11 +7,12 @@
 // - the storage stem, `owner__repo__number`, the name every per-PR file and directory is
 //   built from (`src/prFiles.ts`).
 // GitHub names are case-insensitive, so most uses fold to lowercase; a few keep the ref's
-// spelling as given, and each such use names the `AsGiven` role. The values are what installs
-// already hold and clients already compare: changing one here moves data on disk and breaks
-// comparisons on the wire.
-
-import { isValidRepoSegment } from "@purr/github-refs";
+// spelling as given, and each such use names the `AsGiven` role.
+//
+// These are compatibility formatters: they never validate or throw, and for every input
+// they return exactly the string the copy they replaced returned, because installs already
+// hold these names on disk and clients already compare these keys on the wire. Input is
+// validated where it enters the server (route parsers, `makePrRef`), not here.
 
 /** The parts of a pull request ref the keys are built from. */
 export interface PrKeyRef {
@@ -20,55 +21,60 @@ export interface PrKeyRef {
   number: number;
 }
 
-/** Whether a key may be built from `ref`: safe owner and repo segments and a whole number. */
-export const isPrKeyRef = (ref: PrKeyRef): boolean =>
-  isValidRepoSegment(ref.owner) &&
-  isValidRepoSegment(ref.repo) &&
-  Number.isSafeInteger(ref.number) &&
-  ref.number >= 0;
+/** A ref given as one `owner/repo` slug and a number, as sessions and stores hold it. */
+export interface PrKeySlug {
+  slug: string;
+  number: number;
+}
 
-/** Refuses a ref no key may be built from. */
-const checked = (ref: PrKeyRef): PrKeyRef => {
-  if (!isPrKeyRef(ref)) {
-    throw new Error(`not a pull request ref: ${ref.owner}/${ref.repo} ${ref.number}`);
-  }
-  return ref;
-};
+export type PrKeySource = PrKeyRef | PrKeySlug;
 
-/** The ref of `slug` (`owner/repo`) and `number`; throws for anything but one safe pair. */
-export const refFromSlug = (slug: string, number: number): PrKeyRef => {
-  const [owner = "", repo = "", ...rest] = slug.split("/");
-  if (rest.length > 0) throw new Error(`not a repository slug: ${slug}`);
-  return checked({ owner, repo, number });
-};
+const isSlug = (source: PrKeySource): source is PrKeySlug => "slug" in source;
 
-/** `owner/repo#number`, lowercased: the key most maps, locks and wire answers use. */
-export const legacyKey = (ref: PrKeyRef): string => legacyKeyAsGiven(ref).toLowerCase();
+/** `owner/repo#number` (or `slug#number`) spelled as given. */
+export const legacyKeyAsGiven = (source: PrKeySource): string =>
+  isSlug(source)
+    ? `${source.slug}#${source.number}`
+    : `${source.owner}/${source.repo}#${source.number}`;
 
-/** `owner/repo#number` spelled as the ref spells it, for the uses that never folded case. */
-export const legacyKeyAsGiven = (ref: PrKeyRef): string => {
-  const { owner, repo, number } = checked(ref);
-  return `${owner}/${repo}#${number}`;
-};
+/** `legacyKeyAsGiven`, the whole string lowercased: most maps, locks and wire answers. */
+export const legacyKey = (source: PrKeySource): string => legacyKeyAsGiven(source).toLowerCase();
+
+/**
+ * `owner/repo#number` with only the owner and repo lowercased: the ui-state bucket key and the
+ * browse stack key. It differs from `legacyKey` only for a number whose text has capitals
+ * (`NaN`, `Infinity`), which those two always spelled as written.
+ */
+export const legacyKeyNamesFolded = ({ owner, repo, number }: PrKeyRef): string =>
+  `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
 
 const LEGACY_KEY = /^([^/]+)\/([^#]+)#(\d+)$/;
 
-/** The ref a legacy key names, spelled as in the key; null for anything else. */
+/** The ref a legacy key names, spelled as in the key; null for a string of another shape. */
 export const refFromLegacyKey = (key: string): PrKeyRef | null => {
   const match = LEGACY_KEY.exec(key);
   if (!match) return null;
-  const ref = { owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
-  return isPrKeyRef(ref) ? ref : null;
+  return { owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
 };
 
-/** `owner__repo__number`, lowercased: the stem of every per-PR state and cache file. */
-export const storageStem = (ref: PrKeyRef): string => storageStemAsGiven(ref).toLowerCase();
+/**
+ * `owner__repo__number`, lowercased: the stem of every per-PR state and cache file. A slug
+ * has its first `/` replaced; a ref has its owner and repo lowercased, its number as written.
+ */
+export const storageStem = (source: PrKeySource): string =>
+  isSlug(source)
+    ? `${source.slug.toLowerCase().replace("/", "__")}__${source.number}`
+    : `${source.owner.toLowerCase()}__${source.repo.toLowerCase()}__${source.number}`;
 
 /** `owner__repo__number` spelled as the ref spells it: the merge-op directory's name. */
-export const storageStemAsGiven = (ref: PrKeyRef): string => {
-  const { owner, repo, number } = checked(ref);
-  return `${owner}__${repo}__${number}`;
-};
+export const storageStemAsGiven = ({ owner, repo, number }: PrKeyRef): string =>
+  `${owner}__${repo}__${number}`;
+
+/**
+ * The owed-Viewed record's stem: the legacy key with its first `/` and its first `#` each
+ * replaced by `__`, verbatim (no case folding, no parse).
+ */
+export const storageStemOfKey = (key: string): string => key.replace("/", "__").replace("#", "__");
 
 /**
  * What a storage stem looks like, for a positive filter over a shared directory (regex
@@ -76,14 +82,3 @@ export const storageStemAsGiven = (ref: PrKeyRef): string => {
  * file's contents, never parsed from its name.
  */
 export const STORAGE_STEM_SOURCE = String.raw`[\w.-]+__[\w.-]+__\d+`;
-
-/** An owner never holds `__` (GitHub logins allow single underscores only), a repo may. */
-const STEM = /^((?:[^_]|_(?!_))+)__(.+)__(\d+)$/;
-
-/** The ref a storage stem names (lowercased when the stem is); null for anything else. */
-export const refFromStem = (stem: string): PrKeyRef | null => {
-  const match = STEM.exec(stem);
-  if (!match) return null;
-  const ref = { owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
-  return isPrKeyRef(ref) ? ref : null;
-};

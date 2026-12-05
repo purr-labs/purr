@@ -26,7 +26,7 @@ import type {
 } from "@purr/api-types";
 import { storageRoot, stateDir } from "./hostStorage.ts";
 import { isStateFileName, lockFile, ownerFile, stateFile } from "./prFiles.ts";
-import { refFromSlug, type PrKeyRef } from "./providers/github/prKeys.ts";
+import type { PrKeySlug } from "./providers/github/prKeys.ts";
 export { stateDir } from "./hostStorage.ts";
 export type { FileAck, Mark, NameObservation } from "@purr/api-types";
 
@@ -157,7 +157,10 @@ export const normalizeRepo = (target: RepoTarget): string => {
 
 // The files are named by `prFiles.ts`, lowercased: GitHub repo names are case-insensitive,
 // and case-variant refs must not split one PR's history across two files.
-const refOf = (repo: RepoTarget, pr: number): PrKeyRef => refFromSlug(normalizeRepo(repo), pr);
+const refOf = (repo: RepoTarget, pr: number): PrKeySlug => ({
+  slug: normalizeRepo(repo),
+  number: pr,
+});
 
 export const fileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
   stateFile(host, refOf(repo, pr));

@@ -10,7 +10,9 @@ import {
   STORAGE_STEM_SOURCE,
   storageStem,
   storageStemAsGiven,
+  storageStemOfKey,
   type PrKeyRef,
+  type PrKeySource,
 } from "./providers/github/prKeys.ts";
 
 /** A PR's review state, the file `listSessions` scans for. */
@@ -24,25 +26,31 @@ export const VIEWED_SUFFIX = ".viewed.json";
 /** A PR's queued comments (`outbox.ts`). */
 export const OUTBOX_SUFFIX = ".outbox.json";
 
-const inState = (host: string, ref: PrKeyRef, suffix: string): string =>
-  join(storageRoot("state", host), `${storageStem(ref)}${suffix}`);
+const inState = (host: string, stem: string, suffix: string): string =>
+  join(storageRoot("state", host), `${stem}${suffix}`);
 
 /** `<state>/<host>/owner__repo__N.json`. */
-export const stateFile = (host: string, ref: PrKeyRef): string => inState(host, ref, STATE_SUFFIX);
+export const stateFile = (host: string, pr: PrKeySource): string =>
+  inState(host, storageStem(pr), STATE_SUFFIX);
 
 /** `<state>/<host>/owner__repo__N.lock`. */
-export const lockFile = (host: string, ref: PrKeyRef): string => inState(host, ref, LOCK_SUFFIX);
+export const lockFile = (host: string, pr: PrKeySource): string =>
+  inState(host, storageStem(pr), LOCK_SUFFIX);
 
 /** `<state>/<host>/owner__repo__N.owner.json`. */
-export const ownerFile = (host: string, ref: PrKeyRef): string => inState(host, ref, OWNER_SUFFIX);
+export const ownerFile = (host: string, pr: PrKeySource): string =>
+  inState(host, storageStem(pr), OWNER_SUFFIX);
 
-/** `<state>/<host>/owner__repo__N.viewed.json`. */
-export const viewedFile = (host: string, ref: PrKeyRef): string =>
-  inState(host, ref, VIEWED_SUFFIX);
+/**
+ * `<state>/<host>/owner__repo__N.viewed.json`, named from the PR's legacy key as the key is
+ * spelled (`storageStemOfKey`).
+ */
+export const viewedFile = (host: string, key: string): string =>
+  inState(host, storageStemOfKey(key), VIEWED_SUFFIX);
 
 /** `<dir>/owner__repo__N.outbox.json`. */
-export const outboxFile = (dir: string, ref: PrKeyRef): string =>
-  join(dir, `${storageStem(ref)}${OUTBOX_SUFFIX}`);
+export const outboxFile = (dir: string, pr: PrKeySource): string =>
+  join(dir, `${storageStem(pr)}${OUTBOX_SUFFIX}`);
 
 /** `<root>/Owner__Repo__N`: the merge-op directory keeps the ref's spelling. */
 export const mergeOpDir = (root: string, ref: PrKeyRef): string =>

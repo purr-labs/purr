@@ -31,7 +31,6 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { viewedFile } from "./prFiles.ts";
-import { refFromLegacyKey } from "./providers/github/prKeys.ts";
 
 /** One file's desired Viewed state, pushed because its head-status flipped. */
 export interface ViewedChange {
@@ -173,11 +172,7 @@ export interface OwedRecordFiles {
 }
 
 /** Where `key`'s owed-sync record lives under `host`'s state directory. */
-export const owedFileFor = (key: string, host: string): string => {
-  const ref = refFromLegacyKey(key);
-  if (!ref) throw new Error(`not a PR key: ${key}`);
-  return viewedFile(host, ref);
-};
+export const owedFileFor = (key: string, host: string): string => viewedFile(host, key);
 
 /** What the file holds; a missing, unreadable or unknown-format file owes nothing. */
 const readRecord = (file: string): OwedRecord | null => {
