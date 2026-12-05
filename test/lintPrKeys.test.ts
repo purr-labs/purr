@@ -1,14 +1,20 @@
-// The server's GitHub PR key formats (`owner/repo#n`, `owner__repo__n`) have one owner,
-// src/providers/github/prKeys.ts, and per-PR paths are built by src/prFiles.ts. This scan keeps
-// copies out of the rest of the server's code (src/ and the shared packages/ it runs): any
-// expression that joins values with `#` or `__` (a template, a concatenation, a join or a
-// replace), a hand-written parse of either format, or a copy of the stem's file pattern. The
-// shapes are matched whatever the variables are called.
+// A tripwire for accidental copies of the server's GitHub PR key formats (`owner/repo#n`,
+// `owner__repo__n`), whose one owner is src/providers/github/prKeys.ts, and of per-PR paths,
+// built by src/prFiles.ts. It scans the server's code (src/ and the shared packages/ it runs)
+// for the common forms a copy takes: a template, a concatenation, a `.concat`, a join or a
+// replace that puts values together with `#` or `__`, a hand-written pattern of either format,
+// and a per-PR file suffix appended to a storage stem outside prFiles.ts. Each file is scanned
+// as whitespace-normalized text, so a form split across lines is seen too.
 //
-// An expression that has this shape but is not a PR key (an error message naming a PR for a
+// It catches the common accidental forms; deliberate obfuscation is out of scope, and a text
+// scan cannot prove a copy is absent. What proves that no key or path value changes is the
+// golden tests (prKeysGolden.test.ts, prKeys.test.ts). Reading a string (splitting a URL at its
+// fragment, say) is not producing a key and is not flagged.
+//
+// An expression of a flagged form that is not a PR key (an error message naming a PR for a
 // person, a key of another kind, the parser of what a person types) is listed below, exactly,
-// with how many times its file holds it. Only that expression is exempt: anything else on its
-// line is still scanned, and a listed expression that appears more or fewer times fails.
+// with how many times its file holds it. Only that expression is exempt: the rest of the file
+// is still scanned, and a listed expression that appears more or fewer times fails.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,36 +23,55 @@ import { join, relative, resolve } from "node:path";
 
 const ROOTS = [resolve("src"), resolve("packages")];
 const OWNER_DIR = resolve("src", "providers", "github");
+const PR_FILES = "src/prFiles.ts";
 
 const Q = "[\"'`]";
 const SEP = "(?:#|__)";
+/** One call's parentheses, with one level of nesting inside. */
+const CALL = String.raw`\((?:[^()]|\([^()]*\))*\)`;
+const SUFFIX = String.raw`(?:\.state\.json|\.outbox\.json|\.viewed\.json|\.owner\.json|\.json|\.lock)`;
 
-const FORBIDDEN: readonly { pattern: RegExp; why: string }[] = [
+const RULES: readonly { pattern: RegExp; why: string; exceptIn?: string }[] = [
   {
-    // `${a}#${b}`, `${a}__${b}`
-    pattern: new RegExp(String.raw`\}${SEP}\$\{`),
+    pattern: new RegExp(String.raw`\}${SEP}\$\{`, "g"),
     why: "a template joining values with # or __: build PR keys with prKeys",
   },
   {
-    // a + "#" + b, a + "__", "#" + b, a + `#${b}`, `${a}#` + b
     pattern: new RegExp(
       String.raw`${Q}${SEP}${Q}\s*\+|\+\s*${Q}${SEP}${Q}|\+\s*\x60${SEP}\$\{|\}${SEP}\x60\s*\+`,
+      "g",
     ),
     why: "a concatenation joining values with # or __: build PR keys with prKeys",
   },
   {
-    pattern: new RegExp(
-      String.raw`\.(?:join|split)\(\s*${Q}${SEP}${Q}\s*\)|replace(?:All)?\([^)]*,\s*${Q}__${Q}\s*\)`,
-    ),
-    why: "a join, split or replace with # or __: build or read PR keys with prKeys",
+    pattern: new RegExp(String.raw`\.concat\([^()]*${Q}${SEP}${Q}`, "g"),
+    why: "a .concat with # or __: build PR keys with prKeys",
   },
   {
-    pattern: /#\(\\d|__\(?\\d/,
+    pattern: new RegExp(
+      String.raw`\.join\(\s*${Q}${SEP}${Q}\s*,?\s*\)|\[[^\[\]]*${Q}${SEP}${Q}[^\[\]]*\]\s*\.join\(`,
+      "g",
+    ),
+    why: "a join with # or __: build PR keys with prKeys",
+  },
+  {
+    pattern: new RegExp(String.raw`replace(?:All)?\([^()]*,\s*${Q}__${Q}\s*\)`, "g"),
+    why: "a replace producing __: build storage stems with prKeys",
+  },
+  {
+    pattern: /#\(\\d|__\(?\\d/g,
     why: "a hand-written key or stem pattern: use prKeys or prFiles",
+  },
+  {
+    pattern: new RegExp(
+      String.raw`storageStem(?:AsGiven|OfKey|OfSlug)?${CALL}\s*\}?\s*(?:\+\s*)?${Q}?${SUFFIX}\b`,
+      "g",
+    ),
+    why: "a per-PR file named outside prFiles.ts: add the path to prFiles",
+    exceptIn: PR_FILES,
   },
 ];
 
-/** Expressions of the forbidden shapes that are not PR keys, each with its count in its file. */
 const EXEMPT: readonly { file: string; expr: string; count: number; why: string }[] = [
   {
     file: "src/github.ts",
@@ -136,17 +161,48 @@ const sourcesUnder = (dir: string): string[] =>
     return isServerSource(entry.name) ? [path] : [];
   });
 
-const occurrences = (text: string, expr: string): number => text.split(expr).length - 1;
+/** Every whitespace run as one space. */
+const normalize = (text: string): string => text.replace(/\s+/g, " ");
 
-/** Every forbidden use in `text`, as `file:line: why`; exempt expressions are cut out first. */
+const occurrences = (text: string, expr: string): number =>
+  normalize(text).split(normalize(expr)).length - 1;
+
+/**
+ * Every flagged form in `text`, as `file:line: why`. The file is scanned whitespace-normalized,
+ * with its exempt expressions cut out; `line` is where the form starts.
+ */
 const keyViolations = (file: string, text: string): string[] => {
-  const exempt = EXEMPT.filter((entry) => entry.file === file);
-  return text.split("\n").flatMap((line, index) => {
-    const scanned = exempt.reduce((rest, { expr }) => rest.split(expr).join(" "), line);
-    return FORBIDDEN.filter(({ pattern }) => pattern.test(scanned)).map(
-      ({ why }) => `${file}:${index + 1}: ${why}`,
-    );
-  });
+  // Normalize, keeping each normalized character's original line.
+  let flat = "";
+  const lineAt: number[] = [];
+  let line = 1;
+  let inSpace = false;
+  for (const char of text) {
+    if (/\s/.test(char)) {
+      if (!inSpace) {
+        flat += " ";
+        lineAt.push(line);
+      }
+      inSpace = true;
+      if (char === "\n") line += 1;
+      continue;
+    }
+    inSpace = false;
+    flat += char;
+    lineAt.push(line);
+  }
+  // Cut each exempt expression out, keeping positions: blank it with spaces.
+  for (const { expr } of EXEMPT.filter((entry) => entry.file === file)) {
+    const target = normalize(expr);
+    let at = flat.indexOf(target);
+    while (at !== -1) {
+      flat = flat.slice(0, at) + " ".repeat(target.length) + flat.slice(at + target.length);
+      at = flat.indexOf(target, at + target.length);
+    }
+  }
+  return RULES.filter((rule) => rule.exceptIn !== file).flatMap(({ pattern, why }) =>
+    [...flat.matchAll(pattern)].map((match) => `${file}:${lineAt[match.index] ?? 0}: ${why}`),
+  );
 };
 
 const sources = (): { file: string; text: string }[] =>
@@ -168,31 +224,51 @@ void test("every exempt expression is still there, as many times as listed", () 
   assert.deepEqual(wrong, []);
 });
 
-void test("the scan catches each copy of a key format, whatever its names", () => {
-  const caught = (line: string, file = "x.ts"): number => keyViolations(file, line).length;
+/** How many forms the scan flags in `code`, as if it were `file`. */
+const caught = (code: string, file = "src/x.ts"): number => keyViolations(file, code).length;
+
+void test("each rule flags its common accidental forms", () => {
+  // Templates and concatenations, whatever the names.
   assert.equal(caught("const key = `${ref.owner}/${ref.repo}#${ref.number}`;"), 1);
-  assert.equal(caught("const key = `${session.repo}#${session.pr.number}`.toLowerCase();"), 1);
   assert.equal(caught("const k = (slug, n) => `${slug}#${n}`;"), 1);
+  assert.equal(caught("join(dir, `${owner}__${repo}__${number}.json`);"), 2);
   assert.equal(caught('const k = (slug, number) => slug + "#" + number;'), 1);
   assert.equal(caught("const k = (a, b) => a + '__' + b;"), 1);
   assert.equal(caught("const k = (a, b) => a + `#${b}`;"), 1);
   assert.equal(caught("const k = (a, b) => `${a}#` + b;"), 1);
+  assert.equal(caught('const k = (slug, n) =>\n  slug +\n  "#" +\n  n;'), 1);
+  // .concat, joins (one line or several), a replace producing __.
+  assert.equal(caught('const k = slug.concat("#", String(n));'), 1);
+  assert.equal(caught('const k = "".concat(owner, "__", repo);'), 1);
   assert.equal(caught('const k = [owner, repo, n].join("__");'), 1);
-  assert.equal(caught('const [slug, n] = key.split("#");'), 1);
-  assert.equal(caught("join(dir, `${owner}__${repo}__${number}.json`);"), 1);
-  assert.equal(caught('`${key.replace("/", "__").replace("#", "__")}.viewed.json`'), 1);
+  assert.equal(caught('const k = [owner, repo].join(\n  "#",\n);'), 1);
+  assert.equal(caught('const k = [\n  slug,\n  "#",\n  n,\n].join("");'), 1);
+  assert.equal(caught('`${key.replace("/", "__").replace("#", "__")}.viewed.json`'), 2);
+  // Hand-written patterns.
   assert.equal(caught("const match = /^([^/]+)\\/([^#]+)#(\\d+)$/.exec(key);"), 1);
   assert.equal(caught("const SESSION = /^[\\w.-]+__[\\w.-]+__\\d+\\.json$/;"), 1);
-  // An exempt expression is exempt; a second key expression on its line is not.
+  // A per-PR file named from a stem outside prFiles.ts, in any form; inside, it is the owner.
+  assert.equal(caught('const f = join(dir, storageStem(ref) + ".json");'), 1);
+  assert.equal(caught("const f = join(dir, `${storageStemOfSlug(slug, n)}.outbox.json`);"), 1);
+  assert.equal(caught("const f = `${storageStemOfKey(refKey(ref))}.viewed.json`;"), 1);
+  assert.equal(caught('const f = storageStemAsGiven(ref) + ".lock";'), 1);
+  assert.equal(caught('const f = join(dir, storageStem(ref) + ".json");', PR_FILES), 0);
+});
+
+void test("an exemption covers its exact expression only", () => {
   const display = EXEMPT[0]!;
   assert.equal(caught(`  throw new Error(${display.expr});`, display.file), 0);
   assert.equal(
     caught(`  m.set(\`\${o}/\${r}#\${n}\`, 1); throw new Error(${display.expr});`, display.file),
     1,
   );
-  // The same expression in another file is not exempt.
   assert.equal(caught(`  throw new Error(${display.expr});`, "src/other.ts"), 1);
-  // Not keys: a bare display number, a hex colour.
+});
+
+void test("reading strings and other uses of # are not flagged", () => {
+  assert.equal(caught('const page = url.split("#")[0];'), 0);
+  assert.equal(caught('const clean = href.replace("#", "");'), 0);
   assert.equal(caught("throw new Error(`pull request #${number} has no commits`);"), 0);
   assert.equal(caught("const rgb = `#${byteHex(r)}${byteHex(g)}${byteHex(b)}`;"), 0);
+  assert.equal(caught("const label = `${title} (#${number})`;"), 0);
 });
