@@ -22,14 +22,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const ROOTS = [resolve("src"), resolve("packages")];
-const OWNER_DIR = resolve("src", "providers", "github");
+const OWNER = resolve("src", "providers", "github", "prKeys.ts");
 const PR_FILES = "src/prFiles.ts";
 
 const Q = "[\"'`]";
 const SEP = "(?:#|__)";
 /** One call's parentheses, with one level of nesting inside. */
 const CALL = String.raw`\((?:[^()]|\([^()]*\))*\)`;
-const SUFFIX = String.raw`(?:\.state\.json|\.outbox\.json|\.viewed\.json|\.owner\.json|\.json|\.lock)`;
+/** A per-PR file suffix: written out, one of prFiles' `*_SUFFIX` constants, or the viewer form. */
+const SUFFIX = String.raw`(?:\.state\.json|\.outbox\.json|\.viewed\.json|\.owner\.json|\.json|\.lock|\.viewer\.|\w*_SUFFIX\b)`;
 
 const RULES: readonly { pattern: RegExp; why: string; exceptIn?: string }[] = [
   {
@@ -64,7 +65,7 @@ const RULES: readonly { pattern: RegExp; why: string; exceptIn?: string }[] = [
   },
   {
     pattern: new RegExp(
-      String.raw`storageStem(?:AsGiven|OfKey|OfSlug)?${CALL}\s*\}?\s*(?:\+\s*)?${Q}?${SUFFIX}\b`,
+      String.raw`storageStem(?:AsGiven|OfKey|OfSlug)?${CALL}\s*\}?\s*(?:\+\s*)?(?:${Q}|\$\{)?\s*${SUFFIX}`,
       "g",
     ),
     why: "a per-PR file named outside prFiles.ts: add the path to prFiles",
@@ -147,18 +148,17 @@ const EXEMPT: readonly { file: string; expr: string; count: number; why: string 
   },
 ];
 
-const isServerSource = (name: string): boolean =>
-  /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) && !name.endsWith(".d.ts");
+/** Whether the scan reads the file at `path`: server code, except the key owner itself. */
+const isScanned = (path: string): boolean =>
+  /\.tsx?$/.test(path) && !/\.test\.tsx?$/.test(path) && !path.endsWith(".d.ts") && path !== OWNER;
 
 const sourcesUnder = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
-      return path === OWNER_DIR || entry.name === "node_modules" || entry.name === "dist"
-        ? []
-        : sourcesUnder(path);
+      return entry.name === "node_modules" || entry.name === "dist" ? [] : sourcesUnder(path);
     }
-    return isServerSource(entry.name) ? [path] : [];
+    return isScanned(path) ? [path] : [];
   });
 
 /** Every whitespace run as one space. */
@@ -252,7 +252,16 @@ void test("each rule flags its common accidental forms", () => {
   assert.equal(caught("const f = join(dir, `${storageStemOfSlug(slug, n)}.outbox.json`);"), 1);
   assert.equal(caught("const f = `${storageStemOfKey(refKey(ref))}.viewed.json`;"), 1);
   assert.equal(caught('const f = storageStemAsGiven(ref) + ".lock";'), 1);
+  assert.equal(caught("const f = join(dir, storageStem(ref) + STATE_SUFFIX);"), 1);
+  assert.equal(caught("const f = `${storageStemOfSlug(slug, n)}${OUTBOX_SUFFIX}`;"), 1);
+  assert.equal(caught("const f = `${storageStem(ref)}.viewer.${encode(id)}.json`;"), 1);
+  assert.equal(caught('const prefix = storageStem(ref) + ".viewer.";'), 1);
   assert.equal(caught('const f = join(dir, storageStem(ref) + ".json");', PR_FILES), 0);
+});
+
+void test("the GitHub provider's other modules are scanned; only prKeys.ts is the owner", () => {
+  assert.equal(isScanned(OWNER), false);
+  assert.equal(isScanned(resolve("src", "providers", "github", "sessionFiles.ts")), true);
 });
 
 void test("an exemption covers its exact expression only", () => {
