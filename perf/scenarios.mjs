@@ -734,8 +734,16 @@ export const SCENARIOS = [
           await until(() => document.querySelectorAll(".diff").length === 2, 25000);
         }
 
-        // Activate first panel so panel-1 is active and panel-2 is inactive
-        const firstPanel = document.querySelector('[data-panel-id="panel-1"]');
+        // The two panels' ids, in layout order: the ids a page mints depend on what it built
+        // before (a deep link the server resolves first opens a fresh tab, for one).
+        const panelIds = [
+          ...new Set([...document.querySelectorAll("[data-panel-id]")].map((el) => el.dataset.panelId)),
+        ];
+        window.__P1 = panelIds[0];
+        window.__P2 = panelIds[1];
+
+        // Activate the first panel so it is active and the second is inactive
+        const firstPanel = document.querySelector('[data-panel-id="' + window.__P1 + '"]');
         if (firstPanel) firstPanel.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
 
         // Wait for complete observation window (2s idle, 0 fetching)
@@ -748,20 +756,20 @@ export const SCENARIOS = [
         window.__renders0 = renders0;
         const rows = [
           ...new Set(
-            [...document.querySelectorAll('[data-panel-id="panel-1"] tr[data-right-key], [data-panel-id="panel-1"] tr[data-left-key]')]
+            [...document.querySelectorAll('[data-panel-id="' + window.__P1 + '"] tr[data-right-key], [data-panel-id="' + window.__P1 + '"] tr[data-left-key]')]
               .map((tr) => {
                 const key = tr.dataset.rightKey ?? tr.dataset.leftKey;
-                return "row:panel-1:src/engine/engine.ts:" + key;
+                return "row:" + window.__P1 + ":src/engine/engine.ts:" + key;
               })
               .filter(Boolean),
           ),
         ];
-        if (rows.length === 0) throw new Error("No mounted rows found in panel-1");
-        if (!rows.every((id) => id.startsWith("row:panel-1:"))) throw new Error("Row ID outside panel-1");
+        if (rows.length === 0) throw new Error("No mounted rows found in the first panel");
+        if (!rows.every((id) => id.startsWith("row:" + window.__P1 + ":"))) throw new Error("Row ID outside the first panel");
         return {
           cp: window.__purrPerf.requests().at(-1)?.seq ?? 0,
           measuredRowIds: rows,
-          inactivePanelId: "panel:panel-2",
+          inactivePanelId: "panel:" + window.__P2,
         };
       })()`);
 
@@ -885,10 +893,10 @@ export const SCENARIOS = [
         window.__rendersBeforeRemount = window.__purrPerf.renders();
         const rows = [
           ...new Set(
-            [...document.querySelectorAll('[data-panel-id="panel-1"] tr[data-right-key], [data-panel-id="panel-1"] tr[data-left-key]')]
+            [...document.querySelectorAll('[data-panel-id="' + window.__P1 + '"] tr[data-right-key], [data-panel-id="' + window.__P1 + '"] tr[data-left-key]')]
               .map((tr) => {
                 const key = tr.dataset.rightKey ?? tr.dataset.leftKey;
-                return "row:panel-1:src/engine/engine.ts:" + key;
+                return "row:" + window.__P1 + ":src/engine/engine.ts:" + key;
               })
               .filter(Boolean),
           ),
@@ -937,8 +945,8 @@ export const SCENARIOS = [
           }
         }
         // Check panel-1 body outside remounted group
-        const p1Count0 = window.__rendersBeforeRemount["panel:panel-1"] ?? 0;
-        const p1CountNow = rendersAfter["panel:panel-1"] ?? 0;
+        const p1Count0 = window.__rendersBeforeRemount["panel:" + window.__P1] ?? 0;
+        const p1CountNow = rendersAfter["panel:" + window.__P1] ?? 0;
         if (p1CountNow > p1Count0) rendersOutside += (p1CountNow - p1Count0);
 
         delete window.__rendersBeforeRemount;
