@@ -36,6 +36,7 @@ import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import type { Ledger } from "./ledger.ts";
+import { sharedSessionFile, viewerSessionFile, viewerSessionPrefix } from "./prFiles.ts";
 import {
   composeReviewPayload,
   splitReviewPayload,
@@ -259,15 +260,8 @@ export const sessionCacheFile = (
     typeof hostOrDeps === "object" && hostOrDeps !== null
       ? hostOrDeps
       : (explicitDeps ?? defaultFileOps);
-  return join(
-    sessionCacheDir(host, deps),
-    `${ref.owner.toLowerCase()}__${ref.repo.toLowerCase()}__${ref.number}.json`,
-  );
+  return sharedSessionFile(sessionCacheDir(host, deps), ref);
 };
-
-/** The prefix every viewer file of a PR shares: `<owner>__<repo>__<number>.viewer.`. */
-const viewerFilePrefix = (ref: PrRef): string =>
-  `${ref.owner.toLowerCase()}__${ref.repo.toLowerCase()}__${ref.number}.viewer.`;
 
 /**
  * Filepath for one principal's viewer file:
@@ -280,11 +274,7 @@ export const sessionViewerFile = (
   host: string,
   userId: string,
   deps: SessionFileOps = defaultFileOps,
-): string =>
-  join(
-    sessionCacheDir(normalizeHost(host), deps),
-    `${viewerFilePrefix(ref)}${Buffer.from(userId, "utf8").toString("base64url")}.json`,
-  );
+): string => viewerSessionFile(sessionCacheDir(normalizeHost(host), deps), ref, userId);
 
 /** A viewer file name's part after its prefix: a base64url id and `.json`. */
 const VIEWER_FILE_ID = /^[A-Za-z0-9_-]+\.json$/;
@@ -297,7 +287,7 @@ const VIEWER_FILE_ID = /^[A-Za-z0-9_-]+\.json$/;
  */
 const listViewerFiles = (ref: PrRef, host: string, deps: SessionFileOps): string[] => {
   const dir = sessionCacheDir(host, deps);
-  const prefix = viewerFilePrefix(ref);
+  const prefix = viewerSessionPrefix(ref);
   return deps
     .readdirSync(dir)
     .filter((name) => name.startsWith(prefix) && VIEWER_FILE_ID.test(name.slice(prefix.length)))

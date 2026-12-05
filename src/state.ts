@@ -25,6 +25,8 @@ import type {
   Side,
 } from "@purr/api-types";
 import { storageRoot, stateDir } from "./hostStorage.ts";
+import { isStateFileName, lockFile, ownerFile, stateFile } from "./prFiles.ts";
+import { refFromSlug, type PrKeyRef } from "./providers/github/prKeys.ts";
 export { stateDir } from "./hostStorage.ts";
 export type { FileAck, Mark, NameObservation } from "@purr/api-types";
 
@@ -153,24 +155,20 @@ export const normalizeRepo = (target: RepoTarget): string => {
   return target;
 };
 
-// GitHub repo names are case-insensitive, so the filename is lowercased —
-// otherwise case-variant refs would split one PR's history across two files.
-const baseFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  join(
-    storageRoot("state", host),
-    `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}`,
-  );
+// The files are named by `prFiles.ts`, lowercased: GitHub repo names are case-insensitive,
+// and case-variant refs must not split one PR's history across two files.
+const refOf = (repo: RepoTarget, pr: number): PrKeyRef => refFromSlug(normalizeRepo(repo), pr);
 
 export const fileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  `${baseFor(repo, pr, host)}.json`;
+  stateFile(host, refOf(repo, pr));
 
 /** The PR's ownership lock (`prLock.ts`), next to its state file. */
 export const lockFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  `${baseFor(repo, pr, host)}.lock`;
+  lockFile(host, refOf(repo, pr));
 
 /** Who owns the PR now (`prOwners.ts`): read by a process the lock refused. */
 export const ownerFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
-  `${baseFor(repo, pr, host)}.owner.json`;
+  ownerFile(host, refOf(repo, pr));
 
 const EMPTY: ReviewState = { collapsed: [], notes: [], marks: [], acks: [], names: [] };
 
@@ -391,19 +389,6 @@ export const save = (
 };
 
 /**
- * The exact filename `fileFor` writes: `owner__repo__<number>.json`. The scan
- * below filters on this prefix rather than on ".json", because the state dir is a
- * SHARED directory — purr also keeps `<pr>.outbox.json` files there, and used to
- * keep `ui-state.json`.
- *
- * A shared directory needs a POSITIVE filter: anything new dropped in here is
- * then ignored by default instead of becoming a phantom PR. Identity is NEVER
- * reverse-parsed from the filename (which is ambiguous when repo names contain "__");
- * it is read directly from the file contents.
- */
-export const SESSION_FILE = /^[\w.-]+__[\w.-]+__\d+\.json$/;
-
-/**
  * Saved sessions, most recently used first. Recency is each file's explicit
  * `lastInteractionAt` (a viewed toggle, a note, a session save — see
  * `review.ts#persist`) when present, falling back to the file's own mtime
@@ -425,7 +410,10 @@ const scanSessionDir = (
 }> => {
   if (!existsSync(dir)) return [];
   try {
-    const names = readdirSync(dir).filter((name) => SESSION_FILE.test(name));
+    // The state dir is SHARED (outboxes, owed records, locks, settings), so the filter is
+    // positive: anything new dropped in here is ignored instead of becoming a phantom PR.
+    // Identity is never parsed from the name; it is read from the file's contents.
+    const names = readdirSync(dir).filter(isStateFileName);
     const entries: Array<{
       repo: string;
       pr: number;

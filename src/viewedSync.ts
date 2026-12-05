@@ -30,7 +30,8 @@ import { withWriteLease } from "./writeLease.ts";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { storageRoot } from "./hostStorage.ts";
+import { viewedFile } from "./prFiles.ts";
+import { refFromLegacyKey } from "./providers/github/prKeys.ts";
 
 /** One file's desired Viewed state, pushed because its head-status flipped. */
 export interface ViewedChange {
@@ -172,8 +173,11 @@ export interface OwedRecordFiles {
 }
 
 /** Where `key`'s owed-sync record lives under `host`'s state directory. */
-export const owedFileFor = (key: string, host: string): string =>
-  join(storageRoot("state", host), `${key.replace("/", "__").replace("#", "__")}.viewed.json`);
+export const owedFileFor = (key: string, host: string): string => {
+  const ref = refFromLegacyKey(key);
+  if (!ref) throw new Error(`not a PR key: ${key}`);
+  return viewedFile(host, ref);
+};
 
 /** What the file holds; a missing, unreadable or unknown-format file owes nothing. */
 const readRecord = (file: string): OwedRecord | null => {
