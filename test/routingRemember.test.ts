@@ -31,6 +31,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { openEvents, type SseClient } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -95,7 +96,7 @@ const prUrl = (pr: string, { owner, repo, number }: PrRef): string =>
 /** The `pr-acting` events that name `ref`. */
 const actingEventsFor = (events: SseClient, ref: PrRef) =>
   events.events.filter(
-    (e) => e.name === "pr-acting" && JSON.stringify(e.data) === JSON.stringify(ref),
+    (e) => e.name === "pr-acting" && JSON.stringify(e.data) === JSON.stringify(located(ref)),
   );
 
 /** Window `window` shows a tab for each of `refs` (`PUT /api/presence`). */

@@ -2253,6 +2253,8 @@ export interface PrStackLayer {
   state: PrGithubState;
   isDraft: boolean;
   headRefName: string;
+  /** The layer's locator (`PrRefPayload.locator`), set on every stack the server sends. */
+  locator?: string;
 }
 
 /**
@@ -3705,6 +3707,8 @@ export interface MergeOperationView {
   opId: string;
   /** `owner/repo#n`. */
   prKey: string;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. Absent from older servers. */
+  locator?: string;
   /** Changes whenever the derived view changes, clock-only transitions included. */
   revision: string;
   /** The submitting window's token; identifies "my" merge, never a permission. */
@@ -4313,6 +4317,8 @@ export interface FormattingUpdatedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   scope: string;
   path: string;
 }
@@ -4321,6 +4327,7 @@ export const formattingUpdatedEventSchema: z.ZodType<FormattingUpdatedEvent> = z
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   scope: z.string(),
   path: z.string(),
 });
@@ -4330,6 +4337,8 @@ export interface MoveIndexUpdatedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   /**
    * The scope string the requester asked for, normalized: "head" for the whole
    * pull request, a commit oid, a range, or a since-review scope. Clients match
@@ -4359,6 +4368,8 @@ export interface CheckAnnotationsUpdatedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   /** The commit whose check runs changed. */
   commit: string;
 }
@@ -4373,6 +4384,8 @@ export interface ReviewRecordsUpdatedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
 }
 
 /** Runtime zod schema validating untrusted `check-annotations-updated` event payloads. */
@@ -4381,6 +4394,7 @@ export const checkAnnotationsUpdatedEventSchema: z.ZodType<CheckAnnotationsUpdat
     owner: z.string(),
     repo: z.string(),
     number: z.number(),
+    locator: z.string().optional(),
     commit: z.string(),
   },
 );
@@ -4390,6 +4404,7 @@ export const reviewRecordsUpdatedEventSchema: z.ZodType<ReviewRecordsUpdatedEven
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
 });
 
 /** Whether whitespace changes are shown or hidden (spec 2026-10-07). Server-owned. */
@@ -4415,6 +4430,8 @@ export interface ScopeBaselineChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   /** The scope string (since, range, or commit). */
   scope: string;
   /** The new left side (baseline T or resolved left side), for logging. */
@@ -4427,6 +4444,7 @@ export const scopeBaselineChangedEventSchema: z.ZodType<ScopeBaselineChangedEven
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   scope: z.string(),
   from: z.string(),
   resolution: z.string(),
@@ -4437,6 +4455,8 @@ export interface ReviewPublishedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   stamp: LedgerStamp;
 }
 
@@ -4444,6 +4464,7 @@ export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.obj
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   stamp: stampSchema,
 });
 
@@ -4461,6 +4482,8 @@ export interface LastReviewChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   /** The new entry's `LastReviewPayload.anchor`, or null when there is none. */
   anchor: string | null;
 }
@@ -4469,6 +4492,7 @@ export const lastReviewChangedEventSchema: z.ZodType<LastReviewChangedEvent> = z
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   anchor: z.string().nullable(),
 });
 
@@ -4481,12 +4505,15 @@ export interface ReviewChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
 }
 
 export const reviewChangedEventSchema: z.ZodType<ReviewChangedEvent> = z.object({
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
 });
 
 /**
@@ -4498,12 +4525,15 @@ export interface StatusChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
 }
 
 export const statusChangedEventSchema: z.ZodType<StatusChangedEvent> = z.object({
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
 });
 
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
@@ -4511,6 +4541,7 @@ export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.o
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   scope: z.string(),
   base: z.string(),
   head: z.string(),
@@ -4572,6 +4603,8 @@ export interface SnapshotChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   snapshotId: string;
 }
 
@@ -4579,6 +4612,7 @@ export const snapshotChangedEventSchema: z.ZodType<SnapshotChangedEvent> = z.obj
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   snapshotId: z.string(),
 });
 
@@ -4598,12 +4632,15 @@ export interface PrActingEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
 }
 
 export const prActingEventSchema: z.ZodType<PrActingEvent> = z.object({
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
 });
 
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars

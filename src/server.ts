@@ -246,7 +246,12 @@ import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from 
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import { resolvePrText } from "./prResolve.ts";
-import { locatedRef } from "./providers/github/wireKeys.ts";
+import {
+  locatedActivity,
+  locatedIdentities,
+  browseWithKeys,
+  locatedRef,
+} from "./providers/github/wireKeys.ts";
 import * as diffSearch from "./diffSearch.ts";
 import {
   findDefinitions,
@@ -361,6 +366,7 @@ import type {
   MoveComparisonResponse,
   MovesResponse,
   OpenPrResult,
+  SearchPrsPayload,
   PrResolveBody,
   PrResolveResult,
   PresenceBody,
@@ -4712,7 +4718,7 @@ export const startServer = async ({
     });
   const annotationsCache =
     explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
-  const eventBroker = explicitEventBroker ?? new EventBroker();
+  const eventBroker = explicitEventBroker ?? new EventBroker({ host: account.host().host });
   // Publish through THIS server's broker rather than the module-level fan-out, so an
   // event never reaches a different server's clients. Several servers share one process
   // in the test suite, and cross-server bleed there is a debugging tax we have already paid.
@@ -6215,6 +6221,7 @@ export const startServer = async ({
   // watches the ops of the PRs it shows and publishes through THIS server's broker.
   const mergeOps = createMergeOpReconciler({
     store: mergeOpStore,
+    host: account.host().host,
     watched: () => poller.watched(),
     // An observation reads as the identity that started the merge while it is stored, else
     // as the PR's current binding; the records themselves are shared files, fenced on the
@@ -10115,19 +10122,21 @@ export const startServer = async ({
     // hitting this route AND the search route together, and an uncached call here
     // spent a second `gh repo view` + `gh pr list` for the identical answer.
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({
-      prs: await cachedRecents(),
+      prs: (await cachedRecents()).map((pr) => locatedRef(account.host().host, pr)),
     }),
 
     // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
     // unrecognized value degrades to a global search rather than 400ing. The
     // signal lets a keystroke the user has already typed past release its
     // parked slot instead of being searched for nobody.
-    "GET /api/prs/search": (url, _body, signal) =>
-      searchPrs({
+    "GET /api/prs/search": async (url, _body, signal): Promise<SearchPrsPayload> => {
+      const answer = await searchPrs({
         query: url.searchParams.get("q") ?? "",
         scope: parseScopeParam(url.searchParams.get("scope")),
         signal,
-      }),
+      });
+      return { ...answer, prs: answer.prs.map((pr) => locatedRef(account.host().host, pr)) };
+    },
 
     /**
      * The PR dashboard's data source: one filtered, sorted page. Every
@@ -10179,7 +10188,14 @@ export const startServer = async ({
             userId,
             status: "signed-out",
           }));
-          return { rows, total, cursor, viewer, remote, sources };
+          return browseWithKeys(account.host().host, {
+            rows,
+            total,
+            cursor,
+            viewer,
+            remote,
+            sources,
+          });
         }
         const requested = browseIdentitiesOf(url);
         const isAll = filter === "all";
@@ -10205,7 +10221,7 @@ export const startServer = async ({
             ...(isAll ? { singleIdentityMode: true } : {}),
           });
           const viewer = await viewerLogin();
-          return {
+          return browseWithKeys(account.host().host, {
             rows: merged.rows,
             total: merged.total,
             ...(merged.totalExact === false ? { totalExact: false } : {}),
@@ -10213,12 +10229,12 @@ export const startServer = async ({
             viewer,
             remote: merged.remote,
             sources: merged.sources,
-          };
+          });
         }
       }
       const { rows, total, cursor, remote } = await browsePrs(request);
       const viewer = await viewerLogin();
-      return { rows, total, cursor, viewer, remote };
+      return browseWithKeys(account.host().host, { rows, total, cursor, viewer, remote });
     },
 
     /**
@@ -10256,7 +10272,7 @@ export const startServer = async ({
       }
       const result: Record<string, PrActivityPayload> = {};
       for (const { key, ref } of prs) {
-        result[key] = poller.activity(ref);
+        result[key] = locatedActivity(account.host().host, ref, poller.activity(ref));
       }
       return result;
     },
@@ -10279,7 +10295,7 @@ export const startServer = async ({
     "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
       const prs = parsePrKeys(url.searchParams.get("prs"), account.host().web);
       poller.noteOpen(prs.map(({ ref }) => ref));
-      return prIdentities(prs.map(({ ref }) => ref));
+      return locatedIdentities(account.host().host, await prIdentities(prs.map(({ ref }) => ref)));
     },
 
     /**

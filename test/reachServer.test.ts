@@ -39,6 +39,7 @@ import {
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { openEvents, waitForEvent, type SseClient } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const HOUR = 60 * 60 * 1_000;
@@ -108,7 +109,7 @@ const actingEventsFor = (events: SseClient, number: number) =>
   events.events.filter(
     (e) =>
       e.name === "pr-acting" &&
-      JSON.stringify(e.data) === JSON.stringify({ owner: "octo", repo: "smoke", number }),
+      JSON.stringify(e.data) === JSON.stringify(located({ owner: "octo", repo: "smoke", number })),
   );
 
 /** GraphQL's 200 answer when an org's SAML enforcement refuses this credential. */

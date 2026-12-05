@@ -35,6 +35,7 @@ import { SignedOutError } from "../src/account/account.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { eventually } from "./helpers/multiAccountServer.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 /** Captured live GraphQL wire response from faux-org/demo#200 at head 5b6cfef29a0f638956d997229dfee985dbe68064 */
 const REAL_PR_200_SUITES: CheckSuiteWire[] = [
@@ -2240,12 +2241,7 @@ void test("Route GET annotations: answers first page at once with loading:true, 
     (data) =>
       typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
   );
-  assert.deepEqual(event, {
-    owner: "octo",
-    repo: "smoke",
-    number: 1,
-    commit: headOid,
-  });
+  assert.deepEqual(event, located({ owner: "octo", repo: "smoke", number: 1, commit: headOid }));
 
   // 3. Subsequent GET /annotations answers from cache with all 3 runs and annotations, loading:false
   const callsAfterDrain = countAnnotationGraphqlCalls();
