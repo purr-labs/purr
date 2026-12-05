@@ -632,6 +632,9 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   assert.equal(secondUi.session.activeTab, SECOND_STRIP.activeTab);
   assert.deepEqual(secondUi.session.tabIdentities, SECOND_STRIP.tabIdentities);
   assert.equal(secondUi.session.tabActing, undefined);
+  // Shutdown is part of the offline phase too.
+  await second.stop();
+  assertStayedOffline(j);
 });
 
 interface MergeOperation {
@@ -850,4 +853,7 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
     "its tab's snapshot, title and time, as recorded",
   );
   assert.deepEqual(cliUi.global.browseIdentities, [HUBOT.id], "and shares the global bucket");
+  // Shutdown is part of the offline phase too.
+  await cli.stop();
+  assertStayedOffline(j);
 });
