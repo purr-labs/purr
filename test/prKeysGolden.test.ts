@@ -17,6 +17,8 @@ import { createMergeOpStore, prKeyOf, refOfPrKey } from "../src/mergeOps.ts";
 import { refKey } from "../src/processStamps.ts";
 import { ledgerKey } from "../src/ledger.ts";
 import { prKey as uiPrKey } from "../src/uiState.ts";
+import { legacyKey, legacyKeyAsGiven, refFromLegacyKey } from "../src/providers/github/prKeys.ts";
+import * as prFiles from "../src/prFiles.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 interface Golden {
@@ -167,6 +169,25 @@ for (const golden of GOLDEN) {
     const mergeRoot = tmpDir(t, "purr-golden-merge-ops-");
     await createMergeOpStore(mergeRoot).ack(prKeyOf(ref), "0".repeat(32));
     assert.deepEqual(readdirSync(mergeRoot), [golden.mergeOpDir]);
+  });
+
+  void test(`the key owner builds the golden values: ${name}`, (t) => {
+    const { stateRoot, cacheRoot } = scratchDirs(t);
+    const inState = (path: string): string => relative(stateRoot, path);
+    const inCache = (path: string): string => relative(cacheRoot, path);
+    const sessions = (path: string): string =>
+      inCache(sessionCacheFile(ref, host)).replace(/[^/]+$/, "") + path;
+    assert.equal(inState(prFiles.stateFile(host, ref)), golden.state);
+    assert.equal(inState(prFiles.lockFile(host, ref)), golden.lock);
+    assert.equal(inState(prFiles.ownerFile(host, ref)), golden.owner);
+    assert.equal(inState(prFiles.viewedFile(host, ref)), golden.viewed);
+    assert.equal(prFiles.outboxFile("", ref), golden.outbox);
+    assert.equal(prFiles.mergeOpDir("", ref), golden.mergeOpDir);
+    assert.equal(sessions(prFiles.sharedSessionFile("", ref)), golden.sessionCache);
+    assert.equal(sessions(prFiles.viewerSessionFile("", ref, VIEWER_ID)), golden.viewer);
+    assert.equal(legacyKey(ref), golden.refKey);
+    assert.equal(legacyKeyAsGiven(ref), golden.mergeOpKey);
+    assert.deepEqual(refFromLegacyKey(golden.mergeOpKey), ref);
   });
 
   void test(`PR keys stay byte-identical: ${name}`, () => {
