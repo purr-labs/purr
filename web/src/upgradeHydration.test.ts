@@ -1,0 +1,115 @@
+// The client half of the upgrade journey (`test/upgradeJourney.test.ts`): what this
+// build's server answers right after it launched on an install recorded by an older
+// purr (`test/fixtures/installs/<name>/migrated.json`, which the journey checks against
+// the live server), fed to the real store and query layer at boot. The tabs, groups,
+// active file, drafts, identity snapshots and remembered tab identities must come back
+// as the older build left them.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PrRefPayload } from "@purr/api-types";
+
+import f0 from "../../test/fixtures/installs/F0/migrated.json";
+import f1 from "../../test/fixtures/installs/F1/migrated.json";
+
+const pr = (number: number): PrRefPayload => ({ owner: "octo", repo: "smoke", number });
+const key = (number: number): string => `octo/smoke#${number}`;
+
+/** The recorded answers, sent as they are: JSON widens their literals, so only what the stub reads is typed. */
+interface Migrated {
+  uiState: unknown;
+  acting: Record<string, { userId: string }>;
+}
+
+/** Every request the client sent: its path and its `X-Purr-Identity`. */
+const sent: { path: string; identity: string | null }[] = [];
+
+/**
+ * Reloads the module graph with the migrated answers as the server, as a relaunched
+ * window boots: the ui-state read first, then the store, which restores from it.
+ */
+const boot = async (migrated: Migrated) => {
+  sent.length = 0;
+  location.hash = "";
+  vi.resetModules();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string, init?: RequestInit) => {
+      const identity = new Headers(init?.headers).get("X-Purr-Identity");
+      sent.push({ path, identity });
+      if (path === "/api/ui-state") {
+        return Promise.resolve(new Response(JSON.stringify(migrated.uiState)));
+      }
+      const acting = /^\/api\/pr\/octo\/smoke\/(\d+)\/acting$/.exec(path);
+      const answer = acting ? migrated.acting[key(Number(acting[1]))] : undefined;
+      if (answer) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ...answer, revision: `rev-${answer.userId}.1` })),
+        );
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${path}`));
+    }),
+  );
+  const uiState = await import("./lib/uiState.ts");
+  await uiState.loadUiState();
+  const store = await import("./store.ts");
+  const acting = await import("./queries/acting.ts");
+  const { queryClient } = await import("./queryClient.ts");
+  return { uiState, store, acting, queryClient };
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  location.hash = "";
+});
+
+describe("a window relaunched on an upgraded install", () => {
+  it("restores F0's strip, adopted from the shared bucket, on its file and draft", async () => {
+    const { store, acting, queryClient } = await boot(f0);
+    const state = store.useUi.getState();
+    expect(state.tabs).toEqual([pr(1), pr(2)]);
+    expect(state.pr).toEqual(pr(1));
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.drafts).toEqual({ "file|src/widget.ts": "Half-written thought about the widget" });
+    // From before tabs had identities: none remembered, none snapshotted, no groups.
+    expect(state.tabActing).toEqual({});
+    expect(state.identities).toEqual({});
+    expect(state.tabGroups).toEqual([]);
+
+    // The tab names no identity on its first acting request; the server's answer binds it.
+    const answer = await queryClient.fetchQuery(acting.actingQuery(pr(1)));
+    expect(answer.userId).toBe("U_octocat");
+    expect(sent.find((r) => r.path.endsWith("/1/acting"))?.identity).toBeNull();
+  });
+
+  it("restores F1's strip, groups, snapshots, drafts and tab identities", async () => {
+    const { store, uiState, acting, queryClient } = await boot(f1);
+    const state = store.useUi.getState();
+    expect(state.tabs).toEqual([pr(1), pr(2), pr(3)]);
+    expect(state.pr).toEqual(pr(1));
+    expect(state.tabGroups.map((g) => [g.name, g.keys])).toEqual([
+      ["Widget work", [key(1), key(2)]],
+    ]);
+    expect(Object.keys(state.identities).toSorted()).toEqual([key(1), key(2), key(3)]);
+    expect(state.identities[key(2)]?.title).toBe("Say more in the README");
+    expect(state.tabActing).toEqual({
+      [key(1)]: "U_octocat",
+      [key(2)]: "U_hubot",
+      [key(3)]: "U_octocat",
+    });
+    expect(uiState.readGlobal().browseIdentities).toEqual(["U_hubot"]);
+
+    // PR 2's unsaved review body, hubot's, comes back when its tab is shown.
+    store.openTab(pr(2));
+    const onPr2 = store.useUi.getState();
+    expect(onPr2.pr).toEqual(pr(2));
+    expect(onPr2.path).toBe("README.md");
+    expect(onPr2.drafts).toEqual({
+      "review-body|U_hubot": "Looks fine, but say why in the README too.",
+    });
+
+    // The restored tab names its remembered identity before the server has bound it.
+    const answer = await queryClient.fetchQuery(acting.actingQuery(pr(2)));
+    expect(answer.userId).toBe("U_hubot");
+    expect(sent.find((r) => r.path.endsWith("/2/acting"))?.identity).toBe("U_hubot");
+  });
+});
