@@ -164,7 +164,7 @@ import {
 } from "../lib/prFilters.ts";
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { sumDiffSizes } from "../lib/diffSize.ts";
-import { prPagePath, prRefKey } from "../lib/prRef.ts";
+import { canonicalRefKey, prPagePath, prRefKey } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
 import { browseRowState, sessionSince } from "../lib/sessionRow.ts";
 import { groupByStack, type StackGroupKey } from "../lib/stackGrouping.ts";
@@ -2921,7 +2921,7 @@ export const PrBrowser = (): ReactNode => {
   // rows' cells for a frame. With sources the helper also unions `as` and drops a `via` that no
   // longer matches; a row Load more adds mid-list is re-sorted below.
   const rows = useMemo(
-    () => mergeBrowsePages([firstPage, ...shownExtraPages]),
+    () => mergeBrowsePages([firstPage, ...shownExtraPages], prRefKey),
     [firstPage, shownExtraPages],
   );
   // When these rows were fetched — what an identity snapshot taken from one is
@@ -2964,6 +2964,7 @@ export const PrBrowser = (): ReactNode => {
       !remoteSearchEnabled || !remoteSearch.data?.rows.length
         ? rows
         : mergeSearchPrs(
+            canonicalRefKey,
             rows,
             trimmedSearch !== debouncedSearch
               ? remoteSearch.data.rows.map(({ searchRank: _dropped, ...rest }) => rest)
