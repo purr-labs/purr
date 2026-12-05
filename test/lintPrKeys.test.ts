@@ -21,7 +21,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 
 const ROOTS = [resolve("src"), resolve("packages")];
 const OWNER = resolve("src", "providers", "github", "prKeys.ts");
@@ -207,7 +207,7 @@ const keyViolations = (file: string, text: string): string[] => {
 
 const sources = (): { file: string; text: string }[] =>
   ROOTS.flatMap(sourcesUnder).map((path) => ({
-    file: relative(process.cwd(), path),
+    file: relative(process.cwd(), path).split(sep).join("/"),
     text: readFileSync(path, "utf8"),
   }));
 
