@@ -58,9 +58,10 @@ interface Row {
   run: (t: TestContext, capabilities: CapabilitySource) => Promise<Observed>;
 }
 
+/** Each request matching a needle (in its method and path, or its body), as that needle. */
 const matching = (requests: FakeRecordedRequest[], needles: readonly string[]): string[] =>
   requests
-    .map((request) => queryOf(request))
+    .map((request) => `${request.method} ${request.path} ${queryOf(request)}`)
     .filter((query) => needles.some((needle) => query.includes(needle)))
     .map((query) => needles.find((needle) => query.includes(needle))!);
 
@@ -111,6 +112,11 @@ const quiet = async (s: Started): Promise<void> => {
   await settle();
   await s.gh.idle();
 };
+
+const PNG = Buffer.from(
+  "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001",
+  "hex",
+);
 
 const VIEWED_RECORD = "octo__smoke__1.viewed.json";
 const OWED = { version: 2, owner: "U_octocat", paths: ["other.ts"] };
@@ -233,6 +239,30 @@ const ROWS: Row[] = [
       const answers = [await answerOf(res)];
       await quiet(s);
       return { requests: matching(s.gh.requests(), ["addReaction("]), answers, facts: {} };
+    },
+  },
+  {
+    capability: "attachments",
+    off: { requests: [], answers: ["404 unsupported"], facts: {} },
+    run: async (t, capabilities) => {
+      const s = await startOpen(t, "purr-cap-attachments-", capabilities);
+      s.gh.respondAlways("GET /repos/octo/smoke", { status: 200, body: { id: 4242 } });
+      s.gh.respondAlways("POST /user-attachments/assets", {
+        status: 200,
+        body: { url: "https://github.com/user-attachments/assets/u-1" },
+      });
+      const res = await write(s, "POST", "attachments", {
+        name: "shot.png",
+        contentType: "image/png",
+        data: PNG.toString("base64"),
+      });
+      const answers = [await answerOf(res)];
+      await quiet(s);
+      return {
+        requests: matching(s.gh.requests(), ["/user-attachments/assets", "GET /repos/octo/smoke "]),
+        answers,
+        facts: {},
+      };
     },
   },
 ];

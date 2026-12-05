@@ -5,6 +5,7 @@
 import { cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ProviderCapabilities, ProviderCapability } from "@purr/api-types";
+import { ConversationPane } from "./components/ConversationPane.tsx";
 import { Reactions } from "./components/DiffPane.tsx";
 import {
   GITHUB_CAPABILITIES,
@@ -32,6 +33,16 @@ const ROWS: Row[] = [
       });
     },
     surface: () => screen.queryAllByRole("button", { name: "Add reaction" }),
+  },
+  {
+    capability: "attachments",
+    // The conversation's reply composer; every composer takes its attach button from one hook.
+    render: (capabilities) => {
+      renderWithData(<ConversationPane width={800} />, {
+        session: makeSession({ capabilities }),
+      });
+    },
+    surface: () => screen.queryAllByRole("button", { name: "Attach an image or file" }),
   },
 ];
 
