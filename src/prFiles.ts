@@ -61,7 +61,20 @@ export const sharedSessionFile = (sessionsDir: string, ref: PrKeyRef): string =>
   join(sessionsDir, `${storageStem(ref)}.json`);
 
 /** `owner__repo__N.viewer.`: the prefix every viewer session cache file of the PR shares. */
-export const viewerSessionPrefix = (ref: PrKeyRef): string => `${storageStem(ref)}.viewer.`;
+const viewerSessionPrefix = (ref: PrKeyRef): string => `${storageStem(ref)}.viewer.`;
+
+/** A viewer file name's part after its prefix: a base64url id and `.json`. */
+const VIEWER_FILE_ID = /^[A-Za-z0-9_-]+\.json$/;
+
+/**
+ * Whether `name` is one of the PR's viewer session cache files, whoever it belongs to. The id
+ * must be base64url, so the files of a repo whose name continues the prefix
+ * (`<repo>__<n>.viewer.x__2.viewer.<id>.json`) are not this PR's.
+ */
+export const isViewerSessionFileOf = (ref: PrKeyRef, name: string): boolean => {
+  const prefix = viewerSessionPrefix(ref);
+  return name.startsWith(prefix) && VIEWER_FILE_ID.test(name.slice(prefix.length));
+};
 
 /**
  * `<sessions>/owner__repo__N.viewer.<id>.json`, where `<id>` is the userId as base64url
