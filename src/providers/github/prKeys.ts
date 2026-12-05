@@ -20,14 +20,16 @@ export interface PrKeyRef {
   number: number;
 }
 
-/** Refuses a ref no key may be built from: an unsafe owner or repo segment, or a bad number. */
+/** Whether a key may be built from `ref`: safe owner and repo segments and a whole number. */
+export const isPrKeyRef = (ref: PrKeyRef): boolean =>
+  isValidRepoSegment(ref.owner) &&
+  isValidRepoSegment(ref.repo) &&
+  Number.isSafeInteger(ref.number) &&
+  ref.number >= 0;
+
+/** Refuses a ref no key may be built from. */
 const checked = (ref: PrKeyRef): PrKeyRef => {
-  if (
-    !isValidRepoSegment(ref.owner) ||
-    !isValidRepoSegment(ref.repo) ||
-    !Number.isSafeInteger(ref.number) ||
-    ref.number < 0
-  ) {
+  if (!isPrKeyRef(ref)) {
     throw new Error(`not a pull request ref: ${ref.owner}/${ref.repo} ${ref.number}`);
   }
   return ref;
@@ -56,11 +58,7 @@ export const refFromLegacyKey = (key: string): PrKeyRef | null => {
   const match = LEGACY_KEY.exec(key);
   if (!match) return null;
   const ref = { owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
-  try {
-    return checked(ref);
-  } catch {
-    return null;
-  }
+  return isPrKeyRef(ref) ? ref : null;
 };
 
 /** `owner__repo__number`, lowercased: the stem of every per-PR state and cache file. */
@@ -87,9 +85,5 @@ export const refFromStem = (stem: string): PrKeyRef | null => {
   const match = STEM.exec(stem);
   if (!match) return null;
   const ref = { owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
-  try {
-    return checked(ref);
-  } catch {
-    return null;
-  }
+  return isPrKeyRef(ref) ? ref : null;
 };
