@@ -1,6 +1,13 @@
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
-import { legacyKey, legacyKeyAsGivenOfSlug, legacyKeyOfSlug } from "./providers/github/prKeys.ts";
+import {
+  legacyKey,
+  legacyKeyAsGivenOfSlug,
+  legacyKeyOfSlug,
+  refFromLocator,
+} from "./providers/github/prKeys.ts";
+import { normalizeHost } from "./account/hostProfile.ts";
+import { userIdOfNamed } from "./providers/github/identityKeys.ts";
 import { isDeepStrictEqual } from "node:util";
 import { ledgerKey, NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
@@ -435,6 +442,7 @@ import {
   isIdentityTone,
   isThemePref,
   parsePrApiPath,
+  parseLocatorApiPath,
   type IdentityTone,
   type ThemePref,
 } from "@purr/api-types";
@@ -2435,13 +2443,43 @@ export interface PrPathMatch {
   tail: string;
 }
 
-export const parsePrPath = (pathname: string): PrPathMatch | null => {
+/** A PR route this server will not serve, and why: a locator that is invalid or names another host. */
+export interface PrPathRefusal {
+  refused: { status: number; code: "invalid-locator" | "unserved-host"; error: string };
+}
+
+/**
+ * The PR a PR-scoped route names, and its tail, on the server serving `host`: the one resolution
+ * step both route forms go through, `/api/pr/:owner/:repo/:number/…` and
+ * `/api/pr/<locator>/…` (one encoded segment). A locator that is not valid, or names another
+ * host, is a refusal: nothing is read from, or sent to, the host it names. Null for any other
+ * path.
+ */
+export const parsePrPath = (pathname: string, host: string): PrPathMatch | PrPathRefusal | null => {
   const parsed = parsePrApiPath(pathname);
-  // `..` and leading-`-` segments must never reach path joins or gh argv, and
-  // case-variant URLs must hit the same session and state file: the one
-  // canonical form, shared with the web client's request scoping.
-  const ref = parsed && canonicalPrRef(parsed.ref);
-  return parsed && ref ? { ref, tail: parsed.tail } : null;
+  if (parsed) {
+    // `..` and leading-`-` segments must never reach path joins or gh argv, and
+    // case-variant URLs must hit the same session and state file: the one
+    // canonical form, shared with the web client's request scoping.
+    const ref = canonicalPrRef(parsed.ref);
+    return ref ? { ref, tail: parsed.tail } : null;
+  }
+  const named = parseLocatorApiPath(pathname);
+  if (!named) return null;
+  const located = refFromLocator(named.locator);
+  if (!located) {
+    return { refused: { status: 400, code: "invalid-locator", error: "invalid PR locator" } };
+  }
+  if (located.host !== normalizeHost(host)) {
+    return {
+      refused: {
+        status: 404,
+        code: "unserved-host",
+        error: `this purr serves ${normalizeHost(host)}, not ${located.host}`,
+      },
+    };
+  }
+  return { ref: located.ref, tail: named.tail };
 };
 
 export interface StartServerOptions {
@@ -3762,11 +3800,27 @@ const revisionOf = (req: IncomingMessage): string | undefined => {
   return revision || undefined;
 };
 
-/** The identity a PR request names (`X-Purr-Identity`: the tab's), if any. */
-const namedIdentityOf = (req: IncomingMessage): SessionIdentity | undefined => {
+/**
+ * The identity a PR request names (`X-Purr-Identity`: the tab's), if any: a bare user id, or an
+ * identity key for `host` (`github:<host>:<encoded userId>`), read by `userIdOfNamed`, which
+ * asks for the stored user ids only for a value that starts like a key. The whole value must be header-safe (`isHeaderSafeId`: at most 256
+ * characters); one that is not, or an identity key that is invalid or names another host, is
+ * refused.
+ */
+const namedIdentityOf = (
+  req: IncomingMessage,
+  host: string,
+  stored: () => readonly { userId: string }[],
+): SessionIdentity | undefined => {
   const header = req.headers["x-purr-identity"];
-  const userId = (Array.isArray(header) ? header[0] : header)?.trim();
-  return userId ? { userId } : undefined;
+  const value = (Array.isArray(header) ? header[0] : header)?.trim();
+  if (!value) return undefined;
+  if (!isHeaderSafeId(value)) {
+    throw new BadRequest("X-Purr-Identity: not a header-safe id of at most 256 characters");
+  }
+  const named = userIdOfNamed(value, host, (id) => stored().some((i) => i.userId === id));
+  if ("refused" in named) throw new BadRequest(`X-Purr-Identity: ${named.refused}`);
+  return { userId: named.userId };
 };
 
 /**
@@ -10332,7 +10386,12 @@ export const startServer = async ({
     req.on("close", () => {
       if (!res.writableEnded) abandoned.abort();
     });
-    const scoped = parsePrPath(url.pathname);
+    const prPath = parsePrPath(url.pathname, account.host().host);
+    if (prPath && "refused" in prPath) {
+      const { status, code, error } = prPath.refused;
+      return sendJson(res, status, { error, code });
+    }
+    const scoped = prPath;
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
     // The identity a PR route is served as, resolved once, and recorded as serving the PR.
     // A resolution that fails leaves none: the route answers its error, stamped as the default.
@@ -10350,7 +10409,7 @@ export const startServer = async ({
         // A request naming another identity than its PR's binding is refused here, before
         // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
         // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
-        const named = namedIdentityOf(req);
+        const named = namedIdentityOf(req, account.host().host, () => account.identities());
         const isGetActing = req.method === "GET" && scoped.tail === "acting";
         const isWrite = req.method !== "GET" && req.method !== "HEAD";
         const via = isGetActing && !named ? routeViaOf(url) : undefined;
@@ -10547,7 +10606,7 @@ export const startServer = async ({
         // building new contexts or triggering credential reads.
         const prParam = url.searchParams.get("pr");
         const prRef = prParam ? parsePrRef(prParam.trim(), { origin: account.host().web }) : null;
-        const namedIdentity = namedIdentityOf(req);
+        const namedIdentity = namedIdentityOf(req, account.host().host, () => account.identities());
         const proxyCtx =
           (prRef ? bindings.heldBy(prRef) : null) ??
           (namedIdentity ? identities.liveFor(namedIdentity) : null);
@@ -11286,7 +11345,7 @@ export const startServer = async ({
           const answer = await bindings.rebind(
             scoped.ref,
             { userId },
-            namedIdentityOf(req),
+            namedIdentityOf(req, account.host().host, () => account.identities()),
             remember,
           );
           remembered = answer.remember;

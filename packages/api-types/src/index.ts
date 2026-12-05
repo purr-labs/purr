@@ -1862,6 +1862,12 @@ export interface PrRefPayload {
   owner: string;
   repo: string;
   number: number;
+  /**
+   * The PR's opaque name, `provider:host:…` (`locatorApiPath` routes by it): compare it with
+   * `===`, never parse or build it. Set on every ref the server sends; a ref the client builds
+   * itself has none.
+   */
+  locator?: string;
 }
 
 /** The path prefix every PR-scoped API route lives under: `/api/pr/:owner/:repo/:number`. */
@@ -1880,6 +1886,36 @@ export const parsePrApiPath = (path: string): { ref: PrRefPayload; tail: string 
   const match = PR_API_PATH.exec(path);
   if (!match?.[1] || !match[2] || !match[3] || !match[4]) return null;
   return { ref: { owner: match[1], repo: match[2], number: Number(match[3]) }, tail: match[4] };
+};
+
+/**
+ * The path prefix of a PR's routes named by its locator (`PrRefPayload.locator`):
+ * `/api/pr/<locator>`, the locator encoded as one segment. It reaches the same routes as
+ * `prApiPath`.
+ */
+export const locatorApiPath = (locator: string): string => `/api/pr/${encodeURIComponent(locator)}`;
+
+// A locator always holds `:` (`provider:…`) and an owner segment never does, so the two route
+// forms never read each other's paths.
+const LOCATOR_API_PATH = /^\/api\/pr\/([^/]+)\/(.+)$/;
+
+/**
+ * A locator-named route's locator, decoded but not validated, and the tail after its prefix; null
+ * for any other path (an owner-named route, or a segment that names no provider). Takes a
+ * pathname (no query). A segment that holds a `:`, plain or encoded, but does not decode is
+ * returned undecoded, so the server refuses it as a locator rather than as an unknown route. What
+ * the locator names is the server's to decide.
+ */
+export const parseLocatorApiPath = (path: string): { locator: string; tail: string } | null => {
+  const match = LOCATOR_API_PATH.exec(path);
+  if (!match?.[1] || !match[2]) return null;
+  let locator: string;
+  try {
+    locator = decodeURIComponent(match[1]);
+  } catch {
+    locator = match[1];
+  }
+  return /:|%3a/i.test(locator) ? { locator, tail: match[2] } : null;
 };
 
 /**
