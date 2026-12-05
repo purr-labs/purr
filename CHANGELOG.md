@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/purr-labs/purr/compare/v0.5.0...v0.6.0) (2026-12-05)
+
+
+### Bug Fixes
+
+* **web:** diff thread card padding and segmented label overflow ([#23](https://github.com/purr-labs/purr/issues/23)) ([b0de712](https://github.com/purr-labs/purr/commit/b0de7129c2c05292ab7ef9ecd7d04feec5e7b2b9))
+* **web:** open "Jump to diff" in the view where GitHub numbers the thread's line ([#25](https://github.com/purr-labs/purr/issues/25)) ([75c80b7](https://github.com/purr-labs/purr/commit/75c80b7ec15766e3ed901294f349b424713d4d28))
+
 ## [0.5.0](https://github.com/purr-labs/purr/compare/v0.4.0...v0.5.0) (2026-12-03)
 
 
