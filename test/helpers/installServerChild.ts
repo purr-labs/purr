@@ -8,14 +8,16 @@
 // `scripts/recordInstallFixture.ts`, which copies this file into a `git worktree`
 // of a pinned older commit and runs it there to record what that build wrote.
 // So it may only use what every pinned commit has: `identityContexts.ts` is
-// loaded when present, and `createAccount` ignores options an older build does
-// not know.
+// loaded when present, `createAccount` ignores options an older build does not
+// know, and the account's stores come from production's own selection
+// (`accountStores`) where the build has it, so the journey reads an install where
+// this build's `purr` would, and from a copy of the older wiring otherwise.
 //
 // Configured by PURR_CHILD_CONFIG (see `ChildConfig`). Prints `PORT=<n>` once
 // listening. Driven over stdin, one JSON command per line, each answered by
 // `ACK <id> <json>` on stdout:
 //   {id, op: "respondAlways" | "respondWhen", match, payload, as?}  a fake GitHub rule
-//   {id, op: "respondByPr", match, byNumber, as?}                    a rule answering per PR number
+//   {id, op: "respondByVariable", match, variable, byValue, as?}     a rule answering per GraphQL variable
 //   {id, op: "gh", accounts, active}                                 gh's tokens change
 //   {id, op: "viewer", token, viewer}                                GitHub learns a token
 //   {id, op: "requests"}                                             every request so far
@@ -32,7 +34,7 @@ import { createSecretStore } from "../../src/account/secrets.ts";
 import { fileSettingsStore } from "../../src/account/settings.ts";
 import { createDisposerScope, type DisposerScope } from "../../src/cache.ts";
 import { createConnectivity } from "../../src/connectivity.ts";
-import { createGitHub, type GitHub } from "../../src/github.ts";
+import { type AccountStores, createGitHub, type GitHub } from "../../src/github.ts";
 import { storageRoot, userStateDir } from "../../src/hostStorage.ts";
 import type { IdentityContexts } from "../../src/identityContexts.ts";
 import { launchWeb } from "../../src/launch.ts";
@@ -50,7 +52,13 @@ export interface ChildConfig {
 
 export type ChildCommand =
   | { op: "respondAlways" | "respondWhen"; match: string; payload: FakeAnswer; as?: string }
-  | { op: "respondByPr"; match: string; byNumber: Record<string, FakeAnswer>; as?: string }
+  | {
+      op: "respondByVariable";
+      match: string;
+      variable: string;
+      byValue: Record<string, FakeAnswer>;
+      as?: string;
+    }
   | { op: "gh"; accounts: Record<string, string>; active: string | null }
   | { op: "viewer"; token: string; viewer: Viewer }
   | { op: "requests" }
@@ -77,16 +85,30 @@ const viewers = new Map(Object.entries(config.viewers));
 const engine = createFakeGitHubEngine();
 const connectivity = createConnectivity();
 const host = config.host;
-const stateRoot = storageRoot("state", host);
-const fingerprintsPath = join(stateRoot, "fingerprints.json");
-const fingerprints = fileFingerprintStore(fingerprintsPath);
-const settings = fileSettingsStore(join(stateRoot, "settings.json"));
-const secrets = createSecretStore({
-  secrets: null,
-  fallbackPath: join(stateRoot, "credentials.json"),
-  keychainLockPath: join(userStateDir(), "credentials.lock"),
-  isServiceUnavailable: () => true,
-});
+
+/** The stores an older build wired by hand, before `accountStores` named them. */
+const pinnedBuildStores = (): AccountStores => {
+  const stateRoot = storageRoot("state", host);
+  const fingerprintsPath = join(stateRoot, "fingerprints.json");
+  return {
+    fingerprints: fileFingerprintStore(fingerprintsPath),
+    settings: fileSettingsStore(join(stateRoot, "settings.json")),
+    secrets: createSecretStore({
+      secrets: null,
+      fallbackPath: join(stateRoot, "credentials.json"),
+      keychainLockPath: join(userStateDir(), "credentials.lock"),
+      isServiceUnavailable: () => true,
+    }),
+    hasPriorState: () => existsSync(fingerprintsPath),
+  };
+};
+
+// Credentials go to the credentials file, never the OS keychain (`keychain: null`).
+const githubModule: Partial<typeof import("../../src/github.ts")> =
+  await import("../../src/github.ts");
+const { fingerprints, settings, secrets, hasPriorState } = githubModule.accountStores
+  ? githubModule.accountStores(host, { keychain: null })
+  : pinnedBuildStores();
 
 const tokenOf = (lease: Lease): string | null =>
   lease.profile.rest === null ? null : lease.authorize(lease.profile.rest);
@@ -115,7 +137,7 @@ const buildIdentity = (
     fingerprints,
     settings,
     secrets,
-    hasPriorState: () => existsSync(fingerprintsPath),
+    hasPriorState,
     now: Date.now,
     serve,
   });
@@ -159,9 +181,9 @@ process.stdout.write(`PORT=${address.port}\n`);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
-/** A GraphQL request's `variables.number` (a PR read's), or null. */
-const prNumberOf = (body: unknown): unknown =>
-  isRecord(body) && isRecord(body.variables) ? (body.variables.number ?? null) : null;
+/** A GraphQL request's `variables[name]`, or null. */
+const variableOf = (body: unknown, name: string): unknown =>
+  isRecord(body) && isRecord(body.variables) ? (body.variables[name] ?? null) : null;
 
 const answer = (id: unknown, value: unknown = null): void => {
   process.stdout.write(`ACK ${String(id)} ${JSON.stringify(value)}\n`);
@@ -175,13 +197,14 @@ const run = async (command: ChildCommand): Promise<unknown> => {
       engine[command.op](command.match, command.payload, opts);
       return null;
     }
-    case "respondByPr": {
-      // Step 1 and later: an answer computed per request (the PR number in its variables).
-      const { byNumber } = command;
+    case "respondByVariable": {
+      // Step 1 and later: an answer computed per request (a variable of its query).
+      const { byValue, variable } = command;
       const opts = command.as === undefined ? undefined : { as: command.as };
       engine.respondAlways(
         command.match,
-        (request) => byNumber[String(prNumberOf(request.body))] ?? { status: 404, body: "{}" },
+        (request) =>
+          byValue[String(variableOf(request.body, variable))] ?? { status: 404, body: "{}" },
         opts,
       );
       return null;
