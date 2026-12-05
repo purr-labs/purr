@@ -1,0 +1,27 @@
+{
+  "mode": {
+    "source": "gh"
+  },
+  "activeUserId": "U_octocat",
+  "identities": [
+    {
+      "userId": "U_octocat",
+      "login": "octocat",
+      "ghAccount": "octocat",
+      "source": "gh",
+      "confirmed": true,
+      "addedAt": "2026-12-05T12:59:59.167Z",
+      "color": "purple",
+      "credentialAt": "2026-12-05T12:59:59.165Z-1a65e206-bcf4-4132-b124-200d87f1eb46"
+    },
+    {
+      "userId": "U_hubot",
+      "login": "hubot",
+      "source": "token",
+      "confirmed": true,
+      "addedAt": "2026-12-05T12:59:59.177Z",
+      "color": "teal",
+      "credentialAt": "2026-12-05T12:59:59.177Z-48d5d09d-313d-48d6-8a6e-ca11df0f4e96"
+    }
+  ]
+}
