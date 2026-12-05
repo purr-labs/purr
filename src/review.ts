@@ -256,14 +256,22 @@ export interface ReviewDeps {
    * without it, the sync waits for the next refresh.
    */
   currentHeadOid?: () => Promise<string>;
+  /**
+   * What the PR's provider supports: its host's column. Omitted (the CLI, tests without a
+   * server), it reads as GitHub's column, the only provider so far.
+   */
+  capabilities?: ProviderCapabilities;
 }
 import { syncChanges, viewedImports, type RemoteViewed, type Verdicts } from "./viewedPolicy.ts";
 import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
 import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import { prRelativeResolutionsOf } from "./prRelative.ts";
+import { PROVIDER_COLUMNS } from "./providers/capabilities.ts";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
 import type {
+  ProviderCapabilities,
+  ProviderCapability,
   ChecksRollupPayload,
   CommitChecksPayload,
   DiffShapeFile,
@@ -289,6 +297,14 @@ import type {
   SyncViewedResult,
   WhitespaceMode,
 } from "@purr/api-types";
+
+/** Whether `capability` is on for `session`: the given deps' column, else the session's own. */
+const hasCapability = (
+  session: Session,
+  deps: ReviewDeps | undefined,
+  capability: ProviderCapability,
+): boolean =>
+  (deps?.capabilities ?? session.deps?.capabilities ?? PROVIDER_COLUMNS.github)[capability];
 
 /** An open review, bundling the PR, its diff range, and persisted progress. */
 export interface Session {
@@ -3070,6 +3086,8 @@ export const syncViewed = async (
     stillCurrent?: () => boolean;
   },
 ): Promise<SyncViewedResult> => {
+  // A provider without reviewed-file marks compares and sends nothing.
+  if (!hasCapability(session, deps, "reviewedFiles")) return { pushed: 0, total: 0, skipped: true };
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
   const gh = effectiveDeps?.github;
@@ -3173,6 +3191,9 @@ export const importViewedStates = async (
   deps?: ReviewDeps,
   stillCurrent?: () => boolean,
 ): Promise<void> => {
+  // A provider without reviewed-file marks imports nothing, and an owed record is neither read nor
+  // settled: it stays on disk as it is.
+  if (!hasCapability(session, deps, "reviewedFiles")) return;
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
   const vs = deps?.viewedSync ?? sDeps?.viewedSync ?? viewedSync;

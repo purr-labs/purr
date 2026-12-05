@@ -431,8 +431,14 @@ import type {
   PrActingBody,
   PrForgetRememberedBody,
   ProviderCapabilities,
+  ProviderCapability,
 } from "@purr/api-types";
-import { providerCapabilities, type CapabilitySource } from "./providers/capabilities.ts";
+import {
+  providerCapabilities,
+  requireCapability,
+  UnsupportedCapabilityError,
+  type CapabilitySource,
+} from "./providers/capabilities.ts";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
   createInsightService,
@@ -2784,6 +2790,15 @@ const MUTATION_ROUTES = new Set([
   "DELETE review/assignees",
 ]);
 
+/**
+ * The PR routes that exist only where the PR's provider offers a capability: for a PR whose
+ * provider does not, each answers 404 `unsupported` before it reads a body's meaning, resolves
+ * the PR's identity, opens a session or makes any provider request.
+ */
+const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
+  "GET sync-status": "reviewedFiles",
+};
+
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: local-only mutation routes
 const LOCAL_MUTATION_ROUTES = new Set(["POST outbox/discard"]);
@@ -4756,6 +4771,7 @@ export const startServer = async ({
       youLogins,
       canMigrateLocalDrafts: (ref) => bindings.confirmedForWrites(ref),
       currentHeadOid: (ref) => poller.currentHeadOid(ref),
+      capabilities: hostCapabilities,
     };
   };
   const mergesInFlight = dispatch.mergesInFlight;
@@ -6637,7 +6653,7 @@ export const startServer = async ({
     changes: ViewedChange[],
     skipIfAlreadyPushed?: boolean,
   ): void => {
-    if (changes.length === 0) return;
+    if (changes.length === 0 || !hostCapabilities().reviewedFiles) return;
     servedAs(session)
       .dispatch.viewedSync.queueViewedChanges(refKey(ref), session.pr.id, changes, {
         // Admitted on the PR's ledger until pushed or owed on disk: the owed-sync record is
@@ -6862,7 +6878,8 @@ export const startServer = async ({
     const { dispatch: viewer } = perIdentity(ctx);
     viewer.viewerReviews.delete(refKey(ref));
     viewer.pendingDiscards.delete(refKey(ref));
-    viewer.viewedSync.forget(refKey(ref));
+    // A provider without reviewed-file marks has no pushes to drop; its owed record stays on disk.
+    if (hostCapabilities().reviewedFiles) viewer.viewedSync.forget(refKey(ref));
   };
 
   /**
@@ -8354,7 +8371,8 @@ export const startServer = async ({
           snapshotId: response.snapshotId,
           path: file?.path ?? path,
           reviewed: file?.reviewed ?? false,
-          headChanged: file?.headChanged ?? false,
+          // Reports a Viewed push to check on only where the provider has reviewed-file marks.
+          headChanged: hostCapabilities().reviewedFiles && (file?.headChanged ?? false),
           summary: response.summary,
           views: response.views,
           transactionId: response.transactionId,
@@ -8390,7 +8408,9 @@ export const startServer = async ({
         return {
           snapshotId: response.snapshotId,
           summary: response.summary,
-          syncPaths: response.files.filter((f) => f.headChanged).map((f) => f.path),
+          syncPaths: hostCapabilities().reviewedFiles
+            ? response.files.filter((f) => f.headChanged).map((f) => f.path)
+            : [],
           views: response.views,
           transactionId: response.transactionId,
           blocked: response.blocked,
@@ -10743,6 +10763,10 @@ export const startServer = async ({
           throw error;
         }
       }
+      const neededCapability = scoped ? ROUTE_CAPABILITIES[routeKey] : undefined;
+      if (scoped && neededCapability) {
+        requireCapability(hostCapabilities(), neededCapability);
+      }
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) {
         const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
@@ -11906,6 +11930,9 @@ export const startServer = async ({
           return repoMissingResponse(scoped?.ref, ownerRepo);
         }
         return;
+      }
+      if (error instanceof UnsupportedCapabilityError) {
+        return sendJson(res, 404, { error: error.message, code: error.code });
       }
       if (error instanceof NotFound || error instanceof MoveNotFoundError) {
         return sendJson(res, 404, { error: message });

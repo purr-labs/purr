@@ -1,0 +1,208 @@
+// One table row per provider capability: with the capability off, the server is a no-op for
+// it (its routes answer 404 `unsupported`), it sends no provider request for it, and it runs
+// no background work for it. Each row runs the same scenario with the capability on as its
+// control, so a row whose gate is removed fails. The client half (the UI is absent) is in
+// `web/src/capabilities.test.tsx`.
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ProviderCapability, SessionPayload } from "@purr/api-types";
+import {
+  PROVIDER_COLUMNS,
+  providerCapabilities,
+  type CapabilitySource,
+} from "../src/providers/capabilities.ts";
+import * as review from "../src/review.ts";
+import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
+import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
+
+/** A column like GitHub's with `off` declared false, for every host. */
+const without =
+  (off: ProviderCapability): CapabilitySource =>
+  () => ({ ...PROVIDER_COLUMNS.github, [off]: false });
+
+const withDebounce = (t: TestContext, ms: number): void => {
+  const prior = process.env.PURR_VIEWED_DEBOUNCE_MS;
+  process.env.PURR_VIEWED_DEBOUNCE_MS = String(ms);
+  t.after(() => {
+    if (prior === undefined) delete process.env.PURR_VIEWED_DEBOUNCE_MS;
+    else process.env.PURR_VIEWED_DEBOUNCE_MS = prior;
+  });
+};
+
+const settle = (ms = 100): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const json = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** What one run of a row's scenario observed. */
+interface Observed {
+  /** The provider requests the capability would make. */
+  requests: string[];
+  /** Route answers, as `status code`. */
+  answers: string[];
+  /** Anything else the row checks (files written, fields reported). */
+  facts: Record<string, unknown>;
+}
+
+interface Row {
+  capability: ProviderCapability;
+  /** What the scenario observes with the capability off. */
+  off: Observed;
+  /** Runs the scenario against a server reading `capabilities`. */
+  run: (t: TestContext, capabilities: CapabilitySource) => Promise<Observed>;
+}
+
+const matching = (requests: FakeRecordedRequest[], needles: readonly string[]): string[] =>
+  requests
+    .map((request) => queryOf(request))
+    .filter((query) => needles.some((needle) => query.includes(needle)))
+    .map((query) => needles.find((needle) => query.includes(needle))!);
+
+/** A route's JSON answer as a record (an empty one when it is not an object). */
+const fieldsOf = async (res: Response): Promise<Record<string, unknown>> => {
+  try {
+    const value: unknown = JSON.parse(await res.clone().text());
+    return typeof value === "object" && value !== null ? { ...value } : {};
+  } catch {
+    return {};
+  }
+};
+
+const answerOf = async (res: Response): Promise<string> => {
+  const text = await res.text();
+  let code = "";
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null && "code" in parsed) {
+      code = String(parsed.code);
+    }
+  } catch {
+    // not JSON
+  }
+  return `${res.status}${code ? ` ${code}` : ""}`;
+};
+
+const VIEWED_RECORD = "octo__smoke__1.viewed.json";
+const OWED = { version: 2, owner: "U_octocat", paths: ["other.ts"] };
+const VIEWED_REQUESTS = ["viewerViewedState", "MarkFileAsViewedInput", "UnmarkFileAsViewedInput"];
+
+const ROWS: Row[] = [
+  {
+    capability: "reviewedFiles",
+    off: {
+      requests: [],
+      answers: ["200", "200", "200", "404 unsupported", "200"],
+      facts: {
+        capability: false,
+        headChanged: [false, false],
+        syncPaths: [],
+        explicitSkipped: true,
+        record: OWED,
+      },
+    },
+    run: async (t, capabilities) => {
+      withDebounce(t, 0);
+      // Two identities, so a switch can show the owed record is kept.
+      const s = await startWith(t, "purr-cap-viewed-", { others: [hubot] }, { capabilities });
+      const asOctocat = { "x-purr-identity": "U_octocat" };
+      // GitHub shows file.txt Viewed (an import would check it) and accepts every push.
+      s.gh.respondAlways(
+        "viewerViewedState",
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                files: {
+                  nodes: [{ path: "file.txt", viewerViewedState: "VIEWED" }],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        }),
+      );
+      s.gh.respondAlways("MarkFileAsViewedInput!", "{}");
+      s.gh.respondAlways("UnmarkFileAsViewedInput!", "{}");
+      // A sync owed from an earlier run, for a path purr will not touch.
+      const record = join(process.env.PURR_STATE_DIR ?? "", VIEWED_RECORD);
+      writeFileSync(record, JSON.stringify(OWED));
+
+      const opened = await fetch(`${s.pr}/session`, { headers: asOctocat });
+      assert.equal(opened.status, 200);
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON
+      const session = (await opened.json()) as SessionPayload;
+      const answers: string[] = [];
+      const headChanged: unknown[] = [];
+      for (const reviewed of [false, true]) {
+        const res = await fetch(`${s.pr}/reviewed`, {
+          ...json({
+            path: "file.txt",
+            commit: "head",
+            reviewed,
+            expectedHead: s.head.oid,
+            mode: "shown",
+          }),
+          headers: { ...asOctocat, "content-type": "application/json" },
+        });
+        headChanged.push((await fieldsOf(res)).headChanged);
+        answers.push(await answerOf(res));
+      }
+      const bulk = await fetch(`${s.pr}/reviewed/bulk`, {
+        ...json({
+          paths: ["file.txt"],
+          commit: "head",
+          reviewed: false,
+          expectedHead: s.head.oid,
+          mode: "shown",
+        }),
+        headers: { ...asOctocat, "content-type": "application/json" },
+      });
+      const { syncPaths } = await fieldsOf(bulk);
+      answers.push(await answerOf(bulk));
+      answers.push(await answerOf(await fetch(`${s.pr}/sync-status`, { headers: asOctocat })));
+      // An explicit sync (`purr sync`) with the session's own deps.
+      const served = s.sessions.peek(s.ref);
+      assert.ok(served, "the session is open");
+      const explicit = await review.syncViewed(served);
+      // The tab switches to hubot: the PR leaves octocat, whose owed record a provider with
+      // Viewed flags clears; one without keeps it.
+      const switched = await fetch(`${s.pr}/acting`, {
+        method: "PUT",
+        headers: { ...asOctocat, "content-type": "application/json" },
+        body: JSON.stringify({ userId: hubot.userId }),
+      });
+      answers.push(await answerOf(switched));
+      await settle();
+      await s.gh.idle();
+      return {
+        requests: [...new Set(matching(s.gh.requests(), VIEWED_REQUESTS))],
+        answers,
+        facts: {
+          capability: session.capabilities.reviewedFiles,
+          headChanged,
+          syncPaths,
+          explicitSkipped: explicit.skipped === true,
+          record: existsSync(record) ? JSON.parse(readFileSync(record, "utf8")) : null,
+        },
+      };
+    },
+  },
+];
+
+for (const row of ROWS) {
+  void test(`${row.capability} off: no surface on the server, no provider request, no background work`, async (t) => {
+    assert.deepEqual(await row.run(t, without(row.capability)), row.off);
+  });
+
+  void test(`${row.capability} on (GitHub): the same scenario reaches the provider`, async (t) => {
+    const on = await row.run(t, providerCapabilities);
+    assert.notDeepEqual(on.requests, [], "the scenario exercises the capability");
+    assert.notDeepEqual(on.answers, row.off.answers);
+  });
+}

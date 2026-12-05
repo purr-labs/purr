@@ -103,6 +103,7 @@ import { createReadCollector, recordReadIncomplete, withReadCollector } from "./
 import type {
   CommitView,
   HistoryPolicy,
+  ProviderCapabilities,
   RecentPr,
   ReviewPayload,
   WhitespaceMode,
@@ -560,6 +561,8 @@ export interface BoundDeps {
   stillBound?: (ref: PrRef) => boolean;
   /** GitHub's current head for `ref` (`review.ReviewDeps.currentHeadOid`). */
   currentHeadOid?: (ref: PrRef) => Promise<string>;
+  /** What `ref`'s provider supports (`review.ReviewDeps.capabilities`). */
+  capabilities?: (ref: PrRef) => ProviderCapabilities;
 }
 
 /**
@@ -616,6 +619,7 @@ export const createOpenFn =
         : {}),
       ...(bound?.stillBound ? { stillBound: () => bound.stillBound!(ref) } : {}),
       ...(bound?.currentHeadOid ? { currentHeadOid: () => bound.currentHeadOid!(ref) } : {}),
+      ...(bound?.capabilities ? { capabilities: bound.capabilities(ref) } : {}),
     };
     // No `Deepener` ⇒ no shallow path at all, whatever `storage.json` says:
     // a shallow clone nothing can ever deepen would be a downgrade, not a
@@ -925,10 +929,17 @@ export const createSessionManager = (
   const depsOf = (ref: PrRef, bound?: BoundDeps): review.ReviewDeps | undefined => {
     const fixed = typeof reviewDeps === "function" ? reviewDeps(ref) : reviewDeps;
     if (!bound) return fixed;
-    const { canMigrateLocalDrafts, stillBound: boundStill, currentHeadOid, ...rest } = bound;
+    const {
+      canMigrateLocalDrafts,
+      stillBound: boundStill,
+      currentHeadOid,
+      capabilities,
+      ...rest
+    } = bound;
     return {
       ...fixed,
       ...rest,
+      ...(capabilities ? { capabilities: capabilities(ref) } : {}),
       ...(canMigrateLocalDrafts ? { canMigrateLocalDrafts: () => canMigrateLocalDrafts(ref) } : {}),
       ...(boundStill ? { stillBound: () => boundStill(ref) } : {}),
       ...(currentHeadOid ? { currentHeadOid: () => currentHeadOid(ref) } : {}),
