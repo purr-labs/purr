@@ -1,0 +1,18 @@
+{
+  "mode": {
+    "source": "gh"
+  },
+  "identities": [
+    {
+      "userId": "U_ghe_octocat",
+      "login": "octocat",
+      "ghAccount": "octocat",
+      "source": "gh",
+      "confirmed": true,
+      "addedAt": "2026-12-05T12:59:59.562Z",
+      "credentialAt": "2026-12-05T12:59:59.559Z-35a3105e-54a8-4a51-b599-6b87f4be549d",
+      "color": "purple"
+    }
+  ],
+  "activeUserId": "U_ghe_octocat"
+}

@@ -1,0 +1,5 @@
+{
+  "commit": "cef5c55",
+  "by": "bun scripts/recordInstallFixture.ts F1",
+  "contents": "Step 1's main: two identities (octocat through gh, hubot with a token in the file keychain), PR 1 marked, PR 2's tab switched to hubot, PR 3 merged (a merge operation record), an unsaved review body, a tab group, identity snapshots, the browse identity filter, and two instances writing one ui-state.json: the desktop app's strip on github.com and a CLI strip on an Enterprise host."
+}

@@ -1,0 +1,23 @@
+{
+  "version": 3,
+  "cachedAt": "2026-12-05T12:59:59.446Z",
+  "principal": {
+    "host": "github.com",
+    "userId": "U_hubot"
+  },
+  "head": "b8ea3a1787d77031bee6af190d674d37ed0b0023",
+  "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+  "viewerLogin": "hubot",
+  "lastReview": null,
+  "you": ["hubot", "octocat"],
+  "review": {
+    "pending": null,
+    "facts": {},
+    "threadComments": [],
+    "threads": [],
+    "conversation": [],
+    "meta": {},
+    "keys": ["pending", "threads", "conversation", "timeline"]
+  },
+  "reviewId": "d96875c9-572f-40de-9a21-59135e0ed55e"
+}

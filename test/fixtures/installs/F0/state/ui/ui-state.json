@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "global": {
+    "theme": "dark",
+    "tabs": [
+      {
+        "owner": "octo",
+        "repo": "smoke",
+        "number": 1
+      },
+      {
+        "owner": "octo",
+        "repo": "smoke",
+        "number": 2
+      }
+    ],
+    "activeTab": "octo/smoke#1"
+  },
+  "prs": {
+    "octo/smoke#1": {
+      "scope": "head",
+      "path": "src/widget.ts",
+      "dir": null,
+      "drafts": {
+        "file|src/widget.ts": "Half-written thought about the widget"
+      }
+    }
+  },
+  "sessions": {},
+  "touched": {
+    "octo/smoke#1": 1796475768008
+  },
+  "sessionTouched": {}
+}

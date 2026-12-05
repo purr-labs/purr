@@ -1,0 +1,5 @@
+{
+  "commit": "e8f1963",
+  "by": "bun scripts/recordInstallFixture.ts F0",
+  "contents": "The last build before identities: legacy auto gh settings (no settings file, a fingerprint on record), a v2 session cache for PR 1, a mark and a note on PR 1, a queued outbox comment, a file draft, and a two-tab strip in the shared global bucket."
+}

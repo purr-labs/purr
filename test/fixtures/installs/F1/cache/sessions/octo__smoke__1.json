@@ -1,0 +1,61 @@
+{
+  "version": 3,
+  "cachedAt": "2026-12-05T12:59:59.318Z",
+  "snapshotId": "3e386b2b-cccc-4cdf-ab94-0a964504667a",
+  "repo": "octo/smoke",
+  "pr": {
+    "id": "PR_smoke1",
+    "number": 1,
+    "title": "Widen the widget",
+    "body": "",
+    "url": "https://github.com/octo/smoke/pull/1",
+    "author": {
+      "id": "U_author",
+      "is_bot": false,
+      "login": "author",
+      "name": "author"
+    },
+    "baseRefName": "main",
+    "baseTip": null,
+    "headRefName": "widen-widget",
+    "headRefOid": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+    "isDraft": false,
+    "state": "OPEN",
+    "additions": 3,
+    "deletions": 2,
+    "changedFiles": 1,
+    "commits": [
+      {
+        "oid": "64c1b1043e89c852be0b5f213ec519d75283f855"
+      },
+      {
+        "oid": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92"
+      }
+    ],
+    "totalCommits": 2,
+    "reviewDecision": null,
+    "statusCheckRollup": [],
+    "reviewRequests": [],
+    "latestReviews": [],
+    "assignees": [],
+    "updatedAt": "2026-09-01T00:09:00Z",
+    "mergedAt": null,
+    "mergedBy": null,
+    "mergeCommit": null,
+    "closedAt": null
+  },
+  "head": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+  "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+  "dir": "@@INSTALL_ROOT@@/clone",
+  "clone": {
+    "managed": false,
+    "history": "full"
+  },
+  "commitChecks": [],
+  "review": {
+    "threads": [],
+    "conversation": [],
+    "timeline": []
+  },
+  "reviewId": "1b276c7f-99d9-4fb0-97fe-31153aa6548f"
+}

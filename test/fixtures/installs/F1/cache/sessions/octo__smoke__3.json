@@ -1,0 +1,52 @@
+{
+  "version": 3,
+  "cachedAt": "2026-12-05T12:59:59.492Z",
+  "snapshotId": "265e2577-f70c-4226-be96-de272863924b",
+  "repo": "octo/smoke",
+  "pr": {
+    "id": "PR_smoke3",
+    "number": 3,
+    "title": "Add notes",
+    "body": "",
+    "url": "https://github.com/octo/smoke/pull/3",
+    "author": {
+      "id": "U_author",
+      "is_bot": false,
+      "login": "author",
+      "name": "author"
+    },
+    "baseRefName": "main",
+    "baseTip": null,
+    "headRefName": "add-notes",
+    "headRefOid": "7acbc4a8979338f7ab5a0170131dcef614e1c3d9",
+    "isDraft": false,
+    "state": "OPEN",
+    "additions": 1,
+    "deletions": 0,
+    "changedFiles": 1,
+    "commits": [
+      {
+        "oid": "7acbc4a8979338f7ab5a0170131dcef614e1c3d9"
+      }
+    ],
+    "totalCommits": 1,
+    "reviewDecision": null,
+    "statusCheckRollup": [],
+    "reviewRequests": [],
+    "latestReviews": [],
+    "assignees": [],
+    "updatedAt": "2026-09-01T00:09:00Z",
+    "mergedAt": null,
+    "mergedBy": null,
+    "mergeCommit": null,
+    "closedAt": null
+  },
+  "head": "7acbc4a8979338f7ab5a0170131dcef614e1c3d9",
+  "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+  "dir": "@@INSTALL_ROOT@@/clone",
+  "clone": {
+    "managed": false,
+    "history": "full"
+  },
+  "commitChecks": []
+}

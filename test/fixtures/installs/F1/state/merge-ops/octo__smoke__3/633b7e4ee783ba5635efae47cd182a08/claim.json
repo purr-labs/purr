@@ -1,0 +1,22 @@
+{
+  "pid": 1956103,
+  "startedAt": "2026-12-05T12:59:59.519Z",
+  "submitDeadline": "2026-12-05T13:02:29.519Z",
+  "clientToken": "record-f1",
+  "pin": "4028bb7c132032b46a57e1fad5e74f07399199a2489803fc71d6d9c7a2b2071a",
+  "target": "main",
+  "stacked": false,
+  "mergeSet": [
+    { "number": 3, "nodeId": "PR_smoke3", "headOid": "7acbc4a8979338f7ab5a0170131dcef614e1c3d9" }
+  ],
+  "requested": {
+    "action": "merge",
+    "method": "SQUASH",
+    "sha": "7acbc4a8979338f7ab5a0170131dcef614e1c3d9",
+    "bypass": false,
+    "commitTitle": "Add notes (#3)",
+    "commitMessage": "",
+    "deleteBranch": false
+  },
+  "startedBy": { "host": "github.com", "userId": "U_octocat" }
+}
