@@ -43,6 +43,12 @@ import type {
   PrStackSummary,
 } from "@purr/api-types";
 
+import { legacyKeyNamesFolded } from "./providers/github/prKeys.ts";
+
+/** A stack's key in its repository: the legacy key (names folded), numbered by the stack. */
+const stackKey = (row: BrowsePrRow, stackNumber: number): string =>
+  legacyKeyNamesFolded({ owner: row.owner, repo: row.repo, number: stackNumber });
+
 export const graphqlRollupToChecksOverall = (
   raw: string | null | undefined,
 ): ChecksOverallState => {
@@ -227,7 +233,7 @@ export const resolveBrowseStackReadiness = (
   for (const entry of entries) {
     const { row } = entry;
     if (row.stack && row.state === "OPEN" && row.headRefName.length > 0) {
-      const key = `${row.owner.toLowerCase()}/${row.repo.toLowerCase()}#${row.stack.number}:${row.headRefName}`;
+      const key = `${stackKey(row, row.stack.number)}:${row.headRefName}`;
       byStackHead.set(key, entry);
     }
   }
@@ -238,7 +244,7 @@ export const resolveBrowseStackReadiness = (
       return { ...row, readyToMerge: true };
     }
 
-    const repoStackPrefix = `${row.owner.toLowerCase()}/${row.repo.toLowerCase()}#${row.stack.number}:`;
+    const repoStackPrefix = `${stackKey(row, row.stack.number)}:`;
     let currentBase = row.baseRefName;
     let maxPosition = row.stack.position;
     for (let step = 0; step < row.stack.position; step++) {
