@@ -1,0 +1,234 @@
+// A purr server in its own process, wired the way `createGitHubContext` wires a
+// real install: settings, fingerprints and credentials (a file keychain) on disk
+// under PURR_STATE_DIR, the session cache and clones under PURR_CACHE_DIR, and the
+// UI state shared by every instance. Started by the production launcher. Only GitHub is fake: `fakeGitHubEngine`
+// answers every request, and `gh` is a table of tokens.
+//
+// Used two ways: by `test/upgradeJourney.test.ts` (this checkout), and by
+// `scripts/recordInstallFixture.ts`, which copies this file into a `git worktree`
+// of a pinned older commit and runs it there to record what that build wrote.
+// So it may only use what every pinned commit has: `identityContexts.ts` is
+// loaded when present, and `createAccount` ignores options an older build does
+// not know.
+//
+// Configured by PURR_CHILD_CONFIG (see `ChildConfig`). Prints `PORT=<n>` once
+// listening. Driven over stdin, one JSON command per line, each answered by
+// `ACK <id> <json>` on stdout:
+//   {id, op: "respondAlways" | "respondWhen", match, payload, as?}  a fake GitHub rule
+//   {id, op: "respondByPr", match, byNumber, as?}                    a rule answering per PR number
+//   {id, op: "gh", accounts, active}                                 gh's tokens change
+//   {id, op: "viewer", token, viewer}                                GitHub learns a token
+//   {id, op: "requests"}                                             every request so far
+//   {id, op: "exit"}                                                 closes and exits
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+import type { Account, AccountServe, Lease, Viewer } from "../../src/account/account.ts";
+import { createAccount } from "../../src/account/account.ts";
+import { fileFingerprintStore } from "../../src/account/fingerprints.ts";
+import { createSecretStore } from "../../src/account/secrets.ts";
+import { fileSettingsStore } from "../../src/account/settings.ts";
+import { createDisposerScope, type DisposerScope } from "../../src/cache.ts";
+import { createConnectivity } from "../../src/connectivity.ts";
+import { createGitHub, type GitHub } from "../../src/github.ts";
+import { storageRoot, userStateDir } from "../../src/hostStorage.ts";
+import type { IdentityContexts } from "../../src/identityContexts.ts";
+import { launchWeb } from "../../src/launch.ts";
+import { createFakeGitHubEngine, type FakeAnswer } from "./fakeGitHubEngine.ts";
+
+export interface ChildConfig {
+  host: string;
+  /** "desktop": the desktop app's instance (fixed instance key); otherwise PURR_INSTANCE_KEY. */
+  shell?: "desktop";
+  /** gh's accounts on this host, by login, and the active one. */
+  gh: { accounts: Record<string, string>; active: string | null };
+  /** Who each token belongs to, as GitHub's viewer check answers. */
+  viewers: Record<string, Viewer>;
+}
+
+export type ChildCommand =
+  | { op: "respondAlways" | "respondWhen"; match: string; payload: FakeAnswer; as?: string }
+  | { op: "respondByPr"; match: string; byNumber: Record<string, FakeAnswer>; as?: string }
+  | { op: "gh"; accounts: Record<string, string>; active: string | null }
+  | { op: "viewer"; token: string; viewer: Viewer }
+  | { op: "requests" }
+  | { op: "exit" };
+
+/** One recorded request, as `requests` reports it. */
+export interface ChildRequest {
+  method: string;
+  endpoint: string;
+  path: string;
+  login: string | null;
+  body: unknown;
+}
+
+const raw = process.env.PURR_CHILD_CONFIG;
+if (raw === undefined) throw new Error("PURR_CHILD_CONFIG is not set");
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- written by the parent from `ChildConfig`
+const config = JSON.parse(raw) as ChildConfig;
+
+const ghTokens = new Map(Object.entries(config.gh.accounts));
+let ghActive = config.gh.active;
+const viewers = new Map(Object.entries(config.viewers));
+
+const engine = createFakeGitHubEngine();
+const connectivity = createConnectivity();
+const host = config.host;
+const stateRoot = storageRoot("state", host);
+const fingerprintsPath = join(stateRoot, "fingerprints.json");
+const fingerprints = fileFingerprintStore(fingerprintsPath);
+const settings = fileSettingsStore(join(stateRoot, "settings.json"));
+const secrets = createSecretStore({
+  secrets: null,
+  fallbackPath: join(stateRoot, "credentials.json"),
+  keychainLockPath: join(userStateDir(), "credentials.lock"),
+  isServiceUnavailable: () => true,
+});
+
+const tokenOf = (lease: Lease): string | null =>
+  lease.profile.rest === null ? null : lease.authorize(lease.profile.rest);
+
+const buildIdentity = (
+  serve: AccountServe,
+  scope: DisposerScope,
+): { account: Account; github: GitHub; scope: DisposerScope } => {
+  const account = createAccount({
+    host,
+    readGhToken: async (_host: string, ghAccount?: string | null) => {
+      const name = ghAccount ?? ghActive;
+      return name === null ? null : (ghTokens.get(name) ?? null);
+    },
+    listGhAccounts: async () => ({
+      accounts: [...ghTokens.keys()].map((name) => ({ name, active: name === ghActive })),
+      supported: true,
+      installed: true,
+    }),
+    fetchViewer: async (lease) => {
+      const token = tokenOf(lease);
+      const viewer = token === null ? undefined : viewers.get(token);
+      if (!viewer) throw Object.assign(new Error("Bad credentials"), { status: 401 });
+      return viewer;
+    },
+    fingerprints,
+    settings,
+    secrets,
+    hasPriorState: () => existsSync(fingerprintsPath),
+    now: Date.now,
+    serve,
+  });
+  const github = createGitHub({
+    http: engine.httpTransport({ account }),
+    account,
+    connectivity,
+    scope,
+  });
+  return { account, github, scope };
+};
+
+const rootScope = createDisposerScope();
+const root = buildIdentity("active", rootScope);
+
+// Step 1 and later: one context per identity. An older build has neither the module
+// nor the option, and serves its one account.
+const contexts: typeof import("../../src/identityContexts.ts") | null =
+  await import("../../src/identityContexts.ts").catch(() => null);
+const identities: IdentityContexts | undefined = contexts?.createIdentityContexts({
+  default: root,
+  pinned: (userId) => buildIdentity({ userId }, createDisposerScope()),
+});
+
+// The production launcher: the storage janitor (and with it the session cache), the
+// deepener and the highlight service, as `purr` and the desktop app start them.
+const { server, stopBackground } = await launchWeb({
+  initial: null,
+  port: 0,
+  open: false,
+  github: root.github,
+  connectivity,
+  account: root.account,
+  ...(identities ? { identities } : {}),
+  ...(config.shell ? { shell: config.shell } : {}),
+});
+const address = server.address();
+if (address === null || typeof address === "string") throw new Error("no port");
+process.stdout.write(`PORT=${address.port}\n`);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/** A GraphQL request's `variables.number` (a PR read's), or null. */
+const prNumberOf = (body: unknown): unknown =>
+  isRecord(body) && isRecord(body.variables) ? (body.variables.number ?? null) : null;
+
+const answer = (id: unknown, value: unknown = null): void => {
+  process.stdout.write(`ACK ${String(id)} ${JSON.stringify(value)}\n`);
+};
+
+const run = async (command: ChildCommand): Promise<unknown> => {
+  switch (command.op) {
+    case "respondAlways":
+    case "respondWhen": {
+      const opts = command.as === undefined ? undefined : { as: command.as };
+      engine[command.op](command.match, command.payload, opts);
+      return null;
+    }
+    case "respondByPr": {
+      // Step 1 and later: an answer computed per request (the PR number in its variables).
+      const { byNumber } = command;
+      const opts = command.as === undefined ? undefined : { as: command.as };
+      engine.respondAlways(
+        command.match,
+        (request) => byNumber[String(prNumberOf(request.body))] ?? { status: 404, body: "{}" },
+        opts,
+      );
+      return null;
+    }
+    case "gh":
+      ghTokens.clear();
+      for (const [login, token] of Object.entries(command.accounts)) ghTokens.set(login, token);
+      ghActive = command.active;
+      return null;
+    case "viewer":
+      viewers.set(command.token, command.viewer);
+      return null;
+    case "requests":
+      return engine.requests().map((r): ChildRequest => ({
+        method: r.method,
+        endpoint: r.endpoint,
+        path: r.path,
+        login: r.login ?? null,
+        body: r.body ?? null,
+      }));
+    case "exit":
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      stopBackground();
+      rootScope.dispose();
+      engine.dispose();
+      return null;
+    default: {
+      const unknown: never = command;
+      throw new Error(`unknown command ${JSON.stringify(unknown)}`);
+    }
+  }
+};
+
+// One command at a time, in order: a rule registered before a request is in place for it.
+let chain = Promise.resolve();
+createInterface({ input: process.stdin }).on("line", (line) => {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- written by the parent from `ChildCommand`
+  const { id, ...command } = JSON.parse(line) as ChildCommand & { id: number };
+  chain = chain.then(async () => {
+    try {
+      answer(id, await run(command));
+    } catch (error) {
+      process.stdout.write(
+        `ERR ${String(id)} ${JSON.stringify(error instanceof Error ? error.message : String(error))}\n`,
+      );
+    }
+    if (command.op === "exit") process.exit(0);
+  });
+});
