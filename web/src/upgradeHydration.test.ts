@@ -18,6 +18,7 @@ const key = (number: number): string => `octo/smoke#${number}`;
 interface Migrated {
   uiState: unknown;
   acting: Record<string, { userId: string }>;
+  session: Record<string, unknown>;
 }
 
 /** Every request the client sent: its path and its `X-Purr-Identity`. */
@@ -46,6 +47,9 @@ const boot = async (migrated: Migrated) => {
           new Response(JSON.stringify({ ...answer, revision: `rev-${answer.userId}.1` })),
         );
       }
+      const session = /^\/api\/pr\/octo\/smoke\/(\d+)\/session(\?|$)/.exec(path);
+      const restored = session ? migrated.session[key(Number(session[1]))] : undefined;
+      if (restored) return Promise.resolve(new Response(JSON.stringify(restored)));
       return Promise.reject(new Error(`unexpected fetch: ${path}`));
     }),
   );
@@ -53,9 +57,16 @@ const boot = async (migrated: Migrated) => {
   await uiState.loadUiState();
   const store = await import("./store.ts");
   const acting = await import("./queries/acting.ts");
+  const { sessionQuery } = await import("./queries/session.ts");
   const { queryClient } = await import("./queryClient.ts");
-  return { uiState, store, acting, queryClient };
+  return { uiState, store, acting, sessionQuery, queryClient };
 };
+
+/** Each tab's identity snapshot, as the store holds it: title and time. */
+const snapshotsOf = (identities: Record<string, { title?: string; asOf?: string } | undefined>) =>
+  Object.fromEntries(
+    Object.entries(identities).map(([k, v]) => [k, { title: v?.title, asOf: v?.asOf }]),
+  );
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -64,7 +75,7 @@ afterEach(() => {
 
 describe("a window relaunched on an upgraded install", () => {
   it("restores F0's strip, adopted from the shared bucket, on its file and draft", async () => {
-    const { store, acting, queryClient } = await boot(f0);
+    const { store, acting, sessionQuery, queryClient } = await boot(f0);
     const state = store.useUi.getState();
     expect(state.tabs).toEqual([pr(1), pr(2)]);
     expect(state.pr).toEqual(pr(1));
@@ -79,18 +90,26 @@ describe("a window relaunched on an upgraded install", () => {
     const answer = await queryClient.fetchQuery(acting.actingQuery(pr(1)));
     expect(answer.userId).toBe("U_octocat");
     expect(sent.find((r) => r.path.endsWith("/1/acting"))?.identity).toBeNull();
+
+    // The active tab's session, as the server restored it from the cache.
+    const session = await queryClient.fetchQuery(sessionQuery(pr(1), answer.revision));
+    const restored = f0.session["octo/smoke#1"];
+    expect(session.snapshotId).toBe(restored.snapshotId);
+    expect(session.head).toBe(restored.head);
+    expect(session.lastReview?.reviewedOid).toBe(restored.lastReview.reviewedOid);
+    expect(session.viewerLogin).toBe("octocat");
   });
 
   it("restores F1's strip, groups, snapshots, drafts and tab identities", async () => {
-    const { store, uiState, acting, queryClient } = await boot(f1);
+    const { store, uiState, acting, sessionQuery, queryClient } = await boot(f1);
     const state = store.useUi.getState();
     expect(state.tabs).toEqual([pr(1), pr(2), pr(3)]);
     expect(state.pr).toEqual(pr(1));
-    expect(state.tabGroups.map((g) => [g.name, g.keys])).toEqual([
-      ["Widget work", [key(1), key(2)]],
+    expect(state.tabGroups.map((g) => [g.name, g.keys, g.excluded])).toEqual([
+      ["Widget work", [key(1), key(2)], [key(3)]],
     ]);
     expect(Object.keys(state.identities).toSorted()).toEqual([key(1), key(2), key(3)]);
-    expect(state.identities[key(2)]?.title).toBe("Say more in the README");
+    expect(snapshotsOf(state.identities)).toEqual(f1.uiState.session.tabIdentities);
     expect(state.tabActing).toEqual({
       [key(1)]: "U_octocat",
       [key(2)]: "U_hubot",
@@ -105,11 +124,21 @@ describe("a window relaunched on an upgraded install", () => {
     expect(onPr2.path).toBe("README.md");
     expect(onPr2.drafts).toEqual({
       "review-body|U_hubot": "Looks fine, but say why in the README too.",
+      "reply|PRRT_readme": "Agreed, I will say why.",
     });
+    expect(onPr2.draftMeta).toEqual({ "reply|PRRT_readme": { owner: "U_hubot" } });
 
     // The restored tab names its remembered identity before the server has bound it.
     const answer = await queryClient.fetchQuery(acting.actingQuery(pr(2)));
     expect(answer.userId).toBe("U_hubot");
     expect(sent.find((r) => r.path.endsWith("/2/acting"))?.identity).toBe("U_hubot");
+
+    // PR 1's session, as the server restored it from the cache.
+    const octocat = await queryClient.fetchQuery(acting.actingQuery(pr(1)));
+    const session = await queryClient.fetchQuery(sessionQuery(pr(1), octocat.revision));
+    const restored = f1.session["octo/smoke#1"];
+    expect(session.snapshotId).toBe(restored.snapshotId);
+    expect(session.head).toBe(restored.head);
+    expect(session.viewerLogin).toBe("octocat");
   });
 });

@@ -2,7 +2,7 @@
   "collapsed": [],
   "notes": [
     {
-      "id": "5abbe6a2-86d2-4a29-805b-7389b7261beb",
+      "id": "3c074da4-9668-40c4-bc7a-0d5c96aa9747",
       "blobSha": "3c2fe713e1cdc906d7692dbe747a3ffe0910f886",
       "line": 6,
       "side": "RIGHT",
@@ -12,7 +12,7 @@
   ],
   "marks": [
     {
-      "id": "310549e7-0b64-44e6-9a20-b72c4662df52",
+      "id": "7b3a3506-b132-4b41-ac6b-2a433ccf7585",
       "oldBlob": "d4ac3acb4718d5d28bc33121422da6139b252f2d",
       "newBlob": "3c2fe713e1cdc906d7692dbe747a3ffe0910f886",
       "oldRange": null,
@@ -21,13 +21,13 @@
       "path": "src/widget.ts",
       "context": "all",
       "identityAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
-      "nameId": "5a8b9a5d-4133-4294-b99b-fb915fbaef0b"
+      "nameId": "56cdeae4-0cc5-467c-9d31-ca39bb054d2d"
     }
   ],
   "acks": [],
   "names": [
     {
-      "id": "5a8b9a5d-4133-4294-b99b-fb915fbaef0b",
+      "id": "56cdeae4-0cc5-467c-9d31-ca39bb054d2d",
       "seen": "src/widget.ts",
       "path": "src/widget.ts",
       "identityAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
@@ -35,7 +35,7 @@
       "seenMode": "100644"
     }
   ],
-  "lastInteractionAt": "2026-12-05T13:02:48.000Z",
+  "lastInteractionAt": "2026-12-05T13:24:41.047Z",
   "epoch": 1,
   "repo": "octo/smoke",
   "pr": 1,

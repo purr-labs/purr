@@ -16,9 +16,12 @@ export const GHE_HOST = "ghe.faux-org.example";
 
 const UPDATED_AT = "2026-09-01T00:09:00Z";
 
-export type PrNumber = 1 | 2 | 3;
+export type PrNumber = 1 | 2 | 3 | 7;
 
 interface PrShape {
+  /** `owner/repo` on `host`. */
+  repo: string;
+  host: string;
   title: string;
   headRefName: string;
   file: string;
@@ -29,6 +32,8 @@ interface PrShape {
 
 const PRS: Record<PrNumber, PrShape> = {
   1: {
+    repo: "octo/smoke",
+    host: "github.com",
     title: "Widen the widget",
     headRefName: "widen-widget",
     file: "src/widget.ts",
@@ -37,6 +42,8 @@ const PRS: Record<PrNumber, PrShape> = {
     commits: (repo) => repo.pr1,
   },
   2: {
+    repo: "octo/smoke",
+    host: "github.com",
     title: "Say more in the README",
     headRefName: "readme-words",
     file: "README.md",
@@ -45,6 +52,8 @@ const PRS: Record<PrNumber, PrShape> = {
     commits: (repo) => [repo.pr2],
   },
   3: {
+    repo: "octo/smoke",
+    host: "github.com",
     title: "Add notes",
     headRefName: "add-notes",
     file: "NOTES.md",
@@ -52,9 +61,23 @@ const PRS: Record<PrNumber, PrShape> = {
     deletions: 0,
     commits: (repo) => [repo.pr3],
   },
+  // The F1 CLI instance's PR on the Enterprise host: PR 1's commits in another repo.
+  7: {
+    repo: "faux-org/widgets",
+    host: GHE_HOST,
+    title: "Tune the widget",
+    headRefName: "tune-widget",
+    file: "src/widget.ts",
+    additions: 3,
+    deletions: 2,
+    commits: (repo) => repo.pr1,
+  },
 };
 
-const NUMBERS: readonly PrNumber[] = [1, 2, 3];
+const NUMBERS: readonly PrNumber[] = [1, 2, 3, 7];
+
+/** The seeded pending review's body: only the recording's GitHub answers it. */
+export const pendingBody = (login: string): string => `${login}'s pending summary on PR 1`;
 
 export const prHead = (repo: InstallRepo, number: PrNumber): string =>
   PRS[number].commits(repo).at(-1)!;
@@ -67,7 +90,7 @@ export const prRead = (repo: InstallRepo, number: PrNumber): string => {
     number,
     title: pr.title,
     body: "",
-    url: `https://github.com/octo/smoke/pull/${number}`,
+    url: `https://${pr.host}/${pr.repo}/pull/${number}`,
     author: { login: "author" },
     baseRefName: "main",
     headRefName: pr.headRefName,
@@ -130,42 +153,90 @@ const always = (match: string, payload: string, as?: string): ChildCommand => ({
   ...(as === undefined ? {} : { as }),
 });
 
+/** One answer per value of the request's GraphQL `variable` (step 1 and later). */
+const byVariable = (
+  match: string,
+  variable: string,
+  byValue: Record<string, string>,
+  as?: string,
+): ChildCommand => ({
+  op: "respondByVariable",
+  match,
+  variable,
+  byValue,
+  ...(as === undefined ? {} : { as }),
+});
+
 /**
  * Every read a reviewer of the PRs makes, answered for requests sent as `viewer`.
  * `as: false, byPr: false` is for a build before identities: no per-login rules and
  * no answers computed per request, so every read answers as PR 1.
+ *
+ * `seeded`: PR 1 also has GitHub state that only the viewer sees, which an install
+ * keeps in its session cache's viewer part: a pending review (its body) and a
+ * submitted review at PR 1's first commit (the "since my last review" anchor). The
+ * recordings answer it; the journey's GitHub never does, so after the upgrade it can
+ * only come back from disk.
  */
 export const reviewerReads = (
   repo: InstallRepo,
   viewer: Viewer,
-  opts: { as: boolean; byPr: boolean },
+  opts: { as: boolean; byPr: boolean; seeded: boolean },
 ): ChildCommand[] => {
   const as = opts.as ? viewer.login : undefined;
-  const viewerAnswer = JSON.stringify({
-    data: {
-      viewer: { id: viewer.id, login: viewer.login },
-      repository: {
-        pullRequest: { baseRef: null, reviews: emptyPage, timelineItems: { nodes: [] } },
+  const viewerAnswer = (n: PrNumber) =>
+    JSON.stringify({
+      data: {
+        viewer: { id: viewer.id, login: viewer.login },
+        repository: {
+          pullRequest: {
+            baseRef: null,
+            reviews:
+              opts.seeded && n === 1
+                ? {
+                    pageInfo: { hasPreviousPage: false, startCursor: null },
+                    nodes: [
+                      {
+                        state: "COMMENTED",
+                        submittedAt: "2026-09-01T00:05:00Z",
+                        viewerDidAuthor: true,
+                        author: { login: viewer.login },
+                        commit: { oid: repo.pr1[0] },
+                      },
+                    ],
+                  }
+                : emptyPage,
+            timelineItems: { nodes: [] },
+          },
+        },
       },
-    },
-  });
+    });
+  const pending = (n: PrNumber) =>
+    pullRequest({
+      reviews: {
+        nodes:
+          opts.seeded && n === 1
+            ? [{ id: `PRR_pending_${viewer.login}`, body: pendingBody(viewer.login) }]
+            : [],
+      },
+    });
   const perPr = (match: string, answer: (n: PrNumber) => string): ChildCommand =>
     opts.byPr
-      ? {
-          op: "respondByPr",
+      ? byVariable(
           match,
-          byNumber: Object.fromEntries(NUMBERS.map((n) => [String(n), answer(n)])),
-          ...(as === undefined ? {} : { as }),
-        }
+          "number",
+          Object.fromEntries(NUMBERS.map((n) => [String(n), answer(n)])),
+          as,
+        )
       : always(match, answer(1), as);
   return [
-    always("viewer { id login }", viewerAnswer, as),
-    always("viewer{login}", viewerAnswer, as),
+    always("viewer { id login }", viewerAnswer(2), as),
+    perPr("viewer{login}", viewerAnswer),
     perPr("PurrPullRequestStatus", (n) => prStatus(repo, n)),
     perPr("headRefOid,updatedAt", (n) => prStatus(repo, n)),
     perPr("query PurrPullRequest(", (n) => prRead(repo, n)),
     perPr("viewerMergeHeadlineText", (n) => mergeBox(repo, n)),
-    always("reviews(states:[PENDING]", pullRequest({ reviews: { nodes: [] } }), as),
+    perPr("reviews(states:[PENDING]", pending),
     always("reviewThreads(first:50", pullRequest({ reviewThreads: emptyPage }), as),
     always("comments(first:100", pullRequest({ comments: emptyPage }), as),
     always("timelineItems(first:100", pullRequest({ timelineItems: emptyPage }), as),
@@ -177,13 +248,25 @@ export const reviewerReads = (
   ];
 };
 
-/** The node lookup every PR id resolves through (repo and number). */
-export const nodeLookups = (): ChildCommand[] => [
-  always(
-    "node(id:",
-    JSON.stringify({ data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } } }),
-  ),
-];
+/**
+ * The node lookup every PR id resolves through (repo and number). `byId: false` is for
+ * a build before identities (no answers per request): every id is PR 1.
+ */
+export const nodeLookups = (opts: { byId: boolean }): ChildCommand[] => {
+  const node = (n: PrNumber) =>
+    JSON.stringify({
+      data: { node: { number: n, repository: { nameWithOwner: PRS[n].repo } } },
+    });
+  return [
+    opts.byId
+      ? byVariable(
+          "node(id:",
+          "id",
+          Object.fromEntries(NUMBERS.map((n) => [`PR_smoke${n}`, node(n)])),
+        )
+      : always("node(id:", node(1)),
+  ];
+};
 
 /** Routing, reach and list answers for every identity (step 1 and later): octocat requested. */
 export const routingReads = (): ChildCommand[] => [
@@ -293,22 +376,28 @@ export const mergeBox = (repo: InstallRepo, number: PrNumber): string =>
     },
   });
 
-/** GitHub's merge-async answer. */
-const asyncMerge = (status: "pending" | "merged", details: Record<string, string>) => ({
-  status: status === "pending" ? 202 : 200,
-  body: { status, details },
+/** GitHub's merge-async answer: the request is accepted and not done yet. */
+const mergePending = (status: number) => ({
+  status,
+  body: { status: "pending", details: { uuid: MERGE_UUID } },
 });
 
-/** PR 3 merges through GitHub's async merge endpoint: accepted, then merged. */
+/** The merge-async request PR 3's merge is accepted as. */
+export const MERGE_UUID = "merge-uuid-1";
+
+/**
+ * PR 3 merges through GitHub's async merge endpoint: accepted, and still pending
+ * whenever it is observed, so the operation stays as its submission left it.
+ */
 export const mergePr3 = (): ChildCommand[] => [
   {
     op: "respondWhen",
     match: "pulls/3/merge-async",
-    payload: asyncMerge("pending", { uuid: "merge-uuid-1" }),
+    payload: mergePending(202),
   },
   {
     op: "respondAlways",
-    match: "merge-async/merge-uuid-1",
-    payload: asyncMerge("merged", { uuid: "merge-uuid-1", sha: "f".repeat(40) }),
+    match: `merge-async/${MERGE_UUID}`,
+    payload: mergePending(200),
   },
 ];
