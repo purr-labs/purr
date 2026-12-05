@@ -493,8 +493,10 @@ export const mergeBoxWithin = (
     repository: {
       ...repository,
       ...(!capabilities.autoMerge && { autoMergeAllowed: false }),
+      ...(!capabilities.mergeQueue && { mergeQueue: null }),
       pullRequest: {
         ...pr,
+        ...(!capabilities.mergeQueue && { mergeQueueEntry: null }),
         ...(!capabilities.updateFromBase && { viewerCanUpdateBranch: false }),
         ...(!capabilities.autoMerge && { autoMergeRequest: null }),
       },

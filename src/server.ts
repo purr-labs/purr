@@ -2809,6 +2809,7 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "POST merge/update-branch": "updateFromBase",
   "POST merge/enable-auto": "autoMerge",
   "POST merge/disable-auto": "autoMerge",
+  "POST merge/dequeue": "mergeQueue",
 };
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
@@ -6263,7 +6264,8 @@ export const startServer = async ({
     fetchQueueStatus: async (refs, signal) => {
       const options = signal === undefined ? {} : { signal };
       const groups = new Map<IdentityContext, PrRef[]>();
-      for (const ref of refs) {
+      // A provider without merge queues is not asked about one.
+      for (const ref of hostCapabilities().mergeQueue ? refs : []) {
         const ctx = bindings.contextOf(ref);
         const group = groups.get(ctx);
         if (group) group.push(ref);
@@ -9388,6 +9390,9 @@ export const startServer = async ({
       req,
       gh,
     ): Promise<MergeResultPayload> => {
+      if (isRecord(body) && body.action === "enqueue") {
+        requireCapability(hostCapabilities(), "mergeQueue");
+      }
       return mergeService.startMerge(session, ref, body, { gh: gh! });
     },
 

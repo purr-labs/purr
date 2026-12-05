@@ -24,7 +24,13 @@ import { pollerOf } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { autoMergeBody, boxJson, openFixture, postJson } from "./helpers/mergeRouteFixture.ts";
+import {
+  autoMergeBody,
+  boxJson,
+  mergeBody,
+  openFixture,
+  postJson,
+} from "./helpers/mergeRouteFixture.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
 
@@ -493,6 +499,66 @@ const ROWS: Row[] = [
         ]),
         answers,
         facts: { start, autoMerge: read?.autoMerge != null, cancel: read?.cancelActions },
+      };
+    },
+  },
+  {
+    capability: "mergeQueue",
+    off: {
+      requests: [],
+      answers: ["200", "404 unsupported", "200", "404 unsupported"],
+      facts: { start: ["merge"], target: false, queued: false, cancel: [] },
+    },
+    run: async (t, capabilities) => {
+      const { pr, headOid, gh, server } = await openFixture(t, { capabilities });
+      // A PR on a branch with a merge queue, ready to join it; then one in it.
+      const ready = boxJson(headOid, { repository: { mergeQueue: { id: "MQ_1" } } });
+      const enqueue = mergeBody(headOid, { action: "enqueue" });
+      const queued = boxJson(headOid, {
+        repository: { mergeQueue: { id: "MQ_1" } },
+        pr: { mergeQueueEntry: { id: "MQE_1", position: 1, state: "QUEUED" } },
+      });
+      let box = ready;
+      gh.respondAlways(MERGE_BOX, () => box);
+      gh.respondAlways(
+        "enqueuePullRequest",
+        JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } }),
+      );
+      gh.respondAlways(
+        "dequeuePullRequest",
+        JSON.stringify({ data: { dequeuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } }),
+      );
+      gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck(headOid));
+      gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+      const first = await fetch(`${pr}/merge`);
+      const start = (await mergeBoxOf(first))?.startActions.map((offer) => offer.action);
+      const answers = [await answerOf(first)];
+      answers.push(await answerOf(await postJson(`${pr}/merge`, enqueue)));
+      box = queued;
+      const second = await fetch(`${pr}/merge`);
+      const read = await mergeBoxOf(second);
+      answers.push(await answerOf(second));
+      answers.push(await answerOf(await postJson(`${pr}/merge/dequeue`, {})));
+      // A newly watched PR asks at once for every watched PR's queue state.
+      const poller = pollerOf(server);
+      assert.ok(poller);
+      const baseline = poller.statusRecord({ owner: "octo", repo: "smoke", number: 1 })?.value;
+      assert.ok(baseline);
+      poller.touch({ owner: "octo", repo: "smoke", number: 3 }, baseline);
+      await settle(200);
+      return {
+        requests: [
+          ...new Set(
+            matching(gh.requests(), ["enqueuePullRequest", "dequeuePullRequest", "isInMergeQueue"]),
+          ),
+        ],
+        answers,
+        facts: {
+          start,
+          target: read?.queueTarget,
+          queued: read?.inQueue != null,
+          cancel: read?.cancelActions,
+        },
       };
     },
   },
