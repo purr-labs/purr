@@ -3,7 +3,7 @@
 // built by src/prFiles.ts. It scans the server's code (src/ and the shared packages/ it runs)
 // for the common forms a copy takes: a template, a concatenation, a `.concat`, a join or a
 // replace that puts values together with `#` or `__`, a hand-written pattern of either format,
-// and any use of a storage stem (`storageStem*`) outside prFiles.ts, so every per-PR
+// any use of a storage stem (`storageStem*`) and any `.viewer.` file name outside prFiles.ts, so every per-PR
 // file name is built in one place however the copy is spelled. Each file is scanned
 // as whitespace-normalized text, so a form split across lines is seen too.
 //
@@ -63,6 +63,11 @@ const RULES: readonly { pattern: RegExp; why: string; exceptIn?: string }[] = [
   {
     pattern: /\bstorageStem\w*/g,
     why: "a storage stem used outside prFiles.ts: name per-PR files in prFiles",
+    exceptIn: PR_FILES,
+  },
+  {
+    pattern: new RegExp(String.raw`\.viewer\.(?:\$\{|${Q})`, "g"),
+    why: "a viewer session file named outside prFiles.ts: use prFiles",
     exceptIn: PR_FILES,
   },
 ];
@@ -250,6 +255,12 @@ void test("each rule flags its common accidental forms", () => {
     caught('import { storageStemAsGiven as s } from "./providers/github/prKeys.ts";'),
     1,
   );
+  assert.equal(
+    caught("const f = `${prefix}${id}.json`; const p = `${stem}.viewer.${id}.json`;"),
+    1,
+  );
+  assert.equal(caught('const p = stem + ".viewer." + id;'), 1);
+  assert.equal(caught("/** `<owner>__<repo>__<n>.viewer.<id>.json` */"), 0);
   assert.equal(caught('const f = join(dir, storageStem(ref) + ".json");', PR_FILES), 0);
 });
 

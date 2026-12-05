@@ -28,7 +28,7 @@ import {
   sharedSessionFile,
   siblingsOfViewedFile,
   viewerSessionFile,
-  viewerSessionPrefix,
+  isViewerSessionFileOf,
 } from "../src/prFiles.ts";
 
 const MIXED = { owner: "Octo-Cat", repo: "Smoke.Test_1", number: 42 };
@@ -140,11 +140,23 @@ void test("per-PR files are named from the stem, in the directory given", () => 
   assert.equal(outboxFile("/s", "Octo/Smoke", 3), join("/s", "octo__smoke__3.outbox.json"));
   assert.equal(mergeOpDir("/m", MIXED), join("/m", "Octo-Cat__Smoke.Test_1__42"));
   assert.equal(sharedSessionFile("/c", MIXED), join("/c", "octo-cat__smoke.test_1__42.json"));
-  assert.equal(viewerSessionPrefix(MIXED), "octo-cat__smoke.test_1__42.viewer.");
   assert.equal(
     viewerSessionFile("/c", MIXED, "U_hubot"),
     join("/c", "octo-cat__smoke.test_1__42.viewer.VV9odWJvdA.json"),
   );
+});
+
+void test("only the PR's own viewer files pass its viewer filter", () => {
+  assert.equal(
+    isViewerSessionFileOf(MIXED, "octo-cat__smoke.test_1__42.viewer.VV9odWJvdA.json"),
+    true,
+  );
+  assert.equal(isViewerSessionFileOf(MIXED, "octo-cat__smoke.test_1__42.json"), false);
+  assert.equal(
+    isViewerSessionFileOf(MIXED, "octo-cat__smoke.test_1__42.viewer.x__2.viewer.QQ.json"),
+    false,
+  );
+  assert.equal(isViewerSessionFileOf(MIXED, "octo-cat__smoke.test_1__421.viewer.QQ.json"), false);
 });
 
 void test("only a state file's name passes the state directory's filter", () => {
