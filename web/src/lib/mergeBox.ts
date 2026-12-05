@@ -806,7 +806,8 @@ export const mergeBoxView = (
     },
     operationNotice,
     startHidden: blocksStart(operationNotice),
-    targetChangedNotice: ui.targetChanged ? TARGET_CHANGED_NOTICE : null,
+    targetChangedNotice:
+      ui.targetChanged && (kind === "merge" || kind === "queue") ? TARGET_CHANGED_NOTICE : null,
   };
 };
 
