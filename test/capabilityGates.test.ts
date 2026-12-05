@@ -30,6 +30,9 @@ import {
   mergeBody,
   openFixture,
   postJson,
+  STACK_ONE_BEHIND,
+  stackBox,
+  stackPin,
 } from "./helpers/mergeRouteFixture.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
@@ -195,6 +198,39 @@ const mergeBoxOf = async (res: Response): Promise<MergeBoxPayload | null> => {
   const read = JSON.parse(await res.clone().text()) as MergeReadPayload;
   return read.box;
 };
+
+/** The identity read's answer: PR 1, the bottom layer of a stack. */
+const STACKED_IDENTITY = JSON.stringify({
+  data: {
+    p0: {
+      pullRequest: {
+        title: "pr change",
+        headRefOid: "1".repeat(40),
+        isDraft: false,
+        state: "OPEN",
+        updatedAt: "2026-09-02T10:00:00Z",
+        headRefName: "b1",
+        baseRefName: "main",
+        author: { login: "alice", __typename: "User" },
+        stackEntry: { position: 1 },
+        stack: {
+          number: 99,
+          size: 2,
+          baseRefName: "main",
+          entries: {
+            nodes: [
+              {
+                position: 1,
+                pullRequest: { number: 1, title: "pr change", state: "OPEN", isDraft: false },
+              },
+            ],
+          },
+        },
+      },
+    },
+    rateLimit: { cost: 1, remaining: 4996, resetAt: "2099-01-01T01:00:00Z" },
+  },
+});
 
 const ROWS: Row[] = [
   {
@@ -558,6 +594,67 @@ const ROWS: Row[] = [
           target: read?.queueTarget,
           queued: read?.inQueue != null,
           cancel: read?.cancelActions,
+        },
+      };
+    },
+  },
+  {
+    capability: "nativeStacks",
+    off: {
+      requests: [],
+      answers: ["200", "404 unsupported", "200", "200"],
+      facts: { stack: false, rebase: false, identityStack: null, statusStack: null },
+    },
+    run: async (t, capabilities) => {
+      const { pr, headOid, gh, server } = await openFixture(t, { capabilities });
+      // The bottom layer of a three-layer stack, one behind trunk.
+      gh.respondAlways(MERGE_BOX, stackBox(headOid));
+      gh.respondAlways("StackLinearity", STACK_ONE_BEHIND);
+      gh.respondAlways("PrIdentityFields", STACKED_IDENTITY);
+      const read = await fetch(`${pr}/merge`);
+      const box = await mergeBoxOf(read);
+      const answers = [await answerOf(read)];
+      answers.push(
+        await answerOf(await postJson(`${pr}/merge/rebase-stack`, { pin: stackPin(headOid) })),
+      );
+      // The tab strip's identity read.
+      const strip = await fetch(
+        `${new URL(pr).origin}/api/prs/identity?prs=${encodeURIComponent("octo/smoke#1")}`,
+      );
+      const identities = await fieldsOf(strip);
+      answers.push(await answerOf(strip));
+      // A poll reads the PR's status, stack header included.
+      gh.respondAlways(
+        "PurrPullRequestStatus",
+        statusWithCompletedCheck(headOid).replace(
+          '"pullRequest":{',
+          '"pullRequest":{"stackEntry":{"position":1},"stack":{"number":99,"size":3,"baseRefName":"main"},',
+        ),
+      );
+      const poller = pollerOf(server);
+      assert.ok(poller);
+      await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
+      // The tab strip's activity read, from that poll.
+      const activity = await fetch(
+        `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`,
+      );
+      const polled: unknown = Object.values(await fieldsOf(activity))[0];
+      const statusStack =
+        typeof polled === "object" && polled !== null && "stack" in polled ? polled.stack : null;
+      answers.push(await answerOf(activity));
+      await settle();
+      const identity: unknown = Object.values(identities.identities ?? {})[0];
+      return {
+        requests: [...new Set(matching(gh.requests(), ["StackLinearity"]))],
+        answers,
+        facts: {
+          stack: box?.stack != null,
+          rebase: box?.stackRebase != null,
+          statusStack,
+          identityStack:
+            typeof identity === "object" && identity !== null && "stack" in identity
+              ? identity.stack
+              : "absent",
         },
       };
     },

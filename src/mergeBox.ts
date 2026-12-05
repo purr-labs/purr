@@ -497,6 +497,7 @@ export const mergeBoxWithin = (
       pullRequest: {
         ...pr,
         ...(!capabilities.mergeQueue && { mergeQueueEntry: null }),
+        ...(!capabilities.nativeStacks && { stackEntry: null, stack: null }),
         ...(!capabilities.updateFromBase && { viewerCanUpdateBranch: false }),
         ...(!capabilities.autoMerge && { autoMergeRequest: null }),
       },

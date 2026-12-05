@@ -2810,6 +2810,7 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "POST merge/enable-auto": "autoMerge",
   "POST merge/disable-auto": "autoMerge",
   "POST merge/dequeue": "mergeQueue",
+  "POST merge/rebase-stack": "nativeStacks",
 };
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
@@ -6186,10 +6187,22 @@ export const startServer = async ({
     connectivity,
     mergesInFlight,
     // One batch per serving account (the poller groups by `accountOf`), read as it.
-    fetchIdentitiesDetailed: (refs, served) =>
-      fencedAs((served && identities.forAccount(served)) || identities.default, (gh) =>
-        gh.pullRequestIdentitiesDetailed(refs),
-      ),
+    fetchIdentitiesDetailed: async (refs, served) => {
+      const read = await fencedAs(
+        (served && identities.forAccount(served)) || identities.default,
+        (gh) => gh.pullRequestIdentitiesDetailed(refs),
+      );
+      // A PR whose provider has no stacks is in none.
+      const byKey = { ...read.byKey };
+      for (const ref of refs) {
+        const outcome = byKey[refKey(ref)];
+        if (outcome?.kind !== "ok" || hostCapabilities().nativeStacks) continue;
+        const identity = { ...outcome.identity, stack: null };
+        delete identity.stackLayers;
+        byKey[refKey(ref)] = { kind: "ok", identity };
+      }
+      return { ...read, byKey };
+    },
     // purr's own merge of a PR, from every process's records (async-merge spec
     // §3.9): a running one holds the PR's MERGED transition; one that merged
     // recently with the same commit makes the transition the user's own.
@@ -6207,7 +6220,12 @@ export const startServer = async ({
         ),
       );
       noteServedRead(ctx, generation, ref, session);
-      return pollObservationFrom(status);
+      const observed = pollObservationFrom(status);
+      if (hostCapabilities().nativeStacks) return observed;
+      // A PR whose provider has no stacks is in none.
+      const unstacked = { ...observed, stack: null };
+      delete unstacked.stackLayers;
+      return unstacked;
     },
     onPoll: async (ref, prev, next, stillCurrent) => {
       if (!stillCurrent()) return;
