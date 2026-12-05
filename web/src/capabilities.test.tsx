@@ -4,17 +4,65 @@
 
 import { cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ProviderCapabilities, ProviderCapability } from "@purr/api-types";
+import type { ReactNode } from "react";
+import type {
+  CheckAnnotationsPayload,
+  ProviderCapabilities,
+  ProviderCapability,
+} from "@purr/api-types";
 import { ConversationPane } from "./components/ConversationPane.tsx";
 import { Reactions } from "./components/DiffPane.tsx";
+import { useCheckAnnotations } from "./queries/checkAnnotations.ts";
 import {
   GITHUB_CAPABILITIES,
+  emptyAnnotations,
   capabilitiesWithout,
   fixtureRef,
   makeSession,
   renderWithData,
   resetUi,
 } from "./test/fixtures.tsx";
+
+/**
+ * What every annotation surface (the diff's rows, the file summary's jump, the checks list)
+ * renders from: the head's annotations as the one query answers them.
+ */
+const AnnotationTitles = (): ReactNode => {
+  const { data } = useCheckAnnotations("head");
+  return (
+    <ul aria-label="CI annotations">
+      {data?.items.map((item) => (
+        <li key={item.annotation.id}>{item.annotation.title}</li>
+      ))}
+    </ul>
+  );
+};
+
+const ANNOTATIONS: CheckAnnotationsPayload = {
+  ...emptyAnnotations,
+  items: [
+    {
+      sourceRev: "head-sha",
+      provenance: null,
+      annotation: {
+        id: "A_1",
+        checkKey: "k1",
+        checkName: "lint",
+        workflowName: "CI",
+        checkUrl: null,
+        path: "src/widget.ts",
+        startLine: 3,
+        endLine: 3,
+        startColumn: null,
+        endColumn: null,
+        level: "WARNING",
+        title: "Unused variable",
+        message: "x is never read",
+        rawDetails: null,
+      },
+    },
+  ],
+};
 
 interface Row {
   capability: ProviderCapability;
@@ -43,6 +91,16 @@ const ROWS: Row[] = [
       });
     },
     surface: () => screen.queryAllByRole("button", { name: "Attach an image or file" }),
+  },
+  {
+    capability: "ciAnnotations",
+    render: (capabilities) => {
+      renderWithData(<AnnotationTitles />, {
+        session: makeSession({ capabilities }),
+        annotations: ANNOTATIONS,
+      });
+    },
+    surface: () => screen.queryAllByRole("listitem"),
   },
 ];
 

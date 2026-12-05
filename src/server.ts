@@ -2799,6 +2799,7 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "GET sync-status": "reviewedFiles",
   "POST review/reactions": "reactions",
   "POST attachments": "attachments",
+  "GET annotations": "ciAnnotations",
 };
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
@@ -5988,7 +5989,8 @@ export const startServer = async ({
     checks: CheckStatusPayload[],
     previous: string,
   ): void => {
-    if (!stillCurrent()) return;
+    // A provider without check annotations has none to announce.
+    if (!stillCurrent() || !hostCapabilities().ciAnnotations) return;
     const key = fingerprintKey(ref, commit);
     const fingerprint = computeCompletedRunsFingerprint(checks);
     if (fingerprint === (lastCompletedFingerprints.get(key) ?? previous)) {

@@ -15,6 +15,9 @@ import {
   type CapabilitySource,
 } from "../src/providers/capabilities.ts";
 import * as review from "../src/review.ts";
+import { pollerOf } from "../src/server.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { openEvents } from "./helpers/sseClient.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
 
@@ -117,6 +120,40 @@ const PNG = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001",
   "hex",
 );
+
+/** PR 1's poll answer at `headOid` with one check run completed. */
+const statusWithCompletedCheck = (headOid: string): string =>
+  rawPrResponse({
+    id: "PR_smoke1",
+    number: 1,
+    headRefOid: headOid,
+    updatedAt: "2026-09-01T00:10:00Z",
+    statusCheckRollup: [
+      {
+        __typename: "CheckRun",
+        name: "build",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        detailsUrl: null,
+        startedAt: "2026-09-01T00:00:00Z",
+        completedAt: "2026-09-01T00:03:00Z",
+      },
+    ],
+    reviewRequests: [],
+    latestReviews: [],
+    reviews: [],
+    assignees: [],
+    reviewDecision: null,
+    baseRefName: "main",
+    mergedAt: null,
+    mergedBy: null,
+    mergeCommit: null,
+    closedAt: null,
+    mergeStateStatus: "CLEAN",
+    mergeable: "MERGEABLE",
+    state: "OPEN",
+    isDraft: false,
+  });
 
 const VIEWED_RECORD = "octo__smoke__1.viewed.json";
 const OWED = { version: 2, owner: "U_octocat", paths: ["other.ts"] };
@@ -265,6 +302,33 @@ const ROWS: Row[] = [
       };
     },
   },
+  {
+    capability: "ciAnnotations",
+    off: { requests: [], answers: ["404 unsupported"], facts: { announced: 0 } },
+    run: async (t, capabilities) => {
+      const s = await startOpen(t, "purr-cap-annotations-", capabilities);
+      const events = await openEvents(new URL(s.pr).origin);
+      t.after(() => events.close());
+      const res = await fetch(`${s.pr}/annotations?scope=head`);
+      const answers = [await answerOf(res)];
+      // A poll sees a check run complete on the head: where annotations exist, the client is
+      // told to read them again.
+      const status = statusWithCompletedCheck(s.head.oid);
+      s.gh.respondAlways("PurrPullRequestStatus", status);
+      s.gh.respondAlways("headRefOid,updatedAt", status);
+      const poller = pollerOf(s.server);
+      assert.ok(poller);
+      await poller.pollNow(s.ref);
+      await quiet(s);
+      return {
+        requests: matching(s.gh.requests(), ["checkSuites("]),
+        answers,
+        facts: {
+          announced: events.events.filter((e) => e.name === "check-annotations-updated").length,
+        },
+      };
+    },
+  },
 ];
 
 for (const row of ROWS) {
@@ -272,9 +336,8 @@ for (const row of ROWS) {
     assert.deepEqual(await row.run(t, without(row.capability)), row.off);
   });
 
-  void test(`${row.capability} on (GitHub): the same scenario reaches the provider`, async (t) => {
+  void test(`${row.capability} on (GitHub): the same scenario reaches the capability`, async (t) => {
     const on = await row.run(t, providerCapabilities);
-    assert.notDeepEqual(on.requests, [], "the scenario exercises the capability");
-    assert.notDeepEqual(on.answers, row.off.answers);
+    assert.notDeepEqual(on, row.off, "the scenario exercises the capability");
   });
 }
