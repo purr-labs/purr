@@ -58,7 +58,7 @@ import {
   type RecordSet,
   type TransactionMeta,
 } from "./reviewUndo.ts";
-import { legacyKey, refFromSlug } from "./providers/github/prKeys.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 import { BadRequest } from "./scope.ts";
 import * as store from "./state.ts";
 import { viewContextOf } from "./viewContext.ts";
@@ -118,7 +118,7 @@ export interface ReviewWriteResult {
 
 /** The key Undo transactions are held under: one per PR, stable across session rebuilds. */
 export const reviewKey = (session: Session): string =>
-  legacyKey(refFromSlug(session.repo, session.pr.number));
+  legacyKey({ slug: session.repo, number: session.pr.number });
 
 type Shape = { status: FileStatus; path: string; oldPath?: string | null };
 

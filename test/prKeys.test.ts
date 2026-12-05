@@ -1,20 +1,22 @@
 // The GitHub PR key roles (src/providers/github/prKeys.ts) and the per-PR files built from them
-// (src/prFiles.ts): round trips, the case rule of each role, and refusal of what no key may be
-// built from.
+// (src/prFiles.ts): the case rule of each role, round trips, and compatibility. The roles are
+// compatibility formatters: for every input the copies they replaced accepted, including inputs
+// no valid ref produces, they return the same string and never throw. The `before` functions
+// below are those copies, verbatim, kept as the reference.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
 import {
-  isPrKeyRef,
   legacyKey,
   legacyKeyAsGiven,
+  legacyKeyNamesFolded,
   refFromLegacyKey,
-  refFromSlug,
-  refFromStem,
   storageStem,
   storageStemAsGiven,
+  storageStemOfKey,
+  type PrKeyRef,
 } from "../src/providers/github/prKeys.ts";
 import {
   isStateFileName,
@@ -30,14 +32,69 @@ const MIXED = { owner: "Octo-Cat", repo: "Smoke.Test_1", number: 42 };
 const LOWER = { owner: "octo-cat", repo: "smoke.test_1", number: 42 };
 const DOUBLE_UNDERSCORE = { owner: "mona_octo", repo: "wid__gets", number: 7 };
 
+/** The copies the roles replaced, as they were. */
+const before = {
+  refKey: ({ owner, repo, number }: PrKeyRef) => `${owner}/${repo}#${number}`.toLowerCase(),
+  slugKey: (repo: string, number: number) => `${repo}#${number}`.toLowerCase(),
+  slugKeyAsGiven: (repo: string, number: number) => `${repo}#${number}`,
+  refKeyAsGiven: (ref: PrKeyRef) => `${ref.owner}/${ref.repo}#${ref.number}`,
+  uiKey: (owner: string, repo: string, number: number) =>
+    `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`,
+  stateStem: (repo: string, pr: number) => `${repo.toLowerCase().replace("/", "__")}__${pr}`,
+  cacheStem: (ref: PrKeyRef) =>
+    `${ref.owner.toLowerCase()}__${ref.repo.toLowerCase()}__${ref.number}`,
+  mergeDir: ({ owner, repo, number }: PrKeyRef) => `${owner}__${repo}__${number}`,
+  viewedStem: (key: string) => key.replace("/", "__").replace("#", "__"),
+};
+
+/** Inputs no valid ref produces, which the old copies accepted all the same. */
+const ODD_REFS: PrKeyRef[] = [
+  { owner: "Café", repo: "Smoke", number: 1 },
+  { owner: ".", repo: "-x", number: 1 },
+  { owner: "x..y", repo: "", number: 0 },
+  { owner: "o/x", repo: "r#1", number: 1 },
+  { owner: "o", repo: "r", number: 2 ** 53 },
+  { owner: "o", repo: "r", number: -7 },
+  { owner: "o", repo: "r", number: 1.5 },
+  { owner: "O", repo: "R", number: Number.NaN },
+  { owner: "O", repo: "R", number: Number.POSITIVE_INFINITY },
+  { owner: "o", repo: "r", number: 1e21 },
+];
+const ODD_SLUGS = ["Octo/Smoke", "octo", "a/b/c", "Café/x", "/", ""];
+const ODD_KEYS = ["Octo/Smoke#0007", "octo/smoke#1", "a/b/c#1", "nohash", "o#1/x", ""];
+
+void test("every role returns what the copy it replaced returned, odd inputs included", () => {
+  for (const ref of [MIXED, LOWER, DOUBLE_UNDERSCORE, ...ODD_REFS]) {
+    const name = JSON.stringify(ref, (_k, v: unknown) => (typeof v === "number" ? String(v) : v));
+    assert.equal(legacyKey(ref), before.refKey(ref), name);
+    assert.equal(legacyKeyAsGiven(ref), before.refKeyAsGiven(ref), name);
+    assert.equal(legacyKeyNamesFolded(ref), before.uiKey(ref.owner, ref.repo, ref.number), name);
+    assert.equal(storageStem(ref), before.cacheStem(ref), name);
+    assert.equal(storageStemAsGiven(ref), before.mergeDir(ref), name);
+    for (const slug of ODD_SLUGS) {
+      const pr = { slug, number: ref.number };
+      assert.equal(legacyKey(pr), before.slugKey(slug, ref.number), `${slug} ${name}`);
+      assert.equal(legacyKeyAsGiven(pr), before.slugKeyAsGiven(slug, ref.number), slug);
+      assert.equal(storageStem(pr), before.stateStem(slug, ref.number), `${slug} ${name}`);
+    }
+  }
+  for (const key of ODD_KEYS) assert.equal(storageStemOfKey(key), before.viewedStem(key), key);
+});
+
+void test("the owed-Viewed stem substitutes delimiters verbatim, no folding or parse", () => {
+  assert.equal(storageStemOfKey("Octo/Smoke#0007"), "Octo__Smoke__0007");
+});
+
 void test("legacyKey folds case; legacyKeyAsGiven keeps the ref's spelling", () => {
   assert.equal(legacyKey(MIXED), "octo-cat/smoke.test_1#42");
   assert.equal(legacyKeyAsGiven(MIXED), "Octo-Cat/Smoke.Test_1#42");
   assert.equal(legacyKey(LOWER), legacyKeyAsGiven(LOWER));
+  assert.equal(legacyKey({ slug: "Octo-Cat/Smoke.Test_1", number: 42 }), legacyKey(MIXED));
 });
 
 void test("storageStem folds case; storageStemAsGiven keeps the ref's spelling", () => {
   assert.equal(storageStem(MIXED), "octo-cat__smoke.test_1__42");
+  assert.equal(storageStem({ slug: "Octo-Cat/Smoke.Test_1", number: 42 }), storageStem(MIXED));
   assert.equal(storageStemAsGiven(MIXED), "Octo-Cat__Smoke.Test_1__42");
   assert.equal(storageStem(DOUBLE_UNDERSCORE), "mona_octo__wid__gets__7");
 });
@@ -53,60 +110,18 @@ void test("a legacy key round-trips to the ref it was built from", () => {
   }
 });
 
-void test("a storage stem round-trips, a repo holding `__` included", () => {
-  for (const ref of [LOWER, DOUBLE_UNDERSCORE]) {
-    assert.deepEqual(refFromStem(storageStem(ref)), ref);
-  }
-  assert.deepEqual(refFromStem(storageStemAsGiven(MIXED)), MIXED);
-});
-
-void test("refFromSlug splits one owner/repo pair", () => {
-  assert.deepEqual(refFromSlug("Octo-Cat/Smoke.Test_1", 42), MIXED);
-});
-
-void test("no key is built from a ref that is not one", () => {
-  const bad = [
-    { owner: "", repo: "r", number: 1 },
-    { owner: "o", repo: "", number: 1 },
-    { owner: "o/x", repo: "r", number: 1 },
-    { owner: "o", repo: "r#1", number: 1 },
-    { owner: "o", repo: "..", number: 1 },
-    { owner: "-o", repo: "r", number: 1 },
-    { owner: "o", repo: "r", number: -1 },
-    { owner: "o", repo: "r", number: 1.5 },
-    { owner: "o", repo: "r", number: Number.NaN },
-  ];
-  assert.ok(isPrKeyRef(MIXED));
-  for (const ref of bad) {
-    assert.equal(isPrKeyRef(ref), false);
-    assert.throws(() => legacyKey(ref), /not a pull request ref/);
-    assert.throws(() => legacyKeyAsGiven(ref), /not a pull request ref/);
-    assert.throws(() => storageStem(ref), /not a pull request ref/);
-    assert.throws(() => storageStemAsGiven(ref), /not a pull request ref/);
-  }
-  assert.throws(() => refFromSlug("octo", 1), /not a pull request ref/);
-  assert.throws(() => refFromSlug("octo/smoke/extra", 1), /not a repository slug/);
-});
-
-void test("the parsers refuse what no role builds", () => {
-  for (const key of [
-    "",
-    "octo/smoke",
-    "octo/smoke#",
-    "octo#1",
-    "octo/smoke#x",
-    "-o/r#1",
-    "o/../#1",
-  ]) {
+void test("refFromLegacyKey refuses a string of another shape", () => {
+  for (const key of ["", "octo/smoke", "octo/smoke#", "octo#1", "octo/smoke#x", "/r#1"]) {
     assert.equal(refFromLegacyKey(key), null, key);
-  }
-  for (const stem of ["", "octo__smoke", "octo__smoke__x", "octo/x__smoke__1", "-o__r__1"]) {
-    assert.equal(refFromStem(stem), null, stem);
   }
 });
 
 void test("per-PR files are named from the stem, in the directory given", () => {
   assert.equal(outboxFile("/s", MIXED), join("/s", "octo-cat__smoke.test_1__42.outbox.json"));
+  assert.equal(
+    outboxFile("/s", { slug: "Octo/Smoke", number: 3 }),
+    join("/s", "octo__smoke__3.outbox.json"),
+  );
   assert.equal(mergeOpDir("/m", MIXED), join("/m", "Octo-Cat__Smoke.Test_1__42"));
   assert.equal(sharedSessionFile("/c", MIXED), join("/c", "octo-cat__smoke.test_1__42.json"));
   assert.equal(viewerSessionPrefix(MIXED), "octo-cat__smoke.test_1__42.viewer.");

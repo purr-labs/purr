@@ -6,7 +6,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 import * as state from "../src/state.ts";
@@ -15,6 +15,8 @@ import { owedFileFor } from "../src/viewedSync.ts";
 import { loadOutbox, saveOutbox, type Outbox } from "../src/outbox.ts";
 import { createMergeOpStore, prKeyOf, refOfPrKey } from "../src/mergeOps.ts";
 import { refKey } from "../src/processStamps.ts";
+import { mergeRecentPrs } from "../src/sessions.ts";
+import { mentionCacheKey, pendingReviewLockKey } from "../src/server.ts";
 import { ledgerKey } from "../src/ledger.ts";
 import { prKey as uiPrKey } from "../src/uiState.ts";
 import { legacyKey, legacyKeyAsGiven, refFromLegacyKey } from "../src/providers/github/prKeys.ts";
@@ -180,7 +182,7 @@ for (const golden of GOLDEN) {
     assert.equal(inState(prFiles.stateFile(host, ref)), golden.state);
     assert.equal(inState(prFiles.lockFile(host, ref)), golden.lock);
     assert.equal(inState(prFiles.ownerFile(host, ref)), golden.owner);
-    assert.equal(inState(prFiles.viewedFile(host, ref)), golden.viewed);
+    assert.equal(inState(prFiles.viewedFile(host, legacyKey(ref))), golden.viewed);
     assert.equal(prFiles.outboxFile("", ref), golden.outbox);
     assert.equal(prFiles.mergeOpDir("", ref), golden.mergeOpDir);
     assert.equal(sessions(prFiles.sharedSessionFile("", ref)), golden.sessionCache);
@@ -198,6 +200,62 @@ for (const golden of GOLDEN) {
     assert.deepEqual(refOfPrKey(golden.mergeOpKey), ref);
   });
 }
+
+/**
+ * Inputs no valid ref produces, which the old copies accepted all the same: each surface
+ * still answers with the string it answered before, and none throws.
+ */
+void test("odd inputs keep their old keys and paths", (t) => {
+  const { stateRoot, cacheRoot } = scratchDirs(t);
+  const big = 2 ** 53;
+  assert.equal(
+    relative(stateRoot, owedFileFor("Octo/Smoke#0007", "github.com")),
+    "Octo__Smoke__0007.viewed.json",
+  );
+  assert.equal(relative(stateRoot, state.fileFor("A/b/c", 1)), "a__b/c__1.json");
+  assert.equal(relative(stateRoot, state.lockFileFor("octo/smoke", -7)), "octo__smoke__-7.lock");
+  assert.equal(
+    relative(cacheRoot, sessionCacheFile({ owner: "Café", repo: "x..y", number: big })),
+    "sessions/café__x..y__9007199254740992.json",
+  );
+  assert.equal(
+    refKey({ owner: "Café", repo: "Smoke", number: big }),
+    "café/smoke#9007199254740992",
+  );
+  assert.equal(refKey({ owner: "O", repo: "R", number: Number.NaN }), "o/r#nan");
+  assert.equal(uiPrKey("O", "R", Number.NaN), "o/r#NaN");
+  assert.equal(ledgerKey("Octo", 1), "octo#1");
+  assert.equal(prKeyOf({ owner: "-x", repo: ".", number: -7 }), "-x/.#-7");
+  assert.deepEqual(refOfPrKey("Octo/Smoke#0007"), { owner: "Octo", repo: "Smoke", number: 7 });
+});
+
+void test("a saved session with a negative number is listed and merged into recents", (t) => {
+  const { stateRoot } = scratchDirs(t);
+  writeFileSync(
+    join(stateRoot, "octo__smoke__7.json"),
+    JSON.stringify({ repo: "octo/smoke", pr: -7, lastInteractionAt: "2026-01-01T00:00:00.000Z" }),
+  );
+  const sessions = state.listSessions();
+  assert.deepEqual(
+    sessions.map(({ repo, pr }) => ({ repo, pr })),
+    [{ repo: "octo/smoke", pr: -7 }],
+  );
+  assert.deepEqual(mergeRecentPrs(sessions, null, []), [
+    { owner: "octo", repo: "smoke", number: -7, source: "session" },
+  ]);
+});
+
+void test("the keys that keep a ref's spelling still keep it", async (t) => {
+  // The mention cache and the pending-review lock never folded case.
+  assert.equal(mentionCacheKey({ repo: "Octo/Smoke", pr: { number: 7 } }), "Octo/Smoke#7");
+  assert.equal(pendingReviewLockKey("Octo/Smoke", 7), "Octo/Smoke#7");
+  // A merge op's key and directory keep the ref's spelling too, on disk and on the wire.
+  const mixed = { owner: "Octo", repo: "Smoke", number: 7 };
+  assert.equal(prKeyOf(mixed), "Octo/Smoke#7");
+  const mergeRoot = tmpDir(t, "purr-golden-merge-ops-");
+  await createMergeOpStore(mergeRoot).ack(prKeyOf(mixed), "0".repeat(32));
+  assert.deepEqual(readdirSync(mergeRoot), ["Octo__Smoke__7"]);
+});
 
 /* ------------------------------------------------- the recorded installs */
 

@@ -25,7 +25,6 @@ import { join, resolve } from "node:path";
 
 import { storageRoot, stateDir } from "./hostStorage.ts";
 import { OUTBOX_SUFFIX, outboxFile } from "./prFiles.ts";
-import { refFromSlug } from "./providers/github/prKeys.ts";
 import { isNetworkError } from "./connectivity.ts";
 import type { PrTarget } from "./github.ts";
 import {
@@ -153,7 +152,7 @@ const fileFor = (
   repo: string,
   number: number,
   store: string = storageRoot("state", "github.com"),
-): string => outboxFile(store, refFromSlug(repo, number));
+): string => outboxFile(store, { slug: repo, number });
 
 export const loadOutbox = (
   repo: string,
