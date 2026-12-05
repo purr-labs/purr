@@ -342,9 +342,9 @@ void test("once-only target resolution across onChange, boot, and auth routes", 
 
   let prCalls = 0;
   const originalPullRequest = gh.github.pullRequest;
-  gh.github.pullRequest = (target?: string) => {
+  gh.github.pullRequest = (...args) => {
     prCalls++;
-    return originalPullRequest(target);
+    return originalPullRequest(...args);
   };
 
   gh.respondAlways(
@@ -532,9 +532,9 @@ void test("sign-out during slow target lookup keeps pending target, produces no 
   let pullRequestGate: Promise<void> | null = null;
   let releaseGate: (() => void) | null = null;
   const originalPullRequest = gh.github.pullRequest;
-  gh.github.pullRequest = async (target?: string) => {
+  gh.github.pullRequest = async (...args) => {
     if (pullRequestGate) await pullRequestGate;
-    return originalPullRequest(target);
+    return originalPullRequest(...args);
   };
 
   const server = await startServer({
@@ -618,9 +618,9 @@ void test("clearing pending target: target is cleared after resolution and does 
 
   let prCalls = 0;
   const originalPullRequest = gh.github.pullRequest;
-  gh.github.pullRequest = (target?: string) => {
+  gh.github.pullRequest = (...args) => {
     prCalls++;
-    return originalPullRequest(target);
+    return originalPullRequest(...args);
   };
 
   gh.respondAlways(

@@ -9,6 +9,7 @@ import { pollObservationFrom } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type { PrIdentity, PrStackSummaryRead } from "@purr/api-types";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const refA: PrRef = { owner: "octo", repo: "purr", number: 1 };
 
@@ -380,7 +381,9 @@ void test("status parser stack survives the server poll mapper", async (t) => {
       },
     }),
   );
-  const status = await gh.github.pullRequestStatusFor("o/r", 1);
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, {
+    capabilities: PROVIDER_COLUMNS.github,
+  });
   const expected = { number: 42, size: 2, position: 1, baseRefName: "main" };
   assert.deepEqual(status.stack, expected);
   assert.deepEqual(

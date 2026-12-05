@@ -3,6 +3,7 @@
 // `review.ts`'s per-session cache — all against a real scratch repo (blame
 // and history are pure local git; no fake gh needed).
 
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -401,7 +402,7 @@ const fakeSession = (
     dir,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 

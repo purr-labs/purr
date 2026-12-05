@@ -9,6 +9,7 @@ import { createDisposerScope } from "../src/cache.ts";
 import { selectHost } from "../src/account/hostSelection.ts";
 import { mapGhPullRequestListItem } from "../src/prQueries.ts";
 import { SubjectNotFoundError } from "../src/githubErrors.ts";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 const initGitRepo = (dir: string, defaultBranch = "main") => {
   execFileSync("git", ["-C", dir, "init", "-q", "-b", defaultBranch]);
@@ -713,7 +714,7 @@ void test("listPullRequests: purr list uses GraphQL repository.pullRequests with
     }),
   );
 
-  const list = await gh.github.listPullRequests();
+  const list = await gh.github.listPullRequests(PROVIDER_COLUMNS.github);
   assert.equal(list.length, 3);
   assert.deepEqual(list[0]?.author, {
     id: "U_1",
@@ -747,6 +748,44 @@ void test("mapGhPullRequestListItem: maps bot and null authors correctly", () =>
     author: null,
   });
   assert.equal(nullItem.author, null);
+});
+
+void test("listPullRequests: no draft state where the provider has none", async (t) => {
+  const root = tmpDir(t, "purr-list-drafts-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/octo/smoke.git"]);
+  const origCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(origCwd));
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PurrCanonicalRepository",
+    JSON.stringify({ data: { repository: { nameWithOwner: "octo/smoke" } } }),
+  );
+  gh.respondWhen(
+    "PurrPullRequestList",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 10,
+                title: "A draft",
+                author: { login: "octo" },
+                updatedAt: "2026-10-18T00:00:00Z",
+                isDraft: true,
+                headRefName: "wip",
+              },
+            ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      },
+    }),
+  );
+  const list = await gh.github.listPullRequests({ ...PROVIDER_COLUMNS.github, draftState: false });
+  assert.equal(list[0]?.isDraft, false);
 });
 
 void test("listPullRequests: pages at min(limit, 100) and deduplicates", async (t) => {
@@ -816,7 +855,7 @@ void test("listPullRequests: pages at min(limit, 100) and deduplicates", async (
     }),
   );
 
-  const list = await gh.github.listPullRequests(150);
+  const list = await gh.github.listPullRequests(PROVIDER_COLUMNS.github, 150);
   assert.equal(list.length, 150);
   assert.equal(list[0]?.number, 1);
   assert.equal(list[149]?.number, 150);
@@ -862,7 +901,7 @@ void test("pullRequest: throws gh compatible not-found message when no PR found"
 
   await assert.rejects(
     async () => {
-      await gh.github.pullRequest("missing-branch");
+      await gh.github.pullRequest("missing-branch", { capabilities: PROVIDER_COLUMNS.github });
     },
     (err: unknown) =>
       err instanceof SubjectNotFoundError &&

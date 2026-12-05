@@ -439,6 +439,7 @@ import {
   UnsupportedCapabilityError,
   type CapabilitySource,
 } from "./providers/capabilities.ts";
+import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
   createInsightService,
@@ -2192,10 +2193,14 @@ const storedReview = (session: Session, reviews?: ReviewCaches): ReviewPayload |
 export const offlineReviewPayload = (
   session: Session,
   signedIn: SignedInSet,
+  capabilities: ProviderCapabilities,
   reviews?: ReviewCaches,
   adopted?: ReviewPayload,
 ): ReviewPayload => {
-  const cached = currentProcessReview(adopted ?? storedReview(session, reviews) ?? EMPTY_REVIEW);
+  const cached = narrowSavedReviewPayload(
+    currentProcessReview(adopted ?? storedReview(session, reviews) ?? EMPTY_REVIEW),
+    capabilities,
+  );
   const curState = session.account?.state();
   const currentPrincipal = curState?.kind === "signed-in" ? curState.principal : null;
   return {
@@ -2251,6 +2256,8 @@ export const reviewPayload = async (
     mergeOutbox?: boolean;
     /** The server's signed-in owners (see `offlineReviewPayload`). */
     signedIn: SignedInSet;
+    /** What the PR's provider supports. */
+    capabilities: ProviderCapabilities;
   },
 ): Promise<ReviewPayload> => {
   const gh = deps.github;
@@ -2260,7 +2267,8 @@ export const reviewPayload = async (
   // Known-offline: answer from the fallback immediately rather than spending
   // three gh timeouts per read — the poller (and any other gh call) is the
   // reconnect probe that flips this back.
-  if (!conn.isOnline()) return offlineReviewPayload(session, deps.signedIn, reviews);
+  if (!conn.isOnline())
+    return offlineReviewPayload(session, deps.signedIn, deps.capabilities, reviews);
   const accountRef = session.account ?? gh.account;
   const genAtStart = accountRef.generation();
   let payload: ReviewPayload;
@@ -2268,11 +2276,9 @@ export const reviewPayload = async (
   try {
     const [pending, threads, conversation, timeline] = await Promise.all([
       // A provider without pending reviews has none to read.
-      review.hasCapability(session, undefined, "batchedReview")
-        ? gh.getPendingReview(session.repo, session.pr.number)
-        : null,
-      gh.listReviewThreads(session.repo, session.pr.number),
-      gh.listConversationComments(session.repo, session.pr.number),
+      deps.capabilities.batchedReview ? gh.getPendingReview(session.repo, session.pr.number) : null,
+      gh.listReviewThreads(session.repo, session.pr.number, deps.capabilities),
+      gh.listConversationComments(session.repo, session.pr.number, deps.capabilities),
       // Known cost, deliberately left alone: this is a `--paginate` fetch on
       // EVERY review read, including the re-read after each comment post and
       // resolve. A TTL cache would cut the bursts, but the timeline's whole
@@ -2287,24 +2293,30 @@ export const reviewPayload = async (
       // empty timeline instead. Network failures still fall through to the
       // catch below (and so to the cached offline payload), since those mean
       // the whole read is untrustworthy, not just this part of it.
-      gh.listTimeline(session.repo, session.pr.number).catch((error: unknown) => {
-        if (isNetworkError(error)) throw error;
-        const raw = error instanceof Error ? error.message : String(error);
-        timelineError = raw.trim() || "could not load timeline";
-        return [];
-      }),
+      gh
+        .listTimeline(session.repo, session.pr.number, deps.capabilities)
+        .catch((error: unknown) => {
+          if (isNetworkError(error)) throw error;
+          const raw = error instanceof Error ? error.message : String(error);
+          timelineError = raw.trim() || "could not load timeline";
+          return [];
+        }),
     ]);
-    payload = {
-      pending,
-      threads,
-      conversation,
-      timeline,
-      ...(timelineError !== undefined ? { timelineError } : {}),
-    };
+    payload = narrowReviewPayload(
+      {
+        pending,
+        threads,
+        conversation,
+        timeline,
+        ...(timelineError !== undefined ? { timelineError } : {}),
+      },
+      deps.capabilities,
+    );
   } catch (error) {
     // The failed gh call has already reported itself (github.ts's seam), so
     // a network failure has flipped the tracker offline by now.
-    if (isNetworkError(error)) return offlineReviewPayload(session, deps.signedIn, reviews);
+    if (isNetworkError(error))
+      return offlineReviewPayload(session, deps.signedIn, deps.capabilities, reviews);
     throw error;
   }
   if (accountRef.generation() === genAtStart) {
@@ -3101,7 +3113,10 @@ export const asAttachmentFileBody = (body: unknown): AttachmentRequest => {
  * `createRecentsProvider`, which merges it on every call with fresh local
  * sessions (`store.listSessions`).
  */
-const recentPrs = async (gh: GitHub): Promise<Classified<CwdOpenPrs>> => {
+const recentPrs = async (
+  gh: GitHub,
+  capabilities: ProviderCapabilities,
+): Promise<Classified<CwdOpenPrs>> => {
   const curState = gh.account.state();
   if (curState.kind !== "signed-in") {
     return {
@@ -3134,7 +3149,7 @@ const recentPrs = async (gh: GitHub): Promise<Classified<CwdOpenPrs>> => {
   let openPrs: PullRequestListItem[] = [];
   if (cwdRepo) {
     try {
-      openPrs = await gh.listPullRequests();
+      openPrs = await gh.listPullRequests(capabilities);
     } catch (error) {
       if (
         error instanceof SignedOutError ||
@@ -4226,6 +4241,8 @@ export interface RefreshViewerStateDeps {
   scopeDeps?: ScopeDeps;
   /** The server's "you" set, as every `ReviewDeps` carries it. */
   youLogins: review.ReviewDeps["youLogins"];
+  /** What the PR's provider supports, as every `ReviewDeps` carries it. */
+  capabilities: ProviderCapabilities;
   serverDisposerScope?: DisposerScope;
   useSessionCache?: boolean;
   sessionCacheDeps?: SessionCacheDeps;
@@ -4265,6 +4282,7 @@ export const refreshViewerState = async (
       scopeDeps: deps.scopeDeps,
       scope: deps.serverDisposerScope,
       youLogins: deps.youLogins,
+      capabilities: deps.capabilities,
     });
     if (lastReviewResult.kind === "failed") {
       return failureOutcome();
@@ -4357,6 +4375,7 @@ export const refreshViewerState = async (
         account: deps.account,
         scope: deps.serverDisposerScope,
         youLogins: deps.youLogins,
+        capabilities: deps.capabilities,
       });
     } catch {
       // Best effort
@@ -4650,6 +4669,18 @@ export const startServer = async ({
       return value;
     });
   };
+  /** `ref`'s status, read as `ctx` (fenced), as its provider supports it. */
+  const readStatus = (
+    ctx: IdentityContext,
+    ref: PrRef,
+    options?: { expectedPrId: string },
+  ): Promise<PullRequestStatus> =>
+    fencedAs(ctx, (gh) =>
+      gh.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number, {
+        ...options,
+        capabilities: hostCapabilities(),
+      }),
+    );
   /**
    * A write's lease is still current for the account of the session serving it: the
    * identity it was admitted as (spec §8.3; admission refuses another identity's session).
@@ -4785,7 +4816,7 @@ export const startServer = async ({
       youLogins,
       canMigrateLocalDrafts: (ref) => bindings.confirmedForWrites(ref),
       currentHeadOid: (ref) => poller.currentHeadOid(ref),
-      capabilities: hostCapabilities,
+      capabilities: hostCapabilities(),
     };
   };
   const mergesInFlight = dispatch.mergesInFlight;
@@ -4814,12 +4845,14 @@ export const startServer = async ({
       pendingDiscards: served.pendingDiscards,
       mergeOutbox: false,
       signedIn: identities.signedIn,
+      capabilities: hostCapabilities(),
     });
   };
   const getOfflineReviewPayload = (entry: SessionEntry) =>
     offlineReviewPayload(
       entry.session,
       identities.signedIn,
+      hostCapabilities(),
       servedAs(entry.session).dispatch,
       entry.reviewPayload,
     );
@@ -5654,6 +5687,7 @@ export const startServer = async ({
       ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
       scope: serverDisposerScope,
       connectivity,
+      capabilities: hostCapabilities(),
     });
   const sessions = createSessionManager(
     // Every open and rebuild that reads GitHub (never a restore from memory or disk): a built
@@ -5695,7 +5729,12 @@ export const startServer = async ({
     owners,
     // Every open and rebuild names its identity's deps (`boundDepsOf`), resolved once by
     // its caller; these are the parts every identity shares.
-    { connectivity, scope: serverDisposerScope, youLogins },
+    () => ({
+      connectivity,
+      scope: serverDisposerScope,
+      youLogins,
+      capabilities: hostCapabilities(),
+    }),
     (ref, session, stillCurrent, refillChecks) =>
       onBackgroundRebuild?.(ref, session, stillCurrent, refillChecks),
     // A session is installed only while its identity still serves the PR.
@@ -5721,6 +5760,7 @@ export const startServer = async ({
       baseChangeDeps: ctxDispatch.baseChangeDeps,
       scopeDeps: ctxScopeDeps,
       youLogins,
+      capabilities: hostCapabilities(),
       serverDisposerScope,
       useSessionCache,
       sessions,
@@ -6108,6 +6148,7 @@ export const startServer = async ({
           scopeDeps: servedScopeDeps,
           scope: serverDisposerScope,
           youLogins,
+          capabilities: hostCapabilities(),
         },
         stillCurrent,
       );
@@ -6187,22 +6228,10 @@ export const startServer = async ({
     connectivity,
     mergesInFlight,
     // One batch per serving account (the poller groups by `accountOf`), read as it.
-    fetchIdentitiesDetailed: async (refs, served) => {
-      const read = await fencedAs(
-        (served && identities.forAccount(served)) || identities.default,
-        (gh) => gh.pullRequestIdentitiesDetailed(refs),
-      );
-      // A PR whose provider has no stacks is in none.
-      const byKey = { ...read.byKey };
-      for (const ref of refs) {
-        const outcome = byKey[refKey(ref)];
-        if (outcome?.kind !== "ok" || hostCapabilities().nativeStacks) continue;
-        const identity = { ...outcome.identity, stack: null };
-        delete identity.stackLayers;
-        byKey[refKey(ref)] = { kind: "ok", identity };
-      }
-      return { ...read, byKey };
-    },
+    fetchIdentitiesDetailed: (refs, served) =>
+      fencedAs((served && identities.forAccount(served)) || identities.default, (gh) =>
+        gh.pullRequestIdentitiesDetailed(refs, hostCapabilities()),
+      ),
     // purr's own merge of a PR, from every process's records (async-merge spec
     // §3.9): a running one holds the PR's MERGED transition; one that merged
     // recently with the same commit makes the transition the user's own.
@@ -6212,20 +6241,13 @@ export const startServer = async ({
       const session = sessions.peek(ref);
       const ctx = bindings.contextOf(ref);
       const generation = ctx.account.generation();
-      const status = await fencedAs(ctx, (gh) =>
-        gh.pullRequestStatusFor(
-          `${ref.owner}/${ref.repo}`,
-          ref.number,
-          session ? { expectedPrId: session.pr.id } : undefined,
-        ),
+      const status = await readStatus(
+        ctx,
+        ref,
+        session ? { expectedPrId: session.pr.id } : undefined,
       );
       noteServedRead(ctx, generation, ref, session);
-      const observed = pollObservationFrom(status);
-      if (hostCapabilities().nativeStacks) return observed;
-      // A PR whose provider has no stacks is in none.
-      const unstacked = { ...observed, stack: null };
-      delete unstacked.stackLayers;
-      return unstacked;
+      return pollObservationFrom(status);
     },
     onPoll: async (ref, prev, next, stillCurrent) => {
       if (!stillCurrent()) return;
@@ -6282,8 +6304,11 @@ export const startServer = async ({
     fetchQueueStatus: async (refs, signal) => {
       const options = signal === undefined ? {} : { signal };
       const groups = new Map<IdentityContext, PrRef[]>();
-      // A provider without merge queues is not asked about one.
-      for (const ref of hostCapabilities().mergeQueue ? refs : []) {
+      // The batch reads a PR's queue entry and its auto-merge: a provider with neither is not
+      // asked.
+      const capabilities = hostCapabilities();
+      const asked = capabilities.mergeQueue || capabilities.autoMerge ? refs : [];
+      for (const ref of asked) {
         const ctx = bindings.contextOf(ref);
         const group = groups.get(ctx);
         if (group) group.push(ref);
@@ -6291,23 +6316,32 @@ export const startServer = async ({
       }
       const settled = await Promise.allSettled(
         [...groups].map(([ctx, group]) =>
-          fencedAs(ctx, (gh) => gh.mergeQueueStatusFor(group, options)),
+          fencedAs(ctx, (gh) =>
+            gh.mergeQueueStatusFor(group, { ...options, capabilities: hostCapabilities() }),
+          ),
         ),
       );
-      const answers = new Map<string, QueueObservation>();
+      const read = new Map<string, QueueObservation>();
       for (const result of settled) {
         if (result.status === "fulfilled") {
-          for (const [key, status] of result.value) answers.set(key, status);
+          for (const [key, status] of result.value) read.set(key, status);
         }
+      }
+      const answers = new Map<string, QueueObservation>();
+      for (const ref of asked) {
+        const observed = read.get(refKey(ref));
+        if (observed) answers.set(refKey(ref), observed);
       }
       const fulfilled = settled.some((result) => result.status === "fulfilled");
       if (!fulfilled && settled[0]?.status === "rejected") throw settled[0].reason;
       return answers;
     },
-    queueExists: (ref, branch) =>
-      fencedAs(bindings.contextOf(ref), (gh) =>
+    // A provider without merge queues has none on any branch: nothing to ask.
+    queueExists: async (ref, branch) =>
+      hostCapabilities().mergeQueue &&
+      (await fencedAs(bindings.contextOf(ref), (gh) =>
         gh.mergeQueueExists(`${ref.owner}/${ref.repo}`, branch),
-      ),
+      )),
     onDiff: async (ref, stillCurrent) => {
       if (!stillCurrent()) return;
       // `GET status` compares `updatedAt` with the session's baseline, so this
@@ -6507,13 +6541,7 @@ export const startServer = async ({
       const ctx = options?.ctx ?? bindings.contextOf(ref);
       const expectedPrId = session && ctxOf(session) === ctx ? session.pr.id : undefined;
       // Fenced: a read its identity changed under is dropped, as the poller's own are.
-      const status = await fencedAs(ctx, (gh) =>
-        gh.pullRequestStatusFor(
-          `${ref.owner}/${ref.repo}`,
-          ref.number,
-          expectedPrId ? { expectedPrId } : undefined,
-        ),
-      );
+      const status = await readStatus(ctx, ref, expectedPrId ? { expectedPrId } : undefined);
       await commitAcknowledgeObservation(handle, status, options);
     } catch {
       // best-effort; see the comment above.
@@ -6561,7 +6589,6 @@ export const startServer = async ({
     try {
       const session = sessions.peek(ref);
       const readsAs = bindings.contextOf(ref);
-      const target = `${ref.owner}/${ref.repo}`;
       const prOpts = session ? { expectedPrId: session.pr.id } : undefined;
       const started = now();
       const timeoutDeadline =
@@ -6570,9 +6597,7 @@ export const startServer = async ({
           : started + mergeAckTimeoutMs;
       let lastStatus: PullRequestStatus | null = null;
       while (true) {
-        lastStatus = await fencedAs(readsAs, (gh) =>
-          gh.pullRequestStatusFor(target, ref.number, prOpts),
-        );
+        lastStatus = await readStatus(readsAs, ref, prOpts);
         if (lastStatus.headRefOid !== fromOid) break;
         if (now() >= timeoutDeadline) break;
         await sleep(1000);
@@ -6665,7 +6690,7 @@ export const startServer = async ({
     now,
     sleep,
     mergeDisabled,
-    capabilities: hostCapabilities,
+    capabilities: hostCapabilities(),
     mergesInFlight,
   });
 
@@ -6767,12 +6792,15 @@ export const startServer = async ({
    * `recentPrs` again — the finder opens by firing both endpoints at once, so an
    * uncached route doubled every open's `gh repo view` + `gh pr list`.
    */
-  const cachedRecents = createRecentsProvider(() => recentPrs(unadmittedRootGithub), {
-    account,
-    scope: serverDisposerScope,
-    sessions: () => store.listSessions(unadmittedRootGithub.account.host().host),
-    budget: unadmittedRootGithub.budget,
-  });
+  const cachedRecents = createRecentsProvider(
+    () => recentPrs(unadmittedRootGithub, hostCapabilities()),
+    {
+      account,
+      scope: serverDisposerScope,
+      sessions: () => store.listSessions(unadmittedRootGithub.account.host().host),
+      budget: unadmittedRootGithub.budget,
+    },
+  );
 
   const searchPrs = createPrSearcher({
     github: unadmittedRootGithub,
@@ -6793,10 +6821,10 @@ export const startServer = async ({
     // swallowed here: the searcher classifies them (rate limit vs offline vs
     // error) to decide whether anything may retry.
     remote: async (request) => {
-      const { rows, total } = await unadmittedRootGithub.searchPrs({
-        ...request,
-        selection: "finder",
-      });
+      const { rows, total } = await unadmittedRootGithub.searchPrs(
+        { ...request, selection: "finder" },
+        hostCapabilities(),
+      );
       return { prs: rows, total };
     },
     budget: unadmittedRootGithub.budget,
@@ -6811,7 +6839,7 @@ export const startServer = async ({
     github: unadmittedRootGithub,
     account,
     scope: serverDisposerScope,
-    remote: (request) => unadmittedRootGithub.searchPrs(request),
+    remote: (request) => unadmittedRootGithub.searchPrs(request, hostCapabilities()),
     budget: unadmittedRootGithub.budget,
   });
 
@@ -6827,7 +6855,7 @@ export const startServer = async ({
           github: ctx.github,
           account: ctx.account,
           scope: ctx.scope,
-          remote: (request) => ctx.github.searchPrs(request),
+          remote: (request) => ctx.github.searchPrs(request, hostCapabilities()),
           budget: ctx.github.budget,
         }),
   );
@@ -7005,6 +7033,7 @@ export const startServer = async ({
       try {
         const resolved = await resolveLaunchTarget(unadmittedRootGithub, targetToResolve, {
           origin: account.host().web,
+          capabilities: hostCapabilities(),
         });
         if (account.generation() !== curGen || account.state().kind !== "signed-in") {
           return null;
@@ -9067,6 +9096,7 @@ export const startServer = async ({
             viewedSync: served.viewedSync,
             baseChangeDeps: served.baseChangeDeps,
             youLogins,
+            capabilities: hostCapabilities(),
           },
           { waitForConfirmation: true },
         ),
@@ -10560,7 +10590,10 @@ export const startServer = async ({
         origin: account.host().web,
         currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
         resolveArgument: (argument) =>
-          resolveLaunchTarget(unadmittedRootGithub, argument, { origin: account.host().web }),
+          resolveLaunchTarget(unadmittedRootGithub, argument, {
+            origin: account.host().web,
+            capabilities: hostCapabilities(),
+          }),
       });
     },
 

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { mapBounded } from "./mapBounded.ts";
+import type { CapabilitySource } from "./providers/capabilities.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
   endpointsOf,
@@ -256,18 +257,14 @@ export interface ReviewDeps {
    * without it, the sync waits for the next refresh.
    */
   currentHeadOid?: () => Promise<string>;
-  /**
-   * What the PR's provider supports: its host's column. Omitted (the CLI, tests without a
-   * server), it reads as GitHub's column, the only provider so far.
-   */
-  capabilities?: ProviderCapabilities;
+  /** What the PR's provider supports (its host's column). */
+  capabilities: ProviderCapabilities;
 }
 import { syncChanges, viewedImports, type RemoteViewed, type Verdicts } from "./viewedPolicy.ts";
 import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
 import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import { prRelativeResolutionsOf } from "./prRelative.ts";
-import { PROVIDER_COLUMNS } from "./providers/capabilities.ts";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
 import type {
   ProviderCapabilities,
@@ -298,13 +295,15 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 
-/** Whether `capability` is on for `session`: the given deps' column, else the session's own. */
+/**
+ * Whether `capability` is on for `session`: the given deps' column, else the session's own. A
+ * session built by hand with no deps has no provider to act on, so nothing is on.
+ */
 export const hasCapability = (
   session: Session,
   deps: ReviewDeps | undefined,
   capability: ProviderCapability,
-): boolean =>
-  (deps?.capabilities ?? session.deps?.capabilities ?? PROVIDER_COLUMNS.github)[capability];
+): boolean => (deps ?? session.deps)?.capabilities[capability] === true;
 
 /** An open review, bundling the PR, its diff range, and persisted progress. */
 export interface Session {
@@ -558,12 +557,15 @@ export const ledgerForCli = async (
 export const openSession = async (
   target: string | undefined,
   owners: PrOwners,
-  deps: ReviewDeps,
+  cliDeps: Omit<ReviewDeps, "capabilities">,
+  source: CapabilitySource,
 ): Promise<Session> => {
-  const gh = deps.github;
+  const gh = cliDeps.github;
   if (!gh) throw new Error("openSession requires github in deps");
-  const pr = await gh.pullRequest(target);
+  const capabilities = source(gh.account.host().host);
+  const { pr } = await gh.pullRequest(target, { capabilities });
   const repo = await gh.currentRepo();
+  const deps: ReviewDeps = { ...cliDeps, capabilities };
   // Record the clone's toplevel, not a possibly-transient subdirectory.
   const dir = (await git.gitOrNull("rev-parse", "--show-toplevel"))?.trim() || process.cwd();
   // The cwd is the user's own clone by construction — never purr's cache, so
@@ -580,6 +582,17 @@ export const openSession = async (
   await warmMergeCommits(session);
   return session;
 };
+
+/**
+ * `purr sync`: opens the PR with its provider's column from `source` and pushes its reviewed-file
+ * marks; nothing is pushed where the provider has none.
+ */
+export const syncCommand = async (
+  target: string | undefined,
+  owners: PrOwners,
+  cliDeps: Omit<ReviewDeps, "capabilities">,
+  source: CapabilitySource,
+): Promise<SyncViewedResult> => syncViewed(await openSession(target, owners, cliDeps, source));
 
 /** Options for opening a PR against an explicit repo and clone directory. */
 export interface OpenSessionForOptions {
@@ -603,7 +616,9 @@ export interface OpenSessionForOptions {
   laneBusyWhen?: () => boolean;
   /** The PR's acquired ledger: the session serves its state. */
   ledger: Ledger;
-  deps?: ReviewDeps;
+  deps?: Omit<ReviewDeps, "capabilities">;
+  /** What the PR's provider supports: its host's column. */
+  capabilities: ProviderCapabilities;
   github?: GitHub;
   connectivity?: connectivity.Connectivity;
   viewedSync?: ViewedSyncType;
@@ -631,9 +646,11 @@ export const openSessionFor = async ({
   previous,
   pr: explicitPr,
   keepSnapshotId,
+  capabilities,
 }: OpenSessionForOptions): Promise<Session> => {
   const effectiveDeps: ReviewDeps = {
     ...deps,
+    capabilities,
     // Opened without deps (an explicit `github` only, as the terminal and tests do): one
     // identity, so no "you" set. The server's builds always pass deps (`sessions.ts`).
     youLogins: deps?.youLogins ?? (() => undefined),
@@ -646,9 +663,13 @@ export const openSessionFor = async ({
   };
   const gh = effectiveDeps.github;
   if (!gh) throw new Error("openSessionFor requires github in deps or options");
+  // A PR read here is narrowed as it is parsed; a given one is the serving session's own.
   const pr =
     explicitPr ??
-    (await gh.pullRequestFor(repo, number, expectedPrId ? { expectedPrId } : undefined));
+    (await gh.pullRequestFor(repo, number, {
+      ...(expectedPrId ? { expectedPrId } : {}),
+      capabilities,
+    }));
   return buildSession(
     repo,
     pr,

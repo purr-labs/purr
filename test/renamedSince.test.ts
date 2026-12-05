@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -523,7 +524,12 @@ void test("§6 test 13: Viewed import of b.ts clears the item; undoing earlier m
   const c1 = commitTree(root, { "a.ts": "1\n2\n" }, "c1");
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
-  s1.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
+  s1.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
 
   const manual = await applyReviewWrite(s1, {
     scope: c1,
@@ -536,7 +542,12 @@ void test("§6 test 13: Viewed import of b.ts clears the item; undoing earlier m
   git(root, "checkout", "-q", "--detach", c1);
   const c2 = commitTree(root, { "a.ts": null, "b.ts": "1\n2\n" }, "c2");
   const s2 = sessionFor(root, [base, c1, c2], state);
-  s2.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
+  s2.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
   assert.equal((await changedSinceReview(s2)).entries.length, 1);
 
   // Viewed import of b.ts clears the item (imports have no undo entry)
@@ -740,7 +751,12 @@ void test("§6 test 20: A name-only undo racing a Viewed import fetch: import le
   const c1 = commitTree(root, { "a.ts": "1\n2\n" }, "c1");
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
-  s1.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
+  s1.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
   await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
@@ -752,7 +768,12 @@ void test("§6 test 20: A name-only undo racing a Viewed import fetch: import le
   git(root, "checkout", "-q", "--detach", c1);
   const c2 = commitTree(root, { "a.ts": null, "b.ts": "1\n2\n" }, "c2");
   const s2 = sessionFor(root, [base, c1, c2], state);
-  s2.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
+  s2.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
 
   // Name write
   const nameWrite = await applyReviewWrite(s2, {
@@ -908,7 +929,12 @@ void test("changed-since-noise §6 test 8: Viewed import acknowledges a blocked 
   const c1 = commitTree(root, { "a.ts": "A\nB\nC\n" }, "c1");
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
-  s1.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
+  s1.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
   await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
@@ -920,7 +946,12 @@ void test("changed-since-noise §6 test 8: Viewed import acknowledges a blocked 
   git(root, "checkout", "-q", "--detach", c1);
   const c2 = commitTree(root, { "a.ts": "A\nC\n" }, "c2");
   const s2 = sessionFor(root, [base, c1, c2], state);
-  s2.deps = { youLogins: () => undefined, github: gh.github, connectivity: gh.connectivity };
+  s2.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
+    youLogins: () => undefined,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  };
   assert.equal((await changedSinceReview(s2)).entries.length, 1);
   const depth = stackDepth(reviewKey(s2));
 

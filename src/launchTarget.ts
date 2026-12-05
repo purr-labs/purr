@@ -2,6 +2,7 @@ import { isUrlShaped } from "@purr/github-refs";
 
 import { insideRepo } from "./git.ts";
 import { notAPullRequestOn, type GitHub } from "./github.ts";
+import type { ProviderCapabilities } from "@purr/api-types";
 import { parsePrRef, type PrRef } from "./sessions.ts";
 
 /** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
@@ -31,23 +32,23 @@ export const refInCwdRepo = async (number: number, github: GitHub): Promise<PrRe
 export async function resolveLaunchTarget(
   github: GitHub,
   target: string,
-  host: { origin: string },
+  host: { origin: string; capabilities: ProviderCapabilities },
 ): Promise<PrRef>;
 export async function resolveLaunchTarget(
   github: GitHub,
   target: string | null | undefined,
-  host: { origin: string },
+  host: { origin: string; capabilities: ProviderCapabilities },
 ): Promise<PrRef | null>;
 export async function resolveLaunchTarget(
   github: GitHub,
   target: string | null | undefined,
-  { origin }: { origin: string },
+  { origin, capabilities }: { origin: string; capabilities: ProviderCapabilities },
 ): Promise<PrRef | null> {
   const trimmed = target?.trim();
   if (!trimmed) {
     if (!(await insideRepo())) return null;
     try {
-      const pr = await github.pullRequest();
+      const { pr } = await github.pullRequest(undefined, { capabilities });
       return await refInCwdRepo(pr.number, github);
     } catch {
       return null;
@@ -66,6 +67,6 @@ export async function resolveLaunchTarget(
     );
   }
 
-  const pr = await github.pullRequest(trimmed);
+  const { pr } = await github.pullRequest(trimmed, { capabilities });
   return await refInCwdRepo(pr.number, github);
 }

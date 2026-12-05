@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import { writeFileSync, readFileSync } from "node:fs";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
@@ -86,7 +87,13 @@ void test("a fresh build and a Refresh mint different snapshotIds; a restore kee
     dir: repoDir,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, account, scope, scopeDeps },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      account,
+      scope,
+      scopeDeps,
+    },
   };
 
   const curState = account.state();
@@ -481,7 +488,13 @@ void test("a mutation response's snapshotId is the producing session's: replace 
     dir: repoDir,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, account, scope, scopeDeps },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      account,
+      scope,
+      scopeDeps,
+    },
   };
   ledger.attach(sessionA);
 
@@ -502,7 +515,13 @@ void test("a mutation response's snapshotId is the producing session's: replace 
     dir: repoDir,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, account, scope, scopeDeps },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      account,
+      scope,
+      scopeDeps,
+    },
   };
 
   // Replace session on ledger before the write's response is answered

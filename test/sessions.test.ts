@@ -1,5 +1,6 @@
 // oxlint-disable typescript/no-unsafe-type-assertion
 // oxlint-disable typescript/no-unnecessary-type-assertion
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, beforeEach } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -24,13 +25,14 @@ import {
   type PrRef,
   type ResolveDeps,
 } from "../src/sessions.ts";
-import { parsePrPath, startServer } from "../src/server.ts";
+import { offlineReviewPayload, parsePrPath, startServer } from "../src/server.ts";
 import { defaultConnectivity, type Connectivity } from "../src/connectivity.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import * as review from "../src/review.ts";
 import type { Session } from "../src/review.ts";
+import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
 import type { Ledger } from "../src/ledger.ts";
 import { createPrOwners, OwnedElsewhereError } from "../src/prOwners.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -75,6 +77,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
       : cache,
     owners ?? testOwners(),
     {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: currentGh.github,
       connectivity: currentGh.connectivity,
@@ -626,7 +629,7 @@ const fakeSession = (
     dir: "/tmp/fake",
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, scope },
+    deps: { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope },
   };
 };
 
@@ -1197,6 +1200,7 @@ void test("a restored session with the default transport forbidden still rereads
     },
     testOwners(),
     {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: fake.github,
       connectivity: fake.connectivity,
@@ -1267,7 +1271,12 @@ void test("rebuild carries app scopeDeps with injected connectivity across adopt
       }),
     },
     testOwners(),
-    { youLogins: () => undefined, github: currentGh.github, connectivity: customConnectivity },
+    {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      github: currentGh.github,
+      connectivity: customConnectivity,
+    },
   );
 
   await manager.open(ref);
@@ -1317,6 +1326,7 @@ void test("custom-openFn rebuild with session.deps.connectivity.isOnline() === f
   freshBuild.head = p2.change3;
   freshBuild.viewerLogin = "reviewer";
   freshBuild.deps = {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     github: currentGh.github,
     connectivity: customOfflineConn,
@@ -1333,7 +1343,7 @@ void test("custom-openFn rebuild with session.deps.connectivity.isOnline() === f
       }),
     },
     testOwners(),
-    { youLogins: () => undefined, scope: currentGh.scope },
+    { capabilities: PROVIDER_COLUMNS.github, youLogins: () => undefined, scope: currentGh.scope },
   );
 
   await manager.open(ref);
@@ -1446,6 +1456,7 @@ void test("a session restored from the disk cache serves the freshly acquired st
 void test("a session built on another ledger is refused, not served", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
   const manager = createManager((ref) => fakeSession(ref), undefined, createPrOwners({ tryLock }), {
+    capabilities: PROVIDER_COLUMNS.github,
     youLogins: () => undefined,
     github: currentGh.github,
     connectivity: currentGh.connectivity,
@@ -1538,6 +1549,7 @@ void test("rebuild uses the build's side-read decision", async () => {
     undefined,
     testOwners(),
     {
+      capabilities: PROVIDER_COLUMNS.github,
       youLogins: () => undefined,
       github: currentGh.github,
       connectivity: currentGh.connectivity,
@@ -1592,4 +1604,105 @@ void test("opening a PR with legacy local drafts does not wait for confirmation"
     gh.requests().filter((r) => /addPullRequestReview/.test(JSON.stringify(r.body))).length,
     0,
   );
+});
+
+/** A saved review answer: the viewer's pending review, a thread of only pending comments, and
+ * a thread with a published comment and a pending reply. */
+const savedReviewWithPending = (): ReviewPayload => {
+  const comment = (id: string, pending: boolean): ReviewThreadPayload["comments"][number] => ({
+    id,
+    databaseId: null,
+    body: id,
+    createdAt: "2026-09-01T00:00:00Z",
+    pending,
+    viewerCanUpdate: true,
+    viewerCanDelete: true,
+    url: null,
+    reactions: [],
+  });
+  const thread = (id: string, comments: ReviewThreadPayload["comments"]): ReviewThreadPayload => ({
+    id,
+    path: "file.txt",
+    subjectType: "LINE",
+    line: 2,
+    startLine: null,
+    originalLine: 2,
+    originalStartLine: null,
+    originalCommit: null,
+    commit: null,
+    diffHunk: "",
+    side: "RIGHT",
+    startSide: null,
+    isResolved: false,
+    isOutdated: false,
+    viewerCanResolve: true,
+    viewerCanUnresolve: false,
+    comments,
+    commentsTruncated: false,
+  });
+  return {
+    pending: { id: "PRR_1", body: "so far" },
+    threads: [
+      thread("T_draft", [comment("C_draft", true)]),
+      thread("T_published", [comment("C_published", false), comment("C_reply", true)]),
+    ],
+    conversation: [],
+    timeline: [],
+  };
+};
+
+void test("a saved review answer is narrowed on restore: no pending review where the provider has none", async () => {
+  const restore = async (capabilities: review.ReviewDeps["capabilities"]) => {
+    const manager = createManager(
+      () => {
+        throw new Error("a restore never builds");
+      },
+      {
+        load: (ref, ledger) => ({
+          ...rehomed(fakeSession(ref, ledger), ledger),
+          reviewPayload: savedReviewWithPending(),
+        }),
+      },
+      testOwners(),
+      { capabilities, youLogins: () => undefined, scope: createDisposerScope() },
+    );
+    const { reviewPayload } = await manager.open(REF);
+    return {
+      pending: reviewPayload?.pending ?? null,
+      threads: reviewPayload?.threads.map((t) => [t.id, t.comments.map((c) => c.id)]),
+    };
+  };
+  assert.deepEqual(await restore({ ...PROVIDER_COLUMNS.github, batchedReview: false }), {
+    pending: null,
+    threads: [["T_published", ["C_published"]]],
+  });
+  assert.deepEqual(await restore(PROVIDER_COLUMNS.github), {
+    pending: { id: "PRR_1", body: "so far" },
+    threads: [
+      ["T_draft", ["C_draft"]],
+      ["T_published", ["C_published", "C_reply"]],
+    ],
+  });
+});
+
+void test("the offline review answer is narrowed too: a kept pending review is not served where the provider has none", (t) => {
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-offline-narrow-") });
+  const offline = (capabilities: review.ReviewDeps["capabilities"]) => {
+    const payload = offlineReviewPayload(
+      fakeSession(REF),
+      { has: () => true },
+      capabilities,
+      undefined,
+      savedReviewWithPending(),
+    );
+    return {
+      pending: payload.pending,
+      threads: payload.threads.map((thread) => [thread.id, thread.comments.map((c) => c.id)]),
+    };
+  };
+  assert.deepEqual(offline({ ...PROVIDER_COLUMNS.github, batchedReview: false }), {
+    pending: null,
+    threads: [["T_published", ["C_published"]]],
+  });
+  assert.deepEqual(offline(PROVIDER_COLUMNS.github).pending, { id: "PRR_1", body: "so far" });
 });

@@ -28,7 +28,6 @@ import type {
   MergeableState,
   PrChecksPayload,
   PrGithubState,
-  ProviderCapabilities,
 } from "@purr/api-types";
 
 import { isFailingCheck, isPendingCheck } from "./checks.ts";
@@ -474,35 +473,6 @@ export const stackRebaseOfferFor = (input: {
     })),
   );
   return { behind, pin };
-};
-
-/**
- * The box read as the PR's provider supports it: what a capability it lacks would report is
- * dropped before anything is derived from it, so no offer, cancellation or follow-up read
- * comes from it.
- */
-export const mergeBoxWithin = (
-  wire: MergeBoxWire,
-  capabilities: ProviderCapabilities,
-): MergeBoxWire => {
-  const repository = wire.repository;
-  const pr = repository?.pullRequest;
-  if (!repository || !pr) return wire;
-  return {
-    ...wire,
-    repository: {
-      ...repository,
-      ...(!capabilities.autoMerge && { autoMergeAllowed: false }),
-      ...(!capabilities.mergeQueue && { mergeQueue: null }),
-      pullRequest: {
-        ...pr,
-        ...(!capabilities.mergeQueue && { mergeQueueEntry: null }),
-        ...(!capabilities.nativeStacks && { stackEntry: null, stack: null }),
-        ...(!capabilities.updateFromBase && { viewerCanUpdateBranch: false }),
-        ...(!capabilities.autoMerge && { autoMergeRequest: null }),
-      },
-    },
-  };
 };
 
 /**

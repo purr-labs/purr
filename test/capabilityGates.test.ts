@@ -1,7 +1,7 @@
 // One table row per provider capability: with the capability off, the server is a no-op for
 // it (its routes answer 404 `unsupported`), it sends no provider request for it, and it runs
 // no background work for it. Each row runs the same scenario with the capability on as its
-// control, so a row whose gate is removed fails. The client half (the UI is absent) is in
+// control and asserts what that run observes, so a row whose gate is removed fails. The client half (the UI is absent) is in
 // `web/src/capabilities.test.tsx`.
 
 import { test, type TestContext } from "node:test";
@@ -25,22 +25,28 @@ import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import {
+  asyncMergeJson,
   autoMergeBody,
   boxJson,
+  MERGE_PUT,
+  MERGE_UUID,
   mergeBody,
   openFixture,
   postJson,
   STACK_ONE_BEHIND,
-  stackBox,
+  stackLayers,
   stackPin,
 } from "./helpers/mergeRouteFixture.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
 
-/** A column like GitHub's with `off` declared false, for every host. */
+/** A column like GitHub's with each of `off` declared false, for every host. */
 const without =
-  (off: ProviderCapability): CapabilitySource =>
-  () => ({ ...PROVIDER_COLUMNS.github, [off]: false });
+  (...off: ProviderCapability[]): CapabilitySource =>
+  () => ({
+    ...PROVIDER_COLUMNS.github,
+    ...Object.fromEntries(off.map((name) => [name, false])),
+  });
 
 const withDebounce = (t: TestContext, ms: number): void => {
   const prior = process.env.PURR_VIEWED_DEBOUNCE_MS;
@@ -73,6 +79,8 @@ interface Row {
   capability: ProviderCapability;
   /** What the scenario observes with the capability off. */
   off: Observed;
+  /** What the same scenario observes with it on (GitHub's column). */
+  on: Observed;
   /** Runs the scenario against a server reading `capabilities`. */
   run: (t: TestContext, capabilities: CapabilitySource) => Promise<Observed>;
 }
@@ -188,6 +196,104 @@ const PENDING_WRITES = [
   "deletePullRequestReview(",
 ];
 const PENDING_REQUESTS = ["reviews(states:[PENDING]", ...PENDING_WRITES];
+/** One review comment as the thread read answers it: published, or the viewer's pending one. */
+const wireComment = (id: string, state: "SUBMITTED" | "PENDING") => ({
+  id,
+  databaseId: null,
+  body: id,
+  createdAt: "2026-09-01T00:00:00Z",
+  url: null,
+  state,
+  viewerCanUpdate: true,
+  viewerCanDelete: true,
+  author: { login: "octocat", __typename: "User", url: "https://github.com/octocat" },
+  originalCommit: null,
+  commit: null,
+  diffHunk: "",
+  reactionGroups: [],
+});
+
+/** The thread read's answer: one thread, a published comment and the viewer's pending reply. */
+const THREAD_WITH_PENDING_REPLY = JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        reviewThreads: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            {
+              id: "T_1",
+              isResolved: false,
+              isOutdated: false,
+              path: "file.txt",
+              subjectType: "LINE",
+              line: 2,
+              startLine: null,
+              originalLine: 2,
+              originalStartLine: null,
+              diffSide: "RIGHT",
+              startDiffSide: null,
+              viewerCanResolve: true,
+              viewerCanUnresolve: false,
+              comments: {
+                nodes: [wireComment("C_published", "SUBMITTED"), wireComment("C_reply", "PENDING")],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          ],
+        },
+      },
+    },
+  },
+});
+
+/** GitHub's answers to the pending-review writes that read theirs. */
+const PENDING_ANSWERS: Record<string, string> = {
+  "addPullRequestReviewThread(": JSON.stringify({
+    data: { addPullRequestReviewThread: { thread: { id: "PRRT_1" } } },
+  }),
+  "submitPullRequestReview(": JSON.stringify({
+    data: {
+      submitPullRequestReview: { pullRequestReview: { state: "COMMENTED", url: null } },
+    },
+  }),
+};
+
+/** An enqueue's submission: an async merge with `merge_queue` as its action. */
+const ENQUEUE = '"merge_action":"merge_queue"';
+
+/** The targeted queue read's answer: the branch has a merge queue. */
+const MERGE_QUEUE_ON_BRANCH = JSON.stringify({
+  data: { repository: { mergeQueue: { id: "MQ_2" } } },
+});
+
+/** `stackBox` with a second page of entries GitHub has yet to send. */
+const pagedStackBox = (headOid: string): string =>
+  boxJson(headOid, {
+    pr: {
+      stackEntry: { position: 1 },
+      stack: {
+        number: 99,
+        size: 3,
+        baseRefName: "main",
+        entries: {
+          nodes: stackLayers(headOid),
+          pageInfo: { hasNextPage: true, endCursor: "E_3" },
+        },
+      },
+    },
+  });
+
+/** The stack's second (and last) page of entries: nothing more. */
+const LAST_STACK_PAGE = JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        stack: { entries: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } },
+      },
+    },
+  },
+});
 
 /** The merge box read's needle. */
 const MERGE_BOX = "viewerMergeHeadlineText";
@@ -198,6 +304,9 @@ const mergeBoxOf = async (res: Response): Promise<MergeBoxPayload | null> => {
   const read = JSON.parse(await res.clone().text()) as MergeReadPayload;
   return read.box;
 };
+
+/** A provider answer with every PR in it a draft. */
+const asDraft = (answer: string): string => answer.replaceAll('"isDraft":false', '"isDraft":true');
 
 /** The identity read's answer: PR 1, the bottom layer of a stack. */
 const STACKED_IDENTITY = JSON.stringify({
@@ -244,6 +353,17 @@ const ROWS: Row[] = [
         syncPaths: [],
         explicitSkipped: true,
         record: OWED,
+      },
+    },
+    on: {
+      requests: ["viewerViewedState", "setViewed"],
+      answers: ["200", "200", "200", "200", "200"],
+      facts: {
+        capability: true,
+        headChanged: [true, true],
+        syncPaths: ["file.txt"],
+        explicitSkipped: false,
+        record: null,
       },
     },
     run: async (t, capabilities) => {
@@ -321,7 +441,14 @@ const ROWS: Row[] = [
       await settle();
       await s.gh.idle();
       return {
-        requests: [...new Set(matching(s.gh.requests(), VIEWED_REQUESTS))],
+        // A read, and pushes: which of the two quick toggles reaches GitHub is the debounce's call.
+        requests: [
+          ...new Set(
+            matching(s.gh.requests(), VIEWED_REQUESTS).map((needle) =>
+              needle === "viewerViewedState" ? needle : "setViewed",
+            ),
+          ),
+        ],
         answers,
         facts: {
           capability: session.capabilities.reviewedFiles,
@@ -336,6 +463,7 @@ const ROWS: Row[] = [
   {
     capability: "reactions",
     off: { requests: [], answers: ["404 unsupported"], facts: {} },
+    on: { requests: ["addReaction("], answers: ["200"], facts: {} },
     run: async (t, capabilities) => {
       const s = await startOpen(t, "purr-cap-reactions-", capabilities);
       s.gh.respondAlways(
@@ -354,6 +482,11 @@ const ROWS: Row[] = [
   {
     capability: "attachments",
     off: { requests: [], answers: ["404 unsupported"], facts: {} },
+    on: {
+      requests: ["GET /repos/octo/smoke ", "/user-attachments/assets"],
+      answers: ["200"],
+      facts: {},
+    },
     run: async (t, capabilities) => {
       const s = await startOpen(t, "purr-cap-attachments-", capabilities);
       s.gh.respondAlways("GET /repos/octo/smoke", { status: 200, body: { id: 4242 } });
@@ -377,7 +510,12 @@ const ROWS: Row[] = [
   },
   {
     capability: "ciAnnotations",
-    off: { requests: [], answers: ["404 unsupported"], facts: { announced: 0 } },
+    off: {
+      requests: [],
+      answers: ["404 unsupported", "404 unsupported"],
+      facts: { announced: 0 },
+    },
+    on: { requests: ["checkSuites("], answers: ["200", "200"], facts: { announced: 1 } },
     run: async (t, capabilities) => {
       const s = await startOpen(t, "purr-cap-annotations-", capabilities);
       const events = await openEvents(new URL(s.pr).origin);
@@ -393,6 +531,21 @@ const ROWS: Row[] = [
       assert.ok(poller);
       await poller.pollNow(s.ref);
       await quiet(s);
+      // With a completed run on the head, a read asks GitHub for its annotations.
+      s.gh.respondAlways(
+        "checkSuites(",
+        JSON.stringify({
+          data: {
+            repository: {
+              object: {
+                checkSuites: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              },
+            },
+          },
+        }),
+      );
+      answers.push(await answerOf(await fetch(`${s.pr}/annotations?scope=head`)));
+      await quiet(s);
       return {
         requests: matching(s.gh.requests(), ["checkSuites("]),
         answers,
@@ -407,7 +560,22 @@ const ROWS: Row[] = [
     off: {
       requests: [],
       answers: ["200", "404 unsupported", "404 unsupported", "404 unsupported", "404 unsupported"],
-      facts: { pending: null, draftsKept: true },
+      facts: { pending: null, comments: ["C_published"], draftsKept: true },
+    },
+    on: {
+      requests: [
+        "reviews(states:[PENDING]",
+        "updatePullRequestReview(",
+        "addPullRequestReviewThread(",
+        "submitPullRequestReview(",
+        "deletePullRequestReview(",
+      ],
+      answers: ["200", "200", "200", "200", "200"],
+      facts: {
+        pending: { id: "PRR_1", body: "so far" },
+        comments: ["C_published", "C_reply"],
+        draftsKept: false,
+      },
     },
     run: async (t, capabilities) => {
       const s = await startWith(t, "purr-cap-pending-", {}, { capabilities });
@@ -422,7 +590,11 @@ const ROWS: Row[] = [
           },
         }),
       );
-      for (const needle of PENDING_WRITES) s.gh.respondAlways(needle, "{}");
+      for (const needle of PENDING_WRITES) {
+        s.gh.respondAlways(needle, PENDING_ANSWERS[needle] ?? "{}");
+      }
+      // A thread with a published comment and the viewer's pending reply to it.
+      s.gh.respondAlways("reviewThreads(first:50", THREAD_WITH_PENDING_REPLY);
       // Drafts an older purr kept locally: an open migrates them into the pending review.
       const state = writeStateFile(process.env.PURR_STATE_DIR ?? "", "octo/smoke", 1, {
         repoPath: s.root,
@@ -431,7 +603,7 @@ const ROWS: Row[] = [
       const opened = await fetch(`${s.pr}/session`);
       assert.equal(opened.status, 200, await opened.clone().text());
       const reviewed = await fetch(`${s.pr}/review`);
-      const { pending } = await fieldsOf(reviewed);
+      const { pending, threads } = await fieldsOf(reviewed);
       const answers = [await answerOf(reviewed)];
       const writes: [string, string, unknown][] = [
         ["POST", "review/body", { body: "overall" }],
@@ -448,6 +620,11 @@ const ROWS: Row[] = [
         answers,
         facts: {
           pending: pending ?? null,
+          comments: Array.isArray(threads)
+            ? threads.flatMap((thread: { comments: { id: string }[] }) =>
+                thread.comments.map((comment) => comment.id),
+              )
+            : null,
           draftsKept: readFileSync(state, "utf8").includes("first draft"),
         },
       };
@@ -456,6 +633,11 @@ const ROWS: Row[] = [
   {
     capability: "updateFromBase",
     off: { requests: [], answers: ["200", "404 unsupported"], facts: { offered: false } },
+    on: {
+      requests: ["updatePullRequestBranch"],
+      answers: ["200", "200"],
+      facts: { offered: true },
+    },
     run: async (t, capabilities) => {
       const { pr, headOid, gh } = await openFixture(t, { capabilities });
       // A branch behind its base that GitHub would update.
@@ -492,6 +674,11 @@ const ROWS: Row[] = [
       requests: [],
       answers: ["200", "404 unsupported", "200", "404 unsupported"],
       facts: { start: [], autoMerge: false, cancel: [] },
+    },
+    on: {
+      requests: ["enablePullRequestAutoMerge", "disablePullRequestAutoMerge"],
+      answers: ["200", "200", "200", "200"],
+      facts: { start: ["enable_auto_merge"], autoMerge: true, cancel: ["disable_auto_merge"] },
     },
     run: async (t, capabilities) => {
       const { pr, headOid, gh } = await openFixture(t, { capabilities });
@@ -542,11 +729,16 @@ const ROWS: Row[] = [
     capability: "mergeQueue",
     off: {
       requests: [],
-      answers: ["200", "404 unsupported", "200", "404 unsupported"],
+      answers: ["200", "404 unsupported", "200", "404 unsupported", "200"],
       facts: { start: ["merge"], target: false, queued: false, cancel: [] },
     },
+    on: {
+      requests: [ENQUEUE, "dequeuePullRequest", "MergeBoxQueue"],
+      answers: ["200", "200", "200", "200", "200"],
+      facts: { start: ["enqueue"], target: true, queued: true, cancel: ["dequeue"] },
+    },
     run: async (t, capabilities) => {
-      const { pr, headOid, gh, server } = await openFixture(t, { capabilities });
+      const { pr, headOid, gh } = await openFixture(t, { capabilities });
       // A PR on a branch with a merge queue, ready to join it; then one in it.
       const ready = boxJson(headOid, { repository: { mergeQueue: { id: "MQ_1" } } });
       const enqueue = mergeBody(headOid, { action: "enqueue" });
@@ -556,16 +748,15 @@ const ROWS: Row[] = [
       });
       let box = ready;
       gh.respondAlways(MERGE_BOX, () => box);
-      gh.respondAlways(
-        "enqueuePullRequest",
-        JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } }),
-      );
+      // An enqueue is an async merge with the queue as its action.
+      gh.respondAlways(MERGE_PUT, asyncMergeJson("pending", { uuid: MERGE_UUID }));
+      gh.respondAlways(`merge-async/${MERGE_UUID}`, asyncMergeJson("enqueued"));
       gh.respondAlways(
         "dequeuePullRequest",
         JSON.stringify({ data: { dequeuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } }),
       );
       gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck(headOid));
-      gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+      gh.respondAlways("MergeBoxQueue", MERGE_QUEUE_ON_BRANCH);
       const first = await fetch(`${pr}/merge`);
       const start = (await mergeBoxOf(first))?.startActions.map((offer) => offer.action);
       const answers = [await answerOf(first)];
@@ -575,19 +766,13 @@ const ROWS: Row[] = [
       const read = await mergeBoxOf(second);
       answers.push(await answerOf(second));
       answers.push(await answerOf(await postJson(`${pr}/merge/dequeue`, {})));
-      // A newly watched PR asks at once for every watched PR's queue state.
-      const poller = pollerOf(server);
-      assert.ok(poller);
-      const baseline = poller.statusRecord({ owner: "octo", repo: "smoke", number: 1 })?.value;
-      assert.ok(baseline);
-      poller.touch({ owner: "octo", repo: "smoke", number: 3 }, baseline);
-      await settle(200);
+      // Retargeted onto a branch with a queue: GitHub would be asked about that branch's queue.
+      box = boxJson(headOid, { pr: { baseRefName: "release" } });
+      answers.push(await answerOf(await fetch(`${pr}/merge`)));
+      await settle();
+      await gh.idle();
       return {
-        requests: [
-          ...new Set(
-            matching(gh.requests(), ["enqueuePullRequest", "dequeuePullRequest", "isInMergeQueue"]),
-          ),
-        ],
+        requests: matching(gh.requests(), [ENQUEUE, "dequeuePullRequest", "MergeBoxQueue"]),
         answers,
         facts: {
           start,
@@ -605,10 +790,39 @@ const ROWS: Row[] = [
       answers: ["200", "404 unsupported", "200", "200"],
       facts: { stack: false, rebase: false, identityStack: null, statusStack: null },
     },
+    on: {
+      requests: [
+        "MergeBoxStackPage",
+        "StackLinearity",
+        "MergeBoxStackPage",
+        "StackLinearity",
+        "updatePullRequestBranch",
+        "updatePullRequestBranch",
+        "updatePullRequestBranch",
+      ],
+      answers: ["200", "200", "200", "200"],
+      facts: {
+        stack: true,
+        rebase: true,
+        statusStack: { number: 99, size: 3, baseRefName: "main", position: 1 },
+        identityStack: { number: 99, size: 2, position: 1, baseRefName: "main", layers: [] },
+      },
+    },
     run: async (t, capabilities) => {
       const { pr, headOid, gh, server } = await openFixture(t, { capabilities });
-      // The bottom layer of a three-layer stack, one behind trunk.
-      gh.respondAlways(MERGE_BOX, stackBox(headOid));
+      // The bottom layer of a three-layer stack, one behind trunk, whose entries GitHub pages.
+      gh.respondAlways(MERGE_BOX, pagedStackBox(headOid));
+      gh.respondAlways("MergeBoxStackPage", LAST_STACK_PAGE);
+      // A rebase updates each layer's branch and waits for its new head.
+      gh.respondAlways(
+        "updatePullRequestBranch",
+        JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: null } } }),
+      );
+      gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck("a".repeat(40)));
+      gh.respondAlways(
+        "query HeadRefOid",
+        JSON.stringify({ data: { node: { target: { oid: "9".repeat(40) } } } }),
+      );
       gh.respondAlways("StackLinearity", STACK_ONE_BEHIND);
       gh.respondAlways("PrIdentityFields", STACKED_IDENTITY);
       const read = await fetch(`${pr}/merge`);
@@ -645,7 +859,11 @@ const ROWS: Row[] = [
       await settle();
       const identity: unknown = Object.values(identities.identities ?? {})[0];
       return {
-        requests: [...new Set(matching(gh.requests(), ["StackLinearity"]))],
+        requests: matching(gh.requests(), [
+          "StackLinearity",
+          "MergeBoxStackPage",
+          "updatePullRequestBranch",
+        ]),
         answers,
         facts: {
           stack: box?.stack != null,
@@ -659,6 +877,101 @@ const ROWS: Row[] = [
       };
     },
   },
+  {
+    capability: "draftState",
+    off: {
+      requests: [],
+      answers: ["200", "200", "200", "200"],
+      facts: {
+        boxDraft: false,
+        start: ["merge"],
+        identityDraft: false,
+        statusDraft: false,
+        rowDraft: [false],
+      },
+    },
+    on: {
+      requests: [],
+      answers: ["200", "200", "200", "200"],
+      facts: {
+        boxDraft: true,
+        start: [],
+        identityDraft: true,
+        statusDraft: true,
+        rowDraft: [true],
+      },
+    },
+    run: async (t, capabilities) => {
+      const { pr, headOid, gh, server } = await openFixture(t, { capabilities });
+      // A draft PR, otherwise ready to merge.
+      gh.respondAlways(MERGE_BOX, boxJson(headOid, { pr: { isDraft: true } }));
+      gh.respondAlways("PrIdentityFields", asDraft(STACKED_IDENTITY));
+      gh.respondAlways("PurrPullRequestStatus", asDraft(statusWithCompletedCheck(headOid)));
+      const read = await fetch(`${pr}/merge`);
+      const box = await mergeBoxOf(read);
+      const answers = [await answerOf(read)];
+      const strip = await fetch(
+        `${new URL(pr).origin}/api/prs/identity?prs=${encodeURIComponent("octo/smoke#1")}`,
+      );
+      const identities = await fieldsOf(strip);
+      answers.push(await answerOf(strip));
+      const poller = pollerOf(server);
+      assert.ok(poller);
+      await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
+      const activity = await fetch(
+        `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`,
+      );
+      const polled: unknown = Object.values(await fieldsOf(activity))[0];
+      answers.push(await answerOf(activity));
+      // The dashboard's rows.
+      gh.respondAlways(
+        "search(query:$q",
+        JSON.stringify({
+          data: {
+            search: {
+              issueCount: 1,
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  __typename: "PullRequest",
+                  number: 7,
+                  title: "A draft",
+                  isDraft: true,
+                  repository: { nameWithOwner: "octo/smoke" },
+                  commits: { nodes: [] },
+                },
+              ],
+            },
+            rateLimit: { cost: 1, remaining: 4900, resetAt: "2099-01-01T01:00:00Z" },
+          },
+        }),
+      );
+      const browse = await fetch(`${new URL(pr).origin}/api/prs/browse`);
+      const { rows } = await fieldsOf(browse);
+      answers.push(await answerOf(browse));
+      await settle();
+      const identity: unknown = Object.values(identities.identities ?? {})[0];
+      return {
+        requests: [],
+        answers,
+        facts: {
+          boxDraft: box?.isDraft,
+          start: box?.startActions.map((offer) => offer.action),
+          identityDraft:
+            typeof identity === "object" && identity !== null && "isDraft" in identity
+              ? identity.isDraft
+              : "absent",
+          statusDraft:
+            typeof polled === "object" && polled !== null && "isDraft" in polled
+              ? polled.isDraft
+              : "absent",
+          rowDraft: Array.isArray(rows)
+            ? rows.map((row: { isDraft?: boolean }) => row.isDraft)
+            : "absent",
+        },
+      };
+    },
+  },
 ];
 
 for (const row of ROWS) {
@@ -667,7 +980,204 @@ for (const row of ROWS) {
   });
 
   void test(`${row.capability} on (GitHub): the same scenario reaches the capability`, async (t) => {
-    const on = await row.run(t, providerCapabilities);
-    assert.notDeepEqual(on, row.off, "the scenario exercises the capability");
+    assert.deepEqual(await row.run(t, providerCapabilities), row.on);
   });
 }
+
+// ------------------------------------------------------------------ one capability of a pair
+
+/** One PR's answer in the poller's queue batch: in the queue and armed for auto-merge, or not. */
+const queueAlias = (armed: boolean) => ({
+  pullRequest: {
+    baseRefName: "main",
+    stack: null,
+    isInMergeQueue: armed,
+    mergeQueueEntry: armed
+      ? {
+          id: "MQE_1",
+          position: 1,
+          state: "QUEUED",
+          enqueuedAt: "2026-09-01T00:00:00Z",
+          estimatedTimeToMerge: null,
+        }
+      : null,
+    autoMergeRequest: armed
+      ? { enabledAt: "2026-09-01T00:00:00Z", mergeMethod: "SQUASH", enabledBy: { login: "alice" } }
+      : null,
+  },
+});
+
+/**
+ * The poller's queue batch, twice: PR 1 neither queued nor armed, then both. Answers what the
+ * tab strip's activity says changed, and how many batches GitHub was asked.
+ */
+const queueBatchScenario = async (t: TestContext, capabilities: CapabilitySource) => {
+  const { pr, headOid, gh, server } = await openFixture(t, { capabilities });
+  gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck(headOid));
+  let armed = false;
+  gh.respondAlways("isInMergeQueue", (request) => {
+    const numbers = [...queryOf(request).matchAll(/pullRequest\(number:(\d+)\)/g)];
+    return JSON.stringify({
+      data: Object.fromEntries(
+        numbers.map((match, index) => [`q${index}`, queueAlias(armed && match[1] === "1")]),
+      ),
+    });
+  });
+  const poller = pollerOf(server);
+  assert.ok(poller);
+  const baseline = poller.statusRecord({ owner: "octo", repo: "smoke", number: 1 })?.value;
+  assert.ok(baseline);
+  // Each newly watched PR asks at once for every watched PR's queue state.
+  poller.touch({ owner: "octo", repo: "smoke", number: 3 }, baseline);
+  await settle(200);
+  armed = true;
+  poller.touch({ owner: "octo", repo: "smoke", number: 4 }, baseline);
+  await settle(200);
+  const activity = await fetch(
+    `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`,
+  );
+  const polled: unknown = Object.values(await fieldsOf(activity))[0];
+  const events =
+    typeof polled === "object" &&
+    polled !== null &&
+    "events" in polled &&
+    Array.isArray(polled.events)
+      ? polled.events
+      : [];
+  return {
+    batches: matching(gh.requests(), ["isInMergeQueue"]).length,
+    changes: events.flatMap((event: unknown) =>
+      typeof event === "object" && event !== null && "type" in event && event.type === "queue"
+        ? ["to" in event ? event.to : null]
+        : [],
+    ),
+  };
+};
+
+const QUEUED_ONLY = {
+  queued: true,
+  position: 1,
+  autoMerge: false,
+  state: "QUEUED",
+  entryId: "MQE_1",
+};
+const ARMED_ONLY = { queued: false, position: null, autoMerge: true, state: null, entryId: null };
+
+void test("autoMerge without mergeQueue: the queue batch still runs and auto-merge changes are noticed", async (t) => {
+  assert.deepEqual(await queueBatchScenario(t, without("mergeQueue")), {
+    batches: 2,
+    changes: [ARMED_ONLY],
+  });
+});
+
+void test("mergeQueue without autoMerge: queue changes are noticed, auto-merge never is", async (t) => {
+  assert.deepEqual(await queueBatchScenario(t, without("autoMerge")), {
+    batches: 2,
+    changes: [QUEUED_ONLY],
+  });
+});
+
+void test("neither mergeQueue nor autoMerge: no queue batch at all", async (t) => {
+  assert.deepEqual(await queueBatchScenario(t, without("mergeQueue", "autoMerge")), {
+    batches: 0,
+    changes: [],
+  });
+});
+
+void test("both (GitHub): the queue batch notices the entry and the auto-merge request", async (t) => {
+  assert.deepEqual(await queueBatchScenario(t, providerCapabilities), {
+    batches: 2,
+    changes: [{ ...QUEUED_ONLY, autoMerge: true }],
+  });
+});
+
+// ------------------------------------------------------------------------------- regressions
+
+/** The branch each targeted queue read asked about. */
+const queueReadBranches = (requests: FakeRecordedRequest[]): unknown[] =>
+  requests
+    .filter((request) => queryOf(request).includes("MergeBoxQueue"))
+    .map((request) => {
+      const body: unknown = request.body;
+      return typeof body === "object" &&
+        body !== null &&
+        "variables" in body &&
+        typeof body.variables === "object" &&
+        body.variables !== null &&
+        "branch" in body.variables
+        ? body.variables.branch
+        : null;
+    });
+
+void test("nativeStacks off: a stacked layer's merge targets its own base, not the stack's trunk", async (t) => {
+  const target = async (capabilities: CapabilitySource) => {
+    const { pr, headOid, gh } = await openFixture(t, { capabilities });
+    // A layer retargeted onto `release`, in a stack whose trunk is `main`.
+    gh.respondAlways(
+      MERGE_BOX,
+      boxJson(headOid, {
+        repository: { mergeQueue: { id: "MQ_1" } },
+        pr: {
+          baseRefName: "release",
+          stackEntry: { position: 1 },
+          stack: { number: 99, size: 1, baseRefName: "main", entries: { nodes: [] } },
+        },
+      }),
+    );
+    gh.respondAlways(
+      "MergeBoxQueue",
+      JSON.stringify({ data: { repository: { mergeQueue: null } } }),
+    );
+    gh.respondAlways("StackLinearity", JSON.stringify({ data: { repository: {} } }));
+    const box = await mergeBoxOf(await fetch(`${pr}/merge`));
+    await settle();
+    return { queueReads: queueReadBranches(gh.requests()), queueTarget: box?.queueTarget };
+  };
+  // The session's base is `main`: only a target other than it takes a targeted read.
+  assert.deepEqual(await target(without("nativeStacks")), {
+    queueReads: ["release"],
+    queueTarget: false,
+  });
+  assert.deepEqual(await target(providerCapabilities), { queueReads: [], queueTarget: true });
+});
+
+void test("nativeStacks off: the status adopted after purr's own mutation brings no stack back", async (t) => {
+  const stackAfterMutation = async (capabilities: CapabilitySource) => {
+    const { pr, headOid, gh, server } = await openFixture(t, { capabilities });
+    const poller = pollerOf(server);
+    assert.ok(poller);
+    // A poll before: no stack.
+    gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck(headOid));
+    await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
+    // purr enables auto-merge; the status read right after shows the PR in a stack.
+    gh.respondAlways(MERGE_BOX, boxJson(headOid, { pr: { mergeStateStatus: "BLOCKED" } }));
+    gh.respondAlways(
+      "enablePullRequestAutoMerge",
+      JSON.stringify({
+        data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } },
+      }),
+    );
+    gh.respondAlways(
+      "PurrPullRequestStatus",
+      statusWithCompletedCheck(headOid).replace(
+        '"pullRequest":{',
+        '"pullRequest":{"stackEntry":{"position":1},"stack":{"number":99,"size":3,"baseRefName":"main"},',
+      ),
+    );
+    const enabled = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
+    assert.equal(enabled.status, 200, await enabled.clone().text());
+    const activity = await fetch(
+      `${new URL(pr).origin}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`,
+    );
+    const polled: unknown = Object.values(await fieldsOf(activity))[0];
+    await settle();
+    return typeof polled === "object" && polled !== null && "stack" in polled ? polled.stack : null;
+  };
+  assert.equal(await stackAfterMutation(without("nativeStacks")), null);
+  assert.deepEqual(await stackAfterMutation(providerCapabilities), {
+    number: 99,
+    size: 3,
+    baseRefName: "main",
+    position: 1,
+  });
+});

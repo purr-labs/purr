@@ -133,6 +133,8 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
 
 import { storageRoot, cacheDir } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
+import { NO_CAPABILITIES } from "./providers/capabilities.ts";
+import { narrowProviderData, narrowSavedReviewPayload } from "./providers/narrow.ts";
 export { cacheDir } from "./hostStorage.ts";
 
 /** Where the bare auto-clone of `owner/repo` lives. */
@@ -540,7 +542,9 @@ export interface OpenFnOptions {
   baseChangeDeps?: BaseChangeDeps;
   scopeDeps?: ScopeDeps;
   scope?: DisposerScope;
-  reviewDeps?: review.ReviewDeps;
+  reviewDeps?: Omit<review.ReviewDeps, "capabilities">;
+  /** What the provider supports: every session is built with its host's column. */
+  capabilities: ProviderCapabilities;
 }
 
 /** What a session's bound identity supplies to its build (spec §5). */
@@ -561,8 +565,8 @@ export interface BoundDeps {
   stillBound?: (ref: PrRef) => boolean;
   /** GitHub's current head for `ref` (`review.ReviewDeps.currentHeadOid`). */
   currentHeadOid?: (ref: PrRef) => Promise<string>;
-  /** What `ref`'s provider supports (`review.ReviewDeps.capabilities`). */
-  capabilities?: (ref: PrRef) => ProviderCapabilities;
+  /** What the provider supports (`review.ReviewDeps.capabilities`). */
+  capabilities: ProviderCapabilities;
 }
 
 /**
@@ -588,7 +592,8 @@ export const createOpenFn =
     scopeDeps: explicitScopeDeps,
     scope: explicitScope,
     reviewDeps: explicitReviewDeps,
-  }: OpenFnOptions = {}) =>
+    capabilities,
+  }: OpenFnOptions) =>
   async (
     ref: PrRef,
     ledger: Ledger,
@@ -619,7 +624,7 @@ export const createOpenFn =
         : {}),
       ...(bound?.stillBound ? { stillBound: () => bound.stillBound!(ref) } : {}),
       ...(bound?.currentHeadOid ? { currentHeadOid: () => bound.currentHeadOid!(ref) } : {}),
-      ...(bound?.capabilities ? { capabilities: bound.capabilities(ref) } : {}),
+      capabilities,
     };
     // No `Deepener` ⇒ no shallow path at all, whatever `storage.json` says:
     // a shallow clone nothing can ever deepen would be a downgrade, not a
@@ -698,6 +703,7 @@ export const createOpenFn =
       managed: isManagedCloneDir(dir),
       ledger,
       deps: reviewDeps,
+      capabilities,
       // Read at WAIT time, inside the queue: a step that is running when this
       // fetch arrives is waited out however long it takes, and only the
       // finishing `--unshallow` — which has no next step to wait for — turns
@@ -939,7 +945,7 @@ export const createSessionManager = (
     return {
       ...fixed,
       ...rest,
-      ...(capabilities ? { capabilities: capabilities(ref) } : {}),
+      capabilities,
       ...(canMigrateLocalDrafts ? { canMigrateLocalDrafts: () => canMigrateLocalDrafts(ref) } : {}),
       ...(boundStill ? { stillBound: () => boundStill(ref) } : {}),
       ...(currentHeadOid ? { currentHeadOid: () => currentHeadOid(ref) } : {}),
@@ -1113,6 +1119,9 @@ export const createSessionManager = (
       }
       if (cached.outcome === "restored") {
         const session = owned(cached.session, ledger);
+        // A saved PR is a provider answer like a live one: narrowed on load, before the
+        // poller's baseline, the session payload or anything else reads it.
+        session.pr = narrowProviderData(session.pr, deps?.capabilities ?? NO_CAPABILITIES);
         if (deps) {
           session.deps = { ...deps, ...session.deps };
         }
@@ -1150,7 +1159,10 @@ export const createSessionManager = (
         const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
         const principalChanged =
           startPrincipal !== null && !isSamePrincipal(startPrincipal, curPrincipal);
-        let effectiveReviewPayload = reviewPayload;
+        // A saved review is a provider answer like a live one: narrowed before it is adopted.
+        let effectiveReviewPayload =
+          reviewPayload &&
+          narrowSavedReviewPayload(reviewPayload, deps?.capabilities ?? NO_CAPABILITIES);
         if (principalChanged) {
           review.dropSessionViewerState(session);
           effectiveReviewPayload = undefined;

@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 
 import {
@@ -1378,6 +1379,7 @@ const restartFixture = async (
     owner: { scope: gh.scope, account: gh.account },
     account: gh.account,
     deps: {
+      capabilities: PROVIDER_COLUMNS.github,
       github: gh.github,
       connectivity: gh.connectivity,
       viewedSync: sync,

@@ -82,6 +82,7 @@ import {
 } from "./readyToMerge.ts";
 import { defaultGitRunner } from "./git.ts";
 import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
+import { narrowProviderData } from "./providers/narrow.ts";
 import {
   resolveBaseRepo,
   findPullRequest,
@@ -123,6 +124,7 @@ import type {
   PrInvolvement,
   PrStackRead,
   PrStackSummaryRead,
+  ProviderCapabilities,
   ReactionContent,
   ReactionGroup,
   ReviewCommentPayload,
@@ -2029,10 +2031,18 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     () => "",
   );
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight search deduplication
-  const inflightSearches = new Map<
-    string,
-    Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>>
+  const inflightSearches = new WeakMap<
+    ProviderCapabilities,
+    Map<string, Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>>>
   >();
+  const inflightSearchesOf = (capabilities: ProviderCapabilities) => {
+    let inflight = inflightSearches.get(capabilities);
+    if (!inflight) {
+      inflight = new Map();
+      inflightSearches.set(capabilities, inflight);
+    }
+    return inflight;
+  };
 
   const trackedHttp = async (lease: Lease, req: GitHubRequest): Promise<GitHubResponse> => {
     let res: GitHubResponse;
@@ -2851,7 +2861,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const pullRequestFor = async (
       repo: string,
       number: number,
-      opts?: { expectedPrId?: string },
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
     ): Promise<PullRequest> => {
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
@@ -2864,11 +2874,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         number,
       });
 
-      const pr = unwrapPr(res);
+      // As the PR's provider supports it, before anything derives from it.
+      const pr = narrowProviderData(unwrapPr(res), opts.capabilities);
       if (!pr) {
         throw new Error(`Pull request ${repo}#${number} not found`);
       }
-      if (opts?.expectedPrId && pr.id !== opts.expectedPrId) {
+      if (opts.expectedPrId && pr.id !== opts.expectedPrId) {
         const loc = await resolvePrLocation(lease, opts.expectedPrId);
         const retryParsed = splitRepoName(loc.repo);
         const retryRes = await graphql<RawPullRequestData>(lease, PR_QUERY, {
@@ -2876,7 +2887,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           repo: retryParsed?.repo ?? loc.repo.split("/")[1]!,
           number: loc.number,
         });
-        const retryPr = unwrapPr(retryRes);
+        const retryPr = narrowProviderData(unwrapPr(retryRes), opts.capabilities);
         if (!retryPr || retryPr.id !== opts.expectedPrId) {
           throw new RepositoryMovedError("repository moved");
         }
@@ -2932,7 +2943,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const pullRequestStatusFor = async (
       repo: string,
       number: number,
-      opts?: { expectedPrId?: string },
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
     ): Promise<PullRequestStatus> => {
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
@@ -2945,11 +2956,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         number,
       });
 
-      const pr = unwrapPr(res);
+      // As the PR's provider supports it, before anything derives from it.
+      const pr = narrowProviderData(unwrapPr(res), opts.capabilities);
       if (!pr) {
         throw new Error(`Pull request status ${repo}#${number} not found`);
       }
-      if (opts?.expectedPrId && pr.id !== opts.expectedPrId) {
+      if (opts.expectedPrId && pr.id !== opts.expectedPrId) {
         const loc = await resolvePrLocation(lease, opts.expectedPrId);
         const retryParsed = splitRepoName(loc.repo);
         const retryRes = await graphql<RawPullRequestData>(lease, PR_STATUS_QUERY, {
@@ -2957,7 +2969,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           repo: retryParsed?.repo ?? loc.repo.split("/")[1]!,
           number: loc.number,
         });
-        const retryPr = unwrapPr(retryRes);
+        const retryPr = narrowProviderData(unwrapPr(retryRes), opts.capabilities);
         if (!retryPr || retryPr.id !== opts.expectedPrId) {
           throw new RepositoryMovedError("repository moved");
         }
@@ -2976,9 +2988,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * Pull request resolution for bare numbers, URLs, branches, owner:branch, or no-target (current branch).
      * URLs and numbers are parsed locally; branches, owner:branch, and current branch use findPullRequest.
-     * All PR fetching goes over HTTP GraphQL via pullRequestFor.
+     * All PR fetching goes over HTTP GraphQL via pullRequestFor. Answers the PR with the
+     * repo (`owner/repo`) it was read from.
      */
-    const pullRequest = async (target?: string): Promise<PullRequest> => {
+    const pullRequest = async (
+      target: string | undefined,
+      opts: { capabilities: ProviderCapabilities },
+    ): Promise<{ repo: string; pr: PullRequest }> => {
+      const read = async (repo: string, number: number) => ({
+        repo,
+        pr: await pullRequestFor(repo, number, opts),
+      });
       const trimmed = target?.trim();
       if (!trimmed) {
         const repo = await currentRepo();
@@ -3003,7 +3023,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         if (!found) {
           throw new SubjectNotFoundError(`no pull requests found for branch "${qualifiedHeadRef}"`);
         }
-        return pullRequestFor(repo, found.number);
+        return read(repo, found.number);
       }
 
       const origin = account.host().web;
@@ -3013,7 +3033,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         parsed = parsePrRef(trimmed, { origin, currentRepo: repo });
       }
       if (parsed) {
-        return pullRequestFor(`${parsed.owner}/${parsed.repo}`, parsed.number);
+        return read(`${parsed.owner}/${parsed.repo}`, parsed.number);
       }
       // A link that is not a PR on this host is never a branch name: split at its scheme's
       // colon it would be looked up as `owner:branch`.
@@ -3052,7 +3072,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       if (!found) {
         throw new SubjectNotFoundError(`no pull requests found for branch "${trimmed}"`);
       }
-      return pullRequestFor(repo, found.number);
+      return read(repo, found.number);
     };
 
     /* --------------------------------------------------------------- PR search
@@ -3301,6 +3321,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const runSearch = async (
       lease: Lease,
       request: PrSearchRequest,
+      capabilities: ProviderCapabilities,
     ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>> => {
       const selection = request.selection ?? "browse";
       const first = Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE);
@@ -3324,6 +3345,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       );
       const search = data?.search;
       if (!search) throw new Error("GraphQL returned no search results");
+      // Each row as the provider supports it, before anything derives from it.
+      const nodes = (search.nodes ?? []).map((node) => narrowProviderData(node, capabilities));
       const pageInfo = search.pageInfo;
       const rawRate = data?.rateLimit;
       const rateLimit =
@@ -3339,14 +3362,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       };
       if (selection === "finder") {
         return {
-          rows: (search.nodes ?? []).flatMap((node) => finderNodeToRow(node) ?? []),
+          rows: nodes.flatMap((node) => finderNodeToRow(node) ?? []),
           ...tail,
         };
       }
       return {
-        rows: resolveBrowseStackReadiness(
-          (search.nodes ?? []).flatMap((node) => searchNodeToEntry(node) ?? []),
-        ),
+        rows: resolveBrowseStackReadiness(nodes.flatMap((node) => searchNodeToEntry(node) ?? [])),
         ...tail,
       };
     };
@@ -3385,28 +3406,37 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     function searchPrs(
       request: PrSearchRequest & { selection: "finder" },
+      capabilities: ProviderCapabilities,
     ): Promise<PrSearchResult<SearchResultPr<PrRef>>>;
     function searchPrs(
       request: PrSearchRequest & { selection?: "browse" },
+      capabilities: ProviderCapabilities,
     ): Promise<PrSearchResult>;
     function searchPrs(
       request: PrSearchRequest,
+      capabilities: ProviderCapabilities,
     ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>>;
     async function searchPrs(
       request: PrSearchRequest,
+      capabilities: ProviderCapabilities,
     ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>> {
       const lease = await getLease();
       const key = `${lease.generation}:${searchKey(request)}`;
-      const pending = inflightSearches.get(key);
+      // Shared only between askers reading with the same column.
+      const inflight = inflightSearchesOf(capabilities);
+      const pending = inflight.get(key);
       if (pending) return pending;
-      const promise = runSearch(lease, request).finally(() => {
-        if (inflightSearches.get(key) === promise) inflightSearches.delete(key);
+      const promise = runSearch(lease, request, capabilities).finally(() => {
+        if (inflight.get(key) === promise) inflight.delete(key);
       });
-      inflightSearches.set(key, promise);
+      inflight.set(key, promise);
       return promise;
     }
 
-    const listPullRequests = async (limit = 30): Promise<PullRequestListItem[]> => {
+    const listPullRequests = async (
+      capabilities: ProviderCapabilities,
+      limit = 30,
+    ): Promise<PullRequestListItem[]> => {
       const repo = await currentRepo();
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
@@ -3430,7 +3460,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         for (const rawNode of nodes) {
           if (!rawNode || seen.has(rawNode.number)) continue;
           seen.add(rawNode.number);
-          results.push(mapGhPullRequestListItem(rawNode));
+          results.push(mapGhPullRequestListItem(narrowProviderData(rawNode, capabilities)));
           if (results.length === limit) break;
         }
 
@@ -3700,6 +3730,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     const pullRequestIdentitiesDetailed = async (
       refs: readonly PrRef[],
+      capabilities: ProviderCapabilities,
     ): Promise<DetailedIdentitiesResult> => {
       if (refs.length === 0) return { byKey: {} };
       if (refs.length > MAX_IDENTITY_ALIASES) {
@@ -3725,8 +3756,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         const aliasKey = `p${index}`;
         const key = legacyKeyAsGiven(ref);
         const aliasErrors = errors.filter((e) => e.path?.[0] === aliasKey);
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- identity alias mapping
-        const alias = dataRecord[aliasKey] as WireIdentityAlias | undefined;
+        // Each alias as the provider supports it, before anything derives from it.
+        const alias = narrowProviderData(
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- identity alias mapping
+          dataRecord[aliasKey] as WireIdentityAlias | undefined,
+          capabilities,
+        );
 
         if (aliasErrors.length > 0) {
           const isNodeNull =
@@ -3930,6 +3965,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const drainThreadComments = async (
       lease: Lease,
       thread: WireReviewThread,
+      capabilities: ProviderCapabilities,
     ): Promise<DrainedComments> => {
       const comments = [...thread.comments.nodes];
       // Older fixtures/responses without pageInfo mean "one page" — `?.` keeps them whole.
@@ -3947,7 +3983,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             threadId: thread.id,
             endCursor: pageInfo.endCursor,
           });
-          const connection = page.data?.node?.comments;
+          const connection = narrowProviderData(page.data?.node?.comments, capabilities);
           if (!connection) {
             // node(id:) answered but not with a review thread — deleted mid-drain
             // or an API oddity; either way the remainder is unreachable.
@@ -3972,14 +4008,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const listReviewThreads = async (
       repo: string,
       number: number,
+      capabilities: ProviderCapabilities,
     ): Promise<ReviewThreadPayload[]> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
-      const pages = await graphqlPages<ThreadsPage["data"]>(lease, THREADS_QUERY, {
-        owner,
-        name,
-        number,
-      });
+      // As the PR's provider supports it, before anything derives from it.
+      const pages = narrowProviderData(
+        await graphqlPages<ThreadsPage["data"]>(lease, THREADS_QUERY, { owner, name, number }),
+        capabilities,
+      );
       const threads = pages.flatMap(
         (page) => page.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [],
       );
@@ -3987,7 +4024,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       // Serial on purpose: overflowing threads are rare, and one request at a
       // time is the politest way to drain the odd 100+-comment monster.
       for (const thread of threads) {
-        const drained = await drainThreadComments(lease, thread);
+        const drained = await drainThreadComments(lease, thread, capabilities);
         // The ROOT comment carries the thread's own anchor provenance: the commit
         // it was written against and GitHub's snippet of that diff. Replies share
         // the anchor, so the first comment is the thread's.
@@ -4041,14 +4078,19 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const listConversationComments = async (
       repo: string,
       number: number,
+      capabilities: ProviderCapabilities,
     ): Promise<ConversationCommentPayload[]> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
-      const pages = await graphqlPages<ConversationPage["data"]>(lease, CONVERSATION_QUERY, {
-        owner,
-        name,
-        number,
-      });
+      // As the PR's provider supports it, before anything derives from it.
+      const pages = narrowProviderData(
+        await graphqlPages<ConversationPage["data"]>(lease, CONVERSATION_QUERY, {
+          owner,
+          name,
+          number,
+        }),
+        capabilities,
+      );
       return pages
         .flatMap((page) => page.data?.repository?.pullRequest?.comments?.nodes ?? [])
         .map((comment) => {
@@ -4387,14 +4429,22 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
 
     /** Every timeline event on the PR (see `TimelineEventPayload`), oldest first. */
-    const listTimeline = async (repo: string, number: number): Promise<TimelineEventPayload[]> => {
+    const listTimeline = async (
+      repo: string,
+      number: number,
+      capabilities: ProviderCapabilities,
+    ): Promise<TimelineEventPayload[]> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
-      const pages = await graphqlPages<WireTimelinePage["data"]>(lease, TIMELINE_QUERY, {
-        owner,
-        name,
-        number,
-      });
+      // As the PR's provider supports it, before anything derives from it.
+      const pages = narrowProviderData(
+        await graphqlPages<WireTimelinePage["data"]>(lease, TIMELINE_QUERY, {
+          owner,
+          name,
+          number,
+        }),
+        capabilities,
+      );
       const nodes = pages.flatMap(
         (page) => page.data?.repository?.pullRequest?.timelineItems?.nodes ?? [],
       );
@@ -6160,18 +6210,20 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       base: string,
-      opts?: { expectedPrId?: string },
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
     ): Promise<MergeBoxWire> => {
       const lease = await getLease();
 
       const fetchBox = async (owner: string, name: string, num: number): Promise<MergeBoxWire> => {
+        const capabilities = opts.capabilities;
         const response = await graphql<MergeBoxWire>(lease, MERGE_BOX_QUERY, {
           owner,
           name,
           number: num,
           base,
         });
-        const data = response.data;
+        // As the PR's provider supports it, before the stack is paged or a target chosen.
+        const data = narrowProviderData(response.data, capabilities);
         const pr = data?.repository?.pullRequest;
         if (!data?.repository || !pr) {
           throw new SubjectNotFoundError(
@@ -6194,7 +6246,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
               number: num,
               after: pageInfo.endCursor,
             });
-            const more = next.data?.repository?.pullRequest?.stack?.entries;
+            // Every page's layers as the provider supports them, like the first page's.
+            const more = narrowProviderData(next.data, capabilities)?.repository?.pullRequest?.stack
+              ?.entries;
             entries.nodes = [...(entries.nodes ?? []), ...(more?.nodes ?? [])];
             pageInfo = more?.pageInfo ?? null;
           }
@@ -6204,7 +6258,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         // asked about the caller's guess; a stacked PR's trunk (or a retargeted base)
         // takes a second, targeted read (§3.1).
         const effectiveTarget = pr.stack?.baseRefName ?? pr.baseRefName;
-        if (effectiveTarget !== base) {
+        if (capabilities.mergeQueue && effectiveTarget !== base) {
           const queue = await graphql<{
             repository?: { mergeQueue: { id: string } | null } | null;
           }>(lease, MERGE_BOX_QUEUE_QUERY, { owner, name, branch: effectiveTarget });
@@ -6215,7 +6269,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
       const { owner, name } = splitRepo(repo);
       const wire = await fetchBox(owner, name, number);
-      if (opts?.expectedPrId && wire.repository?.pullRequest?.id !== opts.expectedPrId) {
+      if (opts.expectedPrId && wire.repository?.pullRequest?.id !== opts.expectedPrId) {
         const loc = await resolvePrLocation(lease, opts.expectedPrId);
         const retryLoc = splitRepo(loc.repo);
         const retryWire = await fetchBox(retryLoc.owner, retryLoc.name, loc.number);
@@ -6417,7 +6471,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     const mergeQueueStatusFor = async (
       refs: readonly PrRef[],
-      options: { signal?: AbortSignal } = {},
+      options: { signal?: AbortSignal; capabilities: ProviderCapabilities },
     ): Promise<Map<string, QueueStatus>> => {
       const statuses = new Map<string, QueueStatus>();
       if (refs.length === 0) return statuses;
@@ -6436,7 +6490,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       );
       const data = response.data ?? {};
       refs.forEach((ref, index) => {
-        const pr = data[`q${index}`]?.pullRequest;
+        // Each alias as the provider supports it, before anything derives from it.
+        const pr = narrowProviderData(data[`q${index}`]?.pullRequest, options.capabilities);
         if (pr) statuses.set(legacyKey(ref), queueStatusOf(pr));
       });
       return statuses;

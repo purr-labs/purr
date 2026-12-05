@@ -32,6 +32,20 @@ export const PROVIDER_COLUMNS = { github: GITHUB } as const satisfies Record<
 
 export type ProviderName = keyof typeof PROVIDER_COLUMNS;
 
+/** Every capability false: what a session built without a provider can act on. */
+export const NO_CAPABILITIES: ProviderCapabilities = {
+  reviewedFiles: false,
+  batchedReview: false,
+  mergeQueue: false,
+  autoMerge: false,
+  nativeStacks: false,
+  ciAnnotations: false,
+  reactions: false,
+  updateFromBase: false,
+  draftState: false,
+  attachments: false,
+};
+
 /** Where a server looks capabilities up: by host, which names its provider and so its column. */
 export type CapabilitySource = (host: string) => ProviderCapabilities;
 

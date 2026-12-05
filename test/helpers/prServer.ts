@@ -4,7 +4,7 @@
 // pointing at the clone. Extracted from `marks.test.ts`'s batch-route test,
 // which several other `*Route.test.ts` files duplicate the shape of.
 
-import type { CapabilitySource } from "../../src/providers/capabilities.ts";
+import { PROVIDER_COLUMNS, type CapabilitySource } from "../../src/providers/capabilities.ts";
 import type { TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -148,7 +148,13 @@ export const sessionFor = (root: string, oids: string[], state: ReviewState): Se
     dir: root,
     owner: { scope, account },
     account,
-    deps: { youLogins: () => undefined, account, scope, scopeDeps },
+    deps: {
+      capabilities: PROVIDER_COLUMNS.github,
+      youLogins: () => undefined,
+      account,
+      scope,
+      scopeDeps,
+    },
   };
   session.ledger.replace(session);
   return session;
