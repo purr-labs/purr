@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "cachedAt": "2026-12-05T13:02:47.924Z",
-  "snapshotId": "5847ccec-48a0-4c9b-89c7-8ab63f1743bb",
+  "cachedAt": "2026-12-05T13:24:40.962Z",
+  "snapshotId": "377c7757-3529-46a4-b8de-830ae02271c5",
   "principal": {
     "host": "github.com",
     "userId": "U_octocat"
@@ -56,17 +56,29 @@
     "history": "full"
   },
   "viewerLogin": "octocat",
-  "lastReview": null,
-  "reviewCommits": [],
+  "lastReview": {
+    "anchor": "929144fe01211443",
+    "reviewedOid": "64c1b1043e89c852be0b5f213ec519d75283f855",
+    "reviewedShort": "64c1b10",
+    "submittedAt": "2026-09-01T00:05:00Z",
+    "state": "COMMENTED",
+    "status": "changes",
+    "baseline": "exact",
+    "baseChanged": false
+  },
+  "reviewCommits": ["64c1b1043e89c852be0b5f213ec519d75283f855"],
   "reviewCommitsBefore": null,
   "commitChecks": [],
   "reviewPayload": {
-    "pending": null,
+    "pending": {
+      "id": "PRR_pending_octocat",
+      "body": "octocat's pending summary on PR 1"
+    },
     "threads": [],
     "conversation": [],
     "timeline": [],
     "stamp": {
-      "epoch": 262680043790040,
+      "epoch": 122581102251803,
       "revision": 1
     }
   }

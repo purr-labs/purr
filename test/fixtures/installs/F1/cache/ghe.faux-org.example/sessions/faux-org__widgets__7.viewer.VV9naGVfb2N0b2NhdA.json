@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "cachedAt": "2026-12-05T13:36:18.145Z",
+  "principal": {
+    "host": "ghe.faux-org.example",
+    "userId": "U_ghe_octocat"
+  },
+  "head": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+  "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+  "viewerLogin": "octocat",
+  "lastReview": null,
+  "reviewCommits": [],
+  "reviewCommitsBefore": null,
+  "review": {
+    "pending": null,
+    "facts": {},
+    "threadComments": [],
+    "threads": [],
+    "conversation": [],
+    "meta": {
+      "stamp": {
+        "epoch": 36153099277643,
+        "revision": 1
+      }
+    },
+    "keys": ["pending", "threads", "conversation", "timeline", "stamp"]
+  },
+  "reviewId": "1f70a406-6f07-4f80-8722-6244d1762af6"
+}

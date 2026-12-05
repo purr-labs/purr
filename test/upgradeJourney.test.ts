@@ -8,7 +8,10 @@
 //
 // The first open after the upgrade must come from the cache: the session cache names
 // the commits of the fixture repository (rebuilt from `test/fixtures/installs/repo.fi`),
-// and a refetch would hide a broken cache, so the test asserts no PR read and no fetch.
+// and a refetch would hide a broken cache. So GitHub refuses every PR read until the
+// first session and review are open, every git command that reaches a remote is
+// recorded (none may run), and PR 1's pending review and last review, which only the
+// recording's GitHub reported, must come back from the cache's viewer part.
 //
 // It also checks `test/fixtures/installs/<name>/migrated.json`: what the server answers
 // right after the upgrade. The web suite's hydration test feeds that file to the real
@@ -16,7 +19,15 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import type { Viewer } from "../src/account/account.ts";
@@ -28,15 +39,25 @@ import {
   type InstallRepo,
   type InstallServer,
   readJson,
+  ROOT_TOKEN,
   startInstallServer,
 } from "./helpers/installServer.ts";
-import { GHE_HOST, HUBOT, MONALISA, OCTOCAT, unreachableFor } from "./helpers/installGitHub.ts";
+import {
+  GHE_HOST,
+  HUBOT,
+  MERGE_UUID,
+  MONALISA,
+  OCTOCAT,
+  pendingBody,
+  unreachableFor,
+} from "./helpers/installGitHub.ts";
 import {
   type Acting,
   actingOf,
   type AuthPayload,
   authWhen,
   call,
+  GHE_OCTOCAT,
   GHE_PR,
   GHE_PR_KEY,
   PR1,
@@ -49,6 +70,10 @@ import {
   prPath,
   QUEUED_BODY,
   register,
+  REPLY_DRAFT,
+  REPLY_DRAFT_KEY,
+  SECOND_DIR,
+  SECOND_STRIP,
   stepOneGitHub,
   UNSAVED_REVIEW_BODY,
 } from "./helpers/installRecordings.ts";
@@ -66,9 +91,23 @@ interface Journey {
   desktop: boolean;
 }
 
-const setUp = (t: TestContext, name: string, desktop: boolean): Journey => {
-  const root = tmpDir(t, `purr-upgrade-${name}-`);
-  const { state, cache } = copyInstall(name, root);
+/**
+ * The fixture copied into a fresh root, reached through a symlink the way a symlinked
+ * TMPDIR reaches it: the install must relocate to the real path a server resolves.
+ * `prepare` edits the copied state before anything reads it.
+ */
+const setUp = (
+  t: TestContext,
+  name: string,
+  desktop: boolean,
+  prepare?: (state: string) => void,
+): Journey => {
+  const real = tmpDir(t, `purr-upgrade-${name}-`);
+  const link = join(tmpDir(t, `purr-upgrade-${name}-link-`), "root");
+  symlinkSync(real, link);
+  const { root, state, cache } = copyInstall(name, link);
+  assert.equal(root, realpathSync(real), "the install relocates to the real path");
+  prepare?.(state);
   return { name, root, state, cache, repo: buildInstallRepo(root), desktop };
 };
 
@@ -78,7 +117,16 @@ const TOKEN_VIEWERS = [HUBOT, MONALISA].map((viewer) => ({
   viewer,
 }));
 
-/** This build's server on the journey's directories, octocat signed in to gh. */
+const VIEWERS = [OCTOCAT, HUBOT, MONALISA];
+
+/** Every PR read GitHub is asked for: GraphQL on a repository, and REST under it. */
+const PR_READS = ["repository(", "/repos/"];
+
+/**
+ * This build's server on the journey's directories, octocat signed in to gh. GitHub
+ * refuses every PR read (as if unreachable) until `reachable`, and F0's queued
+ * comment until the journey says it can post.
+ */
 const launch = async (j: Journey): Promise<InstallServer> => {
   const server = await startInstallServer({
     cwd: j.repo.clone,
@@ -90,12 +138,25 @@ const launch = async (j: Journey): Promise<InstallServer> => {
       ...(j.desktop ? { shell: "desktop" as const } : {}),
     },
   });
-  // F0's queued comment cannot reach GitHub until the journey says it can.
   await register(server, [
-    ...stepOneGitHub(j.repo, [OCTOCAT, HUBOT, MONALISA]),
+    ...stepOneGitHub(j.repo, VIEWERS, { seeded: false }),
     unreachableFor(QUEUED_BODY),
+    ...PR_READS.map(unreachableFor),
   ]);
   return server;
+};
+
+/**
+ * GitHub answers again (newer rules win), F0's queued comment included, and the server
+ * notices: going online replays the outbox.
+ */
+const reachable = async (server: InstallServer, j: Journey): Promise<void> => {
+  await register(server, stepOneGitHub(j.repo, VIEWERS, { seeded: false }));
+  await call(server, "GET", "/api/prs/browse");
+  await eventually(
+    async () => (await call<{ online: boolean }>(server, "GET", "/api/connectivity")).online,
+    "the server to be online",
+  );
 };
 
 const json = (path: string): Record<string, unknown> => {
@@ -190,32 +251,58 @@ const assertQueuedKept = async (server: InstallServer, j: Journey): Promise<void
   );
 };
 
-/** When the clone last fetched (FETCH_HEAD's mtime), or null: never. */
-const lastFetch = (j: Journey): number | null => {
-  const path = join(j.repo.clone, ".git", "FETCH_HEAD");
-  return existsSync(path) ? statSync(path).mtimeMs : null;
-};
+interface SessionAnswer {
+  snapshotId: string;
+  head: string;
+  lastReview: { reviewedOid: string } | null;
+}
 
-/** The first open of PR 1 comes from the session cache: no PR read and no fetch. */
+/**
+ * The first open of PR 1 while GitHub refuses PR reads: the session and the review
+ * come from the cache, with no git command reaching a remote. `seeded`: whose pending
+ * review the recording left in the viewer part, and whether its last review is there
+ * too; both must come back. Returns the session answer.
+ */
 const assertOpensFromCache = async (
   server: InstallServer,
   j: Journey,
   snapshotId: unknown,
-): Promise<void> => {
-  const fetched = lastFetch(j);
-  const session = await call<{ snapshotId: string; head: string }>(
-    server,
-    "GET",
-    `${prPath(PR1)}/session`,
-  );
+  seeded: { login: string; lastReview: boolean } | null,
+): Promise<SessionAnswer> => {
+  const network = server.gitNetwork().length;
+  const session = await call<SessionAnswer>(server, "GET", `${prPath(PR1)}/session`);
   assert.equal(session.snapshotId, snapshotId, "the cached session restored");
   assert.equal(session.head, j.repo.pr1.at(-1));
+  const review = await call<{ pending: { body: string } | null }>(
+    server,
+    "GET",
+    `${prPath(PR1)}/review`,
+  );
+  if (seeded?.lastReview) {
+    assert.equal(
+      session.lastReview?.reviewedOid,
+      j.repo.pr1[0],
+      "the last review came back from the viewer cache",
+    );
+  }
+  if (seeded !== null) {
+    assert.equal(
+      review.pending?.body,
+      pendingBody(seeded.login),
+      "the pending review came back from the viewer cache",
+    );
+  }
   const reads = (await server.requests()).filter((r) =>
     bodyOf(r.body).includes("query PurrPullRequest("),
   );
-  assert.equal(reads.length, 0, "no PR read on the first open");
-  assert.equal(lastFetch(j), fetched, "no fetch");
+  assert.equal(reads.length, 0, "no full PR read was even tried");
+  assert.deepEqual(server.gitNetwork().slice(network), [], "no git command reached a remote");
+  return session;
 };
+
+/** `value` with this run's root put back to the recorded token, as JSON. */
+const tokenized = (j: Journey, value: unknown): unknown =>
+  JSON.parse(JSON.stringify(value).split(j.root).join(ROOT_TOKEN));
 
 /** The answers right after the upgrade, against the committed copy the web suite reads. */
 const checkMigrated = (name: string, answers: unknown): void => {
@@ -353,13 +440,27 @@ const addCommentSwitchRemove = async (
   return auth;
 };
 
+/** The ui-state file as stored: every instance's session bucket. */
+const storedSessions = (j: Journey): Record<string, Record<string, unknown>> =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the ui-state file's sessions
+  json(join(j.state, "ui", "ui-state.json")).sessions as Record<string, Record<string, unknown>>;
+
+/** F0's second CLI instance's strip: on disk, as recorded, and served to that instance. */
+const assertSecondStripKept = (j: Journey): void => {
+  assert.deepEqual(
+    storedSessions(j)[join(j.root, SECOND_DIR)],
+    SECOND_STRIP,
+    "the second instance's strip is on disk as it saved it, with no tab identities",
+  );
+};
+
 void test("an install from before identities upgrades and keeps everything (F0)", async (t) => {
   const j = setUp(t, "F0", false);
   const recordedCache = json(join(j.cache, "sessions", "octo__smoke__1.json"));
   assert.equal(recordedCache.version, 2, "the fixture holds a v2 session cache");
   assert.equal(existsSync(join(j.state, "settings.json")), false, "and no settings file");
 
-  // 1. Launch on this build.
+  // 1. Launch on this build, with GitHub refusing PR reads.
   let server = await launch(j);
   t.after(() => server.stop());
   let auth = await authWhen(server, (a) => a.state === "signed-in");
@@ -377,24 +478,24 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
   assert.deepEqual(ui.session.tabs, [PR1, PR2], "both tabs are back");
   assert.equal(ui.session.activeTab, PR1_KEY);
+  assert.equal(ui.session.tabActing, undefined, "no tab identities were remembered then");
   assert.equal(ui.global.tabs, undefined);
   assert.equal(ui.global.theme, "dark");
   assert.deepEqual(ui.prs[PR1_KEY]?.drafts, {
     "file|src/widget.ts": "Half-written thought about the widget",
   });
+  assertSecondStripKept(j);
 
-  assert.equal(lastFetch(j), null, "the rebuilt clone has never fetched");
-  await assertOpensFromCache(server, j, recordedCache.snapshotId);
+  const session = await assertOpensFromCache(server, j, recordedCache.snapshotId, {
+    login: "octocat",
+    lastReview: true,
+  });
   await assertMarkKept(server, j);
   await assertNoteKept(server);
   await assertQueuedKept(server, j);
-  checkMigrated("F0", {
-    uiState: ui,
-    identities: auth.identities,
-    acting: { [PR1_KEY]: actingView(await actingOf(server, PR1)) },
-  });
 
-  // The carried-over gh account asks to be confirmed before it writes; the user confirms.
+  // The carried-over gh account asks to be confirmed before it writes (the outbox
+  // included); the user confirms.
   auth = await call<AuthPayload>(
     server,
     "POST",
@@ -410,20 +511,12 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     [true],
   );
 
-  // GitHub is reachable again; opening the dashboard notices, and the comment queued
-  // before the upgrade posts, once, as octocat.
+  // GitHub answers again, and the comment queued before the upgrade posts, once, as
+  // octocat.
   const queuedAttempts = async () =>
     (await server.requests()).filter((r) => bodyOf(r.body).includes(QUEUED_BODY));
   const refused = (await queuedAttempts()).length;
-  assert.ok(refused > 0, "the queued comment was tried, and refused, while GitHub was unreachable");
-  await server.command({
-    op: "respondAlways",
-    match: QUEUED_BODY,
-    payload: JSON.stringify({
-      data: { addPullRequestReview: { pullRequestReview: { id: "PRR_queued", body: "" } } },
-    }),
-  });
-  await call(server, "GET", "/api/prs/browse");
+  await reachable(server, j);
   await eventually(
     () => !existsSync(join(j.state, "octo__smoke__1.outbox.json")),
     "the queued comment to post",
@@ -438,18 +531,28 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     attempts.every((r) => r.login === "octocat"),
     "every attempt was octocat's",
   );
+  checkMigrated("F0", {
+    uiState: ui,
+    identities: auth.identities,
+    acting: { [PR1_KEY]: actingView(await actingOf(server, PR1)) },
+    session: { [PR1_KEY]: tokenized(j, session) },
+  });
 
-  const session = (await call<UiState>(server, "GET", "/api/ui-state")).session;
+  const current = (await call<UiState>(server, "GET", "/api/ui-state")).session;
   auth = await addCommentSwitchRemove(server, j, auth, {
     added: HUBOT,
     before: { credentials: [], logins: ["octocat"] },
     commentOn: PR2,
     switchPr: PR2,
     switchKey: PR2_KEY,
-    session,
+    session: current,
   });
+  assert.ok(
+    server.gitNetwork().some((line) => line.includes(" fetch ") && line.includes("pull/2/head")),
+    "PR 2, never opened before, was fetched: the recorder sees fetches",
+  );
 
-  // 6. Restart: a new process on the same directories.
+  // 6. Restart: a new process on the same directories, GitHub refusing PR reads again.
   await server.stop();
   server = await launch(j);
   auth = await authWhen(server, (a) => a.state === "signed-in");
@@ -464,7 +567,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
   assert.equal(after.global.theme, "dark");
   const converted = json(join(j.cache, "sessions", "octo__smoke__1.json"));
   assert.equal(converted.version, 3, "the session cache was converted to v3");
-  await assertOpensFromCache(server, j, recordedCache.snapshotId);
+  await assertOpensFromCache(server, j, recordedCache.snapshotId, null);
   await assertMarkKept(server, j);
   await assertNoteKept(server);
   assert.equal(
@@ -472,20 +575,108 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     false,
     "nothing was queued again",
   );
+  await server.stop();
+
+  // The second instance, started again in its directory, gets its own strip back.
+  assertSecondStripKept(j);
+  mkdirSync(join(j.root, SECOND_DIR));
+  const second = await startInstallServer({
+    cwd: join(j.root, SECOND_DIR),
+    state: j.state,
+    cache: j.cache,
+    home: j.root,
+    config: ghWorld("github.com", [OCTOCAT], "octocat"),
+  });
+  t.after(() => second.stop());
+  const secondUi = await call<UiState>(second, "GET", "/api/ui-state");
+  assert.deepEqual(secondUi.session.tabs, SECOND_STRIP.tabs);
+  assert.equal(secondUi.session.activeTab, SECOND_STRIP.activeTab);
+  assert.deepEqual(secondUi.session.tabIdentities, SECOND_STRIP.tabIdentities);
+  assert.equal(secondUi.session.tabActing, undefined);
 });
 
+interface MergeOperation {
+  opId: string;
+  prKey: string;
+  clientToken: string;
+  state: string;
+  origin: string;
+  target: string;
+  requested: { action: string; method?: string; bypass: boolean };
+}
+
+/** The merge operation dir F1 recorded for PR 3. */
+const mergeOpDir = (state: string): string => {
+  const dir = join(state, "merge-ops", "octo__smoke__3");
+  const [opId] = readdirSync(dir);
+  assert.ok(opId !== undefined, "the fixture holds PR 3's merge operation");
+  return join(dir, opId);
+};
+
+/**
+ * PR 3's squash merge, as the recording submitted it: on the wire (who, what, where,
+ * and the state its accepted submission leaves it in) and on disk (who started it, and
+ * GitHub's answer to the submission).
+ */
+const assertMergeKept = async (server: InstallServer, j: Journey): Promise<void> => {
+  const dir = mergeOpDir(j.state);
+  const { operations } = await call<{ operations: MergeOperation[] }>(
+    server,
+    "GET",
+    `${prPath(PR3)}/merge/operations`,
+  );
+  assert.deepEqual(
+    operations.map((op) => ({
+      opId: op.opId,
+      prKey: op.prKey,
+      clientToken: op.clientToken,
+      target: op.target,
+      requested: op.requested,
+      origin: op.origin,
+      state: op.state,
+    })),
+    [
+      {
+        opId: dir.split("/").at(-1),
+        prKey: PR3_KEY,
+        clientToken: "record-f1",
+        target: "main",
+        requested: { action: "merge", method: "SQUASH", bypass: false },
+        origin: "ours",
+        state: "pending",
+      },
+    ],
+    "the merge operation is kept, still pending",
+  );
+  const claim = json(join(dir, "claim.json"));
+  assert.deepEqual(claim.startedBy, { host: "github.com", userId: OCTOCAT.id });
+  const submitted = json(join(dir, "submitted.json"));
+  assert.deepEqual(
+    [submitted.outcome, submitted.httpStatus, submitted.uuid],
+    ["accepted", 202, MERGE_UUID],
+    "GitHub's acceptance of the submission is kept",
+  );
+};
+
 void test("a step-1 install with two identities and two instances upgrades (F1)", async (t) => {
+  // A CLI instance's key must not come from the environment the tests run in.
+  const inherited = process.env.PURR_INSTANCE_KEY;
+  process.env.PURR_INSTANCE_KEY = "other";
+  t.after(() => {
+    if (inherited === undefined) delete process.env.PURR_INSTANCE_KEY;
+    else process.env.PURR_INSTANCE_KEY = inherited;
+  });
   const j = setUp(t, "F1", true);
   const recordedCache = json(join(j.cache, "sessions", "octo__smoke__1.json"));
   assert.equal(recordedCache.version, 3);
-  const recordedUi = json(join(j.state, "ui", "ui-state.json"));
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the ui-state file's sessions
-  const recordedSessions = recordedUi.sessions as Record<string, unknown>;
-  const cliKey = join(j.root, "work");
-  mkdirSync(cliKey);
-  assert.deepEqual(Object.keys(recordedSessions).toSorted(), [cliKey, "desktop"].toSorted());
+  const cliKey = j.repo.gheClone;
+  assert.deepEqual(Object.keys(storedSessions(j)).toSorted(), [cliKey, "desktop"].toSorted());
+  assert.ok(
+    existsSync(join(j.state, GHE_HOST, "faux-org__widgets__7.json")),
+    "the CLI instance's tab has its PR's state on its host",
+  );
 
-  // 1. Launch the desktop app on this build.
+  // 1. Launch the desktop app on this build, with GitHub refusing PR reads.
   let server = await launch(j);
   t.after(() => server.stop());
   let auth = await authWhen(server, (a) => a.state === "signed-in");
@@ -499,6 +690,7 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
     "both identities are back, hubot's from the file keychain",
   );
 
+  const recordedDesktop = storedSessions(j).desktop!;
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
   assert.deepEqual(ui.session.tabs, [PR1, PR2, PR3]);
   assert.equal(ui.session.activeTab, PR1_KEY);
@@ -507,44 +699,54 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
     [PR2_KEY]: HUBOT.id,
     [PR3_KEY]: OCTOCAT.id,
   });
+  assert.deepEqual(ui.session.tabGroups, [
+    {
+      id: "group-widget-work",
+      name: "Widget work",
+      color: "blue",
+      keys: [PR1_KEY, PR2_KEY],
+      excluded: [PR3_KEY],
+    },
+  ]);
   assert.deepEqual(
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the session bucket's groups
-    (ui.session.tabGroups as { name: string; keys: string[] }[]).map((g) => [g.name, g.keys]),
-    [["Widget work", [PR1_KEY, PR2_KEY]]],
+    ui.session.tabIdentities,
+    recordedDesktop.tabIdentities,
+    "every tab's identity snapshot is back, title and time",
   );
-  assert.deepEqual(
-    Object.keys(ui.session.tabIdentities ?? {}).toSorted(),
-    [PR1_KEY, PR2_KEY, PR3_KEY],
-    "every tab's identity snapshot is back",
-  );
+  assert.deepEqual(Object.keys(ui.session.tabIdentities ?? {}).toSorted(), [
+    PR1_KEY,
+    PR2_KEY,
+    PR3_KEY,
+  ]);
   assert.deepEqual(ui.global.browseIdentities, [HUBOT.id]);
   assert.deepEqual(ui.prs[PR2_KEY]?.drafts, {
     [`review-body|${HUBOT.id}`]: UNSAVED_REVIEW_BODY,
+    [REPLY_DRAFT_KEY]: REPLY_DRAFT,
   });
+  assert.deepEqual(ui.prs[PR2_KEY]?.draftMeta, { [REPLY_DRAFT_KEY]: { owner: HUBOT.id } });
 
-  assert.equal(lastFetch(j), null, "the rebuilt clone has never fetched");
-  await assertOpensFromCache(server, j, recordedCache.snapshotId);
+  // cef5c55 keeps the last review in memory only: its viewer file holds the pending review.
+  const session = await assertOpensFromCache(server, j, recordedCache.snapshotId, {
+    login: "octocat",
+    lastReview: false,
+  });
   await assertMarkKept(server, j);
+  await assertMergeKept(server, j);
 
-  // A restored tab names its remembered identity on its first acting request.
+  // GitHub answers again. A restored tab names its remembered identity on its first
+  // acting request.
+  await reachable(server, j);
   const acting2 = await call<Acting>(server, "GET", `${prPath(PR2)}/acting`, undefined, {
     "X-Purr-Identity": HUBOT.id,
   });
   assert.equal(acting2.userId, HUBOT.id, "PR 2 is still hubot's");
   const acting1 = await actingOf(server, PR1);
   assert.equal(acting1.userId, OCTOCAT.id);
-
-  // The merge operation PR 3 recorded is still known.
-  const ops = await call<{ operations: unknown[] }>(
-    server,
-    "GET",
-    `${prPath(PR3)}/merge/operations`,
-  );
-  assert.equal(ops.operations.length, 1, "the merge operation is kept");
   checkMigrated("F1", {
     uiState: ui,
     identities: auth.identities,
     acting: { [PR1_KEY]: actingView(acting1), [PR2_KEY]: actingView(acting2) },
+    session: { [PR1_KEY]: tokenized(j, session) },
   });
 
   auth = await addCommentSwitchRemove(server, j, auth, {
@@ -561,7 +763,7 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
   });
   assert.equal(stillHubot.userId, HUBOT.id);
 
-  // 6. Restart: a new process on the same directories.
+  // 6. Restart: a new process on the same directories, GitHub refusing PR reads again.
   await server.stop();
   server = await launch(j);
   auth = await authWhen(server, (a) => a.state === "signed-in");
@@ -575,24 +777,21 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
   assert.deepEqual(after.session.tabGroups, ui.session.tabGroups);
   assert.deepEqual(after.session.tabIdentities, ui.session.tabIdentities);
   assert.deepEqual(after.prs[PR2_KEY]?.drafts, ui.prs[PR2_KEY]?.drafts);
+  assert.deepEqual(after.prs[PR2_KEY]?.draftMeta, ui.prs[PR2_KEY]?.draftMeta);
   assert.deepEqual(after.global.browseIdentities, [HUBOT.id]);
-  await assertOpensFromCache(server, j, recordedCache.snapshotId);
+  await assertOpensFromCache(server, j, recordedCache.snapshotId, null);
   await assertMarkKept(server, j);
-  const afterOps = await call<{ operations: unknown[] }>(
-    server,
-    "GET",
-    `${prPath(PR3)}/merge/operations`,
-  );
-  assert.equal(afterOps.operations.length, 1);
+  await assertMergeKept(server, j);
   await server.stop();
 
   // The CLI instance's strip on the Enterprise host survived every write of the desktop app.
+  const recordedCli = storedSessions(j)[cliKey]!;
   const cli = await startInstallServer({
     cwd: cliKey,
     state: j.state,
     cache: j.cache,
     home: j.root,
-    config: ghWorld(GHE_HOST, [{ id: "U_ghe_octocat", login: "octocat" }], "octocat"),
+    config: ghWorld(GHE_HOST, [GHE_OCTOCAT], "octocat"),
   });
   t.after(() => cli.stop());
   const cliAuth = await authWhen(cli, (a) => a.state === "signed-in");
@@ -600,5 +799,7 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
   const cliUi = await call<UiState>(cli, "GET", "/api/ui-state");
   assert.deepEqual(cliUi.session.tabs, [GHE_PR]);
   assert.equal(cliUi.session.activeTab, GHE_PR_KEY);
+  assert.deepEqual(cliUi.session.tabActing, { [GHE_PR_KEY]: GHE_OCTOCAT.id });
+  assert.deepEqual(cliUi.session.tabIdentities, recordedCli.tabIdentities);
   assert.deepEqual(cliUi.global.browseIdentities, [HUBOT.id], "and shares the global bucket");
 });

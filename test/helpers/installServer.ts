@@ -7,10 +7,20 @@
 // new path back (`copyInstall`), so the cached clone path is relocated explicitly.
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import type { Viewer } from "../../src/account/account.ts";
+import { getBuilderEnv } from "./fixtureGit.ts";
 import type { ChildCommand, ChildConfig, ChildRequest } from "./installServerChild.ts";
 
 /** Stands for the install's temp root in a recorded file. */
@@ -20,17 +30,20 @@ export const INSTALLS_DIR = join(import.meta.dirname, "..", "fixtures", "install
 export const FAST_IMPORT_STREAM = join(INSTALLS_DIR, "repo.fi");
 export const CHILD_ENTRY = join(import.meta.dirname, "installServerChild.ts");
 
-/** An environment holding no git location or config variables (hooks export them). */
+/**
+ * An environment holding none of the parent's git location or config variables (hooks
+ * export them) and none of its purr variables (a test sets the ones it means).
+ */
 export const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith("GIT_")) continue;
+    if (key.startsWith("GIT_") || key.startsWith("PURR_")) continue;
     env[key] = value;
   }
   return { ...env, ...extra };
 };
 
-/** No system or global git config, and no automatic maintenance. */
+/** No system or global git config, and no automatic maintenance, for the server's git. */
 const GIT_CONFIG: NodeJS.ProcessEnv = {
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -41,16 +54,28 @@ const GIT_CONFIG: NodeJS.ProcessEnv = {
   GIT_CONFIG_VALUE_1: "0",
 };
 
-const gitEnv = (): NodeJS.ProcessEnv => cleanEnv(GIT_CONFIG);
-
+/** git on the fixture repositories, in the suite's allowlisted builder environment. */
 export const git = (dir: string, ...args: string[]): string =>
-  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: gitEnv() }).trim();
+  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: getBuilderEnv() }).trim();
 
 const fastImport = (dir: string): void => {
   execFileSync("git", ["-C", dir, "fast-import", "--quiet"], {
     input: readFileSync(FAST_IMPORT_STREAM),
-    env: gitEnv(),
+    env: getBuilderEnv(),
   });
+};
+
+/** A bare origin at `origin` and a checkout of it at `clone`, both from the stream. */
+const originAndClone = (origin: string, clone: string): void => {
+  mkdirSync(origin, { recursive: true });
+  git(origin, "init", "-q", "--bare", "-b", "main");
+  fastImport(origin);
+  mkdirSync(clone, { recursive: true });
+  git(clone, "init", "-q", "-b", "main");
+  fastImport(clone);
+  git(clone, "remote", "add", "origin", origin);
+  git(clone, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
+  git(clone, "checkout", "-q", "main");
 };
 
 export interface InstallRepo {
@@ -58,6 +83,11 @@ export interface InstallRepo {
   origin: string;
   /** The user's checkout purr ran in: every commit, origin as its remote, no FETCH_HEAD. */
   clone: string;
+  /**
+   * The F1 CLI instance's checkout of `faux-org/widgets` on the Enterprise host, whose
+   * PR 7 is PR 1's commits.
+   */
+  gheClone: string;
   base: string;
   /** PR 1's commits, oldest first; the last is its head. */
   pr1: string[];
@@ -67,25 +97,23 @@ export interface InstallRepo {
 }
 
 /**
- * The fixture repository under `root`, from the committed fast-import stream: the
+ * The fixture repositories under `root`, from the committed fast-import stream: the
  * same commit ids every time, so they match what a recorded session cache names.
  */
 export const buildInstallRepo = (root: string): InstallRepo => {
   const origin = join(root, "github.com", "octo", "smoke.git");
-  mkdirSync(origin, { recursive: true });
-  git(origin, "init", "-q", "--bare", "-b", "main");
-  fastImport(origin);
   const clone = join(root, "clone");
-  mkdirSync(clone, { recursive: true });
-  git(clone, "init", "-q", "-b", "main");
-  fastImport(clone);
-  git(clone, "remote", "add", "origin", origin);
-  git(clone, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
-  git(clone, "checkout", "-q", "main");
+  originAndClone(origin, clone);
+  const gheOrigin = join(root, "ghe.faux-org.example", "faux-org", "widgets.git");
+  const gheClone = join(root, "work");
+  originAndClone(gheOrigin, gheClone);
+  git(gheOrigin, "update-ref", "refs/pull/7/head", "refs/pull/1/head");
+  git(gheOrigin, "update-ref", "-d", "refs/pull/1/head");
   const pr1Head = git(origin, "rev-parse", "refs/pull/1/head");
   return {
     origin,
     clone,
+    gheClone,
     base: git(origin, "rev-parse", "refs/heads/main"),
     pr1: [git(origin, "rev-parse", `${pr1Head}~1`), pr1Head],
     pr2: git(origin, "rev-parse", "refs/pull/2/head"),
@@ -114,16 +142,22 @@ export const rewritePaths = (dir: string, from: readonly string[], to: string): 
 };
 
 /**
- * Fixture `name`'s state and cache trees, copied to `root/state` and `root/cache` with
- * the recorded root replaced by `root`. Returns the two directories.
+ * Fixture `name`'s state and cache trees, copied to `<root>/state` and `<root>/cache`
+ * with the recorded root replaced by `root`'s real path: a server keys a CLI
+ * instance by its resolved cwd, so a symlinked temp dir must not reach the files
+ * lexically. Returns that real root and the two directories.
  */
-export const copyInstall = (name: string, root: string): { state: string; cache: string } => {
-  const state = join(root, "state");
-  const cache = join(root, "cache");
+export const copyInstall = (
+  name: string,
+  root: string,
+): { root: string; state: string; cache: string } => {
+  const real = realpathSync(root);
+  const state = join(real, "state");
+  const cache = join(real, "cache");
   cpSync(join(INSTALLS_DIR, name, "state"), state, { recursive: true });
   cpSync(join(INSTALLS_DIR, name, "cache"), cache, { recursive: true });
-  for (const dir of [state, cache]) rewritePaths(dir, [ROOT_TOKEN], root);
-  return { state, cache };
+  for (const dir of [state, cache]) rewritePaths(dir, [ROOT_TOKEN], real);
+  return { root: real, state, cache };
 };
 
 export const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
@@ -142,7 +176,42 @@ export interface InstallServer {
   stop: () => Promise<void>;
   /** stderr so far, for a failure message. */
   stderr: () => string;
+  /** Every git command that reached the network, by any server under the same `home`. */
+  gitNetwork: () => string[];
 }
+
+/** git subcommands that go to a remote. */
+const NETWORK_GIT = ["fetch", "clone", "pull", "ls-remote", "remote-https", "fetch-pack"];
+
+/**
+ * A `git` on PATH that logs each network command line to `log` and runs the real one,
+ * so a test sees a fetch however it is spelled (`--no-write-fetch-head` leaves no
+ * FETCH_HEAD behind). Returns the directory to put first on PATH.
+ */
+const gitRecorder = (home: string, log: string): string => {
+  const dir = join(home, "git-recorder");
+  const script = join(dir, "git");
+  if (existsSync(script)) return dir;
+  mkdirSync(dir, { recursive: true });
+  const real = execFileSync("sh", ["-c", "command -v git"], {
+    encoding: "utf8",
+    env: getBuilderEnv(),
+  }).trim();
+  const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+  writeFileSync(
+    script,
+    [
+      "#!/bin/sh",
+      `for arg in "$@"; do`,
+      `  case "$arg" in ${NETWORK_GIT.join("|")}) printf '%s\\n' "$*" >> ${quote(log)}; break ;; esac`,
+      "done",
+      `exec ${quote(real)} "$@"`,
+      "",
+    ].join("\n"),
+  );
+  chmodSync(script, 0o755);
+  return dir;
+};
 
 export interface StartInstallServer {
   /** The checkout whose `installServerChild.ts` runs (default this one). */
@@ -161,7 +230,10 @@ export interface StartInstallServer {
 /** A purr server process over `state` and `cache`, listening once this resolves. */
 export const startInstallServer = (opts: StartInstallServer): Promise<InstallServer> =>
   new Promise((resolve, reject) => {
+    const gitLog = join(opts.home, "git-network.log");
+    const recorder = gitRecorder(opts.home, gitLog);
     const env = cleanEnv({
+      PATH: `${recorder}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       PURR_STATE_DIR: opts.state,
       PURR_CACHE_DIR: opts.cache,
       XDG_STATE_HOME: join(opts.home, "xdg-state"),
@@ -173,11 +245,12 @@ export const startInstallServer = (opts: StartInstallServer): Promise<InstallSer
       PURR_GC: "0",
       PURR_CHILD_CONFIG: JSON.stringify(opts.config),
       ...(opts.instanceKey === undefined ? {} : { PURR_INSTANCE_KEY: opts.instanceKey }),
+      // A CLI purr on an Enterprise host runs with GH_HOST naming it.
+      ...(opts.config.host === "github.com" ? {} : { GH_HOST: opts.config.host }),
       ...GIT_CONFIG,
     });
-    for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_REPO", "NO_COLOR"]) {
-      delete env[key];
-    }
+    for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_REPO", "NO_COLOR"]) delete env[key];
+    if (opts.config.host === "github.com") delete env.GH_HOST;
     const proc = spawn(process.execPath, [opts.entry ?? CHILD_ENTRY], {
       env,
       cwd: opts.cwd ?? opts.home,
@@ -248,6 +321,8 @@ export const startInstallServer = (opts: StartInstallServer): Promise<InstallSer
         await exited;
       },
       stderr: () => stderr,
+      gitNetwork: () =>
+        existsSync(gitLog) ? readFileSync(gitLog, "utf8").split("\n").filter(Boolean) : [],
     });
   });
 

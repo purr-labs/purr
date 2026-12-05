@@ -2,8 +2,8 @@
   "version": 1,
   "identities": {
     "U_hubot": {
-      "refreshedAt": "2026-12-05T12:59:59.186Z",
-      "credentialAt": "2026-12-05T12:59:59.177Z-48d5d09d-313d-48d6-8a6e-ca11df0f4e96",
+      "refreshedAt": "2026-12-05T13:34:47.612Z",
+      "credentialAt": "2026-12-05T13:34:47.603Z-b54e833c-a0fa-4222-a95a-5563015138e3",
       "complete": {
         "orgs": true,
         "repos": true,
@@ -19,8 +19,8 @@
       "involvement": {}
     },
     "U_octocat": {
-      "refreshedAt": "2026-12-05T12:59:59.192Z",
-      "credentialAt": "2026-12-05T12:59:59.165Z-1a65e206-bcf4-4132-b124-200d87f1eb46",
+      "refreshedAt": "2026-12-05T13:34:47.617Z",
+      "credentialAt": "2026-12-05T13:34:47.592Z-539f77c2-585d-4f73-a9fa-21556ebe2204",
       "complete": {
         "orgs": true,
         "repos": true,
