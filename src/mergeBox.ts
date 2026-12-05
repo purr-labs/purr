@@ -492,9 +492,11 @@ export const mergeBoxWithin = (
     ...wire,
     repository: {
       ...repository,
+      ...(!capabilities.autoMerge && { autoMergeAllowed: false }),
       pullRequest: {
         ...pr,
         ...(!capabilities.updateFromBase && { viewerCanUpdateBranch: false }),
+        ...(!capabilities.autoMerge && { autoMergeRequest: null }),
       },
     },
   };

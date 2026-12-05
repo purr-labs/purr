@@ -24,7 +24,7 @@ import { pollerOf } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { boxJson, openFixture, postJson } from "./helpers/mergeRouteFixture.ts";
+import { autoMergeBody, boxJson, openFixture, postJson } from "./helpers/mergeRouteFixture.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
 
@@ -441,6 +441,58 @@ const ROWS: Row[] = [
         requests: matching(gh.requests(), ["updatePullRequestBranch"]),
         answers,
         facts: { offered: box?.updateBranchOffered },
+      };
+    },
+  },
+  {
+    capability: "autoMerge",
+    off: {
+      requests: [],
+      answers: ["200", "404 unsupported", "200", "404 unsupported"],
+      facts: { start: [], autoMerge: false, cancel: [] },
+    },
+    run: async (t, capabilities) => {
+      const { pr, headOid, gh } = await openFixture(t, { capabilities });
+      // A blocked PR, where GitHub would offer auto-merge; then one with auto-merge on.
+      const blocked = boxJson(headOid, { pr: { mergeStateStatus: "BLOCKED" } });
+      const enable = autoMergeBody(headOid);
+      const armed = boxJson(headOid, {
+        pr: {
+          mergeStateStatus: "BLOCKED",
+          autoMergeRequest: { enabledAt: "x", mergeMethod: "SQUASH", enabledBy: null },
+        },
+      });
+      let box = blocked;
+      gh.respondAlways(MERGE_BOX, () => box);
+      gh.respondAlways(
+        "enablePullRequestAutoMerge",
+        JSON.stringify({
+          data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } },
+        }),
+      );
+      gh.respondAlways(
+        "disablePullRequestAutoMerge",
+        JSON.stringify({ data: { disablePullRequestAutoMerge: {} } }),
+      );
+      gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck(headOid));
+      const first = await fetch(`${pr}/merge`);
+      const start = (await mergeBoxOf(first))?.startActions.map((offer) => offer.action);
+      const answers = [await answerOf(first)];
+      answers.push(await answerOf(await postJson(`${pr}/merge/enable-auto`, enable)));
+      box = armed;
+      const second = await fetch(`${pr}/merge`);
+      const read = await mergeBoxOf(second);
+      answers.push(await answerOf(second));
+      answers.push(await answerOf(await postJson(`${pr}/merge/disable-auto`, {})));
+      await settle();
+      await gh.idle();
+      return {
+        requests: matching(gh.requests(), [
+          "enablePullRequestAutoMerge",
+          "disablePullRequestAutoMerge",
+        ]),
+        answers,
+        facts: { start, autoMerge: read?.autoMerge != null, cancel: read?.cancelActions },
       };
     },
   },

@@ -2807,6 +2807,8 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "POST review/submit": "batchedReview",
   "DELETE review": "batchedReview",
   "POST merge/update-branch": "updateFromBase",
+  "POST merge/enable-auto": "autoMerge",
+  "POST merge/disable-auto": "autoMerge",
 };
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
