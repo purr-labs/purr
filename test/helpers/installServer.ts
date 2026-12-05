@@ -1,0 +1,270 @@
+// The parent side of `installServerChild.ts`, and the fixture repository both the
+// fixture recorder and the upgrade journey build from `test/fixtures/installs/repo.fi`.
+//
+// A recorded install holds absolute paths (the clone a session was built in, the
+// repo path of a review state file). The recorder replaces the run's temp root with
+// `ROOT_TOKEN` before saving; a test copies the tree into its own root and puts the
+// new path back (`copyInstall`), so the cached clone path is relocated explicitly.
+
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import type { Viewer } from "../../src/account/account.ts";
+import type { ChildCommand, ChildConfig, ChildRequest } from "./installServerChild.ts";
+
+/** Stands for the install's temp root in a recorded file. */
+export const ROOT_TOKEN = "@@INSTALL_ROOT@@";
+
+export const INSTALLS_DIR = join(import.meta.dirname, "..", "fixtures", "installs");
+export const FAST_IMPORT_STREAM = join(INSTALLS_DIR, "repo.fi");
+export const CHILD_ENTRY = join(import.meta.dirname, "installServerChild.ts");
+
+/** An environment holding no git location or config variables (hooks export them). */
+export const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.startsWith("GIT_")) continue;
+    env[key] = value;
+  }
+  return { ...env, ...extra };
+};
+
+/** No system or global git config, and no automatic maintenance. */
+const GIT_CONFIG: NodeJS.ProcessEnv = {
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "maintenance.auto",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "gc.auto",
+  GIT_CONFIG_VALUE_1: "0",
+};
+
+const gitEnv = (): NodeJS.ProcessEnv => cleanEnv(GIT_CONFIG);
+
+export const git = (dir: string, ...args: string[]): string =>
+  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: gitEnv() }).trim();
+
+const fastImport = (dir: string): void => {
+  execFileSync("git", ["-C", dir, "fast-import", "--quiet"], {
+    input: readFileSync(FAST_IMPORT_STREAM),
+    env: gitEnv(),
+  });
+};
+
+export interface InstallRepo {
+  /** The bare "GitHub" remote, at a path shaped like `github.com/octo/smoke.git`. */
+  origin: string;
+  /** The user's checkout purr ran in: every commit, origin as its remote, no FETCH_HEAD. */
+  clone: string;
+  base: string;
+  /** PR 1's commits, oldest first; the last is its head. */
+  pr1: string[];
+  pr2: string;
+  /** PR 3's head: the PR the F1 install merged. */
+  pr3: string;
+}
+
+/**
+ * The fixture repository under `root`, from the committed fast-import stream: the
+ * same commit ids every time, so they match what a recorded session cache names.
+ */
+export const buildInstallRepo = (root: string): InstallRepo => {
+  const origin = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(origin, { recursive: true });
+  git(origin, "init", "-q", "--bare", "-b", "main");
+  fastImport(origin);
+  const clone = join(root, "clone");
+  mkdirSync(clone, { recursive: true });
+  git(clone, "init", "-q", "-b", "main");
+  fastImport(clone);
+  git(clone, "remote", "add", "origin", origin);
+  git(clone, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
+  git(clone, "checkout", "-q", "main");
+  const pr1Head = git(origin, "rev-parse", "refs/pull/1/head");
+  return {
+    origin,
+    clone,
+    base: git(origin, "rev-parse", "refs/heads/main"),
+    pr1: [git(origin, "rev-parse", `${pr1Head}~1`), pr1Head],
+    pr2: git(origin, "rev-parse", "refs/pull/2/head"),
+    pr3: git(origin, "rev-parse", "refs/pull/3/head"),
+  };
+};
+
+const textFiles = (dir: string): string[] => {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...textFiles(path));
+    else if (entry.isFile() && entry.name.endsWith(".json")) out.push(path);
+  }
+  return out;
+};
+
+/** Replaces every `from` with `to` in the JSON files under `dir`. */
+export const rewritePaths = (dir: string, from: readonly string[], to: string): void => {
+  for (const file of textFiles(dir)) {
+    const text = readFileSync(file, "utf8");
+    let next = text;
+    for (const f of from) next = next.split(f).join(to);
+    if (next !== text) writeFileSync(file, next);
+  }
+};
+
+/**
+ * Fixture `name`'s state and cache trees, copied to `root/state` and `root/cache` with
+ * the recorded root replaced by `root`. Returns the two directories.
+ */
+export const copyInstall = (name: string, root: string): { state: string; cache: string } => {
+  const state = join(root, "state");
+  const cache = join(root, "cache");
+  cpSync(join(INSTALLS_DIR, name, "state"), state, { recursive: true });
+  cpSync(join(INSTALLS_DIR, name, "cache"), cache, { recursive: true });
+  for (const dir of [state, cache]) rewritePaths(dir, [ROOT_TOKEN], root);
+  return { state, cache };
+};
+
+export const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
+
+export const realRoot = (root: string): string[] => {
+  const real = realpathSync(root);
+  return real === root ? [root] : [root, real];
+};
+
+export interface InstallServer {
+  base: string;
+  proc: ChildProcess;
+  command: (command: ChildCommand) => Promise<unknown>;
+  requests: () => Promise<ChildRequest[]>;
+  /** Closes the server and waits for its process to end. */
+  stop: () => Promise<void>;
+  /** stderr so far, for a failure message. */
+  stderr: () => string;
+}
+
+export interface StartInstallServer {
+  /** The checkout whose `installServerChild.ts` runs (default this one). */
+  entry?: string;
+  cwd?: string;
+  state: string;
+  cache: string;
+  /** XDG roots and HOME for the child, so nothing reaches the user's own. */
+  home: string;
+  /** The CLI instance's key (PURR_INSTANCE_KEY); unused by a desktop instance. */
+  instanceKey?: string;
+  config: ChildConfig;
+  timeoutMs?: number;
+}
+
+/** A purr server process over `state` and `cache`, listening once this resolves. */
+export const startInstallServer = (opts: StartInstallServer): Promise<InstallServer> =>
+  new Promise((resolve, reject) => {
+    const env = cleanEnv({
+      PURR_STATE_DIR: opts.state,
+      PURR_CACHE_DIR: opts.cache,
+      XDG_STATE_HOME: join(opts.home, "xdg-state"),
+      XDG_CACHE_HOME: join(opts.home, "xdg-cache"),
+      XDG_CONFIG_HOME: join(opts.home, "xdg-config"),
+      HOME: opts.home,
+      PURR_TELEMETRY: "0",
+      DO_NOT_TRACK: "1",
+      PURR_GC: "0",
+      PURR_CHILD_CONFIG: JSON.stringify(opts.config),
+      ...(opts.instanceKey === undefined ? {} : { PURR_INSTANCE_KEY: opts.instanceKey }),
+      ...GIT_CONFIG,
+    });
+    for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_REPO", "NO_COLOR"]) {
+      delete env[key];
+    }
+    const proc = spawn(process.execPath, [opts.entry ?? CHILD_ENTRY], {
+      env,
+      cwd: opts.cwd ?? opts.home,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let nextId = 1;
+    const waiting = new Map<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: Error) => void }
+    >();
+    let listening = false;
+    const timer = setTimeout(() => {
+      proc.kill("SIGKILL");
+      reject(new Error(`install server did not listen in time:\n${stderr}`));
+    }, opts.timeoutMs ?? 60_000);
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+      let newline = stdout.indexOf("\n");
+      while (newline >= 0) {
+        const line = stdout.slice(0, newline);
+        stdout = stdout.slice(newline + 1);
+        newline = stdout.indexOf("\n");
+        const port = /^PORT=(\d+)$/.exec(line);
+        if (port && !listening) {
+          listening = true;
+          clearTimeout(timer);
+          resolve(server(`http://127.0.0.1:${port[1]}`));
+          continue;
+        }
+        const reply = /^(ACK|ERR) (\d+) (.*)$/.exec(line);
+        if (reply) {
+          const entry = waiting.get(Number(reply[2]));
+          waiting.delete(Number(reply[2]));
+          const value: unknown = JSON.parse(reply[3]!);
+          if (reply[1] === "ACK") entry?.resolve(value);
+          else entry?.reject(new Error(String(value)));
+        }
+      }
+    });
+    const exited = new Promise<void>((done) => proc.on("exit", () => done()));
+    proc.on("exit", (code) => {
+      clearTimeout(timer);
+      for (const entry of waiting.values()) entry.reject(new Error(`server exited (${code})`));
+      waiting.clear();
+      if (!listening)
+        reject(new Error(`install server exited (${code}) before listening:\n${stderr}`));
+    });
+    const command = (cmd: ChildCommand): Promise<unknown> =>
+      new Promise((done, fail) => {
+        const id = nextId++;
+        waiting.set(id, { resolve: done, reject: fail });
+        proc.stdin?.write(`${JSON.stringify({ id, ...cmd })}\n`);
+      });
+    const server = (base: string): InstallServer => ({
+      base,
+      proc,
+      command,
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the child's `requests` answer
+      requests: async () => (await command({ op: "requests" })) as ChildRequest[],
+      stop: async () => {
+        if (proc.exitCode !== null) return;
+        await command({ op: "exit" }).catch(() => undefined);
+        await exited;
+      },
+      stderr: () => stderr,
+    });
+  });
+
+/** The viewer table and gh table for a set of gh-held identities. */
+export const ghWorld = (
+  host: string,
+  users: readonly Viewer[],
+  active: string | null,
+  extraViewers: readonly { token: string; viewer: Viewer }[] = [],
+): ChildConfig => ({
+  host,
+  gh: {
+    accounts: Object.fromEntries(users.map((u) => [u.login, `token_${u.login}`])),
+    active,
+  },
+  viewers: Object.fromEntries([
+    ...users.map((u) => [`token_${u.login}`, u] as const),
+    ...extraViewers.map((e) => [e.token, e.viewer] as const),
+  ]),
+});
