@@ -1053,6 +1053,7 @@ import {
   diffQuery,
   prKey,
 } from "../queries.ts";
+import { useCapability } from "../queries/session.ts";
 import { paneApi } from "../navRegistry.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
@@ -1499,7 +1500,9 @@ export const Reactions = ({
   subjectId: string;
   reactions: ReactionGroup[];
 }): ReactNode => {
+  const offered = useCapability("reactions");
   const [pickerOpen, setPickerOpen] = useState(false);
+  if (!offered) return null;
   const visible = reactions.filter((group) => group.count > 0 || group.viewerHasReacted);
   return (
     <div data-reactions="" className={reactionsClass}>

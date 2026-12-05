@@ -88,6 +88,30 @@ const answerOf = async (res: Response): Promise<string> => {
   return `${res.status}${code ? ` ${code}` : ""}`;
 };
 
+/** One identity's server reading `capabilities`, with PR 1's session open. */
+const startOpen = async (t: TestContext, prefix: string, capabilities: CapabilitySource) => {
+  const s = await startWith(t, prefix, {}, { capabilities });
+  const opened = await fetch(`${s.pr}/session`);
+  assert.equal(opened.status, 200);
+  return s;
+};
+
+type Started = Awaited<ReturnType<typeof startOpen>>;
+
+/** A PR write as the tab sends it: at the account's revision. */
+const write = (s: Started, method: string, tail: string, body: unknown): Promise<Response> =>
+  fetch(`${s.pr}/${tail}`, {
+    method,
+    headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
+    body: JSON.stringify(body),
+  });
+
+/** Lets background work run, then waits until no provider request is in flight. */
+const quiet = async (s: Started): Promise<void> => {
+  await settle();
+  await s.gh.idle();
+};
+
 const VIEWED_RECORD = "octo__smoke__1.viewed.json";
 const OWED = { version: 2, owner: "U_octocat", paths: ["other.ts"] };
 const VIEWED_REQUESTS = ["viewerViewedState", "MarkFileAsViewedInput", "UnmarkFileAsViewedInput"];
@@ -191,6 +215,24 @@ const ROWS: Row[] = [
           record: existsSync(record) ? JSON.parse(readFileSync(record, "utf8")) : null,
         },
       };
+    },
+  },
+  {
+    capability: "reactions",
+    off: { requests: [], answers: ["404 unsupported"], facts: {} },
+    run: async (t, capabilities) => {
+      const s = await startOpen(t, "purr-cap-reactions-", capabilities);
+      s.gh.respondAlways(
+        "addReaction(",
+        JSON.stringify({ data: { addReaction: { reaction: { content: "HEART" } } } }),
+      );
+      const res = await write(s, "POST", "review/reactions", {
+        subjectId: "PRRC_1",
+        content: "HEART",
+      });
+      const answers = [await answerOf(res)];
+      await quiet(s);
+      return { requests: matching(s.gh.requests(), ["addReaction("]), answers, facts: {} };
     },
   },
 ];
