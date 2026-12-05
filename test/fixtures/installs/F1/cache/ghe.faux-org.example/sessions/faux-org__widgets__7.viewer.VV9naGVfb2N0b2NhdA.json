@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "cachedAt": "2026-12-05T13:36:18.145Z",
+  "cachedAt": "2026-12-05T13:55:11.058Z",
   "principal": {
     "host": "ghe.faux-org.example",
     "userId": "U_ghe_octocat"
@@ -19,11 +19,11 @@
     "conversation": [],
     "meta": {
       "stamp": {
-        "epoch": 36153099277643,
+        "epoch": 249247877162825,
         "revision": 1
       }
     },
     "keys": ["pending", "threads", "conversation", "timeline", "stamp"]
   },
-  "reviewId": "1f70a406-6f07-4f80-8722-6244d1762af6"
+  "reviewId": "ff72efe9-3bac-460c-862c-bf44fc979d35"
 }

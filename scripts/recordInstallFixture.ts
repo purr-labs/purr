@@ -40,6 +40,9 @@ const root = mkdtempSync(join(tmpdir(), `purr-record-${fixture.name}-`));
 const worktree = join(root, "worktree");
 
 const run = async (recording: Recording): Promise<void> => {
+  // Before the pinned build runs: every clock it records is at or after this, and a
+  // test rebases the clocks it ages from here to its own now.
+  const recordedAt = new Date().toISOString();
   git(checkout, "worktree", "add", "-q", "--detach", worktree, fixture.commit);
   const install = Bun.spawnSync(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], {
     cwd: worktree,
@@ -80,7 +83,7 @@ const run = async (recording: Recording): Promise<void> => {
   }
   writeFileSync(
     join(out, "recorded.json"),
-    `${JSON.stringify({ commit: fixture.commit, by: `bun scripts/recordInstallFixture.ts ${fixture.name}`, contents: fixture.contents }, null, 2)}\n`,
+    `${JSON.stringify({ commit: fixture.commit, recordedAt, by: `bun scripts/recordInstallFixture.ts ${fixture.name}`, contents: fixture.contents }, null, 2)}\n`,
   );
 };
 

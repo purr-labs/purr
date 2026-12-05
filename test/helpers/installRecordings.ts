@@ -481,7 +481,8 @@ export const FIXTURES: readonly InstallFixture[] = [
     commit: "cef5c55",
     contents:
       "Step 1's main: two identities (octocat through gh, hubot with a token in the file keychain), " +
-      "PR 1 marked, with a pending review and a last review in its viewer cache, PR 2's tab switched to hubot, " +
+      "PR 1 marked, with a pending review in its viewer cache (no last review: the pinned build drops those fields " +
+      "when it rewrites the viewer file after a review read), PR 2's tab switched to hubot, " +
       "a squash merge of PR 3 submitted and accepted by GitHub, still pending (a merge operation record), " +
       "an unsaved review body and a reply draft owned by hubot, a tab group with an excluded tab, " +
       "identity snapshots, the browse identity filter, and two instances writing one ui-state.json: " +

@@ -25,6 +25,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -122,12 +123,29 @@ const VIEWERS = [OCTOCAT, HUBOT, MONALISA];
 /** Every PR read GitHub is asked for: GraphQL on a repository, and REST under it. */
 const PR_READS = ["repository(", "/repos/"];
 
+/** Where an origin waits while it is unreachable. */
+const away = (origin: string): string => `${origin}.unreachable`;
+
+/** The fixture remotes, moved away: any git transport to them fails, however it is run. */
+const originsUnreachable = (j: Journey): void => {
+  for (const origin of [j.repo.origin, j.repo.gheOrigin]) {
+    if (existsSync(origin)) renameSync(origin, away(origin));
+  }
+};
+
+const originsReachable = (j: Journey): void => {
+  for (const origin of [j.repo.origin, j.repo.gheOrigin]) {
+    if (existsSync(away(origin))) renameSync(away(origin), origin);
+  }
+};
+
 /**
- * This build's server on the journey's directories, octocat signed in to gh. GitHub
- * refuses every PR read (as if unreachable) until `reachable`, and F0's queued
- * comment until the journey says it can post.
+ * This build's server on the journey's directories, octocat signed in to gh. Until
+ * `reachable`, GitHub refuses every PR read (as if unreachable) and the git remotes
+ * are gone; F0's queued comment is refused until then too.
  */
 const launch = async (j: Journey): Promise<InstallServer> => {
+  originsUnreachable(j);
   const server = await startInstallServer({
     cwd: j.repo.clone,
     state: j.state,
@@ -151,6 +169,7 @@ const launch = async (j: Journey): Promise<InstallServer> => {
  * notices: going online replays the outbox.
  */
 const reachable = async (server: InstallServer, j: Journey): Promise<void> => {
+  originsReachable(j);
   await register(server, stepOneGitHub(j.repo, VIEWERS, { seeded: false }));
   await call(server, "GET", "/api/prs/browse");
   await eventually(
@@ -671,6 +690,10 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
   assert.equal(recordedCache.version, 3);
   const cliKey = j.repo.gheClone;
   assert.deepEqual(Object.keys(storedSessions(j)).toSorted(), [cliKey, "desktop"].toSorted());
+  // As recorded, before anything on this build writes the file.
+  const recordedCli = storedSessions(j)[cliKey]!;
+  const recordedDesktop = storedSessions(j).desktop!;
+  assert.deepEqual(Object.keys(recordedCli.tabIdentities ?? {}), [GHE_PR_KEY]);
   assert.ok(
     existsSync(join(j.state, GHE_HOST, "faux-org__widgets__7.json")),
     "the CLI instance's tab has its PR's state on its host",
@@ -690,7 +713,6 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
     "both identities are back, hubot's from the file keychain",
   );
 
-  const recordedDesktop = storedSessions(j).desktop!;
   const ui = await call<UiState>(server, "GET", "/api/ui-state");
   assert.deepEqual(ui.session.tabs, [PR1, PR2, PR3]);
   assert.equal(ui.session.activeTab, PR1_KEY);
@@ -725,7 +747,9 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
   });
   assert.deepEqual(ui.prs[PR2_KEY]?.draftMeta, { [REPLY_DRAFT_KEY]: { owner: HUBOT.id } });
 
-  // cef5c55 keeps the last review in memory only: its viewer file holds the pending review.
+  // F1's viewer file holds the pending review only: cef5c55 rewrites it after a review
+  // read from a viewer read without the current login set, which drops the last-review
+  // fields.
   const session = await assertOpensFromCache(server, j, recordedCache.snapshotId, {
     login: "octocat",
     lastReview: false,
@@ -785,7 +809,6 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
   await server.stop();
 
   // The CLI instance's strip on the Enterprise host survived every write of the desktop app.
-  const recordedCli = storedSessions(j)[cliKey]!;
   const cli = await startInstallServer({
     cwd: cliKey,
     state: j.state,
@@ -800,6 +823,10 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
   assert.deepEqual(cliUi.session.tabs, [GHE_PR]);
   assert.equal(cliUi.session.activeTab, GHE_PR_KEY);
   assert.deepEqual(cliUi.session.tabActing, { [GHE_PR_KEY]: GHE_OCTOCAT.id });
-  assert.deepEqual(cliUi.session.tabIdentities, recordedCli.tabIdentities);
+  assert.deepEqual(
+    cliUi.session.tabIdentities,
+    recordedCli.tabIdentities,
+    "its tab's snapshot, title and time, as recorded",
+  );
   assert.deepEqual(cliUi.global.browseIdentities, [HUBOT.id], "and shares the global bucket");
 });
