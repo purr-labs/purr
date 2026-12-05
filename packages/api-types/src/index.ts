@@ -1923,16 +1923,20 @@ export interface SearchResultPr extends PrRefPayload {
 }
 
 /**
- * Recents/tabs first, then remote hits, deduplicated case-insensitively by
- * canonical `owner/repo#number` ref. A duplicate still contributes fields the
+ * Recents/tabs first, then remote hits, deduplicated by `keyOf` (each side passes
+ * its own owner of the PR key: the server's lowercased legacy key, the client's
+ * canonical tab key), so duplicates that differ only in case collapse. A duplicate still contributes fields the
  * kept entry lacks — a saved session carries no title, an open tab carries
  * neither title nor branch, and an overlapping text-search hit contributes its
  * `searchRank` (keeping the smallest defined rank).
  */
-export const mergeSearchPrs = <T extends SearchResultPr>(...lists: T[][]): T[] => {
+export const mergeSearchPrs = <T extends SearchResultPr>(
+  keyOf: (pr: T) => string,
+  ...lists: T[][]
+): T[] => {
   const byKey = new Map<string, T>();
   for (const pr of lists.flat()) {
-    const key = `${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase();
+    const key = keyOf(pr);
     const existing = byKey.get(key);
     if (!existing) {
       byKey.set(key, { ...pr });
@@ -1952,9 +1956,6 @@ export const mergeSearchPrs = <T extends SearchResultPr>(...lists: T[][]): T[] =
   }
   return [...byKey.values()];
 };
-
-/** The key `mergeBrowsePages` merges by: `owner/repo#number` exactly as spelled (`prRefKey`). */
-const browseRowKey = (row: BrowsePrRow): string => `${row.owner}/${row.repo}#${row.number}`;
 
 const sameMembers = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((entry) => b.includes(entry));
@@ -2043,9 +2044,9 @@ const mergeBrowseRow = (kept: BrowseCopy, other: BrowseCopy): BrowseCopy => {
 
 /**
  * The one browse-row merge (server per answer, client across Load-more pages).
- * - Rows are keyed by `owner/repo#number` exactly as spelled, the rule the browse table has always used
- *   (`prRefKey`, `web/src/lib/prRef.ts:31`). GitHub returns one spelling, so one identity is
- *   unchanged.
+ * - Rows are keyed by `keyOf`: `owner/repo#number` exactly as spelled, the rule the browse table
+ *   has always used. Each side passes its own owner of that key (the server's `legacyKeyAsGiven`,
+ *   the client's `prRefKey`). GitHub returns one spelling, so one identity is unchanged.
  * - A row's fields come from its freshest copy: one an identity answered "ok" with on its page
  *   beats a degraded identity's last good copy; between equals, the source read later
  *   (`sources[].readAt`); then the later `updatedAt`; a tie keeps the first. Its position stays where its first copy was.
@@ -2056,12 +2057,15 @@ const mergeBrowseRow = (kept: BrowseCopy, other: BrowseCopy): BrowseCopy => {
  * - Pages without `sources` (one identity) dedupe by that key: a later copy
  *   is dropped.
  */
-export const mergeBrowsePages = (pages: readonly BrowsePage[]): BrowsePrRow[] => {
+export const mergeBrowsePages = (
+  pages: readonly BrowsePage[],
+  keyOf: (row: BrowsePrRow) => string,
+): BrowsePrRow[] => {
   const merged: BrowseCopy[] = [];
   const at = new Map<string, number>();
   for (const page of pages) {
     for (const row of page.rows) {
-      const key = browseRowKey(row);
+      const key = keyOf(row);
       const index = at.get(key);
       if (index === undefined) {
         at.set(key, merged.length);

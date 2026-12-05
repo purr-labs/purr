@@ -26,6 +26,7 @@ import { activityKey, bootKey, recentPrsKey } from "./queries.ts";
 import { browsePrsQuery } from "./queries/browsePrs.ts";
 import { browseKey } from "./queries/keys.ts";
 import { dotKind } from "./lib/activity.ts";
+import { canonicalRefKey } from "./lib/prRef.ts";
 import { browseColumns } from "./lib/browseColumns.ts";
 import { deriveCourt } from "./lib/court.ts";
 import { PrBrowser } from "./components/PrBrowser.tsx";
@@ -201,6 +202,7 @@ describe("one identity: the browse list", () => {
     // table then sorts as before (Updated, newest first; equal times by number).
     // The shared merge itself: the smallest rank of a duplicate wins, in first-seen order.
     const merged = mergeSearchPrs(
+      canonicalRefKey,
       [row({ number: 10 })],
       [row({ number: 30, searchRank: 2 }), row({ number: 10, searchRank: 5 })],
       [row({ number: 10, searchRank: 1 }), row({ number: 20, searchRank: 0 })],
