@@ -142,7 +142,12 @@ import {
   updateBranchSuccessToast,
 } from "./lib/mergeCopy.ts";
 import { canCompareSinceOriginalCommit, threadAnchorLine } from "./lib/threads.ts";
-import { headPathOf, lastTouchingCommit, pathAtScope } from "./lib/threadPlacement.ts";
+import {
+  anchorSource,
+  headPathOf,
+  lastTouchingCommit,
+  pathAtScope,
+} from "./lib/threadPlacement.ts";
 import { viewerHasReaction } from "./lib/reactions.ts";
 import {
   extendScopeTo,
@@ -5584,27 +5589,63 @@ const resolveThreadJump = (
   options: { split?: boolean; scope?: string } = {},
 ): JumpDestination | null => {
   const session = getSession();
-  const isEarlierCommit =
-    thread.originalCommit !== null &&
-    thread.originalCommit !== session?.head &&
-    session?.commits.some((c) => c.oid === thread.originalCommit);
-  const isOutdatedWithSince = canCompareSinceOriginalCommit(thread, session);
-
-  const defaultScope = isOutdatedWithSince
-    ? formatScope({ kind: "since", oid: thread.originalCommit })
-    : isEarlierCommit
-      ? thread.originalCommit!
-      : "head";
-
-  const targetScope = options.scope ?? defaultScope;
   // The jump is to read this thread: it must not land on a collapsed summary.
   expandThread(thread.id);
+  const destination = (
+    scope: string,
+    path: string,
+    line: { side: Side; line: number } | null,
+  ): JumpDestination => ({
+    kind: "diff",
+    scope,
+    path,
+    target: line ? { kind: "line", ...line } : { kind: "file-start" },
+    widenContext: true,
+    folderMode: "single-file",
+    split: options.split,
+  });
 
+  if (options.scope === undefined && !thread.isOutdated) {
+    // A live thread opens where `anchorSource` numbers its line, the rule
+    // inline placement uses: head, or the earlier commit it was posted at
+    // until the next push moves it. Never its `originalCommit`'s own diff —
+    // that commit is only the PR head when it was written, and often never
+    // touched the file.
+    if (thread.subjectType === "FILE") return destination("head", thread.path, null);
+    if (thread.line === null) {
+      toast("This thread has no line anchor — nothing to jump to");
+      return null;
+    }
+    const anchor = session ? anchorSource(thread, session) : null;
+    // A LEFT anchor is numbered at the base: head's left side.
+    if (!anchor || anchor.side === "LEFT" || anchor.rev === session?.head) {
+      return destination("head", thread.path, { side: thread.side, line: thread.line });
+    }
+    // An earlier PR commit: GitHub numbers the line in the PR's diff AS OF
+    // that commit (see src/commitAnchor.ts) — the range from the first PR
+    // commit through it, never its own diff, which may not have the file.
+    const first = session?.commits[0]?.oid;
+    if (first && session?.commits.some((c) => c.oid === anchor.rev)) {
+      const asOf =
+        anchor.rev === first ? first : formatScope({ kind: "range", from: first, to: anchor.rev });
+      return destination(asOf, anchor.path, { side: "RIGHT", line: anchor.line });
+    }
+    // A commit a force-push removed: head numbers the line differently, so
+    // the file opens without flashing an unrelated row.
+    return destination("head", thread.path, null);
+  }
+
+  // An outdated thread, or an explicit version of one: changes since the
+  // commented version, else the given scope.
+  const targetScope =
+    options.scope ??
+    (canCompareSinceOriginalCommit(thread, session)
+      ? formatScope({ kind: "since", oid: thread.originalCommit })
+      : "head");
   const targetPath =
     session && targetScope !== "head"
       ? pathAtScope(session, targetScope, thread.path)
       : thread.path;
-
   const targetLine =
     targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
 
@@ -5622,19 +5663,11 @@ const resolveThreadJump = (
     thread.originalCommit !== null &&
     (targetScope === `since:${thread.originalCommit}` ||
       (parsedScope?.kind === "since" && parsedScope.oid === thread.originalCommit));
-  const targetSide = isSince ? "LEFT" : thread.side;
-  return {
-    kind: "diff",
-    scope: targetScope,
-    path: targetPath,
-    target:
-      targetLine !== null
-        ? { kind: "line", side: targetSide, line: targetLine }
-        : { kind: "file-start" },
-    widenContext: true,
-    folderMode: "single-file",
-    split: options.split,
-  };
+  return destination(
+    targetScope,
+    targetPath,
+    targetLine !== null ? { side: isSince ? "LEFT" : thread.side, line: targetLine } : null,
+  );
 };
 
 /**

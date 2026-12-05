@@ -7041,50 +7041,30 @@ describe("review inbox actions", () => {
     expect(state.focusLine).toBeNull();
   });
 
-  it("jumpToThread opens the specific version the comment was made on when on an earlier commit", () => {
-    seedSession(
-      queryClient,
-      fixtureRef,
-      makeSession({
-        head: "c2oid",
-        commits: [
-          {
-            oid: "c1oid",
-            short: "c1oid00",
-            author: "octocat",
-            date: "2026-08-30",
-            subject: "first commit",
-            body: "",
-            files: [makeFile("src/widget.ts")],
-            reviewedCount: 0,
-            fileCount: 1,
-            mode: "shown",
-            checks: null,
-            left: "parent",
-            baseline: "exact" as const,
-            resolution: "fixture-exact",
-            churn: emptyChurn,
-          },
-          {
-            oid: "c2oid",
-            short: "c2oid00",
-            author: "octocat",
-            date: "2026-08-31",
-            subject: "second commit",
-            body: "",
-            files: [makeFile("src/widget.ts")],
-            reviewedCount: 0,
-            fileCount: 1,
-            mode: "shown",
-            checks: null,
-            left: "parent",
-            baseline: "exact" as const,
-            resolution: "fixture-exact",
-            churn: emptyChurn,
-          },
-        ],
-      }),
-    );
+  // PR commits c1oid, c2oid, … changing each given file list; head is the last.
+  const seedCommits = (...changes: ReturnType<typeof makeFile>[][]): void => {
+    const commits = changes.map((files, index) => ({
+      oid: `c${index + 1}oid`,
+      short: `c${index + 1}oid00`,
+      author: "octocat",
+      date: "2026-08-30",
+      subject: `commit ${index + 1}`,
+      body: "",
+      files,
+      reviewedCount: 0,
+      fileCount: files.length,
+      mode: "shown" as const,
+      checks: null,
+      left: "parent",
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
+      churn: emptyChurn,
+    }));
+    seedSession(queryClient, fixtureRef, makeSession({ head: commits.at(-1)!.oid, commits }));
+  };
+
+  it("jumpToThread opens a live thread written on an earlier commit at head, not that commit's own diff", () => {
+    seedCommits([makeFile("src/other.ts")], [makeFile("src/widget.ts")]);
     useUi.setState({ scope: "head" });
     const thread = makeThread({
       id: "T_c1",
@@ -7093,6 +7073,31 @@ describe("review inbox actions", () => {
       originalLine: 12,
       line: 15,
       isOutdated: false,
+      // GitHub moved the live line to head on the next push.
+      commit: "c2oid",
+    });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    // c1 never touched the file: its own diff would be empty.
+    expect(state.scope).toBe("head");
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.focusLine).toBe("RIGHT:15");
+    expect(state.flashLine).toBe("RIGHT:15");
+  });
+
+  it("jumpToThread opens a live thread still numbered at the earlier commit it was posted in", () => {
+    // Posted in c1's own diff with c2 already pushed: until the next push
+    // GitHub numbers `line` at c1, where head would number it differently.
+    seedCommits([makeFile("src/widget.ts")], [makeFile("src/widget.ts")]);
+    useUi.setState({ scope: "head" });
+    const thread = makeThread({
+      id: "T_c1_live",
+      path: "src/widget.ts",
+      commit: "c1oid",
+      originalCommit: "c1oid",
+      originalLine: 12,
+      line: 12,
+      isOutdated: false,
     });
     jumpToThread(thread);
     const state = useUi.getState();
@@ -7100,6 +7105,70 @@ describe("review inbox actions", () => {
     expect(state.path).toBe("src/widget.ts");
     expect(state.focusLine).toBe("RIGHT:12");
     expect(state.flashLine).toBe("RIGHT:12");
+  });
+
+  it("jumpToThread opens a thread posted at an earlier commit in the PR diff as of it, not that commit's own diff", () => {
+    // c1 adds the line, c2 touches only docs, c3 (head) removes it: a comment
+    // from the c1–c2 range is posted at c2, numbered in base...c2, and c2's
+    // own diff does not have the file at all.
+    seedCommits([makeFile("src/widget.ts")], [makeFile("docs.md")], [makeFile("src/widget.ts")]);
+    useUi.setState({ scope: "head" });
+    const thread = makeThread({
+      id: "T_range",
+      path: "src/widget.ts",
+      commit: "c2oid",
+      originalCommit: null,
+      originalLine: null,
+      line: 4,
+      isOutdated: false,
+    });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    expect(state.scope).toBe("c1oid..c2oid");
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.focusLine).toBe("RIGHT:4");
+  });
+
+  it("jumpToThread opens a live LEFT thread on head's left side, numbered at the base", () => {
+    seedCommits([makeFile("src/widget.ts")], [makeFile("src/widget.ts")]);
+    useUi.setState({ scope: "c1oid" });
+    const thread = makeThread({
+      id: "T_left",
+      path: "src/widget.ts",
+      side: "LEFT",
+      commit: "c1oid",
+      originalCommit: "c1oid",
+      originalLine: 7,
+      line: 7,
+      isOutdated: false,
+    });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    expect(state.scope).toBe("head");
+    expect(state.focusLine).toBe("LEFT:7");
+  });
+
+  it("jumpToThread opens head without flashing a row for a live thread numbered at a force-pushed commit", () => {
+    // The anchor commit is still a since-view revision, but no longer a PR
+    // commit: head numbers the line differently and no commit view exists.
+    const rewritten = "f00dbabe00000000000000000000000000000000";
+    seedSession(queryClient, fixtureRef, makeSession({ sinceRevs: [rewritten] }));
+    useUi.setState({ scope: "head", focusLine: null, flashLine: null });
+    const thread = makeThread({
+      id: "T_pushed",
+      path: "src/widget.ts",
+      commit: rewritten,
+      originalCommit: rewritten,
+      originalLine: 12,
+      line: 12,
+      isOutdated: false,
+    });
+    jumpToThread(thread);
+    const state = useUi.getState();
+    expect(state.scope).toBe("head");
+    expect(state.path).toBe("src/widget.ts");
+    expect(state.focusLine).toBeNull();
+    expect(state.flashLine).toBeNull();
   });
 
   it("jumpToThread opens changes since the commented version for an outdated comment on deleted code", () => {
