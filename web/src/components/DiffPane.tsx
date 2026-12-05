@@ -2822,8 +2822,13 @@ export const Composer = ({
     [diffFile, path, effectiveOldPath],
   );
   const commentAnchor = useCommentAnchor(pr, scope, anchorFile, anchored);
+  // "Start a review" joins a pending review: where the provider has none, a comment posts
+  // single, and ⌘↵ (with the note saying why it can't) is about that single comment.
+  const reviewOffered = useCapability("batchedReview");
   const reviewRefusal = commentRefusal(commentAnchor, "review", hasPendingReview);
   const singleRefusal = commentRefusal(commentAnchor, "single", hasPendingReview);
+  const submitMode: CommentMode = reviewOffered ? "review" : "single";
+  const submitRefusal = reviewOffered ? reviewRefusal : singleRefusal;
   /** Why the last submit didn't post — shown where the text is, until the next try. */
   const [failure, setFailure] = useState<string | null>(null);
   const draftKey =
@@ -2967,7 +2972,7 @@ export const Composer = ({
           {...attach.handlers}
           attachFiles={attach.attachFiles}
           onSubmit={() => {
-            if (!busy && reviewRefusal === null) void save("review");
+            if (!busy && submitRefusal === null) void save(submitMode);
           }}
           onCancel={() => {
             if (!busy) cancelComposer();
@@ -2980,7 +2985,7 @@ export const Composer = ({
           it — a suggestion replaces every line of the range, including the ones off screen.
         </div>
       )}
-      {reviewRefusal !== null && <div className={composerNoteClass}>{reviewRefusal}</div>}
+      {submitRefusal !== null && <div className={composerNoteClass}>{submitRefusal}</div>}
       {failure !== null && (
         <div className={composerErrorClass} role="alert">
           {failure} Your comment is still here as a draft.
@@ -2993,6 +2998,7 @@ export const Composer = ({
         </Button>
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
           <Button
+            variant={reviewOffered ? "default" : "primary"}
             onClick={() => void save("single")}
             disabled={busy || singleRefusal !== null || !writable}
             aria-busy={busy || undefined}
@@ -3004,20 +3010,22 @@ export const Composer = ({
             />
           </Button>
         </Tooltip>
-        <Tooltip content={shortcutText("editor.submit")}>
-          <Button
-            variant="primary"
-            onClick={() => void save("review")}
-            disabled={busy || reviewRefusal !== null || !writable}
-            aria-busy={busy || undefined}
-          >
-            <ButtonProgress
-              busy={mode === "review"}
-              idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
-              busyLabel="Posting…"
-            />
-          </Button>
-        </Tooltip>
+        {reviewOffered && (
+          <Tooltip content={shortcutText("editor.submit")}>
+            <Button
+              variant="primary"
+              onClick={() => void save("review")}
+              disabled={busy || reviewRefusal !== null || !writable}
+              aria-busy={busy || undefined}
+            >
+              <ButtonProgress
+                busy={mode === "review"}
+                idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+                busyLabel="Posting…"
+              />
+            </Button>
+          </Tooltip>
+        )}
       </HStack>
     </div>
   );
@@ -3084,6 +3092,8 @@ export const FileComposer = ({
     range: false,
     pendingReview: hasPendingReview,
   }).single;
+  // As in `Composer`: where the provider has no pending review, ⌘↵ posts a single comment.
+  const reviewOffered = useCapability("batchedReview");
   /** Why the last submit didn't post — see `ComposerRow`. */
   const [failure, setFailure] = useState<string | null>(null);
   const finishClose = onDone ?? (() => closeFileComposer(path));
@@ -3188,7 +3198,9 @@ export const FileComposer = ({
         after={mention.popup}
         {...attach.handlers}
         onSubmit={() => {
-          if (!busy) void save("review");
+          if (busy) return;
+          if (reviewOffered) void save("review");
+          else if (singleRefusal === null) void save("single");
         }}
         onCancel={() => {
           if (!busy) cancelFileComposer();
@@ -3206,6 +3218,7 @@ export const FileComposer = ({
         </Button>
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
           <Button
+            variant={reviewOffered ? "default" : "primary"}
             onClick={() => void save("single")}
             disabled={busy || singleRefusal !== null || !writable}
             aria-busy={busy || undefined}
@@ -3217,20 +3230,22 @@ export const FileComposer = ({
             />
           </Button>
         </Tooltip>
-        <Tooltip content={shortcutText("editor.submit")}>
-          <Button
-            variant="primary"
-            onClick={() => void save("review")}
-            disabled={busy || !writable}
-            aria-busy={busy || undefined}
-          >
-            <ButtonProgress
-              busy={mode === "review"}
-              idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
-              busyLabel="Posting…"
-            />
-          </Button>
-        </Tooltip>
+        {reviewOffered && (
+          <Tooltip content={shortcutText("editor.submit")}>
+            <Button
+              variant="primary"
+              onClick={() => void save("review")}
+              disabled={busy || !writable}
+              aria-busy={busy || undefined}
+            >
+              <ButtonProgress
+                busy={mode === "review"}
+                idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
+                busyLabel="Posting…"
+              />
+            </Button>
+          </Tooltip>
+        )}
       </HStack>
     </div>
   );

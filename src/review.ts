@@ -299,7 +299,7 @@ import type {
 } from "@purr/api-types";
 
 /** Whether `capability` is on for `session`: the given deps' column, else the session's own. */
-const hasCapability = (
+export const hasCapability = (
   session: Session,
   deps: ReviewDeps | undefined,
   capability: ProviderCapability,
@@ -3304,6 +3304,8 @@ const draftMigrationTurns = new WeakMap<Ledger, Promise<void>>();
  * local drafts for the next open and never fails the open itself.
  */
 export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): Promise<void> => {
+  // Drafts migrate into a pending review: a provider without one keeps them local.
+  if (!hasCapability(session, deps, "batchedReview")) return;
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
   const gh = effectiveDeps?.github;

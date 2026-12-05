@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, X } from "lucide-react";
 import { css } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
@@ -11,7 +11,8 @@ import {
   unseenReleases,
   visibleReleases,
 } from "../lib/discovery.ts";
-import { buildHelpSections, type HelpSection, shortcutText } from "../lib/shortcuts.ts";
+import { buildHelpSections, shortcutText } from "../lib/shortcuts.ts";
+import { CachedAuthContext } from "../queries/auth.ts";
 import { navigateUnreviewed } from "../reviewNavigation.ts";
 import {
   closeActiveModal,
@@ -310,14 +311,6 @@ const releaseFooterClass = css({
 });
 
 /**
- * Derived directly from the canonical shortcut registry (`lib/shortcuts.ts`),
- * so Help, tooltips, and runtime handlers share one source of truth and can
- * never drift apart. Every entry here is also exercised end-to-end against its
- * real owning component in `Help.test.tsx`.
- */
-export const SECTIONS: HelpSection[] = buildHelpSections();
-
-/**
  * The review rules the sheet states above the keymap (spec §7.5). Plain
  * text: keys are named in the keymap below, and a `<kbd>` here would repeat
  * one.
@@ -389,7 +382,9 @@ export const Help = (): ReactNode => {
     }
   }, [open, helpInitialTab, tab]);
 
-  const sections = buildHelpSections();
+  // Derived from the canonical shortcut registry (`lib/shortcuts.ts`), so Help, tooltips and
+  // runtime handlers share one source of truth, for the provider the host's column describes.
+  const sections = buildHelpSections(useContext(CachedAuthContext)?.capabilities);
   const releases = visibleReleases();
   const unseenCount = unseenReleases(seenReleaseIds).length;
 

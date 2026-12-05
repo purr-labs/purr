@@ -99,7 +99,12 @@ import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
 import { activeFindPanelId } from "./lib/findSources.ts";
-import { runFindOpen, runLineComment, runLineNote } from "./lib/commandPalette.ts";
+import {
+  COMMAND_HANDLERS,
+  runFindOpen,
+  runLineComment,
+  runLineNote,
+} from "./lib/commandPalette.ts";
 import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
@@ -743,7 +748,7 @@ const PR_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Prom
   ["pr.toggleSidebar", toggleSidebar],
   ["pr.toggleConversation", toggleConversation],
   ["pr.toggleInbox", toggleInbox],
-  ["pr.openReviewBar", () => useUi.setState({ drawerOpen: true })],
+  ["pr.openReviewBar", () => COMMAND_HANDLERS["pr.openReviewBar"].run()],
   ["pr.nextScope", () => moveCommit(1)],
   ["pr.prevScope", () => moveCommit(-1)],
   ["pr.undoReview", () => undoLastReview()],

@@ -2267,7 +2267,10 @@ export const reviewPayload = async (
   let timelineError: string | undefined;
   try {
     const [pending, threads, conversation, timeline] = await Promise.all([
-      gh.getPendingReview(session.repo, session.pr.number),
+      // A provider without pending reviews has none to read.
+      review.hasCapability(session, undefined, "batchedReview")
+        ? gh.getPendingReview(session.repo, session.pr.number)
+        : null,
       gh.listReviewThreads(session.repo, session.pr.number),
       gh.listConversationComments(session.repo, session.pr.number),
       // Known cost, deliberately left alone: this is a `--paginate` fetch on
@@ -2800,6 +2803,9 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "POST review/reactions": "reactions",
   "POST attachments": "attachments",
   "GET annotations": "ciAnnotations",
+  "POST review/body": "batchedReview",
+  "POST review/submit": "batchedReview",
+  "DELETE review": "batchedReview",
 };
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
@@ -8472,6 +8478,8 @@ export const startServer = async ({
       const session = entry.session;
       const comment = asReviewCommentBody(body);
       const mode = comment.mode ?? "review";
+      // A review-mode comment joins a pending review: refused where the provider has none.
+      if (mode === "review") requireCapability(hostCapabilities(), "batchedReview");
       // Normalized once, shared verbatim by the online mutation and the
       // outbox entry — a replayed comment must be the same thread the online
       // path would have opened.

@@ -18,6 +18,7 @@ import * as review from "../src/review.ts";
 import { pollerOf } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { openEvents } from "./helpers/sseClient.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
 
@@ -158,6 +159,20 @@ const statusWithCompletedCheck = (headOid: string): string =>
 const VIEWED_RECORD = "octo__smoke__1.viewed.json";
 const OWED = { version: 2, owner: "U_octocat", paths: ["other.ts"] };
 const VIEWED_REQUESTS = ["viewerViewedState", "MarkFileAsViewedInput", "UnmarkFileAsViewedInput"];
+
+/** A state file as an older purr wrote it: review drafts kept locally. */
+const LEGACY_DRAFTS = {
+  drafts: [{ id: "d1", path: "file.txt", line: 2, side: "RIGHT", body: "first draft" }],
+  reviewBody: "overall body",
+};
+const PENDING_WRITES = [
+  "addPullRequestReview(",
+  "addPullRequestReviewThread(",
+  "updatePullRequestReview(",
+  "submitPullRequestReview(",
+  "deletePullRequestReview(",
+];
+const PENDING_REQUESTS = ["reviews(states:[PENDING]", ...PENDING_WRITES];
 
 const ROWS: Row[] = [
   {
@@ -325,6 +340,57 @@ const ROWS: Row[] = [
         answers,
         facts: {
           announced: events.events.filter((e) => e.name === "check-annotations-updated").length,
+        },
+      };
+    },
+  },
+  {
+    capability: "batchedReview",
+    off: {
+      requests: [],
+      answers: ["200", "404 unsupported", "404 unsupported", "404 unsupported", "404 unsupported"],
+      facts: { pending: null, draftsKept: true },
+    },
+    run: async (t, capabilities) => {
+      const s = await startWith(t, "purr-cap-pending-", {}, { capabilities });
+      // GitHub holds the viewer's pending review and accepts every write to it.
+      s.gh.respondAlways(
+        "reviews(states:[PENDING]",
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "so far" }] } },
+            },
+          },
+        }),
+      );
+      for (const needle of PENDING_WRITES) s.gh.respondAlways(needle, "{}");
+      // Drafts an older purr kept locally: an open migrates them into the pending review.
+      const state = writeStateFile(process.env.PURR_STATE_DIR ?? "", "octo/smoke", 1, {
+        repoPath: s.root,
+        ...LEGACY_DRAFTS,
+      });
+      const opened = await fetch(`${s.pr}/session`);
+      assert.equal(opened.status, 200, await opened.clone().text());
+      const reviewed = await fetch(`${s.pr}/review`);
+      const { pending } = await fieldsOf(reviewed);
+      const answers = [await answerOf(reviewed)];
+      const writes: [string, string, unknown][] = [
+        ["POST", "review/body", { body: "overall" }],
+        ["POST", "review/comments", { path: "file.txt", line: 2, side: "RIGHT", body: "hm" }],
+        ["POST", "review/submit", { body: "looks good", event: "COMMENT" }],
+        ["DELETE", "review", {}],
+      ];
+      for (const [method, tail, body] of writes) {
+        answers.push(await answerOf(await write(s, method, tail, body)));
+      }
+      await quiet(s);
+      return {
+        requests: [...new Set(matching(s.gh.requests(), PENDING_REQUESTS))],
+        answers,
+        facts: {
+          pending: pending ?? null,
+          draftsKept: readFileSync(state, "utf8").includes("first draft"),
         },
       };
     },
