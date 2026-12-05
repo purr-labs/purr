@@ -8,7 +8,12 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProviderCapability, SessionPayload } from "@purr/api-types";
+import type {
+  MergeBoxPayload,
+  MergeReadPayload,
+  ProviderCapability,
+  SessionPayload,
+} from "@purr/api-types";
 import {
   PROVIDER_COLUMNS,
   providerCapabilities,
@@ -19,6 +24,7 @@ import { pollerOf } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { boxJson, openFixture, postJson } from "./helpers/mergeRouteFixture.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
 
@@ -173,6 +179,16 @@ const PENDING_WRITES = [
   "deletePullRequestReview(",
 ];
 const PENDING_REQUESTS = ["reviews(states:[PENDING]", ...PENDING_WRITES];
+
+/** The merge box read's needle. */
+const MERGE_BOX = "viewerMergeHeadlineText";
+
+/** The merge box a `GET merge` answered, or null. */
+const mergeBoxOf = async (res: Response): Promise<MergeBoxPayload | null> => {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON
+  const read = JSON.parse(await res.clone().text()) as MergeReadPayload;
+  return read.box;
+};
 
 const ROWS: Row[] = [
   {
@@ -392,6 +408,39 @@ const ROWS: Row[] = [
           pending: pending ?? null,
           draftsKept: readFileSync(state, "utf8").includes("first draft"),
         },
+      };
+    },
+  },
+  {
+    capability: "updateFromBase",
+    off: { requests: [], answers: ["200", "404 unsupported"], facts: { offered: false } },
+    run: async (t, capabilities) => {
+      const { pr, headOid, gh } = await openFixture(t, { capabilities });
+      // A branch behind its base that GitHub would update.
+      gh.respondAlways(
+        MERGE_BOX,
+        boxJson(headOid, { pr: { viewerCanUpdateBranch: true, mergeStateStatus: "BEHIND" } }),
+      );
+      gh.respondAlways(
+        "updatePullRequestBranch",
+        JSON.stringify({ data: { updatePullRequestBranch: { clientMutationId: null } } }),
+      );
+      // The update's wait for the new head reads the PR's status.
+      gh.respondAlways("PurrPullRequestStatus", statusWithCompletedCheck("2".repeat(40)));
+      const read = await fetch(`${pr}/merge`);
+      const box = await mergeBoxOf(read);
+      const answers = [await answerOf(read)];
+      const update = await postJson(`${pr}/merge/update-branch`, {
+        expectedHeadOid: headOid,
+        method: "MERGE",
+      });
+      answers.push(await answerOf(update));
+      await settle();
+      await gh.idle();
+      return {
+        requests: matching(gh.requests(), ["updatePullRequestBranch"]),
+        answers,
+        facts: { offered: box?.updateBranchOffered },
       };
     },
   },

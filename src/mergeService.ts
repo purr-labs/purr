@@ -21,6 +21,7 @@ import type {
   MergeStackInfo,
   MergeStartAction,
   PrChecksPayload,
+  ProviderCapabilities,
   RebaseStackRequestBody,
   RebaseStackResultPayload,
   UpdateBranchMethod,
@@ -40,6 +41,7 @@ import {
 } from "./githubErrors.ts";
 import {
   deriveMergeBox,
+  mergeBoxWithin,
   headRefIdOf,
   pullRequestIdOf,
   stackRebaseCandidate,
@@ -430,6 +432,8 @@ export interface MergeServiceDeps {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   mergeDisabled: () => boolean;
+  /** What the PR's provider supports: the box is read within it (`mergeBoxWithin`). */
+  capabilities: (ref: PrRef) => ProviderCapabilities;
   mergesInFlight: Map<string, MergeHold>;
   timeouts?: MergeServiceTimeouts;
 }
@@ -681,11 +685,9 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     gh: GitHub,
     expectedPrId?: string,
   ): Promise<githubModule.MergeBoxWire> => {
-    const wire = await gh.mergeBoxFor(
-      repo,
-      number,
-      base,
-      expectedPrId ? { expectedPrId } : undefined,
+    const wire = mergeBoxWithin(
+      await gh.mergeBoxFor(repo, number, base, expectedPrId ? { expectedPrId } : undefined),
+      deps.capabilities(ref),
     );
     if (wire.repository !== null && wire.repository !== undefined) {
       const targetBranch = wire.effectiveTarget ?? wire.repository.pullRequest?.baseRefName ?? base;

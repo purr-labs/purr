@@ -2806,6 +2806,7 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "POST review/body": "batchedReview",
   "POST review/submit": "batchedReview",
   "DELETE review": "batchedReview",
+  "POST merge/update-branch": "updateFromBase",
 };
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
@@ -6642,6 +6643,7 @@ export const startServer = async ({
     now,
     sleep,
     mergeDisabled,
+    capabilities: hostCapabilities,
     mergesInFlight,
   });
 
