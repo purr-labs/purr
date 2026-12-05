@@ -1,0 +1,53 @@
+{
+  "uiState": {
+    "global": {
+      "theme": "dark"
+    },
+    "prs": {
+      "octo/smoke#1": {
+        "scope": "head",
+        "path": "src/widget.ts",
+        "dir": null,
+        "drafts": {
+          "file|src/widget.ts": "Half-written thought about the widget"
+        }
+      }
+    },
+    "session": {
+      "tabs": [
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 1
+        },
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 2
+        }
+      ],
+      "activeTab": "octo/smoke#1"
+    }
+  },
+  "identities": [
+    {
+      "userId": "U_octocat",
+      "login": "octocat",
+      "source": "gh",
+      "status": "active",
+      "confirmed": false,
+      "color": "purple",
+      "label": null
+    }
+  ],
+  "acting": {
+    "octo/smoke#1": {
+      "userId": "U_octocat",
+      "login": "octocat",
+      "label": null,
+      "color": "purple",
+      "notice": null,
+      "choices": []
+    }
+  }
+}
