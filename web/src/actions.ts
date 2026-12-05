@@ -5607,10 +5607,10 @@ const resolveThreadJump = (
 
   if (options.scope === undefined && !thread.isOutdated) {
     // A live thread opens where `anchorSource` numbers its line, the rule
-    // inline placement uses: head, or the earlier commit it was posted in
-    // until the next push moves it. Never its `originalCommit` — that is only
-    // the PR head when it was written, and its own diff often never touched
-    // the file.
+    // inline placement uses: head, or the earlier commit it was posted at
+    // until the next push moves it. Never its `originalCommit`'s own diff —
+    // that commit is only the PR head when it was written, and often never
+    // touched the file.
     if (thread.subjectType === "FILE") return destination("head", thread.path, null);
     if (thread.line === null) {
       toast("This thread has no line anchor — nothing to jump to");
@@ -5621,8 +5621,14 @@ const resolveThreadJump = (
     if (!anchor || anchor.side === "LEFT" || anchor.rev === session?.head) {
       return destination("head", thread.path, { side: thread.side, line: thread.line });
     }
-    if (session?.commits.some((c) => c.oid === anchor.rev)) {
-      return destination(anchor.rev, anchor.path, { side: "RIGHT", line: anchor.line });
+    // An earlier PR commit: GitHub numbers the line in the PR's diff AS OF
+    // that commit (see src/commitAnchor.ts) — the range from the first PR
+    // commit through it, never its own diff, which may not have the file.
+    const first = session?.commits[0]?.oid;
+    if (first && session?.commits.some((c) => c.oid === anchor.rev)) {
+      const asOf =
+        anchor.rev === first ? first : formatScope({ kind: "range", from: first, to: anchor.rev });
+      return destination(asOf, anchor.path, { side: "RIGHT", line: anchor.line });
     }
     // A commit a force-push removed: head numbers the line differently, so
     // the file opens without flashing an unrelated row.
