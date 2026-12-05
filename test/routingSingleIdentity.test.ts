@@ -198,7 +198,7 @@ const EXPECTED_NEW_TAB: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[]} revision=current rev=current',
+      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[],"identityKey":"github:github.com:U_octocat"} revision=current rev=current',
     ],
   },
   {
@@ -270,7 +270,7 @@ const EXPECTED_LAUNCH: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[]} revision=current rev=current',
+      'GET acting → 200 {"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[],"identityKey":"github:github.com:U_octocat"} revision=current rev=current',
     ],
   },
   {
@@ -374,7 +374,7 @@ const EXPECTED_LEGACY: StepLog[] = [
     github: [],
     secretReads: {},
     answers: [
-      'GET acting → 200 {"userId":null,"login":null,"label":null,"color":null,"notice":null,"choices":[]} revision=current rev=current',
+      'GET acting → 200 {"userId":null,"login":null,"label":null,"color":null,"notice":null,"choices":[],"identityKey":null} revision=current rev=current',
     ],
   },
   {

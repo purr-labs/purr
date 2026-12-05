@@ -247,9 +247,11 @@ import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import { resolvePrText } from "./prResolve.ts";
 import {
+  actingWithKeys,
+  authWithKeys,
+  browseWithKeys,
   locatedActivity,
   locatedIdentities,
-  browseWithKeys,
   locatedRef,
 } from "./providers/github/wireKeys.ts";
 import * as diffSearch from "./diffSearch.ts";
@@ -9698,7 +9700,8 @@ export const startServer = async ({
   };
 
   /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
-  const authAnswer = (): AuthPayload => withYou(withNeedsAuthorising(authAnswerOfAccounts()));
+  const authAnswer = (): AuthPayload =>
+    authWithKeys(account.host().host, withYou(withNeedsAuthorising(authAnswerOfAccounts())));
 
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": async (): Promise<BootPayload> => {
@@ -11420,7 +11423,7 @@ export const startServer = async ({
             notice: null,
             choices: [],
           };
-          return sendJson(res, 200, unbound);
+          return sendJson(res, 200, actingWithKeys(account.host().host, unbound));
         }
         stampAccount = acting.ctx.account;
         const actingState = acting.ctx.account.state();
@@ -11453,7 +11456,7 @@ export const startServer = async ({
               }
             : {}),
         };
-        return sendJson(res, 200, payload);
+        return sendJson(res, 200, actingWithKeys(account.host().host, payload));
       }
       // An attachment is a PR write (spec §8.3): admitted as the PR's identity, at its
       // revision, and uploaded through its client. It needs no session, only the PR's repo.

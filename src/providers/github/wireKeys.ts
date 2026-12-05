@@ -5,12 +5,15 @@
 // what no key can name; the field is then left out, and the payload goes out as it did before.
 
 import type {
+  AuthPayload,
   BrowsePayload,
+  PrActingPayload,
   PrActivityPayload,
   PrIdentitiesPayload,
   PrStack,
 } from "@purr/api-types";
 
+import { identityKey } from "./identityKeys.ts";
 import { locator, refFromLegacyKey, type PrKeyRef } from "./prKeys.ts";
 
 /** `{ locator }`, or nothing when there is none. */
@@ -61,8 +64,54 @@ export const locatedActivity = (
     ? { ...activity, stack: locatedLayers(host, ref, activity.stack) }
     : activity;
 
-/** `GET /api/prs/browse`'s answer: each row located. */
+/** `{ identityKey }`, or nothing when there is none. */
+const identityKeyField = (value: string | undefined): { identityKey?: string } =>
+  value === undefined ? {} : { identityKey: value };
+
+/** `value` with the identity key of its `userId` on `host` added when it has one. */
+export const keyedIdentity = <T extends { userId: string }>(
+  host: string,
+  value: T,
+): T & { identityKey?: string } => ({
+  ...value,
+  ...identityKeyField(identityKey(host, value.userId)),
+});
+
+/**
+ * `GET /api/prs/browse`'s answer: each row located, each source keyed. A row's `as` and `via`
+ * stay bare: pages are merged by `as` on both sides (`mergeBrowsePages`), and a list of keys
+ * beside it would fall out of step there.
+ */
 export const browseWithKeys = (host: string, payload: BrowsePayload): BrowsePayload => ({
   ...payload,
   rows: payload.rows.map((row) => locatedRef(host, row)),
+  ...(payload.sources === undefined
+    ? {}
+    : { sources: payload.sources.map((source) => keyedIdentity(host, source)) }),
 });
+
+/** An auth answer (and so the boot's), each stored identity keyed. `you` holds logins: as given. */
+export const authWithKeys = <T extends AuthPayload>(host: string, payload: T): T => ({
+  ...payload,
+  identities: payload.identities.map((identity) => keyedIdentity(host, identity)),
+});
+
+/**
+ * `…/acting`'s answer: the bound identity, each choice, the remembered choice, each identity
+ * needing authorising, and the identity a notice moved the tab off, each keyed.
+ */
+export const actingWithKeys = (host: string, payload: PrActingPayload): PrActingPayload => {
+  const { notice, remembered, needsAuthorising } = payload;
+  return {
+    ...payload,
+    ...(payload.userId === null
+      ? { identityKey: null }
+      : identityKeyField(identityKey(host, payload.userId))),
+    notice: notice?.from == null ? notice : { ...notice, from: keyedIdentity(host, notice.from) },
+    choices: payload.choices.map((choice) => keyedIdentity(host, choice)),
+    ...(remembered == null ? {} : { remembered: keyedIdentity(host, remembered) }),
+    ...(needsAuthorising === undefined
+      ? {}
+      : { needsAuthorising: needsAuthorising.map((entry) => keyedIdentity(host, entry)) }),
+  };
+};

@@ -2455,6 +2455,8 @@ export interface BrowsePrRow extends SearchResultPr {
  */
 export interface BrowseSource {
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   status: RemoteSearchStatus | "unselected" | "loading" | "not-live" | "signed-out";
   /** When this source's page was read from GitHub (its cache entry's read time, not the answer's). */
   readAt?: string;
@@ -2514,6 +2516,8 @@ export interface NeedsAuthorisingOrgPayload {
 /** An acting candidate whose reach records the PR's owner as needing SAML authorising. */
 export interface ActingNeedsAuthorisingPayload {
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   login: string;
   org: string;
   /** `${HostProfile.web}/orgs/<org>/sso`, or null if `org` failed GitHub org-login validation. */
@@ -2539,6 +2543,8 @@ export const isIdentityTone = (value: unknown): value is IdentityTone =>
 /** One stored identity as Settings lists it. */
 export interface IdentityPayload {
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   login: string;
   source: "gh" | "app" | "token";
   /**
@@ -2582,7 +2588,12 @@ export type TabNoticeReason =
 export interface TabNoticePayload {
   reason: TabNoticeReason;
   /** The identity the tab was moved off (removed or not usable, spec §7); null for a new tab's guess. */
-  from: { userId: string; login: string | null } | null;
+  from: {
+    userId: string;
+    /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+    identityKey?: string;
+    login: string | null;
+  } | null;
 }
 
 /** How far a remembered identity choice reaches: one repo, or every repo under its owner. */
@@ -2602,6 +2613,8 @@ export const isHeaderSafeId = (value: unknown): value is string =>
 /** A stored identity a tab may switch to. */
 export interface ActingChoice {
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   login: string;
   color?: IdentityTone;
   label?: string | null;
@@ -2611,6 +2624,8 @@ export interface ActingChoice {
 export interface RememberedPayload {
   scope: RememberScope;
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   login: string;
 }
 
@@ -2625,6 +2640,8 @@ export interface PrActingPayload {
    * install offline): the default serves it, and the tab names no identity on its requests.
    */
   userId: string | null;
+  /** `userId` as an identity key (`provider:host:userId`), null while unbound; never parse it. */
+  identityKey?: string | null;
   login: string | null;
   /** The bound identity's configured label, or null when unset/unbound. */
   label?: string | null;

@@ -1,12 +1,19 @@
-// Every PR ref the server sends carries its locator next to the fields it had: browse, search
-// and recent rows, and each full stack's layers in the activity and identity answers.
+// Every PR ref the server sends carries its locator next to the fields it had (browse, search
+// and recent rows, each full stack's layers in the activity and identity answers), and every
+// identity id its identity key.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { PrActivityPayload, PrStack } from "@purr/api-types";
+import type { AuthPayload, PrActivityPayload, PrStack } from "@purr/api-types";
 
-import { locatedActivity, locatedIdentities } from "../src/providers/github/wireKeys.ts";
+import {
+  actingWithKeys,
+  authWithKeys,
+  browseWithKeys,
+  locatedActivity,
+  locatedIdentities,
+} from "../src/providers/github/wireKeys.ts";
 import { startSingleIdentity } from "./helpers/multiAccountServer.ts";
 import { isRecord } from "../src/moveService.ts";
 
@@ -133,4 +140,64 @@ void test("each full stack's layers carry their locator, in the PR's repo", () =
     locatedActivity("github.com", ref, { ...activity, stack: summary }).stack,
     summary,
   );
+});
+
+void test("every identity id on the acting, auth and browse answers has its identity key", () => {
+  const host = "ghe.example:8443";
+  const key = (userId: string) => `github:${host}:${userId}`;
+  const acting = actingWithKeys(host, {
+    userId: "U_a",
+    login: "a",
+    revision: "r",
+    notice: { reason: "involved", from: { userId: "U_b", login: "b" } },
+    choices: [{ userId: "U_c", login: "c" }],
+    remembered: { scope: "repo", userId: "U_c", login: "c" },
+    needsAuthorising: [{ userId: "U_c", login: "c", org: "o", url: null }],
+  });
+  assert.equal(acting.identityKey, key("U_a"));
+  assert.equal(acting.notice?.from?.identityKey, key("U_b"));
+  assert.deepEqual(
+    [acting.choices[0]?.identityKey, acting.remembered?.identityKey],
+    [key("U_c"), key("U_c")],
+  );
+  assert.equal(acting.needsAuthorising?.[0]?.identityKey, key("U_c"));
+  const unbound = actingWithKeys(host, {
+    userId: null,
+    login: null,
+    revision: "r",
+    notice: { reason: "default", from: null },
+    choices: [],
+  });
+  assert.equal(unbound.identityKey, null);
+  assert.deepEqual(unbound.notice, { reason: "default", from: null });
+  assert.ok(!("remembered" in unbound) && !("needsAuthorising" in unbound), "nothing is added");
+
+  const auth = authWithKeys<AuthPayload>(host, {
+    revision: "r",
+    state: "signed-in",
+    reason: null,
+    source: "gh",
+    host,
+    webOrigin: null,
+    login: "a",
+    credentialStorage: null,
+    device: null,
+    appAvailable: false,
+    identities: [{ userId: "U_a", login: "a", source: "gh", status: "active", confirmed: true }],
+    confirmed: true,
+    you: ["a", "team:o/t"],
+  });
+  assert.equal(auth.identities[0]?.identityKey, key("U_a"));
+  assert.deepEqual(auth.you, ["a", "team:o/t"], "`you` holds logins and teams, untouched");
+
+  const browse = browseWithKeys(host, {
+    rows: [],
+    total: 0,
+    viewer: null,
+    remote: { status: "ok", remaining: null },
+    sources: [{ userId: "U_a", status: "ok" }],
+  });
+  assert.equal(browse.sources?.[0]?.identityKey, key("U_a"));
+  const { sources: _sources, ...single } = browse;
+  assert.ok(!("sources" in browseWithKeys(host, single)), "one identity's answer gains no sources");
 });
