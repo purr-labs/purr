@@ -252,6 +252,15 @@ const transportsIn = (trace: string): string[] => {
   return out;
 };
 
+/** The git trace2 log every server under `home` appends to. */
+const traceOf = (home: string): string => join(home, "git-trace2.jsonl");
+
+/**
+ * Every git process under `home` that reached for a remote so far, by any server; a
+ * test takes its length before starting one, to check a phase from the very start.
+ */
+export const gitTransports = (home: string): string[] => transportsIn(traceOf(home));
+
 export interface StartInstallServer {
   /** The checkout whose `installServerChild.ts` runs (default this one). */
   entry?: string;
@@ -269,7 +278,7 @@ export interface StartInstallServer {
 /** A purr server process over `state` and `cache`, listening once this resolves. */
 export const startInstallServer = (opts: StartInstallServer): Promise<InstallServer> =>
   new Promise((resolve, reject) => {
-    const trace = join(opts.home, "git-trace2.jsonl");
+    const trace = traceOf(opts.home);
     const env = cleanEnv({
       PURR_STATE_DIR: opts.state,
       PURR_CACHE_DIR: opts.cache,

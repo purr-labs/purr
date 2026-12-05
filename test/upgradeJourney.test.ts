@@ -36,6 +36,7 @@ import {
   buildInstallRepo,
   copyInstall,
   ghWorld,
+  gitTransports,
   INSTALLS_DIR,
   type InstallRepo,
   type InstallServer,
@@ -90,6 +91,11 @@ interface Journey {
   repo: InstallRepo;
   /** The desktop app's instance (F1), else a CLI purr run in the checkout (F0). */
   desktop: boolean;
+  /**
+   * How many git transports the trace held when the current offline phase began,
+   * before its server started: nothing past it may reach a remote until `reachable`.
+   */
+  offlineFrom: number;
 }
 
 /**
@@ -109,7 +115,7 @@ const setUp = (
   const { root, state, cache } = copyInstall(name, link);
   assert.equal(root, realpathSync(real), "the install relocates to the real path");
   prepare?.(state);
-  return { name, root, state, cache, repo: buildInstallRepo(root), desktop };
+  return { name, root, state, cache, repo: buildInstallRepo(root), desktop, offlineFrom: 0 };
 };
 
 /** Tokens GitHub knows besides gh's: the accounts added with a token. */
@@ -122,6 +128,18 @@ const VIEWERS = [OCTOCAT, HUBOT, MONALISA];
 
 /** Every PR read GitHub is asked for: GraphQL on a repository, and REST under it. */
 const PR_READS = ["repository(", "/repos/"];
+
+/**
+ * No git process reached for a remote since this offline phase began, startup,
+ * sign-in and ui-state restore included.
+ */
+const assertStayedOffline = (j: Journey): void => {
+  assert.deepEqual(
+    gitTransports(j.root).slice(j.offlineFrom),
+    [],
+    "no git command reached a remote while offline",
+  );
+};
 
 /** Where an origin waits while it is unreachable. */
 const away = (origin: string): string => `${origin}.unreachable`;
@@ -146,6 +164,7 @@ const originsReachable = (j: Journey): void => {
  */
 const launch = async (j: Journey): Promise<InstallServer> => {
   originsUnreachable(j);
+  j.offlineFrom = gitTransports(j.root).length;
   const server = await startInstallServer({
     cwd: j.repo.clone,
     state: j.state,
@@ -169,6 +188,7 @@ const launch = async (j: Journey): Promise<InstallServer> => {
  * notices: going online replays the outbox.
  */
 const reachable = async (server: InstallServer, j: Journey): Promise<void> => {
+  assertStayedOffline(j);
   originsReachable(j);
   await register(server, stepOneGitHub(j.repo, VIEWERS, { seeded: false }));
   await call(server, "GET", "/api/prs/browse");
@@ -288,7 +308,6 @@ const assertOpensFromCache = async (
   snapshotId: unknown,
   seeded: { login: string; lastReview: boolean } | null,
 ): Promise<SessionAnswer> => {
-  const network = server.gitNetwork().length;
   const session = await call<SessionAnswer>(server, "GET", `${prPath(PR1)}/session`);
   assert.equal(session.snapshotId, snapshotId, "the cached session restored");
   assert.equal(session.head, j.repo.pr1.at(-1));
@@ -315,7 +334,7 @@ const assertOpensFromCache = async (
     bodyOf(r.body).includes("query PurrPullRequest("),
   );
   assert.equal(reads.length, 0, "no full PR read was even tried");
-  assert.deepEqual(server.gitNetwork().slice(network), [], "no git command reached a remote");
+  assertStayedOffline(j);
   return session;
 };
 
@@ -594,6 +613,7 @@ void test("an install from before identities upgrades and keeps everything (F0)"
     false,
     "nothing was queued again",
   );
+  assertStayedOffline(j);
   await server.stop();
 
   // The second instance, started again in its directory, gets its own strip back.
@@ -806,6 +826,7 @@ void test("a step-1 install with two identities and two instances upgrades (F1)"
   await assertOpensFromCache(server, j, recordedCache.snapshotId, null);
   await assertMarkKept(server, j);
   await assertMergeKept(server, j);
+  assertStayedOffline(j);
   await server.stop();
 
   // The CLI instance's strip on the Enterprise host survived every write of the desktop app.
