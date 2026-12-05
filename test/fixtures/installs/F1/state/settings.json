@@ -10,18 +10,18 @@
       "ghAccount": "octocat",
       "source": "gh",
       "confirmed": true,
-      "addedAt": "2026-12-05T13:34:47.594Z",
+      "addedAt": "2026-12-05T13:53:40.516Z",
       "color": "purple",
-      "credentialAt": "2026-12-05T13:34:47.592Z-539f77c2-585d-4f73-a9fa-21556ebe2204"
+      "credentialAt": "2026-12-05T13:53:40.514Z-5836d954-b87f-4c74-8950-3b4d10c9da20"
     },
     {
       "userId": "U_hubot",
       "login": "hubot",
       "source": "token",
       "confirmed": true,
-      "addedAt": "2026-12-05T13:34:47.603Z",
+      "addedAt": "2026-12-05T13:53:40.525Z",
       "color": "teal",
-      "credentialAt": "2026-12-05T13:34:47.603Z-b54e833c-a0fa-4222-a95a-5563015138e3"
+      "credentialAt": "2026-12-05T13:53:40.525Z-979bf2db-48ed-42f0-a5e5-a04661e48e46"
     }
   ]
 }

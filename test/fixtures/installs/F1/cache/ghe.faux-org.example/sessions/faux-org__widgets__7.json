@@ -1,7 +1,7 @@
 {
   "version": 3,
-  "cachedAt": "2026-12-05T13:36:18.146Z",
-  "snapshotId": "f0dc75e8-2c3e-4714-9154-9475af907267",
+  "cachedAt": "2026-12-05T13:55:11.059Z",
+  "snapshotId": "dc61a77b-261a-4977-b059-a540df62a01b",
   "repo": "faux-org/widgets",
   "pr": {
     "id": "PR_smoke7",
@@ -57,5 +57,5 @@
     "conversation": [],
     "timeline": []
   },
-  "reviewId": "1f70a406-6f07-4f80-8722-6244d1762af6"
+  "reviewId": "ff72efe9-3bac-460c-862c-bf44fc979d35"
 }

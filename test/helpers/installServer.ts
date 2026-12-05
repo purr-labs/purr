@@ -8,7 +8,6 @@
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import {
-  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -88,6 +87,8 @@ export interface InstallRepo {
    * PR 7 is PR 1's commits.
    */
   gheClone: string;
+  /** `gheClone`'s bare origin. */
+  gheOrigin: string;
   base: string;
   /** PR 1's commits, oldest first; the last is its head. */
   pr1: string[];
@@ -114,6 +115,7 @@ export const buildInstallRepo = (root: string): InstallRepo => {
     origin,
     clone,
     gheClone,
+    gheOrigin,
     base: git(origin, "rev-parse", "refs/heads/main"),
     pr1: [git(origin, "rev-parse", `${pr1Head}~1`), pr1Head],
     pr2: git(origin, "rev-parse", "refs/pull/2/head"),
@@ -141,11 +143,46 @@ export const rewritePaths = (dir: string, from: readonly string[], to: string): 
   }
 };
 
+const ISO = /"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z)"/g;
+
+/**
+ * Moves every timestamp in `file` (each JSON string that is exactly one) by `deltaMs`,
+ * so a clock recorded relative to the recording reads the same relative to now.
+ */
+const shiftClocks = (file: string, deltaMs: number): void => {
+  const text = readFileSync(file, "utf8");
+  const next = text.replace(ISO, (_, iso: string) => {
+    const shifted = new Date(Date.parse(iso) + deltaMs).toISOString();
+    return JSON.stringify(iso.includes(".") ? shifted : shifted.replace(/\.\d{3}Z$/, "Z"));
+  });
+  if (next !== text) writeFileSync(file, next);
+};
+
+/**
+ * The recorded clocks a server ages, rebased to now, so every run sees the install
+ * as it was right after the recording: a merge operation expires 24 h after it
+ * started, and reach goes stale after 48 h (teams after 7 days). The other
+ * recorded times age nothing the journey reads: a tab snapshot's `asOf` only orders
+ * two snapshots, ui-state's `touched` clocks evict by count, the session cache's
+ * `cachedAt` and a state file's `lastInteractionAt` feed only the storage janitor
+ * (off: PURR_GC=0), and credential stamps are compared for equality, not age.
+ */
+const rebaseClocks = (state: string, recordedAt: string): void => {
+  const delta = Date.now() - Date.parse(recordedAt);
+  for (const file of textFiles(state)) {
+    const rel = file.slice(state.length + 1);
+    if (rel.startsWith("merge-ops/") || rel.endsWith("identity-reach.json")) {
+      shiftClocks(file, delta);
+    }
+  }
+};
+
 /**
  * Fixture `name`'s state and cache trees, copied to `<root>/state` and `<root>/cache`
- * with the recorded root replaced by `root`'s real path: a server keys a CLI
- * instance by its resolved cwd, so a symlinked temp dir must not reach the files
- * lexically. Returns that real root and the two directories.
+ * with the recorded root replaced by `root`'s real path (a server keys a CLI instance
+ * by its resolved cwd, so a symlinked temp dir must not reach the files lexically),
+ * and its aging clocks rebased to now (`rebaseClocks`). Returns that real root and
+ * the two directories.
  */
 export const copyInstall = (
   name: string,
@@ -157,6 +194,9 @@ export const copyInstall = (
   cpSync(join(INSTALLS_DIR, name, "state"), state, { recursive: true });
   cpSync(join(INSTALLS_DIR, name, "cache"), cache, { recursive: true });
   for (const dir of [state, cache]) rewritePaths(dir, [ROOT_TOKEN], real);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- written by the recorder
+  const recorded = readJson(join(INSTALLS_DIR, name, "recorded.json")) as { recordedAt: string };
+  rebaseClocks(state, recorded.recordedAt);
   return { root: real, state, cache };
 };
 
@@ -176,41 +216,40 @@ export interface InstallServer {
   stop: () => Promise<void>;
   /** stderr so far, for a failure message. */
   stderr: () => string;
-  /** Every git command that reached the network, by any server under the same `home`. */
+  /** Every git process that reached for a remote, by any server under the same `home`. */
   gitNetwork: () => string[];
 }
 
-/** git subcommands that go to a remote. */
-const NETWORK_GIT = ["fetch", "clone", "pull", "ls-remote", "remote-https", "fetch-pack"];
+/** A git subcommand that goes to a remote, as one argv element. */
+const TRANSPORT = /^(fetch|fetch-pack|clone|pull|ls-remote|remote-[a-z]+)$/;
+
+/** One argv's way to a remote: a transport subcommand, or the upload-pack it starts. */
+const reachesRemote = (argv: string[]): boolean =>
+  argv.some((arg) => TRANSPORT.test(arg) || arg.includes("upload-pack"));
 
 /**
- * A `git` on PATH that logs each network command line to `log` and runs the real one,
- * so a test sees a fetch however it is spelled (`--no-write-fetch-head` leaves no
- * FETCH_HEAD behind). Returns the directory to put first on PATH.
+ * Every git process (and child git spawned) that reached for a remote, from git's own
+ * trace2 log: a fetch shows however it was dispatched (`remote update` runs `fetch` as
+ * a child that no PATH wrapper sees), and a local transport starts `git-upload-pack`.
  */
-const gitRecorder = (home: string, log: string): string => {
-  const dir = join(home, "git-recorder");
-  const script = join(dir, "git");
-  if (existsSync(script)) return dir;
-  mkdirSync(dir, { recursive: true });
-  const real = execFileSync("sh", ["-c", "command -v git"], {
-    encoding: "utf8",
-    env: getBuilderEnv(),
-  }).trim();
-  const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
-  writeFileSync(
-    script,
-    [
-      "#!/bin/sh",
-      `for arg in "$@"; do`,
-      `  case "$arg" in ${NETWORK_GIT.join("|")}) printf '%s\\n' "$*" >> ${quote(log)}; break ;; esac`,
-      "done",
-      `exec ${quote(real)} "$@"`,
-      "",
-    ].join("\n"),
-  );
-  chmodSync(script, 0o755);
-  return dir;
+const transportsIn = (trace: string): string[] => {
+  if (!existsSync(trace)) return [];
+  const out: string[] = [];
+  for (const line of readFileSync(trace, "utf8").split("\n")) {
+    if (line === "") continue;
+    let event: { event?: string; argv?: unknown };
+    try {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one trace2 event
+      event = JSON.parse(line) as { event?: string; argv?: unknown };
+    } catch {
+      continue; // a line another process is still appending
+    }
+    if (event.event !== "start" && event.event !== "child_start") continue;
+    if (!Array.isArray(event.argv)) continue;
+    const argv = event.argv.map(String);
+    if (reachesRemote(argv)) out.push(argv.join(" "));
+  }
+  return out;
 };
 
 export interface StartInstallServer {
@@ -230,10 +269,8 @@ export interface StartInstallServer {
 /** A purr server process over `state` and `cache`, listening once this resolves. */
 export const startInstallServer = (opts: StartInstallServer): Promise<InstallServer> =>
   new Promise((resolve, reject) => {
-    const gitLog = join(opts.home, "git-network.log");
-    const recorder = gitRecorder(opts.home, gitLog);
+    const trace = join(opts.home, "git-trace2.jsonl");
     const env = cleanEnv({
-      PATH: `${recorder}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       PURR_STATE_DIR: opts.state,
       PURR_CACHE_DIR: opts.cache,
       XDG_STATE_HOME: join(opts.home, "xdg-state"),
@@ -248,6 +285,7 @@ export const startInstallServer = (opts: StartInstallServer): Promise<InstallSer
       // A CLI purr on an Enterprise host runs with GH_HOST naming it.
       ...(opts.config.host === "github.com" ? {} : { GH_HOST: opts.config.host }),
       ...GIT_CONFIG,
+      GIT_TRACE2_EVENT: trace,
     });
     for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GH_REPO", "NO_COLOR"]) delete env[key];
     if (opts.config.host === "github.com") delete env.GH_HOST;
@@ -321,8 +359,7 @@ export const startInstallServer = (opts: StartInstallServer): Promise<InstallSer
         await exited;
       },
       stderr: () => stderr,
-      gitNetwork: () =>
-        existsSync(gitLog) ? readFileSync(gitLog, "utf8").split("\n").filter(Boolean) : [],
+      gitNetwork: () => transportsIn(trace),
     });
   });
 

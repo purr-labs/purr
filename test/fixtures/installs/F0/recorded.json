@@ -1,5 +1,6 @@
 {
   "commit": "e8f1963",
+  "recordedAt": "2026-12-05T13:53:38.268Z",
   "by": "bun scripts/recordInstallFixture.ts F0",
   "contents": "The last build before identities: legacy auto gh settings (no settings file, a fingerprint on record), a v2 session cache for PR 1 whose viewer part holds a pending review and a last review GitHub no longer reports, a mark and a note on PR 1, a queued outbox comment, a file draft, a two-tab strip in the shared global bucket (the shape from before per-instance strips), and a second CLI instance's strip in its own session bucket, with no tab identities."
 }

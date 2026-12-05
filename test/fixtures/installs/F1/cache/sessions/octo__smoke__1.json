@@ -1,7 +1,7 @@
 {
   "version": 3,
-  "cachedAt": "2026-12-05T13:34:47.766Z",
-  "snapshotId": "5dfd1764-4ae4-4502-8773-f1ea401479a4",
+  "cachedAt": "2026-12-05T13:53:40.687Z",
+  "snapshotId": "f64b7e84-b55f-4e9c-9ffa-c77f1642e5ca",
   "repo": "octo/smoke",
   "pr": {
     "id": "PR_smoke1",
@@ -57,5 +57,5 @@
     "conversation": [],
     "timeline": []
   },
-  "reviewId": "78a0520a-c8ae-4b77-9f1c-800b1b84ee69"
+  "reviewId": "ae5c8015-f951-4a35-8615-b8ff3b2dd324"
 }
