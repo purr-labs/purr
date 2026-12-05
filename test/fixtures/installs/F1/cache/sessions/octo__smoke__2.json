@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "cachedAt": "2026-12-05T13:53:40.821Z",
+  "snapshotId": "ec336984-f2ed-4689-a8e7-467090ff3bd3",
+  "repo": "octo/smoke",
+  "pr": {
+    "id": "PR_smoke2",
+    "number": 2,
+    "title": "Say more in the README",
+    "body": "",
+    "url": "https://github.com/octo/smoke/pull/2",
+    "author": {
+      "id": "U_author",
+      "is_bot": false,
+      "login": "author",
+      "name": "author"
+    },
+    "baseRefName": "main",
+    "baseTip": null,
+    "headRefName": "readme-words",
+    "headRefOid": "b8ea3a1787d77031bee6af190d674d37ed0b0023",
+    "isDraft": false,
+    "state": "OPEN",
+    "additions": 2,
+    "deletions": 0,
+    "changedFiles": 1,
+    "commits": [
+      {
+        "oid": "b8ea3a1787d77031bee6af190d674d37ed0b0023"
+      }
+    ],
+    "totalCommits": 1,
+    "reviewDecision": null,
+    "statusCheckRollup": [],
+    "reviewRequests": [],
+    "latestReviews": [],
+    "assignees": [],
+    "updatedAt": "2026-09-01T00:09:00Z",
+    "mergedAt": null,
+    "mergedBy": null,
+    "mergeCommit": null,
+    "closedAt": null
+  },
+  "head": "b8ea3a1787d77031bee6af190d674d37ed0b0023",
+  "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+  "dir": "@@INSTALL_ROOT@@/clone",
+  "clone": {
+    "managed": false,
+    "history": "full"
+  },
+  "commitChecks": [],
+  "review": {
+    "threads": [],
+    "conversation": [],
+    "timeline": []
+  },
+  "reviewId": "69675df4-607d-400f-a091-5c1a4667bd23"
+}
