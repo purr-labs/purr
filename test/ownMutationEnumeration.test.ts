@@ -76,6 +76,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["DELETE review", "discards a PENDING review — same privacy, same absence of a bump"],
   ["POST refresh", "a rebuild, not a mutation; it re-seeds the poller via `track` directly"],
   ["POST /api/pr/open", "opens a session; touches no GitHub state"],
+  ["POST /api/prs/resolve", "a read: parses text to a PR ref; mutates nothing"],
   ["POST /api/storage/gc", "local clone cache only"],
   ["POST /api/usage/notice", "usage telemetry notice dismissal; local state only"],
   ["POST /api/storage/import", "local storage copy only; touches no GitHub state"],

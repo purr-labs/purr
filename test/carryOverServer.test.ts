@@ -12,6 +12,7 @@ import { commitTree, scenario } from "./helpers/reviewScenario.ts";
 import { initRepo, startPrServer } from "./helpers/prServer.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { CarryOverLogEntry, Mark } from "../src/state.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete process.env[k];
 
@@ -100,11 +101,10 @@ void test(
     await held.captured();
     held.release();
 
-    assert.deepEqual(await events.next("review-records-updated"), {
-      owner: "octo",
-      repo: "smoke",
-      number: 1,
-    });
+    assert.deepEqual(
+      await events.next("review-records-updated"),
+      located({ owner: "octo", repo: "smoke", number: 1 }),
+    );
     const after = await s.session();
     const entry = after.summary.carryOver;
     assert.ok(entry, "the summary names the carry-over");

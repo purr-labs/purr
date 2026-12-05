@@ -22,6 +22,7 @@ import * as sessionCache from "../src/sessionCache.ts";
 import * as outbox from "../src/outbox.ts";
 import type { ReviewPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 /** The fake account's signed-in principal, whose viewer file the disk cache reads. */
 const principalOf = (gh: FakeGitHub) => {
@@ -465,7 +466,7 @@ void test("review-changed is broadcast after the refresh", async (t) => {
     assert.equal(res.status, 200);
 
     const evt = await waitForEvent(sse.events, "review-changed");
-    assert.deepEqual(evt.data, { owner: "octo", repo: "freshness", number: 1 });
+    assert.deepEqual(evt.data, located({ owner: "octo", repo: "freshness", number: 1 }));
   } finally {
     sse.close();
     await closeServer(run.server);
@@ -636,7 +637,7 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
     const firstRefreshEvt = await waitForEvent(sse.events, "review-changed");
     assert.deepEqual(
       firstRefreshEvt.data,
-      { owner: "octo", repo: "freshness", number: 1 },
+      located({ owner: "octo", repo: "freshness", number: 1 }),
       "first refresh must broadcast review-changed upon completion",
     );
 
@@ -1775,7 +1776,7 @@ void test("a poll that sees the PR move upstream broadcasts status-changed, so t
     await poller.pollNow(ref);
 
     const event = await waitForEvent(sse.events, "status-changed");
-    assert.deepEqual(event.data, ref);
+    assert.deepEqual(event.data, located(ref));
   } finally {
     sse.close();
     await closeServer(run.server);

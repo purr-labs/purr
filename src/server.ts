@@ -1,6 +1,13 @@
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
-import { legacyKey, legacyKeyAsGivenOfSlug, legacyKeyOfSlug } from "./providers/github/prKeys.ts";
+import {
+  legacyKey,
+  legacyKeyAsGivenOfSlug,
+  legacyKeyOfSlug,
+  refFromLocator,
+} from "./providers/github/prKeys.ts";
+import { normalizeHost } from "./account/hostProfile.ts";
+import { userIdOfNamed } from "./providers/github/identityKeys.ts";
 import { isDeepStrictEqual } from "node:util";
 import { ledgerKey, NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
@@ -238,6 +245,15 @@ import {
 import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
+import { resolvePrText } from "./prResolve.ts";
+import {
+  actingWithKeys,
+  authWithKeys,
+  browseWithKeys,
+  locatedActivity,
+  locatedIdentities,
+  locatedRef,
+} from "./providers/github/wireKeys.ts";
 import * as diffSearch from "./diffSearch.ts";
 import {
   findDefinitions,
@@ -352,6 +368,9 @@ import type {
   MoveComparisonResponse,
   MovesResponse,
   OpenPrResult,
+  SearchPrsPayload,
+  PrResolveBody,
+  PrResolveResult,
   PresenceBody,
   PrActivityPayload,
   PrIdentitiesPayload,
@@ -435,6 +454,7 @@ import {
   isIdentityTone,
   isThemePref,
   parsePrApiPath,
+  parseLocatorApiPath,
   type IdentityTone,
   type ThemePref,
 } from "@purr/api-types";
@@ -2430,13 +2450,43 @@ export interface PrPathMatch {
   tail: string;
 }
 
-export const parsePrPath = (pathname: string): PrPathMatch | null => {
+/** A PR route this server will not serve, and why: a locator that is invalid or names another host. */
+export interface PrPathRefusal {
+  refused: { status: number; code: "invalid-locator" | "unserved-host"; error: string };
+}
+
+/**
+ * The PR a PR-scoped route names, and its tail, on the server serving `host`: the one resolution
+ * step both route forms go through, `/api/pr/:owner/:repo/:number/…` and
+ * `/api/pr/<locator>/…` (one encoded segment). A locator that is not valid, or names another
+ * host, is a refusal: nothing is read from, or sent to, the host it names. Null for any other
+ * path.
+ */
+export const parsePrPath = (pathname: string, host: string): PrPathMatch | PrPathRefusal | null => {
   const parsed = parsePrApiPath(pathname);
-  // `..` and leading-`-` segments must never reach path joins or gh argv, and
-  // case-variant URLs must hit the same session and state file: the one
-  // canonical form, shared with the web client's request scoping.
-  const ref = parsed && canonicalPrRef(parsed.ref);
-  return parsed && ref ? { ref, tail: parsed.tail } : null;
+  if (parsed) {
+    // `..` and leading-`-` segments must never reach path joins or gh argv, and
+    // case-variant URLs must hit the same session and state file: the one
+    // canonical form, shared with the web client's request scoping.
+    const ref = canonicalPrRef(parsed.ref);
+    return ref ? { ref, tail: parsed.tail } : null;
+  }
+  const named = parseLocatorApiPath(pathname);
+  if (!named) return null;
+  const located = refFromLocator(named.locator);
+  if (!located) {
+    return { refused: { status: 400, code: "invalid-locator", error: "invalid PR locator" } };
+  }
+  if (located.host !== normalizeHost(host)) {
+    return {
+      refused: {
+        status: 404,
+        code: "unserved-host",
+        error: `this purr serves ${normalizeHost(host)}, not ${located.host}`,
+      },
+    };
+  }
+  return { ref: located.ref, tail: named.tail };
 };
 
 export interface StartServerOptions {
@@ -2747,6 +2797,13 @@ const asForgetRememberedBody = (body: unknown): PrForgetRememberedBody => {
 const asOpenBody = (body: unknown): OpenBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return { ref: requireString(body.ref, "ref") };
+};
+
+/** `POST /api/prs/resolve`'s body: `{ text }`, at most 4096 characters. */
+const asResolveBody = (body: unknown): PrResolveBody => {
+  if (!isRecord(body) || typeof body.text !== "string") throw new BadRequest("expected { text }");
+  if (body.text.length > 4096) throw new BadRequest("text must be at most 4096 characters");
+  return { text: body.text };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */
@@ -3757,11 +3814,27 @@ const revisionOf = (req: IncomingMessage): string | undefined => {
   return revision || undefined;
 };
 
-/** The identity a PR request names (`X-Purr-Identity`: the tab's), if any. */
-const namedIdentityOf = (req: IncomingMessage): SessionIdentity | undefined => {
+/**
+ * The identity a PR request names (`X-Purr-Identity`: the tab's), if any: a bare user id, or an
+ * identity key for `host` (`github:<host>:<encoded userId>`), read by `userIdOfNamed`, which
+ * asks for the stored user ids only for a value that starts like a key. The whole value must be header-safe (`isHeaderSafeId`: at most 256
+ * characters); one that is not, or an identity key that is invalid or names another host, is
+ * refused.
+ */
+const namedIdentityOf = (
+  req: IncomingMessage,
+  host: string,
+  stored: () => readonly { userId: string }[],
+): SessionIdentity | undefined => {
   const header = req.headers["x-purr-identity"];
-  const userId = (Array.isArray(header) ? header[0] : header)?.trim();
-  return userId ? { userId } : undefined;
+  const value = (Array.isArray(header) ? header[0] : header)?.trim();
+  if (!value) return undefined;
+  if (!isHeaderSafeId(value)) {
+    throw new BadRequest("X-Purr-Identity: not a header-safe id of at most 256 characters");
+  }
+  const named = userIdOfNamed(value, host, (id) => stored().some((i) => i.userId === id));
+  if ("refused" in named) throw new BadRequest(`X-Purr-Identity: ${named.refused}`);
+  return { userId: named.userId };
 };
 
 /**
@@ -4647,7 +4720,7 @@ export const startServer = async ({
     });
   const annotationsCache =
     explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
-  const eventBroker = explicitEventBroker ?? new EventBroker();
+  const eventBroker = explicitEventBroker ?? new EventBroker({ host: account.host().host });
   // Publish through THIS server's broker rather than the module-level fan-out, so an
   // event never reaches a different server's clients. Several servers share one process
   // in the test suite, and cross-server bleed there is a debugging tax we have already paid.
@@ -6150,6 +6223,7 @@ export const startServer = async ({
   // watches the ops of the PRs it shows and publishes through THIS server's broker.
   const mergeOps = createMergeOpReconciler({
     store: mergeOpStore,
+    host: account.host().host,
     watched: () => poller.watched(),
     // An observation reads as the identity that started the merge while it is stored, else
     // as the PR's current binding; the records themselves are shared files, fenced on the
@@ -9626,7 +9700,8 @@ export const startServer = async ({
   };
 
   /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
-  const authAnswer = (): AuthPayload => withYou(withNeedsAuthorising(authAnswerOfAccounts()));
+  const authAnswer = (): AuthPayload =>
+    authWithKeys(account.host().host, withYou(withNeedsAuthorising(authAnswerOfAccounts())));
 
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": async (): Promise<BootPayload> => {
@@ -9638,7 +9713,7 @@ export const startServer = async ({
       const deliveredError = launchError;
       launchError = null;
       return {
-        initialPr: currentInitialPr ?? null,
+        initialPr: currentInitialPr ? locatedRef(account.host().host, currentInitialPr) : null,
         launchError: deliveredError,
         currentRepo,
         viewer,
@@ -10050,19 +10125,21 @@ export const startServer = async ({
     // hitting this route AND the search route together, and an uncached call here
     // spent a second `gh repo view` + `gh pr list` for the identical answer.
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({
-      prs: await cachedRecents(),
+      prs: (await cachedRecents()).map((pr) => locatedRef(account.host().host, pr)),
     }),
 
     // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
     // unrecognized value degrades to a global search rather than 400ing. The
     // signal lets a keystroke the user has already typed past release its
     // parked slot instead of being searched for nobody.
-    "GET /api/prs/search": (url, _body, signal) =>
-      searchPrs({
+    "GET /api/prs/search": async (url, _body, signal): Promise<SearchPrsPayload> => {
+      const answer = await searchPrs({
         query: url.searchParams.get("q") ?? "",
         scope: parseScopeParam(url.searchParams.get("scope")),
         signal,
-      }),
+      });
+      return { ...answer, prs: answer.prs.map((pr) => locatedRef(account.host().host, pr)) };
+    },
 
     /**
      * The PR dashboard's data source: one filtered, sorted page. Every
@@ -10114,7 +10191,14 @@ export const startServer = async ({
             userId,
             status: "signed-out",
           }));
-          return { rows, total, cursor, viewer, remote, sources };
+          return browseWithKeys(account.host().host, {
+            rows,
+            total,
+            cursor,
+            viewer,
+            remote,
+            sources,
+          });
         }
         const requested = browseIdentitiesOf(url);
         const isAll = filter === "all";
@@ -10140,7 +10224,7 @@ export const startServer = async ({
             ...(isAll ? { singleIdentityMode: true } : {}),
           });
           const viewer = await viewerLogin();
-          return {
+          return browseWithKeys(account.host().host, {
             rows: merged.rows,
             total: merged.total,
             ...(merged.totalExact === false ? { totalExact: false } : {}),
@@ -10148,12 +10232,12 @@ export const startServer = async ({
             viewer,
             remote: merged.remote,
             sources: merged.sources,
-          };
+          });
         }
       }
       const { rows, total, cursor, remote } = await browsePrs(request);
       const viewer = await viewerLogin();
-      return { rows, total, cursor, viewer, remote };
+      return browseWithKeys(account.host().host, { rows, total, cursor, viewer, remote });
     },
 
     /**
@@ -10191,7 +10275,7 @@ export const startServer = async ({
       }
       const result: Record<string, PrActivityPayload> = {};
       for (const { key, ref } of prs) {
-        result[key] = poller.activity(ref);
+        result[key] = locatedActivity(account.host().host, ref, poller.activity(ref));
       }
       return result;
     },
@@ -10214,7 +10298,7 @@ export const startServer = async ({
     "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
       const prs = parsePrKeys(url.searchParams.get("prs"), account.host().web);
       poller.noteOpen(prs.map(({ ref }) => ref));
-      return prIdentities(prs.map(({ ref }) => ref));
+      return locatedIdentities(account.host().host, await prIdentities(prs.map(({ ref }) => ref)));
     },
 
     /**
@@ -10242,7 +10326,23 @@ export const startServer = async ({
             : `cannot parse PR reference: ${text}`,
         );
       }
-      return { ref };
+      return { ref: locatedRef(account.host().host, ref) };
+    },
+
+    /**
+     * Text naming a PR (pasted text, a PR URL, a legacy `#pr=owner/repo/N` hash, a command-line
+     * argument) to a ref with its locator, or why none (`src/prResolve.ts`). Parse only, like
+     * `POST /api/pr/open`: no session is built.
+     */
+    "POST /api/prs/resolve": async (_url, body): Promise<PrResolveResult> => {
+      const { text } = asResolveBody(body);
+      return resolvePrText(text, {
+        host: account.host().host,
+        origin: account.host().web,
+        currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
+        resolveArgument: (argument) =>
+          resolveLaunchTarget(unadmittedRootGithub, argument, { origin: account.host().web }),
+      });
     },
 
     /** Settings → Storage's data source (design §5), and `purr list`'s cache line. */
@@ -10327,7 +10427,12 @@ export const startServer = async ({
     req.on("close", () => {
       if (!res.writableEnded) abandoned.abort();
     });
-    const scoped = parsePrPath(url.pathname);
+    const prPath = parsePrPath(url.pathname, account.host().host);
+    if (prPath && "refused" in prPath) {
+      const { status, code, error } = prPath.refused;
+      return sendJson(res, status, { error, code });
+    }
+    const scoped = prPath;
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
     // The identity a PR route is served as, resolved once, and recorded as serving the PR.
     // A resolution that fails leaves none: the route answers its error, stamped as the default.
@@ -10345,7 +10450,7 @@ export const startServer = async ({
         // A request naming another identity than its PR's binding is refused here, before
         // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
         // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
-        const named = namedIdentityOf(req);
+        const named = namedIdentityOf(req, account.host().host, () => account.identities());
         const isGetActing = req.method === "GET" && scoped.tail === "acting";
         const isWrite = req.method !== "GET" && req.method !== "HEAD";
         const via = isGetActing && !named ? routeViaOf(url) : undefined;
@@ -10542,7 +10647,7 @@ export const startServer = async ({
         // building new contexts or triggering credential reads.
         const prParam = url.searchParams.get("pr");
         const prRef = prParam ? parsePrRef(prParam.trim(), { origin: account.host().web }) : null;
-        const namedIdentity = namedIdentityOf(req);
+        const namedIdentity = namedIdentityOf(req, account.host().host, () => account.identities());
         const proxyCtx =
           (prRef ? bindings.heldBy(prRef) : null) ??
           (namedIdentity ? identities.liveFor(namedIdentity) : null);
@@ -11281,7 +11386,7 @@ export const startServer = async ({
           const answer = await bindings.rebind(
             scoped.ref,
             { userId },
-            namedIdentityOf(req),
+            namedIdentityOf(req, account.host().host, () => account.identities()),
             remember,
           );
           remembered = answer.remember;
@@ -11318,7 +11423,7 @@ export const startServer = async ({
             notice: null,
             choices: [],
           };
-          return sendJson(res, 200, unbound);
+          return sendJson(res, 200, actingWithKeys(account.host().host, unbound));
         }
         stampAccount = acting.ctx.account;
         const actingState = acting.ctx.account.state();
@@ -11351,7 +11456,7 @@ export const startServer = async ({
               }
             : {}),
         };
-        return sendJson(res, 200, payload);
+        return sendJson(res, 200, actingWithKeys(account.host().host, payload));
       }
       // An attachment is a PR write (spec §8.3): admitted as the PR's identity, at its
       // revision, and uploaded through its client. It needs no session, only the PR's repo.

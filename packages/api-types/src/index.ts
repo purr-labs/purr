@@ -1861,6 +1861,12 @@ export interface PrRefPayload {
   owner: string;
   repo: string;
   number: number;
+  /**
+   * The PR's opaque name, `provider:host:…` (`locatorApiPath` routes by it): compare it with
+   * `===`, never parse or build it. Set on every ref the server sends; a ref the client builds
+   * itself has none.
+   */
+  locator?: string;
 }
 
 /** The path prefix every PR-scoped API route lives under: `/api/pr/:owner/:repo/:number`. */
@@ -1879,6 +1885,36 @@ export const parsePrApiPath = (path: string): { ref: PrRefPayload; tail: string 
   const match = PR_API_PATH.exec(path);
   if (!match?.[1] || !match[2] || !match[3] || !match[4]) return null;
   return { ref: { owner: match[1], repo: match[2], number: Number(match[3]) }, tail: match[4] };
+};
+
+/**
+ * The path prefix of a PR's routes named by its locator (`PrRefPayload.locator`):
+ * `/api/pr/<locator>`, the locator encoded as one segment. It reaches the same routes as
+ * `prApiPath`.
+ */
+export const locatorApiPath = (locator: string): string => `/api/pr/${encodeURIComponent(locator)}`;
+
+// A locator always holds `:` (`provider:…`) and an owner segment never does, so the two route
+// forms never read each other's paths.
+const LOCATOR_API_PATH = /^\/api\/pr\/([^/]+)\/(.+)$/;
+
+/**
+ * A locator-named route's locator, decoded but not validated, and the tail after its prefix; null
+ * for any other path (an owner-named route, or a segment that names no provider). Takes a
+ * pathname (no query). A segment that holds a `:`, plain or encoded, but does not decode is
+ * returned undecoded, so the server refuses it as a locator rather than as an unknown route. What
+ * the locator names is the server's to decide.
+ */
+export const parseLocatorApiPath = (path: string): { locator: string; tail: string } | null => {
+  const match = LOCATOR_API_PATH.exec(path);
+  if (!match?.[1] || !match[2]) return null;
+  let locator: string;
+  try {
+    locator = decodeURIComponent(match[1]);
+  } catch {
+    locator = match[1];
+  }
+  return /:|%3a/i.test(locator) ? { locator, tail: match[2] } : null;
 };
 
 /**
@@ -2217,6 +2253,8 @@ export interface PrStackLayer {
   state: PrGithubState;
   isDraft: boolean;
   headRefName: string;
+  /** The layer's locator (`PrRefPayload.locator`), set on every stack the server sends. */
+  locator?: string;
 }
 
 /**
@@ -2417,6 +2455,8 @@ export interface BrowsePrRow extends SearchResultPr {
  */
 export interface BrowseSource {
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   status: RemoteSearchStatus | "unselected" | "loading" | "not-live" | "signed-out";
   /** When this source's page was read from GitHub (its cache entry's read time, not the answer's). */
   readAt?: string;
@@ -2476,6 +2516,8 @@ export interface NeedsAuthorisingOrgPayload {
 /** An acting candidate whose reach records the PR's owner as needing SAML authorising. */
 export interface ActingNeedsAuthorisingPayload {
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   login: string;
   org: string;
   /** `${HostProfile.web}/orgs/<org>/sso`, or null if `org` failed GitHub org-login validation. */
@@ -2501,6 +2543,8 @@ export const isIdentityTone = (value: unknown): value is IdentityTone =>
 /** One stored identity as Settings lists it. */
 export interface IdentityPayload {
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   login: string;
   source: "gh" | "app" | "token";
   /**
@@ -2544,7 +2588,12 @@ export type TabNoticeReason =
 export interface TabNoticePayload {
   reason: TabNoticeReason;
   /** The identity the tab was moved off (removed or not usable, spec §7); null for a new tab's guess. */
-  from: { userId: string; login: string | null } | null;
+  from: {
+    userId: string;
+    /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+    identityKey?: string;
+    login: string | null;
+  } | null;
 }
 
 /** How far a remembered identity choice reaches: one repo, or every repo under its owner. */
@@ -2564,6 +2613,8 @@ export const isHeaderSafeId = (value: unknown): value is string =>
 /** A stored identity a tab may switch to. */
 export interface ActingChoice {
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   login: string;
   color?: IdentityTone;
   label?: string | null;
@@ -2573,6 +2624,8 @@ export interface ActingChoice {
 export interface RememberedPayload {
   scope: RememberScope;
   userId: string;
+  /** `userId` as an identity key (`provider:host:userId`); compare with `===`, never parse. */
+  identityKey?: string;
   login: string;
 }
 
@@ -2587,6 +2640,8 @@ export interface PrActingPayload {
    * install offline): the default serves it, and the tab names no identity on its requests.
    */
   userId: string | null;
+  /** `userId` as an identity key (`provider:host:userId`), null while unbound; never parse it. */
+  identityKey?: string | null;
   login: string | null;
   /** The bound identity's configured label, or null when unset/unbound. */
   label?: string | null;
@@ -2757,6 +2812,28 @@ export interface BrowsePayload {
 export interface OpenPrResult {
   ref: PrRefPayload;
 }
+
+/** `POST /api/prs/resolve`'s body: text naming a PR, as a person pasted or typed it. */
+export interface PrResolveBody {
+  text: string;
+}
+
+/**
+ * Why `POST /api/prs/resolve` named no PR: nothing given; a bare number with no repo to scope it
+ * to; a link that is not a PR on the served host; or text that names no PR purr can find.
+ */
+export type PrResolveRefusal = "empty" | "needs-repo" | "not-on-host" | "unresolved";
+
+/**
+ * `POST /api/prs/resolve`'s answer: the PR the text names (its ref carries `locator`), or why
+ * there is none. It accepts what the finder takes (a PR URL on the served host, `owner/repo#N`, a
+ * bare number scoped to the server's repo), a legacy location hash (`#pr=owner/repo/N&…`), and a
+ * command-line argument (a branch of the server's repo too). Nothing is fetched from a host the
+ * text names.
+ */
+export type PrResolveResult =
+  | { ref: PrRefPayload & { locator: string } }
+  | { ref: null; refusal: PrResolveRefusal; reason: string };
 
 /**
  * One bucket of durable UI state. Values are OPAQUE on the wire — the schema
@@ -3647,6 +3724,8 @@ export interface MergeOperationView {
   opId: string;
   /** `owner/repo#n`. */
   prKey: string;
+  /** The PR's locator (`PrRefPayload.locator`); compare with `===`. Absent from older servers. */
+  locator?: string;
   /** Changes whenever the derived view changes, clock-only transitions included. */
   revision: string;
   /** The submitting window's token; identifies "my" merge, never a permission. */
@@ -4255,6 +4334,8 @@ export interface FormattingUpdatedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   scope: string;
   path: string;
 }
@@ -4263,6 +4344,7 @@ export const formattingUpdatedEventSchema: z.ZodType<FormattingUpdatedEvent> = z
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   scope: z.string(),
   path: z.string(),
 });
@@ -4272,6 +4354,8 @@ export interface MoveIndexUpdatedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   /**
    * The scope string the requester asked for, normalized: "head" for the whole
    * pull request, a commit oid, a range, or a since-review scope. Clients match
@@ -4301,6 +4385,8 @@ export interface CheckAnnotationsUpdatedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   /** The commit whose check runs changed. */
   commit: string;
 }
@@ -4315,6 +4401,8 @@ export interface ReviewRecordsUpdatedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
 }
 
 /** Runtime zod schema validating untrusted `check-annotations-updated` event payloads. */
@@ -4323,6 +4411,7 @@ export const checkAnnotationsUpdatedEventSchema: z.ZodType<CheckAnnotationsUpdat
     owner: z.string(),
     repo: z.string(),
     number: z.number(),
+    locator: z.string().optional(),
     commit: z.string(),
   },
 );
@@ -4332,6 +4421,7 @@ export const reviewRecordsUpdatedEventSchema: z.ZodType<ReviewRecordsUpdatedEven
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
 });
 
 /** Whether whitespace changes are shown or hidden (spec 2026-10-07). Server-owned. */
@@ -4357,6 +4447,8 @@ export interface ScopeBaselineChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   /** The scope string (since, range, or commit). */
   scope: string;
   /** The new left side (baseline T or resolved left side), for logging. */
@@ -4369,6 +4461,7 @@ export const scopeBaselineChangedEventSchema: z.ZodType<ScopeBaselineChangedEven
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   scope: z.string(),
   from: z.string(),
   resolution: z.string(),
@@ -4379,6 +4472,8 @@ export interface ReviewPublishedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   stamp: LedgerStamp;
 }
 
@@ -4386,6 +4481,7 @@ export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.obj
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   stamp: stampSchema,
 });
 
@@ -4403,6 +4499,8 @@ export interface LastReviewChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   /** The new entry's `LastReviewPayload.anchor`, or null when there is none. */
   anchor: string | null;
 }
@@ -4411,6 +4509,7 @@ export const lastReviewChangedEventSchema: z.ZodType<LastReviewChangedEvent> = z
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   anchor: z.string().nullable(),
 });
 
@@ -4423,12 +4522,15 @@ export interface ReviewChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
 }
 
 export const reviewChangedEventSchema: z.ZodType<ReviewChangedEvent> = z.object({
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
 });
 
 /**
@@ -4440,12 +4542,15 @@ export interface StatusChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
 }
 
 export const statusChangedEventSchema: z.ZodType<StatusChangedEvent> = z.object({
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
 });
 
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
@@ -4453,6 +4558,7 @@ export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.o
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   scope: z.string(),
   base: z.string(),
   head: z.string(),
@@ -4514,6 +4620,8 @@ export interface SnapshotChangedEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
   snapshotId: string;
 }
 
@@ -4521,6 +4629,7 @@ export const snapshotChangedEventSchema: z.ZodType<SnapshotChangedEvent> = z.obj
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
   snapshotId: z.string(),
 });
 
@@ -4540,12 +4649,15 @@ export interface PrActingEvent {
   owner: string;
   repo: string;
   number: number;
+  /** The PR's locator (`PrRefPayload.locator`); absent from older servers. */
+  locator?: string;
 }
 
 export const prActingEventSchema: z.ZodType<PrActingEvent> = z.object({
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+  locator: z.string().optional(),
 });
 
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars

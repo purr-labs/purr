@@ -33,6 +33,7 @@ import {
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { keyed, located } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -94,7 +95,7 @@ const prRef = (number: number): PrRef => ({ owner: "octo", repo: "smoke", number
 
 /** Whether a `pr-acting` event's data names PR `number` of octo/smoke. */
 const isPr = (data: unknown, number: number): boolean =>
-  JSON.stringify(data) === JSON.stringify(prRef(number));
+  JSON.stringify(data) === JSON.stringify(located(prRef(number)));
 
 const readyPr = (root: string, headOid: string, number: number): void => {
   execFileSync("git", ["-C", root, "push", "-qf", "origin", `${headOid}:refs/pull/${number}/head`]);
@@ -119,12 +120,15 @@ void test("a new tab's first acting read routes to the requested reviewer", asyn
   assert.ok(hubotCtx, "binding to hubot built its pinned context");
   assert.deepEqual(acting, {
     userId: hubot.userId,
+    identityKey: `github:github.com:${hubot.userId}`,
     login: hubot.login,
     label: null,
     color: "teal",
     revision: hubotCtx.account.revision(),
     notice: null,
-    choices: [{ userId: octocat.userId, login: octocat.login, color: "purple", label: null }],
+    choices: [
+      keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
+    ],
     remembered: null,
   });
   assert.equal(res.headers.get("x-purr-account"), hubotCtx.account.revision());
@@ -236,7 +240,7 @@ void test("a guess on a fallback binding tells the tabs already showing it", asy
   assert.equal(acting.userId, octocat.userId);
   assert.deepEqual(acting.notice, { reason: "default", from: null });
   const event = await waitForEvent(events.events, "pr-acting", 3_000);
-  assert.deepEqual(event.data, { owner: "octo", repo: "smoke", number: 1 });
+  assert.deepEqual(event.data, located({ owner: "octo", repo: "smoke", number: 1 }));
 });
 
 void test("a Viewed push is not held by a guess", async (t) => {
@@ -495,7 +499,7 @@ void test("a routed winner whose credential is dead is re-decided without new re
   assert.equal(acting.login, carol.login);
   assert.equal(acting.notice, null);
   assert.deepEqual(acting.choices, [
-    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
+    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
   ]);
   assert.equal(routingReads(s.gh).length, 1, "no second routing read");
   assert.equal(permissionReads(s.gh).length, 0, "no permission read");
@@ -520,7 +524,7 @@ void test("a routed winner whose credential is dead is re-decided without new re
   const secondActing = await bodyOf<PrActingPayload>(await getActing(s2.pr));
   assert.equal(secondActing.userId, mona.userId, "second dead winner bound as is");
   assert.deepEqual(secondActing.choices, [
-    { userId: octocat.userId, login: octocat.login, color: "purple", label: null },
+    keyed({ userId: octocat.userId, login: octocat.login, color: "purple", label: null }),
   ]);
   assert.equal(routingReads(s2.gh).length, 1);
 
