@@ -19,6 +19,7 @@
 // they have no params of their own.
 
 import type { PrRefPayload } from "@purr/api-types";
+import { parsePrParam } from "@purr/github-refs";
 
 export type ViewMode = "unified" | "split";
 
@@ -35,14 +36,6 @@ export interface HashLocation {
   /** True only for a legacy overview-scope link: open the Conversation pane. */
   conversation: boolean;
 }
-
-/** The `pr` hash param: `owner/repo/number`. Case-insensitive, like GitHub. */
-export const parsePrParam = (value: string | null): PrRefPayload | null => {
-  if (!value) return null;
-  const match = /^([^/]+)\/([^/]+)\/(\d+)$/.exec(value);
-  if (!match?.[1] || !match[2] || !match[3]) return null;
-  return { owner: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: Number(match[3]) };
-};
 
 export const buildPrParam = ({ owner, repo, number }: PrRefPayload): string =>
   `${owner}/${repo}/${number}`;
