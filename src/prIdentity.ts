@@ -16,6 +16,7 @@ import type {
 } from "@purr/api-types";
 
 import type { Poller } from "./poller.ts";
+import { legacyKey } from "./providers/github/prKeys.ts";
 import { stackDiffers, toStackSummary } from "./poller/events.ts";
 
 export interface PrIdentityDeps {
@@ -28,8 +29,7 @@ export interface PrIdentityDeps {
 export type PrIdentityProvider = (refs: PrRefPayload[]) => Promise<PrIdentitiesPayload>;
 
 /** `owner/repo#number`, the key the route was given and the key the payload answers with. */
-const identityKey = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner}/${repo}#${number}`.toLowerCase();
+const identityKey = (ref: PrRefPayload): string => legacyKey(ref);
 
 /** Deduplicates `refs` preserving request order. */
 const dedupe = (refs: readonly PrRefPayload[]): PrRefPayload[] => {

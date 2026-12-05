@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 
 import {
+  isPrKeyRef,
   legacyKey,
   legacyKeyAsGiven,
   refFromLegacyKey,
@@ -75,7 +76,9 @@ void test("no key is built from a ref that is not one", () => {
     { owner: "o", repo: "r", number: 1.5 },
     { owner: "o", repo: "r", number: Number.NaN },
   ];
+  assert.ok(isPrKeyRef(MIXED));
   for (const ref of bad) {
+    assert.equal(isPrKeyRef(ref), false);
     assert.throws(() => legacyKey(ref), /not a pull request ref/);
     assert.throws(() => legacyKeyAsGiven(ref), /not a pull request ref/);
     assert.throws(() => storageStem(ref), /not a pull request ref/);

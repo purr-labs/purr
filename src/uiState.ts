@@ -28,6 +28,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
+import { isPrKeyRef, legacyKey } from "./providers/github/prKeys.ts";
 import { stateDir } from "./state.ts";
 
 /** One bucket of UI state: opaque JSON values keyed by the client's schema names. */
@@ -440,7 +441,7 @@ export const patchGlobal = (state: StoredUiState, patch: UiBucket): MergeResult 
  * state across two buckets).
  */
 export const prKey = (owner: string, repo: string, number: number): string =>
-  `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
+  legacyKey({ owner, repo, number });
 
 /** Applies a validated patch to one PR's bucket, evicting stale PRs if needed. */
 export const patchPr = (state: StoredUiState, key: string, patch: UiBucket): MergeResult => {
@@ -493,6 +494,8 @@ const openPrKeys = (state: StoredUiState): Set<string> => {
       const { owner, repo, number } = tab;
       if (typeof owner !== "string" || typeof repo !== "string") continue;
       if (typeof number !== "number") continue;
+      // A stored tab no key can be built from names no bucket: the route writes only valid keys.
+      if (!isPrKeyRef({ owner, repo, number })) continue;
       open.add(prKey(owner, repo, number));
     }
   }
