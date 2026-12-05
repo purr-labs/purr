@@ -24,6 +24,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import { commitFile, initRepo, requestReached, startPrServer } from "./helpers/prServer.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 const carol = { login: "carol", userId: "U_carol" };
 const octocat = { login: "octocat", userId: "U_octocat" };
@@ -417,7 +418,7 @@ void test("PUT acting to the bound identity clears the notice", async (t) => {
 
 // Events -------------------------------------------------------------------------------------
 
-const prActingOf = (number: number) => ({ owner: "octo", repo: "smoke", number });
+const prActingOf = (number: number) => located({ owner: "octo", repo: "smoke", number });
 
 void test("switching publishes a pr-acting event", async (t) => {
   const s = await startWith(t, "purr-acting-event-switch-", { others: [hubot] });

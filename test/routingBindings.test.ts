@@ -33,6 +33,7 @@ import {
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { located } from "./helpers/wireKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -94,7 +95,7 @@ const prRef = (number: number): PrRef => ({ owner: "octo", repo: "smoke", number
 
 /** Whether a `pr-acting` event's data names PR `number` of octo/smoke. */
 const isPr = (data: unknown, number: number): boolean =>
-  JSON.stringify(data) === JSON.stringify(prRef(number));
+  JSON.stringify(data) === JSON.stringify(located(prRef(number)));
 
 const readyPr = (root: string, headOid: string, number: number): void => {
   execFileSync("git", ["-C", root, "push", "-qf", "origin", `${headOid}:refs/pull/${number}/head`]);
@@ -236,7 +237,7 @@ void test("a guess on a fallback binding tells the tabs already showing it", asy
   assert.equal(acting.userId, octocat.userId);
   assert.deepEqual(acting.notice, { reason: "default", from: null });
   const event = await waitForEvent(events.events, "pr-acting", 3_000);
-  assert.deepEqual(event.data, { owner: "octo", repo: "smoke", number: 1 });
+  assert.deepEqual(event.data, located({ owner: "octo", repo: "smoke", number: 1 }));
 });
 
 void test("a Viewed push is not held by a guess", async (t) => {

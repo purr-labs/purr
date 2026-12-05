@@ -92,7 +92,7 @@ const connectSse = async (
 
 const startTestServer = async (
   t: TestContext,
-  brokerOrOptions?: EventBroker | { heartbeatIntervalMs?: number },
+  brokerOrOptions?: EventBroker | { heartbeatIntervalMs?: number; host?: string },
 ): Promise<{
   url: string;
   server: http.Server;
@@ -100,7 +100,9 @@ const startTestServer = async (
 }> => {
   resetForTests();
   const eventBroker =
-    brokerOrOptions instanceof EventBroker ? brokerOrOptions : new EventBroker(brokerOrOptions);
+    brokerOrOptions instanceof EventBroker
+      ? brokerOrOptions
+      : new EventBroker({ host: "github.com", ...brokerOrOptions });
   const gh = fakeGitHub(t, { defaultDeny: true });
   const server = await startServer({
     initial: null,
@@ -130,6 +132,12 @@ const startTestServer = async (
     broker: eventBroker,
   };
 };
+
+/** A PR event as it goes out: its fields, then its PR's locator on github.com. */
+const onWire = <T extends { owner: string; repo: string; number: number }>(payload: T) => ({
+  ...payload,
+  locator: `github:github.com:${payload.owner}/${payload.repo}#${payload.number}`,
+});
 
 void test("a client connects and receives a broadcast event with correct SSE framing", async (t) => {
   const { url, broker } = await startTestServer(t);
@@ -161,7 +169,7 @@ void test("a client connects and receives a broadcast event with correct SSE fra
     chunks.some((c) => c.includes("event: move-index-updated\n")),
   );
 
-  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(onWire(payload))}\n\n`;
   assert.ok(
     raw.includes(expectedFraming),
     `expected SSE framing ${JSON.stringify(expectedFraming)}, got ${JSON.stringify(raw)}`,
@@ -191,7 +199,7 @@ void test("two clients both receive a broadcast", async (t) => {
 
   publishMoveIndexUpdated(payload);
 
-  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(onWire(payload))}\n\n`;
 
   const raw1 = await client1.waitFor((chunks) => chunks.some((c) => c.includes(expectedFraming)));
   const raw2 = await client2.waitFor((chunks) => chunks.some((c) => c.includes(expectedFraming)));
@@ -231,7 +239,7 @@ void test("a disconnected client is deregistered and does not break a later broa
     publishMoveIndexUpdated(payload);
   });
 
-  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  const expectedFraming = `event: move-index-updated\ndata: ${JSON.stringify(onWire(payload))}\n\n`;
   const raw2 = await client2.waitFor((chunks) => chunks.some((c) => c.includes(expectedFraming)));
   assert.ok(raw2.includes(expectedFraming));
 });
@@ -332,7 +340,7 @@ void test("a client connects and receives a check-annotations-updated broadcast 
     chunks.some((c) => c.includes("event: check-annotations-updated\n")),
   );
 
-  const expectedFraming = `event: check-annotations-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  const expectedFraming = `event: check-annotations-updated\ndata: ${JSON.stringify(onWire(payload))}\n\n`;
   assert.ok(
     raw.includes(expectedFraming),
     `expected SSE framing ${JSON.stringify(expectedFraming)}, got ${JSON.stringify(raw)}`,
@@ -354,7 +362,7 @@ void test("a client connects and receives a review-records-updated broadcast eve
   const raw = await client.waitFor((chunks) =>
     chunks.some((c) => c.includes("event: review-records-updated\n")),
   );
-  const expectedFraming = `event: review-records-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  const expectedFraming = `event: review-records-updated\ndata: ${JSON.stringify(onWire(payload))}\n\n`;
   assert.ok(
     raw.includes(expectedFraming),
     `expected SSE framing ${JSON.stringify(expectedFraming)}, got ${JSON.stringify(raw)}`,
@@ -376,4 +384,34 @@ void test("every connection opens with the server's boot id, the same for the pr
   assert.ok(first.length > 0);
   assert.equal(await hello(), first);
   assert.equal(first, BOOT_ID);
+});
+
+void test("a PR event gains its locator on the broker's host; other events are as given", async (t) => {
+  const { url, broker } = await startTestServer(t, { host: "GHE.example:8443" });
+  const client = await connectSse(url);
+  t.after(() => client.close());
+  await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  broker.publishStatusChanged({ owner: "Octo", repo: "Purr", number: 7 });
+  // A number no locator can name: the event goes out as given.
+  broker.publishStatusChanged({ owner: "Octo", repo: "Purr", number: 1234567890 });
+  broker.publishWhitespaceModeChanged({ mode: "hidden" });
+  broker.publishAuthChanged();
+  const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
+  const located = {
+    owner: "Octo",
+    repo: "Purr",
+    number: 7,
+    locator: "github:ghe.example:8443:octo/purr#7",
+  };
+  for (const framing of [
+    `event: status-changed\ndata: ${JSON.stringify(located)}\n\n`,
+    `event: status-changed\ndata: {"owner":"Octo","repo":"Purr","number":1234567890}\n\n`,
+    `event: whitespace-mode\ndata: {"mode":"hidden"}\n\n`,
+    `event: auth-changed\ndata: {}\n\n`,
+  ]) {
+    assert.ok(
+      raw.includes(framing),
+      `expected ${JSON.stringify(framing)} in ${JSON.stringify(raw)}`,
+    );
+  }
 });
