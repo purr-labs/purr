@@ -1,14 +1,15 @@
 import { randomInt } from "node:crypto";
 import type { PrRefPayload, ReviewPayload } from "@purr/api-types";
 
+import { legacyKey } from "./providers/github/prKeys.ts";
+
 /** A process owns one epoch; revisions are independently allocated per PR and domain. */
 export const processEpoch = randomInt(2 ** 48 - 1);
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: per-PR review revision counters for the process lifetime
 const reviewRevisions = new Map<string, number>();
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: per-PR checks observation counters for the process lifetime
 const checksRevisions = new Map<string, number>();
-export const refKey = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner}/${repo}#${number}`.toLowerCase();
+export const refKey = (ref: PrRefPayload): string => legacyKey(ref);
 const allocate = (map: Map<string, number>, ref: PrRefPayload): number => {
   const key = refKey(ref);
   const revision = (map.get(key) ?? 0) + 1;
