@@ -1,16 +1,17 @@
 // A tripwire for accidental copies of the server's GitHub PR key formats (`owner/repo#n`,
-// `owner__repo__n`), whose one owner is src/providers/github/prKeys.ts, and of per-PR paths,
-// built by src/prFiles.ts. It scans the server's code (src/ and the shared packages/ it runs)
-// for the common forms a copy takes: a template, a concatenation, a `.concat`, a join or a
-// replace that puts values together with `#` or `__`, a hand-written pattern of either format,
-// any use of a storage stem (`storageStem*`) and any `.viewer.` file name outside prFiles.ts, so every per-PR
-// file name is built in one place however the copy is spelled. Each file is scanned
-// as whitespace-normalized text, so a form split across lines is seen too.
+// `owner__repo__n`), whose one owner is src/providers/github/prKeys.ts. It scans the server's
+// code (src/ and the shared packages/ it runs), each file as whitespace-normalized text so a
+// form split across lines is seen too, for:
+// - a template, a concatenation, a `.concat`, a join or a replace that puts values together
+//   with `#` or `__`, and a hand-written pattern of either format;
+// - a storage stem (`storageStem*`) or a `.viewer.` file name used outside src/prFiles.ts, which
+//   names per-PR files from the stem.
 //
-// It catches the common accidental forms; deliberate obfuscation is out of scope, and a text
-// scan cannot prove a copy is absent. What proves that no key or path value changes is the
-// golden tests (prKeysGolden.test.ts, prKeys.test.ts). Reading a string (splitting a URL at its
-// fragment, say) is not producing a key and is not flagged.
+// What it does not catch: per-PR file names derived from another per-PR file's name (swapping
+// one suffix for another, as the owed-Viewed sweep's siblings do inside prFiles.ts), and any
+// deliberate obfuscation. A text scan cannot prove a copy is absent. What proves that no key
+// or path value changes is the golden tests (prKeysGolden.test.ts, prKeys.test.ts). Reading a
+// string (splitting a URL at its fragment, say) is not producing a key and is not flagged.
 //
 // An expression of a flagged form that is not a PR key (an error message naming a PR for a
 // person, a key of another kind, the parser of what a person types) is listed below, exactly,
