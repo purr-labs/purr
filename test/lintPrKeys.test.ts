@@ -3,7 +3,8 @@
 // built by src/prFiles.ts. It scans the server's code (src/ and the shared packages/ it runs)
 // for the common forms a copy takes: a template, a concatenation, a `.concat`, a join or a
 // replace that puts values together with `#` or `__`, a hand-written pattern of either format,
-// and a per-PR file suffix appended to a storage stem outside prFiles.ts. Each file is scanned
+// and any use of a storage stem (`storageStem*`) outside prFiles.ts, so every per-PR
+// file name is built in one place however the copy is spelled. Each file is scanned
 // as whitespace-normalized text, so a form split across lines is seen too.
 //
 // It catches the common accidental forms; deliberate obfuscation is out of scope, and a text
@@ -27,10 +28,6 @@ const PR_FILES = "src/prFiles.ts";
 
 const Q = "[\"'`]";
 const SEP = "(?:#|__)";
-/** One call's parentheses, with one level of nesting inside. */
-const CALL = String.raw`\((?:[^()]|\([^()]*\))*\)`;
-/** A per-PR file suffix: written out, one of prFiles' `*_SUFFIX` constants, or the viewer form. */
-const SUFFIX = String.raw`(?:\.state\.json|\.outbox\.json|\.viewed\.json|\.owner\.json|\.json|\.lock|\.viewer\.|\w*_SUFFIX\b)`;
 
 const RULES: readonly { pattern: RegExp; why: string; exceptIn?: string }[] = [
   {
@@ -64,11 +61,8 @@ const RULES: readonly { pattern: RegExp; why: string; exceptIn?: string }[] = [
     why: "a hand-written key or stem pattern: use prKeys or prFiles",
   },
   {
-    pattern: new RegExp(
-      String.raw`storageStem(?:AsGiven|OfKey|OfSlug)?${CALL}\s*\}?\s*(?:\+\s*)?(?:${Q}|\$\{)?\s*${SUFFIX}`,
-      "g",
-    ),
-    why: "a per-PR file named outside prFiles.ts: add the path to prFiles",
+    pattern: /\bstorageStem\w*/g,
+    why: "a storage stem used outside prFiles.ts: name per-PR files in prFiles",
     exceptIn: PR_FILES,
   },
 ];
@@ -247,15 +241,15 @@ void test("each rule flags its common accidental forms", () => {
   // Hand-written patterns.
   assert.equal(caught("const match = /^([^/]+)\\/([^#]+)#(\\d+)$/.exec(key);"), 1);
   assert.equal(caught("const SESSION = /^[\\w.-]+__[\\w.-]+__\\d+\\.json$/;"), 1);
-  // A per-PR file named from a stem outside prFiles.ts, in any form; inside, it is the owner.
+  // A storage stem outside prFiles.ts, however the path around it is spelled; inside, it is the owner.
   assert.equal(caught('const f = join(dir, storageStem(ref) + ".json");'), 1);
-  assert.equal(caught("const f = join(dir, `${storageStemOfSlug(slug, n)}.outbox.json`);"), 1);
-  assert.equal(caught("const f = `${storageStemOfKey(refKey(ref))}.viewed.json`;"), 1);
-  assert.equal(caught('const f = storageStemAsGiven(ref) + ".lock";'), 1);
-  assert.equal(caught("const f = join(dir, storageStem(ref) + STATE_SUFFIX);"), 1);
-  assert.equal(caught("const f = `${storageStemOfSlug(slug, n)}${OUTBOX_SUFFIX}`;"), 1);
-  assert.equal(caught("const f = `${storageStem(ref)}.viewer.${encode(id)}.json`;"), 1);
-  assert.equal(caught('const prefix = storageStem(ref) + ".viewer.";'), 1);
+  assert.equal(caught("const stem = storageStem(ref);\nconst f = join(dir, `${stem}.json`);"), 1);
+  assert.equal(caught('const f = storageStemOfSlug(slug, n).concat(".json");'), 1);
+  assert.equal(caught("const f = `${storageStemOfKey(refKey(ref))}${VIEWED_SUFFIX}`;"), 1);
+  assert.equal(
+    caught('import { storageStemAsGiven as s } from "./providers/github/prKeys.ts";'),
+    1,
+  );
   assert.equal(caught('const f = join(dir, storageStem(ref) + ".json");', PR_FILES), 0);
 });
 
