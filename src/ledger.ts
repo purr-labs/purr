@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createOperationRegistry, type OperationRegistry } from "./operations.ts";
 import type { Session } from "./review.ts";
 import { applyUndoChange, type UndoChange } from "./reviewUndo.ts";
+import { legacyKey, refFromSlug } from "./providers/github/prKeys.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 
@@ -149,7 +150,7 @@ export interface LedgerInit {
 }
 
 export const ledgerKey = (repo: string, number: number): string =>
-  `${repo}#${number}`.toLowerCase();
+  legacyKey(refFromSlug(repo, number));
 
 export const createLedger = ({
   repo,

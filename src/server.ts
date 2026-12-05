@@ -1,5 +1,6 @@
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
+import { legacyKey, legacyKeyAsGiven, refFromSlug } from "./providers/github/prKeys.ts";
 import { isDeepStrictEqual } from "node:util";
 import { ledgerKey, NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
@@ -2099,7 +2100,7 @@ export const reconcilePendingComments = (
   isRecentPendingDiscard(key, now, discards) ? dropStalePendingComments(payload) : payload;
 
 /** Per-PR key for pending-review discard bookkeeping. */
-const prKey = (session: Session): string => `${session.repo}#${session.pr.number}`.toLowerCase();
+const prKey = (session: Session): string => legacyKey(refFromSlug(session.repo, session.pr.number));
 
 /**
  * The whole comment picture for a PR, fetched fresh from GitHub — pending
@@ -6307,7 +6308,7 @@ export const startServer = async ({
   let nextAckSeq = 0;
   const boundedAckTokens = new Map<string, string>();
   const acknowledgeOwnUpdateBounded = async (ref: PrRef): Promise<void> => {
-    const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
+    const key = refKey(ref);
     const ackAccount = bindings.contextOf(ref).account;
     const tag = `${ackAccount.key()}:${ackAccount.generation()}`;
     const token = `${tag}:${++nextAckSeq}`;
@@ -6627,7 +6628,7 @@ export const startServer = async ({
   // typed fragment, and gh's mentionableUsers round-trip is too slow to pay
   // per keystroke.
   const mentionable = createMentionableProvider<Session>({
-    key: (session) => `${session.repo}#${session.pr.number}`,
+    key: (session) => legacyKeyAsGiven(refFromSlug(session.repo, session.pr.number)),
     participants: (s) => mentionParticipants(s, getReviewPayload),
     remote: (session, query) => ctxOf(session).github.listMentionableUsers(session.repo, query),
     // Well-known GitHub Apps (`@copilot`, `@claude`, `@dependabot`…) — always
@@ -6911,7 +6912,7 @@ export const startServer = async ({
     create: (() => Promise<string>) | null,
     gh: GitHub,
   ): Promise<{ id: string | null; body: string; created: boolean }> =>
-    withPendingReviewLock(`${repo}#${number}`, gh.account, async () => {
+    withPendingReviewLock(legacyKeyAsGiven(refFromSlug(repo, number)), gh.account, async () => {
       const pending = await gh.getPendingReview(repo, number);
       if (pending) return { ...pending, created: false };
       if (!create) return { id: null, body: "", created: false };
