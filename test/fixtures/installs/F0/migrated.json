@@ -37,7 +37,8 @@
       "status": "active",
       "confirmed": true,
       "color": "purple",
-      "label": null
+      "label": null,
+      "identityKey": "github:github.com:U_octocat"
     }
   ],
   "acting": {
@@ -47,7 +48,8 @@
       "label": null,
       "color": "purple",
       "notice": null,
-      "choices": []
+      "choices": [],
+      "identityKey": "github:github.com:U_octocat"
     }
   },
   "session": {
