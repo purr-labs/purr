@@ -4,7 +4,7 @@ import { runSessionRefresh } from "./queries/sessionMutations.ts";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactNode } from "react";
 import type { CarryOverEntry, DiffResponse, PrRefPayload, SessionPayload } from "@purr/api-types";
@@ -433,21 +433,30 @@ describe("useImageUrlResolver", () => {
   });
 
   it("routes GitHub attachment and user-content hosts to proxy, but rejects subdomains of github.com", () => {
-    const { result } = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper });
-    const resolve = result.current;
-
-    expect(resolve("https://sub.github.com/user-attachments/assets/x")).toBe(
-      "https://sub.github.com/user-attachments/assets/x",
-    );
-    // No host known yet: whether a github.com attachment goes with a token isn't either,
-    // so it waits rather than share a cache entry with a private answer.
-    expect(resolve("https://github.com/user-attachments/assets/x")).toMatch(/^data:image\/gif/);
+    const pending = /^data:image\/gif/;
+    const resolve = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper }).result
+      .current;
+    // User content is proxied anonymously whatever the host.
     expect(resolve("https://private-user-images.githubusercontent.com/x")).toBe(
       "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx&pr=octo%2Fpurr%23105",
     );
-    // No host known yet: none is guessed, so a tenant's attachment waits for its host.
-    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
-      "https://acme.ghe.com/user-attachments/assets/x",
+    // No host known yet: none is guessed, so every attachment waits for it, rather than load
+    // from its host directly or share a cache entry with a private answer.
+    expect(resolve("https://github.com/user-attachments/assets/x")).toMatch(pending);
+    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toMatch(pending);
+    expect(resolve("https://sub.github.com/user-attachments/assets/x")).toMatch(pending);
+
+    queryClient.setQueryData(bootKey(), {
+      initialPr: null,
+      currentRepo: null,
+      viewer: "octocat",
+      historyPolicy: "eager",
+      host: "github.com",
+    });
+    const onGithub = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper }).result
+      .current;
+    expect(onGithub("https://sub.github.com/user-attachments/assets/x")).toBe(
+      "https://sub.github.com/user-attachments/assets/x",
     );
   });
 
@@ -507,6 +516,22 @@ describe("useImageUrlResolver", () => {
       expect(resolveWith()(attachment)).toBe(proxied("default.2"));
     });
 
+    it("a PR bound to a working account follows its acting answer while the default is signed out", async () => {
+      uninstall = installPrScope();
+      queryClient.setQueryData(
+        authKey(),
+        makeAuth({ state: "signed-out", revision: "default.2", identities: [] }),
+      );
+      acting("u-hubot", "hubot.3");
+      const { result } = renderHook(() => useImageUrlResolver(), { wrapper: appRootWrapper });
+      expect(result.current(attachment)).toBe(proxied("hubot.3"));
+      // The pinned account's credential changes: the mounted image's URL changes with it.
+      act(() => {
+        acting("u-hubot", "hubot.4");
+      });
+      await waitFor(() => expect(result.current(attachment)).toBe(proxied("hubot.4")));
+    });
+
     it("waits while the acting answer is unknown, and names nobody on shared images", () => {
       uninstall = installPrScope();
       vi.stubGlobal(
@@ -520,6 +545,24 @@ describe("useImageUrlResolver", () => {
         "/api/asset-proxy?url=https%3A%2F%2Favatars.githubusercontent.com%2Fu%2F1&pr=octo%2Fpurr%23105",
       );
     });
+  });
+
+  it("holds a tenant attachment while the host is unknown, then proxies it on that tenant", async () => {
+    const tenant = "https://acme.ghe.com/user-attachments/assets/x";
+    const { result } = renderHook(() => useImageUrlResolver(), { wrapper: appRootWrapper });
+    // Unknown host: never loaded from the tenant directly, though it may be the account's.
+    expect(result.current(tenant)).toMatch(/^data:image\/gif/);
+    act(() => {
+      queryClient.setQueryData(
+        authKey(),
+        makeAuth({ host: "acme.ghe.com", webOrigin: "https://acme.ghe.com" }),
+      );
+    });
+    await waitFor(() =>
+      expect(result.current(tenant)).toBe(
+        `/api/asset-proxy?url=${encodeURIComponent(tenant)}&pr=octo%2Fpurr%23105&acct=rev.1`,
+      ),
+    );
   });
 
   it("decides by the configured host, never the web origin, and leaves a :8443 attachment unproxied", () => {

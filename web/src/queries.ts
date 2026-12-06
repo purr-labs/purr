@@ -665,12 +665,15 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
   const snapshotId = useSnapshotId(pr, { enabled: false });
   // The account revision a token-bearing attachment is fetched as, which its URL names
   // (`acct`) so the browser's cache never serves it to another account or credential: the
-  // PR's acting answer (its bound account, or the default for an unbound PR), else (no PR,
-  // or signed out, when the acting answer is a 401) the auth answer's. Undefined while
-  // unknown: the image waits rather than guess.
+  // PR's acting answer (its bound account, or the default for an unbound PR), which a PR
+  // bound to a working account has even while the default is signed out. Else the auth
+  // answer's: with no PR, or for a signed-out default the acting answer refuses (401).
+  // Undefined while unknown: the image waits rather than guess.
   const acting = useActing(pr);
   const acct =
-    pr && isPrScoped() && auth?.state !== "signed-out" ? acting?.revision : auth?.revision;
+    pr && isPrScoped()
+      ? (acting?.revision ?? (auth?.state === "signed-out" ? auth.revision : undefined))
+      : auth?.revision;
   return useCallback(
     (url: string) => {
       let parsed: URL | null = null;
@@ -679,16 +682,17 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
       } catch {
         parsed = null;
       }
+      // An attachment may be private: until the account host is known, whether it is proxied
+      // and goes with a token isn't, so it waits rather than load from its host directly.
+      const attachment = parsed?.pathname.startsWith("/user-attachments/") === true;
+      if (attachment && accountHost === "") return PENDING_IMAGE_URL;
       const entry = parsed ? assetProxyEntry(parsed, accountHost) : null;
       if (parsed && entry) {
         const proxied = `/api/asset-proxy?url=${encodeURIComponent(url)}${
           pr ? `&pr=${encodeURIComponent(prKey(pr))}` : ""
         }`;
-        // An attachment may be private: until the account host is known, whether this one
-        // goes with a token isn't, so it waits. One that goes without names no account
-        // (`acct=`), which also keeps it off any URL an older version cached it under.
-        const attachment = parsed.pathname.startsWith("/user-attachments/");
-        if (attachment && accountHost === "") return PENDING_IMAGE_URL;
+        // An attachment that goes without a token names no account (`acct=`), which also
+        // keeps it off any URL an older version cached it under.
         if (entry.sendToken) {
           return acct === undefined
             ? PENDING_IMAGE_URL
