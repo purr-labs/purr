@@ -395,6 +395,21 @@ void test("a pnpm name with parentheses keeps its own resolution", () => {
   assert.equal(source("foo(bar)@file:../1.2.3"), "file");
 });
 
+// A scope may read like a host: `@codeload.github.com/widget` at a version is
+// a registry package. Only a key with no name in front is a location.
+void test("a scoped name that reads like a GitHub host is a registry package", () => {
+  const pnpm = fixture("github-pnpm8/pnpm-lock.yaml").replace(
+    "  /ms@2.1.3:\n",
+    "  /@codeload.github.com/widget@1.2.3:\n    resolution: {integrity: sha512-x}\n    dev: false\n\n  /ms@2.1.3:\n",
+  );
+  const entries = pnpmLockReader.entries(pnpm);
+  assert.equal(entries?.find((e) => e.name === "@codeload.github.com/widget")?.source, "registry");
+  assert.ok(
+    entries?.some((e) => e.source === "git"),
+    "the fixture's GitHub entries stay git",
+  );
+});
+
 // A malformed name (a lone surrogate, escaped in the JSON) is no package, and
 // it never stops the rest of the lockfile from being read.
 void test("a bun entry with a malformed name doesn't abort the read", () => {

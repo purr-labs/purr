@@ -108,9 +108,7 @@ const isGitHubResolution = (resolution: string): boolean => {
 
 /** Strip a leading "/", peer suffixes "(…)…" and "_…", and an alias "name@" or "/name/" prefix. */
 export const normalizeLockedVersion = (raw: string): string => {
-  let v = raw.startsWith("/") ? raw.slice(1) : raw;
-  const paren = v.indexOf("(");
-  if (paren !== -1) v = v.slice(0, paren);
+  let v = withoutPeers(raw.startsWith("/") ? raw.slice(1) : raw);
 
   if (v.startsWith("npm:")) {
     const at = v.lastIndexOf("@");
@@ -541,11 +539,16 @@ export const pnpmLockReader: LockfileReader = {
         // still foo from the registry. So the name comes off first, at its `@`
         // (which no name holds), and the suffix after. A misread registry entry
         // would drop out of the change summary, which lists registry entries only;
-        // a misread location would be listed and looked up publicly. A location
-        // key is read whole: `file:../vendor@1.2.3` is a directory, not 1.2.3.
+        // a misread location would be listed and looked up publicly. A key that
+        // splits into a package name and a version is a named entry, even when
+        // its scope reads like a host (`@codeload.github.com/widget@1.2.3`). Any
+        // other key is a location, read whole: `file:../vendor@1.2.3` is a
+        // directory, not 1.2.3 (`file:../vendor` is no package name).
+        const named = rawVersion !== "" && isExistingPackageName(name);
         const keyIsLocation =
-          /^(?:file:|link:|https?:|git\+|git:\/\/)/i.test(rawKey) ||
-          isGitHubResolution(withoutPeers(rawKey));
+          !named &&
+          (/^(?:file:|link:|https?:|git\+|git:\/\/)/i.test(rawKey) ||
+            isGitHubResolution(withoutPeers(rawKey)));
         const ownVersion = keyIsLocation ? "" : withoutPeers(rawVersion);
         // Schemes are case-insensitive (`HTTPS://` is `https://`).
         const resolution = (ownVersion || withoutPeers(rawKey)).toLowerCase();
