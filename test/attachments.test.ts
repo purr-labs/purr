@@ -20,14 +20,17 @@ import {
 } from "../src/attachments.ts";
 import {
   asAttachmentFileBody,
+  currentLeaseAuthorizer,
   isAllowedAssetRedirect,
   OFFLINE_MESSAGE,
   setAssetProxyTimeoutForTests,
   startServer,
+  walkAssetRedirects,
 } from "../src/server.ts";
 import { isKnownAttachmentRepo } from "../src/sessions.ts";
 import { assetProxyEntry } from "@purr/github-refs";
-import { createAccount } from "../src/account/account.ts";
+import { AccountChangedError, createAccount, type Lease } from "../src/account/account.ts";
+import { hostProfile } from "../src/account/hostProfile.ts";
 import * as store from "../src/state.ts";
 import {
   createConnectivity,
@@ -680,6 +683,41 @@ void test("asset proxy entry and redirect validation", () => {
   ]) {
     assert.equal(isAllowedAssetRedirect(new URL(url)), false, url);
   }
+});
+
+// AGENTS.md section 6: a stale lease never dispatches, not even without its token.
+void test("the asset proxy dispatches nothing once its lease is no longer current", async (t) => {
+  let current = false;
+  const lease: Lease = {
+    kind: "current",
+    generation: 1,
+    profile: hostProfile("github.com"),
+    principal: null,
+    writable: false,
+    accountKey: "github.com",
+    authorize: () => "token_octocat",
+  };
+  const authorize = currentLeaseAuthorizer({ isCurrent: () => current }, lease);
+  const calls: { url: string; authorization: string | null }[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+      authorization: new Headers(init?.headers).get("authorization"),
+    });
+    return new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
+  });
+  const start = new URL("https://github.com/user-attachments/assets/x");
+
+  await assert.rejects(
+    walkAssetRedirects(start, authorize, new AbortController().signal),
+    AccountChangedError,
+  );
+  assert.deepEqual(calls, []);
+
+  current = true;
+  const response = await walkAssetRedirects(start, authorize, new AbortController().signal);
+  assert.ok(response instanceof Response);
+  assert.deepEqual(calls, [{ url: start.toString(), authorization: "Bearer token_octocat" }]);
 });
 
 void test("the asset-proxy route redirects and response policy", async (t) => {

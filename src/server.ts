@@ -647,8 +647,21 @@ type AuthorizeUrl = (url: string) => string | null;
 
 const NO_TOKEN: AuthorizeUrl = () => null;
 
+/**
+ * A lease's `authorize` for the asset proxy, checked for currency at each
+ * call: once the account has moved on, nothing is dispatched (AGENTS.md
+ * section 6), not even anonymously; the request fails with
+ * `AccountChangedError`.
+ */
+export const currentLeaseAuthorizer =
+  (account: Pick<Account, "isCurrent">, lease: Lease): AuthorizeUrl =>
+  (target) => {
+    if (!account.isCurrent(lease)) throw new AccountChangedError();
+    return lease.authorize(target);
+  };
+
 /** Follows redirects by hand, re-checking each hop; the token goes only on the first. Returns the final response, or why the walk stopped. */
-const walkAssetRedirects = async (
+export const walkAssetRedirects = async (
   start: URL,
   authorize: AuthorizeUrl,
   signal: AbortSignal,
@@ -10562,7 +10575,7 @@ export const startServer = async ({
         if (entry.sendToken) {
           try {
             const lease = await proxyAccount.lease();
-            authorize = (target) => lease.authorize(target);
+            authorize = currentLeaseAuthorizer(proxyAccount, lease);
           } catch (error) {
             if (!(error instanceof SignedOutError)) throw error;
           }
