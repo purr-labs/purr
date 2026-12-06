@@ -73,7 +73,11 @@ export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): C
   checks: computeChecksRollup(pr.statusCheckRollup ?? []),
   review: deriveReviewState({
     reviewRequests: pr.reviewRequests ?? [],
-    latestReviews: pr.latestReviews ?? [],
+    // A pending review is the viewer's unpublished batch: no reviewer state where the provider
+    // has no pending reviews.
+    latestReviews: (pr.latestReviews ?? []).filter(
+      (review) => capabilities.batchedReview || review.state !== "PENDING",
+    ),
     headOid: pr.headRefOid,
     reviewDecision: pr.reviewDecision,
   }),

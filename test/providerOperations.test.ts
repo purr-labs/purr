@@ -16,7 +16,14 @@ import type {
   ReviewThreadPayload,
 } from "@purr/api-types";
 import { NO_CAPABILITIES, PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
-import { githubChangeOperations } from "../src/providers/github/operations.ts";
+import {
+  githubChangeOperations,
+  githubRestoredChange,
+  githubSessionChange,
+} from "../src/providers/github/operations.ts";
+import { normalizePullRequest } from "../src/github.ts";
+import { mapGhPullRequest } from "../src/prQueries.ts";
+import { rawPr } from "./helpers/rawPrFixture.ts";
 import type { Change, ChangeOperations } from "../src/providers/operations.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { type FakeGitHubChange, serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
@@ -478,4 +485,44 @@ void test("the server builds a change's operations only through the one seam", (
     .filter((path) => /\bgithubChangeOperations\(/.test(readFileSync(join(root, path), "utf8")))
     .map((path) => path.split(sep).join("/"));
   assert.deepEqual(builders, ["providers/changeOperations.ts"]);
+});
+
+void test("a pending review is no reviewer's state where the provider has no pending reviews", () => {
+  const pr = normalizePullRequest(
+    mapGhPullRequest(
+      rawPr({
+        latestReviews: [
+          {
+            author: { login: "viewer" },
+            state: "PENDING",
+            commit: { oid: "a".repeat(40) },
+            submittedAt: null,
+          },
+          {
+            author: { login: "bob" },
+            state: "APPROVED",
+            commit: { oid: "a".repeat(40) },
+            submittedAt: null,
+          },
+        ],
+      }),
+    ),
+  );
+  const batched = { ...NO_CAPABILITIES, batchedReview: true };
+  const states = (change: Change) =>
+    new Map(change.review.reviewers.map((reviewer) => [reviewer.login, reviewer.state]));
+  // Built from a live answer, and restored from a saved one.
+  for (const mapped of [
+    (caps: typeof NO_CAPABILITIES) => githubSessionChange(pr, caps).pr,
+    (caps: typeof NO_CAPABILITIES) => githubRestoredChange({ provider: "github", pr }, caps).pr,
+  ]) {
+    assert.deepEqual(states(mapped(NO_CAPABILITIES)), new Map([["bob", "APPROVED"]]));
+    assert.deepEqual(
+      states(mapped(batched)),
+      new Map([
+        ["bob", "APPROVED"],
+        ["viewer", "PENDING"],
+      ]),
+    );
+  }
 });
