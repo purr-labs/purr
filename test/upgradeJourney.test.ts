@@ -62,6 +62,7 @@ import {
   GHE_OCTOCAT,
   GHE_PR,
   GHE_PR_KEY,
+  OWNERLESS_REVIEW_BODY,
   PR1,
   PR1_KEY,
   PR2,
@@ -937,4 +938,75 @@ void test("an install with two identities and two instances upgrades (F1)", asyn
   // Shutdown is part of the offline phase too.
   await cli.stop();
   assertStayedOffline(j);
+});
+
+void test("an install from G2a's tip, reached by locators and identity keys, upgrades (F2)", async (t) => {
+  const j = setUp(t, "F2", true);
+  const recordedCache = json(join(j.cache, "sessions", "octo__smoke__1.json"));
+
+  // 1. Launch the desktop app on this build, with GitHub refusing PR reads.
+  let server = await launch(j);
+  t.after(() => server.stop());
+  let auth = await authWhen(server, (a) => a.state === "signed-in");
+  assert.deepEqual(
+    auth.identities?.map((i) => [i.login, i.source]),
+    [
+      ["octocat", "gh"],
+      ["hubot", "token"],
+    ],
+    "both identities are back, hubot's from the file keychain",
+  );
+
+  const ui = await call<UiState>(server, "GET", "/api/ui-state");
+  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2)]);
+  assert.equal(ui.session.activeTab, P2);
+  assert.deepEqual(ui.session.tabActing, { [P1]: keyOf(OCTOCAT.id), [P2]: keyOf(HUBOT.id) });
+  assert.deepEqual(ui.global.browseIdentities, [keyOf(OCTOCAT.id)]);
+  assert.equal(ui.global.theme, "dark");
+  // The review body saved with no identity is kept as it was; hubot's moves to its key.
+  assert.deepEqual(ui.prs[P2]?.drafts, {
+    "review-body|": OWNERLESS_REVIEW_BODY,
+    [`review-body|${keyOf(HUBOT.id)}`]: UNSAVED_REVIEW_BODY,
+    [REPLY_DRAFT_KEY]: REPLY_DRAFT,
+  });
+  assert.deepEqual(ui.prs[P2]?.draftMeta, {
+    [REPLY_DRAFT_KEY]: { owner: keyOf(HUBOT.id) },
+    "review-body|": { owner: null },
+  });
+
+  const session = await assertOpensFromCache(server, j, recordedCache.snapshotId, {
+    login: "octocat",
+    lastReview: false,
+  });
+  await assertMarkKept(server, j);
+
+  // GitHub answers again. PR 2, switched by its locator, is still hubot's.
+  await reachable(server, j);
+  const acting2 = await actingNow(server, PR2, { "X-Purr-Identity": keyOf(HUBOT.id) });
+  assert.equal(acting2.identityKey, keyOf(HUBOT.id), "PR 2 is still hubot's");
+  const acting1 = await actingNow(server, PR1);
+  assert.equal(acting1.identityKey, keyOf(OCTOCAT.id));
+  checkMigrated("F2", {
+    uiState: ui,
+    identities: auth.identities,
+    acting: { [P1]: actingView(acting1), [P2]: actingView(acting2) },
+    session: { [P1]: tokenized(j, session) },
+  });
+
+  // Restart: a new process on the same directories, GitHub refusing PR reads again.
+  await server.stop();
+  server = await launch(j);
+  auth = await authWhen(server, (a) => a.state === "signed-in");
+  assert.deepEqual(
+    auth.identities?.map((i) => i.login),
+    ["octocat", "hubot"],
+  );
+  const after = await call<UiState>(server, "GET", "/api/ui-state");
+  assert.deepEqual(after.session, ui.session);
+  assert.deepEqual(after.prs[P2], ui.prs[P2]);
+  assert.deepEqual(after.global, ui.global);
+  await assertOpensFromCache(server, j, recordedCache.snapshotId, null);
+  await assertMarkKept(server, j);
+  assertStayedOffline(j);
+  await server.stop();
 });

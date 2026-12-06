@@ -1,0 +1,30 @@
+{
+  "version": 3,
+  "cachedAt": "2026-12-06T07:12:43.466Z",
+  "principal": {
+    "host": "github.com",
+    "userId": "U_octocat"
+  },
+  "head": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+  "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+  "viewerLogin": "octocat",
+  "you": ["hubot", "octocat"],
+  "review": {
+    "pending": {
+      "id": "PRR_pending_octocat",
+      "body": "octocat's pending summary on PR 1"
+    },
+    "facts": {},
+    "threadComments": [],
+    "threads": [],
+    "conversation": [],
+    "meta": {
+      "stamp": {
+        "epoch": 208829089007553,
+        "revision": 1
+      }
+    },
+    "keys": ["pending", "threads", "conversation", "timeline", "stamp"]
+  },
+  "reviewId": "0d1d49ef-5d9f-4e55-a69b-cd1a3fb83fa9"
+}

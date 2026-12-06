@@ -10,6 +10,7 @@ import type { PrRefPayload } from "@purr/api-types";
 
 import f0 from "../../test/fixtures/installs/F0/migrated.json";
 import f1 from "../../test/fixtures/installs/F1/migrated.json";
+import f2 from "../../test/fixtures/installs/F2/migrated.json";
 
 /** The server's own locator for a smoke PR, as the recorded answers carry it. */
 const key = (number: number): string => `github:github.com:octo/smoke#${number}`;
@@ -156,5 +157,28 @@ describe("a window relaunched on an upgraded install", () => {
     expect(session.snapshotId).toBe(restored.snapshotId);
     expect(session.head).toBe(restored.head);
     expect(session.viewerLogin).toBe("octocat");
+  });
+  it("restores F2's strip on PR 2, with the review body saved with no identity beside hubot's", async () => {
+    const { store, uiState, acting, queryClient } = await boot(f2);
+    const state = store.useUi.getState();
+    expect(state.tabs).toEqual([pr(1), pr(2)]);
+    expect(state.pr).toEqual(pr(2));
+    expect(state.path).toBe("README.md");
+    expect(state.tabActing).toEqual({
+      [key(1)]: identityKey("U_octocat"),
+      [key(2)]: identityKey("U_hubot"),
+    });
+    expect(uiState.readGlobal().browseIdentities).toEqual([identityKey("U_octocat")]);
+    expect(state.drafts).toEqual({
+      "review-body|": "Saved before anyone signed in.",
+      [`review-body|${identityKey("U_hubot")}`]: "Looks fine, but say why in the README too.",
+      "reply|PRRT_readme": "Agreed, I will say why.",
+    });
+    // Metadata naming no owner carries nothing for the client.
+    expect(state.draftMeta).toEqual({ "reply|PRRT_readme": { owner: identityKey("U_hubot") } });
+
+    const answer = await queryClient.fetchQuery(acting.actingQuery(pr(2)));
+    expect(answer.identityKey).toBe(identityKey("U_hubot"));
+    expect(sent.find((r) => r.path === actingPathOf(2))?.identity).toBe(identityKey("U_hubot"));
   });
 });
