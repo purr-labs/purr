@@ -375,6 +375,11 @@ export type JumpDestination =
         | { kind: "line"; side: Side; line: number }
         | { kind: "thread"; id: string }
         | { kind: "file-start" };
+      /**
+       * The review thread this jump shows, when it is one: only the PR review
+       * shows threads, so a jump from a commit tab returns there first.
+       */
+      thread?: string;
       /** Transiently widen rendered context to FULL_CONTEXT so unchanged lines exist. */
       widenContext?: boolean;
       /** `"keep"` (default) keeps Folder View when under `dir`; `"single-file"` exits Folder View. */
@@ -426,12 +431,12 @@ export const jump = (
       endNav(tx, "failed");
       return;
     }
-    // A commit tab doesn't place threads: a thread lands in the PR review,
-    // whose diff draws its card.
+    // A commit tab doesn't show review threads: a thread jump lands in the PR
+    // review, whose diff draws its card.
     if (
       useUi.getState().activeCommit !== null &&
       dest.kind === "diff" &&
-      dest.target.kind === "thread"
+      dest.thread !== undefined
     ) {
       navMutate(returnToPrReview);
     }

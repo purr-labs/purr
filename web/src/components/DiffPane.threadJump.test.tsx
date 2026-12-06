@@ -121,6 +121,33 @@ const recordReveals = (): { scroll: string; target?: string }[] => {
 };
 const stops: (() => void)[] = [];
 
+/** The row key of every element the pane scrolls into view from now on. */
+const recordScrolls = (): string[] => {
+  const keys: string[] = [];
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+    keys.push(
+      this.getAttribute("data-right-key") ??
+        this.getAttribute("data-left-key") ??
+        this.getAttribute("data-line-key") ??
+        this.tagName,
+    );
+  });
+  return keys;
+};
+
+/** The row key of the code row a thread's card is drawn under. */
+const cardRow = (threadId: string): string | null => {
+  let row: Element | null =
+    document.querySelector(`[data-thread-id="${threadId}"]`)?.closest("tr") ?? null;
+  while (row) {
+    const keyed = row.querySelector("[data-right-key], [data-left-key]") ?? row;
+    const key = keyed.getAttribute("data-right-key") ?? keyed.getAttribute("data-left-key");
+    if (key) return key;
+    row = row.previousElementSibling;
+  }
+  return null;
+};
+
 const atReviewed = (line: number): ReviewThreadPayload =>
   makeThread({
     id: "T_reviewed",
@@ -167,11 +194,13 @@ describe("Jump to diff lands on the thread's placed row", () => {
     const thread = atReviewed(1);
     renderPane([thread]);
     const reveals = recordReveals();
+    const scrolls = recordScrolls();
     jumpToThread(thread);
     await waitFor(() => expect(useUi.getState().flashLine).toBe("RIGHT:3"));
     expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "line", target: "RIGHT:3" }]);
-    // The card is drawn on that same row.
-    expect(document.querySelector('[data-thread-id="T_reviewed"]')).not.toBeNull();
+    // The pane scrolls to that row, and the card is drawn under it.
+    await waitFor(() => expect(scrolls).toContain("RIGHT:3"));
+    expect(cardRow("T_reviewed")).toBe("RIGHT:3");
   });
 
   it("lands on the card's row when the diff on screen predates the session's head", async () => {
@@ -196,8 +225,11 @@ describe("Jump to diff lands on the thread's placed row", () => {
       originalLine: 1,
     });
     renderPane([thread], "new-head");
+    const scrolls = recordScrolls();
     jumpToThread(thread);
     await waitFor(() => expect(useUi.getState().flashLine).toBe("RIGHT:3"));
+    await waitFor(() => expect(scrolls).toContain("RIGHT:3"));
+    expect(cardRow("T_new")).toBe("RIGHT:3");
   });
 
   it("lands an outdated thread on its original line in the view since its commit", async () => {
@@ -285,6 +317,54 @@ describe("Jump to diff lands on the thread's placed row", () => {
     expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "line", target: "LEFT:3" }]);
   });
 
+  it("waits for the since view's range before landing on a row it can still move", async () => {
+    // A live thread numbered at a commit only the since view's range names
+    // (its `sinceRevs`). Before that view lands, placement numbers it at head
+    // (RIGHT:3); the view then supplies its revision, which maps it to RIGHT:4.
+    const since = "since:9a9a9a9a00000000000000000000000000000000";
+    const posted = "7b7b7b7b00000000000000000000000000000000";
+    for (const context of [3, FULL_CONTEXT]) {
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", since, PATH, context, true), DIFF);
+    }
+    queryClient.setQueryData(
+      lineMapKey(
+        fixtureRef,
+        "unbound",
+        { rev: posted, path: PATH },
+        { rev: "head-sha", path: PATH },
+      ),
+      { status: "mapped", hunks: [{ fromStart: 0, fromCount: 0, toStart: 1, toCount: 1 }] },
+    );
+    const thread = makeThread({
+      id: "T_posted",
+      path: PATH,
+      side: "RIGHT",
+      commit: posted,
+      line: 3,
+      originalLine: 3,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    renderPane([thread]);
+    const reveals = recordReveals();
+    jumpToThread(thread, { scope: since });
+    await waitFor(() => expect(useUi.getState().scope).toBe(since));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(reveals).toEqual([{ scroll: "thread" }]);
+    act(() => {
+      queryClient.setQueryData(
+        rangeViewKey(fixtureRef, "unbound", since, "hidden"),
+        makeRangeView({ to: "head-sha", left: "base-sha", sinceRevs: [posted] }),
+      );
+    });
+    await waitFor(() => expect(useUi.getState().flashLine).toBe("RIGHT:4"));
+    expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "line", target: "RIGHT:4" }]);
+  });
+
   it("lands once a refetch of the diff ends, even when it returns the same rows", async () => {
     const thread = makeThread({
       id: "T_head",
@@ -304,7 +384,8 @@ describe("Jump to diff lands on the thread's placed row", () => {
       staleTime: 0,
       queryFn: () =>
         new Promise((resolve) => {
-          answer = () => resolve(structuredClone(DIFF));
+          // The same rows: structural sharing keeps the cached data, and placements.
+          answer = () => resolve(DIFF);
         }),
     });
     const reveals = recordReveals();

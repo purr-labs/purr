@@ -820,6 +820,8 @@ export interface ThreadPlacements {
   unplaced: ReviewThreadPayload[];
   /** Why each thread in `unplaced` has no row, by thread id. */
   reasons: Map<string, UnplacedReason>;
+  /** Set while the view can still change these placements (see `provisional`). */
+  provisional?: true;
   /**
    * Threads the rule DID place whose row the rendered diff does not have —
    * the context setting (or `-w`) left the line out. Not unplaced: the pane
@@ -939,20 +941,20 @@ export const settleHidden = (
 };
 
 /**
- * The same placements with every "no row" verdict held back as still
- * locating: for a view whose own payload can change the answer and has not
- * arrived yet (a fetched scope's range view, which can add revisions a thread
- * is numbered at — `composeSession`'s `sinceRevs`).
+ * The same placements, marked provisional: for a view whose own payload can
+ * still change them and has not arrived yet (a fetched scope's range view,
+ * which can add revisions a thread is numbered at — `composeSession`'s
+ * `sinceRevs`). Placed threads keep their rows for display; no thread is yet
+ * known to have none (each reads as still locating); and nothing may act on
+ * a row as final (a jump's landing waits).
  */
-export const deferVerdicts = (placements: ThreadPlacements): ThreadPlacements =>
-  placements.unplaced.length === 0
-    ? placements
-    : {
-        ...placements,
-        unplaced: [],
-        reasons: new Map(),
-        pending: [...placements.pending, ...placements.unplaced.map((thread) => thread.id)],
-      };
+export const provisional = (placements: ThreadPlacements): ThreadPlacements => ({
+  ...placements,
+  unplaced: [],
+  reasons: new Map(),
+  pending: [...placements.pending, ...placements.unplaced.map((thread) => thread.id)],
+  provisional: true,
+});
 
 /* -------------------------------------------------------- context expansion
  *

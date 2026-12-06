@@ -4,7 +4,8 @@
 // a single owner.
 
 import { useEffect, useRef } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useShallow } from "zustand/react/shallow";
 
 import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { diffKey } from "../queries.ts";
@@ -12,6 +13,28 @@ import { effectiveContext, toast, useUi } from "../store.ts";
 import { queryLineElement } from "./panels.ts";
 import type { PlaceKeeper } from "./placeKeeper.ts";
 import { whenPresent } from "./whenPresent.ts";
+
+/** `path`'s diff query key for the current scope and context (null outside a PR). */
+const currentDiffKey = (
+  st: ReturnType<typeof useUi.getState>,
+  snapshotId: string,
+  path: string,
+): readonly unknown[] | null =>
+  st.pr === null
+    ? null
+    : diffKey(st.pr, snapshotId, st.scope, path, effectiveContext(st), st.hideWhitespace);
+
+const NO_DIFF_KEY: readonly unknown[] = ["no-diff"];
+
+/**
+ * Whether the diff `isDiffReady` checks is fetching, as a subscription: what
+ * waits on `isDiffReady` re-renders when a fetch ends, even one that returned
+ * the same data.
+ */
+export const useDiffFetching = (snapshotId: string, path: string): boolean => {
+  const key = useUi(useShallow((st) => currentDiffKey(st, snapshotId, path)));
+  return useIsFetching({ queryKey: key ?? NO_DIFF_KEY, exact: true }) > 0;
+};
 
 /**
  * Whether `path`'s diff for the CURRENT scope and context is in hand and not
@@ -23,9 +46,8 @@ export const isDiffReady = (
   snapshotId: string,
   path: string,
 ): boolean => {
-  const st = useUi.getState();
-  if (st.pr === null) return true;
-  const key = diffKey(st.pr, snapshotId, st.scope, path, effectiveContext(st), st.hideWhitespace);
+  const key = currentDiffKey(useUi.getState(), snapshotId, path);
+  if (key === null) return true;
   const qState = queryClient.getQueryState(key);
   return (
     queryClient.getQueryData(key) !== undefined &&

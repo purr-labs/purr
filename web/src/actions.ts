@@ -5635,6 +5635,7 @@ const resolveThreadJump = (
     scope,
     path: session && scope !== "head" ? pathAtScope(session, scope, thread.path) : thread.path,
     target: isFile ? { kind: "file-start" } : { kind: "thread", id: thread.id },
+    thread: thread.id,
     widenContext: true,
     folderMode: "single-file",
     split: options.split,

@@ -803,11 +803,27 @@ describe("Back / Forward", () => {
     const ref = useUi.getState().pr;
     openCommitSession(ref!.owner, ref!.repo, "c1oid", "a.ts");
     expect(useUi.getState().activeCommit?.oid).toBe("c1oid");
-    void jump(() => ({ kind: "diff", path: "a.ts", target: { kind: "thread", id: "T1" } }));
+    void jump(() => ({
+      kind: "diff",
+      path: "a.ts",
+      target: { kind: "thread", id: "T1" },
+      thread: "T1",
+    }));
     const state = useUi.getState();
     expect(state.activeCommit).toBeNull();
     expect(state.pr).toEqual(ref);
     expect(state.revealRequest).toMatchObject({ scroll: "thread", thread: "T1", path: "a.ts" });
+  });
+
+  it("a FILE thread's jump from a commit tab opens its file in the PR review", () => {
+    seed([fileView("a.ts", 1)], "a.ts");
+    const ref = useUi.getState().pr;
+    openCommitSession(ref!.owner, ref!.repo, "c1oid", "a.ts");
+    void jump(() => ({ kind: "diff", path: "a.ts", target: { kind: "file-start" }, thread: "F1" }));
+    const state = useUi.getState();
+    expect(state.activeCommit).toBeNull();
+    expect(state.pr).toEqual(ref);
+    expect(state.revealRequest).toMatchObject({ scroll: "file-start", path: "a.ts" });
   });
 
   it("returns via goBack from Folder View file detours and standalone Commit Viewer after pinning a draft place", async () => {

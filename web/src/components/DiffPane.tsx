@@ -832,7 +832,7 @@ import { blamePopoverClass, BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { LANDING_DEADLINE_MS } from "../navTransaction.ts";
-import { isDiffReady, usePaneReveal } from "../lib/usePaneReveal.ts";
+import { isDiffReady, useDiffFetching, usePaneReveal } from "../lib/usePaneReveal.ts";
 import { whenPresent } from "../lib/whenPresent.ts";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -976,7 +976,7 @@ import {
   placedRangeStart,
   placeThreads,
   presentRows,
-  deferVerdicts,
+  provisional,
   settleHidden,
   spliceContext,
   threadsAt,
@@ -3464,7 +3464,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
     [binary, expand, hunks, rightBlob, lineRequests, linesFor, filled],
   );
   // A fetched scope's range view can add revisions a thread is numbered at:
-  // until it lands, no thread is known to have no row here.
+  // until it lands, these placements are provisional.
   const viewLoaded = !isFetchedScope(scope) || rangeViewOf(session, scope) !== undefined;
   const placements = useMemo(() => {
     const settled =
@@ -3473,7 +3473,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
         : // Second pass against the expanded rows, then each still-hidden
           // thread's verdict from `expansionFate`.
           settleHidden(placeThreads(threads, session, sides, lookup, shownPresent), expansionFate);
-    return viewLoaded ? settled : deferVerdicts(settled);
+    return viewLoaded ? settled : provisional(settled);
   }, [first, threads, session, sides, lookup, shownPresent, expansionFate, viewLoaded]);
   const draftPlacements = useMemo(() => {
     if (firstDrafts.hidden.length === 0) return firstDrafts;
@@ -3830,13 +3830,13 @@ const useThreadLandingRequest = (path: string, enabled: boolean): RevealRequest 
 
 /**
  * Carries out a thread landing for this file: once its diff for the current
- * view is in hand and `placements` has a verdict on the thread, lands on the
+ * view is in hand and `placements` has a final verdict on the thread, lands on the
  * row its card is drawn on, or at the file's start when it has none. A thread
  * still being placed (its line map, context rows) is waited for; the
  * request's deadline is the backstop.
  *
- * Mounted only while a landing is in flight: the sections it isn't aimed at
- * carry no effect for it.
+ * Mounted only while a landing is in flight, so its query-cache subscription
+ * (`useDiffFetching`) costs the sections it isn't aimed at nothing.
  */
 const ThreadLanding = ({
   request,
@@ -3848,16 +3848,18 @@ const ThreadLanding = ({
   path: string;
 }): null => {
   const queryClient = useQueryClient();
-  const session = useConsumerSession();
-  const snapshotId = session?.snapshotId ?? "unbound";
+  const snapshotId = useConsumerSession()?.snapshotId ?? "unbound";
+  // Re-runs when a refetch of the view's diff ends: a refetch returning the
+  // same rows keeps `placements` (structural sharing), so nothing else would.
+  const diffFetching = useDiffFetching(snapshotId, path);
   useEffect(() => {
     const id = request.thread;
-    if (id === undefined) return;
+    if (id === undefined || placements.provisional || diffFetching) return;
     if (!isDiffReady(queryClient, snapshotId, path)) return;
     const placed = placements.byId.get(id);
     if (placed) resolveThreadReveal(request, { side: placed.side, line: placed.line });
     else if (placements.reasons.has(id)) resolveThreadReveal(request, null);
-  }, [request, placements, queryClient, snapshotId, path]);
+  }, [request, placements, queryClient, snapshotId, path, diffFetching]);
   return null;
 };
 
