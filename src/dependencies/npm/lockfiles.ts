@@ -524,7 +524,12 @@ export const pnpmLockReader: LockfileReader = {
         // of the change summary, which lists registry entries only.
         const paren = rawKey.indexOf("(");
         const ownKey = paren === -1 ? rawKey : rawKey.slice(0, paren);
-        const ownVersion = splitPackageNameAndVersion(ownKey).rawVersion;
+        // A key that is itself a location (pnpm v6 writes `file:`, `link:`, URL and
+        // host-first git keys with no name in front) is read whole:
+        // `file:../vendor@1.2.3` is a directory, not version 1.2.3 of a package.
+        const keyIsLocation =
+          /^(?:file:|link:|https?:|git\+|git:\/\/)/.test(ownKey) || isGitHubResolution(ownKey);
+        const ownVersion = keyIsLocation ? "" : splitPackageNameAndVersion(ownKey).rawVersion;
         const resolution = ownVersion || ownKey;
 
         // A valid semver is a registry version, however it reads: `1.2.3-git+build`.
@@ -957,6 +962,9 @@ export const bunLockReader: LockfileReader = {
         source = "git";
       } else if (target.startsWith("http://") || target.startsWith("https://")) {
         source = "url";
+      } else if (!registryShaped) {
+        // No registry slot: a local path or tarball, whatever its text looks like.
+        source = "file";
       }
 
       let name: string;

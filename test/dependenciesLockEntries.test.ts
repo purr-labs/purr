@@ -315,6 +315,46 @@ void test("a bun tarball entry named like a semver is not a registry entry", () 
   assert.notEqual(entry.source, "registry");
 });
 
+// A key that is a location (pnpm v6 `file:…`) or a bun tuple without a registry
+// slot is never a registry package, even when it ends in `@<semver>` or a
+// version-like path: read as one, it would be listed and looked up publicly.
+void test("a location key or a bun tuple without a registry slot is never a registry entry", () => {
+  const pnpm = fixture("github-pnpm8/pnpm-lock.yaml").replace(
+    "  /ms@2.1.3:\n",
+    "  file:../vendor@1.2.3:\n    resolution: {directory: ../vendor, type: directory}\n    dev: false\n\n  /ms@2.1.3:\n",
+  );
+  const vendor = pnpmLockReader.entries(pnpm)?.find((e) => e.name.includes("vendor"));
+  assert.equal(vendor?.source, "file");
+
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "local": ["local@vendor.github.com/1.2.3", {}],\n\n    "ms": [',
+  );
+  const local = bunLockReader.entries(bun)?.find((e) => e.name === "local");
+  assert.ok(local);
+  assert.notEqual(local.source, "registry");
+});
+
+// GitHub is matched by host: a URL elsewhere that mentions github.com in its
+// path is a plain URL dependency.
+void test("a non-GitHub URL with github.com in its path is a url entry", () => {
+  const url = "https://example.com/github.com/foo";
+  const pnpm = fixture("github-pnpm/pnpm-lock.yaml").replace(
+    "  ms@2.1.3:\n",
+    `  foo@${url}:\n    resolution: {tarball: ${url}}\n    version: 1.0.0\n\n  ms@2.1.3:\n`,
+  );
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    `    "foo": ["foo@${url}", {}, "sha512-x"],\n\n    "ms": [`,
+  );
+  for (const [label, entries] of [
+    ["pnpm", pnpmLockReader.entries(pnpm)],
+    ["bun", bunLockReader.entries(bun)],
+  ] as const) {
+    assert.equal(entries?.find((e) => e.name === "foo")?.source, "url", label);
+  }
+});
+
 // A pnpm v6 key's peer suffix names OTHER packages: `foo@1.0.0(bar@file:…)` is
 // still foo from the registry, whatever bar resolves to.
 void test("a pnpm v6 peer suffix does not change the entry's own source", () => {

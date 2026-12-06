@@ -803,6 +803,25 @@ void test("lockfile findings: a registry package whose name mentions github.com 
   );
 });
 
+// `file:../vendor@1.2.3` is a local directory: no finding, so no public lookup.
+void test("lockfile findings: a pnpm v6 file: key ending in a version is not listed", async (t) => {
+  const root = initRepo(t, "purr-lock-filekey-");
+  const left = fixture("github-pnpm8/pnpm-lock.yaml");
+  const right = left.replace(
+    "  /ms@2.1.3:\n",
+    "  file:../vendor@1.2.3:\n    resolution: {directory: ../vendor, type: directory}\n    dev: false\n\n  /ms@2.1.3:\n",
+  );
+
+  const base = commitFile(root, "pnpm-lock.yaml", left, "left");
+  const head = commitFile(root, "pnpm-lock.yaml", right, "right");
+  const payload = await run(root, base.oid, head.oid);
+
+  assert.deepEqual(
+    payload.items.filter((i) => i.origin === "lockfile").map((i) => i.name),
+    [],
+  );
+});
+
 void test("lockfile findings 2: npm changed package on versionLine", async (t) => {
   const root = initRepo(t, "purr-lock-npm-bump-");
   const left = fixture("npm/package-lock.json");

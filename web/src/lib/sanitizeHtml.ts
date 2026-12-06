@@ -281,6 +281,20 @@ if (typeof purify.addHook === "function") {
     },
   );
 
+  // Comment hook: no comment survives sanitizing (`#comment` isn't allowed), so
+  // an element's comments go before DOMPurify judges the element. Its
+  // mutation-XSS probe removes an element with no child elements whose text and
+  // markup both look like tags, and a comment's `<!` alone satisfies the markup
+  // side: text such as `&lt;script>` (GFM's tagfilter) or `&lt;b&gt;` beside a
+  // comment would erase the element and all its text. Without the comment the
+  // probe judges the element exactly as it judges one written without it.
+  purify.addHook("beforeSanitizeElements", (currentNode: Node) => {
+    if (currentNode.nodeType !== Node.ELEMENT_NODE) return;
+    for (const child of Array.from(currentNode.childNodes)) {
+      if (child.nodeType === Node.COMMENT_NODE) currentNode.removeChild(child);
+    }
+  });
+
   // Element hook: restricts <input> elements strictly to task-list checkboxes.
   purify.addHook(
     "uponSanitizeElement",

@@ -199,22 +199,22 @@ const EMAIL_AUTOLINK = String.raw`(?<emailPrefix>^|[^\w.+-])(?<email>[A-Za-z0-9.
 const hasValidGfmEmailTail = (email: string): boolean => !/[-_]$/.test(email);
 
 /**
- * Raw HTML with its comments cut out, each closed where HTML's tokenizer closes
- * it: `<!-->` and `<!--->` at once, any other at the first `-->` or `--!>`.
- * `rest` is everything from an opener that never closes ("" when all close):
- * possibly a comment to the end, possibly a `<!--` inside a quoted attribute,
- * which this scan can't tell apart. One forward pass: the
- * next `-->` and `--!>` are each found once and reused until passed, where a
- * lazy `<!--[\s\S]*?-->` would rescan the rest from every unclosed opener.
+ * Whether raw HTML is nothing but comments and whitespace, each comment closed
+ * where HTML's tokenizer closes it: `<!-->` and `<!--->` at once, any other at
+ * the first `-->` or `--!>`. Exact, not a guess: only whitespace or a closed
+ * comment comes before each `<!--` it reads, so none can sit inside a tag's
+ * attribute. One forward pass: the next `-->` and `--!>` are each found once
+ * and reused until passed.
  */
-const cutHtmlComments = (html: string): { text: string; rest: string } => {
-  let text = "";
+const isOnlyHtmlComments = (html: string): boolean => {
   let pos = 0;
   let close = html.indexOf("-->");
   let bang = html.indexOf("--!>");
-  for (let open = html.indexOf("<!--"); open !== -1; open = html.indexOf("<!--", pos)) {
-    text += html.slice(pos, open);
-    const body = open + 4;
+  for (;;) {
+    while (pos < html.length && " \t\n\r\f".includes(html[pos]!)) pos++;
+    if (pos === html.length) return true;
+    if (!html.startsWith("<!--", pos)) return false;
+    const body = pos + 4;
     if (html.startsWith(">", body)) {
       pos = body + 1;
       continue;
@@ -225,30 +225,32 @@ const cutHtmlComments = (html: string): { text: string; rest: string } => {
     }
     if (close !== -1 && close < body) close = html.indexOf("-->", body);
     if (bang !== -1 && bang < body) bang = html.indexOf("--!>", body);
-    if (close === -1 && bang === -1) return { text, rest: html.slice(open) };
+    if (close === -1 && bang === -1) return false;
     pos = close !== -1 && (bang === -1 || close < bang) ? close + 3 : bang + 4;
   }
-  return { text: text + html.slice(pos), rest: "" };
 };
 
 /**
- * Settles one raw HTML token (`html_block` or `html_inline`). A script outside
- * comments demotes it to escaped text, minus the comments (what GitHub shows).
- * An opener that never closes is kept in that text, since it may not be a
- * comment at all and a guess must not take visible text with it. A token that
- * is nothing but closed comments is dropped. Anything else stays
- * byte for byte: cutting a comment out of the middle splices its neighbours, so
- * `<!-<!---->-` would become a `<!--` the author never wrote, commenting out
- * the rest of the body. The browser's parser and `sanitizeHtml` drop the
- * comments left in.
+ * GFM's tagfilter (spec §6.11): the leading `<` of these tags, opening or
+ * closing, in any case, becomes `&lt;`, so they show as text, as on GitHub.
+ */
+const GFM_TAGFILTER =
+  /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)(?:[\s/>]|$))/gi;
+
+/**
+ * Settles one raw HTML token (`html_block` or `html_inline`). A token that is
+ * nothing but comments is dropped. Otherwise only GFM's tagfilter touches it:
+ * every other byte reaches the browser's parser as written, which settles
+ * comments and attributes itself, so a `<!--` inside an attribute hides nothing
+ * and `<strong>` beside a `<script>` still renders. The token keeps its type,
+ * so every renderer of raw HTML blocks (the `.md` diff too) still sees it.
+ * `sanitizeHtml` runs last and stays the security boundary.
  */
 const settleRawHtml = (token: Token): void => {
-  const { text, rest } = cutHtmlComments(token.content);
-  if (/<\/?script\b/i.test(text)) {
-    token.content = text + rest;
-    token.type = "text";
-  } else if (rest === "" && text.trim() === "") {
-    token.content = text;
+  if (isOnlyHtmlComments(token.content)) {
+    token.content = token.type === "html_block" ? "\n" : "";
+  } else {
+    token.content = token.content.replace(GFM_TAGFILTER, "&lt;");
   }
 };
 
@@ -307,20 +309,17 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
         const token = blockToken.children[i];
         if (!token) continue;
 
-        // Demote an inline <script> to text so it renders ESCAPED AND VISIBLE.
-        // This is fidelity, not this module's security guarantee: GitHub's own
-        // renderer returns `&lt;script&gt;alert(1)&lt;/script&gt;` for a script
-        // tag in a comment (verified live), showing a reviewer what was actually
-        // written instead of silently swallowing it. `sanitizeHtml` runs last and
-        // remains the boundary that makes any script element inert regardless.
+        // An inline <script> renders ESCAPED AND VISIBLE (GFM's tagfilter), as
+        // GitHub shows it: `&lt;script&gt;alert(1)&lt;/script&gt;` (verified
+        // live), what was actually written rather than silently swallowed. This
+        // is fidelity, not this module's security guarantee: `sanitizeHtml` runs
+        // last and makes any script element inert regardless.
         if (token.type === "html_inline") {
           settleRawHtml(token);
-          if (token.type === "html_inline") {
-            if (/^<a[\s>]/i.test(token.content)) {
-              linkDepth++;
-            } else if (/^<\/a\s*>/i.test(token.content)) {
-              if (linkDepth > 0) linkDepth--;
-            }
+          if (/^<a[\s>]/i.test(token.content)) {
+            linkDepth++;
+          } else if (/^<\/a\s*>/i.test(token.content)) {
+            if (linkDepth > 0) linkDepth--;
           }
         }
 
