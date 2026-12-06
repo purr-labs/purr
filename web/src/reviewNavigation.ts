@@ -335,8 +335,8 @@ export const landOn = (
 /**
  * Answers a thread landing (`scroll: "thread"`) once the pane has placed the
  * thread: lands on `row`, focused and flashed like any line landing, or opens
- * the file's start when the thread has no row in this diff. Ignored once the
- * request is no longer the current one.
+ * the file's start, pointing at the unplaced block, when the thread has no row
+ * in this diff. Ignored once the request is no longer the current one.
  */
 export const resolveThreadReveal = (
   request: RevealRequest,
@@ -356,6 +356,7 @@ export const resolveThreadReveal = (
       flashLine(row.side, row.line);
     } else {
       useUi.setState({ revealRequest: { ...request, scroll: "file-start", thread: undefined } });
+      toast("This thread's line isn't in this view — see the file's “not in this view” block");
     }
   });
 };

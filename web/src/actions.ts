@@ -141,7 +141,7 @@ import {
   updateBranchPendingToast,
   updateBranchSuccessToast,
 } from "./lib/mergeCopy.ts";
-import { canCompareSinceOriginalCommit, threadAnchorLine } from "./lib/threads.ts";
+import { canCompareSinceOriginalCommit } from "./lib/threads.ts";
 import {
   anchorSource,
   headPathOf,
@@ -5584,96 +5584,61 @@ export const jumpToDefinition = (
 
 /* ----------------------------------------------------------- review inbox */
 
+/**
+ * The view a thread jump opens by default: changes since the commented
+ * version for an outdated thread; for a live one, the view GitHub numbers its
+ * line in — the PR diff AS OF an earlier PR commit it was posted at (the
+ * range from the first PR commit through it, see src/commitAnchor.ts), else
+ * head. Never `originalCommit`'s own diff: that commit is only the PR head
+ * when the comment was written, and often never touched the file.
+ */
+const threadScope = (thread: ReviewThreadPayload, session: SessionPayload | undefined): string => {
+  if (thread.isOutdated) {
+    return canCompareSinceOriginalCommit(thread, session)
+      ? formatScope({ kind: "since", oid: thread.originalCommit })
+      : "head";
+  }
+  const anchor = session ? anchorSource(thread, session) : null;
+  const first = session?.commits[0]?.oid;
+  if (
+    anchor?.side !== "RIGHT" ||
+    anchor.rev === session?.head ||
+    !first ||
+    !session?.commits.some((c) => c.oid === anchor.rev)
+  ) {
+    return "head";
+  }
+  return anchor.rev === first ? first : formatScope({ kind: "range", from: first, to: anchor.rev });
+};
+
+/**
+ * A thread jump: opens `options.scope` (else `threadScope`) and lands on the
+ * row that view's diff draws the thread's card on (`useThreadLanding`), so
+ * the jump and the card never disagree; a FILE thread has no row and opens
+ * at its file's start.
+ */
 const resolveThreadJump = (
   thread: ReviewThreadPayload,
   options: { split?: boolean; scope?: string } = {},
 ): JumpDestination | null => {
+  const isFile = thread.subjectType === "FILE";
+  if (!isFile && !thread.isOutdated && thread.line === null) {
+    toast("This thread has no line anchor — nothing to jump to");
+    return null;
+  }
   const session = getSession();
   // The jump is to read this thread: it must not land on a collapsed summary.
   expandThread(thread.id);
-  const destination = (
-    scope: string,
-    path: string,
-    target: Extract<JumpDestination, { kind: "diff" }>["target"],
-  ): JumpDestination => ({
+  const scope = options.scope ?? threadScope(thread, session);
+  return {
     kind: "diff",
     scope,
-    path,
-    target,
+    path: session && scope !== "head" ? pathAtScope(session, scope, thread.path) : thread.path,
+    target: isFile ? { kind: "file-start" } : { kind: "thread", id: thread.id },
     widenContext: true,
     folderMode: "single-file",
     split: options.split,
-  });
-
-  if (options.scope === undefined && !thread.isOutdated) {
-    // A live thread: open the view GitHub numbers its line in, and land on
-    // the row the diff draws its card on (`useThreadLanding`), so the jump
-    // and the card can never disagree. Never its `originalCommit`'s own diff:
-    // that commit is only the PR head when it was written, and often never
-    // touched the file.
-    if (thread.subjectType === "FILE") {
-      return destination("head", thread.path, { kind: "file-start" });
-    }
-    if (thread.line === null) {
-      toast("This thread has no line anchor — nothing to jump to");
-      return null;
-    }
-    const target = { kind: "thread", id: thread.id } as const;
-    // An earlier PR commit: GitHub numbers the line in the PR's diff AS OF
-    // that commit (see src/commitAnchor.ts) — the range from the first PR
-    // commit through it, never its own diff, which may not have the file.
-    // Anything else (head, the base, a revision the session can name but not
-    // open) is placed on the head diff.
-    const anchor = session ? anchorSource(thread, session) : null;
-    const first = session?.commits[0]?.oid;
-    if (
-      anchor?.side === "RIGHT" &&
-      anchor.rev !== session?.head &&
-      first &&
-      session?.commits.some((c) => c.oid === anchor.rev)
-    ) {
-      const asOf =
-        anchor.rev === first ? first : formatScope({ kind: "range", from: first, to: anchor.rev });
-      return destination(asOf, anchor.path, target);
-    }
-    return destination("head", thread.path, target);
-  }
-
-  // An outdated thread, or an explicit version of one: changes since the
-  // commented version, else the given scope.
-  const targetScope =
-    options.scope ??
-    (canCompareSinceOriginalCommit(thread, session)
-      ? formatScope({ kind: "since", oid: thread.originalCommit })
-      : "head");
-  const targetPath =
-    session && targetScope !== "head"
-      ? pathAtScope(session, targetScope, thread.path)
-      : thread.path;
-  const targetLine =
-    targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
-
-  if (targetLine === null && thread.subjectType !== "FILE") {
-    if (!thread.isOutdated) {
-      toast("This thread has no line anchor — nothing to jump to");
-      return null;
-    }
-    toast(
-      "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
-    );
-  }
-  const parsedScope = parseScope(targetScope);
-  const isSince =
-    thread.originalCommit !== null &&
-    (targetScope === `since:${thread.originalCommit}` ||
-      (parsedScope?.kind === "since" && parsedScope.oid === thread.originalCommit));
-  return destination(
-    targetScope,
-    targetPath,
-    targetLine !== null
-      ? { kind: "line", side: isSince ? "LEFT" : thread.side, line: targetLine }
-      : { kind: "file-start" },
-  );
+  };
 };
 
 /**

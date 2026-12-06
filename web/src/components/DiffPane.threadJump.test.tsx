@@ -6,13 +6,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
+import type { CommitView, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
 
 import { diffKey, lineMapKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
   fixtureRef,
+  makeCommit,
+  makeFile,
   makeReview,
   makeSession,
   makeThread,
@@ -68,9 +70,16 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
   <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 );
 
-const renderPane = (threads: ReviewThreadPayload[], head = "head-sha"): void => {
+const renderPane = (
+  threads: ReviewThreadPayload[],
+  head = "head-sha",
+  commits?: CommitView[],
+): void => {
   resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view: "split" });
-  queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ head, sinceRevs: [REVIEWED] }));
+  queryClient.setQueryData(
+    sessionKey(fixtureRef),
+    makeSession({ head, sinceRevs: [REVIEWED], ...(commits ? { commits } : {}) }),
+  );
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
   queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   // The jump widens context to the full file: the pane reads that diff.
@@ -180,6 +189,37 @@ describe("Jump to diff lands on the thread's placed row", () => {
     renderPane([thread], "new-head");
     jumpToThread(thread);
     await waitFor(() => expect(useUi.getState().flashLine).toBe("RIGHT:3"));
+  });
+
+  it("lands an outdated thread on its original line in the view since its commit", async () => {
+    // "Changes since orig": the left side is the file as of the commit the
+    // comment was written at, where the outdated thread's line still exists.
+    const since = "since:orig-sha";
+    const sinceDiff = { ...DIFF, revs: { left: "orig-sha", right: "head-sha" } };
+    for (const context of [3, FULL_CONTEXT]) {
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", since, PATH, context, true),
+        sinceDiff,
+      );
+    }
+    const thread = makeThread({
+      id: "T_old",
+      path: PATH,
+      side: "RIGHT",
+      isOutdated: true,
+      line: null,
+      originalCommit: "orig-sha",
+      originalLine: 3,
+    });
+    // The file's blob at orig differs from head's: the line was rewritten since.
+    renderPane([thread], "head-sha", [
+      makeCommit({ oid: "orig-sha", files: [makeFile(PATH, { blob: "blob-at-orig" })] }),
+    ]);
+    const reveals = recordReveals();
+    jumpToThread(thread);
+    await waitFor(() => expect(useUi.getState().flashLine).toBe("LEFT:3"));
+    expect(useUi.getState().scope).toBe(since);
+    expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "line", target: "LEFT:3" }]);
   });
 
   it("opens the file's start when the thread's line is not in this diff", async () => {

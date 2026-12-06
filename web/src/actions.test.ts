@@ -7000,6 +7000,24 @@ describe("review inbox actions", () => {
     expect(state.inboxOpen).toBe(true);
   });
 
+  it("a FILE thread opens the file's start in an explicit scope, flashing no line", () => {
+    const thread = makeThread({
+      id: "T_file",
+      path: "src/widget.ts",
+      subjectType: "FILE",
+      line: null,
+      originalLine: null,
+      originalCommit: "c1oid",
+      isOutdated: true,
+    });
+    jumpToChangesSince(thread);
+    const state = useUi.getState();
+    expect(state.scope).toBe("since:c1oid");
+    expect(state.revealRequest).toMatchObject({ scroll: "file-start" });
+    expect(state.focusLine).toBeNull();
+    expect(state.flashLine).toBeNull();
+  });
+
   it("jumpToAnnotation flashes the head line only in a view whose right side is the head", () => {
     const annotation: CheckAnnotationPayload = {
       id: "1:0",
@@ -7232,16 +7250,16 @@ describe("review inbox actions", () => {
     jumpToThread(thread);
     expect(useUi.getState().scope).toBe("since:c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
-    expect(useUi.getState().focusLine).toBe("LEFT:8");
+    expectThreadLanding("T_deleted");
 
     jumpToChangesSince(thread);
     expect(useUi.getState().scope).toBe("since:c1oid");
-    expect(useUi.getState().focusLine).toBe("LEFT:8");
+    expectThreadLanding("T_deleted");
 
     jumpToOriginalCommit(thread);
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
-    expect(useUi.getState().focusLine).toBe("RIGHT:8");
+    expectThreadLanding("T_deleted");
   });
 
   it("jumpToOriginalCommit falls back to the last commit touching the file if originalCommit did not touch it", () => {
@@ -7298,12 +7316,12 @@ describe("review inbox actions", () => {
     jumpToOriginalCommit(thread);
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
-    expect(useUi.getState().focusLine).toBe("RIGHT:12");
+    expectThreadLanding("T_merge");
 
     jumpToChangesSince(thread);
     expect(useUi.getState().scope).toBe("since:c2merge");
     expect(useUi.getState().path).toBe("src/widget.ts");
-    expect(useUi.getState().focusLine).toBe("LEFT:12");
+    expectThreadLanding("T_merge");
   });
 
   it("jumpToThread opens since:<originalCommit> even when originalCommit was force-pushed out of session.commits", () => {
@@ -7319,7 +7337,7 @@ describe("review inbox actions", () => {
     jumpToThread(thread);
     expect(useUi.getState().scope).toBe(`since:${rewritten}`);
     expect(useUi.getState().path).toBe("src/widget.ts");
-    expect(useUi.getState().focusLine).toBe("LEFT:9");
+    expectThreadLanding("T_rewritten");
     expect(useUi.getState().toast).toBeNull();
   });
 
