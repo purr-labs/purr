@@ -449,14 +449,19 @@ const main = async () => {
     );
     return;
   }
+  await takeMachineLock();
   if (baseRef) {
+    // Under the lock: verification loads and parses with every grammar, which
+    // would load another run's timed samples. It runs only when the source
+    // hashes already say the dist is this checkout's.
     const headGrammars = path.join(ROOT, "grammars", "dist");
     const headHasGrammars = fs.existsSync(headGrammars);
+    const fitsHead = headHasGrammars && distMatchesSources(ROOT, headGrammars);
     const problem = headGrammarsProblem({
       headHasGrammars,
-      fitsHead: headHasGrammars && distMatchesSources(ROOT, headGrammars),
+      fitsHead,
       verified:
-        headHasGrammars &&
+        fitsHead &&
         (await verifyGrammars(headGrammars, { quiet: true }).then(
           () => true,
           () => false,
@@ -464,7 +469,6 @@ const main = async () => {
     });
     if (problem) throw new Error(problem);
   }
-  await takeMachineLock();
   if (command === "check")
     cp.execFileSync(process.execPath, ["--bun", "run", "build:web:perf"], {
       cwd: ROOT,
