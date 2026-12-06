@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ChromeClient, getFreePort } from "../.smoke/cdp.mjs";
+import { distMatchesSources } from "../grammars/inputs.ts";
 import { bootFixture, isolatedEnv } from "./fixture.mjs";
 import { HELPERS, POINTER_OVER_GUTTER, SCENARIOS } from "./scenarios.mjs";
 
@@ -199,31 +200,33 @@ const medians = (samples) =>
  * What a base checkout needs before it can be measured like this one. Install
  * runs with lifecycle scripts off, so the base's `prepare` neither rewrites
  * the repo config nor builds twice; but `prepare` is also where Panda's
- * `styled-system` is generated, which `build:web` imports, so `codegen` runs
- * first when the base has it. `grammars/dist` is gitignored and built in
- * Docker: a base with this checkout's grammar manifest gets a copy of this
- * checkout's build (reproducible, so identical), any other builds its own.
- * Without grammars on either side, neither side highlights.
+ * `styled-system` is generated, which the web build imports, so `codegen` runs
+ * first when the base has it. The web build is `build:web:perf`, as for this
+ * checkout: only it installs the `__purrPerf` probe scenarios wait on, so a
+ * base without it can't be measured alike. `grammars/dist` is gitignored and
+ * built in Docker: when this checkout's dist was built from the base's grammar
+ * sources (`distMatchesSources`), the base gets a copy (the build is
+ * reproducible); otherwise it builds its own. Without grammars here, neither
+ * side has them.
  */
-export const baseBuildSteps = ({ scripts, manifest, headManifest, headHasGrammars }) => [
-  "install",
-  ...(scripts.codegen ? ["codegen"] : []),
-  "build:web",
-  ...(!headHasGrammars || manifest === null
-    ? []
-    : manifest === headManifest
-      ? ["copy-grammars"]
-      : scripts["build:grammars"]
-        ? ["build:grammars"]
-        : []),
-];
-
-const readOrNull = (file) => {
-  try {
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return null;
+export const baseBuildSteps = ({ ref, scripts, headHasGrammars, headGrammarsFitBase }) => {
+  if (!scripts["build:web:perf"]) {
+    throw new Error(
+      `perf: ${ref} has no build:web:perf, so it can't be measured like this checkout`,
+    );
   }
+  return [
+    "install",
+    ...(scripts.codegen ? ["codegen"] : []),
+    "build:web:perf",
+    ...(!headHasGrammars
+      ? []
+      : headGrammarsFitBase
+        ? ["copy-grammars"]
+        : scripts["build:grammars"]
+          ? ["build:grammars"]
+          : []),
+  ];
 };
 
 /** A temporary worktree of `ref`, installed and built, removed afterwards. */
@@ -235,10 +238,10 @@ const withBaseCheckout = async (ref, fn) => {
   try {
     const headGrammars = path.join(ROOT, "grammars", "dist");
     const steps = baseBuildSteps({
+      ref,
       scripts: JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).scripts ?? {},
-      manifest: readOrNull(path.join(dir, "grammars", "manifest.json")),
-      headManifest: readOrNull(path.join(ROOT, "grammars", "manifest.json")),
       headHasGrammars: fs.existsSync(headGrammars),
+      headGrammarsFitBase: distMatchesSources(dir, headGrammars),
     });
     for (const step of steps) {
       if (step === "install") {

@@ -66,28 +66,43 @@ void test("a metric a scenario never reported is decided: the check fails it", (
 });
 
 // `--base` installs with lifecycle scripts off, which skips `prepare` and with
-// it Panda's codegen: `build:web` then failed on a missing `styled-system`.
-// And the base highlighted nothing without `grammars/dist`, skewing the
-// comparison.
+// it Panda's codegen: the web build then failed on a missing `styled-system`.
+// The base must also be built as this checkout is (`build:web:perf`, which
+// installs the probe scenarios wait on) and highlight with grammars built from
+// its own sources, or the comparison measures the setup, not the change.
 void test("a base checkout is built like this one before it is measured", () => {
-  const scripts = { codegen: "panda codegen", "build:web": "vite build", "build:grammars": "x" };
-  const same = { scripts, manifest: "m1", headManifest: "m1", headHasGrammars: true };
-  assert.deepEqual(baseBuildSteps(same), ["install", "codegen", "build:web", "copy-grammars"]);
-  assert.deepEqual(baseBuildSteps({ ...same, manifest: "m0" }), [
+  const scripts = {
+    codegen: "panda codegen",
+    "build:web:perf": "vite build",
+    "build:grammars": "x",
+  };
+  const base = { ref: "main", scripts, headHasGrammars: true, headGrammarsFitBase: true };
+  assert.deepEqual(baseBuildSteps(base), ["install", "codegen", "build:web:perf", "copy-grammars"]);
+  // Same manifest but another compiler or build script: the base builds its own.
+  assert.deepEqual(baseBuildSteps({ ...base, headGrammarsFitBase: false }), [
     "install",
     "codegen",
-    "build:web",
+    "build:web:perf",
     "build:grammars",
   ]);
-  // Without grammars here, neither side highlights; a base without codegen
-  // (before Panda) or without grammars builds as it always did.
-  assert.deepEqual(baseBuildSteps({ ...same, headHasGrammars: false }), [
+  // Without grammars here, neither side highlights; a base before Panda has no
+  // codegen to run.
+  assert.deepEqual(baseBuildSteps({ ...base, headHasGrammars: false }), [
     "install",
     "codegen",
-    "build:web",
+    "build:web:perf",
   ]);
   assert.deepEqual(
-    baseBuildSteps({ ...same, scripts: { "build:web": "vite build" }, manifest: null }),
-    ["install", "build:web"],
+    baseBuildSteps({
+      ...base,
+      scripts: { "build:web:perf": "vite build" },
+      headHasGrammars: false,
+    }),
+    ["install", "build:web:perf"],
+  );
+  // A base that can't build the probe isn't measured at all.
+  assert.throws(
+    () => baseBuildSteps({ ...base, scripts: { "build:web": "vite build" } }),
+    /main has no build:web:perf/,
   );
 });
