@@ -156,7 +156,7 @@ import {
   useUi,
   type UiState,
 } from "./store.ts";
-import { hashPrText, resolvePr, useResolvedPr } from "./queries/resolve.ts";
+import { hashPrText, resolvePr } from "./queries/resolve.ts";
 
 /**
  * A hash change within the open PR (a link to another of its files, back or
@@ -205,47 +205,62 @@ const openLinkedPr = (ref: PrRefPayload, link: HashLocation): void => {
 };
 
 /**
- * Routes on user navigation: browser back/forward and manual `#pr=` edits
- * fire `hashchange` (pushState/replaceState never do), re-routing between the
- * landing and PRs and between PRs. Within the open PR it follows the hash's
- * file, folder, scope and view (`followWithinPr`).
+ * Routes to the PR the location hash asks for: the one owner of that question, at boot and on
+ * every navigation. Within the open PR it follows the hash's file, folder, scope and view
+ * (`followWithinPr`); a PR a tab is opens at once; any other PR is read by the server, and
+ * `pendingLink` names the hash being read. Only the answer for the hash still pending, and
+ * still the URL's, opens its PR: a later navigation (back to the landing, another link)
+ * replaces the pending hash or clears it, and the stale answer is dropped.
+ */
+const routeToHash = (): void => {
+  const asked = location.hash;
+  const next = parseHash(asked);
+  const { pr, tabs } = useUi.getState();
+  const open = next.pr === null ? undefined : tabs.find((tab) => tab.locator === next.pr);
+  if (next.pr === null || next.pr === (pr?.locator ?? null) || open) {
+    useUi.setState({ pendingLink: null });
+    if (next.pr === (pr?.locator ?? null)) followWithinPr(next);
+    else if (open) openLinkedPr(open, next);
+    else showLanding();
+    return;
+  }
+  useUi.setState({ pendingLink: asked });
+  const current = (): boolean => location.hash === asked && useUi.getState().pendingLink === asked;
+  const text = hashPrText(next.pr);
+  // A discarded answer (the account settled while it was asked) is read again, as a query
+  // observer would; a few times at most, as the revision settles once.
+  const ask = (attempts: number): void => {
+    void resolvePr(text).then(
+      (result) => {
+        if (!current()) return;
+        useUi.setState({ pendingLink: null });
+        if (result.ref) openLinkedPr(result.ref, next);
+        else toast(`Could not open the link: ${result.reason}`);
+      },
+      (error: unknown) => {
+        if (!current()) return;
+        if (error instanceof DiscardedResponseError && attempts > 1) {
+          ask(attempts - 1);
+          return;
+        }
+        useUi.setState({ pendingLink: null });
+        toast(`Could not open the link: ${error instanceof Error ? error.message : String(error)}`);
+      },
+    );
+  };
+  ask(3);
+};
+
+/**
+ * Routes on user navigation: browser back/forward and manual `#pr=` edits fire `hashchange`
+ * (pushState/replaceState never do). A boot link no restored tab is routes the same way, once,
+ * on mount.
  */
 const useHashRoute = (): void => {
   useEffect(() => {
-    const onHashChange = (): void => {
-      const next = parseHash(location.hash);
-      const { pr, tabs } = useUi.getState();
-      if (next.pr === (pr?.locator ?? null)) {
-        followWithinPr(next);
-        return;
-      }
-      if (next.pr === null) {
-        showLanding();
-        return;
-      }
-      const open = tabs.find((tab) => tab.locator === next.pr);
-      if (open) {
-        openLinkedPr(open, next);
-        return;
-      }
-      // A PR no tab is: the server reads the link. Only the latest hash opens.
-      const asked = location.hash;
-      void resolvePr(hashPrText(next.pr)).then(
-        (result) => {
-          if (location.hash !== asked) return;
-          if (result.ref) openLinkedPr(result.ref, next);
-          else toast(`Could not open the link: ${result.reason}`);
-        },
-        (error: unknown) => {
-          if (location.hash === asked)
-            toast(
-              `Could not open the link: ${error instanceof Error ? error.message : String(error)}`,
-            );
-        },
-      );
-    };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    if (useUi.getState().pendingLink !== null) routeToHash();
+    window.addEventListener("hashchange", routeToHash);
+    return () => window.removeEventListener("hashchange", routeToHash);
   }, []);
 };
 
@@ -373,25 +388,13 @@ export const useSessionErrorEscape = (): void => {
  * beside it. An explicit `#pr=` in the URL is different: that IS the user's
  * destination, and it settles the route outright without a boot query.
  */
-const usePrRoute = (): boolean => {
+const usePrRoute = (): { settled: boolean; linkPending: boolean } => {
   const pr = useUi((state) => state.pr);
-  const applied = useRef(false);
-  // A boot link no restored tab is: the server reads it, and the PR it names
-  // is the route (an explicit destination, like any `#pr=`).
-  const linked = useResolvedPr(unresolvedLinkedPr === null ? null : hashPrText(unresolvedLinkedPr));
-  const linkPending = unresolvedLinkedPr !== null && !applied.current;
-  useEffect(() => {
-    if (applied.current || unresolvedLinkedPr === null) return;
-    if (linked.data?.ref) {
-      applied.current = true;
-      openLinkedPr(linked.data.ref, parseHash(location.hash));
-    } else if (linked.data || linked.isError) {
-      applied.current = true;
-      toast(
-        `Could not open the link: ${linked.data?.ref === null ? linked.data.reason : "purr did not answer"}`,
-      );
-    }
-  }, [linked.data, linked.isError]);
+  // A link being read (`routeToHash`) is the route's one owner while it is: nothing here
+  // applies the boot answer, a restored tab or the landing until it is answered.
+  const linkPending = useUi((state) => state.pendingLink !== null);
+  // A boot link is an explicit destination, like any `#pr=`: the boot query is never asked.
+  const applied = useRef(unresolvedLinkedPr !== null);
   // The fast path is only for the initial route. Once a PR is (or has been)
   // open — a deep link, or any tab — the question is answered: closing the
   // last tab must land on the landing, not re-trigger the boot query and
@@ -405,23 +408,29 @@ const usePrRoute = (): boolean => {
   const launchErrorHandled = useRef(false);
 
   useEffect(() => {
-    if (launchError && !launchErrorHandled.current) {
+    if (launchError && !launchErrorHandled.current && !linkPending) {
       launchErrorHandled.current = true;
       if (!applied.current) {
         toast(`Could not open ${launchError.target}: ${launchError.message}`);
       }
     }
-  }, [launchError]);
+  }, [launchError, linkPending]);
 
   // A boot link still being read is not settled, whatever the boot query holds: the hash
-  // keeps naming the link (its `commit=` included) until the PR it names opens.
-  const settled =
-    applied.current ||
-    (!linkPending &&
-      (boot.isError ||
-        (boot.data !== undefined && (initialPr === null || !isSignedIn || launchError !== null))));
+  // keeps naming the link (its `commit=` included) until the PR it names opens. Once settled,
+  // the route stays settled: a later link is read with the view in place.
+  const everSettled = useRef(false);
+  if (
+    !linkPending &&
+    (applied.current ||
+      boot.isError ||
+      (boot.data !== undefined && (initialPr === null || !isSignedIn || launchError !== null)))
+  ) {
+    everSettled.current = true;
+  }
+  const settled = everSettled.current;
   useEffect(() => {
-    if (applied.current || boot.data === undefined) return;
+    if (applied.current || linkPending || boot.data === undefined) return;
     if (initialPr) {
       applied.current = true;
       openPr(initialPr);
@@ -430,16 +439,16 @@ const usePrRoute = (): boolean => {
     } else if (isSignedIn) {
       applied.current = true;
     }
-  }, [boot.data, initialPr, isSignedIn, launchError]);
+  }, [boot.data, initialPr, isSignedIn, launchError, linkPending]);
   // A boot that fails or times out (see `BOOT_TIMEOUT_MS`) must not wedge the
   // app: the route settles as "no CLI PR" and whatever was restored stands. Said
   // out loud, because silently ignoring the launch argument would otherwise look
   // like purr had forgotten it.
   useEffect(() => {
-    if (applied.current || !boot.isError) return;
+    if (applied.current || linkPending || !boot.isError) return;
     applied.current = true;
     toast("Could not ask purr which PR it opened — showing your saved tabs.");
-  }, [boot.isError]);
+  }, [boot.isError, linkPending]);
   // Publishing it to the store is what actually gates the PR-scoped queries
   // (`useRoutedPr` in queries.ts). A restored tab is provisional until the boot
   // answer lands, and until then its session — a synchronous git clone on the
@@ -456,7 +465,7 @@ const usePrRoute = (): boolean => {
   //
   // Deliberately NOT `|| pr !== null`: that reported a restored tab as settled
   // immediately, which is exactly the premature-session bug above.
-  return settled;
+  return { settled, linkPending };
 };
 
 /**
@@ -1405,7 +1414,7 @@ const AppView = (): ReactNode => {
   const inspectorOpen = useUi((state) => state.inspector.open);
   const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
-  const settled = usePrRoute();
+  const { settled, linkPending } = usePrRoute();
   const session = useSession();
   const authQuery = useAuth();
   // The default account's sign-out replaces the view only when no other identity serves it.
@@ -1459,7 +1468,8 @@ const AppView = (): ReactNode => {
   useLegacyConversationLink();
   useFileBoot();
   useDroppedScopeExit();
-  useHashSync(settled);
+  // A link being read keeps the URL as it was asked until its PR opens.
+  useHashSync(settled && !linkPending);
   useKeyboard(pr !== null && session.data !== undefined, signInScreen);
   useConversationFocus(inspectorRef);
   usePurrEvents();

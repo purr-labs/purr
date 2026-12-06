@@ -95,10 +95,30 @@ const bootApp = async (
     linkedRef?: PrRefPayload;
     /** Answer `linkedRef` from `POST /api/prs/resolve` after mount, not from the cache. */
     linkedOverWire?: boolean;
+    /** The cached boot answer says the account is signed in. */
+    signedIn?: boolean;
+    /** The first reading of the link is discarded (the account settled while it was asked). */
+    discardFirstReading?: boolean;
   } = {},
 ): Promise<Store> => {
   const store = await bootStore(served, options.hash);
+  if (options.discardFirstReading) {
+    vi.doMock("./queries/resolve.ts", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./queries/resolve.ts")>();
+      const { DiscardedResponseError } = await import("./api.ts");
+      let discarded = false;
+      return {
+        ...actual,
+        resolvePr: (text: string) => {
+          if (discarded) return actual.resolvePr(text);
+          discarded = true;
+          return Promise.reject(new DiscardedResponseError());
+        },
+      };
+    });
+  }
   const { App } = await import("./App.tsx");
+  if (options.discardFirstReading) vi.doUnmock("./queries/resolve.ts");
   const { emptyReview, makeSession } = await import("./test/fixtures.tsx");
   const { bootKey, recentPrsKey, reviewKey, sessionKey } = await import("./queries.ts");
   const client = new QueryClient({
@@ -109,6 +129,7 @@ const bootApp = async (
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    ...(options.signedIn ? { state: "signed-in" as const } : {}),
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
   if (options.linkedRef && options.linkedOverWire) {
@@ -125,8 +146,10 @@ const bootApp = async (
   } else if (options.linkedRef && options.hash) {
     const { resolvePrKey } = await import("./queries/keys.ts");
     const { hashPrText } = await import("./queries/resolve.ts");
+    const { queryClient } = await import("./queryClient.ts");
     const linked = new URLSearchParams(options.hash.slice(1)).get("pr") ?? "";
-    client.setQueryData(resolvePrKey(hashPrText(linked)), { ref: options.linkedRef });
+    // The app's own client: the link is read through it (`resolvePr`).
+    queryClient.setQueryData(resolvePrKey(hashPrText(linked)), { ref: options.linkedRef });
   }
   if (options.seedSessions !== false) {
     for (const ref of [prA, prB, prC]) {
@@ -824,6 +847,75 @@ describe("a legacy conversation-scope link at boot", () => {
       await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
       expect(useUi.getState().scope).toBe("head");
       await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a link left for the landing before the server answers does not open when it does",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        { hash: "#pr=octo%2Fpurr%2F7", initialPr: null, linkedRef: prA, linkedOverWire: true },
+      );
+      // Back to the landing while the link is read.
+      history.replaceState(null, "", " ");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(useUi.getState().pr).toBeNull();
+      expect(useUi.getState().tabs).toEqual([]);
+      expect(useUi.getState().pendingLink).toBeNull();
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a signed-in boot answer already cached does not drop a link the server is reading",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        {
+          hash: "#pr=octo%2Fpurr%2F7",
+          initialPr: null,
+          signedIn: true,
+          linkedRef: prA,
+          linkedOverWire: true,
+        },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+      expect(useUi.getState().tabs).toEqual([prA]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a boot answer naming another PR waits for the link, which is the route",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        { hash: "#pr=octo%2Fpurr%2F7", initialPr: prB, linkedRef: prA, linkedOverWire: true },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(useUi.getState().tabs).toEqual([prA]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a link whose first reading is discarded is read again and opens",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        {
+          hash: "#pr=octo%2Fpurr%2F7",
+          initialPr: null,
+          linkedRef: prA,
+          linkedOverWire: true,
+          discardFirstReading: true,
+        },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
     },
     BOOT_APP_TIMEOUT_MS,
   );

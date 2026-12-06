@@ -641,6 +641,13 @@ export interface UiState extends PrSnapshot {
    * `useRoutedPr` in queries.ts.
    */
   routeSettled: boolean;
+  /**
+   * The location hash whose PR the server is reading (`routeToHash` in App.tsx), null when none
+   * is: the one record of which PR the URL asks for while it is not open yet. Only that hash's
+   * answer opens its PR, and nothing else routes (the boot answer, the hash's own sync) while
+   * it is set.
+   */
+  pendingLink: string | null;
   /** Inactive tabs' UI state, keyed by locator. */
   stash: Readonly<Record<string, PrSnapshot>>;
   view: ViewMode;
@@ -1133,6 +1140,8 @@ export const useUi = create<UiState>(() => ({
   // synchronous git call on the server — would start for a PR the CLI is about
   // to override.
   routeSettled: !restoredActiveTab && unresolvedLinkedPr === null,
+  // A boot link no restored tab is: read from the first render on, until the server answers.
+  pendingLink: unresolvedLinkedPr === null ? null : location.hash,
   stash: {},
   // A deep link or a restored tab brings that PR's saved scope, file, folder
   // view and split layout back with it.
