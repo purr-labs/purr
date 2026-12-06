@@ -642,19 +642,29 @@ type AssetResult =
   | { ok: true; bytes: Buffer; contentType: string; filename: string }
   | AssetFailure;
 
+/** The token for exactly this URL, or null: a lease's `authorize`, or none at all. */
+type AuthorizeUrl = (url: string) => string | null;
+
+const NO_TOKEN: AuthorizeUrl = () => null;
+
 /** Follows redirects by hand, re-checking each hop; the token goes only on the first. Returns the final response, or why the walk stopped. */
 const walkAssetRedirects = async (
   start: URL,
-  token: string | null,
+  authorize: AuthorizeUrl,
   signal: AbortSignal,
 ): Promise<Response | AssetFailure> => {
   let current = start;
   // Redirects are followed by hand so every hop is checked, and only the
-  // first one (github.com/user-attachments) carries the token.
+  // first one (github.com/user-attachments) may carry the token. The token is
+  // asked for with the exact string being fetched, at the moment it is
+  // fetched, and never held across hops: whatever this loop becomes, a token
+  // only reaches a URL the lease itself authorizes.
   for (let hop = 0; ; hop++) {
+    const target = current.toString();
     const headers: Record<string, string> = { "User-Agent": "purr" };
-    if (hop === 0 && token) headers["Authorization"] = `Bearer ${token}`;
-    const response = await fetch(current.toString(), {
+    const token = hop === 0 ? authorize(target) : null;
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const response = await fetch(target, {
       headers,
       redirect: "manual",
       signal,
@@ -692,7 +702,7 @@ const walkAssetRedirects = async (
 /** Fetches a proxied asset hop by hop: every redirect re-checked, the token only on the first hop, the body capped. Throws only when `signal` aborts. */
 const fetchAsset = async (
   start: URL,
-  token: string | null,
+  authorize: AuthorizeUrl,
   signal: AbortSignal,
 ): Promise<AssetResult> => {
   const segments = start.pathname.split("/").filter(Boolean);
@@ -706,7 +716,7 @@ const fetchAsset = async (
     }
   }
 
-  const walked = await walkAssetRedirects(start, token, signal);
+  const walked = await walkAssetRedirects(start, authorize, signal);
   if (!(walked instanceof Response)) return walked;
   const upstream = walked;
   if (!upstream.ok) {
@@ -10548,14 +10558,13 @@ export const startServer = async ({
         const proxyAccount = proxyCtx?.account ?? account;
         const entry = assetProxyEntry(current, proxyAccount.host().host);
         if (!entry) throw new BadRequest("disallowed asset url");
-        let token: string | null = null;
+        let authorize = NO_TOKEN;
         if (entry.sendToken) {
           try {
             const lease = await proxyAccount.lease();
-            token = lease.authorize(current.toString());
+            authorize = (target) => lease.authorize(target);
           } catch (error) {
             if (!(error instanceof SignedOutError)) throw error;
-            token = null;
           }
         }
 
@@ -10566,7 +10575,7 @@ export const startServer = async ({
 
         let result: AssetResult;
         try {
-          result = await fetchAsset(current, token, signal);
+          result = await fetchAsset(current, authorize, signal);
         } catch (error) {
           if (!signal.aborted) throw error;
           if (abandoned.signal.aborted) return; // the client hung up: nobody to answer
