@@ -160,9 +160,12 @@ const translatePrBucket = (
   userKey: (userId: unknown) => string | undefined,
 ): Bucket => {
   const out: Bucket = { ...bucket };
-  /** The draft key with a review body's user id qualified; undefined when it can't be. */
+  /**
+   * The draft key with a review body's user id qualified; undefined when it can't be. A body
+   * saved with no identity (`review-body|`) names none, so it stays as it is.
+   */
   const draftKey = (key: string): string | undefined => {
-    if (!key.startsWith(REVIEW_BODY_DRAFT)) return key;
+    if (!key.startsWith(REVIEW_BODY_DRAFT) || key === REVIEW_BODY_DRAFT) return key;
     const qualified = userKey(key.slice(REVIEW_BODY_DRAFT.length));
     return qualified === undefined ? undefined : `${REVIEW_BODY_DRAFT}${qualified}`;
   };
@@ -179,7 +182,7 @@ const translatePrBucket = (
     for (const [key, value] of Object.entries(bucket.draftMeta)) {
       const next = draftKey(key);
       if (next === undefined) continue;
-      if (isRecord(value) && "owner" in value) {
+      if (isRecord(value) && "owner" in value && value.owner !== null) {
         const owner = userKey(value.owner);
         if (owner === undefined) continue;
         meta[next] = { ...value, owner };

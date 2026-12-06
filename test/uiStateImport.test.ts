@@ -261,6 +261,33 @@ void test("a removed identity's draft keeps its PR's host", (t) => {
   });
 });
 
+void test("a review body saved with no identity is kept as it is", (t) => {
+  const dir = useTempStateDir(t);
+  writeHostSettings(dir, ["U_me"]);
+  writeV1(dir, {
+    version: 1,
+    global: {},
+    prs: {
+      "o/r#1": {
+        drafts: {
+          "review-body|": "written before any identity was known",
+          "review-body|U_me": "x",
+        },
+        draftMeta: { "review-body|": { at: 1 } },
+      },
+    },
+    sessions: {},
+    touched: { "o/r#1": 1 },
+  });
+  assert.deepEqual(uiState.load("/work").prs[gh("o/r#1")], {
+    drafts: {
+      "review-body|": "written before any identity was known",
+      [`review-body|${gh("U_me")}`]: "x",
+    },
+    draftMeta: { "review-body|": { at: 1 } },
+  });
+});
+
 void test("a single-host install puts everything on github.com, even with no PR files", (t) => {
   const dir = useTempStateDir(t);
   writeHostSettings(dir, ["U_me"]);
