@@ -832,7 +832,7 @@ import { blamePopoverClass, BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { LANDING_DEADLINE_MS } from "../navTransaction.ts";
-import { isDiffReady, useDiffFetching, usePaneReveal } from "../lib/usePaneReveal.ts";
+import { isDiffReady, useViewFetching, usePaneReveal } from "../lib/usePaneReveal.ts";
 import { whenPresent } from "../lib/whenPresent.ts";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -3835,8 +3835,8 @@ const useThreadLandingRequest = (path: string, enabled: boolean): RevealRequest 
  * still being placed (its line map, context rows) is waited for; the
  * request's deadline is the backstop.
  *
- * Mounted only while a landing is in flight, so its query-cache subscription
- * (`useDiffFetching`) costs the sections it isn't aimed at nothing.
+ * Mounted only while a landing is in flight, so its query-cache subscriptions
+ * (`useViewFetching`) cost the sections it isn't aimed at nothing.
  */
 const ThreadLanding = ({
   request,
@@ -3849,17 +3849,22 @@ const ThreadLanding = ({
 }): null => {
   const queryClient = useQueryClient();
   const snapshotId = useConsumerSession()?.snapshotId ?? "unbound";
-  // Re-runs when a refetch of the view's diff ends: a refetch returning the
-  // same rows keeps `placements` (structural sharing), so nothing else would.
-  const diffFetching = useDiffFetching(snapshotId, path);
+  // Waits out a refetch of the view (its diff, its range view), and re-runs
+  // when it ends: one returning the same data keeps `placements` (structural
+  // sharing), so nothing else would.
+  const viewFetching = useViewFetching(snapshotId, path);
+  const threads = useReview().data?.threads;
   useEffect(() => {
     const id = request.thread;
-    if (id === undefined || placements.provisional || diffFetching) return;
+    if (id === undefined || placements.provisional || viewFetching) return;
     if (!isDiffReady(queryClient, snapshotId, path)) return;
     const placed = placements.byId.get(id);
     if (placed) resolveThreadReveal(request, { side: placed.side, line: placed.line });
-    else if (placements.reasons.has(id)) resolveThreadReveal(request, null);
-  }, [request, placements, queryClient, snapshotId, path, diffFetching]);
+    // No row here — or no thread at all, when a refresh removed it mid-jump.
+    else if (placements.reasons.has(id) || (threads && !threads.some((t) => t.id === id))) {
+      resolveThreadReveal(request, null);
+    }
+  }, [request, placements, queryClient, snapshotId, path, viewFetching, threads]);
   return null;
 };
 

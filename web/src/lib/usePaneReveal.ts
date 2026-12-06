@@ -8,7 +8,8 @@ import { useIsFetching, useQueryClient, type QueryClient } from "@tanstack/react
 import { useShallow } from "zustand/react/shallow";
 
 import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
-import { diffKey } from "../queries.ts";
+import { diffKey, rangeViewsKey } from "../queries.ts";
+import { isFetchedScope } from "./scope.ts";
 import { effectiveContext, toast, useUi } from "../store.ts";
 import { queryLineElement } from "./panels.ts";
 import type { PlaceKeeper } from "./placeKeeper.ts";
@@ -24,16 +25,26 @@ const currentDiffKey = (
     ? null
     : diffKey(st.pr, snapshotId, st.scope, path, effectiveContext(st), st.hideWhitespace);
 
-const NO_DIFF_KEY: readonly unknown[] = ["no-diff"];
+const NO_KEY: readonly unknown[] = ["no-view"];
 
 /**
- * Whether the diff `isDiffReady` checks is fetching, as a subscription: what
- * waits on `isDiffReady` re-renders when a fetch ends, even one that returned
- * the same data.
+ * Whether the view a landing reads is fetching, as a subscription: `path`'s
+ * diff (the one `isDiffReady` checks) or, for a fetched scope, its range
+ * view, whose revisions placement numbers threads by. What waits on it
+ * re-renders when a fetch ends, even one that returned the same data.
  */
-export const useDiffFetching = (snapshotId: string, path: string): boolean => {
-  const key = useUi(useShallow((st) => currentDiffKey(st, snapshotId, path)));
-  return useIsFetching({ queryKey: key ?? NO_DIFF_KEY, exact: true }) > 0;
+export const useViewFetching = (snapshotId: string, path: string): boolean => {
+  const diff = useUi(useShallow((st) => currentDiffKey(st, snapshotId, path)));
+  const range = useUi(
+    useShallow((st) =>
+      st.pr !== null && isFetchedScope(st.scope)
+        ? [...rangeViewsKey(st.pr, snapshotId), st.scope]
+        : null,
+    ),
+  );
+  const diffFetching = useIsFetching({ queryKey: diff ?? NO_KEY, exact: true });
+  const rangeFetching = useIsFetching({ queryKey: range ?? NO_KEY });
+  return diffFetching + rangeFetching > 0;
 };
 
 /**

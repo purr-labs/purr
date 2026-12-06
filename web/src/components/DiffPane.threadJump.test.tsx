@@ -302,9 +302,12 @@ describe("Jump to diff lands on the thread's placed row", () => {
     expect(reveals).toEqual([{ scroll: "thread" }]);
     // The "not in this view" block says it is still locating, not why it has no row.
     expect(document.querySelector("[data-unplaced-pending]")).not.toBeNull();
-    act(() => {
+    // The range view's request answers.
+    const rangeKey = rangeViewKey(fixtureRef, "unbound", since, "hidden");
+    await act(async () => {
+      await queryClient.cancelQueries({ queryKey: rangeKey });
       queryClient.setQueryData(
-        rangeViewKey(fixtureRef, "unbound", since, "hidden"),
+        rangeKey,
         makeRangeView({
           from: "9a9a9a9a00000000000000000000000000000000",
           to: "head-sha",
@@ -355,14 +358,95 @@ describe("Jump to diff lands on the thread's placed row", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
     expect(reveals).toEqual([{ scroll: "thread" }]);
-    act(() => {
+    // The range view's request answers.
+    const rangeKey = rangeViewKey(fixtureRef, "unbound", since, "hidden");
+    await act(async () => {
+      await queryClient.cancelQueries({ queryKey: rangeKey });
       queryClient.setQueryData(
-        rangeViewKey(fixtureRef, "unbound", since, "hidden"),
+        rangeKey,
         makeRangeView({ to: "head-sha", left: "base-sha", sinceRevs: [posted] }),
       );
     });
     await waitFor(() => expect(useUi.getState().flashLine).toBe("RIGHT:4"));
     expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "line", target: "RIGHT:4" }]);
+  });
+
+  it("waits out a refetch of the since view's range before landing", async () => {
+    // A cached range that predates the thread's commit is being replaced by
+    // one that names it (`sinceRevs`), which moves the card from RIGHT:3 to
+    // RIGHT:4. Landing on the cached range's row would leave the card.
+    const since = "since:9a9a9a9a00000000000000000000000000000000";
+    const posted = "7b7b7b7b00000000000000000000000000000000";
+    for (const context of [3, FULL_CONTEXT]) {
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", since, PATH, context, true), DIFF);
+    }
+    queryClient.setQueryData(
+      lineMapKey(
+        fixtureRef,
+        "unbound",
+        { rev: posted, path: PATH },
+        { rev: "head-sha", path: PATH },
+      ),
+      { status: "mapped", hunks: [{ fromStart: 0, fromCount: 0, toStart: 1, toCount: 1 }] },
+    );
+    const rangeKey = rangeViewKey(fixtureRef, "unbound", since, "hidden");
+    queryClient.setQueryData(rangeKey, makeRangeView({ to: "head-sha", left: "base-sha" }));
+    const thread = makeThread({
+      id: "T_posted",
+      path: PATH,
+      side: "RIGHT",
+      commit: posted,
+      line: 3,
+      originalLine: 3,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    renderPane([thread]);
+    let answer!: () => void;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: rangeKey, exact: true, refetchType: "none" });
+    });
+    void queryClient.fetchQuery({
+      queryKey: rangeKey,
+      staleTime: 0,
+      queryFn: () =>
+        new Promise((resolve) => {
+          answer = () =>
+            resolve(makeRangeView({ to: "head-sha", left: "base-sha", sinceRevs: [posted] }));
+        }),
+    });
+    const reveals = recordReveals();
+    jumpToThread(thread, { scope: since });
+    await waitFor(() => expect(useUi.getState().scope).toBe(since));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(reveals).toEqual([{ scroll: "thread" }]);
+    act(() => answer());
+    await waitFor(() => expect(useUi.getState().flashLine).toBe("RIGHT:4"));
+    expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "line", target: "RIGHT:4" }]);
+  });
+
+  it("opens the file's start when a refresh removes the thread mid-jump", async () => {
+    // Its line map is still loading when the refreshed review drops it.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    const thread = atReviewed(1);
+    renderPane([thread]);
+    const reveals = recordReveals();
+    jumpToThread(thread);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(reveals).toEqual([{ scroll: "thread" }]);
+    act(() => {
+      queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [] }));
+    });
+    await waitFor(() => expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "file-start" }]));
   });
 
   it("lands once a refetch of the diff ends, even when it returns the same rows", async () => {
