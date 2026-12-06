@@ -2822,7 +2822,8 @@ const GREP_STDERR_CAP = 64 * 1024;
 /**
  * `git grep -F` at a rev, streamed: `onLine(path, line, text)` runs for each
  * matching line as git prints it, so memory stays flat however many lines
- * match — the caller keeps what it needs. Works against a bare clone (a
+ * match — the caller keeps what it needs. A promise `onLine` returns holds
+ * git's output until it settles (a rejection stops the grep with its reason). Works against a bare clone (a
  * rev-scoped grep reads tree objects, not the working tree). Binary files are
  * skipped (`-I`). `-z --null` makes every record `<rev>:<path>\0<line>\0<text>`,
  * so a colon inside a path can't confuse the split. `patternArgs` are git
@@ -2834,7 +2835,7 @@ const GREP_STDERR_CAP = 64 * 1024;
 export const grepAtRev = (
   rev: string,
   patternArgs: readonly string[],
-  onLine: (path: string, line: number, text: string) => void,
+  onLine: (path: string, line: number, text: string) => unknown,
   {
     ignoreCase = true,
     dir,
@@ -2882,6 +2883,8 @@ export const grepAtRev = (
       if (failed) return;
       failed = { reason };
       child.kill();
+      // A paused stream would hold `close` back: what is left is read, and dropped.
+      stdout.resume();
     };
     // A record is `<rev>:<path>\0<line>\0<text>\n`. A path may hold a
     // newline but never a NUL, and text never holds a newline, so each field
@@ -2890,37 +2893,71 @@ export const grepAtRev = (
     const delimiters = [0x00, 0x00, 0x0a] as const;
     let fields: Buffer[] = [];
     let parts: Buffer[] = [];
-    const emit = ([name, line, text]: Buffer[]): void => {
+    const emit = ([name, line, text]: Buffer[]): Promise<unknown> | undefined => {
       const head = name!.toString("utf8");
       const number = Number(line!.toString("utf8"));
-      if (!head.startsWith(prefix) || !Number.isInteger(number)) return;
+      if (!head.startsWith(prefix) || !Number.isInteger(number)) return undefined;
       try {
-        onLine(head.slice(prefix.length), number, text!.toString("utf8"));
+        const wait = onLine(head.slice(prefix.length), number, text!.toString("utf8"));
+        return wait instanceof Promise ? wait : undefined;
       } catch (error) {
         stop(error);
+        return undefined;
       }
     };
-    const endField = (): void => {
+    const endField = (): Promise<unknown> | undefined => {
       fields.push(parts.length === 1 ? parts[0]! : Buffer.concat(parts));
       parts = [];
-      if (fields.length < delimiters.length) return;
+      if (fields.length < delimiters.length) return undefined;
       const record = fields;
       fields = [];
-      emit(record);
+      return emit(record);
+    };
+    // While a promise `onLine` returned is pending, git's output waits: the
+    // stream is paused, and the rest of the chunk being read (and any chunk
+    // already on its way) is read once it settles.
+    const backlog: { chunk: Buffer; from: number }[] = [];
+    let waiting: Promise<void> | null = null;
+    const read = (): void => {
+      while (backlog.length > 0) {
+        const next = backlog[0]!;
+        const { chunk } = next;
+        while (next.from < chunk.length) {
+          if (failed) {
+            backlog.length = 0;
+            return;
+          }
+          const at = chunk.indexOf(delimiters[fields.length]!, next.from);
+          if (at === -1) {
+            parts.push(chunk.subarray(next.from));
+            next.from = chunk.length;
+            break;
+          }
+          parts.push(chunk.subarray(next.from, at));
+          next.from = at + 1;
+          const wait = endField();
+          if (wait) {
+            stdout.pause();
+            waiting = wait.then(
+              () => {
+                waiting = null;
+                read();
+                if (!waiting && !failed) stdout.resume();
+              },
+              (error: unknown) => {
+                waiting = null;
+                stop(error);
+              },
+            );
+            return;
+          }
+        }
+        backlog.shift();
+      }
     };
     stdout.on("data", (chunk: Buffer) => {
-      let from = 0;
-      while (from < chunk.length) {
-        if (failed) return;
-        const at = chunk.indexOf(delimiters[fields.length]!, from);
-        if (at === -1) {
-          parts.push(chunk.subarray(from));
-          return;
-        }
-        parts.push(chunk.subarray(from, at));
-        from = at + 1;
-        endField();
-      }
+      backlog.push({ chunk, from: 0 });
+      if (!waiting) read();
     });
     let errText = "";
     stderr.on("data", (chunk: Buffer) => {
@@ -2934,19 +2971,29 @@ export const grepAtRev = (
       reject(new GrepError(`git grep failed to run: ${error.message}`));
     });
     child.on("close", (status) => {
-      signal?.removeEventListener("abort", onAbort);
-      if (failed) {
-        reject(failed.reason);
-        return;
-      }
-      // A last record without its newline is still whole.
-      if (fields.length === delimiters.length - 1) endField();
-      if (failed) {
-        reject((failed as { reason: unknown }).reason);
-        return;
-      }
-      if (status === 0 || status === 1) resolve();
-      else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
+      void (async () => {
+        // Output git already wrote is read to its end first.
+        for (let held = waiting; held; held = waiting) await held;
+        signal?.removeEventListener("abort", onAbort);
+        if (failed) {
+          reject(failed.reason);
+          return;
+        }
+        // A last record without its newline is still whole.
+        if (fields.length === delimiters.length - 1) {
+          try {
+            await endField();
+          } catch (error) {
+            stop(error);
+          }
+        }
+        if (failed) {
+          reject((failed as { reason: unknown }).reason);
+          return;
+        }
+        if (status === 0 || status === 1) resolve();
+        else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
+      })();
     });
   });
 

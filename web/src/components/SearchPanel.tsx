@@ -30,6 +30,7 @@ import {
   queryProblemText,
   revisionMenuEntries,
   searchStatus,
+  noMatchesText,
   summaryText,
   viewSearchPath,
   type SearchStatus,
@@ -436,6 +437,8 @@ interface SearchStatusLineProps {
   hasResults?: boolean;
   axes: string;
   summary: string;
+  /** The search ran out of time: what it shows is only what it found before. */
+  timedOut?: boolean;
   canWidenScope: boolean;
   canWidenPath: boolean;
   onWidenScope: () => void;
@@ -450,6 +453,7 @@ export const SearchStatusLine = ({
   hasResults = false,
   axes,
   summary,
+  timedOut = false,
   canWidenScope,
   canWidenPath,
   onWidenScope,
@@ -482,7 +486,7 @@ export const SearchStatusLine = ({
     case "empty":
       return (
         <>
-          <div className={searchEmptyClass}>No matches · {axes}</div>
+          <div className={searchEmptyClass}>{noMatchesText(axes, timedOut)}</div>
           {(canWidenScope || canWidenPath) && (
             <div className={searchWidenClass}>
               {canWidenScope && (
@@ -843,7 +847,8 @@ export const SearchPanel = (): ReactNode => {
   const axes = axesLabel(mode, ctx, revisionLabel, currentPath);
   const canWidenScope = activeCommit === null && currentScope !== "head";
   const canWidenPath = currentPath !== null;
-  const summary = summaryText(results.length, search.data?.total ?? results.length, axes);
+  const timedOut = search.data?.timedOut === true;
+  const summary = summaryText(results.length, search.data?.total ?? results.length, axes, timedOut);
 
   const status = searchStatus({
     query: debouncedQuery,
@@ -1023,6 +1028,7 @@ export const SearchPanel = (): ReactNode => {
         hasResults={results.length > 0}
         axes={axes}
         summary={summary}
+        timedOut={timedOut}
         canWidenScope={canWidenScope}
         canWidenPath={canWidenPath}
         onWidenScope={() => setSearchScope("head")}

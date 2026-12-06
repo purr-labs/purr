@@ -794,6 +794,67 @@ void test("grepAtRev streams each fixed-string match at a rev", async (t) => {
   assert.ok(lines.some(([path]) => path === "src/churn.ts"));
 });
 
+/** A repo whose one file holds 50 lines, each with `line` in it. */
+const manyLinesRepo = (t: TestContext) => {
+  const root = tmpDir(t, "purr-grep-");
+  shell(root, "git init -q -b main");
+  writeFileSync(
+    join(root, "lines.txt"),
+    Array.from({ length: 50 }, (_, i) => `line ${String(i)}\n`).join(""),
+  );
+  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm lines");
+  return { root, head: shell(root, "git rev-parse HEAD").trim() };
+};
+
+void test("grepAtRev holds git's output while a promise onLine returned is pending", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  const all = await grepLines(head, ["-e", "line"], { dir: root });
+  assert.ok(all.length > 2);
+  const seen: [string, number, string][] = [];
+  let held = 0;
+  let open = 0;
+  await grepAtRev(
+    head,
+    ["-e", "line"],
+    (path, line, text) => {
+      assert.equal(open, 0, "no line arrives while one is held");
+      seen.push([path, line, text]);
+      if (seen.length % 2 === 1) return undefined;
+      held += 1;
+      open += 1;
+      return new Promise<void>((resolve) =>
+        setTimeout(() => {
+          open -= 1;
+          resolve();
+        }, 5),
+      );
+    },
+    { dir: root },
+  );
+  assert.equal(open, 0, "the grep settles after the last hold");
+  assert.ok(held > 0);
+  assert.deepEqual(seen, all, "every line, in order");
+});
+
+void test("grepAtRev stops with the reason a promise onLine returned rejects with", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  const reason = new Error("stop here");
+  let calls = 0;
+  await assert.rejects(
+    grepAtRev(
+      head,
+      ["-e", "line"],
+      () => {
+        calls += 1;
+        return calls === 1 ? Promise.reject(reason) : undefined;
+      },
+      { dir: root },
+    ),
+    (error) => error === reason,
+  );
+  assert.equal(calls, 1, "nothing after the rejected line");
+});
+
 void test("grepAtRev resolves with no lines when nothing matches — not an error", async (t) => {
   const { root, head } = buildFixture(t);
   assert.deepEqual(await grepLines(head, ["-e", "zzz_definitely_absent_zzz"], { dir: root }), []);

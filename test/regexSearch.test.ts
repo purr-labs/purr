@@ -1,0 +1,166 @@
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
+import { runSearch, scopePathsOf, type SearchSources } from "../src/diffSearch.ts";
+import { parseDiff, rawDiffOrNull } from "../src/git.ts";
+import {
+  createRegexSearchService,
+  SearchTimedOutError,
+  type RegexSearchService,
+} from "../src/regexSearchService.ts";
+import type { DiffFile } from "@purr/api-types";
+
+// `^(a+)+$` backtracks exponentially on a run of a's that ends in something else. Bun's
+// engine gives up on one such line after most of a second (as no match), so a file of them
+// holds whichever thread matches it for as long as the file is long: these take ~15 s.
+const SLOW = "/^(a+)+$/";
+const SLOW_LINE = `${"a".repeat(40)}!`;
+const SLOW_LINES = 20;
+const FAST_LINES = 1000; // one full batch, matched before the slow lines are reached
+
+const shell = (cwd: string, command: string): string =>
+  execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
+
+/** `lines.txt`, added at head: a batch of lines that match, then the slow ones, then more. */
+const buildFixture = (t: TestContext) => {
+  const root = tmpDir(t, "purr-regexsearch-");
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "README"), "-\n"); // no `a`: git grep emits only lines.txt
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+  const lines = [
+    ...Array.from({ length: FAST_LINES }, () => "aaa"),
+    ...Array.from({ length: SLOW_LINES }, () => SLOW_LINE),
+    "aaa",
+    "aaa",
+  ];
+  writeFileSync(join(root, "lines.txt"), `${lines.join("\n")}\n`);
+  commit("head");
+  const head = shell(root, "git rev-parse HEAD").trim();
+  return { root, base, head };
+};
+
+const gitSources = (base: string, head: string, dir: string): SearchSources => {
+  const diff = async (context: number): Promise<DiffFile[]> => {
+    const raw = await rawDiffOrNull({ base, head, dir, context });
+    if (raw === null) throw new Error("git diff failed");
+    return parseDiff(raw);
+  };
+  return {
+    left: base,
+    right: head,
+    dir,
+    changedFiles: () => diff(1),
+    contextFiles: (ctx) => diff(ctx),
+    scopePaths: async () => scopePathsOf(await diff(0)),
+  };
+};
+
+const service = (t: TestContext, deadlineMs: number): RegexSearchService => {
+  const regex = createRegexSearchService({ deadlineMs });
+  t.after(() => regex.terminate());
+  return regex;
+};
+
+/** Counts the event loop's turns while `run` is pending: a blocked loop counts none. */
+const countingTicks = async <T>(run: () => Promise<T>): Promise<{ value: T; ticks: number }> => {
+  let ticks = 0;
+  const timer = setInterval(() => (ticks += 1), 10);
+  try {
+    return { value: await run(), ticks };
+  } finally {
+    clearInterval(timer);
+  }
+};
+
+for (const mode of ["repo", "diff"] as const) {
+  void test(`a ${mode} search whose regex runs past the deadline answers what it found, the event loop free meanwhile`, async (t) => {
+    const { root, base, head } = buildFixture(t);
+    const started = Date.now();
+    const { value: response, ticks } = await countingTicks(() =>
+      runSearch(
+        gitSources(base, head, root),
+        { q: SLOW, mode, ctx: null, path: null },
+        undefined,
+        service(t, 400),
+      ),
+    );
+    assert.equal(response.timedOut, true);
+    assert.equal(response.total, FAST_LINES, "the batch before the slow lines is kept");
+    assert.equal(response.results.length, 500);
+    assert.ok(
+      Date.now() - started < 5_000,
+      `stopped near the deadline (${Date.now() - started}ms)`,
+    );
+    assert.ok(ticks >= 10, `the event loop kept turning (${ticks} ticks)`);
+  });
+}
+
+void test("a regex search that finishes says nothing of a deadline", async (t) => {
+  const { root, base, head } = buildFixture(t);
+  const response = await runSearch(
+    gitSources(base, head, root),
+    { q: "/^a{3}$/", mode: "repo", ctx: null, path: null },
+    undefined,
+    service(t, 5_000),
+  );
+  assert.equal(response.timedOut, undefined);
+  assert.equal(response.total, FAST_LINES + 2);
+});
+
+void test("a plain-text search matches on the event loop, never in the worker", async (t) => {
+  const { root, base, head } = buildFixture(t);
+  const never: RegexSearchService = {
+    open: () => {
+      throw new Error("a plain-text search opened the regex worker");
+    },
+    terminate: async () => {},
+  };
+  const response = await runSearch(
+    gitSources(base, head, root),
+    { q: "aaa", mode: "repo", ctx: null, path: null },
+    undefined,
+    never,
+  );
+  assert.equal(response.total, FAST_LINES + SLOW_LINES + 2);
+});
+
+void test("an abandoned regex search stops at once with its signal's reason", async (t) => {
+  const { root, base, head } = buildFixture(t);
+  const controller = new AbortController();
+  const reason = new Error("the user typed on");
+  setTimeout(() => controller.abort(reason), 200);
+  const started = Date.now();
+  await assert.rejects(
+    runSearch(
+      gitSources(base, head, root),
+      { q: SLOW, mode: "repo", ctx: null, path: null },
+      controller.signal,
+      service(t, 60_000),
+    ),
+    (error) => error === reason,
+  );
+  assert.ok(Date.now() - started < 5_000, `stopped when abandoned (${Date.now() - started}ms)`);
+});
+
+void test("the service answers the next search after ending a worker past its deadline", async (t) => {
+  const regex = service(t, 300);
+  const slow = regex.open(SLOW);
+  await assert.rejects(slow.match([SLOW_LINE]), SearchTimedOutError);
+  await assert.rejects(slow.match(["aaa"]), SearchTimedOutError, "a timed-out matcher stays so");
+  slow.close();
+
+  const next = regex.open("/b+/i");
+  assert.deepEqual(await next.match(["abba", "xyz", "B"]), [
+    { start: 1, end: 3 },
+    null,
+    { start: 0, end: 1 },
+  ]);
+  next.close();
+});
