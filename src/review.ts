@@ -419,6 +419,30 @@ export interface SessionChange {
   source?: GitHubSource;
 }
 
+/** A change where it is now (`owner/repo`), and what it is there. */
+export interface LocatedChange {
+  repo: string;
+  opened: SessionChange;
+}
+
+/**
+ * Reads change `number` of `repo` and where it is now: by its node id `expectedPrId` when
+ * given, so a change whose repository moved is found at its new location. Read once, before
+ * anything is derived from the location (the clone, the fetch, every later read and write).
+ */
+export const locateChange = async (
+  gh: GitHub,
+  repo: string,
+  number: number,
+  { expectedPrId, capabilities }: { expectedPrId?: string; capabilities: ProviderCapabilities },
+): Promise<LocatedChange> => {
+  const read = await gh.pullRequestLocated(repo, number, {
+    ...(expectedPrId ? { expectedPrId } : {}),
+    capabilities,
+  });
+  return { repo: read.repo, opened: githubSessionChange(read.pr, capabilities) };
+};
+
 const buildSession = async (
   repo: string,
   opened: SessionChange,
@@ -666,8 +690,11 @@ export interface OpenSessionForOptions {
   baseChangeDeps?: BaseChangeDeps;
   expectedPrId?: string;
   previous?: Session;
-  /** The change to build from instead of reading it: the serving session's, extended. */
-  opened?: SessionChange;
+  /**
+   * The change already located (`locateChange`), and `repo` its location: built from as it
+   * is, never read again. Without it, the change is located here.
+   */
+  located?: LocatedChange;
   keepSnapshotId?: boolean;
 }
 
@@ -686,7 +713,7 @@ export const openSessionFor = async ({
   baseChangeDeps: explicitBaseChangeDeps,
   expectedPrId,
   previous,
-  opened: explicitOpened,
+  located: explicitLocated,
   keepSnapshotId,
   capabilities,
 }: OpenSessionForOptions): Promise<Session> => {
@@ -707,14 +734,12 @@ export const openSessionFor = async ({
   if (!gh) throw new Error("openSessionFor requires github in deps or options");
   // A PR read here is narrowed as it is parsed, and found wherever its repository moved; a
   // given one is the serving session's own, at the serving session's location.
-  const located = explicitOpened
-    ? { repo: previous?.repo ?? repo, opened: explicitOpened }
-    : await gh
-        .pullRequestLocated(repo, number, {
-          ...(expectedPrId ? { expectedPrId } : {}),
-          capabilities,
-        })
-        .then((read) => ({ repo: read.repo, opened: githubSessionChange(read.pr, capabilities) }));
+  const located =
+    explicitLocated ??
+    (await locateChange(gh, repo, number, {
+      ...(expectedPrId ? { expectedPrId } : {}),
+      capabilities,
+    }));
   return buildSession(
     located.repo,
     located.opened,

@@ -11,6 +11,7 @@ import { startServer, type StartServerOptions } from "../src/server.ts";
 import type { PullRequest } from "../src/github.ts";
 import { describeGitFailure, GitError, setGitLauncherForTests } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { testLedger } from "./helpers/ledger.ts";
@@ -40,8 +41,14 @@ const createEnoentError = (binary = "git", args: string[] = []): Error => {
   return err;
 };
 
-const defaultTestServer = (t: TestContext, opts: Partial<StartServerOptions> = {}) => {
+const defaultTestServer = (
+  t: TestContext,
+  opts: Partial<StartServerOptions> = {},
+  { servePr = false }: { servePr?: boolean } = {},
+) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
+  // The PR is read before its clone is chosen: a test of the clone's failure needs the read.
+  if (servePr) gh.respondAlways("PurrPullRequest", rawPrResponse({ number: 1 }));
   return startServer({
     initial: null,
     port: 0,
@@ -274,7 +281,7 @@ void test("git clone process failure (missing binary ENOENT) reads git not found
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -487,7 +494,7 @@ void test("git clone failure shapes error message without leaking paths, argv, o
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -626,7 +633,7 @@ void test("git clone process failure with string error code (EACCES) reads git e
     })),
   );
 
-  const server = await defaultTestServer(t);
+  const server = await defaultTestServer(t, {}, { servePr: true });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");

@@ -292,9 +292,21 @@ void test("2f: per-context resetReconciles does not abort another identity's in-
 void test("2f: startServer with initial PR in multi-identity mode does not crash when default cannot see it", async (t) => {
   const gh = fakeGitHub(t, { others: [hubot] });
   await gh.account.ready;
-  gh.respondAlways("query PurrPullRequest(", JSON.stringify({ data: { repository: null } }), {
-    as: "octocat",
-  });
+  // GitHub's answer for a repository the identity cannot see.
+  gh.respondAlways(
+    "query PurrPullRequest(",
+    JSON.stringify({
+      data: { repository: null },
+      errors: [
+        {
+          type: "NOT_FOUND",
+          path: ["repository"],
+          message: "Could not resolve to a Repository with the name 'acme/private'.",
+        },
+      ],
+    }),
+    { as: "octocat" },
+  );
 
   const server = await startServer({
     initial: { owner: "acme", repo: "private", number: 42 },

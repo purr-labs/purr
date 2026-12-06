@@ -432,8 +432,8 @@ export interface SessionEntry {
 
 export interface RebuildOptions {
   /** The change to build from instead of reading it: the serving session's, extended. */
-  opened?: review.SessionChange;
-  /** Keep the serving session's snapshot id; honoured only together with `opened`. */
+  located?: review.LocatedChange;
+  /** Keep the serving session's snapshot id; honoured only together with `located`. */
   keepSnapshotId?: boolean;
 }
 
@@ -605,7 +605,6 @@ export const createOpenFn =
     /** The identity the caller resolved for `ref`: overrides the fixed deps above. */
     bound?: BoundDeps,
   ): Promise<Session> => {
-    const repo = `${ref.owner}/${ref.repo}`;
     const github = bound?.github ?? explicitGithub;
     const viewedSync = bound?.viewedSync ?? explicitViewedSync;
     const baseChangeDeps = bound?.baseChangeDeps ?? explicitBaseChangeDeps;
@@ -639,6 +638,19 @@ export const createOpenFn =
     if (!acct) throw new Error("openFn requires an account in deps");
     const buildGeneration = acct.generation();
     const host = acct.host().host;
+    if (!gh) throw new Error("openFn requires github in deps");
+
+    // Where the change is now, read first: the clone, the fetch and every read and write below
+    // follow this location, never the one `ref` asked for (a repository may have moved).
+    const located =
+      options?.located ??
+      (await review.locateChange(gh, `${ref.owner}/${ref.repo}`, ref.number, {
+        ...(previous ? { expectedPrId: previous.pr.id } : {}),
+        capabilities,
+      }));
+    const repo = located.repo;
+    const [owner = "", name = ""] = repo.split("/");
+    const at: PrRef = { owner, repo: name, number: located.opened.pr.number };
 
     const policy: HistoryPolicy = deepen ? (historyPolicy?.() ?? "after-open") : "eager";
     const eager = policy === "eager";
@@ -677,7 +689,7 @@ export const createOpenFn =
       await authRunner.run(cloneArgs);
     };
 
-    const dir = await resolveRepoDir(ref, {
+    const dir = await resolveRepoDir(at, {
       ...defaultResolveDeps,
       host,
       account: acct,
@@ -701,7 +713,7 @@ export const createOpenFn =
     }
     const session = await review.openSessionFor({
       repo,
-      number: ref.number,
+      number: at.number,
       dir,
       managed: isManagedCloneDir(dir),
       ledger,
@@ -712,9 +724,9 @@ export const createOpenFn =
       // finishing `--unshallow` — which has no next step to wait for — turns
       // into `clone_busy`.
       ...(deepen ? { laneBusyWhen: () => deepen.finishing(dir) } : {}),
-      ...(previous ? { expectedPrId: previous.pr.id, previous } : {}),
-      ...(options?.opened ? { opened: options.opened } : {}),
-      ...(options?.opened && options.keepSnapshotId ? { keepSnapshotId: true } : {}),
+      located,
+      ...(previous ? { previous } : {}),
+      ...(options?.located && options.keepSnapshotId ? { keepSnapshotId: true } : {}),
     });
     // Drafts saved by a pre-native-reviews purr become a GitHub pending
     // review on first open; failure keeps them local and never fails the open.
@@ -1040,9 +1052,12 @@ export const createSessionManager = (
       // As the identity the serving session was built as.
       const bound = entries.get(key)?.bound;
       await rebuild(ref, {
-        opened: {
-          pr: { ...withoutCursor(session.pr), commits: drained },
-          ...(session.source ? { source: session.source } : {}),
+        located: {
+          repo: session.repo,
+          opened: {
+            pr: { ...withoutCursor(session.pr), commits: drained },
+            ...(session.source ? { source: session.source } : {}),
+          },
         },
         keepSnapshotId: true,
         ...(bound ? { bound } : {}),
@@ -1280,7 +1295,7 @@ export const createSessionManager = (
     // The serving session can learn of a newer last review while this one
     // builds: the swap keeps it rather than reinstating the build's older read.
     const serving = servingOfThisAccount();
-    if (options?.opened && serving !== previousAtStart) {
+    if (options?.located && serving !== previousAtStart) {
       return (entries.get(key)?.managed ?? build(session, commitViewsOf(deps))).entry;
     }
     entries.get(key)?.managed?.resetViews();
@@ -1339,7 +1354,7 @@ export const createSessionManager = (
     // move together, and the session it replaces is retired. It swaps in only
     // while the build's identity still serves the PR, checked with the install.
     const swapped = await ledger.publish({
-      ...(options?.opened && previousAtStart ? { expectCurrent: previousAtStart } : {}),
+      ...(options?.located && previousAtStart ? { expectCurrent: previousAtStart } : {}),
       ...(stillBound && bound ? { stillCurrent: () => stillBound(ref, bound.account) } : {}),
       install: () => {
         const swapAccount = session.account ?? sessionAccount ?? initialAccount;
@@ -1362,7 +1377,7 @@ export const createSessionManager = (
     });
     if (swapped.abandoned) throw new AccountChangedError("binding moved");
     startDrains(ref, key, managed);
-    if (!managed.entry.viewerStale && !options?.opened) {
+    if (!managed.entry.viewerStale && !options?.located) {
       if (session.sideReadsDeferred) {
         const stillCurrent = () =>
           entries.get(key)?.managed?.entry.session === session &&

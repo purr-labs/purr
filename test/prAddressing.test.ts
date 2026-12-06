@@ -16,6 +16,10 @@ import {
 import { GitHubApiError } from "../src/githubErrors.ts";
 import { addEntry, replayAllOutboxes, type OutboxCommentInput } from "../src/outbox.ts";
 import { openSessionFor } from "../src/review.ts";
+import { createOpenFn } from "../src/sessions.ts";
+import { withEnv } from "./helpers/env.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
+import { storageRoot } from "../src/hostStorage.ts";
 import { reviewPayload } from "../src/server.ts";
 import { serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
@@ -718,51 +722,86 @@ void test("removeReviewRequest resolves moved repo and targets new location via 
   assert.ok(!restReqs.some((r) => r.path.includes("o/old")), "o/old was never hit");
 });
 
-void test("a session rebuilt after its repository moved serves the new location: its review reads go there", async (t) => {
-  const repoDir = initRepo(t, "purr-moved-rebuild-");
-  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
-  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "feature");
-  gitExec(repoDir, "push", "-qf", "origin", `${baseOid}:refs/heads/main`);
-  gitExec(repoDir, "push", "-qf", "origin", `${headOid}:refs/pull/7/head`);
+void test("a session rebuilt after its repository moved serves the new location: clone, fetch and reads", async (t) => {
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-moved-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-moved-cache-"),
+  });
+  // One history, two origins: the old one's PR ref is stale, the new one has the moved head.
+  // Each has a clone of its own that purr finds for its repository (its saved repoPath).
+  const work = initRepo(t, "purr-moved-work-");
+  const { oid: base } = commitFile(work, "file.txt", "line1\n", "initial");
+  const { oid: first } = commitFile(work, "file.txt", "line1\nline2\n", "first");
+  const { oid: moved } = commitFile(
+    work,
+    "file.txt",
+    "line1\nline2\nline3\n",
+    "pushed after the move",
+  );
+  const root = tmpDir(t, "purr-moved-origins-");
+  for (const [name, head] of [
+    ["old", first],
+    ["new", moved],
+  ] as const) {
+    const origin = join(root, "github.com", "o", `${name}.git`);
+    mkdirSync(origin, { recursive: true });
+    gitExec(origin, "init", "-q", "--bare");
+    gitExec(work, "push", "-qf", origin, `${base}:refs/heads/main`, `${head}:refs/pull/7/head`);
+    const clone = join(root, `clone-${name}`);
+    execFileSync("git", ["clone", "-q", origin, clone], { stdio: "ignore" });
+    writeStateFile(storageRoot("state", "github.com"), `o/${name}`, 7, { repoPath: clone });
+  }
 
   const gh = fakeGitHub(t);
-  serveGitHubChanges(gh, "viewer", [
-    {
-      owner: "o",
-      name: "new",
-      number: 7,
-      id: "PR_moved",
-      title: "moved",
-      body: "",
-      author: "author1",
-      baseRefName: "main",
-      headRefName: "feature",
-      headRefOid: headOid,
-      commits: [headOid],
-      mergeBase: baseOid,
-      isDraft: false,
-      movedFrom: { owner: "o", name: "old" },
-      seededThread: { path: "file.txt", line: 2, body: "on the new repo", pendingReply: "draft" },
-    },
-  ]);
   gh.github.listTimeline = async () => [];
   const capabilities = { ...PROVIDER_COLUMNS.github, batchedReview: false };
-
-  // A rebuild asks where the session was opened and names the PR's node id.
-  const session = await openSessionFor({
-    capabilities,
-    repo: "o/old",
+  const pr = {
+    owner: "o",
+    name: "old",
     number: 7,
-    dir: repoDir,
-    // A ledger of its own: no lock shared with any other test or process.
-    ledger: testLedger(emptyReviewState()),
+    id: "PR_moved",
+    title: "moved",
+    body: "",
+    author: "author1",
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: first,
+    commits: [first],
+    mergeBase: base,
+    isDraft: false,
+  };
+  serveGitHubChanges(gh, "viewer", [pr]);
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const openFn = createOpenFn({
+    capabilities,
     github: gh.github,
-    connectivity: gh.connectivity,
-    expectedPrId: "PR_moved",
+    historyPolicy: () => "eager",
+    scope,
   });
-  assert.equal(session.repo, "o/new");
+  const ref = { owner: "o", repo: "old", number: 7 };
+  const ledger = testLedger(emptyReviewState());
+  const opened = await openFn(ref, ledger);
+  assert.equal(opened.head, first);
 
-  const payload = await reviewPayload(session, false, {
+  // The repository moves, and the PR gets a push there.
+  serveGitHubChanges(gh, "viewer", [
+    {
+      ...pr,
+      name: "new",
+      headRefOid: moved,
+      commits: [first, moved],
+      movedFrom: { owner: "o", name: "old" },
+      seededThread: { path: "file.txt", line: 3, body: "on the new repo", pendingReply: "draft" },
+    },
+  ]);
+  const rebuilt = await openFn(ref, ledger, opened);
+  assert.equal(rebuilt.repo, "o/new");
+  // The diff is the moved head's, fetched from the new location.
+  assert.equal(rebuilt.pr.head, moved);
+  assert.equal(rebuilt.head, moved);
+
+  const payload = await reviewPayload(rebuilt, false, {
     github: gh.github,
     connectivity: gh.connectivity,
     signedIn: { has: () => true },

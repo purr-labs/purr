@@ -726,7 +726,7 @@ void test("a session builds from a local change, with no GitHub answer and no Gi
     ledger: testLedger(emptyReviewState()),
     github: gh.github,
     capabilities: LOCAL_TEST_COLUMN,
-    opened: { pr: opened },
+    located: { repo: "local/sandbox", opened: { pr: opened } },
   });
 
   assert.equal(session.source, undefined);
