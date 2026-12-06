@@ -649,9 +649,9 @@ const NO_TOKEN: AuthorizeUrl = () => null;
 
 /**
  * A lease's `authorize` for the asset proxy, checked for currency at each
- * call: once the account has moved on, nothing is dispatched (AGENTS.md
- * section 6), not even anonymously; the request fails with
- * `AccountChangedError`.
+ * call (the walk calls it before every hop): once the account has moved on,
+ * nothing more is dispatched (AGENTS.md section 6), not even anonymously; the
+ * walk fails with `AccountChangedError`.
  */
 export const currentLeaseAuthorizer =
   (account: Pick<Account, "isCurrent">, lease: Lease): AuthorizeUrl =>
@@ -668,15 +668,17 @@ export const walkAssetRedirects = async (
 ): Promise<Response | AssetFailure> => {
   let current = start;
   // Redirects are followed by hand so every hop is checked, and only the
-  // first one (github.com/user-attachments) may carry the token. The token is
-  // asked for with the exact string being fetched, at the moment it is
-  // fetched, and never held across hops: whatever this loop becomes, a token
-  // only reaches a URL the lease itself authorizes.
+  // first one (github.com/user-attachments) may carry the token. `authorize`
+  // runs before every hop, with the exact string being fetched: a lease-backed
+  // one throws once the lease is stale, so no hop of a stale walk dispatches.
+  // Its answer is used on the first hop only and never held across hops:
+  // whatever this loop becomes, a token only reaches a URL the lease itself
+  // authorizes.
   for (let hop = 0; ; hop++) {
     const target = current.toString();
     const headers: Record<string, string> = { "User-Agent": "purr" };
-    const token = hop === 0 ? authorize(target) : null;
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const token = authorize(target);
+    if (hop === 0 && token) headers["Authorization"] = `Bearer ${token}`;
     const response = await fetch(target, {
       headers,
       redirect: "manual",

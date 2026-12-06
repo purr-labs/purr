@@ -720,6 +720,43 @@ void test("the asset proxy dispatches nothing once its lease is no longer curren
   assert.deepEqual(calls, [{ url: start.toString(), authorization: "Bearer token_octocat" }]);
 });
 
+// The account may change while a hop is in flight: the redirect it answers
+// with is not followed, not even without the token.
+void test("the asset proxy follows no redirect once its lease goes stale mid-walk", async (t) => {
+  let current = true;
+  const lease: Lease = {
+    kind: "current",
+    generation: 1,
+    profile: hostProfile("github.com"),
+    principal: null,
+    writable: false,
+    accountKey: "github.com",
+    authorize: () => "token_octocat",
+  };
+  const authorize = currentLeaseAuthorizer({ isCurrent: () => current }, lease);
+  const urls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    urls.push(
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+    );
+    current = false; // the account changes while the first hop is answered
+    return new Response(null, {
+      status: 302,
+      headers: { location: "https://private-user-images.githubusercontent.com/x.png" },
+    });
+  });
+
+  await assert.rejects(
+    walkAssetRedirects(
+      new URL("https://github.com/user-attachments/assets/x"),
+      authorize,
+      new AbortController().signal,
+    ),
+    AccountChangedError,
+  );
+  assert.deepEqual(urls, ["https://github.com/user-attachments/assets/x"]);
+});
+
 void test("the asset-proxy route redirects and response policy", async (t) => {
   const server = await startAssetProxyServer(t);
   t.after(() => void server.close());
