@@ -91,7 +91,7 @@ const LazyRabbitHolePeek = lazy(() =>
   import("./components/RabbitHole.tsx").then((m) => ({ default: m.RabbitHolePeek })),
 );
 import { Toast } from "./components/Toast.tsx";
-import { buildHash, parseHash } from "./lib/hash.ts";
+import { buildHash, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
@@ -195,9 +195,13 @@ const followWithinPr = (next: ReturnType<typeof parseHash>): void => {
  * there is nothing to record for the newly-opened tab's previous scope, which it
  * never had.
  */
-const openLinkedPr = (ref: PrRefPayload, commit: string | null): void => {
+const openLinkedPr = (ref: PrRefPayload, link: HashLocation): void => {
   openPr(ref);
-  if (commit) switchScope(commit);
+  // A LEGACY `commit=overview` link names the head scope and the Conversation pane: it
+  // outranks the tab's saved scope like any other `commit=`.
+  const scope = link.commit ?? (link.conversation ? "head" : null);
+  if (scope !== null) switchScope(scope);
+  if (link.conversation) useUi.setState({ conversationOpen: true });
 };
 
 /**
@@ -221,7 +225,7 @@ const useHashRoute = (): void => {
       }
       const open = tabs.find((tab) => tab.locator === next.pr);
       if (open) {
-        openLinkedPr(open, next.commit);
+        openLinkedPr(open, next);
         return;
       }
       // A PR no tab is: the server reads the link. Only the latest hash opens.
@@ -229,7 +233,7 @@ const useHashRoute = (): void => {
       void resolvePr(hashPrText(next.pr)).then(
         (result) => {
           if (location.hash !== asked) return;
-          if (result.ref) openLinkedPr(result.ref, next.commit);
+          if (result.ref) openLinkedPr(result.ref, next);
           else toast(`Could not open the link: ${result.reason}`);
         },
         (error: unknown) => {
@@ -380,7 +384,7 @@ const usePrRoute = (): boolean => {
     if (applied.current || unresolvedLinkedPr === null) return;
     if (linked.data?.ref) {
       applied.current = true;
-      openLinkedPr(linked.data.ref, parseHash(location.hash).commit);
+      openLinkedPr(linked.data.ref, parseHash(location.hash));
     } else if (linked.data || linked.isError) {
       applied.current = true;
       toast(
@@ -409,10 +413,13 @@ const usePrRoute = (): boolean => {
     }
   }, [launchError]);
 
+  // A boot link still being read is not settled, whatever the boot query holds: the hash
+  // keeps naming the link (its `commit=` included) until the PR it names opens.
   const settled =
     applied.current ||
-    boot.isError ||
-    (boot.data !== undefined && (initialPr === null || !isSignedIn || launchError !== null));
+    (!linkPending &&
+      (boot.isError ||
+        (boot.data !== undefined && (initialPr === null || !isSignedIn || launchError !== null))));
   useEffect(() => {
     if (applied.current || boot.data === undefined) return;
     if (initialPr) {

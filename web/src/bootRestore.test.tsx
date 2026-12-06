@@ -85,6 +85,8 @@ const bootApp = async (
     seedSessions?: boolean;
     /** The server's reading of the URL's `pr` when no saved tab is that PR. */
     linkedRef?: PrRefPayload;
+    /** Answer `linkedRef` from `POST /api/prs/resolve` after mount, not from the cache. */
+    linkedOverWire?: boolean;
   } = {},
 ): Promise<Store> => {
   const store = await bootStore(served, options.hash);
@@ -101,7 +103,18 @@ const bootApp = async (
     historyPolicy: "eager",
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
-  if (options.linkedRef && options.hash) {
+  if (options.linkedRef && options.linkedOverWire) {
+    const answer = JSON.stringify({ ref: options.linkedRef });
+    const passThrough = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: RequestInit) =>
+        path === "/api/prs/resolve"
+          ? new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(answer)), 50))
+          : passThrough(path, init),
+      ),
+    );
+  } else if (options.linkedRef && options.hash) {
     const { resolvePrKey } = await import("./queries/keys.ts");
     const { hashPrText } = await import("./queries/resolve.ts");
     const linked = new URLSearchParams(options.hash.slice(1)).get("pr") ?? "";
@@ -784,6 +797,28 @@ describe("a legacy conversation-scope link at boot", () => {
     const { useUi } = await bootStore(savedOnACommit, "#pr=L7");
     expect(useUi.getState().scope).toBe("c1oid");
   });
+
+  it(
+    "a legacy owner/repo/N link the server reads still lands on head with the pane open",
+    async () => {
+      // The tab was left on a commit with its pane closed: the link outranks both.
+      const saved = {
+        session: { tabs: [prA], activeTab: null },
+        prs: { [key(prA)]: { scope: "c1oid", path: "src/widget.ts", conversationOpen: false } },
+      };
+      const { useUi } = await bootApp(saved, {
+        hash: "#pr=octo%2Fpurr%2F7&commit=overview",
+        initialPr: null,
+        linkedRef: prA,
+        // The server's reading arrives after the app has mounted, as it does over the wire.
+        linkedOverWire: true,
+      });
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+      expect(useUi.getState().scope).toBe("head");
+      await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
 
   it("opens the pane as well, once the app is mounted", async () => {
     const { useUi } = await bootApp(savedOnACommit, {
