@@ -10574,13 +10574,23 @@ export const startServer = async ({
         const entry = assetProxyEntry(current, proxyAccount.host().host);
         if (!entry) throw new BadRequest("disallowed asset url");
         let authorize = NO_TOKEN;
+        // Only a token-bearing asset differs between accounts; the browser caches by URL,
+        // so its URL names the identity it is fetched as (`as`, "" when signed out) and is
+        // cached only when that is the identity this server serves it as. Another answer
+        // under the same URL would show one account's attachment to another.
+        let cacheControl = "private, max-age=86400";
         if (entry.sendToken) {
+          let fetchedAs = "";
           try {
             const lease = await proxyAccount.lease();
             authorize = currentLeaseAuthorizer(proxyAccount, lease);
+            fetchedAs = lease.principal?.userId ?? "";
           } catch (error) {
             if (!(error instanceof SignedOutError)) throw error;
           }
+          const as = url.searchParams.get("as");
+          if (as === null) cacheControl = "no-store";
+          else if (as !== fetchedAs) return sendJson(res, 409, { error: "identity changed" });
         }
 
         const signal = AbortSignal.any([
@@ -10601,7 +10611,7 @@ export const startServer = async ({
           res,
           result.bytes,
           result.contentType,
-          "private, max-age=86400",
+          cacheControl,
           result.filename,
         );
       }

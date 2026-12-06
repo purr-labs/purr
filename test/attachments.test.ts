@@ -907,6 +907,56 @@ void test("the asset-proxy route rejects upstream responses exceeding content-le
   assert.equal(cancelCalled, true, "expected upstream body to be cancelled");
 });
 
+// The browser caches an attachment by its URL. A token-bearing one is fetched
+// as an account, so its URL names that identity (`as`), and only an answer
+// fetched as exactly that identity may be cached under it: after an account
+// switch, one account's attachment must not be served to another from cache.
+void test("the asset-proxy caches a token-bearing attachment only under the identity it was fetched as", async (t) => {
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const upstream: string[] = [];
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) return originalFetch(input, init);
+    upstream.push(urlString);
+    return new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
+  });
+  const attachment = encodeURIComponent("https://github.com/user-attachments/assets/x");
+  const avatar = encodeURIComponent("https://avatars.githubusercontent.com/u/1");
+
+  const mine = await fetch(`${base}/api/asset-proxy?url=${attachment}&as=U_octocat`);
+  assert.equal(mine.status, 200);
+  assert.equal(mine.headers.get("cache-control"), "private, max-age=86400");
+  assert.equal(upstream.length, 1);
+
+  // Named as another identity than the one served: refused, and nothing fetched.
+  const other = await fetch(`${base}/api/asset-proxy?url=${attachment}&as=U_hubot`);
+  assert.equal(other.status, 409);
+  assert.equal(upstream.length, 1);
+
+  // Named as nobody: served, but never cached.
+  const unnamed = await fetch(`${base}/api/asset-proxy?url=${attachment}`);
+  assert.equal(unnamed.status, 200);
+  assert.equal(unnamed.headers.get("cache-control"), "no-store");
+
+  // An asset without the token is the same for every account: cached as before.
+  const shared = await fetch(`${base}/api/asset-proxy?url=${avatar}`);
+  assert.equal(shared.status, 200);
+  assert.equal(shared.headers.get("cache-control"), "private, max-age=86400");
+});
+
 void test("the asset-proxy route sends token only on first hop and only for github.com attachments", async (t) => {
   const gh = fakeGitHub(t);
 

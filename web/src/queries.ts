@@ -3,6 +3,7 @@ import {
   removeResetMutations,
   rereadActingWhere,
   resetScopedViewerQueries,
+  useActing,
   usePrRevisions,
 } from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
@@ -21,7 +22,7 @@ import { useCallback, useContext, useEffect, useMemo } from "react";
 
 import { assetProxyEntry } from "@purr/github-refs";
 
-import { api } from "./api.ts";
+import { api, isPrScoped } from "./api.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
@@ -662,18 +663,33 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
   // eligible, a tenant's waits for its host.
   const accountHost = auth?.host ?? boot.data?.host ?? "";
   const snapshotId = useSnapshotId(pr, { enabled: false });
+  // The identity a token-bearing attachment is fetched as, which its URL names (`as`) so
+  // the browser's cache never serves one account's attachment to another: the PR's
+  // acting identity, else (no PR, or one no identity is bound to) the active one; ""
+  // signed out. Undefined while unknown: the image waits rather than guess.
+  const acting = useActing(pr);
+  const activeAs =
+    auth === null || auth === undefined
+      ? undefined
+      : auth.state === "signed-out"
+        ? ""
+        : (auth.identities.find((identity) => identity.status === "active")?.userId ?? "");
+  const actingAs = pr && isPrScoped() ? (acting === undefined ? undefined : acting.userId) : null;
+  const fetchedAs = actingAs === undefined ? undefined : (actingAs ?? activeAs);
   return useCallback(
     (url: string) => {
-      const proxied = (() => {
+      const entry = (() => {
         try {
-          return assetProxyEntry(new URL(url), accountHost) !== null;
+          return assetProxyEntry(new URL(url), accountHost);
         } catch {
-          return false;
+          return null;
         }
       })();
-      if (proxied) {
+      if (entry) {
         const prParam = pr ? `&pr=${encodeURIComponent(prKey(pr))}` : "";
-        return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}`;
+        if (!entry.sendToken) return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}`;
+        if (fetchedAs === undefined) return PENDING_IMAGE_URL;
+        return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}&as=${encodeURIComponent(fetchedAs)}`;
       }
       if (/^https?:\/\//i.test(url)) return url;
       if (!pr) return url;
@@ -685,7 +701,7 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
         snapshotId && snapshotId !== "unbound" ? `&snapshot=${encodeURIComponent(snapshotId)}` : "";
       return `${prApiPath(pr)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head${snapshotParam}`;
     },
-    [pr, accountHost, snapshotId],
+    [pr, accountHost, snapshotId, fetchedAs],
   );
 };
 
