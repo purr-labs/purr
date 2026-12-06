@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { mapBounded } from "./mapBounded.ts";
 import type { CapabilitySource } from "./providers/capabilities.ts";
+import { changeOperationsFor } from "./providers/changeOperations.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
   endpointsOf,
@@ -447,7 +448,11 @@ const buildSession = async (
   const mergeBase = needsRemoteMergeBase
     ? unchanged
       ? previous.base
-      : await gh.mergeBaseFor(repo, effectivePr.baseRefName, effectivePr.headRefOid)
+      : await changeOperationsFor(
+          gh,
+          { repo, number: effectivePr.number, id: effectivePr.id },
+          deps.capabilities,
+        ).diffBase({ baseBranch: effectivePr.baseRefName, head: effectivePr.headRefOid })
     : null;
   const ownerScope = deps?.scope ?? gh.scope;
   const acct = deps?.account ?? gh.account;

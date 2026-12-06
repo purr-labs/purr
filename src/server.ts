@@ -440,6 +440,8 @@ import {
   type CapabilitySource,
 } from "./providers/capabilities.ts";
 import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
+import { changeOperationsFor } from "./providers/changeOperations.ts";
+import type { ChangeOperations } from "./providers/operations.ts";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
   createInsightService,
@@ -2211,6 +2213,18 @@ export const offlineReviewPayload = (
 
 const THREAD_COMMIT_OID = /^[0-9a-f]{40}$/;
 
+/** The review workflow's operations on `session`'s change, through `gh` (its serving client). */
+const changeOperationsOf = (
+  session: Session,
+  gh: GitHub,
+  capabilities: ProviderCapabilities,
+): ChangeOperations =>
+  changeOperationsFor(
+    gh,
+    { repo: session.repo, number: session.pr.number, id: session.pr.id },
+    capabilities,
+  );
+
 /**
  * Merges every review thread's `originalCommit` into `session.reviewCommits` so
  * `since:<originalCommit>` ("Changes since <sha>") validates even when a
@@ -2271,14 +2285,15 @@ export const reviewPayload = async (
     return offlineReviewPayload(session, deps.signedIn, deps.capabilities, reviews);
   const accountRef = session.account ?? gh.account;
   const genAtStart = accountRef.generation();
+  const change = changeOperationsOf(session, gh, deps.capabilities);
   let payload: ReviewPayload;
   let timelineError: string | undefined;
   try {
     const [pending, threads, conversation, timeline] = await Promise.all([
       // A provider without pending reviews has none to read.
       deps.capabilities.batchedReview ? gh.getPendingReview(session.repo, session.pr.number) : null,
-      gh.listReviewThreads(session.repo, session.pr.number, deps.capabilities),
-      gh.listConversationComments(session.repo, session.pr.number, deps.capabilities),
+      change.threads(),
+      change.conversation(),
       // Known cost, deliberately left alone: this is a `--paginate` fetch on
       // EVERY review read, including the re-read after each comment post and
       // resolve. A TTL cache would cut the bursts, but the timeline's whole
@@ -7346,7 +7361,12 @@ export const startServer = async ({
       requireCapability(hostCapabilities(), "batchedReview");
       return addPendingReviewComment(repo, number, pullRequestId, input, gh);
     },
-    addSingleComment: (target, commitId, input) => gh.createSingleComment(target, commitId, input),
+    addSingleComment: (target, commitId, input) =>
+      changeOperationsFor(
+        gh,
+        { repo: target.repo, number: target.number, id: target.pullRequestId },
+        hostCapabilities(),
+      ).postComment(commitId, input),
     replyToThread: (threadId, text) => gh.replyToThread(threadId, text),
     addConversationComment: (pullRequestId, text) => gh.addConversationComment(pullRequestId, text),
     onReviewPublished: async (repo, number) => {
@@ -8620,8 +8640,7 @@ export const startServer = async ({
           // and does not bump `updatedAt`, so wrapping it would only swallow
           // genuine upstream events that happened to land during the post.
           await withOwnMutation(ref, async () => {
-            await gh!.createSingleComment(
-              { repo: session.repo, number: session.pr.number, pullRequestId: session.pr.id },
+            await changeOperationsOf(session, gh!, hostCapabilities()).postComment(
               anchorCommit ?? session.pr.headRefOid,
               input,
             );
@@ -8733,7 +8752,7 @@ export const startServer = async ({
           // is safe — joining a pending review never bumps `updatedAt`, so
           // the refetch below just observes the same value it already
           // tracked.
-          await gh!.replyToThread(threadId, text);
+          await changeOperationsOf(entry.session, gh!, hostCapabilities()).reply(threadId, text);
         } catch (error) {
           if (isNetworkError(error)) {
             requireCurrent(entry, lease!);
@@ -8911,7 +8930,7 @@ export const startServer = async ({
       }
       return withOwnMutation(ref, async () => {
         try {
-          await gh!.addConversationComment(session.pr.id, text);
+          await changeOperationsOf(session, gh!, hostCapabilities()).postConversationComment(text);
         } catch (error) {
           if (isNetworkError(error)) {
             requireCurrent(entry, lease!);
