@@ -563,8 +563,15 @@ export const openSession = async (
   const gh = cliDeps.github;
   if (!gh) throw new Error("openSession requires github in deps");
   const capabilities = source(gh.account.host().host);
-  const { pr } = await gh.pullRequest(target, { capabilities });
-  const repo = await gh.currentRepo();
+  const { repo, pr } = await gh.pullRequest(target, { capabilities });
+  // The session is the PR's own repo throughout: its ledger, its reads and its writes. The cwd
+  // clone is what the commits are fetched into, so a PR of another repo has nothing to build on.
+  const cloneRepo = await gh.currentRepo();
+  if (repo.toLowerCase() !== cloneRepo.toLowerCase()) {
+    throw new Error(
+      `pull request ${pr.number} is in ${repo}, not in this clone's repo (${cloneRepo})`,
+    );
+  }
   const deps: ReviewDeps = { ...cliDeps, capabilities };
   // Record the clone's toplevel, not a possibly-transient subdirectory.
   const dir = (await git.gitOrNull("rev-parse", "--show-toplevel"))?.trim() || process.cwd();

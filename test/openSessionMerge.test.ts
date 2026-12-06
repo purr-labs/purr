@@ -299,4 +299,17 @@ void test("purr sync opens with the provider's column: no Viewed flags read or s
     (await sync(() => ({ ...PROVIDER_COLUMNS.github, draftState: false }))).draft,
     false,
   );
+  // A PR of another repo is not this clone's: refused before any Viewed read or write, which
+  // would otherwise read the clone's repo and write with the other PR's node id.
+  const other = answering();
+  await assert.rejects(
+    syncCommand(
+      "https://github.com/octo/other/pull/1",
+      testOwners(),
+      deps(other),
+      providerCapabilities,
+    ),
+    /pull request 1 is in octo\/other, not in this clone's repo \(octo\/smoke\)/,
+  );
+  assert.deepEqual(viewedRequests(other), []);
 });
