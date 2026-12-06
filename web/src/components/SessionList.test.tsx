@@ -17,12 +17,25 @@ import { SessionsMenu } from "./SessionsMenu.tsx";
 const render = (ui: ReactElement) =>
   rtlRender(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 
-const prA: PrRefPayload = { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 };
-const prA2: PrRefPayload = { locator: "L8", repoPath: "octo/purr", repoName: "purr", number: 8 };
+const prA: PrRefPayload = {
+  locator: "L7",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
+const prA2: PrRefPayload = {
+  locator: "L8",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 8,
+};
 const prB: PrRefPayload = {
   locator: "L42",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 42,
 };
 
@@ -142,6 +155,7 @@ describe("SessionList", () => {
       locator: "L77",
       repoPath: "octo/widgets",
       repoName: "widgets",
+      repoOwner: "octo",
       number: 7,
     };
     resetUi({
@@ -763,6 +777,7 @@ describe("SessionList", () => {
       locator: "L9",
       repoPath: "octo/gadgets",
       repoName: "gadgets",
+      repoOwner: "octo",
       number: 9,
     };
     const identities = [

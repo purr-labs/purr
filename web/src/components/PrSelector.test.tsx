@@ -17,6 +17,7 @@ const recents: RecentPr[] = [
     locator: "L42",
     repoPath: "faux-org/demo",
     repoName: "demo",
+    repoOwner: "faux-org",
     number: 42,
     title: "Theme switcher",
     branch: "theme-switch",
@@ -27,6 +28,7 @@ const recents: RecentPr[] = [
     locator: "L5",
     repoPath: "other/tools",
     repoName: "tools",
+    repoOwner: "other",
     number: 5,
     title: "Fix flaky tests",
     source: "session",
@@ -222,6 +224,7 @@ describe("PrSelector", () => {
       locator: "L5",
       repoPath: "other/tools",
       repoName: "tools",
+      repoOwner: "other",
       number: 5,
     });
     // The hit's own title seeds the new tab's identity snapshot (tab-identity
@@ -239,7 +242,14 @@ describe("PrSelector", () => {
     renderSelector({
       global: true,
       recentPrs: [
-        { locator: "L9", repoPath: "other/tools", repoName: "tools", number: 9, source: "session" },
+        {
+          locator: "L9",
+          repoPath: "other/tools",
+          repoName: "tools",
+          repoOwner: "other",
+          number: 9,
+          source: "session",
+        },
       ],
     });
     const [option] = screen.getAllByRole("option");
@@ -269,6 +279,7 @@ describe("PrSelector", () => {
       locator: "L5",
       repoPath: "other/tools",
       repoName: "tools",
+      repoOwner: "other",
       number: 5,
     });
   });
@@ -329,6 +340,25 @@ describe("PrSelector", () => {
       expect(input().value).toBe("");
     });
 
+    it("Tab narrows to the owner and name the server sent, whatever the display path's shape", () => {
+      const nested: RecentPr = {
+        locator: "L9",
+        repoPath: "group/sub/tools",
+        repoName: "tools",
+        repoOwner: "group/sub",
+        number: 9,
+        title: "Nested repo change",
+        source: "session",
+      };
+      renderSelector({ global: true, recentPrs: [nested] });
+      type("nested");
+      expect(rowTexts()).toHaveLength(1);
+      fireEvent.keyDown(input(), { key: "ArrowDown" });
+      expect(fireEvent.keyDown(input(), { key: "Tab" })).toBe(false);
+      expect(chipText()).toBe("group/sub/tools");
+      expect(rowTexts()).toHaveLength(1);
+    });
+
     it("Tab with nothing highlighted moves focus — inline is not a keyboard trap", () => {
       // `activeIndex` falls back to 0, and the landing almost always has a row,
       // so acting on that would swallow EVERY forward-Tab (nothing after the
@@ -363,7 +393,7 @@ describe("PrSelector", () => {
       // …but not the dialog variant, which has its own memory and its own PR.
       cleanup();
       resetUi({
-        pr: { locator: "L9b", repoPath: "cli/cli", repoName: "cli", number: 9 },
+        pr: { locator: "L9b", repoPath: "cli/cli", repoName: "cli", repoOwner: "cli", number: 9 },
         booted: true,
       });
       renderSelector({ variant: "dialog" });
@@ -481,7 +511,13 @@ describe("PrSelector", () => {
   /* ------------------------------------------------- the pasted-ref row */
 
   it("renders an immediate Open row for a pasted PR URL — no search round-trip", async () => {
-    const ref = { locator: "L48", repoPath: "faux-org/demo", repoName: "demo", number: 48 };
+    const ref = {
+      locator: "L48",
+      repoPath: "faux-org/demo",
+      repoName: "demo",
+      repoOwner: "faux-org",
+      number: 48,
+    };
     const fetchMock = stubPrText({ "faux-org/demo#48": ref });
     try {
       renderSelector({ webOrigin: "https://github.com" });
@@ -528,6 +564,7 @@ describe("PrSelector", () => {
         locator: "L42",
         repoPath: "faux-org/demo",
         repoName: "demo",
+        repoOwner: "faux-org",
         number: 42,
       },
     });
@@ -543,7 +580,13 @@ describe("PrSelector", () => {
   });
 
   it("a full owner/repo#N ignores the chip — it is explicit", async () => {
-    const ref = { locator: "L9b", repoPath: "cli/cli", repoName: "cli", number: 9 };
+    const ref = {
+      locator: "L9b",
+      repoPath: "cli/cli",
+      repoName: "cli",
+      repoOwner: "cli",
+      number: 9,
+    };
     const fetchMock = stubPrText({ "cli/cli#9": ref });
     try {
       renderSelector();
@@ -562,7 +605,13 @@ describe("PrSelector", () => {
   });
 
   it("scopes a bare number to the CHIP's repo, not only to the boot repo", async () => {
-    const ref = { locator: "L5", repoPath: "other/tools", repoName: "tools", number: 5 };
+    const ref = {
+      locator: "L5",
+      repoPath: "other/tools",
+      repoName: "tools",
+      repoOwner: "other",
+      number: 5,
+    };
     const fetchMock = stubPrText({ "other/tools#5": ref });
     // The chip is the more specific statement of intent: after narrowing to
     // other/tools, `#5` must mean other/tools#5 even though boot says
@@ -823,6 +872,7 @@ describe("PrSelector", () => {
                 locator: "L42",
                 repoPath: "faux-org/demo",
                 repoName: "demo",
+                repoOwner: "faux-org",
                 number: 42,
                 title: "Theme switcher",
                 source: "open",
@@ -831,6 +881,7 @@ describe("PrSelector", () => {
                 locator: "L9c",
                 repoPath: "cli/demokit",
                 repoName: "demokit",
+                repoOwner: "cli",
                 number: 9,
                 title: "New demo thing",
                 source: "search",
@@ -877,6 +928,7 @@ describe("PrSelector", () => {
         locator: "L42",
         repoPath: "faux-org/demo",
         repoName: "demo",
+        repoOwner: "faux-org",
         number: 42,
       });
     });
@@ -936,6 +988,7 @@ describe("PrSelector", () => {
                 locator: "L3",
                 repoPath: "zoo/zebra",
                 repoName: "zebra",
+                repoOwner: "zoo",
                 number: 3,
                 title: "Zebra",
                 source: "search",
@@ -1049,7 +1102,13 @@ describe("PrSelector", () => {
   });
 
   describe("bands and recency tiers", () => {
-    const tab = { locator: "L99", repoPath: "faux-org/demo", repoName: "demo", number: 99 };
+    const tab = {
+      locator: "L99",
+      repoPath: "faux-org/demo",
+      repoName: "demo",
+      repoOwner: "faux-org",
+      number: 99,
+    };
 
     it("breaks score ties in band 0 by tier: open tabs → recents → yours → scope → search", () => {
       resetUi({ pr: null, booted: false, tabs: [tab] });
@@ -1063,6 +1122,7 @@ describe("PrSelector", () => {
                 locator: "L8",
                 repoPath: "me/demo",
                 repoName: "demo",
+                repoOwner: "me",
                 number: 8,
                 title: "demo",
                 source: "yours",
@@ -1071,6 +1131,7 @@ describe("PrSelector", () => {
                 locator: "L6",
                 repoPath: "org/demo",
                 repoName: "demo",
+                repoOwner: "org",
                 number: 6,
                 title: "demo",
                 source: "scope",
@@ -1079,6 +1140,7 @@ describe("PrSelector", () => {
                 locator: "L7",
                 repoPath: "cli/demo",
                 repoName: "demo",
+                repoOwner: "cli",
                 number: 7,
                 title: "demo",
                 source: "search",
@@ -1115,6 +1177,7 @@ describe("PrSelector", () => {
                   locator: "L9b",
                   repoPath: "cli/cli",
                   repoName: "cli",
+                  repoOwner: "cli",
                   number: 9,
                   title: "Body match",
                   source: "search",
@@ -1149,7 +1212,15 @@ describe("PrSelector", () => {
       resetUi({
         pr: null,
         booted: false,
-        tabs: [{ locator: "L77", repoPath: "faux-org/demo", repoName: "demo", number: 77 }],
+        tabs: [
+          {
+            locator: "L77",
+            repoPath: "faux-org/demo",
+            repoName: "demo",
+            repoOwner: "faux-org",
+            number: 77,
+          },
+        ],
       });
       vi.useFakeTimers();
       try {
@@ -1164,6 +1235,7 @@ describe("PrSelector", () => {
                   locator: "L77",
                   repoPath: "faux-org/demo",
                   repoName: "demo",
+                  repoOwner: "faux-org",
                   number: 77,
                   title: "Worker pool",
                   source: "scope",
@@ -1173,6 +1245,7 @@ describe("PrSelector", () => {
                   locator: "L5",
                   repoPath: "other/tools",
                   repoName: "tools",
+                  repoOwner: "other",
                   number: 5,
                   title: "Fix flaky tests",
                   source: "scope",
@@ -1204,6 +1277,7 @@ describe("PrSelector", () => {
           locator: "L1",
           repoPath: "o/alpha",
           repoName: "alpha",
+          repoOwner: "o",
           number: 1,
           title: "Theme alpha",
           source: "open",
@@ -1212,6 +1286,7 @@ describe("PrSelector", () => {
           locator: "L2",
           repoPath: "o/beta",
           repoName: "beta",
+          repoOwner: "o",
           number: 2,
           branch: "theme-b",
           source: "session",
@@ -1231,6 +1306,7 @@ describe("PrSelector", () => {
                   locator: "L2",
                   repoPath: "o/beta",
                   repoName: "beta",
+                  repoOwner: "o",
                   number: 2,
                   title: "theme",
                   source: "search",
@@ -1240,6 +1316,7 @@ describe("PrSelector", () => {
                   locator: "L9d",
                   repoPath: "o/gamma",
                   repoName: "gamma",
+                  repoOwner: "o",
                   number: 9,
                   title: "theme stuff",
                   source: "search",
@@ -1285,6 +1362,7 @@ describe("PrSelector", () => {
           locator: "L7b",
           repoPath: "other/tools",
           repoName: "tools",
+          repoOwner: "other",
           number: 7,
           title: "Just closed",
           source: "session",
@@ -1623,6 +1701,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
                 locator: "L88",
                 repoPath: "octo/purr",
                 repoName: "purr",
+                repoOwner: "octo",
                 number: 88,
                 title: "Worker pool",
                 source: "search",
@@ -1633,6 +1712,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
                 locator: "L89",
                 repoPath: "octo/purr",
                 repoName: "purr",
+                repoOwner: "octo",
                 number: 89,
                 title: "Fix cachez invalidation",
                 source: "search",
@@ -1672,6 +1752,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
                   locator: "L90",
                   repoPath: "octo/purr",
                   repoName: "purr",
+                  repoOwner: "octo",
                   number: 90,
                   title: "Unrelated title",
                   source: "search",
@@ -1711,6 +1792,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
           locator: "L42b",
           repoPath: "octo/purr",
           repoName: "purr",
+          repoOwner: "octo",
           number: 42,
           title: "Palette PR",
           source: "open",

@@ -60,7 +60,9 @@ describe("UI-state writes cannot leak between tests", () => {
     setUiStateTransport(recording);
 
     // The mechanism: resetUi's `setState` fires the persistence subscription.
-    resetUi({ pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 } });
+    resetUi({
+      pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+    });
 
     // Nothing may be in flight or queued once resetUi returns.
     expect(vi.getTimerCount()).toBe(0);
@@ -70,7 +72,9 @@ describe("UI-state writes cannot leak between tests", () => {
 
   it("without the fix, a store mutation after reset WOULD be written (the guard is real)", async () => {
     setUiStateTransport(recording);
-    resetUi({ pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 } });
+    resetUi({
+      pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+    });
     // A genuine, post-reset change still persists — the guards suppress leakage,
     // not persistence itself.
     persistGlobal({ view: "split" });
@@ -81,7 +85,9 @@ describe("UI-state writes cannot leak between tests", () => {
   it("sessionsMenuOpen is transient and never written to the durable store", async () => {
     restoreUiStateTransport();
     setUiStateTransport(recording);
-    resetUi({ pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 } });
+    resetUi({
+      pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+    });
 
     toggleSessionsMenu();
     expect(useUi.getState().sessionsMenuOpen).toBe(true);

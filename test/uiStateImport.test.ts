@@ -89,9 +89,27 @@ void test("F1: two instances on two hosts, each attributed by the files on disk"
     sessions: {
       desktop: {
         tabs: [
-          { locator: smoke1, repoPath: "octo/smoke", repoName: "smoke", number: 1 },
-          { locator: smoke2, repoPath: "octo/smoke", repoName: "smoke", number: 2 },
-          { locator: smoke3, repoPath: "octo/smoke", repoName: "smoke", number: 3 },
+          {
+            locator: smoke1,
+            repoPath: "octo/smoke",
+            repoName: "smoke",
+            repoOwner: "octo",
+            number: 1,
+          },
+          {
+            locator: smoke2,
+            repoPath: "octo/smoke",
+            repoName: "smoke",
+            repoOwner: "octo",
+            number: 2,
+          },
+          {
+            locator: smoke3,
+            repoPath: "octo/smoke",
+            repoName: "smoke",
+            repoOwner: "octo",
+            number: 3,
+          },
         ],
         activeTab: smoke1,
         tabIdentities: {
@@ -115,7 +133,15 @@ void test("F1: two instances on two hosts, each attributed by the files on disk"
         ],
       },
       [cli]: {
-        tabs: [{ locator: widgets, repoPath: "faux-org/widgets", repoName: "widgets", number: 7 }],
+        tabs: [
+          {
+            locator: widgets,
+            repoPath: "faux-org/widgets",
+            repoName: "widgets",
+            repoOwner: "faux-org",
+            number: 7,
+          },
+        ],
         activeTab: widgets,
         tabIdentities: {
           [widgets]: { title: "Tune the widget", asOf: "2026-12-05T13:55:11.059Z" },
@@ -167,7 +193,7 @@ void test("a PR whose files are on two hosts, or on none, stays in v1 only", (t)
   const state = uiState.load("/work");
   const ok = "github:ghe.example:o/ok#3";
   assert.deepEqual(state.sessions["/work"], {
-    tabs: [{ locator: ok, repoPath: "o/ok", repoName: "ok", number: 3 }],
+    tabs: [{ locator: ok, repoPath: "o/ok", repoName: "ok", repoOwner: "o", number: 3 }],
     activeTab: null,
     tabActing: { [ok]: "github:ghe.example:U_ghe" },
     tabGroups: [{ id: "g", keys: [ok], excluded: [] }],
@@ -191,7 +217,7 @@ const unreadV1 = {
 
 void test("a v1 that does not read imports nothing until it does, and blocks no later import", (t) => {
   const dir = useTempStateDir(t);
-  const tab = { locator: gh("o/r#1"), repoPath: "o/r", repoName: "r", number: 1 };
+  const tab = { locator: gh("o/r#1"), repoPath: "o/r", repoName: "r", repoOwner: "o", number: 1 };
 
   // Unreadable (a directory where the file should be): no v2 is published, and a write made
   // meanwhile is refused rather than published in the user's state's place, on every load.
@@ -322,7 +348,7 @@ void test("a single-host install puts everything on github.com, even with no PR 
   assert.deepEqual(state.global, { browseIdentities: [gh("U_me")] });
   assert.deepEqual(state.prs, { [r1]: { drafts: { [`review-body|${gh("U_me")}`]: "x" } } });
   assert.deepEqual(state.sessions.desktop, {
-    tabs: [{ locator: r1, repoPath: "O/R", repoName: "R", number: 1 }],
+    tabs: [{ locator: r1, repoPath: "O/R", repoName: "R", repoOwner: "O", number: 1 }],
     activeTab: r1,
     tabActing: { [r1]: gh("U_me") },
     tabIdentities: {
@@ -392,8 +418,8 @@ void test("a group names its members by the locators its tabs carry, whatever th
   assert.deepEqual(
     session.tabs,
     [
-      { locator: one, repoPath: "Octo/Smoke", repoName: "Smoke", number: 1 },
-      { locator: two, repoPath: "octo/smoke", repoName: "smoke", number: 2 },
+      { locator: one, repoPath: "Octo/Smoke", repoName: "Smoke", repoOwner: "Octo", number: 1 },
+      { locator: two, repoPath: "octo/smoke", repoName: "smoke", repoOwner: "octo", number: 2 },
     ],
     "the locator is folded; the display path keeps the stored casing",
   );

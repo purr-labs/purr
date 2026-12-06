@@ -46,6 +46,7 @@ const located = (owner: string, repo: string, number: number) => ({
     locator: `github:${GHE}:${owner}/${repo}#${number}`,
     repoPath: `${owner}/${repo}`,
     repoName: repo,
+    repoOwner: owner,
     number,
   },
 });

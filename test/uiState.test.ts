@@ -599,7 +599,15 @@ void test("a tab strip saved by the earlier desktop app at / is adopted as the d
   const base = await startTestServer(t, "desktop");
   const state = await getState(base);
   assert.deepEqual(state.session, {
-    tabs: [{ locator: "github:github.com:o/r#1", repoPath: "o/r", repoName: "r", number: 1 }],
+    tabs: [
+      {
+        locator: "github:github.com:o/r#1",
+        repoPath: "o/r",
+        repoName: "r",
+        repoOwner: "o",
+        number: 1,
+      },
+    ],
   });
 });
 
@@ -647,6 +655,7 @@ void test("when both / and desktop exist, the desktop server returns the desktop
         locator: "github:github.com:o/current#2",
         repoPath: "o/current",
         repoName: "current",
+        repoOwner: "o",
         number: 2,
       },
     ],
@@ -687,7 +696,15 @@ void test("a pre-per-instance file's global tabs are adopted as this instance's 
     const state = await getState(base);
     // The strip survives the upgrade, as this instance's own...
     assert.deepEqual(state.session, {
-      tabs: [{ locator: "github:github.com:o/r#1", repoPath: "o/r", repoName: "r", number: 1 }],
+      tabs: [
+        {
+          locator: "github:github.com:o/r#1",
+          repoPath: "o/r",
+          repoName: "r",
+          repoOwner: "o",
+          number: 1,
+        },
+      ],
       activeTab: "github:github.com:o/r#1",
     });
     // ...and is gone from the shared bucket, so the two cannot disagree.

@@ -9,6 +9,7 @@ import {
   parseScopeParam,
   rememberScope,
   repoScopeOf,
+  repoScopeOfRef,
   scopeLabel,
   scopeParam,
   scopeRepo,
@@ -68,8 +69,9 @@ describe("the widen state machine", () => {
   });
 });
 
-const pr = (owner: string, repo: string): { repoPath: string } => ({
-  repoPath: `${owner}/${repo}`,
+const pr = (owner: string, repo: string): { repoOwner: string; repoName: string } => ({
+  repoOwner: owner,
+  repoName: repo,
 });
 
 describe("inScope, the hard filter", () => {
@@ -96,23 +98,23 @@ describe("initialScope precedence", () => {
   it("prefers the PR the selector opened over, even to an explicit choice", () => {
     expect(
       initialScope({
-        currentPrRepo: "cli/cli",
+        currentPr: pr("cli", "cli"),
         remembered: PURR,
         bootRepo: "faux-org/demo",
-        recentRepo: "other/tools",
+        recent: pr("other", "tools"),
       }),
     ).toEqual({ kind: "repo", owner: "cli", repo: "cli" });
   });
 
   it("then the remembered choice, which beats the derived defaults", () => {
     expect(
-      initialScope({ remembered: OWNER, bootRepo: "faux-org/demo", recentRepo: "other/tools" }),
+      initialScope({ remembered: OWNER, bootRepo: "faux-org/demo", recent: pr("other", "tools") }),
     ).toEqual(OWNER);
   });
 
   it("then gh's resolved base repo, then the last active repo, then global", () => {
-    expect(initialScope({ bootRepo: "faux-org/demo", recentRepo: "other/tools" })).toEqual(PURR);
-    expect(initialScope({ recentRepo: "other/tools" })).toEqual({
+    expect(initialScope({ bootRepo: "faux-org/demo", recent: pr("other", "tools") })).toEqual(PURR);
+    expect(initialScope({ recent: pr("Other", "Tools") })).toEqual({
       kind: "repo",
       owner: "other",
       repo: "tools",
@@ -121,9 +123,9 @@ describe("initialScope precedence", () => {
   });
 
   it("skips a source it cannot use rather than falling all the way through", () => {
-    // An unusable currentPr/boot repo must not shadow the next candidate.
-    expect(initialScope({ currentPrRepo: "nonsense", bootRepo: "faux-org/demo" })).toEqual(PURR);
-    expect(initialScope({ bootRepo: null, recentRepo: "other/tools" })).toEqual({
+    // An unusable boot repo must not shadow the next candidate.
+    expect(initialScope({ currentPr: null, bootRepo: "faux-org/demo" })).toEqual(PURR);
+    expect(initialScope({ bootRepo: "nonsense", recent: pr("other", "tools") })).toEqual({
       kind: "repo",
       owner: "other",
       repo: "tools",
@@ -185,13 +187,45 @@ describe("remembering an explicit choice", () => {
 describe("the chip menu's repo list", () => {
   it("puts open tabs first, then recents, MRU, deduped and capped", () => {
     const tabs = [
-      { locator: "L1", repoPath: "faux-org/demo", repoName: "demo", number: 1 },
-      { locator: "L2", repoPath: "faux-org/demo", repoName: "demo", number: 2 },
+      {
+        locator: "L1",
+        repoPath: "faux-org/demo",
+        repoName: "demo",
+        repoOwner: "faux-org",
+        number: 1,
+      },
+      {
+        locator: "L2",
+        repoPath: "faux-org/demo",
+        repoName: "demo",
+        repoOwner: "faux-org",
+        number: 2,
+      },
     ];
-    const recents = [{ repoPath: "faux-org/demo" }, { repoPath: "other/tools" }];
-    expect(menuRepos(tabs, recents)).toEqual(["faux-org/demo", "other/tools"]);
+    const recents = [pr("Faux-org", "Demo"), pr("other", "tools")];
+    expect(menuRepos(tabs, recents)).toEqual([
+      PURR,
+      { kind: "repo", owner: "other", repo: "tools" },
+    ]);
 
-    const many = Array.from({ length: 20 }, (_unused, index) => ({ repoPath: `o/r${index}` }));
+    const many = Array.from({ length: 20 }, (_unused, index) => pr("o", `r${index}`));
     expect(menuRepos([], many)).toHaveLength(8);
+  });
+});
+
+describe("a repo whose display path has more than two parts", () => {
+  // The display path is the provider's spelling, never split: the owner and name the server sent
+  // are what the chip narrows to and filters by.
+  const nested = { repoPath: "group/sub/tools", repoOwner: "group/sub", repoName: "tools" };
+
+  it("narrows to the owner and name the server sent", () => {
+    expect(repoScopeOfRef(nested)).toEqual({ kind: "repo", owner: "group/sub", repo: "tools" });
+    expect(inScope({ kind: "repo", owner: "group/sub", repo: "tools" }, nested)).toBe(true);
+    expect(inScope({ kind: "owner", owner: "group/sub" }, nested)).toBe(true);
+    expect(inScope({ kind: "owner", owner: "group" }, nested)).toBe(false);
+  });
+
+  it("offers it in the chip menu", () => {
+    expect(menuRepos([], [nested])).toEqual([{ kind: "repo", owner: "group/sub", repo: "tools" }]);
   });
 });

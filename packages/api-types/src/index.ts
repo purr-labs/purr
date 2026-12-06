@@ -1867,6 +1867,11 @@ export interface PrRefPayload {
   repoPath: string;
   /** The repo's own name (`repo` of `owner/repo`), for short labels such as a tab's `repo#n`. */
   repoName: string;
+  /**
+   * The repo's owner as the provider spells it (`owner` of `owner/repo`): with `repoName`, what
+   * the finder narrows its search to, so the client never splits `repoPath`.
+   */
+  repoOwner: string;
   /** The PR's number, for display (`#n`). */
   number: number;
   /**

@@ -15,7 +15,13 @@ import { useActivePrRevision } from "./acting.ts";
 import { useReviewProjection } from "./reviewMutations.ts";
 
 export const ReviewContext = createContext<ReviewPayload | undefined>(undefined);
-const emptyRef: PrRefPayload = { locator: "none", repoPath: "", repoName: "", number: 0 };
+const emptyRef: PrRefPayload = {
+  locator: "none",
+  repoPath: "",
+  repoName: "",
+  repoOwner: "",
+  number: 0,
+};
 const emptyReview: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
 /* oxlint-disable typescript/no-unsafe-type-assertion */

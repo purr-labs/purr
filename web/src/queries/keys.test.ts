@@ -191,7 +191,13 @@ import {
 } from "./keys.ts";
 
 describe("Contract 1 hierarchical query key shapes", () => {
-  const pr: PrRefPayload = { locator: "L42", repoPath: "owner/repo", repoName: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   it("produces Contract 1 hierarchical shapes for all query keys", () => {
     expect(prKey(pr)).toBe("L42");
@@ -760,7 +766,13 @@ describe("Contract 1 hierarchical query key shapes", () => {
 });
 
 describe("key matchers", () => {
-  const pr: PrRefPayload = { locator: "L42", repoPath: "owner/repo", repoName: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   it("extracts KeyArea correctly across areas", () => {
     expect(keyArea(sessionKey(pr))).toBe("session");
@@ -861,7 +873,13 @@ describe("key matchers", () => {
 });
 
 describe("matchers table test across all keys.ts exports", () => {
-  const pr: PrRefPayload = { locator: "L42", repoPath: "owner/repo", repoName: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   const table: {
     name: string;
@@ -1816,7 +1834,13 @@ describe("matchers table test across all keys.ts exports", () => {
 });
 
 describe("accessors return fresh arrays per call without module-level caching", () => {
-  const pr: PrRefPayload = { locator: "L42", repoPath: "owner/repo", repoName: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   it("returns fresh array instances", () => {
     expect(diffKey(pr, "snap-1", "head", "a.ts", 3, true)).not.toBe(
@@ -1936,7 +1960,13 @@ describe("disabled key accessors follow Contract 1 prefix hierarchy roots", () =
 });
 
 describe("every accessor output starts with its hierarchy root", () => {
-  const pr: PrRefPayload = { locator: "L42", repoPath: "owner/repo", repoName: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   const prScopedKeys: readonly (readonly unknown[])[] = [
     prPrefix(pr),
@@ -2220,7 +2250,13 @@ interface RoundTripCase {
 }
 
 describe("every decoder round-trips every accessor output", () => {
-  const pr: PrRefPayload = { locator: "L42", repoPath: "owner/repo", repoName: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   const roundTripCases: readonly RoundTripCase[] = [
     // Live PR-scoped
@@ -2947,12 +2983,14 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
       locator: "L1",
       repoPath: "owner/repo",
       repoName: "repo",
+      repoOwner: "owner",
       number: 1,
     };
     const pr2: PrRefPayload = {
       locator: "L2",
       repoPath: "owner/repo",
       repoName: "repo",
+      repoOwner: "owner",
       number: 2,
     };
 
@@ -3097,12 +3135,14 @@ describe("query-filter cross-PR sweep invalidation", () => {
       locator: "L1",
       repoPath: "owner/repo",
       repoName: "repo",
+      repoOwner: "owner",
       number: 1,
     };
     const pr2: PrRefPayload = {
       locator: "L2",
       repoPath: "owner/repo",
       repoName: "repo",
+      repoOwner: "owner",
       number: 2,
     };
 

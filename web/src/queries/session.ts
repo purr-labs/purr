@@ -45,7 +45,13 @@ import { previousGithubData } from "./account.ts";
 import { useActivePrRevision, useActivePrRevisionState } from "./acting.ts";
 import { useSessionProjection } from "./sessionMutations.ts";
 
-const emptyProjectionRef: PrRefPayload = { locator: "none", repoPath: "", repoName: "", number: 0 };
+const emptyProjectionRef: PrRefPayload = {
+  locator: "none",
+  repoPath: "",
+  repoName: "",
+  repoOwner: "",
+  number: 0,
+};
 
 export interface SessionAttempt {
   undoIntentToken: number;

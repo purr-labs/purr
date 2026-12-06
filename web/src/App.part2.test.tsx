@@ -30,6 +30,7 @@ const otherRef: PrRefPayload = {
   locator: "L3",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 3,
 };
 

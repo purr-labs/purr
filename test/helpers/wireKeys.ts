@@ -3,13 +3,18 @@
 
 /**
  * `value` (a PR ref, or an event naming one) as it goes out: its owner and repo give way to its
- * locator (case-folded), `repoPath` and `repoName` (both as the provider spells them); every other
+ * locator (case-folded), `repoPath`, `repoName` and `repoOwner` (all as the provider spells them); every other
  * field stays.
  */
 export const located = <T extends { owner: string; repo: string; number: number }>(
   value: T,
   host = "github.com",
-): Omit<T, "owner" | "repo"> & { locator: string; repoPath: string; repoName: string } => {
+): Omit<T, "owner" | "repo"> & {
+  locator: string;
+  repoPath: string;
+  repoName: string;
+  repoOwner: string;
+} => {
   const { owner, repo, ...rest } = value;
   const repoPath = `${owner}/${repo}`;
   return {
@@ -17,6 +22,7 @@ export const located = <T extends { owner: string; repo: string; number: number 
     locator: `github:${host}:${repoPath.toLowerCase()}#${value.number}`,
     repoPath,
     repoName: repo,
+    repoOwner: owner,
   };
 };
 

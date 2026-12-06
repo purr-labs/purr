@@ -27,30 +27,46 @@ import {
   useUi,
 } from "./store.ts";
 
-const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 1 };
-const prA2: PrRefPayload = { locator: "L2", repoPath: "octo/purr", repoName: "purr", number: 2 };
+const prA: PrRefPayload = {
+  locator: "L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 1,
+};
+const prA2: PrRefPayload = {
+  locator: "L2",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 2,
+};
 const prB: PrRefPayload = {
   locator: "L3",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 2,
 };
 const prB2: PrRefPayload = {
   locator: "L4",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 3,
 };
 const prC: PrRefPayload = {
   locator: "L5",
   repoPath: "octo/gadgets",
   repoName: "gadgets",
+  repoOwner: "octo",
   number: 3,
 };
 const prD: PrRefPayload = {
   locator: "L6",
   repoPath: "octo/purr-docs",
   repoName: "purr-docs",
+  repoOwner: "octo",
   number: 4,
 };
 

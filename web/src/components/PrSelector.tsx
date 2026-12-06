@@ -50,12 +50,14 @@ import { Box, Chip, Kbd, Menu } from "@/ui";
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import { useResolvedPr } from "../queries/resolve.ts";
 import { filterPaletteCommands, type PaletteCommand } from "../lib/commandPalette.ts";
+import { refOf } from "../lib/prRef.ts";
 import {
   initialScope,
   inScope,
   loadRememberedScope,
   rememberScope,
   repoScopeOf,
+  repoScopeOfRef,
   scopeLabel,
   scopeMenuChoices,
   scopeParam,
@@ -536,10 +538,7 @@ const TIER_SEARCH = 4;
  * user just typed.
  */
 const open = (pr: SearchResultPr): void => {
-  openPr(
-    { locator: pr.locator, repoPath: pr.repoPath, repoName: pr.repoName, number: pr.number },
-    identityFromSearchHit(pr, Date.now()),
-  );
+  openPr(refOf(pr), identityFromSearchHit(pr, Date.now()));
 };
 
 const Row = ({ pr, scope }: { pr: SearchResultPr; scope: FinderScope }): ReactNode => (
@@ -651,11 +650,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     chosenScope ??
     initialScope({
       // "The current one": the repo of the PR this dialog opened over.
-      currentPrRepo: variant === "dialog" && currentPr ? currentPr.repoPath : null,
+      currentPr: variant === "dialog" ? currentPr : null,
       remembered,
       bootRepo: currentRepo,
       // "The last active one": recents are server-side MRU.
-      recentRepo: recents.data?.prs?.[0]?.repoPath ?? null,
+      recent: recents.data?.prs?.[0] ?? null,
     });
 
   /** An EXPLICIT scope change: remembered, and it clears the stale selection. */
@@ -987,7 +986,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       found !== -1
     ) {
       const selected = results[activeIndex - resultOffset];
-      const narrowed = selected ? repoScopeOf(selected.repoPath) : null;
+      const narrowed = selected ? repoScopeOfRef(selected) : null;
       if (narrowed) {
         event.preventDefault();
         chooseScope(narrowed, { clearQuery: true });
@@ -1370,12 +1369,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                                   groups={tabGroups}
                                   onSelect={(g, event) => {
                                     event.stopPropagation();
-                                    const ref = {
-                                      locator: pr.locator,
-                                      repoPath: pr.repoPath,
-                                      repoName: pr.repoName,
-                                      number: pr.number,
-                                    };
+                                    const ref = refOf(pr);
                                     const identity: PrIdentity = {
                                       title: pr.title ?? "",
                                       headRefName: pr.branch,
@@ -1392,12 +1386,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                             <Menu.Item
                               onClick={(event) => {
                                 event.stopPropagation();
-                                const ref = {
-                                  locator: pr.locator,
-                                  repoPath: pr.repoPath,
-                                  repoName: pr.repoName,
-                                  number: pr.number,
-                                };
+                                const ref = refOf(pr);
                                 const identity: PrIdentity = {
                                   title: pr.title ?? "",
                                   headRefName: pr.branch,

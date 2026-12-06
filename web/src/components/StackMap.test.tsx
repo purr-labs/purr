@@ -4,7 +4,13 @@ import type { PrRefPayload, PrStack, PrStackLayer } from "@purr/api-types";
 
 import { StackMap } from "./StackMap.tsx";
 
-const ref: PrRefPayload = { locator: "L128", repoPath: "octo/purr", repoName: "purr", number: 128 };
+const ref: PrRefPayload = {
+  locator: "L128",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 128,
+};
 
 const layer = (overrides: Partial<PrStackLayer> = {}): PrStackLayer => ({
   locator: `L${overrides.number ?? 100}`,
@@ -131,7 +137,7 @@ describe("StackMap", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /fix\(web\): browse polish/ }));
     expect(onOpen).toHaveBeenCalledWith(
-      { locator: "L129", repoPath: "octo/purr", repoName: "purr", number: 129 },
+      { locator: "L129", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 129 },
       expect.objectContaining({
         headRefName: "v211/browse-polish",
         baseRefName: "v211/multiline",

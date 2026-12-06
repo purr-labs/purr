@@ -11,11 +11,18 @@ import {
   makeSession,
 } from "../test/fixtures.tsx";
 
-const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 1 };
+const prA: PrRefPayload = {
+  locator: "L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 1,
+};
 const prB: PrRefPayload = {
   locator: "L2",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 2,
 };
 
@@ -23,6 +30,7 @@ const baseBrowseRow = (overrides: Partial<BrowsePrRow>): BrowsePrRow => ({
   locator: `L${overrides.number ?? 1}`,
   repoPath: "octo/purr",
   repoName: "purr",
+  repoOwner: "octo",
   number: 1,
   title: "PR",
   branch: "feat/x",

@@ -894,7 +894,13 @@ describe("ConversationPane surface", () => {
     cleanup();
     act(() =>
       useUi.setState({
-        pr: { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
+        pr: {
+          locator: "L3",
+          repoPath: "octo/widgets",
+          repoName: "widgets",
+          repoOwner: "octo",
+          number: 3,
+        },
       }),
     );
     renderPane();

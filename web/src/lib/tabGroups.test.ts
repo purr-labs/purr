@@ -7,13 +7,32 @@ import type { PrIdentity, PrRefPayload } from "@purr/api-types";
 
 import { groupTabs, stackMembers } from "./tabGroups.ts";
 
-const prA: PrRefPayload = { locator: "L105", repoPath: "octo/purr", repoName: "purr", number: 105 };
-const prB: PrRefPayload = { locator: "L128", repoPath: "octo/purr", repoName: "purr", number: 128 };
-const prC: PrRefPayload = { locator: "L129", repoPath: "octo/purr", repoName: "purr", number: 129 };
+const prA: PrRefPayload = {
+  locator: "L105",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 105,
+};
+const prB: PrRefPayload = {
+  locator: "L128",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 128,
+};
+const prC: PrRefPayload = {
+  locator: "L129",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 129,
+};
 const prD: PrRefPayload = {
   locator: "L3",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 3,
 };
 

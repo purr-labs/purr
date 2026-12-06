@@ -250,20 +250,32 @@ describe("validated reads", () => {
       prs: {},
       session: {
         tabs: [
-          { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 },
-          { locator: "L7", repoPath: "octo/purr", repoName: "purr" }, // no number
-          { repoPath: "octo/purr", repoName: "purr", number: 7 }, // no locator
-          { locator: "", repoPath: "octo/purr", repoName: "purr", number: 7 }, // empty locator
-          { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 }, // same locator again
-          { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo" }, // no number
+          { repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 }, // no locator
+          { locator: "", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 }, // empty locator
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 }, // same locator again
+          {
+            locator: "L3",
+            repoPath: "octo/widgets",
+            repoName: "widgets",
+            repoOwner: "octo",
+            number: 3,
+          },
           "nope",
         ],
       },
     };
     await loadUiState();
     expect(readSession().tabs).toEqual([
-      { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 },
-      { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+      {
+        locator: "L3",
+        repoPath: "octo/widgets",
+        repoName: "widgets",
+        repoOwner: "octo",
+        number: 3,
+      },
     ]);
   });
 
@@ -292,8 +304,14 @@ describe("validated reads", () => {
 
   it("round-trips the open tabs' identity snapshots in ONE session PUT", async () => {
     const tabs = [
-      { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 },
-      { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+      {
+        locator: "L3",
+        repoPath: "octo/widgets",
+        repoName: "widgets",
+        repoOwner: "octo",
+        number: 3,
+      },
     ];
     const tabIdentities = {
       L7: {
@@ -325,8 +343,14 @@ describe("validated reads", () => {
 
   it("an old file with no tabIdentities key reads as undefined, with tabs intact", async () => {
     const tabs = [
-      { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 },
-      { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+      {
+        locator: "L3",
+        repoPath: "octo/widgets",
+        repoName: "widgets",
+        repoOwner: "octo",
+        number: 3,
+      },
     ];
     served = { global: {}, prs: {}, session: { tabs, activeTab: "L3" } };
     await loadUiState();
@@ -343,9 +367,21 @@ describe("validated reads", () => {
       prs: {},
       session: {
         tabs: [
-          { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 },
-          { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
-          { locator: "L19", repoPath: "octo/gadgets", repoName: "gadgets", number: 9 },
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+          {
+            locator: "L3",
+            repoPath: "octo/widgets",
+            repoName: "widgets",
+            repoOwner: "octo",
+            number: 3,
+          },
+          {
+            locator: "L19",
+            repoPath: "octo/gadgets",
+            repoName: "gadgets",
+            repoOwner: "octo",
+            number: 9,
+          },
         ],
         tabIdentities: {
           L7: { asOf: "2026-09-02T11:00:00Z" }, // no title
@@ -366,7 +402,9 @@ describe("validated reads", () => {
     // Pins the "old purr reads a new file" argument from the new purr's side:
     // a key this version has never heard of is simply not looked at, and the
     // keys it does know are unaffected.
-    const tabs = [{ locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 }];
+    const tabs = [
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+    ];
     served = {
       global: {},
       prs: {},
@@ -393,14 +431,38 @@ describe("validated reads", () => {
       prs: {},
       session: {
         tabs: [
-          { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 },
-          { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
-          { locator: "L19", repoPath: "octo/gadgets", repoName: "gadgets", number: 9 },
-          { locator: "L2", repoPath: "octo/levers", repoName: "levers", number: 2 },
-          { locator: "L4", repoPath: "octo/crlf", repoName: "crlf", number: 4 },
-          { locator: "L5", repoPath: "octo/wide", repoName: "wide", number: 5 },
-          { locator: "L6", repoPath: "octo/spaced", repoName: "spaced", number: 6 },
-          { locator: "L18", repoPath: "octo/long", repoName: "long", number: 8 },
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+          {
+            locator: "L3",
+            repoPath: "octo/widgets",
+            repoName: "widgets",
+            repoOwner: "octo",
+            number: 3,
+          },
+          {
+            locator: "L19",
+            repoPath: "octo/gadgets",
+            repoName: "gadgets",
+            repoOwner: "octo",
+            number: 9,
+          },
+          {
+            locator: "L2",
+            repoPath: "octo/levers",
+            repoName: "levers",
+            repoOwner: "octo",
+            number: 2,
+          },
+          { locator: "L4", repoPath: "octo/crlf", repoName: "crlf", repoOwner: "octo", number: 4 },
+          { locator: "L5", repoPath: "octo/wide", repoName: "wide", repoOwner: "octo", number: 5 },
+          {
+            locator: "L6",
+            repoPath: "octo/spaced",
+            repoName: "spaced",
+            repoOwner: "octo",
+            number: 6,
+          },
+          { locator: "L18", repoPath: "octo/long", repoName: "long", repoOwner: "octo", number: 8 },
         ],
         tabActing: {
           L7: "u-work",
@@ -424,7 +486,9 @@ describe("validated reads", () => {
   });
 
   it("a file without tabActing restores tabs with no remembered identity", async () => {
-    const tabs = [{ locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 }];
+    const tabs = [
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+    ];
     served = { global: {}, prs: {}, session: { tabs, activeTab: "L7" } };
     await loadUiState();
     const session = readSession();
@@ -950,8 +1014,14 @@ describe("the one-time localStorage import", () => {
   describe("tabGroups, dismissedBranches, and autoGroupByBranch persistence", () => {
     it("validates and prunes tabGroups: prunes unknown keys, deduplicates, prunes empty groups", async () => {
       const tabs = [
-        { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 },
-        { locator: "L3", repoPath: "octo/widgets", repoName: "widgets", number: 3 },
+        { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+        {
+          locator: "L3",
+          repoPath: "octo/widgets",
+          repoName: "widgets",
+          repoOwner: "octo",
+          number: 3,
+        },
       ];
       served = {
         global: { autoGroupByBranch: true, autoGroupByTitle: true },

@@ -18,6 +18,7 @@ const otherRef: PrRefPayload = {
   locator: "L9",
   repoPath: "octo/elsewhere",
   repoName: "elsewhere",
+  repoOwner: "octo",
   number: 9,
 };
 

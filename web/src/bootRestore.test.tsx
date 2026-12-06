@@ -15,17 +15,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BootPayload, PrRefPayload, UiStatePayload } from "@purr/api-types";
 
-const prA: PrRefPayload = { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const prA: PrRefPayload = {
+  locator: "L7",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
 const prB: PrRefPayload = {
   locator: "L3",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 3,
 };
 const prC: PrRefPayload = {
   locator: "L9",
   repoPath: "octo/gadgets",
   repoName: "gadgets",
+  repoOwner: "octo",
   number: 9,
 };
 

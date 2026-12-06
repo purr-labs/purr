@@ -1320,7 +1320,7 @@ describe("how this line got here", () => {
 
   it("offers 'File before' on modified HistoryRow entries and omits it on added entries", async () => {
     resetUi({
-      pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 },
+      pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
       activeCommit: null,
     });
     vi.stubGlobal(

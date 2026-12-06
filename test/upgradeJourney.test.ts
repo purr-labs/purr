@@ -91,6 +91,7 @@ const tabOf = (pr: Pr, host = HOST) => ({
   locator: locatorOf(pr, host),
   repoPath: `${pr.owner}/${pr.repo}`,
   repoName: pr.repo,
+  repoOwner: pr.owner,
   number: pr.number,
 });
 const keyOf = (userId: string, host = HOST): string =>

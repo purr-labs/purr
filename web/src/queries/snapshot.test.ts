@@ -19,7 +19,13 @@ import {
 } from "./snapshot.ts";
 
 describe("snapshot store and C2 invariants", () => {
-  const pr: PrRefPayload = { locator: "L42", repoPath: "owner/repo", repoName: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
   const pKey = prKey(pr);
 
   beforeEach(() => {

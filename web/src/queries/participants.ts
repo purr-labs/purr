@@ -11,7 +11,13 @@ import { DISABLED_SESSION_QUERY_OPTIONS, sessionQuery } from "./session.ts";
 import { useReviewProjection } from "./reviewMutations.ts";
 
 /** A ref no review is ever cached under, while no PR is open. */
-const NO_PR: PrRefPayload = { locator: "none", repoPath: "", repoName: "", number: 0 };
+const NO_PR: PrRefPayload = {
+  locator: "none",
+  repoPath: "",
+  repoName: "",
+  repoOwner: "",
+  number: 0,
+};
 
 /**
  * The active PR's confirmed participants (`buildParticipantKinds`): its author from the

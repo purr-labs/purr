@@ -268,6 +268,7 @@ describe("per-PR isolation of the box's own gesture (round-2 finding 1)", () => 
     locator: "L3",
     repoPath: "octo/purr",
     repoName: "purr",
+    repoOwner: "octo",
     number: 3,
   };
 

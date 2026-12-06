@@ -27,7 +27,13 @@ import {
   restoreUiStateTransport,
 } from "../lib/uiState.ts";
 
-const ref: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const ref: PrRefPayload = {
+  locator: "L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
 const key = ref.locator;
 
 const makeDock = (width = 1200, height = 600): { dock: DockviewComponent; api: DockviewApi } => {

@@ -280,7 +280,13 @@ const translateSession = (session: Bucket, context: SessionContext): Bucket => {
       if (!pr) continue;
       attributed.push(pr);
       // The repo as the tab stored it: shown as is; the locator alone names the PR.
-      tabs.push({ locator: pr.locator, repoPath: `${owner}/${repo}`, repoName: repo, number });
+      tabs.push({
+        locator: pr.locator,
+        repoPath: `${owner}/${repo}`,
+        repoName: repo,
+        repoOwner: owner,
+        number,
+      });
     }
     out.tabs = tabs;
   }

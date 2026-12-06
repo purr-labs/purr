@@ -49,7 +49,13 @@ import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { ensureActing, installPrScope } from "./queries/acting.ts";
 import { enqueue, resetReviewQueue, type WriteOutcome } from "./lib/reviewQueue.ts";
 
-const prA: PrRefPayload = { locator: "L105", repoPath: "octo/purr", repoName: "purr", number: 105 };
+const prA: PrRefPayload = {
+  locator: "L105",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 105,
+};
 
 describe("the session query", () => {
   afterEach(() => {
@@ -408,7 +414,13 @@ describe("the session query", () => {
 
 describe("diffQueryOptions", () => {
   it("names the same cache entry useDiff reads", () => {
-    const ref: PrRefPayload = { locator: "L7", repoPath: "o/r", repoName: "r", number: 7 };
+    const ref: PrRefPayload = {
+      locator: "L7",
+      repoPath: "o/r",
+      repoName: "r",
+      repoOwner: "o",
+      number: 7,
+    };
     expect(diffQueryOptions(ref, "snap-1", "head", "a.ts", 3, false).queryKey).toEqual(
       diffKey(ref, "snap-1", "head", "a.ts", 3, false),
     );
@@ -861,12 +873,14 @@ describe("a global account change across identities", () => {
     locator: "test:L7",
     repoPath: "octo/purr",
     repoName: "purr",
+    repoOwner: "octo",
     number: 7,
   };
   const home: PrRefPayload = {
     locator: "test:L8",
     repoPath: "octo/purr",
     repoName: "purr",
+    repoOwner: "octo",
     number: 8,
   };
   let uninstall: (() => void) | undefined;

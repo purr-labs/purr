@@ -55,7 +55,6 @@ import {
   type BrowsePayload,
   type BrowsePrRow,
   type FinderScope,
-  type PrRefPayload,
   type PrActivityPayload,
   type PrInvolvement,
   type RemoteSearchState,
@@ -103,6 +102,7 @@ import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { STATUS_MARK_ICON, StatusLineView } from "./statusIcons.tsx";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
+import { refOf } from "../lib/prRef.ts";
 import {
   canRunShortcutScope,
   createSequenceTracker,
@@ -1401,17 +1401,6 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
   );
 };
 
-/** A row carries a lot more than a ref (title, checks, reviews…); `openTab`
- * stores whatever it's handed as `pr`, so this is what keeps the store's
- * active-PR ref a plain `{locator, repoPath, number}` rather than a whole row —
- * the same narrowing `PrSelector.tsx`'s own `open` does. */
-const refOf = ({ locator, repoPath, repoName, number }: BrowsePrRow): PrRefPayload => ({
-  locator,
-  repoPath,
-  repoName,
-  number,
-});
-
 /** Row click/Enter: plain click opens (non-blocking, activates the tab);
  * ⌘/Ctrl-click opens in the background and keeps the dashboard on screen
  * (design §3.4). The row's own title/author/state ride along as the new tab's
@@ -2539,10 +2528,10 @@ export const PrBrowser = (): ReactNode => {
   const scope =
     chosenScope ??
     initialScope({
-      currentPrRepo: null,
+      currentPr: null,
       remembered,
       bootRepo: currentRepo,
-      recentRepo: recents.data?.prs[0]?.repoPath ?? null,
+      recent: recents.data?.prs[0] ?? null,
     });
 
   const setAuthors = (next: readonly string[]): void => {

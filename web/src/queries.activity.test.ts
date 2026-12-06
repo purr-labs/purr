@@ -11,8 +11,20 @@ import { statusQuery } from "./queries/status.ts";
 import { resetUi } from "./test/fixtures.tsx";
 import { useUi } from "./store.ts";
 
-const prA: PrRefPayload = { locator: "L105", repoPath: "octo/purr", repoName: "purr", number: 105 };
-const prB: PrRefPayload = { locator: "L106", repoPath: "octo/purr", repoName: "purr", number: 106 };
+const prA: PrRefPayload = {
+  locator: "L105",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 105,
+};
+const prB: PrRefPayload = {
+  locator: "L106",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 106,
+};
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only the answer's arrival matters here
 const status = (updatedAt: string): PrStatusPayload => ({ updatedAt }) as PrStatusPayload;

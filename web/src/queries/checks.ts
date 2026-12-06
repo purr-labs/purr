@@ -17,7 +17,13 @@ import { previousGithubData } from "./account.ts";
 import { useActivePrRevision } from "./acting.ts";
 import { useChecksProjection } from "./checksMutations.ts";
 
-const emptyRef: PrRefPayload = { locator: "none", repoPath: "", repoName: "", number: 0 };
+const emptyRef: PrRefPayload = {
+  locator: "none",
+  repoPath: "",
+  repoName: "",
+  repoOwner: "",
+  number: 0,
+};
 
 // This answer uses opaque process stamps for mutation retirement.
 export const checksQuery = (

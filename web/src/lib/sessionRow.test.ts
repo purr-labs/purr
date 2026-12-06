@@ -11,14 +11,27 @@ import {
   unseenSessionCount,
 } from "./sessionRow.ts";
 
-const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const prA: PrRefPayload = {
+  locator: "L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
 const prB: PrRefPayload = {
   locator: "L3",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 3,
 };
-const prC: PrRefPayload = { locator: "L42", repoPath: "other/tool", repoName: "tool", number: 42 };
+const prC: PrRefPayload = {
+  locator: "L42",
+  repoPath: "other/tool",
+  repoName: "tool",
+  repoOwner: "other",
+  number: 42,
+};
 
 describe("sessionRow", () => {
   describe("sessionLabel", () => {
@@ -284,6 +297,7 @@ describe("sessionSince", () => {
         locator: "L1",
         repoPath: "octo/purr",
         repoName: "purr",
+        repoOwner: "octo",
         number: 7,
         title: "PR",
         branch: "feat/x",

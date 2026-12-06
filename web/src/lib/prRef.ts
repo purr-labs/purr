@@ -5,6 +5,18 @@
 
 import type { PrRefPayload } from "@purr/api-types";
 
+/**
+ * The ref alone out of a value that carries one (a search hit, a dashboard row): the store keeps
+ * a plain ref as a tab, never a whole row.
+ */
+export const refOf = ({
+  locator,
+  repoPath,
+  repoName,
+  repoOwner,
+  number,
+}: PrRefPayload): PrRefPayload => ({ locator, repoPath, repoName, repoOwner, number });
+
 /** A PR's page path on its host, for `useWebUrl`'s builder: `/<owner>/<repo>/pull/<n>`. */
 export const prPagePath = ({ repoPath, number }: PrRefPayload): string =>
   `/${repoPath}/pull/${number}`;

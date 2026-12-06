@@ -8,6 +8,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   locator: `L${overrides.number ?? 1}`,
   repoPath: "octo/purr",
   repoName: "purr",
+  repoOwner: "octo",
   number: 1,
   source: "search",
   createdAt: "2026-08-01T00:00:00Z",

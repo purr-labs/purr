@@ -60,6 +60,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   locator: `L${overrides.number ?? 1}`,
   repoPath: "octo/purr",
   repoName: "purr",
+  repoOwner: "octo",
   number: 1,
   source: "search",
   title: "Fix the bug",
@@ -496,8 +497,14 @@ describe("PrBrowser column model", () => {
 
   it("the group header's colSpan is the visible column count, not a hand-written number", async () => {
     const { container } = renderBrowser([
-      row({ repoPath: "octo/one", repoName: "one" }),
-      row({ number: 2, repoPath: "octo/two", repoName: "two", title: "Another" }),
+      row({ repoPath: "octo/one", repoName: "one", repoOwner: "octo" }),
+      row({
+        number: 2,
+        repoPath: "octo/two",
+        repoName: "two",
+        repoOwner: "octo",
+        title: "Another",
+      }),
     ]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Group by repo" }));

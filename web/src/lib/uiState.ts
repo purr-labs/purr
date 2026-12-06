@@ -402,15 +402,18 @@ const asInspector = (value: unknown): InspectorState | undefined => {
   return { open, tab };
 };
 
-/** A saved tab: the PR's locator (never parsed), its repo path, name and number (display only). */
+/**
+ * A saved tab: the PR's locator (never parsed), its repo path, name, owner and number (display
+ * and the finder's scope only).
+ */
 const asPrRef = (value: unknown): PrRefPayload | undefined => {
   if (!isRecord(value)) return undefined;
-  const { locator, repoPath, repoName, number } = value;
+  const { locator, repoPath, repoName, repoOwner, number } = value;
   if (typeof locator !== "string" || locator === "" || typeof repoPath !== "string")
     return undefined;
-  if (typeof repoName !== "string") return undefined;
+  if (typeof repoName !== "string" || typeof repoOwner !== "string") return undefined;
   if (typeof number !== "number" || !Number.isInteger(number) || number <= 0) return undefined;
-  return { locator, repoPath, repoName, number };
+  return { locator, repoPath, repoName, repoOwner, number };
 };
 
 const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {

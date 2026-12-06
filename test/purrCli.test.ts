@@ -817,6 +817,7 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
   assert.deepEqual(boot.initialPr, {
     repoPath: "o/r",
     repoName: "r",
+    repoOwner: "o",
     number: 1,
     locator: "github:ghe.example:8443:o/r#1",
   });
@@ -834,7 +835,13 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
   const res = await open(ENTERPRISE_PR_URL);
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), {
-    ref: { repoPath: "o/r", repoName: "r", number: 1, locator: "github:ghe.example:8443:o/r#1" },
+    ref: {
+      repoPath: "o/r",
+      repoName: "r",
+      repoOwner: "o",
+      number: 1,
+      locator: "github:ghe.example:8443:o/r#1",
+    },
   });
   for (const foreign of ["https://github.com/o/r/pull/1", "https://ghe.example/o/r/pull/1"]) {
     assert.equal((await open(foreign)).status, 400, foreign);

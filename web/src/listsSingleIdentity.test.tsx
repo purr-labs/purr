@@ -44,6 +44,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   locator: `L${overrides.number ?? 1}`,
   repoPath: "octo/purr",
   repoName: "purr",
+  repoOwner: "octo",
   number: 1,
   source: "search",
   title: "Fix the bug",
@@ -240,11 +241,18 @@ describe("one identity: the browse list", () => {
 });
 
 describe("one identity: Open sessions", () => {
-  const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+  const prA: PrRefPayload = {
+    locator: "L1",
+    repoPath: "octo/purr",
+    repoName: "purr",
+    repoOwner: "octo",
+    number: 7,
+  };
   const prB: PrRefPayload = {
     locator: "L3",
     repoPath: "octo/widgets",
     repoName: "widgets",
+    repoOwner: "octo",
     number: 3,
   };
   const importer = vi.fn(() => new Promise<never>(() => {}));

@@ -1157,6 +1157,7 @@ const finderRecents: RecentPr[] = [
     locator: "L42",
     repoPath: "faux-org/demo",
     repoName: "demo",
+    repoOwner: "faux-org",
     number: 42,
     title: "Theme switcher",
     source: "open",
@@ -1165,6 +1166,7 @@ const finderRecents: RecentPr[] = [
     locator: "L5",
     repoPath: "other/tools",
     repoName: "tools",
+    repoOwner: "other",
     number: 5,
     title: "Fix flaky tests",
     source: "session",
@@ -1221,6 +1223,7 @@ const browserRow = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   locator: `L${overrides.number ?? 1}`,
   repoPath: "octo/purr",
   repoName: "purr",
+  repoOwner: "octo",
   number: 1,
   source: "search",
   title: "Fix the bug",
@@ -1336,8 +1339,14 @@ describe("PR dashboard bindings", () => {
   it("g r toggles group by repo", async () => {
     covers("g r");
     stubBrowseFetch([
-      browserRow({ repoPath: "a/one", repoName: "one", title: "In repo one" }),
-      browserRow({ number: 2, repoPath: "b/two", repoName: "two", title: "In repo two" }),
+      browserRow({ repoPath: "a/one", repoName: "one", repoOwner: "a", title: "In repo one" }),
+      browserRow({
+        number: 2,
+        repoPath: "b/two",
+        repoName: "two",
+        repoOwner: "b",
+        title: "In repo two",
+      }),
     ]);
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("In repo one")).toBeDefined());
@@ -1372,6 +1381,7 @@ describe("PR dashboard bindings", () => {
       locator: "L1",
       repoPath: "octo/purr",
       repoName: "purr",
+      repoOwner: "octo",
       number: 1,
     });
   });

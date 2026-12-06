@@ -3,7 +3,13 @@ import type { PrRefPayload, PrStack, PrStackLayer } from "@purr/api-types";
 
 import { layerIdentity, layerRef, stackChipLabel } from "./stackLayers.ts";
 
-const ref: PrRefPayload = { locator: "L128", repoPath: "octo/purr", repoName: "purr", number: 128 };
+const ref: PrRefPayload = {
+  locator: "L128",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 128,
+};
 
 const layer = (overrides: Partial<PrStackLayer> = {}): PrStackLayer => ({
   locator: `L${overrides.number ?? 100}`,
@@ -37,6 +43,7 @@ describe("layerRef", () => {
       locator: "L-layer",
       repoPath: "octo/purr",
       repoName: "purr",
+      repoOwner: "octo",
       number: 129,
     });
   });

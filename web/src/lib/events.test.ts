@@ -397,6 +397,7 @@ describe("usePurrEvents EventSource client", () => {
         locator: "L3",
         repoPath: "other-owner/other",
         repoName: "other",
+        repoOwner: "other-owner",
         number: 3,
       };
 
@@ -472,6 +473,7 @@ describe("usePurrEvents EventSource client", () => {
         locator: "L3",
         repoPath: "other-owner/other",
         repoName: "other",
+        repoOwner: "other-owner",
         number: 3,
       };
       const own = { locator: fixtureRef.locator };
@@ -502,6 +504,7 @@ describe("usePurrEvents EventSource client", () => {
         locator: "L3",
         repoPath: "other-owner/other",
         repoName: "other",
+        repoOwner: "other-owner",
         number: 3,
       };
       seedSession(queryClient, fixtureRef, makeSession());
@@ -826,7 +829,13 @@ describe("handleStatusChanged", () => {
 
   it("leaves a PR without an open tab alone", () => {
     const client = newClient();
-    const other = { locator: "L99", repoPath: "other-owner/other", repoName: "other", number: 99 };
+    const other = {
+      locator: "L99",
+      repoPath: "other-owner/other",
+      repoName: "other",
+      repoOwner: "other-owner",
+      number: 99,
+    };
     useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
     client.setQueryData(statusKey(other), status);
 
@@ -1035,6 +1044,7 @@ describe("handleReviewChanged", () => {
       locator: "L3",
       repoPath: "other-owner/other",
       repoName: "other",
+      repoOwner: "other-owner",
       number: 3,
     };
     useUi.setState({ tabs: [fixtureRef, background], pr: fixtureRef });
@@ -1055,6 +1065,7 @@ describe("handleReviewChanged", () => {
       locator: "L99",
       repoPath: "other-owner/other",
       repoName: "other",
+      repoOwner: "other-owner",
       number: 99,
     };
     const event = JSON.stringify(otherPr);
@@ -1075,6 +1086,7 @@ describe("handleReviewChanged", () => {
       locator: "L3",
       repoPath: "other-owner/other",
       repoName: "other",
+      repoOwner: "other-owner",
       number: 3,
     };
     useUi.setState({ tabs: [fixtureRef, background], pr: fixtureRef });
@@ -1332,7 +1344,13 @@ describe("reconnect and restart", () => {
   });
 
   const twoSessions = (client: QueryClient) => {
-    const otherRef = { locator: "L9", repoPath: "octo/other", repoName: "other", number: 9 };
+    const otherRef = {
+      locator: "L9",
+      repoPath: "octo/other",
+      repoName: "other",
+      repoOwner: "octo",
+      number: 9,
+    };
     seedSession(client, fixtureRef, makeSession({ clone: { managed: true, history: "shallow" } }));
     seedRangeView(client, fixtureRef, SINCE, makeRangeView({ resolution: "p" }));
     seedSession(client, otherRef, makeSession({ repo: "octo/other" }));
@@ -1460,7 +1478,13 @@ describe("isCurrentScopeMatch", () => {
     // status banner stayed at "Move analysis is still running…" indefinitely.
     const parentOid = "53d8cd8e16c9df5beef135dc0e1b32f0733b2d9c";
     const commitOid = "abcd64b91b355d55863a1a518df40062b46c472f";
-    const pr = { locator: "L42", repoPath: "octo/smoke", repoName: "smoke", number: 42 };
+    const pr = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      repoOwner: "octo",
+      number: 42,
+    };
     const base = makeSession();
     const session = {
       ...base,
@@ -1479,21 +1503,39 @@ describe("isCurrentScopeMatch", () => {
   });
 
   it("ignores an event for a different scope of the same pull request", () => {
-    const pr = { locator: "L42", repoPath: "octo/smoke", repoName: "smoke", number: 42 };
+    const pr = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      repoOwner: "octo",
+      number: 42,
+    };
     const session = makeSession();
     const payload = { ...pr, scope: "deadbeef", base: "a", head: "b" };
     expect(isCurrentScopeMatch(payload, pr, "head", session)).toBe(false);
   });
 
   it("treats an empty scope as the whole pull request", () => {
-    const pr = { locator: "L42", repoPath: "octo/smoke", repoName: "smoke", number: 42 };
+    const pr = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      repoOwner: "octo",
+      number: 42,
+    };
     const session = makeSession();
     const payload = { ...pr, scope: "head", base: "a", head: "b" };
     expect(isCurrentScopeMatch(payload, pr, "", session)).toBe(true);
   });
 
   it("event matching still works for head, commit, range and since scopes", () => {
-    const pr = { locator: "L42", repoPath: "octo/smoke", repoName: "smoke", number: 42 };
+    const pr = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      repoOwner: "octo",
+      number: 42,
+    };
     const session = makeSession();
 
     // 1. Head scope
@@ -1687,7 +1729,13 @@ describe("isCurrentScopeMatch", () => {
         resetReviewDemandForTests();
         resetReviewOwners();
         const prA = fixtureRef;
-        const prB = { locator: "L9", repoPath: "octo/other", repoName: "other", number: 9 };
+        const prB = {
+          locator: "L9",
+          repoPath: "octo/other",
+          repoName: "other",
+          repoOwner: "octo",
+          number: 9,
+        };
         // User is viewing prA on scope "head"
         resetUi({ pr: prA, scope: "head", tabs: [prA, prB] });
         seedSession(queryClient, prA, makeSession({ stamp: { epoch: 1, revision: 1 } }));

@@ -62,6 +62,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => {
     locator: repoPath === "octo/purr" ? `L${number}` : `L:${repoPath}#${number}`,
     repoPath,
     repoName: repoPath.slice(repoPath.indexOf("/") + 1),
+    repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
     number,
     source: "scope",
     title: "Fix the bug",

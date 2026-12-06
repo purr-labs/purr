@@ -19,12 +19,14 @@
           "locator": "github:github.com:octo/smoke#1",
           "repoPath": "octo/smoke",
           "repoName": "smoke",
+          "repoOwner": "octo",
           "number": 1
         },
         {
           "locator": "github:github.com:octo/smoke#2",
           "repoPath": "octo/smoke",
           "repoName": "smoke",
+          "repoOwner": "octo",
           "number": 2
         }
       ],

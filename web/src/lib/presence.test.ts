@@ -11,6 +11,7 @@ const ref = (number: number): PrRefPayload => ({
   locator: `L${number}`,
   repoPath: "octo/smoke",
   repoName: "smoke",
+  repoOwner: "octo",
   number,
 });
 

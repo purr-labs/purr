@@ -52,7 +52,13 @@ import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRe
 
 // A PR route is scoped only when its segment names a provider (holds a `:`), so these
 // locators carry one; the client never reads what they name.
-const testPr = { locator: "test:L7", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const testPr = {
+  locator: "test:L7",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
 const PR = prApiPath(testPr);
 
 const acting = (over: Partial<PrActingPayload> = {}): PrActingPayload => ({
@@ -737,7 +743,13 @@ describe("the active PR's revision", () => {
   });
 
   it("when PrRevisionProvider is mounted for another PR, useActivePrRevision falls back to cached actingOf(ref)", async () => {
-    const secondRef = { locator: "test:L8", repoPath: "octo/purr", repoName: "purr", number: 8 };
+    const secondRef = {
+      locator: "test:L8",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      repoOwner: "octo",
+      number: 8,
+    };
     const secondPr = prApiPath(secondRef);
     server((path) => {
       if (path === `${secondPr}/acting`)

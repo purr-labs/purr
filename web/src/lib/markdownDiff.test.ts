@@ -313,6 +313,7 @@ describe("buildMarkdownDiff", () => {
       locator: "L42",
       repoPath: "octo/smoke",
       repoName: "smoke",
+      repoOwner: "octo",
       number: 42,
     };
     const fileView = makeFile("docs/deploying.md", { additions: 5, deletions: 5 });
@@ -550,6 +551,7 @@ describe("buildMarkdownDiff", () => {
       locator: "L42",
       repoPath: "octo/smoke",
       repoName: "smoke",
+      repoOwner: "octo",
       number: 42,
     };
     const fileView = makeFile("docs/deploying.md", { additions: 5, deletions: 5 });

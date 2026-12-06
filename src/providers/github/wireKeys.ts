@@ -38,7 +38,7 @@ import {
 export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & PrRefPayload;
 
 /**
- * `ref` as the wire names it: `{ locator, repoPath, number }` in place of its owner and repo,
+ * `ref` as the wire names it: `{ locator, repoPath, repoName, repoOwner, number }` in place of its owner and repo,
  * every other field kept. Undefined when no locator names it (`locator`): an answer leaves such
  * a ref out rather than send a PR the client could not address or compare.
  */
@@ -51,6 +51,7 @@ export const wireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | u
     // The repo as the provider spells it, for display: the locator alone is the PR's name.
     repoPath: `${owner}/${repo}`,
     repoName: repo,
+    repoOwner: owner,
     number,
     ...rest,
   };

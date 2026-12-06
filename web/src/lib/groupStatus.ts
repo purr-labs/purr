@@ -11,6 +11,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { effectiveReviewDecision } from "./browseCourt.ts";
 
 import { isFailingCheck, isRunningCheck } from "./checks.ts";
+import { refOf } from "./prRef.ts";
 import { sessionRowState } from "./sessionRow.ts";
 import { usePrRevisions } from "../queries/acting.ts";
 import { sessionQuery } from "../queries/session.ts";
@@ -247,12 +248,7 @@ export const computeBrowseGroupStatusCounts = (rows: readonly BrowsePrRow[]): Gr
   const mergedItems: GroupStatusItem[] = [];
 
   for (const pr of rows) {
-    const tab: PrRefPayload = {
-      locator: pr.locator,
-      repoPath: pr.repoPath,
-      repoName: pr.repoName,
-      number: pr.number,
-    };
+    const tab = refOf(pr);
     const repo = `${pr.repoPath}#${pr.number}`;
     const branch = pr.headRefName || undefined;
     const rev = effectiveReviewDecision(pr);

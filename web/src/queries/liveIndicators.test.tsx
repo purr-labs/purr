@@ -55,6 +55,7 @@ const prB: PrRefPayload = {
   locator: "L128",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 128,
 };
 const fixedNow = () => Date.parse("2026-10-24T12:00:00.000Z");

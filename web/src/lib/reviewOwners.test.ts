@@ -6,7 +6,13 @@ import { epochOf, onOwnerChange, resetReviewOwners, seeEpoch } from "./reviewOwn
 import { closeTab } from "../queries.ts";
 
 describe("reviewOwners", () => {
-  const pr: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+  const pr: PrRefPayload = {
+    locator: "L1",
+    repoPath: "octo/purr",
+    repoName: "purr",
+    repoOwner: "octo",
+    number: 7,
+  };
 
   beforeEach(() => {
     resetReviewOwners();
@@ -67,12 +73,14 @@ describe("reviewOwners", () => {
       locator: "L1",
       repoPath: "OCTO/Purr",
       repoName: "Purr",
+      repoOwner: "OCTO",
       number: 7,
     };
     const otherLocator: PrRefPayload = {
       locator: "L2",
       repoPath: "octo/purr",
       repoName: "purr",
+      repoOwner: "octo",
       number: 7,
     };
     seeEpoch(pr, 3);

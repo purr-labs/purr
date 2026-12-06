@@ -31,7 +31,13 @@ import { makeAuth, resetUi, stubResizeObserver } from "./test/fixtures.tsx";
 
 // A PR route is scoped only when its segment names a provider (holds a `:`), so this
 // locator carries one; the client never reads what it names.
-const testPr = { locator: "test:L7", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const testPr = {
+  locator: "test:L7",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
 const PR = prApiPath(testPr);
 
 /** The remember scopes the server names for `octo/purr`. */
@@ -346,6 +352,7 @@ describe("multi-identity UI lazy chunk isolation", () => {
       locator: "test:L1",
       repoPath: "octo/purr",
       repoName: "purr",
+      repoOwner: "octo",
       number: 1,
       source: "search",
       title: "Solo row",

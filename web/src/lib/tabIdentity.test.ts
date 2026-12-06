@@ -38,6 +38,7 @@ const browseRow = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   locator: "L3",
   repoPath: "octo/widgets",
   repoName: "widgets",
+  repoOwner: "octo",
   number: 3,
   title: "Rework the gadget rail",
   branch: "feat/gadgets",
@@ -172,6 +173,7 @@ describe("identityFromSearchHit", () => {
       locator: "L7",
       repoPath: "octo/purr",
       repoName: "purr",
+      repoOwner: "octo",
       number: 7,
       title: "Add widgets",
       branch: "feat/widgets",
@@ -190,7 +192,14 @@ describe("identityFromSearchHit", () => {
     });
     expect(
       identityFromSearchHit(
-        { locator: "L7", repoPath: "octo/purr", repoName: "purr", number: 7, source: "open" },
+        {
+          locator: "L7",
+          repoPath: "octo/purr",
+          repoName: "purr",
+          repoOwner: "octo",
+          number: 7,
+          source: "open",
+        },
         NOW,
       ),
     ).toBeUndefined();

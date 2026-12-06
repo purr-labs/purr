@@ -62,8 +62,9 @@ export const widen = (scope: FinderScope): FinderScope => {
 };
 
 /**
- * A repo scope from an `owner/name` string — null when it isn't one. Tab on a row, and a click
- * in the chip menu, narrow through this: the scope is GitHub search text (`repo:owner/name`).
+ * A repo scope from typed or GitHub-given `owner/name` text (a query's first token, gh's repo for
+ * the server's cwd) — null when it isn't one. A PR the server named narrows through
+ * `repoScopeOfRef` instead: its display path is never split.
  */
 export const repoScopeOf = (nameWithOwner: string | null | undefined): FinderScope | null => {
   const [owner, repo, ...rest] = (nameWithOwner ?? "").split("/");
@@ -72,24 +73,33 @@ export const repoScopeOf = (nameWithOwner: string | null | undefined): FinderSco
   return { kind: "repo", owner: owner.toLowerCase(), repo: repo.toLowerCase() };
 };
 
+/** The parts of a ref the chip reads: the repo's owner and name as the server sent them. */
+type RepoParts = Pick<PrRefPayload, "repoOwner" | "repoName">;
+
+/** The repo scope of a PR the server named (Tab on a row, a chip-menu repo, the current PR). */
+export const repoScopeOfRef = ({ repoOwner, repoName }: RepoParts): FinderScope => ({
+  kind: "repo",
+  owner: repoOwner.toLowerCase(),
+  repo: repoName.toLowerCase(),
+});
+
 /** Whether a candidate survives the chip. Global keeps everything. */
-export const inScope = (scope: FinderScope, pr: { repoPath: string }): boolean => {
-  const repoPath = pr.repoPath.toLowerCase();
+export const inScope = (scope: FinderScope, pr: RepoParts): boolean => {
   if (scope.kind === "global") return true;
-  if (scope.kind === "owner") return repoPath.startsWith(`${scope.owner}/`);
-  return repoPath === `${scope.owner}/${scope.repo}`;
+  if (pr.repoOwner.toLowerCase() !== scope.owner) return false;
+  return scope.kind === "owner" || pr.repoName.toLowerCase() === scope.repo;
 };
 
 /** What the initial scope is decided from — every source, in one place. */
 export interface InitialScopeInputs {
   /** The PR the selector opened over (`dialog` variant) — "the current one". */
-  currentPrRepo?: string | null;
+  currentPr?: RepoParts | null;
   /** The last scope this variant was explicitly given (see `loadRememberedScope`). */
   remembered?: FinderScope | null;
   /** gh's resolved base repo for the server's cwd (the boot payload). */
   bootRepo?: string | null;
-  /** The most recently used recents entry's repo — "the last active one". */
-  recentRepo?: string | null;
+  /** The most recently used recents entry — "the last active one". */
+  recent?: RepoParts | null;
 }
 
 /**
@@ -104,15 +114,15 @@ export interface InitialScopeInputs {
  * 5. everything.
  */
 export const initialScope = ({
-  currentPrRepo,
+  currentPr,
   remembered,
   bootRepo,
-  recentRepo,
+  recent,
 }: InitialScopeInputs): FinderScope =>
-  repoScopeOf(currentPrRepo) ??
+  (currentPr ? repoScopeOfRef(currentPr) : null) ??
   remembered ??
   repoScopeOf(bootRepo) ??
-  repoScopeOf(recentRepo) ?? { kind: "global" };
+  (recent ? repoScopeOfRef(recent) : null) ?? { kind: "global" };
 
 /* ------------------------------------------------------------ persistence
  *
@@ -166,16 +176,16 @@ const MAX_MENU_REPOS = 8;
  * merges and trims.
  */
 export const menuRepos = (
-  tabs: readonly PrRefPayload[],
-  recents: readonly { repoPath: string }[],
-): string[] => {
-  const seen: string[] = [];
-  for (const { repoPath } of [...tabs, ...recents]) {
-    const name = repoPath.toLowerCase();
-    if (!seen.includes(name)) seen.push(name);
-    if (seen.length === MAX_MENU_REPOS) break;
+  tabs: readonly RepoParts[],
+  recents: readonly RepoParts[],
+): FinderScope[] => {
+  const seen = new Map<string, FinderScope>();
+  for (const pr of [...tabs, ...recents]) {
+    const scope = repoScopeOfRef(pr);
+    seen.set(scopeParam(scope), seen.get(scopeParam(scope)) ?? scope);
+    if (seen.size === MAX_MENU_REPOS) break;
   }
-  return seen;
+  return [...seen.values()];
 };
 
 /** One `<ScopeMenu>` item — the shape both `PrSelector`'s chip and
@@ -198,17 +208,14 @@ export interface ScopeMenuChoice {
  */
 export const scopeMenuChoices = (
   scope: FinderScope,
-  tabs: readonly PrRefPayload[],
-  recents: readonly { repoPath: string }[],
+  tabs: readonly RepoParts[],
+  recents: readonly RepoParts[],
   chooseScope: (next: FinderScope) => void,
 ): ScopeMenuChoice[] => {
-  const choices: ScopeMenuChoice[] = menuRepos(tabs, recents).map((name) => ({
-    key: `repo:${name}`,
-    label: name,
-    run: () => {
-      const next = repoScopeOf(name);
-      if (next) chooseScope(next);
-    },
+  const choices: ScopeMenuChoice[] = menuRepos(tabs, recents).map((next) => ({
+    key: scopeParam(next),
+    label: scopeLabel(next) ?? "",
+    run: () => chooseScope(next),
   }));
   if (scope.kind === "repo") {
     choices.push({

@@ -740,6 +740,7 @@ export const fixtureRef: PrRefPayload = {
   locator: "L1",
   repoPath: "octo/purr",
   repoName: "purr",
+  repoOwner: "octo",
   number: 7,
 };
 
@@ -751,6 +752,7 @@ export const testRef = (
   locator,
   repoPath,
   repoName: repoPath.slice(repoPath.indexOf("/") + 1),
+  repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
   number,
 });
 

@@ -17,6 +17,7 @@ const pr = (number: number): PrRefPayload => ({
   locator: key(number),
   repoPath: "octo/smoke",
   repoName: "smoke",
+  repoOwner: "octo",
   number,
 });
 /** The server's identity key for a recorded user id. */

@@ -2,13 +2,19 @@ import { describe, expect, it } from "vitest";
 
 import { rankPrs, scorePr, scorePrScoped, type FuzzyPr } from "./fuzzy.ts";
 
-const pr = (overrides: Partial<FuzzyPr> = {}): FuzzyPr => ({
-  repoPath: "faux-org/demo",
-  number: 42,
-  title: "Theme switcher with system mode",
-  branch: "theme-switch",
-  ...overrides,
-});
+/** A candidate; its owner and name follow a given `owner/name` path unless given themselves. */
+const pr = (overrides: Partial<FuzzyPr> = {}): FuzzyPr => {
+  const repoPath = overrides.repoPath ?? "faux-org/demo";
+  return {
+    repoPath,
+    repoName: repoPath.slice(repoPath.indexOf("/") + 1),
+    repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
+    number: 42,
+    title: "Theme switcher with system mode",
+    branch: "theme-switch",
+    ...overrides,
+  };
+};
 
 describe("scorePr", () => {
   it("matches everything equally on a blank query", () => {

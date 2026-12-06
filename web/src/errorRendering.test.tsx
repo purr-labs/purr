@@ -24,7 +24,13 @@ import { actingKey, installPrScope } from "./queries/acting.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 
-const prRef = { locator: "L1", repoPath: "octo/sec", repoName: "sec", number: 1 };
+const prRef = {
+  locator: "L1",
+  repoPath: "octo/sec",
+  repoName: "sec",
+  repoOwner: "octo",
+  number: 1,
+};
 
 /** The remember scopes the server names for octo/sec. */
 const scopes: PrActingPayload["scopes"] = {

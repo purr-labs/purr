@@ -14,7 +14,13 @@ import { resetUi } from "./test/fixtures.tsx";
 import { useActivity, useStatus } from "./queries.ts";
 import { queryClient as appClient } from "./queryClient.ts";
 
-const prA: PrRefPayload = { locator: "L105", repoPath: "octo/purr", repoName: "purr", number: 105 };
+const prA: PrRefPayload = {
+  locator: "L105",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 105,
+};
 
 const requests = (fetchMock: { mock: { calls: unknown[][] } }, prefix: string): number =>
   fetchMock.mock.calls.filter((call) => typeof call[0] === "string" && call[0].startsWith(prefix))

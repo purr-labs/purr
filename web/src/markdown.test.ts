@@ -744,7 +744,13 @@ describe("markdown", () => {
       const prevPr = useUi.getState().pr;
       window.history.replaceState(null, "", "#pr=L42");
       useUi.setState({
-        pr: { locator: "L42", repoPath: "faux-org/demo", repoName: "demo", number: 42 },
+        pr: {
+          locator: "L42",
+          repoPath: "faux-org/demo",
+          repoName: "demo",
+          repoOwner: "faux-org",
+          number: 42,
+        },
       });
 
       let hashChangeCount = 0;
@@ -772,6 +778,7 @@ describe("markdown", () => {
           locator: "L42",
           repoPath: "faux-org/demo",
           repoName: "demo",
+          repoOwner: "faux-org",
           number: 42,
         });
       } finally {

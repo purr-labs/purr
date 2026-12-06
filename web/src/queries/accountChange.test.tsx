@@ -45,11 +45,18 @@ import { resetReviewDemandForTests } from "../lib/reviewDemand.ts";
 
 describe("account changes, query cache invalidation, and tab survival", () => {
   let harness: ProductionHarness;
-  const prA: PrRefPayload = { locator: "L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+  const prA: PrRefPayload = {
+    locator: "L1",
+    repoPath: "octo/purr",
+    repoName: "purr",
+    repoOwner: "octo",
+    number: 7,
+  };
   const prB: PrRefPayload = {
     locator: "L12",
     repoPath: "octo/widgets",
     repoName: "widgets",
+    repoOwner: "octo",
     number: 12,
   };
 

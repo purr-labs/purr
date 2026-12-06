@@ -18,6 +18,7 @@ export const layerRef = (ref: PrRefPayload, layer: PrStackLayer): PrRefPayload =
   locator: layer.locator,
   repoPath: ref.repoPath,
   repoName: ref.repoName,
+  repoOwner: ref.repoOwner,
   number: layer.number,
 });
 
