@@ -1569,7 +1569,25 @@ export const createAccount = (deps: {
     startVerification(source, token, currentGeneration, fp, expected);
   }
 
-  async function retryKeychain(): Promise<void> {
+  /** The Try again in progress and the revision it was asked for (a double click joins it). */
+  let retryInFlight: { revision: string; promise: Promise<void> } | null = null;
+
+  /**
+   * Try again. Concurrent calls for the same revision share one run, so they make one keychain
+   * attempt (the step queue would otherwise run the second after the first, prompting again);
+   * a call after that run settled makes a new one.
+   */
+  function retryKeychain(): Promise<void> {
+    const revision = `${accountKey}.${currentGeneration}`;
+    if (retryInFlight?.revision === revision) return retryInFlight.promise;
+    const promise = runRetryKeychain().finally(() => {
+      if (retryInFlight?.promise === promise) retryInFlight = null;
+    });
+    retryInFlight = { revision, promise };
+    return promise;
+  }
+
+  async function runRetryKeychain(): Promise<void> {
     await ready;
     await enqueueStep(async () => {
       if (state.kind === "signed-out" && state.reason === "keychain") {

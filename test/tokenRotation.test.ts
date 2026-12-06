@@ -3466,6 +3466,57 @@ void test("a save retry that cannot get the lock never rejects", async () => {
   );
 });
 
+void test("concurrent Try agains on one account make one keychain attempt; a later one makes another", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  await secrets.set(
+    "github.com:U_1",
+    serializeCredential({
+      accessToken: "tok_p0",
+      refreshToken: "ref_p0",
+      expiresAt: timer.now() + 3600 * 1000,
+      clientId: "client_purr",
+    }),
+  );
+  const account = createAccount({
+    host: "github.com",
+    hasPriorState: () => true,
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({ access_token: "tok_p1", refresh_token: "ref_p1", expires_in: 28800 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await account.ready;
+  // The keychain refuses every save: each attempt is one keychain access (one prompt).
+  let saves = 0;
+  secrets.set = async () => {
+    saves++;
+    throw new SecretStoreError("Secret store write failed: keychain access refused");
+  };
+  await timer.advance(3600 * 1000);
+  await account.lease();
+  const st = account.state();
+  assert.ok(st.kind === "signed-in" && st.keychainRetry === true);
+  const before = saves;
+
+  // A double click: two Try agains for the same revision share one attempt.
+  await Promise.all([account.retryKeychain(), account.retryKeychain()]);
+  assert.equal(saves - before, 1, "one keychain attempt for concurrent Try agains");
+
+  // An explicit Try again after that one settled makes a new attempt.
+  await account.retryKeychain();
+  assert.equal(saves - before, 2);
+});
+
 void test("a sign-out then sign-in as another user elsewhere is not undone", async () => {
   const timer = createFakeTimerController(1_000_000);
   const secrets = createInMemorySecretStore();
