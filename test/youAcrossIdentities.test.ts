@@ -518,6 +518,14 @@ void test("a blocked self-review submit on a hubot-bound session re-checks as hu
 const lastReviewOf = (body: Record<string, unknown>): Record<string, unknown> | null =>
   typeof body.lastReview === "object" && body.lastReview !== null ? { ...body.lastReview } : null;
 
+/** A `review-published` event's ledger revision, or -1. */
+const publishedRevisionOf = (data: unknown): number => {
+  const stamp = typeof data === "object" && data !== null && "stamp" in data ? data.stamp : null;
+  return typeof stamp === "object" && stamp !== null && "revision" in stamp
+    ? Number(stamp.revision)
+    : -1;
+};
+
 void test("removing the identity whose review was the baseline re-reads every open session's baseline with the remaining set and tells every window", async (t) => {
   const s = await startWith(t, "purr-you-baseline-removed-", { others: [hubot] });
   answerReviewsAs(s.gh, octocat.login, [
@@ -539,11 +547,24 @@ void test("removing the identity whose review was the baseline re-reads every op
     body: JSON.stringify({ userId: hubot.userId }),
   });
   assert.equal(removed.status, 200, await removed.clone().text());
+  // The removal marked the session stale: a re-read with the remaining set is owed. Waiting
+  // for any `review-published` is not enough: that re-read's own scope landing publishes
+  // through the ledger before the baseline installs.
+  const entry = s.sessions.peekEntry(s.ref);
+  assert.ok(entry?.viewerStale, "the removal leaves the session's baseline stale");
+  await eventually(
+    () => !entry.viewerStale && !entry.viewerRefresh,
+    "a re-read with the remaining set",
+  );
   // The viewer refresh installs the re-read baseline through the PR's ledger, which every
   // window hears as `review-published`.
+  const installedAt = entry.session.ledger.revision;
   await eventually(
-    () => events.events.some((e) => e.name === "review-published"),
-    "review-published after the removal",
+    () =>
+      events.events.some(
+        (e) => e.name === "review-published" && publishedRevisionOf(e.data) >= installedAt,
+      ),
+    "review-published for the re-read",
   );
   const after = await bodyOf(await fetch(`${s.pr}/session`));
   const lastReview = lastReviewOf(after);

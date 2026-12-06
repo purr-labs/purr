@@ -182,19 +182,31 @@ export const createVaultStore = (deps: {
   const keyItem = (keyId: string): string =>
     vaultKeyItem((keyScopeMemo ??= vaultKeyScope(vaultPath)), keyId);
   let refused = false;
+  /**
+   * A migration run keeps its refusal local until it knows whether the run was obsolete (another
+   * run completed the migration meanwhile, §8.2): only then is it latched. A refusal raised by
+   * any other operation latches at once and is never touched by a migration.
+   */
+  const migrationRefusal = new AsyncLocalStorage<{ refused: boolean }>();
+  const latch = (): void => {
+    const run = migrationRefusal.getStore();
+    if (run) run.refused = true;
+    else refused = true;
+  };
+  const isRefused = (): boolean => refused || (migrationRefusal.getStore()?.refused ?? false);
 
   /**
    * The only place a `Bun.secrets` call happens. Refusal latches; the raw error is
    * classified and discarded, never wrapped.
    */
   async function keychainCall<T>(op: Op, fn: (backend: BunSecrets) => Promise<T>): Promise<T> {
-    if (refused) throw refusedError(op);
+    if (isRefused()) throw refusedError(op);
     if (secrets === null) throw new SecretServiceUnavailableError(op);
     try {
       return await fn(secrets);
     } catch (err: unknown) {
       if (deps.isServiceUnavailable(err)) throw new SecretServiceUnavailableError(op);
-      refused = true;
+      latch();
       throw refusedError(op);
     }
   }
@@ -237,7 +249,7 @@ export const createVaultStore = (deps: {
 
   /** A failed key read as the store's error: a keychain error as is, an absent key latched. */
   const keyFailure = (op: Op, err: unknown): SecretStoreError => {
-    refused = true;
+    latch();
     if (err instanceof SecretServiceUnavailableError) {
       // With a vault present an unavailable service is a refusal, never a file fallback.
       return new SecretStoreError(`Secret store ${op} failed: secret service unavailable`);
@@ -269,7 +281,7 @@ export const createVaultStore = (deps: {
       evict(item, read);
       if (!hit) break;
     }
-    refused = true;
+    latch();
     throw keyMissingError(op);
   }
 
@@ -280,7 +292,7 @@ export const createVaultStore = (deps: {
     const pre = decodeVault(null, raw);
     if (pre.kind === "newer") throw newerError(op);
     if (pre.kind !== "needs-key") {
-      refused = true;
+      latch();
       throw unreadableError(op);
     }
     return { raw, keyId: pre.keyId, cleanup: pre.cleanup };
@@ -530,15 +542,15 @@ export const createVaultStore = (deps: {
     }));
 
   async function runMigration(): Promise<void> {
-    const refusedBefore = refused;
+    const run = { refused: false };
     try {
-      await migrate();
+      await migrationRefusal.run(run, migrate);
+      if (run.refused) refused = true;
       migrationOwed = false;
     } catch (err: unknown) {
       // Another run (a reader's, inside the lock) may have completed meanwhile: a failure of
       // this obsolete run is then moot and latches nothing.
       if (await migrationComplete()) {
-        refused = refusedBefore;
         migrationOwed = false;
         return;
       }
@@ -548,13 +560,25 @@ export const createVaultStore = (deps: {
     }
   }
 
-  /** The committed vault records every candidate (read with the cached key, if any). */
+  /**
+   * The committed vault provably records every candidate. Never touches the keychain: with no
+   * candidates there is nothing reads depend on; otherwise only a key already cached can prove
+   * it, and a cache miss proves nothing.
+   */
   async function migrationComplete(): Promise<boolean> {
+    const names = candidates();
+    if (names.length === 0) return true;
     try {
-      const text = vaultText("read");
-      if (text === null) return false;
-      const { migrated } = (await keyForVault("read", text)).payload;
-      return candidates().every((name) => migrated.includes(name));
+      const raw = readVaultFile(vaultPath, io);
+      if (raw === null) return false;
+      const pre = decodeVault(null, raw);
+      if (pre.kind !== "needs-key") return false;
+      const cached = slots()?.get(keyItem(pre.keyId));
+      if (cached === undefined) return false;
+      const decoded = decodeVault(await cached, raw);
+      return (
+        decoded.kind === "ok" && names.every((name) => decoded.payload.migrated.includes(name))
+      );
     } catch {
       return false;
     }
