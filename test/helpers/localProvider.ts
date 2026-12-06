@@ -1,0 +1,210 @@
+// A test-only local provider: the review workflow's operations (`src/providers/operations.ts`)
+// served from one local git repository and in-memory review state. It holds no account,
+// lease, token or transport, so nothing it does can reach a remote or a credential. Its git
+// runs with an allowlisted environment, never the parent's, and only ever in its own
+// repository. It declares its own capability column, and its answers carry no data for a
+// capability that column declares false.
+
+import { execFile } from "node:child_process";
+import { devNull } from "node:os";
+import { promisify } from "node:util";
+import type {
+  ConversationCommentPayload,
+  ProviderCapabilities,
+  ReviewCommentPayload,
+  ReviewThreadPayload,
+} from "@purr/api-types";
+import type { ChangeOperations, NewComment, OpenedChange } from "../../src/providers/operations.ts";
+
+const run = promisify(execFile);
+
+/**
+ * The test local provider's default column: every capability named, all off. A test that
+ * needs one on declares its own column (`LocalProviderOptions.capabilities`); none is ever
+ * taken from another provider's.
+ */
+export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
+  reviewedFiles: false,
+  batchedReview: false,
+  mergeQueue: false,
+  autoMerge: false,
+  nativeStacks: false,
+  ciAnnotations: false,
+  reactions: false,
+  updateFromBase: false,
+  draftState: false,
+  attachments: false,
+};
+
+/** The only variables a local git child gets: none of the parent's credentials or git settings. */
+export const localGitEnv = (): NodeJS.ProcessEnv => ({
+  PATH: process.env.PATH ?? "",
+  LANG: "C",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_TERMINAL_PROMPT: "0",
+});
+
+/** Runs git in `dir` with the allowlisted environment. */
+export type LocalGit = (args: readonly string[]) => Promise<string>;
+
+export const localGit =
+  (dir: string): LocalGit =>
+  async (args) =>
+    (
+      await run("git", ["-C", dir, ...args], { env: localGitEnv(), encoding: "utf8" })
+    ).stdout.trim();
+
+/** The change as the local provider stores it. */
+export interface LocalChangeSeed {
+  number: number;
+  title: string;
+  body: string;
+  author: string;
+  baseBranch: string;
+  headBranch: string;
+}
+
+export interface LocalProviderOptions {
+  /** Runs git in the provider's own repository. */
+  git: LocalGit;
+  /** Who acts: the local viewer's name, with no account behind it. */
+  viewer: string;
+  now: () => string;
+  /** The provider's column; `LOCAL_TEST_COLUMN` when not given. */
+  capabilities?: ProviderCapabilities;
+}
+
+/** A local provider holding changes in one repository. */
+export interface LocalProvider {
+  readonly capabilities: ProviderCapabilities;
+  /** Opens (creates) change `seed.number` and answers its operations. */
+  change: (seed: LocalChangeSeed) => ChangeOperations;
+}
+
+export const createLocalProvider = ({
+  git,
+  viewer,
+  now,
+  capabilities = LOCAL_TEST_COLUMN,
+}: LocalProviderOptions): LocalProvider => {
+  let ids = 0;
+  const nextId = (kind: string): string => `sandbox-${kind}-${++ids}`;
+
+  const comment = (body: string): ReviewCommentPayload => ({
+    id: nextId("comment"),
+    databaseId: null,
+    author: viewer,
+    body,
+    createdAt: now(),
+    pending: false,
+    viewerCanUpdate: true,
+    viewerCanDelete: true,
+    url: null,
+    reactions: [],
+  });
+
+  const change = (seed: LocalChangeSeed): ChangeOperations => {
+    const id = `sandbox-change-${seed.number}`;
+    const threads: ReviewThreadPayload[] = [];
+    const conversation: ConversationCommentPayload[] = [];
+
+    const head = (): Promise<string> =>
+      git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]);
+    const commits = async (tip: string): Promise<string[]> => {
+      const out = await git(["rev-list", "--reverse", tip, "--not", seed.baseBranch]);
+      return out === "" ? [] : out.split("\n");
+    };
+
+    const changedBetween = async (from: string, to: string, path: string): Promise<boolean> =>
+      (await git(["diff", "--name-only", from, to, "--", path])) !== "";
+
+    const open = async (): Promise<OpenedChange> => {
+      const tip = await head();
+      return {
+        id,
+        number: seed.number,
+        title: seed.title,
+        body: seed.body,
+        author: seed.author,
+        state: "open",
+        baseBranch: seed.baseBranch,
+        headBranch: seed.headBranch,
+        head: tip,
+        commits: await commits(tip),
+        commitsComplete: true,
+        // `draftState` is off in this column, so no `draft`.
+      };
+    };
+
+    const postComment = async (at: string, input: NewComment): Promise<string> => {
+      const tip = await head();
+      // Anchored only at a commit of this change: never at one it does not hold.
+      if (!(await commits(tip)).includes(at)) {
+        throw new Error(`${at} is not a commit of change ${seed.number}`);
+      }
+      const root = comment(input.body);
+      const line = input.subjectType === "LINE" ? input : null;
+      threads.push({
+        id: nextId("thread"),
+        path: input.path,
+        subjectType: input.subjectType,
+        line: line?.line ?? null,
+        startLine: line?.startLine ?? null,
+        originalLine: line?.line ?? null,
+        originalStartLine: line?.startLine ?? null,
+        originalCommit: at,
+        commit: at,
+        diffHunk: "",
+        side: line?.side ?? "RIGHT",
+        startSide: line?.startLine === undefined ? null : (line.startSide ?? line.side),
+        isResolved: false,
+        isOutdated: false,
+        viewerCanResolve: true,
+        viewerCanUnresolve: false,
+        comments: [root],
+        commentsTruncated: false,
+      });
+      return root.id;
+    };
+
+    return {
+      capabilities,
+      open,
+      diffBase: async ({ baseBranch, head: tip }) => {
+        try {
+          return await git(["merge-base", baseBranch, tip]);
+        } catch {
+          return null;
+        }
+      },
+      threads: async () => {
+        const tip = await head();
+        const read: ReviewThreadPayload[] = [];
+        for (const thread of structuredClone(threads)) {
+          // Outdated once its file changed between the commit it was written at and head; while
+          // current, its line is numbered at head.
+          const at = thread.originalCommit!;
+          const outdated = at !== tip && (await changedBetween(at, tip, thread.path));
+          read.push({ ...thread, isOutdated: outdated, commit: outdated ? at : tip });
+        }
+        return read;
+      },
+      conversation: () => Promise.resolve(structuredClone(conversation)),
+      postComment,
+      reply: (threadId, body) => {
+        const thread = threads.find((candidate) => candidate.id === threadId);
+        if (!thread) return Promise.reject(new Error(`no thread ${threadId}`));
+        thread.comments.push(comment(body));
+        return Promise.resolve();
+      },
+      postConversationComment: (body) => {
+        const { pending: _pending, ...rest } = comment(body);
+        conversation.push(rest);
+        return Promise.resolve();
+      },
+    };
+  };
+
+  return { capabilities, change };
+};

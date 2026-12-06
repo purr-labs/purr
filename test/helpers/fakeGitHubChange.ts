@@ -1,0 +1,322 @@
+// GitHub pull requests served by the fake engine as GitHub would: each PR's read, its merge
+// base, its review threads and conversation, and the writes that add to them (a single
+// comment, a reply, a conversation comment). Every answer is looked up by what the request
+// names (repo and number, node id, thread id), so a write aimed at one PR never lands on
+// another. Writes change what later reads answer, so a test can open, read, write and read
+// back through the real client, with no network.
+//
+// Requests are matched by their query text (an operation name or a fragment of it), as every
+// fake-engine rule is: a rewrite of one of the client's queries breaks this fake, not purr.
+
+import type { FakeGitHub } from "./fakeGitHub.ts";
+import type { FakeAnswer, FakeRecordedRequest } from "./fakeGitHubEngine.ts";
+import { rawPr } from "./rawPrFixture.ts";
+
+export interface FakeGitHubChange {
+  owner: string;
+  name: string;
+  number: number;
+  id: string;
+  title: string;
+  body: string;
+  author: string;
+  baseRefName: string;
+  headRefName: string;
+  headRefOid: string;
+  /** The commits the first read returns, oldest first. */
+  commits: string[];
+  /** Set when the PR has more commits than `commits`: the next page's cursor. */
+  commitsEndCursor?: string;
+  totalCommits?: number;
+  mergeBase: string;
+  isDraft: boolean;
+  /**
+   * Where the PR was before its repository moved: a read there finds another PR with the same
+   * number, as GitHub answers after a move.
+   */
+  movedFrom?: { owner: string; name: string };
+  /** The viewer has a pending review here: their replies join it, unpublished. */
+  viewerPendingReview?: boolean;
+  /** A thread already here: a published root (with a reaction) and the viewer's pending reply. */
+  seededThread?: { path: string; line: number; body: string; pendingReply: string };
+}
+
+interface WireComment {
+  id: string;
+  databaseId: number;
+  body: string;
+  createdAt: string;
+  url: string;
+  state: "PENDING" | "SUBMITTED";
+  viewerCanUpdate: boolean;
+  viewerCanDelete: boolean;
+  author: { login: string; __typename: "User"; url: string };
+  originalCommit: { oid: string };
+  commit: { oid: string };
+  diffHunk: string;
+  reactionGroups: {
+    content: string;
+    viewerHasReacted: boolean;
+    reactors: { totalCount: number };
+  }[];
+}
+
+interface WireThread {
+  id: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  path: string;
+  subjectType: "LINE" | "FILE";
+  line: number | null;
+  startLine: number | null;
+  originalLine: number | null;
+  originalStartLine: number | null;
+  diffSide: "LEFT" | "RIGHT";
+  startDiffSide: "LEFT" | "RIGHT" | null;
+  viewerCanResolve: boolean;
+  viewerCanUnresolve: boolean;
+  comments: { nodes: WireComment[]; pageInfo: { hasNextPage: false; endCursor: null } };
+}
+
+type WireIssueComment = Omit<WireComment, "state" | "originalCommit" | "commit" | "diffHunk">;
+
+interface Served {
+  pr: FakeGitHubChange;
+  threads: WireThread[];
+  conversation: WireIssueComment[];
+}
+
+const CREATED_AT = "2026-12-01T00:00:00Z";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const bodyOf = (request: FakeRecordedRequest): Record<string, unknown> =>
+  isRecord(request.body) ? request.body : {};
+
+const variablesOf = (request: FakeRecordedRequest): Record<string, unknown> => {
+  const variables = bodyOf(request).variables;
+  return isRecord(variables) ? variables : {};
+};
+
+const ok = (data: unknown): FakeAnswer => ({ status: 200, body: { data } });
+const refused = (message: string): FakeAnswer => ({
+  status: 200,
+  body: { data: null, errors: [{ message }] },
+});
+
+/** Serves `prs` on `gh`'s engine, answering writes as `viewer`. */
+export const serveGitHubChanges = (
+  gh: FakeGitHub,
+  viewer: string,
+  prs: readonly FakeGitHubChange[],
+): void => {
+  const served: Served[] = prs.map((pr) => ({ pr, threads: [], conversation: [] }));
+  let ids = 0;
+
+  const at = (owner: unknown, name: unknown, number: unknown): Served | undefined =>
+    served.find(({ pr }) => pr.owner === owner && pr.name === name && pr.number === Number(number));
+  const atVariables = (request: FakeRecordedRequest): Served | undefined => {
+    const v = variablesOf(request);
+    return at(v.owner, v.name ?? v.repo, v.number);
+  };
+  const atPath = (request: FakeRecordedRequest): Served | undefined => {
+    const match = /^\/?repos\/([^/]+)\/([^/]+)\/(?:pulls\/(\d+)|compare\/)/.exec(request.path);
+    if (!match) return undefined;
+    if (match[3] !== undefined) return at(match[1], match[2], match[3]);
+    return served.find(({ pr }) => pr.owner === match[1] && pr.name === match[2]);
+  };
+
+  const comment = (
+    body: string,
+    commit: string,
+    state: WireComment["state"],
+    reactions: WireComment["reactionGroups"] = [],
+  ): WireComment => {
+    const n = ++ids;
+    return {
+      id: `PRRC_${n}`,
+      databaseId: n,
+      body,
+      createdAt: CREATED_AT,
+      url: `https://github.com/pulls#discussion_r${n}`,
+      state,
+      viewerCanUpdate: true,
+      viewerCanDelete: true,
+      author: { login: viewer, __typename: "User", url: `https://github.com/${viewer}` },
+      originalCommit: { oid: commit },
+      commit: { oid: commit },
+      diffHunk: "",
+      reactionGroups: reactions,
+    };
+  };
+
+  const thread = (
+    anchor: Pick<
+      WireThread,
+      "path" | "subjectType" | "line" | "startLine" | "diffSide" | "startDiffSide"
+    >,
+    root: WireComment,
+  ): WireThread => ({
+    id: `PRRT_${++ids}`,
+    isResolved: false,
+    isOutdated: false,
+    ...anchor,
+    originalLine: anchor.line,
+    originalStartLine: anchor.startLine,
+    viewerCanResolve: true,
+    viewerCanUnresolve: false,
+    comments: { nodes: [root], pageInfo: { hasNextPage: false, endCursor: null } },
+  });
+
+  for (const entry of served) {
+    const seed = entry.pr.seededThread;
+    if (!seed) continue;
+    const root = comment(seed.body, entry.pr.headRefOid, "SUBMITTED", [
+      { content: "THUMBS_UP", viewerHasReacted: true, reactors: { totalCount: 1 } },
+    ]);
+    const seeded = thread(
+      {
+        path: seed.path,
+        subjectType: "LINE",
+        line: seed.line,
+        startLine: null,
+        diffSide: "RIGHT",
+        startDiffSide: null,
+      },
+      root,
+    );
+    seeded.comments.nodes.push(comment(seed.pendingReply, entry.pr.headRefOid, "PENDING"));
+    entry.threads.push(seeded);
+  }
+
+  const prAnswer = ({ pr }: Served) =>
+    rawPr({
+      id: pr.id,
+      number: pr.number,
+      title: pr.title,
+      body: pr.body,
+      url: `https://github.com/${pr.owner}/${pr.name}/pull/${pr.number}`,
+      author: { login: pr.author },
+      baseRefName: pr.baseRefName,
+      headRefName: pr.headRefName,
+      headRefOid: pr.headRefOid,
+      isDraft: pr.isDraft,
+      state: "OPEN",
+      commits: pr.commits.map((oid) => ({ oid })),
+      totalCommits: pr.totalCommits ?? pr.commits.length,
+      ...(pr.commitsEndCursor === undefined ? {} : { commitsEndCursor: pr.commitsEndCursor }),
+    });
+
+  gh.respondAlways("PurrPullRequest", (request) => {
+    const found = atVariables(request);
+    if (found) return ok(prAnswer(found).data);
+    const v = variablesOf(request);
+    const moved = served.find(
+      ({ pr }) =>
+        pr.movedFrom?.owner === v.owner &&
+        pr.movedFrom?.name === v.repo &&
+        pr.number === Number(v.number),
+    );
+    // The old location now holds another PR with the same number.
+    if (moved) {
+      return ok(
+        rawPr({ id: `${moved.pr.id}_elsewhere`, number: moved.pr.number, title: "another" }).data,
+      );
+    }
+    return ok({ repository: { pullRequest: null } });
+  });
+  gh.respondAlways("compare/", (request) => {
+    const found = atPath(request);
+    if (!found) return { status: 404, body: { message: "Not Found" } };
+    return { status: 200, body: { merge_base_commit: { sha: found.pr.mergeBase }, files: [] } };
+  });
+  gh.respondAlways("node(id:", (request) => {
+    const found = served.find(({ pr }) => pr.id === variablesOf(request).id);
+    if (!found) return ok({ node: null });
+    const { pr } = found;
+    return ok({
+      node: { number: pr.number, repository: { nameWithOwner: `${pr.owner}/${pr.name}` } },
+    });
+  });
+  gh.respondAlways("reviewThreads(first", (request) => {
+    const found = atVariables(request);
+    if (!found) return ok({ repository: { pullRequest: null } });
+    return ok({
+      repository: {
+        pullRequest: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: structuredClone(found.threads),
+          },
+        },
+      },
+    });
+  });
+  gh.respondAlways("pullRequest(number:$number){\n      comments(first:100", (request) => {
+    const found = atVariables(request);
+    if (!found) return ok({ repository: { pullRequest: null } });
+    return ok({
+      repository: {
+        pullRequest: {
+          comments: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: structuredClone(found.conversation),
+          },
+        },
+      },
+    });
+  });
+  gh.respondAlways("/comments", (request) => {
+    const found = request.method === "POST" ? atPath(request) : undefined;
+    if (!found) return { status: 404, body: { message: "Not Found" } };
+    const body = bodyOf(request);
+    const root = comment(String(body.body), String(body.commit_id), "SUBMITTED");
+    const file = body.subject_type === "file";
+    found.threads.push(
+      thread(
+        {
+          path: String(body.path),
+          subjectType: file ? "FILE" : "LINE",
+          // GitHub answers `line: 1` for a whole-file thread.
+          line: file ? 1 : Number(body.line),
+          startLine: typeof body.start_line === "number" ? body.start_line : null,
+          diffSide: body.side === "LEFT" ? "LEFT" : "RIGHT",
+          startDiffSide:
+            body.start_side === "LEFT" ? "LEFT" : body.start_side === "RIGHT" ? "RIGHT" : null,
+        },
+        root,
+      ),
+    );
+    return { status: 201, body: { node_id: root.id } };
+  });
+  gh.respondAlways("addPullRequestReviewThreadReply", (request) => {
+    const { threadId, body } = variablesOf(request);
+    for (const entry of served) {
+      const target = entry.threads.find((candidate) => candidate.id === threadId);
+      if (!target) continue;
+      // With a pending review open, a reply joins it.
+      const state = entry.pr.viewerPendingReview ? "PENDING" : "SUBMITTED";
+      const reply = comment(String(body), entry.pr.headRefOid, state);
+      target.comments.nodes.push(reply);
+      return ok({ addPullRequestReviewThreadReply: { comment: { id: reply.id } } });
+    }
+    return refused(`Could not resolve to a node with the global id of '${String(threadId)}'`);
+  });
+  gh.respondAlways("addComment(", (request) => {
+    const { subjectId, body } = variablesOf(request);
+    const found = served.find(({ pr }) => pr.id === subjectId);
+    if (!found) {
+      return refused(`Could not resolve to a node with the global id of '${String(subjectId)}'`);
+    }
+    const {
+      state: _s,
+      originalCommit: _o,
+      commit: _c,
+      diffHunk: _d,
+      ...issueComment
+    } = comment(String(body), found.pr.headRefOid, "SUBMITTED");
+    found.conversation.push(issueComment);
+    return ok({ addComment: { commentEdge: { node: { id: issueComment.id } } } });
+  });
+};

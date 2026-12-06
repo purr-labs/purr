@@ -1,0 +1,475 @@
+// The review workflow's operations (`src/providers/operations.ts`), run against every adapter:
+// GitHub's through the real client over the fake engine, and the test local provider over a
+// local repository. Each adapter must open a change, read its diff and threads, write a
+// comment, a reply and a conversation comment and read them back on that change and no other,
+// and send no data for a capability its column declares false.
+
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, sep } from "node:path";
+import type {
+  ConversationCommentPayload,
+  ProviderCapabilities,
+  ProviderCapability,
+  ReviewThreadPayload,
+} from "@purr/api-types";
+import { NO_CAPABILITIES, PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { githubChangeOperations } from "../src/providers/github/operations.ts";
+import type { ChangeOperations, OpenedChange } from "../src/providers/operations.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { type FakeGitHubChange, serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
+import {
+  createLocalProvider,
+  LOCAL_TEST_COLUMN,
+  localGit,
+  localGitEnv,
+} from "./helpers/localProvider.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+/** A repository with `main` and a two-commit `feature` branch off it. */
+interface Repo {
+  dir: string;
+  base: string;
+  commits: [string, string];
+}
+
+const repo = (t: TestContext): Repo => {
+  const dir = tmpDir(t, "purr-provider-ops-");
+  const git = (...args: string[]) => builderGit("-C", dir, ...args);
+  git("init", "-q", "-b", "main");
+  const commit = (path: string, text: string, message: string): string => {
+    writeFileSync(join(dir, path), text);
+    git("add", path);
+    git("commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  const base = commit("a.ts", "export const a = 1;\n", "base");
+  git("checkout", "-qb", "feature");
+  const first = commit("a.ts", "export const a = 2;\n", "change a");
+  const second = commit("b.ts", "export const b = 1;\n", "add b");
+  return { dir, base, commits: [first, second] };
+};
+
+const VIEWER = "mona";
+
+/** Every capability on: a test column for GitHub data with every slice feature present. */
+const ALL_ON: ProviderCapabilities = {
+  reviewedFiles: true,
+  batchedReview: true,
+  mergeQueue: true,
+  autoMerge: true,
+  nativeStacks: true,
+  ciAnnotations: true,
+  reactions: true,
+  updateFromBase: true,
+  draftState: true,
+  attachments: true,
+};
+
+/**
+ * One provider holding two changes on `fixture`'s branches. Change 1 is plain; on GitHub,
+ * change 2 also carries data for every slice capability (a draft flag, a reaction, and the
+ * viewer's pending review holding a reply to a published comment).
+ */
+interface World {
+  change: (number: 1 | 2) => ChangeOperations;
+}
+
+interface Adapter {
+  name: string;
+  /** `column` is the provider's own when not given. */
+  world: (t: TestContext, fixture: Repo, column?: ProviderCapabilities) => World;
+}
+
+const githubPr = (fixture: Repo, number: 1 | 2): FakeGitHubChange => ({
+  owner: "octo",
+  name: "widgets",
+  number,
+  id: `PR_${number}`,
+  title: "Change a, add b",
+  body: "Two commits.",
+  author: "hubot",
+  baseRefName: "main",
+  headRefName: "feature",
+  headRefOid: fixture.commits[1],
+  commits: [...fixture.commits],
+  mergeBase: fixture.base,
+  isDraft: number === 2,
+  ...(number === 2
+    ? {
+        viewerPendingReview: true,
+        seededThread: { path: "a.ts", line: 1, body: "published", pendingReply: "pending reply" },
+      }
+    : {}),
+});
+
+const github: Adapter = {
+  name: "github",
+  world: (t, fixture, column = PROVIDER_COLUMNS.github) => {
+    const gh = fakeGitHub(t, { login: VIEWER });
+    serveGitHubChanges(gh, VIEWER, [githubPr(fixture, 1), githubPr(fixture, 2)]);
+    return {
+      change: (number) =>
+        githubChangeOperations(gh.github, { repo: "octo/widgets", number }, column),
+    };
+  },
+};
+
+const local: Adapter = {
+  name: "local",
+  world: (_t, fixture, column) => {
+    const provider = createLocalProvider({
+      git: localGit(fixture.dir),
+      viewer: VIEWER,
+      now: () => "2026-12-01T00:00:00Z",
+      ...(column === undefined ? {} : { capabilities: column }),
+    });
+    const changes = new Map(
+      ([1, 2] as const).map((number) => [
+        number,
+        provider.change({
+          number,
+          title: "Change a, add b",
+          body: "Two commits.",
+          author: "hubot",
+          baseBranch: "main",
+          headBranch: "feature",
+        }),
+      ]),
+    );
+    return { change: (number) => changes.get(number)! };
+  },
+};
+
+/** What one adapter answered across the slice: everything the contract check reads. */
+interface Answers {
+  opened: OpenedChange;
+  threads: ReviewThreadPayload[];
+  conversation: ConversationCommentPayload[];
+}
+
+/**
+ * The capabilities `column` declares false that `answers` still carries data for. The
+ * adapter contract: this is always empty.
+ */
+const dataForAbsent = (column: ProviderCapabilities, answers: Answers): ProviderCapability[] => {
+  const comments = [
+    ...answers.threads.flatMap((thread) => thread.comments),
+    ...answers.conversation,
+  ];
+  const carries: readonly (readonly [ProviderCapability, boolean])[] = [
+    ["draftState", "draft" in answers.opened],
+    ["reactions", comments.some((comment) => comment.reactions.length > 0)],
+    [
+      "batchedReview",
+      answers.threads.some((thread) => thread.comments.some((comment) => comment.pending)),
+    ],
+  ];
+  return carries
+    .filter(([capability, present]) => present && !column[capability])
+    .map(([capability]) => capability);
+};
+
+/** Opens, posts one comment of each kind, and reads everything back. */
+const exercise = async (ops: ChangeOperations): Promise<Answers> => {
+  const opened = await ops.open();
+  await ops.postComment(opened.head, {
+    path: "b.ts",
+    subjectType: "LINE",
+    line: 1,
+    side: "RIGHT",
+    body: "why b?",
+  });
+  await ops.postConversationComment("looks fine");
+  return { opened, threads: await ops.threads(), conversation: await ops.conversation() };
+};
+
+/** Each thread's comments, as `[body, pending]`, keyed by its root's body. */
+const commentsByRoot = (threads: ReviewThreadPayload[]): Record<string, [string, boolean][]> =>
+  Object.fromEntries(
+    threads.map((thread) => [
+      thread.comments[0]?.body ?? "",
+      thread.comments.map((comment): [string, boolean] => [comment.body, comment.pending]),
+    ]),
+  );
+
+for (const adapter of [github, local]) {
+  void test(`${adapter.name}: open answers the change's facts`, async (t) => {
+    const fixture = repo(t);
+    const opened = await adapter.world(t, fixture).change(1).open();
+    assert.equal(opened.number, 1);
+    assert.equal(opened.title, "Change a, add b");
+    assert.equal(opened.body, "Two commits.");
+    assert.equal(opened.author, "hubot");
+    assert.equal(opened.state, "open");
+    assert.equal(opened.baseBranch, "main");
+    assert.equal(opened.headBranch, "feature");
+    assert.equal(opened.head, fixture.commits[1]);
+    assert.deepEqual(opened.commits, fixture.commits);
+    assert.equal(opened.commitsComplete, true);
+    assert.ok(opened.id.length > 0);
+  });
+
+  void test(`${adapter.name}: the diff reads from diffBase to head`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture).change(1);
+    const opened = await ops.open();
+    assert.equal(await ops.diffBase(opened), fixture.base);
+    const changed = builderGit("-C", fixture.dir, "diff", "--name-only", fixture.base, opened.head);
+    assert.deepEqual(changed.split("\n"), ["a.ts", "b.ts"]);
+  });
+
+  void test(`${adapter.name}: a comment at an earlier commit reads back anchored there, and a reply joins it`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture).change(1);
+    await ops.open();
+    const id = await ops.postComment(fixture.commits[0], {
+      path: "a.ts",
+      subjectType: "LINE",
+      line: 1,
+      side: "RIGHT",
+      body: "why 2?",
+    });
+    const posted = (await ops.threads()).find((thread) => thread.comments[0]?.id === id);
+    assert.ok(posted, "the posted comment roots a thread");
+    assert.equal(posted.path, "a.ts");
+    assert.equal(posted.subjectType, "LINE");
+    assert.equal(posted.side, "RIGHT");
+    assert.equal(posted.originalCommit, fixture.commits[0]);
+    assert.equal(posted.originalLine, 1);
+    assert.equal(posted.comments[0]?.author, VIEWER);
+    assert.equal(posted.comments[0]?.body, "why 2?");
+    assert.equal(posted.comments[0]?.pending, false);
+
+    await ops.reply(posted.id, "because");
+    const replied = (await ops.threads()).find((thread) => thread.id === posted.id);
+    assert.deepEqual(
+      replied?.comments.map((comment) => [comment.author, comment.body]),
+      [
+        [VIEWER, "why 2?"],
+        [VIEWER, "because"],
+      ],
+    );
+  });
+
+  void test(`${adapter.name}: a whole-file comment reads back as a file thread`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture).change(1);
+    const opened = await ops.open();
+    const id = await ops.postComment(opened.head, {
+      path: "b.ts",
+      subjectType: "FILE",
+      body: "new file",
+    });
+    const posted = (await ops.threads()).find((thread) => thread.comments[0]?.id === id);
+    assert.equal(posted?.subjectType, "FILE");
+    assert.equal(posted?.path, "b.ts");
+  });
+
+  void test(`${adapter.name}: writes land on their own change and no other`, async (t) => {
+    const fixture = repo(t);
+    const world = adapter.world(t, fixture);
+    const [one, two] = [world.change(1), world.change(2)];
+    const [threadsOne, threadsTwo] = [(await one.threads()).length, (await two.threads()).length];
+    await two.postConversationComment("on two");
+    const id = await two.postComment(fixture.commits[1], {
+      path: "b.ts",
+      subjectType: "FILE",
+      body: "on two",
+    });
+    const root = (await two.threads()).find((thread) => thread.comments[0]?.id === id)!;
+    await two.reply(root.id, "reply on two");
+    assert.deepEqual(
+      (await two.conversation()).map((comment) => comment.body),
+      ["on two"],
+    );
+    assert.equal((await two.threads()).length, threadsTwo + 1);
+    assert.deepEqual(await one.conversation(), []);
+    assert.equal((await one.threads()).length, threadsOne);
+  });
+
+  void test(`${adapter.name}: a conversation comment reads back`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture).change(1);
+    assert.deepEqual(await ops.conversation(), []);
+    await ops.postConversationComment("looks fine");
+    assert.deepEqual(
+      (await ops.conversation()).map((comment) => [comment.author, comment.body]),
+      [[VIEWER, "looks fine"]],
+    );
+  });
+
+  void test(`${adapter.name}: no data for a capability its own column declares false`, async (t) => {
+    const ops = adapter.world(t, repo(t)).change(2);
+    assert.deepEqual(dataForAbsent(ops.capabilities, await exercise(ops)), []);
+  });
+}
+
+void test("the contract check finds data for an absent capability (positive control)", async (t) => {
+  const answers = await exercise(github.world(t, repo(t), ALL_ON).change(2));
+  assert.deepEqual(dataForAbsent(NO_CAPABILITIES, answers).toSorted(), [
+    "batchedReview",
+    "draftState",
+    "reactions",
+  ]);
+});
+
+// A column may declare any slice capability false: the adapter then sends nothing for it.
+for (const capability of ["draftState", "reactions", "batchedReview"] as const) {
+  void test(`github: no data for ${capability} under a column that declares it false`, async (t) => {
+    const column = { ...ALL_ON, [capability]: false };
+    const ops = github.world(t, repo(t), column).change(2);
+    assert.deepEqual(dataForAbsent(column, await exercise(ops)), []);
+  });
+}
+
+void test("github: without batchedReview the published comments stay and only pending ones go", async (t) => {
+  const fixture = repo(t);
+  const on = github.world(t, fixture, ALL_ON).change(2);
+  assert.deepEqual(commentsByRoot(await on.threads()), {
+    published: [
+      ["published", false],
+      ["pending reply", true],
+    ],
+  });
+  const off = github.world(t, fixture, { ...ALL_ON, batchedReview: false }).change(2);
+  const [seeded] = await off.threads();
+  await off.reply(seeded!.id, "joins the pending review");
+  assert.deepEqual(commentsByRoot(await off.threads()), { published: [["published", false]] });
+});
+
+void test("local: without batchedReview every comment and reply is published and stays", async (t) => {
+  const fixture = repo(t);
+  const ops = local.world(t, fixture).change(1);
+  assert.equal(ops.capabilities.batchedReview, false);
+  const id = await ops.postComment(fixture.commits[1], {
+    path: "b.ts",
+    subjectType: "FILE",
+    body: "root",
+  });
+  await ops.reply((await ops.threads()).find((thread) => thread.comments[0]?.id === id)!.id, "re");
+  assert.deepEqual(commentsByRoot(await ops.threads()), {
+    root: [
+      ["root", false],
+      ["re", false],
+    ],
+  });
+});
+
+void test("github: once an open finds the change at its new location, reads follow it", async (t) => {
+  const fixture = repo(t);
+  const gh = fakeGitHub(t, { login: VIEWER });
+  serveGitHubChanges(gh, VIEWER, [
+    { ...githubPr(fixture, 1), movedFrom: { owner: "octo", name: "old" } },
+  ]);
+  const ops = githubChangeOperations(
+    gh.github,
+    { repo: "octo/old", number: 1, id: "PR_1" },
+    PROVIDER_COLUMNS.github,
+  );
+  assert.equal((await ops.open()).id, "PR_1");
+  await ops.postConversationComment("after the move");
+  const id = await ops.postComment(fixture.commits[1], {
+    path: "b.ts",
+    subjectType: "FILE",
+    body: "after the move",
+  });
+  assert.deepEqual(
+    (await ops.conversation()).map((comment) => comment.body),
+    ["after the move"],
+  );
+  assert.ok((await ops.threads()).some((thread) => thread.comments[0]?.id === id));
+});
+
+void test("github: a first page with a next page is not the whole commit list", async (t) => {
+  const fixture = repo(t);
+  const gh = fakeGitHub(t, { login: VIEWER });
+  // GitHub's count can lag its pages; a named next page still means more commits.
+  serveGitHubChanges(gh, VIEWER, [
+    {
+      ...githubPr(fixture, 1),
+      commits: [fixture.commits[0]],
+      totalCommits: 1,
+      commitsEndCursor: "cursor-1",
+    },
+  ]);
+  const ops = githubChangeOperations(
+    gh.github,
+    { repo: "octo/widgets", number: 1 },
+    PROVIDER_COLUMNS.github,
+  );
+  const opened = await ops.open();
+  assert.deepEqual(opened.commits, [fixture.commits[0]]);
+  assert.equal(opened.commitsComplete, false);
+});
+
+void test("the local default column declares every capability explicitly", () => {
+  assert.deepEqual(
+    Object.keys(LOCAL_TEST_COLUMN).toSorted(),
+    Object.keys(NO_CAPABILITIES).toSorted(),
+  );
+});
+
+void test("local: a comment is anchored only at a commit of the change", async (t) => {
+  const fixture = repo(t);
+  const ops = local.world(t, fixture).change(1);
+  await assert.rejects(
+    ops.postComment(fixture.base, { path: "a.ts", subjectType: "FILE", body: "x" }),
+    /is not a commit of change 1/,
+  );
+  assert.deepEqual(await ops.threads(), []);
+});
+
+void test("local: a thread is outdated only once its file changes after the commit it was written at", async (t) => {
+  const fixture = repo(t);
+  const ops = local.world(t, fixture).change(1);
+  await ops.postComment(fixture.commits[0], {
+    path: "a.ts",
+    subjectType: "LINE",
+    line: 1,
+    side: "RIGHT",
+    body: "on a",
+  });
+  // The second commit added b.ts only: a.ts's line is unchanged at head.
+  assert.equal((await ops.threads())[0]?.isOutdated, false);
+  writeFileSync(join(fixture.dir, "a.ts"), "export const a = 3;\n");
+  builderGit("-C", fixture.dir, "commit", "-qam", "change a again");
+  assert.equal((await ops.threads())[0]?.isOutdated, true);
+});
+
+void test("local: git runs with the allowlisted environment, never the parent's credentials", async (t) => {
+  const fixture = repo(t);
+  const sentinel = "sentinel-token-value";
+  const saved = { GH_TOKEN: process.env.GH_TOKEN, PURR_GIT_TOKEN: process.env.PURR_GIT_TOKEN };
+  process.env.GH_TOKEN = sentinel;
+  process.env.PURR_GIT_TOKEN = sentinel;
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  assert.deepEqual(Object.keys(localGitEnv()).toSorted(), [
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_TERMINAL_PROMPT",
+    "LANG",
+    "PATH",
+  ]);
+  // What a git child actually receives, printed by a shell alias git runs.
+  const childEnv = await localGit(fixture.dir)(["-c", "alias.env-dump=!env", "env-dump"]);
+  assert.ok(!childEnv.includes(sentinel), "no credential variable reaches the git child");
+  assert.ok(!/^HOME=/m.test(childEnv), "no HOME reaches the git child");
+});
+
+void test("the server builds a change's operations only through the one seam", () => {
+  const root = join(import.meta.dirname, "..", "src");
+  const builders = readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((path) => path.endsWith(".ts"))
+    .filter((path) => /\bgithubChangeOperations\(/.test(readFileSync(join(root, path), "utf8")))
+    .map((path) => path.split(sep).join("/"));
+  assert.deepEqual(builders, ["providers/changeOperations.ts"]);
+});
