@@ -124,6 +124,22 @@ describe("isMarkdownFilename", () => {
 });
 
 describe("buildMarkdownDiff", () => {
+  // A raw HTML block with a script keeps its block type, so the diff renders it
+  // as context like any other block instead of skipping it.
+  it("shows an unchanged raw HTML block with a script, escaped, as context", () => {
+    const base = "before\n\n<!--> <script>note</script>\n\nafter\n";
+    const head = "before changed\n\n<!--> <script>note</script>\n\nafter\n";
+    const model = buildMarkdownDiff({
+      file: makeDiffFile(base, head),
+      baseText: base,
+      headText: head,
+    });
+    const row = model.lines.find((l) => l.plainText.includes("<script>note</script>"));
+    expect(row?.status).toBe("unchanged");
+    expect(row?.unifiedHtml).toContain("&lt;script&gt;note&lt;/script&gt;");
+    expect(row?.unifiedHtml).not.toContain("md-source-meta");
+  });
+
   it("assigns every changed source line to a rendered row including link definitions, blank lines, empty fences, and list continuations (Review Focus #2)", () => {
     const base = "- parent\n  - child\n\n  old continuation\n\n[ref]: https://old.example\n";
     const head =

@@ -359,6 +359,64 @@ describe("githubPipeline", () => {
       expect(inlineHtml).toContain("<p>hi  there</p>");
     });
 
+    // Cutting the inner `<!---->` out of `<!-<!---->-` would forge a `<!--` the
+    // author never wrote, and it would comment out the rest of the body: text
+    // GitHub shows (it reads `<!-<!---->` as one bogus comment) hidden in purr.
+    it("never forges a comment opener out of the text around a comment", () => {
+      const host = render("<div>\n<!-<!---->- shown\n</div>\n\nafter");
+      expect(host.textContent).toContain("- shown");
+      expect(host.querySelector("p")?.textContent).toBe("after");
+
+      const link = render('hi <a title="<!-<!---->-">x</a> there').querySelector("a");
+      expect(link?.getAttribute("title")).toBe("<!-<!---->-");
+    });
+
+    // HTML closes a comment at `<!-->`, `<!--->` and `--!>` too. Read as still
+    // open, the text after them looks like more comment, and a token that
+    // seems to be one comment from end to end is dropped with that text in it.
+    it.each([
+      ["<!-->", "one"],
+      ["<!--->", "two"],
+      ["<!-- a --!>", "three"],
+    ])("shows the text after a comment closed by %s", (opener, word) => {
+      expect(render(`${opener} ${word} <!-- x -->\n\nafter`).textContent).toContain(word);
+    });
+
+    it("demotes a script that follows a comment closed by <!-->", () => {
+      expect(renderWithPipeline("<!--> <script>alert(1)</script> <!-- -->")).toContain(
+        "&lt;script&gt;alert(1)&lt;/script&gt;",
+      );
+    });
+
+    // cmark-gfm's tagfilter ends the name at space, tab, CR, LF, `>` or `/>`: any
+    // other tag is left for the sanitizer, as on GitHub. (Inside an HTML block,
+    // where markdown-it keeps text it wouldn't take as an inline tag.)
+    it.each([
+      ["<script/>", true],
+      ["<SCRIPT\tsrc=x>", true],
+      ["</style >", true],
+      ["<script/example>", false],
+      ["<scripts>", false],
+      ["<script\vx>", false],
+      ["<script\fx>", false],
+    ])("applies the tagfilter to %s: %s", (tag, filtered) => {
+      const md = new MarkdownIt({ html: true });
+      md.use(githubPipeline, { webUrl: GITHUB });
+      const html = md.render(`<div>\n${tag}\n</div>`);
+      expect(html).toContain(filtered ? `&lt;${tag.slice(1)}` : tag);
+    });
+
+    // A lazy `<!--[\s\S]*?-->` rescans the rest of the text from every opener
+    // when none closes: quadratic, ~5 s for this body.
+    it("reads many unclosed comment openers in linear time", () => {
+      const md = new MarkdownIt({ html: true });
+      md.use(githubPipeline, { webUrl: GITHUB });
+      const body = `<div>${"<!--a".repeat(50_000)}`;
+      const started = performance.now();
+      md.render(body);
+      expect(performance.now() - started).toBeLessThan(250);
+    });
+
     it("still demotes a real <script> tag outside an HTML comment to visible escaped text", () => {
       const html = renderWithPipeline("<!-- safe --><script>alert(1)</script>");
       expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");

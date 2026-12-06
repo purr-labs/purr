@@ -2,7 +2,9 @@
 # concurrency block yet; GitHub supports `queue: max` since 2026-05
 # (github.blog/changelog/2026-05-07). Nor does it know the `$/` self-repository
 # form of `uses:` that the actions lockfile needs for local actions
-# (docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles).
+# (docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles),
+# or the `cache-mode` workflow key (docs.github.com/en/actions/reference/
+# workflows-and-actions/dependency-caching).
 # Only those messages, only these files.
 paths:
   .github/workflows/ci.yml:
@@ -14,3 +16,4 @@ paths:
   .github/workflows/release-please.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+      - 'unexpected key "cache-mode" for "workflow" section'

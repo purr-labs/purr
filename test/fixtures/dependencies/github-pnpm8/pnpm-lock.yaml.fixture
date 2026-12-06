@@ -1,0 +1,46 @@
+lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+dependencies:
+  is-negative:
+    specifier: git+https://github.com/kevva/is-negative.git
+    version: github.com/kevva/is-negative/1d7e288222b53a0cab90a331f1865220ec29560c
+  is-positive:
+    specifier: github:kevva/is-positive
+    version: github.com/kevva/is-positive/97edff6f525f192a3f83cea1944765f769ae2678
+  ms:
+    specifier: 2.1.3
+    version: 2.1.3
+  positive-tarball:
+    specifier: https://codeload.github.com/kevva/is-positive/tar.gz/refs/tags/3.0.0
+    version: '@codeload.github.com/kevva/is-positive/tar.gz/refs/tags/3.0.0'
+
+packages:
+
+  /ms@2.1.3:
+    resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
+    dev: false
+
+  '@codeload.github.com/kevva/is-positive/tar.gz/refs/tags/3.0.0':
+    resolution: {tarball: https://codeload.github.com/kevva/is-positive/tar.gz/refs/tags/3.0.0}
+    name: is-positive
+    version: 3.0.0
+    engines: {node: '>=0.10.0'}
+    dev: false
+
+  github.com/kevva/is-negative/1d7e288222b53a0cab90a331f1865220ec29560c:
+    resolution: {tarball: https://codeload.github.com/kevva/is-negative/tar.gz/1d7e288222b53a0cab90a331f1865220ec29560c}
+    name: is-negative
+    version: 2.1.0
+    engines: {node: '>=0.10.0'}
+    dev: false
+
+  github.com/kevva/is-positive/97edff6f525f192a3f83cea1944765f769ae2678:
+    resolution: {tarball: https://codeload.github.com/kevva/is-positive/tar.gz/97edff6f525f192a3f83cea1944765f769ae2678}
+    name: is-positive
+    version: 3.1.0
+    engines: {node: '>=0.10.0'}
+    dev: false

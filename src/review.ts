@@ -1208,7 +1208,7 @@ export const rangeView = async (
 
 /** A last review's anchor token: which review, by commit and submit time (opaque to clients). */
 export const lastReviewAnchor = (reviewedOid: string, submittedAt: string): string =>
-  createHash("sha1").update(`${reviewedOid}\u0000${submittedAt}`).digest("hex").slice(0, 16);
+  createHash("sha256").update(`${reviewedOid}\u0000${submittedAt}`).digest("hex").slice(0, 16);
 
 export const lastReviewPayloadFor = async (
   session: Session,

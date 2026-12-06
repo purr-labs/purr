@@ -1,0 +1,24 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "github-deps",
+      "dependencies": {
+        "is-negative": "git+https://github.com/kevva/is-negative.git",
+        "is-positive": "github:kevva/is-positive",
+        "ms": "2.1.3",
+        "positive-tarball": "https://codeload.github.com/kevva/is-positive/tar.gz/refs/tags/3.0.0",
+      },
+    },
+  },
+  "packages": {
+    "is-negative": ["is-negative@github:kevva/is-negative#1d7e288", {}, "kevva-is-negative-1d7e288", "sha512-FENREtn2CKFvjPzMjkHnTyGI9U+8v0eINBXWDzKHvdMJY3Z6/oW3hG8an5d5CFQp/Kfdkqmpgat3mpVvjxRLCg=="],
+
+    "is-positive": ["is-positive@github:kevva/is-positive#97edff6", {}, "kevva-is-positive-97edff6", "sha512-h5o5vaZQEK4aw5Zdg2h3BGOgJX0lmPzOEsPtdVsiABRIvCu7HV6F6Da8twiKranmqHih0FKfJb/hMclBWA1G4Q=="],
+
+    "ms": ["ms@2.1.3", "", {}, "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA=="],
+
+    "positive-tarball": ["is-positive@https://codeload.github.com/kevva/is-positive/tar.gz/refs/tags/3.0.0", {}, "sha512-laRQ1oHcFJMkB/wD3C9XlO8DMFf8IjPY8IAP4BM2L7VLpgQQkIYqO+Gky2wVs/rR59PXmgc26uwucdAyKmxdOg=="],
+  }
+}

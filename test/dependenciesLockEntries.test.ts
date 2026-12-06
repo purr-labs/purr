@@ -240,6 +240,210 @@ void test("old formats return null: pnpm v5, npm v1, deno v3", () => {
   assert.equal(denoLockReader.entries(denoV3Text), null);
 });
 
+// The github-* fixtures were made by the real tools from one package.json: a
+// `github:` shorthand, a `git+https://github.com` URL, a codeload tarball, and ms
+// from the registry.
+void test("GitHub-hosted dependencies are git in pnpm v9, pnpm v6 and bun lockfiles", () => {
+  for (const [path, reader] of [
+    ["github-pnpm/pnpm-lock.yaml", pnpmLockReader],
+    ["github-pnpm8/pnpm-lock.yaml", pnpmLockReader],
+    ["github-bun/bun.lock", bunLockReader],
+  ] as const) {
+    const entries = reader.entries(fixture(path));
+    assert.ok(entries, path);
+    const sources = entries.map((e) => (e.name === "ms" ? `ms=${e.source}` : e.source));
+    assert.deepEqual(sources.toSorted(), ["git", "git", "git", "ms=registry"], path);
+  }
+});
+
+// npm names may hold dots, so `docs.github.com` is a registry package. Read as
+// git, it would drop out of the change summary, which lists registry entries only.
+void test("a registry package whose name mentions github.com stays a registry entry", () => {
+  const pnpm = fixture("github-pnpm/pnpm-lock.yaml").replace(
+    "  ms@2.1.3:\n",
+    "  docs.github.com@1.2.3:\n    resolution: {integrity: sha512-x}\n\n  ms@2.1.3:\n",
+  );
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "docs.github.com": ["docs.github.com@1.2.3", "", {}, "sha512-x"],\n\n    "ms": [',
+  );
+  for (const [label, entries] of [
+    ["pnpm", pnpmLockReader.entries(pnpm)],
+    ["bun", bunLockReader.entries(bun)],
+  ] as const) {
+    const entry = entries?.find((e) => e.name === "docs.github.com");
+    assert.equal(entry?.source, "registry", label);
+    assert.equal(entry?.version, "1.2.3", label);
+  }
+});
+
+// A valid semver is a registry version, whatever it spells: `1.2.3-git+build`
+// holds `git+`, and `1.2.3-beta.tgz` ends like a tarball.
+void test("a registry version that reads like a source stays a registry entry", () => {
+  for (const version of ["1.2.3-git+build", "1.2.3-beta.tgz", "1.2.3-x.tar.gz"]) {
+    const pnpm = fixture("github-pnpm/pnpm-lock.yaml").replace(
+      "  ms@2.1.3:\n",
+      `  foo@${version}:\n    resolution: {integrity: sha512-x}\n\n  ms@2.1.3:\n`,
+    );
+    const bun = fixture("github-bun/bun.lock").replace(
+      '    "ms": [',
+      `    "foo": ["foo@${version}", "", {}, "sha512-x"],\n\n    "ms": [`,
+    );
+    for (const [label, entries] of [
+      ["pnpm", pnpmLockReader.entries(pnpm)],
+      ["bun", bunLockReader.entries(bun)],
+    ] as const) {
+      assert.equal(
+        entries?.find((e) => e.name === "foo")?.source,
+        "registry",
+        `${label} ${version}`,
+      );
+    }
+  }
+});
+
+// Bun gives a registry package a string in slot two (its registry URL, "" for
+// the default); a tarball, path or git entry has an object there. A tarball
+// named like a semver is still a tarball.
+void test("a bun tarball entry named like a semver is not a registry entry", () => {
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "local": ["local@1.2.3-beta.tgz", {}, "sha512-x"],\n\n    "ms": [',
+  );
+  const entry = bunLockReader.entries(bun)?.find((e) => e.name === "local");
+  assert.ok(entry);
+  assert.notEqual(entry.source, "registry");
+});
+
+// A key that is a location (pnpm v6 `file:…`) or a bun tuple without a registry
+// slot is never a registry package, even when it ends in `@<semver>` or a
+// version-like path: read as one, it would be listed and looked up publicly.
+void test("a location key or a bun tuple without a registry slot is never a registry entry", () => {
+  const pnpm = fixture("github-pnpm8/pnpm-lock.yaml").replace(
+    "  /ms@2.1.3:\n",
+    "  file:../vendor@1.2.3:\n    resolution: {directory: ../vendor, type: directory}\n    dev: false\n\n  /ms@2.1.3:\n",
+  );
+  const vendor = pnpmLockReader.entries(pnpm)?.find((e) => e.name.includes("vendor"));
+  assert.equal(vendor?.source, "file");
+
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "local": ["local@vendor.github.com/1.2.3", {}],\n\n    "ms": [',
+  );
+  const local = bunLockReader.entries(bun)?.find((e) => e.name === "local");
+  assert.ok(local);
+  assert.notEqual(local.source, "registry");
+});
+
+// GitHub is matched by host: a URL elsewhere that mentions github.com in its
+// path is a plain URL dependency.
+void test("a non-GitHub URL with github.com in its path is a url entry", () => {
+  const url = "https://example.com/github.com/foo";
+  const pnpm = fixture("github-pnpm/pnpm-lock.yaml").replace(
+    "  ms@2.1.3:\n",
+    `  foo@${url}:\n    resolution: {tarball: ${url}}\n    version: 1.0.0\n\n  ms@2.1.3:\n`,
+  );
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    `    "foo": ["foo@${url}", {}, "sha512-x"],\n\n    "ms": [`,
+  );
+  for (const [label, entries] of [
+    ["pnpm", pnpmLockReader.entries(pnpm)],
+    ["bun", bunLockReader.entries(bun)],
+  ] as const) {
+    assert.equal(entries?.find((e) => e.name === "foo")?.source, "url", label);
+  }
+});
+
+// URL schemes are case-insensitive: a pnpm v6 key written `HTTPS://…` is the
+// same URL location as `https://…`, and an unknown scheme is never a package.
+void test("a location is recognized whatever its scheme's case, and an unknown one is no package", () => {
+  const add = (key: string) =>
+    fixture("github-pnpm8/pnpm-lock.yaml").replace(
+      "  /ms@2.1.3:\n",
+      `  ${key}:\n    resolution: {tarball: x}\n    dev: false\n\n  /ms@2.1.3:\n`,
+    );
+  const upper = pnpmLockReader
+    .entries(add("HTTPS://example.org/releases/pkg@1.2.3"))
+    ?.find((e) => e.name === "HTTPS://example.org/releases/pkg");
+  assert.equal(upper?.source, "url");
+  const ftp = pnpmLockReader
+    .entries(add("ftp://example.org/releases/pkg@1.2.3"))
+    ?.find((e) => e.name === "ftp://example.org/releases/pkg");
+  assert.ok(ftp);
+  assert.notEqual(ftp.source, "registry");
+
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "pkg": ["pkg@HTTPS://example.org/releases/pkg-1.2.3", {}],\n\n    "ms": [',
+  );
+  assert.equal(bunLockReader.entries(bun)?.find((e) => e.name === "pkg")?.source, "url");
+});
+
+// An old package name may hold parentheses: the name comes off at its `@`
+// before any peer suffix is cut, so its resolution is still read.
+void test("a pnpm name with parentheses keeps its own resolution", () => {
+  const add = (key: string) =>
+    fixture("github-pnpm8/pnpm-lock.yaml").replace(
+      "  /ms@2.1.3:\n",
+      `  ${key}:\n    resolution: {integrity: sha512-x}\n    dev: false\n\n  /ms@2.1.3:\n`,
+    );
+  const source = (key: string) =>
+    pnpmLockReader.entries(add(key))?.find((e) => e.name === "foo(bar)")?.source;
+  assert.equal(source("/foo(bar)@1.2.3"), "registry");
+  assert.equal(source("/foo(bar)@1.2.3(baz@1.0.0)"), "registry");
+  assert.equal(source("foo(bar)@file:../1.2.3"), "file");
+});
+
+// A scope may read like a host: `@codeload.github.com/widget` at a version is
+// a registry package. Only a key with no name in front is a location.
+void test("a scoped name that reads like a GitHub host is a registry package", () => {
+  const pnpm = fixture("github-pnpm8/pnpm-lock.yaml").replace(
+    "  /ms@2.1.3:\n",
+    "  /@codeload.github.com/widget@1.2.3:\n    resolution: {integrity: sha512-x}\n    dev: false\n\n  /ms@2.1.3:\n",
+  );
+  const entries = pnpmLockReader.entries(pnpm);
+  assert.equal(entries?.find((e) => e.name === "@codeload.github.com/widget")?.source, "registry");
+  assert.ok(
+    entries?.some((e) => e.source === "git"),
+    "the fixture's GitHub entries stay git",
+  );
+});
+
+// A malformed name (a lone surrogate, escaped in the JSON) is no package, and
+// it never stops the rest of the lockfile from being read.
+void test("a bun entry with a malformed name doesn't abort the read", () => {
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "bad": ["\\ud800x@1.0.0", "", {}, "sha512-x"],\n\n    "ms": [',
+  );
+  const entries = bunLockReader.entries(bun);
+  assert.equal(entries?.find((e) => e.name === "ms")?.source, "registry");
+  const bad = entries?.find((e) => e.name.endsWith("x") && e.version === "1.0.0");
+  assert.ok(bad);
+  assert.notEqual(bad.source, "registry");
+});
+
+// A pnpm v6 key's peer suffix names OTHER packages: `foo@1.0.0(bar@file:…)` is
+// still foo from the registry, whatever bar resolves to.
+void test("a pnpm v6 peer suffix does not change the entry's own source", () => {
+  const base = fixture("github-pnpm8/pnpm-lock.yaml");
+  for (const peer of [
+    "bar@file:../bar",
+    "bar@link:../bar",
+    "bar@git+https://x/y",
+    "x.github.com@1.0.0",
+  ]) {
+    const text = base.replace(
+      "  /ms@2.1.3:\n",
+      `  /foo@1.0.0(${peer}):\n    resolution: {integrity: sha512-x}\n    dev: false\n\n  /ms@2.1.3:\n`,
+    );
+    const entry = pnpmLockReader.entries(text)?.find((e) => e.name === "foo");
+    assert.equal(entry?.source, "registry", peer);
+    assert.equal(entry?.version, "1.0.0", peer);
+  }
+});
+
 void test("bun local tarball fixture yields zero registry entries", () => {
   const text = fixture("bun-local/bun.lock");
   const entries = bunLockReader.entries(text);

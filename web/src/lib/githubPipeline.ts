@@ -199,6 +199,64 @@ const EMAIL_AUTOLINK = String.raw`(?<emailPrefix>^|[^\w.+-])(?<email>[A-Za-z0-9.
 const hasValidGfmEmailTail = (email: string): boolean => !/[-_]$/.test(email);
 
 /**
+ * Whether raw HTML is nothing but comments and whitespace, each comment closed
+ * where HTML's tokenizer closes it: `<!-->` and `<!--->` at once, any other at
+ * the first `-->` or `--!>`. Exact, not a guess: only whitespace or a closed
+ * comment comes before each `<!--` it reads, so none can sit inside a tag's
+ * attribute. One forward pass: the next `-->` and `--!>` are each found once
+ * and reused until passed.
+ */
+const isOnlyHtmlComments = (html: string): boolean => {
+  let pos = 0;
+  let close = html.indexOf("-->");
+  let bang = html.indexOf("--!>");
+  for (;;) {
+    while (pos < html.length && " \t\n\r\f".includes(html[pos]!)) pos++;
+    if (pos === html.length) return true;
+    if (!html.startsWith("<!--", pos)) return false;
+    const body = pos + 4;
+    if (html.startsWith(">", body)) {
+      pos = body + 1;
+      continue;
+    }
+    if (html.startsWith("->", body)) {
+      pos = body + 2;
+      continue;
+    }
+    if (close !== -1 && close < body) close = html.indexOf("-->", body);
+    if (bang !== -1 && bang < body) bang = html.indexOf("--!>", body);
+    if (close === -1 && bang === -1) return false;
+    pos = close !== -1 && (bang === -1 || close < bang) ? close + 3 : bang + 4;
+  }
+};
+
+/**
+ * GFM's tagfilter (spec §6.11): the leading `<` of these tags, opening or
+ * closing, in any case, becomes `&lt;`, so they show as text, as on GitHub.
+ * As in cmark-gfm, the name ends at a space, tab, line break, `>` or `/>`:
+ * `<scripts>` and `<script/x>` are other tags, which the sanitizer removes.
+ */
+const GFM_TAGFILTER =
+  /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)(?:[ \t\n\r]|\/?>))/gi;
+
+/**
+ * Settles one raw HTML token (`html_block` or `html_inline`). A token that is
+ * nothing but comments is dropped. Otherwise only GFM's tagfilter touches it:
+ * every other byte reaches the browser's parser as written, which settles
+ * comments and attributes itself, so a `<!--` inside an attribute hides nothing
+ * and `<strong>` beside a `<script>` still renders. The token keeps its type,
+ * so every renderer of raw HTML blocks (the `.md` diff too) still sees it.
+ * `sanitizeHtml` runs last and stays the security boundary.
+ */
+const settleRawHtml = (token: Token): void => {
+  if (isOnlyHtmlComments(token.content)) {
+    token.content = token.type === "html_block" ? "\n" : "";
+  } else {
+    token.content = token.content.replace(GFM_TAGFILTER, "&lt;");
+  }
+};
+
+/**
  * Markdown-it plugin implementing purr's GitHub post-processing pipeline on the token stream.
  *
  * Runs after markdown-it's inline parsing and autolinking have completed, decorating
@@ -241,15 +299,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
     );
 
     for (const blockToken of state.tokens) {
-      if (blockToken.type === "html_block") {
-        const withoutComments = blockToken.content.replace(/<!--[\s\S]*?-->/g, "");
-        if (/<\/?script\b/i.test(withoutComments)) {
-          blockToken.content = withoutComments;
-          blockToken.type = "text";
-        } else if (withoutComments !== blockToken.content) {
-          blockToken.content = withoutComments;
-        }
-      }
+      if (blockToken.type === "html_block") settleRawHtml(blockToken);
 
       if (blockToken.type !== "inline" || !blockToken.children) continue;
 
@@ -261,26 +311,17 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
         const token = blockToken.children[i];
         if (!token) continue;
 
-        // Demote an inline <script> to text so it renders ESCAPED AND VISIBLE.
-        // This is fidelity, not this module's security guarantee: GitHub's own
-        // renderer returns `&lt;script&gt;alert(1)&lt;/script&gt;` for a script
-        // tag in a comment (verified live), showing a reviewer what was actually
-        // written instead of silently swallowing it. `sanitizeHtml` runs last and
-        // remains the boundary that makes any script element inert regardless.
+        // An inline <script> renders ESCAPED AND VISIBLE (GFM's tagfilter), as
+        // GitHub shows it: `&lt;script&gt;alert(1)&lt;/script&gt;` (verified
+        // live), what was actually written rather than silently swallowed. This
+        // is fidelity, not this module's security guarantee: `sanitizeHtml` runs
+        // last and makes any script element inert regardless.
         if (token.type === "html_inline") {
-          const withoutComments = token.content.replace(/<!--[\s\S]*?-->/g, "");
-          if (/<\/?script\b/i.test(withoutComments)) {
-            token.content = withoutComments;
-            token.type = "text";
-          } else {
-            if (withoutComments !== token.content) {
-              token.content = withoutComments;
-            }
-            if (/^<a[\s>]/i.test(token.content)) {
-              linkDepth++;
-            } else if (/^<\/a\s*>/i.test(token.content)) {
-              if (linkDepth > 0) linkDepth--;
-            }
+          settleRawHtml(token);
+          if (/^<a[\s>]/i.test(token.content)) {
+            linkDepth++;
+          } else if (/^<\/a\s*>/i.test(token.content)) {
+            if (linkDepth > 0) linkDepth--;
           }
         }
 

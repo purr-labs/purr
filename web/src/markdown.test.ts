@@ -64,6 +64,68 @@ const proxyResolver = (url: string): string => {
 };
 
 describe("markdown", () => {
+  // Through the sanitizer too: once a forged `<!--` comments the text out,
+  // nothing later can bring it back.
+  it("shows the text after `<!-<!---->-` as GitHub does, and drops the comments", () => {
+    const html = markdown("<div>\n<!-<!---->- shown\n</div>\n\nafter").html;
+    expect(html).not.toContain("<!--");
+    const host = parse("<div>\n<!-<!---->- shown\n</div>\n\nafter");
+    expect(host.textContent).toContain("- shown");
+    expect(host.querySelector("p")?.textContent).toBe("after");
+  });
+
+  it.each([
+    ["<!-->", "one"],
+    ["<!--->", "two"],
+    ["<!-- a --!>", "three"],
+  ])("shows the text after a comment closed by %s, through the sanitizer", (opener, word) => {
+    expect(parse(`${opener} ${word} <!-- x -->\n\nafter`).textContent).toContain(word);
+  });
+
+  // `<!--` inside a quoted attribute is no comment: the browser's parser reads
+  // it as attribute text, so the span and its words render beside the script.
+  it("keeps the text after an attribute's `<!--` when the block holds an escaped script", () => {
+    const host = parse('<div><script></script><span title="<!--">review note</span></div>');
+    expect(host.textContent).toContain("<script>");
+    expect(host.textContent).toContain("review note");
+  });
+
+  // GFM's tagfilter (§6.11): only the `<` of a disallowed tag is escaped, and the
+  // browser's parser settles comments and attributes. So a `<!--` inside an
+  // attribute hides nothing, and ordinary markup next to a script still renders.
+  describe.each([
+    ["comment", (s: string) => markdown(s).html],
+    ["file", (s: string) => markdownFile(s).html],
+  ])("raw HTML around a script, %s mode", (_mode, render) => {
+    const dom = (s: string): HTMLElement => {
+      const host = document.createElement("div");
+      host.innerHTML = render(s);
+      return host;
+    };
+
+    it("shows a script after a `<!--` inside an attribute", () => {
+      expect(dom('<div title="<!--"><script>note</script></div>').textContent).toContain(
+        "<script>note</script>",
+      );
+    });
+
+    it("keeps text between an attribute's `<!--` and a later comment", () => {
+      const text = dom(
+        '<div title="<!--">review note<!-- end --><script>x</script></div>',
+      ).textContent;
+      expect(text).toContain("review note");
+      expect(text).toContain("<script>x</script>");
+      expect(text).not.toContain("end");
+    });
+
+    it("keeps ordinary markup and hides a real comment beside a script", () => {
+      const host = dom("<div><strong>Important</strong> <script>x</script> <!-- hidden");
+      expect(host.querySelector("strong")?.textContent).toBe("Important");
+      expect(host.textContent).toContain("<script>x</script>");
+      expect(host.textContent).not.toContain("hidden");
+    });
+  });
+
   it("renders inline code and headings", () => {
     expect(markdown("# Title\nuse `foo()`").html).toBe(
       "<h1>Title</h1><p>use <code>foo()</code></p>",

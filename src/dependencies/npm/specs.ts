@@ -20,6 +20,30 @@ export const isValidPackageName = (name: string): boolean => {
   return PACKAGE_NAME_RE.test(name);
 };
 
+/**
+ * Printable ASCII that `encodeURIComponent` leaves as is. Total: the ASCII test
+ * comes first, so a lone surrogate (which makes it throw) is just false.
+ */
+const isUrlSafe = (part: string): boolean =>
+  /^[\x21-\x7e]*$/.test(part) && encodeURIComponent(part) === part;
+
+/**
+ * A name an existing npm package may have: npm's own `validForOldPackages`
+ * rule (validate-npm-package-name). Older packages may have capitals and
+ * `~'!()*`, which a new name may not (`JSONStream`), and `@scope/_x` or `-x` are
+ * valid either way. Only URL-safe ASCII passes, so neither a location
+ * (`HTTPS://…/pkg`) nor a look-alike letter (the Kelvin sign) does. Capped at
+ * npm's 214 characters, which npm only warns about for old names.
+ */
+export const isExistingPackageName = (name: string): boolean => {
+  if (!name || name.length > 214 || name.startsWith(".") || name.startsWith("_")) return false;
+  const lower = name.toLowerCase();
+  if (lower === "node_modules" || lower === "favicon.ico") return false;
+  if (isUrlSafe(name)) return true;
+  const [, scope = "", pkg = ""] = /^@([^/]+)\/([^/]+)$/.exec(name) ?? [];
+  return scope !== "" && !pkg.startsWith(".") && isUrlSafe(scope) && isUrlSafe(pkg);
+};
+
 const parseNpmAlias = (rest: string): { name: string; range: string } => {
   const atIndex = rest.lastIndexOf("@");
   if (rest.startsWith("@")) {

@@ -2,6 +2,7 @@ import * as jsonc from "jsonc-parser";
 import semver from "semver";
 import * as yaml from "yaml";
 import type { DeclaredDependency, LockAnswer, LockEntry, LockfileReader } from "../types.ts";
+import { isExistingPackageName } from "./specs.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -73,11 +74,41 @@ const splitPackageNameAndVersion = (raw: string): { name: string; rawVersion: st
   return { name: raw, rawVersion: "" };
 };
 
+/** A pnpm key or version without its peer suffix: `1.0.0(bar@1.0.0)` → `1.0.0`. */
+const withoutPeers = (text: string): string => {
+  const paren = text.indexOf("(");
+  return paren === -1 ? text : text.slice(0, paren);
+};
+
+/**
+ * A registry entry is an existing package's name at a semver version. Anything
+ * else that reached "registry" is a location no rule above recognized
+ * (`HTTPS://example.org/pkg@1.2.3`), never published to the change summary as
+ * a package. The name check is the one the dependency lookup applies, so a
+ * listed entry can always be opened.
+ */
+const isRegistryEntry = (name: string, version: string): boolean =>
+  !!version && !!semver.valid(version) && isExistingPackageName(name);
+
+/**
+ * Whether a resolution points at a GitHub repository: a URL on github.com or
+ * its tarball host codeload.github.com, or pnpm v6's host-first key
+ * (`github.com/owner/repo/sha`, `@codeload.github.com/…`). Takes the resolution
+ * alone, never the package name: npm names may hold dots, so in
+ * `docs.github.com@1.2.3` only `1.2.3` is looked at, and it is a registry version.
+ */
+const isGitHubResolution = (resolution: string): boolean => {
+  if (resolution.startsWith("github.com/") || resolution.startsWith("@codeload.github.com/")) {
+    return true;
+  }
+  if (!URL.canParse(resolution)) return false;
+  const host = new URL(resolution).hostname;
+  return host === "github.com" || host === "codeload.github.com";
+};
+
 /** Strip a leading "/", peer suffixes "(…)…" and "_…", and an alias "name@" or "/name/" prefix. */
 export const normalizeLockedVersion = (raw: string): string => {
-  let v = raw.startsWith("/") ? raw.slice(1) : raw;
-  const paren = v.indexOf("(");
-  if (paren !== -1) v = v.slice(0, paren);
+  let v = withoutPeers(raw.startsWith("/") ? raw.slice(1) : raw);
 
   if (v.startsWith("npm:")) {
     const at = v.lastIndexOf("@");
@@ -500,26 +531,47 @@ export const pnpmLockReader: LockfileReader = {
         const { name, rawVersion } = splitPackageNameAndVersion(rawKey);
         const version = normalizeLockedVersion(rawVersion);
 
+        // The source is read from this entry's own resolution: the part after its
+        // name, or the whole key when there is none (pnpm v6 writes `file:`,
+        // `link:`, URL and host-first git keys with no name in front). Never the
+        // name (`docs.github.com` and `foo(bar)` are registry names) and never the
+        // peer suffix, which names other packages: `foo@1.0.0(bar@file:…)` is
+        // still foo from the registry. So the name comes off first, at its `@`
+        // (which no name holds), and the suffix after. A misread registry entry
+        // would drop out of the change summary, which lists registry entries only;
+        // a misread location would be listed and looked up publicly. A key that
+        // splits into a package name and a version is a named entry, even when
+        // its scope reads like a host (`@codeload.github.com/widget@1.2.3`). Any
+        // other key is a location, read whole: `file:../vendor@1.2.3` is a
+        // directory, not 1.2.3 (`file:../vendor` is no package name).
+        const named = rawVersion !== "" && isExistingPackageName(name);
+        const keyIsLocation =
+          !named &&
+          (/^(?:file:|link:|https?:|git\+|git:\/\/)/i.test(rawKey) ||
+            isGitHubResolution(withoutPeers(rawKey)));
+        const ownVersion = keyIsLocation ? "" : withoutPeers(rawVersion);
+        // Schemes are case-insensitive (`HTTPS://` is `https://`).
+        const resolution = (ownVersion || withoutPeers(rawKey)).toLowerCase();
+
+        // A valid semver is a registry version, however it reads: `1.2.3-git+build`.
         let source: LockEntry["source"] = "registry";
-        if (
-          rawKey.startsWith("file:") ||
-          rawKey.includes("@file:") ||
-          rawKey.includes("tarball:")
-        ) {
+        if (semver.valid(ownVersion)) {
+          source = "registry";
+        } else if (resolution.startsWith("file:") || resolution.includes("tarball:")) {
           source = "file";
-        } else if (rawKey.startsWith("link:") || rawKey.includes("@link:")) {
+        } else if (resolution.startsWith("link:")) {
           source = "link";
         } else if (
-          rawKey.includes("git+") ||
-          rawKey.includes("git://") ||
-          rawKey.includes("github.com")
+          resolution.includes("git+") ||
+          resolution.includes("git://") ||
+          isGitHubResolution(resolution)
         ) {
           source = "git";
-        } else if (rawKey.startsWith("http://") || rawKey.startsWith("https://")) {
+        } else if (resolution.startsWith("http://") || resolution.startsWith("https://")) {
           source = "url";
         }
 
-        if (source === "registry" && (!version || !semver.valid(version))) {
+        if (source === "registry" && !isRegistryEntry(name, version)) {
           source = "file";
         }
 
@@ -896,35 +948,46 @@ export const bunLockReader: LockfileReader = {
         typeof valNode.children[0]?.value === "string" ? valNode.children[0].value : "";
       const secondElem =
         typeof valNode.children[1]?.value === "string" ? valNode.children[1].value : "";
+      // Bun gives a registry package a string in slot two (its registry URL, ""
+      // for the default); git, tarball and path entries have an object there.
+      const registryShaped = valNode.children[1]?.type === "string";
 
       let source: LockEntry["source"] = "registry";
       const atIdx = firstElem.startsWith("@")
         ? firstElem.indexOf("@", firstElem.indexOf("/") + 1)
         : firstElem.indexOf("@");
       const target = atIdx !== -1 ? firstElem.slice(atIdx + 1) : firstElem;
+      // Schemes are case-insensitive (`HTTPS://` is `https://`).
+      const location = target.toLowerCase();
 
       if (firstElem.includes("@workspace:") || target.startsWith("workspace:")) {
         source = "workspace";
+      } else if (registryShaped && semver.valid(target)) {
+        // A registry version, however it reads: `1.2.3-beta.tgz` is no tarball.
+        source = "registry";
       } else if (
-        target.startsWith("file:") ||
-        target.startsWith("portal:") ||
-        target.startsWith(".") ||
-        target.startsWith("/") ||
-        target.endsWith(".tgz") ||
-        target.endsWith(".tar.gz")
+        location.startsWith("file:") ||
+        location.startsWith("portal:") ||
+        location.startsWith(".") ||
+        location.startsWith("/") ||
+        location.endsWith(".tgz") ||
+        location.endsWith(".tar.gz")
       ) {
         source = "file";
-      } else if (target.startsWith("link:")) {
+      } else if (location.startsWith("link:")) {
         source = "link";
       } else if (
-        target.startsWith("git+") ||
-        target.startsWith("git://") ||
-        target.startsWith("github:") ||
-        firstElem.includes("github.com")
+        location.startsWith("git+") ||
+        location.startsWith("git://") ||
+        location.startsWith("github:") ||
+        isGitHubResolution(location)
       ) {
         source = "git";
-      } else if (target.startsWith("http://") || target.startsWith("https://")) {
+      } else if (location.startsWith("http://") || location.startsWith("https://")) {
         source = "url";
+      } else if (!registryShaped) {
+        // No registry slot: a local path or tarball, whatever its text looks like.
+        source = "file";
       }
 
       let name: string;
@@ -938,7 +1001,7 @@ export const bunLockReader: LockfileReader = {
         version = normalizeLockedVersion(extracted.rawVersion);
       }
 
-      if (source === "registry" && (!version || !semver.valid(version))) {
+      if (source === "registry" && !isRegistryEntry(name, version)) {
         source = "file";
       }
 

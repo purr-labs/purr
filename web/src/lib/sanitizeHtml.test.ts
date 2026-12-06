@@ -202,6 +202,29 @@ describe("sanitizeHtml", () => {
       expect(host.textContent).toContain("dangling");
     });
 
+    // DOMPurify's mutation-XSS probe removes an element with no child elements
+    // when its text and its markup both look like tags; a comment's `<!` alone
+    // made the markup side match, erasing the element and every word in it.
+    it("keeps an element whose text reads like a tag when it also holds a comment", () => {
+      for (const html of [
+        "<div>Use &lt;b&gt; here <!-- todo --></div>",
+        "<div>review note<!-- end -->&lt;script>x&lt;/script></div>",
+      ]) {
+        const out = sanitizeHtml(html);
+        expect(out).not.toContain("<!--");
+        expect(out).not.toContain("<script");
+        const host = parse(html);
+        expect(host.querySelector("div")?.textContent).toMatch(/here|review note/);
+      }
+    });
+
+    // Only plain comments are set aside: one that holds markup, or one beside
+    // a child element or inside a removed tag, is still DOMPurify's to judge.
+    it("leaves a comment that holds markup to DOMPurify's own probe", () => {
+      expect(sanitizeHtml("<div>&lt;b&gt;<!-- <b>x</b> --></div>")).not.toContain("<div");
+      expect(sanitizeHtml("<div>&lt;b&gt;<!-- a --></div>")).toContain("<div");
+    });
+
     it("drops an unknown element but keeps its text", () => {
       const host = parse("<foo>kept</foo>");
       expect(host.querySelector("foo")).toBeNull();

@@ -6,6 +6,7 @@
 // each asset name is what scripts/package-desktop-release.ts produces.
 
 import { RELEASES_BASE_URL } from "../packages/constants/src/index.ts";
+import { trimTrailingSlashes } from "../packages/github-refs/src/index.ts";
 
 /** Updater platform key → the release asset that holds that platform's update. */
 export const UPDATER_PLATFORMS = {
@@ -46,7 +47,7 @@ export const buildLatestJson = (input: {
   now: Date;
 }): LatestJson => {
   const { version, assets, signatures, now } = input;
-  const rawBase = (input.baseUrl ?? RELEASES_BASE_URL).trim().replace(/\/+$/, "");
+  const rawBase = trimTrailingSlashes((input.baseUrl ?? RELEASES_BASE_URL).trim());
   if (!rawBase.startsWith("https://") || rawBase.includes("@") || /\s/.test(rawBase)) {
     throw new Error(`release base URL must be an https:// origin without credentials: ${rawBase}`);
   }

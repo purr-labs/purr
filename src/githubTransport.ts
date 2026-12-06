@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from "@purr/github-refs";
 import type { Lease } from "./account/account.ts";
 import { AccountChangedError } from "./account/account.ts";
 import { fingerprint } from "./account/fingerprints.ts";
@@ -124,7 +125,7 @@ export const validatePathAndBuildUrl = (
       : request.path
         ? `/${request.path}`
         : "";
-    const basePathname = base.pathname.replace(/\/+$/, "");
+    const basePathname = trimTrailingSlashes(base.pathname);
     const candidate = new URL(base.origin + basePathname + normPath);
     if (request.query && Object.keys(request.query).length > 0) {
       for (const [key, value] of Object.entries(request.query)) {
@@ -144,7 +145,7 @@ export const validatePathAndBuildUrl = (
       throw new Error(`Invalid path: ${request.path}`);
     }
   } else {
-    const basePathname = base.pathname.replace(/\/+$/, "");
+    const basePathname = trimTrailingSlashes(base.pathname);
     const expectedPrefix = basePathname === "" ? "/" : `${basePathname}/`;
     if (final.pathname !== basePathname && !final.pathname.startsWith(expectedPrefix)) {
       throw new Error(`Invalid path: ${request.path}`);
