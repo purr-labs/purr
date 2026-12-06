@@ -185,12 +185,6 @@ export interface GlobalUiState {
   browseStaleDays: StaleDays;
   autoGroupByBranch?: boolean;
   autoGroupByTitle?: boolean;
-  /**
-   * The pre-store localStorage layouts were all read by the server and placed (see
-   * `importLegacyLayouts`). Kept apart from the prefs import, whose guard is an empty global
-   * bucket: a layout whose reading failed is tried again on the next boot.
-   */
-  legacyLayoutsImported?: boolean;
   showCiAnnotations?: boolean;
   showDependencyInsights?: boolean;
   markdownDiffMode?: RenderedDiffViewMode;
@@ -669,7 +663,6 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "browseReview", asGuarded(raw.browseReview, isBrowseReview));
   set(out, "browseStaleDays", asStaleDays(raw.browseStaleDays));
   set(out, "autoGroupByBranch", asBoolean(raw.autoGroupByBranch));
-  set(out, "legacyLayoutsImported", asBoolean(raw.legacyLayoutsImported));
   set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
   set(out, "showCiAnnotations", asBoolean(raw.showCiAnnotations));
   set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
@@ -1187,38 +1180,90 @@ const legacyLayouts = (): Map<string, SavedLayout> => {
 };
 
 /**
- * Each legacy layout under the PR its text names, as the server reads it (the client never
- * builds a locator). Fired from the boot without holding up the first paint; a layout the PR
- * already has, or text that names no PR, is left alone. Marked done (`legacyLayoutsImported`)
- * only once the server has answered for every layout: one it could not answer for keeps the
- * import for the next boot.
+ * The legacy layout texts this origin's import has settled, kept in this origin's own
+ * localStorage beside the layouts: another origin (another port) has its own layouts and its
+ * own record. The layouts themselves stay, so a downgrade keeps them.
+ */
+const LEGACY_LAYOUTS_SETTLED = "purr.layoutsImported";
+
+const settledLegacyLayouts = (): Set<string> => {
+  try {
+    const parsed: unknown = JSON.parse(legacyItem(LEGACY_LAYOUTS_SETTLED) ?? "[]");
+    return new Set(Array.isArray(parsed) ? parsed.filter((t) => typeof t === "string") : []);
+  } catch {
+    return new Set();
+  }
+};
+
+const settleLegacyLayout = (text: string): void => {
+  const settled = settledLegacyLayouts();
+  settled.add(text);
+  try {
+    localStorage.setItem(LEGACY_LAYOUTS_SETTLED, JSON.stringify([...settled]));
+  } catch {
+    // Not recorded: the next boot asks again, and finds the layout placed.
+  }
+};
+
+/** The locator the server reads `text` as; null when it names no PR; undefined when unanswered. */
+const resolveLegacyText = async (text: string): Promise<string | null | undefined> => {
+  try {
+    const response = await clientFetch("/api/prs/resolve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    const answer: unknown = response.ok ? await response.json() : null;
+    if (!isRecord(answer)) return undefined;
+    return isRecord(answer.ref) && typeof answer.ref.locator === "string"
+      ? answer.ref.locator
+      : null;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Writes one imported layout and says whether the server stored it. Sent on its own rather
+ * than through the debounced queue: the queue confirms nothing per key, and the import records
+ * an entry as settled only once its layout is durable.
+ */
+const storeLegacyLayout = async (locator: string, layout: SavedLayout): Promise<boolean> => {
+  try {
+    const response = await clientFetch(`/api/ui-state/pr/${encodeURIComponent(locator)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ layout }),
+    });
+    if (!response.ok) return false;
+    return (await rejectedKeys(response)).layout === undefined;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Each of this origin's legacy layouts not yet settled, under the PR its text names as the
+ * server reads it (the client never builds a locator). Fired from the boot without holding up
+ * the first paint, on every boot, one entry at a time: a PR that already has a layout keeps
+ * it, text that names no PR is settled with nothing placed, and an entry is settled only once
+ * its layout is stored. Anything unanswered or unstored is tried again on the next boot.
  */
 const importLegacyLayouts = async (): Promise<void> => {
-  if (cache.global.legacyLayoutsImported === true) return;
-  const layouts = legacyLayouts();
-  if (layouts.size === 0) return;
-  let answeredAll = true;
-  for (const [text, layout] of layouts) {
-    let locator: string | null = null;
-    try {
-      const response = await clientFetch("/api/prs/resolve", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text }),
-      });
-      const answer: unknown = response.ok ? await response.json() : null;
-      if (!isRecord(answer)) answeredAll = false;
-      else if (isRecord(answer.ref) && typeof answer.ref.locator === "string") {
-        locator = answer.ref.locator;
+  const settled = settledLegacyLayouts();
+  for (const [text, layout] of legacyLayouts()) {
+    if (settled.has(text)) continue;
+    const locator = await resolveLegacyText(text);
+    if (locator === undefined) continue;
+    if (locator !== null && cache.prs[locator]?.layout === undefined) {
+      if (!(await storeLegacyLayout(locator, layout))) continue;
+      // Stored: the cache follows the server unless this window placed a layout meanwhile.
+      if (cache.prs[locator]?.layout === undefined) {
+        cache = { ...cache, prs: { ...cache.prs, [locator]: { ...cache.prs[locator], layout } } };
       }
-    } catch {
-      // Unreachable now: the layout is tried again on the next boot.
-      answeredAll = false;
     }
-    if (locator === null || cache.prs[locator]?.layout !== undefined) continue;
-    persistPr({ locator }, { layout });
+    settleLegacyLayout(text);
   }
-  if (answeredAll) persistGlobal({ legacyLayoutsImported: true });
 };
 
 /* -------------------------------------------------------------- the boot */

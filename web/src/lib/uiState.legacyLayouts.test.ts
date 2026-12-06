@@ -19,6 +19,8 @@ let served: unknown = { global: {}, prs: {} };
 let resolved: Record<string, unknown> = {};
 /** When set, `POST /api/prs/resolve` answers 503: the server could not read the text now. */
 let resolveDown = false;
+/** When set, a PR bucket's PUT answers 503: the layout is not stored. */
+let prPutDown = false;
 
 const LAYOUT = {
   dock: { grid: {} },
@@ -30,6 +32,7 @@ beforeEach(() => {
   served = { global: {}, prs: {} };
   resolved = {};
   resolveDown = false;
+  prPutDown = false;
   calls = [];
   vi.useFakeTimers();
   vi.stubGlobal(
@@ -47,6 +50,10 @@ beforeEach(() => {
         const answer = resolved[text] ?? { ref: null, refusal: "not-a-pr", reason: "no" };
         return Promise.resolve(new Response(JSON.stringify(answer)));
       }
+      if (path.startsWith("/api/ui-state/pr/") && prPutDown) {
+        return Promise.resolve(new Response("{}", { status: 503 }));
+      }
+      if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
       return Promise.resolve(new Response(JSON.stringify(served)));
     }),
   );
@@ -61,8 +68,22 @@ afterEach(() => {
 });
 
 const ref = (locator: string) => ({
-  ref: { locator, repoPath: "octo/purr", repoName: "purr", number: 7 },
+  ref: { locator, repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
 });
+
+const puts = () => calls.filter((call) => call.method === "PUT");
+const resolves = () => calls.filter((call) => call.path === "/api/prs/resolve");
+const settled = (): unknown => JSON.parse(localStorage.getItem("purr.layoutsImported") ?? "[]");
+
+/** A relaunch of the window on the same origin, the server now holding `next`. */
+const reboot = async (next: unknown): Promise<void> => {
+  resetUiState();
+  restoreUiStateTransport();
+  calls = [];
+  served = next;
+  await loadUiState();
+  await vi.advanceTimersByTimeAsync(300);
+};
 
 describe("legacy layouts", () => {
   it("lands each layout under the locator the server resolves its text to", async () => {
@@ -72,14 +93,15 @@ describe("legacy layouts", () => {
     await loadUiState();
     await vi.advanceTimersByTimeAsync(300);
 
-    expect(calls.filter((call) => call.path === "/api/prs/resolve").map((c) => c.body)).toEqual([
-      { text: "octo/purr#7" },
-    ]);
+    expect(resolves().map((c) => c.body)).toEqual([{ text: "octo/purr#7" }]);
     expect(readPr("L7").layout).toMatchObject({ active: "panel-1" });
-    expect(calls.filter((call) => call.method === "PUT").map((call) => call.path)).toEqual([
-      "/api/ui-state/global",
-      `/api/ui-state/pr/${encodeURIComponent("L7")}`,
+    expect(puts().map((call) => [call.path, call.body])).toEqual([
+      [
+        `/api/ui-state/pr/${encodeURIComponent("L7")}`,
+        { layout: expect.objectContaining({ active: "panel-1" }) },
+      ],
     ]);
+    expect(settled()).toEqual(["octo/purr#7"]);
   });
 
   it("leaves a layout whose text names no PR, or whose value is corrupt", async () => {
@@ -87,13 +109,10 @@ describe("legacy layouts", () => {
     localStorage.setItem("purr.layout.octo/purr#8", "{not json");
     await loadUiState();
     await vi.advanceTimersByTimeAsync(300);
-    expect(calls.filter((call) => call.path === "/api/prs/resolve").map((c) => c.body)).toEqual([
-      { text: "not-a-ref" },
-    ]);
+    expect(resolves().map((c) => c.body)).toEqual([{ text: "not-a-ref" }]);
     // The server answered for it (no PR): nothing to place, and nothing left to try again.
-    expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
-      { legacyLayoutsImported: true },
-    ]);
+    expect(puts()).toEqual([]);
+    expect(settled()).toEqual(["not-a-ref"]);
   });
 
   it("never overwrites a layout the PR already has", async () => {
@@ -104,48 +123,89 @@ describe("legacy layouts", () => {
     await loadUiState();
     await vi.advanceTimersByTimeAsync(300);
     expect(readPr("L7").layout).toMatchObject({ panels: [{ path: "kept.ts" }] });
-    expect(calls.filter((call) => call.method === "PUT").map((call) => call.path)).toEqual([
-      "/api/ui-state/global",
-    ]);
+    expect(puts()).toEqual([]);
+    expect(settled()).toEqual(["octo/purr#7"]);
   });
 
   it("tries again on the next boot when the first reading failed, though the prefs landed", async () => {
     localStorage.setItem("purr.view", "split");
     localStorage.setItem("purr.layout.octo/purr#7", JSON.stringify(LAYOUT));
     resolved = { "octo/purr#7": ref("L7") };
-    const puts = () => calls.filter((call) => call.method === "PUT");
 
     resolveDown = true;
     await loadUiState();
     await vi.advanceTimersByTimeAsync(300);
     expect(readPr("L7").layout).toBeUndefined();
-    // Everything the first boot wrote to the global bucket, as the server now holds it.
+    expect(puts().map((call) => [call.path, call.body])).toEqual([
+      ["/api/ui-state/global", { view: "split" }],
+    ]);
+    expect(settled()).toEqual([]);
+
+    // The next boot reads back the prefs the first one wrote: the store is no longer empty.
+    resolveDown = false;
+    await reboot({ global: { view: "split" }, prs: {} });
+    expect(readPr("L7").layout).toMatchObject({ active: "panel-1" });
+    expect(settled()).toEqual(["octo/purr#7"]);
+
+    // Once every layout is settled, later boots ask the server nothing.
+    await reboot({ global: { view: "split" }, prs: { L7: { layout: LAYOUT } } });
+    expect(resolves()).toEqual([]);
+  });
+
+  it("settles nothing while the layout's write fails, and lands it on the next boot", async () => {
+    localStorage.setItem("purr.layout.octo/purr#7", JSON.stringify(LAYOUT));
+    resolved = { "octo/purr#7": ref("L7") };
+
+    prPutDown = true;
+    await loadUiState();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(puts().map((call) => call.path)).toEqual([
+      `/api/ui-state/pr/${encodeURIComponent("L7")}`,
+    ]);
+    expect(settled()).toEqual([]);
+
+    // Relaunched: the server never stored it, and the import writes it again.
+    prPutDown = false;
+    await reboot({ global: {}, prs: {} });
+    expect(puts().map((call) => [call.path, call.body])).toEqual([
+      [
+        `/api/ui-state/pr/${encodeURIComponent("L7")}`,
+        { layout: expect.objectContaining({ active: "panel-1" }) },
+      ],
+    ]);
+    expect(readPr("L7").layout).toMatchObject({ active: "panel-1" });
+    expect(settled()).toEqual(["octo/purr#7"]);
+  });
+
+  it("imports each origin's own layouts: one origin's import does not stand for another's", async () => {
+    localStorage.setItem("purr.layout.octo/purr#7", JSON.stringify(LAYOUT));
+    resolved = { "octo/purr#7": ref("L7"), "octo/purr#8": ref("L8") };
+    await loadUiState();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(settled()).toEqual(["octo/purr#7"]);
+    // Whatever the first origin wrote to the shared global bucket, as the server now holds it.
     const firstGlobal: Record<string, unknown> = {};
     for (const call of puts()) {
       if (call.path === "/api/ui-state/global" && typeof call.body === "object" && call.body) {
         Object.assign(firstGlobal, call.body);
       }
     }
-    expect(firstGlobal).toEqual({ view: "split" });
 
-    // The next boot reads back the prefs the first one wrote: the store is no longer empty.
-    resetUiState();
-    restoreUiStateTransport();
-    calls = [];
-    resolveDown = false;
-    served = { global: firstGlobal, prs: {} };
-    await loadUiState();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(readPr("L7").layout).toMatchObject({ active: "panel-1" });
-    expect(puts().map((call) => call.body)).toContainEqual({ legacyLayoutsImported: true });
-
-    // Once every layout is placed, later boots ask the server nothing.
-    resetUiState();
-    restoreUiStateTransport();
-    calls = [];
-    served = { global: { ...firstGlobal, legacyLayoutsImported: true }, prs: {} };
-    await loadUiState();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(calls.filter((call) => call.path === "/api/prs/resolve")).toEqual([]);
+    // Another origin (another port): its own localStorage, the same server store.
+    localStorage.clear();
+    const other = { ...LAYOUT, panels: [{ id: "panel-1", path: "other.ts" }] };
+    localStorage.setItem("purr.layout.octo/purr#8", JSON.stringify(other));
+    await reboot({ global: firstGlobal, prs: { L7: { layout: LAYOUT } } });
+    expect(puts().map((call) => [call.path, call.body])).toEqual([
+      [
+        `/api/ui-state/pr/${encodeURIComponent("L8")}`,
+        {
+          layout: expect.objectContaining({
+            panels: [expect.objectContaining({ path: "other.ts" })],
+          }),
+        },
+      ],
+    ]);
+    expect(settled()).toEqual(["octo/purr#8"]);
   });
 });
