@@ -1,8 +1,14 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-// @ts-expect-error — a plain .mjs module without types
-import { budgetDecided, compareToBase, compareToBudgets, median } from "../perf/perf.mjs";
+import {
+  baseBuildSteps,
+  budgetDecided,
+  compareToBase,
+  compareToBudgets,
+  median,
+  // @ts-expect-error — a plain .mjs module without types
+} from "../perf/perf.mjs";
 
 void test("median of an odd and an even sample", () => {
   assert.equal(median([5, 1, 3]), 3);
@@ -57,4 +63,31 @@ void test("an even run count is decided only when its middle pair is", () => {
 
 void test("a metric a scenario never reported is decided: the check fails it", () => {
   assert.equal(budgetDecided(undefined, 50, 5), true);
+});
+
+// `--base` installs with lifecycle scripts off, which skips `prepare` and with
+// it Panda's codegen: `build:web` then failed on a missing `styled-system`.
+// And the base highlighted nothing without `grammars/dist`, skewing the
+// comparison.
+void test("a base checkout is built like this one before it is measured", () => {
+  const scripts = { codegen: "panda codegen", "build:web": "vite build", "build:grammars": "x" };
+  const same = { scripts, manifest: "m1", headManifest: "m1", headHasGrammars: true };
+  assert.deepEqual(baseBuildSteps(same), ["install", "codegen", "build:web", "copy-grammars"]);
+  assert.deepEqual(baseBuildSteps({ ...same, manifest: "m0" }), [
+    "install",
+    "codegen",
+    "build:web",
+    "build:grammars",
+  ]);
+  // Without grammars here, neither side highlights; a base without codegen
+  // (before Panda) or without grammars builds as it always did.
+  assert.deepEqual(baseBuildSteps({ ...same, headHasGrammars: false }), [
+    "install",
+    "codegen",
+    "build:web",
+  ]);
+  assert.deepEqual(
+    baseBuildSteps({ ...same, scripts: { "build:web": "vite build" }, manifest: null }),
+    ["install", "build:web"],
+  );
 });

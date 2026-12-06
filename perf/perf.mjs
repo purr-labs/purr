@@ -195,6 +195,37 @@ const medians = (samples) =>
     ]),
   );
 
+/**
+ * What a base checkout needs before it can be measured like this one. Install
+ * runs with lifecycle scripts off, so the base's `prepare` neither rewrites
+ * the repo config nor builds twice; but `prepare` is also where Panda's
+ * `styled-system` is generated, which `build:web` imports, so `codegen` runs
+ * first when the base has it. `grammars/dist` is gitignored and built in
+ * Docker: a base with this checkout's grammar manifest gets a copy of this
+ * checkout's build (reproducible, so identical), any other builds its own.
+ * Without grammars on either side, neither side highlights.
+ */
+export const baseBuildSteps = ({ scripts, manifest, headManifest, headHasGrammars }) => [
+  "install",
+  ...(scripts.codegen ? ["codegen"] : []),
+  "build:web",
+  ...(!headHasGrammars || manifest === null
+    ? []
+    : manifest === headManifest
+      ? ["copy-grammars"]
+      : scripts["build:grammars"]
+        ? ["build:grammars"]
+        : []),
+];
+
+const readOrNull = (file) => {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+
 /** A temporary worktree of `ref`, installed and built, removed afterwards. */
 const withBaseCheckout = async (ref, fn) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-base-"));
@@ -202,17 +233,30 @@ const withBaseCheckout = async (ref, fn) => {
     stdio: "ignore",
   });
   try {
-    // Bun has no offline flag: a warm install cache serves every tarball, and
-    // a base that predates bun.lock is migrated from its pnpm-lock.yaml (the
-    // frozen check holds for it too). Lifecycle scripts stay off, so the base's
-    // `prepare` neither rewrites the repo config nor builds twice. `--bun` runs
-    // the base's node-shebang tools (tsc, vite) under Bun even where the base
-    // has no bunfig.toml that says so.
-    cp.execFileSync(process.execPath, ["install", "--frozen-lockfile", "--ignore-scripts"], {
-      cwd: dir,
-      stdio: "ignore",
+    const headGrammars = path.join(ROOT, "grammars", "dist");
+    const steps = baseBuildSteps({
+      scripts: JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).scripts ?? {},
+      manifest: readOrNull(path.join(dir, "grammars", "manifest.json")),
+      headManifest: readOrNull(path.join(ROOT, "grammars", "manifest.json")),
+      headHasGrammars: fs.existsSync(headGrammars),
     });
-    cp.execFileSync(process.execPath, ["--bun", "run", "build:web"], { cwd: dir, stdio: "ignore" });
+    for (const step of steps) {
+      if (step === "install") {
+        // Bun has no offline flag: a warm install cache serves every tarball,
+        // and a base that predates bun.lock is migrated from its
+        // pnpm-lock.yaml (the frozen check holds for it too).
+        cp.execFileSync(process.execPath, ["install", "--frozen-lockfile", "--ignore-scripts"], {
+          cwd: dir,
+          stdio: "ignore",
+        });
+      } else if (step === "copy-grammars") {
+        fs.cpSync(headGrammars, path.join(dir, "grammars", "dist"), { recursive: true });
+      } else {
+        // `--bun` runs the base's node-shebang tools (tsc, vite, panda) under
+        // Bun even where the base has no bunfig.toml that says so.
+        cp.execFileSync(process.execPath, ["--bun", "run", step], { cwd: dir, stdio: "ignore" });
+      }
+    }
     return await fn(dir);
   } finally {
     cp.execFileSync("git", ["-C", ROOT, "worktree", "remove", "--force", dir], { stdio: "ignore" });
