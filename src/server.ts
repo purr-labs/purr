@@ -54,6 +54,7 @@ import {
   isPlainHttps,
   isUrlShaped,
   isValidLogin,
+  parseGithubLink,
 } from "@purr/github-refs";
 
 import * as git from "./git.ts";
@@ -10425,11 +10426,18 @@ export const startServer = async ({
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
-      // A URL opens only when it is on the configured host's web origin.
-      const ref = parsePrRef(text, {
-        origin: account.host().web,
-        currentRepo: await unadmittedRootGithub.currentRepoOrNull(),
-      });
+      // A URL opens only when it is on the configured host's web origin. An
+      // `/issues/N` link opens as PR N: GitHub serves a PR at its issue URL too,
+      // and a comment link the reader clicks is one the server confirmed a PR.
+      const origin = account.host().web;
+      const issue = parseGithubLink(text.trim(), origin);
+      const ref =
+        issue?.kind === "issue"
+          ? { owner: issue.owner, repo: issue.repo, number: issue.number }
+          : parsePrRef(text, {
+              origin,
+              currentRepo: await unadmittedRootGithub.currentRepoOrNull(),
+            });
       if (!ref) {
         // A bare number parses fine — it just has nothing to scope to here.
         // "cannot parse: 42" sent users chasing the wrong problem.

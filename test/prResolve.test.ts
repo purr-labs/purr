@@ -221,6 +221,23 @@ void test("POST /api/pr/open answers its ref with the locator", async (t) => {
   assert.deepEqual(await res.json(), located("o", "r", 1));
 });
 
+void test("POST /api/pr/open opens a confirmed comment link to /issues/N as PR N, on its host only", async (t) => {
+  const { base, gh } = await startEnterprise(t);
+  const open = async (ref: string) => {
+    const res = await fetch(`${base}/api/pr/open`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ ref }),
+    });
+    return { status: res.status, json: (await res.json()) as unknown };
+  };
+  assert.deepEqual(await open(`${ORIGIN}/o/r/issues/3`), {
+    status: 200,
+    json: located("o", "r", 3),
+  });
+  assert.equal((await open("https://github.com/o/r/issues/3")).status, 400, "another host's");
+});
+
 void test("inside a clone, a foreign URL or a qualified ref is refused or found with no GitHub call", async (t) => {
   const { gh, post } = await startEnterprise(t, { inside: true });
   const before = gh.requests().length;
