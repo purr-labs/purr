@@ -478,11 +478,15 @@ describe("InboxPanel file-level threads", () => {
     expect(screen.queryByRole("button", { name: /View commit/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Jump to diff" })).toBeNull();
 
-    // Pressing 'o' in the inbox jumps straight to `since:<rewrittenOid>` on LEFT:7
+    // Pressing 'o' in the inbox jumps straight to `since:<rewrittenOid>`, to
+    // land on the row that view places the thread on.
     fireEvent.keyDown(panelOf(result), { key: "o" });
     expect(useUi.getState().scope).toBe(`since:${rewrittenOid}`);
     expect(useUi.getState().path).toBe("src/widget.ts");
-    expect(useUi.getState().focusLine).toBe("LEFT:7");
+    expect(useUi.getState().revealRequest).toMatchObject({
+      scroll: "thread",
+      thread: "T_force_pushed",
+    });
   });
 
   it("an outdated thread whose originalCommit did not touch the file offers 'View commit' for the last touching commit", () => {

@@ -32,7 +32,6 @@ import type {
   PrRefPayload,
   RangeViewPayload,
   ReactionContent,
-  LineMapPayload,
   ReviewPayload,
   ReviewThreadPayload,
   ReviewedBulkResult,
@@ -142,16 +141,12 @@ import {
   updateBranchPendingToast,
   updateBranchSuccessToast,
 } from "./lib/mergeCopy.ts";
-import { canCompareSinceOriginalCommit, threadAnchorLine } from "./lib/threads.ts";
+import { canCompareSinceOriginalCommit } from "./lib/threads.ts";
 import {
   anchorSource,
   headPathOf,
   lastTouchingCommit,
-  lineMapRequestsForAnchors,
   pathAtScope,
-  placeAnchor,
-  type AnchorSource,
-  type DiffSides,
 } from "./lib/threadPlacement.ts";
 import { viewerHasReaction } from "./lib/reactions.ts";
 import {
@@ -179,8 +174,6 @@ import {
   fetchCloneState,
   fetchLineMap,
   isArea,
-  lineMapQuery,
-  type LineMapLookup,
   keyPr,
   diffSnippetQuery,
   mergeBoxKey,
@@ -5305,15 +5298,14 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
           ? getReviewFor(pr)?.threads.find((candidate) => candidate.id === entry.threadId)
           : undefined;
         if (!thread) return null;
-        return thenJump(resolveThreadJump(thread), (dest) => {
-          if (!dest) {
-            useUi.setState({ replyTo: thread.id });
-            return null;
-          }
-          return dest.kind === "diff"
-            ? { ...dest, afterSelect: () => useUi.setState({ replyTo: thread.id }) }
-            : dest;
-        });
+        const dest = resolveThreadJump(thread);
+        if (!dest) {
+          useUi.setState({ replyTo: thread.id });
+          return null;
+        }
+        return dest.kind === "diff"
+          ? { ...dest, afterSelect: () => useUi.setState({ replyTo: thread.id }) }
+          : dest;
       }
       case "edit":
       case "posting-edit": {
@@ -5592,141 +5584,62 @@ export const jumpToDefinition = (
 
 /* ----------------------------------------------------------- review inbox */
 
-/** A thread jump's destination: async when it waits on a line map (see `placedAtHead`). */
-type ThreadJump = JumpDestination | null | Promise<JumpDestination | null>;
-
-/** Applies `then` to a thread jump's destination, now or once it resolves. */
-const thenJump = (
-  dest: ThreadJump,
-  then: (dest: JumpDestination | null) => JumpDestination | null,
-): ThreadJump => (dest instanceof Promise ? dest.then(then) : then(dest));
-
 /**
- * Where the head diff draws `thread`'s card: `placeAnchor` over the line map
- * `anchor` → head, the pair `useThreadPlacements` fetches for it, read from
- * the query cache or fetched once. Null when the line is not at head or the
- * map cannot be had.
+ * The view a thread jump opens by default: changes since the commented
+ * version for an outdated thread; for a live one, the view GitHub numbers its
+ * line in — the PR diff AS OF an earlier PR commit it was posted at (the
+ * range from the first PR commit through it, see src/commitAnchor.ts), else
+ * head. Never `originalCommit`'s own diff: that commit is only the PR head
+ * when the comment was written, and often never touched the file.
  */
-const placedAtHead = async (
-  thread: ReviewThreadPayload,
-  anchor: AnchorSource,
-  session: SessionPayload,
-): Promise<{ side: Side; line: number } | null> => {
-  const pr = useUi.getState().pr;
-  if (!pr) return null;
-  const snapshotId = session.snapshotId ?? "unbound";
-  const headFile = session.headFiles.find((file) => file.path === thread.path);
-  const sides: DiffSides = {
-    left: { rev: session.base, path: headFile?.oldPath ?? thread.path },
-    right: { rev: session.head, path: thread.path },
-  };
-  const lookup: LineMapLookup = (from, to) => {
-    const key = lineMapQuery(pr, snapshotId, from, to).queryKey;
-    const map = queryClient.getQueryData<LineMapPayload>(key);
-    if (map) return map;
-    return queryClient.getQueryState(key)?.status === "error" ? "failed" : undefined;
-  };
-  let placed = placeAnchor(thread, anchor, sides, session, lookup);
-  if (placed === "pending") {
-    await Promise.all(
-      lineMapRequestsForAnchors([anchor], session, sides).map(({ from, to }) =>
-        fetchLineMap(pr, snapshotId, from, to).catch(() => undefined),
-      ),
-    );
-    placed = placeAnchor(thread, anchor, sides, session, lookup);
+const threadScope = (thread: ReviewThreadPayload, session: SessionPayload | undefined): string => {
+  if (thread.isOutdated) {
+    return canCompareSinceOriginalCommit(thread, session)
+      ? formatScope({ kind: "since", oid: thread.originalCommit })
+      : "head";
   }
-  return typeof placed === "object" ? { side: placed.side, line: placed.line } : null;
+  const anchor = session ? anchorSource(thread, session) : null;
+  const first = session?.commits[0]?.oid;
+  if (
+    anchor?.side !== "RIGHT" ||
+    anchor.rev === session?.head ||
+    !first ||
+    !session?.commits.some((c) => c.oid === anchor.rev)
+  ) {
+    return "head";
+  }
+  return anchor.rev === first ? first : formatScope({ kind: "range", from: first, to: anchor.rev });
 };
 
+/**
+ * A thread jump: opens `options.scope` (else `threadScope`) and lands on the
+ * row that view's diff draws the thread's card on (`ThreadLanding` in DiffPane), so
+ * the jump and the card never disagree; a FILE thread has no row and opens
+ * at its file's start.
+ */
 const resolveThreadJump = (
   thread: ReviewThreadPayload,
   options: { split?: boolean; scope?: string } = {},
-): ThreadJump => {
+): JumpDestination | null => {
+  const isFile = thread.subjectType === "FILE";
+  if (!isFile && !thread.isOutdated && thread.line === null) {
+    toast("This thread has no line anchor — nothing to jump to");
+    return null;
+  }
   const session = getSession();
   // The jump is to read this thread: it must not land on a collapsed summary.
   expandThread(thread.id);
-  const destination = (
-    scope: string,
-    path: string,
-    line: { side: Side; line: number } | null,
-  ): JumpDestination => ({
+  const scope = options.scope ?? threadScope(thread, session);
+  return {
     kind: "diff",
     scope,
-    path,
-    target: line ? { kind: "line", ...line } : { kind: "file-start" },
+    path: session && scope !== "head" ? pathAtScope(session, scope, thread.path) : thread.path,
+    target: isFile ? { kind: "file-start" } : { kind: "thread", id: thread.id },
+    thread: thread.id,
     widenContext: true,
     folderMode: "single-file",
     split: options.split,
-  });
-
-  if (options.scope === undefined && !thread.isOutdated) {
-    // A live thread opens where `anchorSource` numbers its line, the rule
-    // inline placement uses: head, or the earlier commit it was posted at
-    // until the next push moves it. Never its `originalCommit`'s own diff —
-    // that commit is only the PR head when it was written, and often never
-    // touched the file.
-    if (thread.subjectType === "FILE") return destination("head", thread.path, null);
-    if (thread.line === null) {
-      toast("This thread has no line anchor — nothing to jump to");
-      return null;
-    }
-    const anchor = session ? anchorSource(thread, session) : null;
-    // A LEFT anchor is numbered at the base: head's left side.
-    if (!anchor || anchor.side === "LEFT" || anchor.rev === session?.head) {
-      return destination("head", thread.path, { side: thread.side, line: thread.line });
-    }
-    // An earlier PR commit: GitHub numbers the line in the PR's diff AS OF
-    // that commit (see src/commitAnchor.ts) — the range from the first PR
-    // commit through it, never its own diff, which may not have the file.
-    const first = session?.commits[0]?.oid;
-    if (first && session?.commits.some((c) => c.oid === anchor.rev)) {
-      const asOf =
-        anchor.rev === first ? first : formatScope({ kind: "range", from: first, to: anchor.rev });
-      return destination(asOf, anchor.path, { side: "RIGHT", line: anchor.line });
-    }
-    // A revision the session can name but not open as a view: the viewer's
-    // review commit when this session predates it, or a commit a force-push
-    // removed. Head numbers the line differently, so land where the diff
-    // draws the thread's card: the same placement, over the same line map.
-    if (!session) return destination("head", thread.path, null);
-    return placedAtHead(thread, anchor, session).then((placed) =>
-      destination("head", thread.path, placed),
-    );
-  }
-
-  // An outdated thread, or an explicit version of one: changes since the
-  // commented version, else the given scope.
-  const targetScope =
-    options.scope ??
-    (canCompareSinceOriginalCommit(thread, session)
-      ? formatScope({ kind: "since", oid: thread.originalCommit })
-      : "head");
-  const targetPath =
-    session && targetScope !== "head"
-      ? pathAtScope(session, targetScope, thread.path)
-      : thread.path;
-  const targetLine =
-    targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
-
-  if (targetLine === null && thread.subjectType !== "FILE") {
-    if (!thread.isOutdated) {
-      toast("This thread has no line anchor — nothing to jump to");
-      return null;
-    }
-    toast(
-      "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
-    );
-  }
-  const parsedScope = parseScope(targetScope);
-  const isSince =
-    thread.originalCommit !== null &&
-    (targetScope === `since:${thread.originalCommit}` ||
-      (parsedScope?.kind === "since" && parsedScope.oid === thread.originalCommit));
-  return destination(
-    targetScope,
-    targetPath,
-    targetLine !== null ? { side: isSince ? "LEFT" : thread.side, line: targetLine } : null,
-  );
+  };
 };
 
 /**
@@ -5781,18 +5694,17 @@ export const jumpToFailedReply = async (
   await jump(
     () => {
       useUi.setState({ drawerOpen: false });
-      const finish = (review: ReviewPayload | undefined): ThreadJump => {
+      const finish = (review: ReviewPayload | undefined): JumpDestination | null => {
         const thread = review?.threads.find((t) => t.id === threadId);
         if (thread) {
-          return thenJump(resolveThreadJump(thread), (dest) => {
-            if (!dest) {
-              useUi.setState({ replyTo: threadId });
-              return null;
-            }
-            return dest.kind === "diff"
-              ? { ...dest, afterSelect: () => useUi.setState({ replyTo: threadId }) }
-              : dest;
-          });
+          const dest = resolveThreadJump(thread);
+          if (!dest) {
+            useUi.setState({ replyTo: threadId });
+            return null;
+          }
+          return dest.kind === "diff"
+            ? { ...dest, afterSelect: () => useUi.setState({ replyTo: threadId }) }
+            : dest;
         }
         if (fallback?.path && fallback?.line !== undefined) {
           toast("That thread is no longer on this pull request — showing its line");

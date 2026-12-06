@@ -832,7 +832,7 @@ import { blamePopoverClass, BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { LANDING_DEADLINE_MS } from "../navTransaction.ts";
-import { usePaneReveal } from "../lib/usePaneReveal.ts";
+import { isDiffReady, useViewFetching, usePaneReveal } from "../lib/usePaneReveal.ts";
 import { whenPresent } from "../lib/whenPresent.ts";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -976,6 +976,7 @@ import {
   placedRangeStart,
   placeThreads,
   presentRows,
+  provisional,
   settleHidden,
   spliceContext,
   threadsAt,
@@ -989,7 +990,7 @@ import {
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
-import { flashCommitFocus, navigateHunk } from "../reviewNavigation.ts";
+import { flashCommitFocus, navigateHunk, resolveThreadReveal } from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import {
@@ -1121,6 +1122,7 @@ import {
   type ComposerTarget,
   type NoteFormTarget,
   type RenderedDiffViewMode,
+  type RevealRequest,
   type UiState,
 } from "../store.ts";
 
@@ -3452,18 +3454,27 @@ export const useThreadPlacements = <F extends PlacementFile>(
       if (!request) return "expand-too-far";
       const state = linesFor(request);
       if (state.status === "loading") return "pending";
-      // Loaded, and the row still isn't there: the blob has no such line.
-      return state.status === "failed" ? "lines-failed" : "no-blob";
+      if (state.status === "failed") return "lines-failed";
+      // Loaded but not yet spliced in (`useSettledBlobLines` adopts rows in an
+      // effect, after any gesture): still locating, not a verdict.
+      if (!filled.some((spliced) => spliced.lines === state.payload.lines)) return "pending";
+      // Loaded and spliced, and the row still isn't there: the blob has no such line.
+      return "no-blob";
     },
-    [binary, expand, hunks, rightBlob, lineRequests, linesFor],
+    [binary, expand, hunks, rightBlob, lineRequests, linesFor, filled],
   );
+  // A fetched scope's range view can add revisions a thread is numbered at:
+  // until it lands, these placements are provisional.
+  const viewLoaded = !isFetchedScope(scope) || rangeViewOf(session, scope) !== undefined;
   const placements = useMemo(() => {
-    if (!session || !sides || first.hidden.length === 0) return first;
-    // Second pass against the expanded rows, then each still-hidden thread's
-    // verdict from `expansionFate`.
-    const second = placeThreads(threads, session, sides, lookup, shownPresent);
-    return settleHidden(second, expansionFate);
-  }, [first, threads, session, sides, lookup, shownPresent, expansionFate]);
+    const settled =
+      !session || !sides || first.hidden.length === 0
+        ? first
+        : // Second pass against the expanded rows, then each still-hidden
+          // thread's verdict from `expansionFate`.
+          settleHidden(placeThreads(threads, session, sides, lookup, shownPresent), expansionFate);
+    return viewLoaded ? settled : provisional(settled);
+  }, [first, threads, session, sides, lookup, shownPresent, expansionFate, viewLoaded]);
   const draftPlacements = useMemo(() => {
     if (firstDrafts.hidden.length === 0) return firstDrafts;
     return settleHiddenDrafts(firstDrafts, shownPresent, expansionFate);
@@ -3806,6 +3817,57 @@ const CollapsedFileDraftsBlock = ({ path }: { path: string }): ReactNode => {
   );
 };
 
+/** The thread landing (`RevealRequest.scroll === "thread"`) aimed at this file in this panel, if any. */
+const useThreadLandingRequest = (path: string, enabled: boolean): RevealRequest | null => {
+  const panelId = useContext(PanelIdContext);
+  return useUi((state) => {
+    const req = state.revealRequest;
+    return enabled && req?.scroll === "thread" && req.panelId === panelId && req.path === path
+      ? req
+      : null;
+  });
+};
+
+/**
+ * Carries out a thread landing for this file: once its diff for the current
+ * view is in hand and `placements` has a final verdict on the thread, lands on the
+ * row its card is drawn on, or at the file's start when it has none. A thread
+ * still being placed (its line map, context rows) is waited for; the
+ * request's deadline is the backstop.
+ *
+ * Mounted only while a landing is in flight, so its query-cache subscriptions
+ * (`useViewFetching`) cost the sections it isn't aimed at nothing.
+ */
+const ThreadLanding = ({
+  request,
+  placements,
+  path,
+}: {
+  request: RevealRequest;
+  placements: ThreadPlacements;
+  path: string;
+}): null => {
+  const queryClient = useQueryClient();
+  const snapshotId = useConsumerSession()?.snapshotId ?? "unbound";
+  // Waits out a refetch of the view (its diff, its range view), and re-runs
+  // when it ends: one returning the same data keeps `placements` (structural
+  // sharing), so nothing else would.
+  const viewFetching = useViewFetching(snapshotId, path);
+  const threads = useReview().data?.threads;
+  useEffect(() => {
+    const id = request.thread;
+    if (id === undefined || placements.provisional || viewFetching) return;
+    if (!isDiffReady(queryClient, snapshotId, path)) return;
+    const placed = placements.byId.get(id);
+    if (placed) resolveThreadReveal(request, { side: placed.side, line: placed.line });
+    // No row here — or no thread at all, when a refresh removed it mid-jump.
+    else if (placements.reasons.has(id) || (threads && !threads.some((t) => t.id === id))) {
+      resolveThreadReveal(request, null);
+    }
+  }, [request, placements, queryClient, snapshotId, path, viewFetching, threads]);
+  return null;
+};
+
 const PlacementsProvider = <F extends PlacementFile>({
   file,
   revs,
@@ -3858,6 +3920,12 @@ const PlacementsProvider = <F extends PlacementFile>({
     scopeOverride,
     expandThreads,
   );
+  // Only the diff's own placements land a jump: not a commit tab's, nor an
+  // inbox excerpt's (no expansion), nor a pinned other scope's.
+  const landing = useThreadLandingRequest(
+    filePath,
+    !isCommit && expandThreads && scopeOverride === undefined,
+  );
   const matching = useDependencyItemsFor(isCommit ? "" : (file.displayPath ?? ""));
   const dependencyItemsMap = useMemo(() => {
     if (!matching || matching.length === 0) return NO_DEPENDENCY_ITEMS;
@@ -3879,6 +3947,9 @@ const PlacementsProvider = <F extends PlacementFile>({
             <DependencyItemsContext.Provider value={dependencyItemsMap}>
               <SymbolMetaContext.Provider value={symbolMeta}>
                 {expansionMount}
+                {landing && (
+                  <ThreadLanding request={landing} placements={placements} path={filePath} />
+                )}
                 {!isCommit && showUnplaced && (
                   <>
                     <PlaceBlock>

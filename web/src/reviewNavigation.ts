@@ -69,6 +69,7 @@ import {
   toast,
   useUi,
   type NavCursor,
+  type RevealRequest,
 } from "./store.ts";
 
 const FAILED_TOAST = "Couldn't load the next change — try again";
@@ -209,9 +210,10 @@ const startPosition = (captured?: Place | null): Position => {
   return { kind: "none" };
 };
 
-/** A target to land on: a line, or a file's start. */
+/** A target to land on: a line, a review thread's row (wherever the pane places it), or a file's start. */
 export type NavTarget =
   | { kind: "line"; path: string; side: Side; line: number }
+  | { kind: "thread"; path: string; threadId: string }
   | { kind: "file"; path: string };
 
 const targetOf = (result: Extract<NavResult, { kind: "line" | "file" }>): NavTarget => {
@@ -286,6 +288,26 @@ export const landOn = (
           : {}),
       });
       flashLine(target.side, target.line);
+    } else if (target.kind === "thread") {
+      // The pane answers once it has placed the thread (`resolveThreadReveal`).
+      useUi.setState({
+        navCursor: cursor,
+        focusLine: null,
+        flashLine: null,
+        ...(pr && opened
+          ? {
+              revealRequest: {
+                prTab: prTabKey(pr),
+                panelId,
+                path: target.path,
+                scroll: "thread" as const,
+                thread: target.threadId,
+                token: tx.token,
+                id: opened.id,
+              },
+            }
+          : {}),
+      });
     } else {
       useUi.setState({
         navCursor: cursor,
@@ -310,13 +332,54 @@ export const landOn = (
   return opened ? opened.outcome : Promise.resolve("failed");
 };
 
+/**
+ * Answers a thread landing (`scroll: "thread"`) once the pane has placed the
+ * thread: lands on `row`, focused and flashed like any line landing, or opens
+ * the file's start, pointing at the unplaced block, when the thread has no row
+ * in this diff. Ignored once the request is no longer the current one.
+ */
+export const resolveThreadReveal = (
+  request: RevealRequest,
+  row: { side: Side; line: number } | null,
+): void => {
+  if (useUi.getState().revealRequest !== request) return;
+  navMutate(() => {
+    if (row) {
+      useUi.setState({
+        revealRequest: {
+          ...request,
+          scroll: "line",
+          target: `${row.side}:${String(row.line)}`,
+          thread: undefined,
+        },
+      });
+      flashLine(row.side, row.line);
+    } else {
+      useUi.setState({ revealRequest: { ...request, scroll: "file-start", thread: undefined } });
+      toast("This thread's line isn't in this view — see the file's “not in this view” block");
+    }
+  });
+};
+
 export type JumpDestination =
   | {
       kind: "diff";
       /** Scope to switch to before landing; defaults to the current scope. */
       scope?: string;
       path: string;
-      target: { kind: "line"; side: Side; line: number } | { kind: "file-start" };
+      /**
+       * A line; a review thread, landed on the row the diff places its card on
+       * (`resolveThreadReveal`); or the file's start.
+       */
+      target:
+        | { kind: "line"; side: Side; line: number }
+        | { kind: "thread"; id: string }
+        | { kind: "file-start" };
+      /**
+       * The review thread this jump shows, when it is one: only the PR review
+       * shows threads, so a jump from a commit tab returns there first.
+       */
+      thread?: string;
       /** Transiently widen rendered context to FULL_CONTEXT so unchanged lines exist. */
       widenContext?: boolean;
       /** `"keep"` (default) keeps Folder View when under `dir`; `"single-file"` exits Folder View. */
@@ -367,6 +430,15 @@ export const jump = (
     if (dest === null) {
       endNav(tx, "failed");
       return;
+    }
+    // A commit tab doesn't show review threads: a thread jump lands in the PR
+    // review, whose diff draws its card.
+    if (
+      useUi.getState().activeCommit !== null &&
+      dest.kind === "diff" &&
+      dest.thread !== undefined
+    ) {
+      navMutate(returnToPrReview);
     }
     const activeCommit = useUi.getState().activeCommit;
     if (activeCommit !== null) {
@@ -434,7 +506,9 @@ export const jump = (
       const navTarget: NavTarget =
         dest.target.kind === "line"
           ? { kind: "line", path: dest.path, side: dest.target.side, line: dest.target.line }
-          : { kind: "file", path: dest.path };
+          : dest.target.kind === "thread"
+            ? { kind: "thread", path: dest.path, threadId: dest.target.id }
+            : { kind: "file", path: dest.path };
       landing = landOn(tx, navTarget, targetPanelId, {
         folderMode: dest.split ? "single-file" : (dest.folderMode ?? "keep"),
         setCursor: false,
