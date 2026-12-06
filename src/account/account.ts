@@ -1582,7 +1582,7 @@ export const createAccount = (deps: {
       }
       if (state.kind === "signed-in" && appCredential?.unsaved()) {
         const credential = appCredential;
-        secretStore.allowAgain();
+        // Clears the refusal latch right before its own attempt (after any attempt in flight).
         await credential.retrySave({ force: true });
         refusedAgain = appCredential === credential && credential.unsaved();
         return;

@@ -3241,6 +3241,70 @@ void test("early background refresh with a refused store does not sign out while
   assert.equal(storeReads, bootReads + 1, "no further store reads beyond the one");
 });
 
+void test("a forced Try again never joins a save attempt that started under the refusal", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const store = createInMemorySecretStore();
+  const initial = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await store.set("github.com:U_1", serializeCredential(initial));
+  const realSet = store.set.bind(store);
+  const realExclusive = store.exclusive.bind(store);
+  // The keychain refuses: the rotation's save, and the background attempt below, fail.
+  let refusing = true;
+  store.set = async (name, value) => {
+    if (refusing) throw new SecretStoreError("Secret store write failed: keychain access refused");
+    await realSet(name, value);
+  };
+  const credential = createAppCredential({
+    key: "github.com:U_1",
+    initial,
+    store,
+    profile: hostProfile("github.com"),
+    now: timer.now,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({ access_token: "tok_p1", refresh_token: "ref_p1", expires_in: 28800 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await credential.refresh();
+  assert.equal(credential.unsaved(), true);
+
+  // A background attempt (a lease's) is still waiting for the lock when Try again arrives.
+  await timer.advance(61_000);
+  let releaseLock!: () => void;
+  const lockFree = new Promise<void>((resolve) => (releaseLock = resolve));
+  let attempts = 0;
+  const events: string[] = [];
+  store.exclusive = async (fn) => {
+    attempts++;
+    if (attempts === 1) await lockFree;
+    events.push(`attempt ${attempts}`);
+    return await realExclusive(fn);
+  };
+  store.allowAgain = () => void events.push("allowAgain");
+  const background = credential.retrySave();
+  // Try again: the keychain allows now, but the background attempt reads and writes as it began.
+  const tryAgain = credential.retrySave({ force: true });
+  releaseLock();
+  await background;
+  refusing = false;
+  await tryAgain;
+  assert.equal(attempts, 2, "Try again made its own attempt");
+  assert.deepEqual(
+    events,
+    ["attempt 1", "allowAgain", "attempt 2"],
+    "the latch is cleared after the background attempt, right before Try again's own",
+  );
+  assert.equal(credential.unsaved(), false);
+  assert.match((await store.get("github.com:U_1")) ?? "", /"refreshToken":"ref_p1"/);
+});
+
 void test("a save retry that cannot get the lock never rejects", async () => {
   const timer = createFakeTimerController(1_000_000);
   const store = createInMemorySecretStore();
