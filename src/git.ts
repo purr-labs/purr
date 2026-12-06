@@ -2976,26 +2976,32 @@ export const grepAtRev = (
     });
     child.on("close", (status) => {
       void (async () => {
-        // Output git already wrote is read to its end first, unless the grep was stopped:
-        // then a line still held is not waited for.
-        const stillHeld = (): Promise<void> | null => (failed ? null : waiting);
-        for (let held = stillHeld(); held; held = stillHeld()) await Promise.race([held, stopped]);
-        signal?.removeEventListener("abort", onAbort);
-        if (failed) {
-          reject(failed.reason);
-          return;
+        // The signal can stop the grep until it settles, a line held at the very end included.
+        try {
+          // Output git already wrote is read to its end first, unless the grep was stopped:
+          // then a line still held is not waited for.
+          const stillHeld = (): Promise<void> | null => (failed ? null : waiting);
+          for (let held = stillHeld(); held; held = stillHeld()) {
+            await Promise.race([held, stopped]);
+          }
+          if (failed) {
+            reject(failed.reason);
+            return;
+          }
+          // A last record without its newline is still whole.
+          if (fields.length === delimiters.length - 1) {
+            const last = endField()?.catch(stop);
+            if (last) await Promise.race([last, stopped]);
+          }
+          if (failed) {
+            reject((failed as { reason: unknown }).reason);
+            return;
+          }
+          if (status === 0 || status === 1) resolve();
+          else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
+        } finally {
+          signal?.removeEventListener("abort", onAbort);
         }
-        // A last record without its newline is still whole.
-        if (fields.length === delimiters.length - 1) {
-          const last = endField()?.catch(stop);
-          if (last) await Promise.race([last, stopped]);
-        }
-        if (failed) {
-          reject((failed as { reason: unknown }).reason);
-          return;
-        }
-        if (status === 0 || status === 1) resolve();
-        else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
       })();
     });
   });

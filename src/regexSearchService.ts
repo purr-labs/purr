@@ -64,11 +64,15 @@ export const createRegexSearchService = (
   const live = new Set<Worker>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: how to stop each open matcher, on terminate
   const openMatchers = new Set<(reason: unknown) => void>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: workers still ending, which terminate awaits
+  const ending = new Set<Promise<unknown>>();
 
   const retire = (worker: Worker): void => {
     if (!live.delete(worker)) return;
     if (idle === worker) idle = null;
-    void worker.terminate();
+    const ended = worker.terminate().catch(() => {});
+    ending.add(ended);
+    void ended.finally(() => ending.delete(ended));
   };
   const take = (): Worker => {
     const kept = idle;
@@ -186,10 +190,9 @@ export const createRegexSearchService = (
     terminate: async () => {
       stopped = true;
       for (const stop of openMatchers) stop(new Error("the regex search service has stopped"));
-      const all = [...live];
-      live.clear();
-      idle = null;
-      await Promise.all(all.map((worker) => worker.terminate()));
+      for (const worker of live) retire(worker);
+      // Settles once every worker has exited, those already ending included.
+      await Promise.all(ending);
     },
   };
 };

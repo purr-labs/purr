@@ -874,6 +874,31 @@ void test("grepAtRev stopped while a line is held rejects at once, never waiting
   assert.equal(calls, 1);
 });
 
+void test("grepAtRev stopped while its last record, unterminated, is held rejects at once", async (t) => {
+  // git ends a last record without its newline here, so it is read at close.
+  const restore = setGitLauncherForTests((launcher) => ({
+    ...launcher,
+    spawn: (_args, options) =>
+      spawn("/bin/sh", ["-c", "printf 'HEAD:f\\000'; printf '1\\000text'"], options),
+  }));
+  t.after(restore);
+  const controller = new AbortController();
+  const reason = new Error("abandoned");
+  let calls = 0;
+  const grep = grepAtRev(
+    "HEAD",
+    ["-e", "text"],
+    () => {
+      calls += 1;
+      setTimeout(() => controller.abort(reason), 0);
+      return new Promise<void>(() => {}); // never settles
+    },
+    { signal: controller.signal },
+  );
+  await assert.rejects(grep, (error) => error === reason);
+  assert.equal(calls, 1);
+});
+
 void test("grepAtRev resolves with no lines when nothing matches — not an error", async (t) => {
   const { root, head } = buildFixture(t);
   assert.deepEqual(await grepLines(head, ["-e", "zzz_definitely_absent_zzz"], { dir: root }), []);

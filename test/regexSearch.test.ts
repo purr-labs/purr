@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { tmpDir } from "./helpers/tmp.ts";
 import { runSearch, scopePathsOf, type SearchSources } from "../src/diffSearch.ts";
 import { parseDiff, rawDiffOrNull, setGitLauncherForTests } from "../src/git.ts";
@@ -205,4 +206,27 @@ void test("a stopped service starts nothing, for a matcher opened before or betw
   assert.equal(before.signal.aborted, true);
   assert.throws(() => regex.open("/c[a-z]t/"), /stopped/);
   t.after(() => regex.terminate());
+});
+
+void test("terminate settles only once a worker a matcher was using has exited", async (t) => {
+  const regex = createRegexSearchService({ deadlineMs: 5_000 });
+  const matcher = regex.open(SLOW);
+  const batch = matcher.match([SLOW_LINE]).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The worker's ending is held until released.
+  const release = Promise.withResolvers<void>();
+  // oxlint-disable-next-line typescript/unbound-method -- called below with its worker as `this`
+  const terminate = Worker.prototype.terminate;
+  t.mock.method(Worker.prototype, "terminate", function (this: Worker) {
+    return release.promise.then(() => terminate.call(this));
+  });
+  let settled = false;
+  const shutdown = regex.terminate().then(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(settled, false, "still waiting on the worker it ended");
+  release.resolve();
+  await shutdown;
+  await batch;
 });
