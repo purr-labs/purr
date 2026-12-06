@@ -6,6 +6,7 @@ import {
   budgetDecided,
   compareToBase,
   compareToBudgets,
+  headGrammarsProblem,
   median,
   // @ts-expect-error — a plain .mjs module without types
 } from "../perf/perf.mjs";
@@ -104,5 +105,27 @@ void test("a base checkout is built like this one before it is measured", () => 
   assert.throws(
     () => baseBuildSteps({ ...base, scripts: { "build:web": "vite build" } }),
     /main has no build:web:perf/,
+  );
+});
+
+// A dist left from another ref (gitignored, so it survives a branch switch)
+// that matches the base's sources would be copied to the base: both sides
+// would run the same old grammars and hide the branch's change.
+void test("--base refuses grammars not built from this checkout", () => {
+  assert.equal(
+    headGrammarsProblem({ headHasGrammars: false, fitsHead: false, verified: false }),
+    null,
+  );
+  assert.equal(
+    headGrammarsProblem({ headHasGrammars: true, fitsHead: true, verified: true }),
+    null,
+  );
+  assert.match(
+    headGrammarsProblem({ headHasGrammars: true, fitsHead: false, verified: true }) ?? "",
+    /wasn't built from this checkout's grammar sources/,
+  );
+  assert.match(
+    headGrammarsProblem({ headHasGrammars: true, fitsHead: true, verified: false }) ?? "",
+    /fails verification/,
   );
 });

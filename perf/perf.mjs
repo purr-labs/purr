@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { ChromeClient, getFreePort } from "../.smoke/cdp.mjs";
 import { distMatchesSources } from "../grammars/inputs.ts";
+import { verifyGrammars } from "../grammars/verify.ts";
 import { bootFixture, isolatedEnv } from "./fixture.mjs";
 import { HELPERS, POINTER_OVER_GUTTER, SCENARIOS } from "./scenarios.mjs";
 
@@ -229,6 +230,25 @@ export const baseBuildSteps = ({ ref, scripts, headHasGrammars, headGrammarsFitB
   ];
 };
 
+/**
+ * Why this checkout's grammars can't stand in a `--base` comparison, or null.
+ * The base gets a copy of them when they were built from its sources, so a
+ * dist left over from another ref (gitignored, so a branch switch keeps it)
+ * would put the same old grammars on both sides and hide the branch's change.
+ * A dist that fails verification is as bad. No dist at all is fine: then
+ * neither side has one.
+ */
+export const headGrammarsProblem = ({ headHasGrammars, fitsHead, verified }) => {
+  if (!headHasGrammars) return null;
+  if (!fitsHead) {
+    return "perf: grammars/dist wasn't built from this checkout's grammar sources; run `bun run build:grammars` (or remove it) before comparing with --base";
+  }
+  if (!verified) {
+    return "perf: grammars/dist fails verification; run `bun run build:grammars` (or remove it) before comparing with --base";
+  }
+  return null;
+};
+
 /** A temporary worktree of `ref`, installed and built, removed afterwards. */
 const withBaseCheckout = async (ref, fn) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-base-"));
@@ -428,6 +448,21 @@ const main = async () => {
       `perf: this content passed the gate before (${key}); not run again (--fresh runs it)`,
     );
     return;
+  }
+  if (baseRef) {
+    const headGrammars = path.join(ROOT, "grammars", "dist");
+    const headHasGrammars = fs.existsSync(headGrammars);
+    const problem = headGrammarsProblem({
+      headHasGrammars,
+      fitsHead: headHasGrammars && distMatchesSources(ROOT, headGrammars),
+      verified:
+        headHasGrammars &&
+        (await verifyGrammars(headGrammars, { quiet: true }).then(
+          () => true,
+          () => false,
+        )),
+    });
+    if (problem) throw new Error(problem);
   }
   await takeMachineLock();
   if (command === "check")
