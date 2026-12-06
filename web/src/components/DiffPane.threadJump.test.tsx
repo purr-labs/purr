@@ -4,16 +4,23 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { CommitView, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
+import type {
+  BlobLinesPayload,
+  CommitView,
+  LineMapPayload,
+  ReviewThreadPayload,
+} from "@purr/api-types";
 
-import { diffKey, lineMapKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, lineMapKey, notesKey, rangeViewKey, reviewKey, sessionKey } from "../queries.ts";
+import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib/gesture.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
   fixtureRef,
   makeCommit,
+  makeRangeView,
   makeFile,
   makeReview,
   makeSession,
@@ -130,7 +137,9 @@ describe("Jump to diff lands on the thread's placed row", () => {
     cleanup();
     for (const stop of stops.splice(0)) stop();
     clearFlashTimer();
+    resetGestureTrackingForTests();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     queryClient.clear();
   });
 
@@ -220,6 +229,129 @@ describe("Jump to diff lands on the thread's placed row", () => {
     await waitFor(() => expect(useUi.getState().flashLine).toBe("LEFT:3"));
     expect(useUi.getState().scope).toBe(since);
     expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "line", target: "LEFT:3" }]);
+  });
+
+  it("waits for the since view's range before calling a force-pushed thread unplaced", async () => {
+    // The comment's commit is gone from the PR; only the since view's range
+    // names it (its `sinceRevs`). Until that view lands, placement has no
+    // anchor for the thread, which is not yet a verdict.
+    const since = "since:9a9a9a9a00000000000000000000000000000000";
+    const sinceDiff = {
+      ...DIFF,
+      revs: { left: "9a9a9a9a00000000000000000000000000000000", right: "head-sha" },
+    };
+    for (const context of [3, FULL_CONTEXT]) {
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", since, PATH, context, true),
+        sinceDiff,
+      );
+    }
+    const thread = makeThread({
+      id: "T_gone",
+      path: PATH,
+      side: "RIGHT",
+      isOutdated: true,
+      line: null,
+      originalCommit: "9a9a9a9a00000000000000000000000000000000",
+      originalLine: 3,
+    });
+    // The range view's request is still in flight.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    renderPane([thread]);
+    const reveals = recordReveals();
+    jumpToThread(thread);
+    await waitFor(() => expect(useUi.getState().scope).toBe(since));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(reveals).toEqual([{ scroll: "thread" }]);
+    act(() => {
+      queryClient.setQueryData(
+        rangeViewKey(fixtureRef, "unbound", since, "hidden"),
+        makeRangeView({
+          from: "9a9a9a9a00000000000000000000000000000000",
+          to: "head-sha",
+          left: "9a9a9a9a00000000000000000000000000000000",
+          sinceRevs: ["9a9a9a9a00000000000000000000000000000000"],
+        }),
+      );
+    });
+    await waitFor(() => expect(useUi.getState().flashLine).toBe("LEFT:3"));
+    expect(reveals).toEqual([{ scroll: "thread" }, { scroll: "line", target: "LEFT:3" }]);
+  });
+
+  it("lands once a refetch of the diff ends, even when it returns the same rows", async () => {
+    const thread = makeThread({
+      id: "T_head",
+      path: PATH,
+      side: "RIGHT",
+      line: 4,
+      originalLine: 4,
+    });
+    renderPane([thread]);
+    const key = diffKey(fixtureRef, "unbound", "head", PATH, FULL_CONTEXT, true);
+    let answer!: () => void;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: "none" });
+    });
+    void queryClient.fetchQuery({
+      queryKey: key,
+      staleTime: 0,
+      queryFn: () =>
+        new Promise((resolve) => {
+          answer = () => resolve(structuredClone(DIFF));
+        }),
+    });
+    const reveals = recordReveals();
+    jumpToThread(thread);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(reveals).toEqual([{ scroll: "thread" }]);
+    act(() => answer());
+    await waitFor(() => expect(useUi.getState().flashLine).toBe("RIGHT:4"));
+  });
+
+  it("waits for context rows that load mid-gesture instead of calling the thread unplaced", async () => {
+    // Line 8 is outside the diff's rows: the pane fetches its context rows,
+    // which load while the reader is scrolling and are spliced in after.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof Request
+              ? input.url
+              : input.toString();
+        if (!url.includes("/lines?")) return new Promise(() => {});
+        const params = new URL(url, "http://x").searchParams;
+        const from = Number(params.get("from"));
+        const to = Number(params.get("to"));
+        const payload: BlobLinesPayload = {
+          rev: params.get("rev") ?? "",
+          path: params.get("path") ?? "",
+          from,
+          to,
+          lines: Array.from({ length: to - from + 1 }, (_, i) => `L${from + i}`),
+        };
+        return Promise.resolve(new Response(JSON.stringify(payload)));
+      }),
+    );
+    const thread = makeThread({ id: "T_ctx", path: PATH, side: "RIGHT", line: 8, originalLine: 8 });
+    renderPane([thread]);
+    setGestureActiveForTesting(true);
+    const reveals = recordReveals();
+    jumpToThread(thread);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(reveals).toEqual([{ scroll: "thread" }]);
+    act(() => setGestureActiveForTesting(false));
+    await waitFor(() => expect(useUi.getState().flashLine).toBe("RIGHT:8"));
   });
 
   it("opens the file's start when the thread's line is not in this diff", async () => {

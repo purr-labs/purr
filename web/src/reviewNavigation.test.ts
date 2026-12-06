@@ -798,6 +798,18 @@ describe("Back / Forward", () => {
     }
   });
 
+  it("a thread jump from a commit tab lands in the PR review, which places threads", () => {
+    seed([fileView("a.ts", 1)], "a.ts");
+    const ref = useUi.getState().pr;
+    openCommitSession(ref!.owner, ref!.repo, "c1oid", "a.ts");
+    expect(useUi.getState().activeCommit?.oid).toBe("c1oid");
+    void jump(() => ({ kind: "diff", path: "a.ts", target: { kind: "thread", id: "T1" } }));
+    const state = useUi.getState();
+    expect(state.activeCommit).toBeNull();
+    expect(state.pr).toEqual(ref);
+    expect(state.revealRequest).toMatchObject({ scroll: "thread", thread: "T1", path: "a.ts" });
+  });
+
   it("returns via goBack from Folder View file detours and standalone Commit Viewer after pinning a draft place", async () => {
     seed([fileView("src/a.ts", 1), fileView("src/b.ts", 1)], "src/a.ts");
     cacheDiff("src/a.ts", [1, 8]);

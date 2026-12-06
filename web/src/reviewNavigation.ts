@@ -426,6 +426,15 @@ export const jump = (
       endNav(tx, "failed");
       return;
     }
+    // A commit tab doesn't place threads: a thread lands in the PR review,
+    // whose diff draws its card.
+    if (
+      useUi.getState().activeCommit !== null &&
+      dest.kind === "diff" &&
+      dest.target.kind === "thread"
+    ) {
+      navMutate(returnToPrReview);
+    }
     const activeCommit = useUi.getState().activeCommit;
     if (activeCommit !== null) {
       navMutate(() => {
@@ -443,7 +452,6 @@ export const jump = (
         }
         if (dest.loadGated ?? true) loadLargeDiff(dest.path);
         if (dest.widenContext) useUi.setState({ contextOverride: FULL_CONTEXT });
-        // A thread target selects the file: this surface does not place threads.
         if (dest.target.kind === "line") {
           focusCommitFileLine(dest.path, dest.target.line, {
             side: dest.target.side,
