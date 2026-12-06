@@ -4,7 +4,7 @@
 // a single owner.
 
 import { useEffect, useRef } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { diffKey } from "../queries.ts";
@@ -12,6 +12,26 @@ import { effectiveContext, toast, useUi } from "../store.ts";
 import { queryLineElement } from "./panels.ts";
 import type { PlaceKeeper } from "./placeKeeper.ts";
 import { whenPresent } from "./whenPresent.ts";
+
+/**
+ * Whether `path`'s diff for the CURRENT scope and context is in hand and not
+ * being replaced: what a landing must wait for, so it never answers from the
+ * rows of the view it is leaving (a scope switch, a widened context).
+ */
+export const isDiffReady = (
+  queryClient: QueryClient,
+  snapshotId: string,
+  path: string,
+): boolean => {
+  const st = useUi.getState();
+  if (st.pr === null) return true;
+  const key = diffKey(st.pr, snapshotId, st.scope, path, effectiveContext(st), st.hideWhitespace);
+  const qState = queryClient.getQueryState(key);
+  return (
+    queryClient.getQueryData(key) !== undefined &&
+    !(qState?.isInvalidated && qState.fetchStatus === "fetching")
+  );
+};
 
 export interface UsePaneRevealOptions {
   panelId: string;
@@ -62,7 +82,16 @@ export const usePaneReveal = ({
   }, [revealRequest]);
 
   useEffect(() => {
-    if (!revealRequest || !active || revealRequest.scroll === "expand") return undefined;
+    // A thread landing waits for the pane to place it (`useThreadLanding`),
+    // which turns it into a line or file-start request.
+    if (
+      !revealRequest ||
+      !active ||
+      revealRequest.scroll === "expand" ||
+      revealRequest.scroll === "thread"
+    ) {
+      return undefined;
+    }
     const { id, path: targetPath, scroll, target: targetKey } = revealRequest;
 
     if (scroll === "file-start" && !isFolder) {
@@ -81,22 +110,7 @@ export const usePaneReveal = ({
       const root = getTargetRootRef.current(targetPath);
       if (!root) return null;
       if (scroll === "file-start") return root;
-      const st = useUi.getState();
-      if (st.pr !== null) {
-        const key = diffKey(
-          st.pr,
-          snapshotId,
-          st.scope,
-          targetPath,
-          effectiveContext(st),
-          st.hideWhitespace,
-        );
-        const qState = queryClient.getQueryState(key);
-        const ready =
-          queryClient.getQueryData(key) !== undefined &&
-          !(qState?.isInvalidated && qState.fetchStatus === "fetching");
-        if (!ready) return null;
-      }
+      if (!isDiffReady(queryClient, snapshotId, targetPath)) return null;
       return queryLineElement(root, targetKey!, null);
     };
 
