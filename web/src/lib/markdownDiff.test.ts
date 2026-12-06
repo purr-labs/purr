@@ -134,7 +134,10 @@ describe("buildMarkdownDiff", () => {
       baseText: base,
       headText: head,
     });
-    expect(model.lines.some((l) => l.plainText.includes("<script>note</script>"))).toBe(true);
+    const row = model.lines.find((l) => l.plainText.includes("<script>note</script>"));
+    expect(row?.status).toBe("unchanged");
+    expect(row?.unifiedHtml).toContain("&lt;script&gt;note&lt;/script&gt;");
+    expect(row?.unifiedHtml).not.toContain("md-source-meta");
   });
 
   it("assigns every changed source line to a rendered row including link definitions, blank lines, empty fences, and list continuations (Review Focus #2)", () => {

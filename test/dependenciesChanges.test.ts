@@ -822,6 +822,40 @@ void test("lockfile findings: a pnpm v6 file: key ending in a version is not lis
   );
 });
 
+// A location no reader rule knows is still no package: no finding, no lookup.
+// An old capitalized name is a package (npm grandfathers `JSONStream`).
+void test("lockfile findings: only a package name at a version is listed", async (t) => {
+  const root = initRepo(t, "purr-lock-names-");
+  const left = fixture("github-pnpm8/pnpm-lock.yaml");
+  const right = left.replace(
+    "  /ms@2.1.3:\n",
+    [
+      "  HTTPS://example.org/releases/pkg@1.2.3:",
+      "    resolution: {tarball: HTTPS://example.org/releases/pkg-1.2.3.tgz}",
+      "    dev: false",
+      "",
+      "  ftp://example.org/releases/other@1.2.3:",
+      "    resolution: {tarball: ftp://example.org/releases/other-1.2.3.tgz}",
+      "    dev: false",
+      "",
+      "  /JSONStream@1.3.5:",
+      "    resolution: {integrity: sha512-x}",
+      "    dev: false",
+      "",
+      "  /ms@2.1.3:\n",
+    ].join("\n"),
+  );
+
+  const base = commitFile(root, "pnpm-lock.yaml", left, "left");
+  const head = commitFile(root, "pnpm-lock.yaml", right, "right");
+  const payload = await run(root, base.oid, head.oid);
+
+  assert.deepEqual(
+    payload.items.filter((i) => i.origin === "lockfile").map((i) => [i.name, i.version]),
+    [["JSONStream", "1.3.5"]],
+  );
+});
+
 void test("lockfile findings 2: npm changed package on versionLine", async (t) => {
   const root = initRepo(t, "purr-lock-npm-bump-");
   const left = fixture("npm/package-lock.json");

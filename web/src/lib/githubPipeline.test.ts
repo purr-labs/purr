@@ -388,6 +388,22 @@ describe("githubPipeline", () => {
       );
     });
 
+    // cmark-gfm's tagfilter ends the name at whitespace, `>` or `/>` only: any
+    // other tag is left for the sanitizer, as on GitHub. (Inside an HTML block,
+    // where markdown-it keeps text it wouldn't take as an inline tag.)
+    it.each([
+      ["<script/>", true],
+      ["<SCRIPT\tsrc=x>", true],
+      ["</style >", true],
+      ["<script/example>", false],
+      ["<scripts>", false],
+    ])("applies the tagfilter to %s: %s", (tag, filtered) => {
+      const md = new MarkdownIt({ html: true });
+      md.use(githubPipeline, { webUrl: GITHUB });
+      const html = md.render(`<div>\n${tag}\n</div>`);
+      expect(html).toContain(filtered ? `&lt;${tag.slice(1)}` : tag);
+    });
+
     // A lazy `<!--[\s\S]*?-->` rescans the rest of the text from every opener
     // when none closes: quadratic, ~5 s for this body.
     it("reads many unclosed comment openers in linear time", () => {

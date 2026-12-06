@@ -229,6 +229,32 @@ const isCanonicalColorSwatch = (node: Element): boolean =>
   node.getAttribute("class") === SWATCH_CLASS &&
   SWATCH_STYLE_RE.test(node.getAttribute("style") ?? "");
 
+/** A comment DOMPurify itself would judge unsafe (its `COMMENT_UNSAFE`): left to it. */
+const MARKUP_IN_COMMENT = /<[/\w]|^-?>|--!?>|<!-$/;
+
+/**
+ * Removes the comments of an allowlisted HTML element whose children are only
+ * text and plain comments. No comment survives sanitizing (`#comment` isn't
+ * allowed), but DOMPurify's mutation-XSS probe, which runs after this hook,
+ * removes an element with no child elements when its text and its markup both
+ * look like tags, and a comment's `<!` alone satisfies the markup side. Text
+ * such as `&lt;script>` (GFM's tagfilter) or `&lt;b&gt;` beside a comment then
+ * erased the element and every word in it. Anything else (an element child, a
+ * comment holding markup, foreign content) is left to DOMPurify as it was.
+ * Runs in `uponSanitizeElement`, after DOMPurify's DOM-clobbering check, and
+ * only on allowlisted tags, none of which can be clobbered (no `form`).
+ */
+const dropPlainComments = (node: Node): void => {
+  if (!(node instanceof Element) || node.namespaceURI !== "http://www.w3.org/1999/xhtml") return;
+  let comments: Comment[] | null = null;
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === Node.TEXT_NODE) continue;
+    if (!(child instanceof Comment) || MARKUP_IN_COMMENT.test(child.data)) return;
+    (comments ??= []).push(child);
+  }
+  for (const comment of comments ?? []) node.removeChild(comment);
+};
+
 // Attribute hook: enforces URL scheme restrictions and class token allowlists.
 if (typeof purify.addHook === "function") {
   purify.addHook(
@@ -281,21 +307,8 @@ if (typeof purify.addHook === "function") {
     },
   );
 
-  // Comment hook: no comment survives sanitizing (`#comment` isn't allowed), so
-  // an element's comments go before DOMPurify judges the element. Its
-  // mutation-XSS probe removes an element with no child elements whose text and
-  // markup both look like tags, and a comment's `<!` alone satisfies the markup
-  // side: text such as `&lt;script>` (GFM's tagfilter) or `&lt;b&gt;` beside a
-  // comment would erase the element and all its text. Without the comment the
-  // probe judges the element exactly as it judges one written without it.
-  purify.addHook("beforeSanitizeElements", (currentNode: Node) => {
-    if (currentNode.nodeType !== Node.ELEMENT_NODE) return;
-    for (const child of Array.from(currentNode.childNodes)) {
-      if (child.nodeType === Node.COMMENT_NODE) currentNode.removeChild(child);
-    }
-  });
-
-  // Element hook: restricts <input> elements strictly to task-list checkboxes.
+  // Element hook: restricts <input> elements strictly to task-list checkboxes,
+  // and drops plain comments from a text-only element before DOMPurify judges it.
   purify.addHook(
     "uponSanitizeElement",
     (currentNode: Node, hookEvent: UponSanitizeElementHookEvent) => {
@@ -304,6 +317,7 @@ if (typeof purify.addHook === "function") {
           currentNode.parentNode?.removeChild(currentNode);
         }
       }
+      if (hookEvent.allowedTags[hookEvent.tagName]) dropPlainComments(currentNode);
     },
   );
 }

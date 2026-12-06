@@ -2,6 +2,7 @@ import * as jsonc from "jsonc-parser";
 import semver from "semver";
 import * as yaml from "yaml";
 import type { DeclaredDependency, LockAnswer, LockEntry, LockfileReader } from "../types.ts";
+import { isValidPackageName } from "./specs.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -72,6 +73,16 @@ const splitPackageNameAndVersion = (raw: string): { name: string; rawVersion: st
   }
   return { name: raw, rawVersion: "" };
 };
+
+/**
+ * A registry entry is a package name at a semver version. Anything else that
+ * reached "registry" is a location no rule above recognized
+ * (`HTTPS://example.org/pkg@1.2.3`), never published to the change summary as
+ * a package. Old packages may have capitals (`JSONStream`), so the name is
+ * checked as npm checks a new one, lowercased, and kept as written.
+ */
+const isRegistryEntry = (name: string, version: string): boolean =>
+  !!version && !!semver.valid(version) && isValidPackageName(name.toLowerCase());
 
 /**
  * Whether a resolution points at a GitHub repository: a URL on github.com or
@@ -528,9 +539,10 @@ export const pnpmLockReader: LockfileReader = {
         // host-first git keys with no name in front) is read whole:
         // `file:../vendor@1.2.3` is a directory, not version 1.2.3 of a package.
         const keyIsLocation =
-          /^(?:file:|link:|https?:|git\+|git:\/\/)/.test(ownKey) || isGitHubResolution(ownKey);
+          /^(?:file:|link:|https?:|git\+|git:\/\/)/i.test(ownKey) || isGitHubResolution(ownKey);
         const ownVersion = keyIsLocation ? "" : splitPackageNameAndVersion(ownKey).rawVersion;
-        const resolution = ownVersion || ownKey;
+        // Schemes are case-insensitive (`HTTPS://` is `https://`).
+        const resolution = (ownVersion || ownKey).toLowerCase();
 
         // A valid semver is a registry version, however it reads: `1.2.3-git+build`.
         let source: LockEntry["source"] = "registry";
@@ -550,7 +562,7 @@ export const pnpmLockReader: LockfileReader = {
           source = "url";
         }
 
-        if (source === "registry" && (!version || !semver.valid(version))) {
+        if (source === "registry" && !isRegistryEntry(name, version)) {
           source = "file";
         }
 
@@ -978,7 +990,7 @@ export const bunLockReader: LockfileReader = {
         version = normalizeLockedVersion(extracted.rawVersion);
       }
 
-      if (source === "registry" && (!version || !semver.valid(version))) {
+      if (source === "registry" && !isRegistryEntry(name, version)) {
         source = "file";
       }
 

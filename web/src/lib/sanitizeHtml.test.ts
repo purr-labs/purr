@@ -218,6 +218,13 @@ describe("sanitizeHtml", () => {
       }
     });
 
+    // Only plain comments are set aside: one that holds markup, or one beside
+    // a child element or inside a removed tag, is still DOMPurify's to judge.
+    it("leaves a comment that holds markup to DOMPurify's own probe", () => {
+      expect(sanitizeHtml("<div>&lt;b&gt;<!-- <b>x</b> --></div>")).not.toContain("<div");
+      expect(sanitizeHtml("<div>&lt;b&gt;<!-- a --></div>")).toContain("<div");
+    });
+
     it("drops an unknown element but keeps its text", () => {
       const host = parse("<foo>kept</foo>");
       expect(host.querySelector("foo")).toBeNull();
