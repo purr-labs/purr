@@ -17,6 +17,17 @@ const pr = (overrides: Partial<FuzzyPr> = {}): FuzzyPr => {
 };
 
 describe("scorePr", () => {
+  it("matches the repo's name and owner as the server sent them, not the display path's parts", () => {
+    // A display path whose parts are not the name and owner: only the sent fields can match.
+    const spelled = pr({
+      repoPath: "Faux Org/Demo App",
+      repoName: "demo-app",
+      repoOwner: "faux-org",
+    });
+    expect(scorePr("demo-app", spelled)).toBeGreaterThan(0);
+    expect(scorePr("faux-org", spelled)).toBeGreaterThan(0);
+  });
+
   it("matches everything equally on a blank query", () => {
     expect(scorePr("", pr())).toBe(1);
     expect(scorePr("   ", pr())).toBe(1);
