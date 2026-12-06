@@ -141,11 +141,14 @@ export const searchDiff = (
   query: ParsedQuery,
   mode: "diff" | "context",
   ctx: number,
-): SearchResult[] =>
-  diffCandidates(files, mode, ctx).flatMap((candidate) => {
+): SearchResult[] => {
+  const results: SearchResult[] = [];
+  for (const candidate of diffCandidates(files, mode, ctx)) {
     const span = query.match(candidate.text);
-    return span ? [withSpan(candidate, span)] : [];
-  });
+    if (span) results.push(withSpan(candidate, span));
+  }
+  return results;
+};
 
 /** A line a search may match, as its result reads but for the match's span. */
 type Candidate = Omit<SearchResult, "matchStart" | "matchEnd">;
@@ -156,9 +159,12 @@ const withSpan = (candidate: Candidate, span: MatchSpan): SearchResult => ({
   matchEnd: span.end,
 });
 
-/** The lines of a diff `searchDiff` matches against, in order. */
-const diffCandidates = (files: DiffFile[], mode: "diff" | "context", ctx: number): Candidate[] => {
-  const candidates: Candidate[] = [];
+/** The lines of a diff `searchDiff` matches against, in order, one at a time. */
+function* diffCandidates(
+  files: DiffFile[],
+  mode: "diff" | "context",
+  ctx: number,
+): Generator<Candidate> {
   for (const file of files) {
     const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
     const oldPath =
@@ -170,21 +176,21 @@ const diffCandidates = (files: DiffFile[], mode: "diff" | "context", ctx: number
       const changeIndices = lines.flatMap((line, index) =>
         line.type === "add" || line.type === "del" ? [index] : [],
       );
-      lines.forEach((line, index) => {
+      for (const [index, line] of lines.entries()) {
         const isChange = line.type === "add" || line.type === "del";
         if (!isChange) {
-          if (line.type !== "context") return; // skip "meta" (\ No newline at end of file) rows
-          if (mode !== "context") return;
+          if (line.type !== "context") continue; // skip "meta" (\ No newline at end of file) rows
+          if (mode !== "context") continue;
           const withinDistance = changeIndices.some(
             (changeIndex) => Math.abs(changeIndex - index) <= ctx,
           );
-          if (!withinDistance) return;
+          if (!withinDistance) continue;
         }
         const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
         const lineNumber = line.type === "del" ? line.oldNumber : line.newNumber;
-        if (lineNumber === null) return;
+        if (lineNumber === null) continue;
         const blob = (line.type === "del" ? file.oldBlob : file.newBlob) || undefined;
-        candidates.push({
+        yield {
           path,
           ...(line.type === "del" && oldPath !== undefined ? { oldPath } : {}),
           ...(blob !== undefined ? { blob } : {}),
@@ -192,44 +198,56 @@ const diffCandidates = (files: DiffFile[], mode: "diff" | "context", ctx: number
           side,
           text: line.text,
           kind: line.type === "add" || line.type === "del" ? line.type : "context",
-        });
-      });
+        };
+      }
     }
   }
-  return candidates;
-};
+}
 
 /**
- * Matches `candidates` a batch at a time. Past a regex search's deadline it keeps what
- * the batches before matched, and says so (`timedOut`).
+ * Matches `candidates` a batch at a time, keeping the first `MAX_RESULTS` matches and
+ * counting the rest. Past a regex search's deadline it keeps what it matched before,
+ * the batch cut off included, and says so (`timedOut`).
  */
 const matchCandidates = async (
-  candidates: readonly Candidate[],
+  candidates: Iterable<Candidate>,
   matchBatch: MatchBatch,
-): Promise<{ results: SearchResult[]; timedOut: boolean }> => {
+): Promise<{ results: SearchResult[]; total: number; timedOut: boolean }> => {
   const results: SearchResult[] = [];
-  for (let from = 0; from < candidates.length;) {
-    let to = from;
-    let chars = 0;
-    while (to < candidates.length && to - from < BATCH_LINES && chars < BATCH_CHARS) {
-      chars += candidates[to]!.text.length;
-      to += 1;
-    }
-    const batch = candidates.slice(from, to);
-    let spans: (MatchSpan | null)[];
-    try {
-      spans = await matchBatch(batch.map((candidate) => candidate.text));
-    } catch (error) {
-      if (error instanceof SearchTimedOutError) return { results, timedOut: true };
-      throw error;
-    }
+  let total = 0;
+  const record = (batch: readonly Candidate[], spans: readonly (MatchSpan | null)[]): void => {
     batch.forEach((candidate, index) => {
       const span = spans[index];
-      if (span) results.push(withSpan(candidate, span));
+      if (!span) return;
+      total += 1;
+      if (results.length < MAX_RESULTS) results.push(withSpan(candidate, span));
     });
-    from = to;
+  };
+  let batch: Candidate[] = [];
+  let chars = 0;
+  const flush = async (): Promise<void> => {
+    const lines = batch;
+    batch = [];
+    chars = 0;
+    try {
+      record(lines, await matchBatch(lines.map((candidate) => candidate.text)));
+    } catch (error) {
+      if (error instanceof SearchTimedOutError) record(lines, error.found);
+      throw error;
+    }
+  };
+  try {
+    for (const candidate of candidates) {
+      batch.push(candidate);
+      chars += candidate.text.length;
+      if (batch.length >= BATCH_LINES || chars >= BATCH_CHARS) await flush();
+    }
+    if (batch.length > 0) await flush();
+  } catch (error) {
+    if (error instanceof SearchTimedOutError) return { results, total, timedOut: true };
+    throw error;
   }
-  return { results, timedOut: false };
+  return { results, total, timedOut: false };
 };
 
 export interface RepoSearchScope {
@@ -248,8 +266,9 @@ export interface RepoSearchScope {
  * other mode, whatever git and platform run it. The first `MAX_RESULTS`
  * matches are kept and the rest only counted, so memory stays flat however
  * many lines git grep returns. Lines are matched a batch at a time, git's
- * output waiting while one is. Past a regex search's deadline git is stopped
- * and what was matched is kept (`timedOut`).
+ * output waiting while one is. Past a regex search's deadline (its matcher's
+ * `signal`, passed as `signal`) git is stopped and what was matched is kept
+ * (`timedOut`).
  */
 export const searchRepo = async (
   parsed: ParsedQuery,
@@ -285,7 +304,16 @@ export const searchRepo = async (
     batch = [];
     batchChars = 0;
     const spans = matchBatch(lines.map((l) => l.text));
-    if (spans instanceof Promise) return spans.then((found) => record(lines, found));
+    if (spans instanceof Promise) {
+      return spans.then(
+        (found) => record(lines, found),
+        (error: unknown) => {
+          // The batch cut off keeps what it matched.
+          if (error instanceof SearchTimedOutError) record(lines, error.found);
+          throw error;
+        },
+      );
+    }
     record(lines, spans);
     return undefined;
   };
@@ -478,21 +506,11 @@ export const scopePathsOf = (files: readonly DiffFile[]): Set<string> =>
 const withinPath = (files: DiffFile[], at: SearchPath | null): DiffFile[] =>
   at === null ? files : files.filter((f) => pathMatches(f.path, at) || pathMatches(f.oldPath, at));
 
-const capped = (
-  results: SearchResult[],
-  revs: SearchResponse["revs"],
-  timedOut: boolean,
-): SearchResponse => ({
-  results: results.slice(0, MAX_RESULTS),
-  total: results.length,
-  revs,
-  ...(timedOut ? { timedOut: true } : {}),
-});
-
 /**
  * Runs a validated search and caps the results, counting them all. `signal` stops it,
- * the whole-tree grep included. A regex query is matched by `regex`'s worker, and past
- * its deadline answers with what it found (`timedOut`).
+ * the whole-tree grep included. A regex query is matched by `regex`'s worker against a
+ * deadline counted from its first line (loading the diff it searches is the view's cost,
+ * not the regex's), and past it answers with what it found (`timedOut`).
  */
 export const runSearch = async (
   sources: SearchSources,
@@ -504,45 +522,32 @@ export const runSearch = async (
   const parsedMode = parseMode(options.mode);
   const parsedCtx = parseCtx(options.ctx);
   const at = parseSearchPath(options.path);
-  if (query.query.kind !== "regex") {
-    return searchWith(sources, matchInline(query), query, parsedMode, parsedCtx, at, signal);
-  }
-  const matcher = regex.open(options.q!, signal);
-  try {
-    return await searchWith(
-      sources,
-      (texts) => matcher.match(texts),
-      query,
-      parsedMode,
-      parsedCtx,
-      at,
-      signal,
-    );
-  } finally {
-    matcher.close();
-  }
-};
-
-const searchWith = async (
-  sources: SearchSources,
-  matchBatch: MatchBatch,
-  query: ParsedQuery,
-  parsedMode: SearchMode,
-  parsedCtx: number,
-  at: SearchPath | null,
-  signal: AbortSignal | undefined,
-): Promise<SearchResponse> => {
   const revs = { left: sources.left, right: sources.right };
+  // Matching, with the signal that stops whatever feeds it: a regex query's matcher's,
+  // which aborts at its deadline too.
+  const matching = async <T>(
+    run: (matchBatch: MatchBatch, signal: AbortSignal | undefined) => Promise<T>,
+  ): Promise<T> => {
+    if (query.query.kind !== "regex") return run(matchInline(query), signal);
+    const matcher = regex.open(options.q!, signal);
+    try {
+      return await run((texts) => matcher.match(texts), matcher.signal);
+    } finally {
+      matcher.close();
+    }
+  };
 
   if (parsedMode === "repo") {
     const [{ results, total, timedOut }, inScope, addedLines] = await Promise.all([
-      searchRepo(query, {
-        matchBatch,
-        rev: sources.right,
-        ...(sources.dir !== undefined ? { dir: sources.dir } : {}),
-        ...(at ? { paths: [at.path] } : {}),
-        ...(signal !== undefined ? { signal } : {}),
-      }),
+      matching((matchBatch, searchSignal) =>
+        searchRepo(query, {
+          matchBatch,
+          rev: sources.right,
+          ...(sources.dir !== undefined ? { dir: sources.dir } : {}),
+          ...(at ? { paths: [at.path] } : {}),
+          ...(searchSignal !== undefined ? { signal: searchSignal } : {}),
+        }),
+      ),
       sources.scopePaths(),
       // Which matches the diff adds; without the diff, none are marked.
       sources
@@ -579,9 +584,8 @@ const searchWith = async (
 
   const files =
     parsedMode === "context" ? await sources.contextFiles(parsedCtx) : await sources.changedFiles();
-  const { results, timedOut } = await matchCandidates(
-    diffCandidates(withinPath(files, at), parsedMode, parsedCtx),
-    matchBatch,
+  const { results, total, timedOut } = await matching((matchBatch) =>
+    matchCandidates(diffCandidates(withinPath(files, at), parsedMode, parsedCtx), matchBatch),
   );
-  return capped(results, revs, timedOut);
+  return { results, total, revs, ...(timedOut ? { timedOut: true } : {}) };
 };

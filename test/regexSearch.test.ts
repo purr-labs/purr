@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { runSearch, scopePathsOf, type SearchSources } from "../src/diffSearch.ts";
-import { parseDiff, rawDiffOrNull } from "../src/git.ts";
+import { parseDiff, rawDiffOrNull, setGitLauncherForTests } from "../src/git.ts";
 import {
   createRegexSearchService,
   SearchTimedOutError,
@@ -21,12 +21,13 @@ const SLOW = "/^(a+)+$/";
 const SLOW_LINE = `${"a".repeat(40)}!`;
 const SLOW_LINES = 20;
 const FAST_LINES = 1000; // one full batch, matched before the slow lines are reached
+const SOME_FAST_LINES = 300; // part of the batch the slow lines cut off
 
 const shell = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
 
-/** `lines.txt`, added at head: a batch of lines that match, then the slow ones, then more. */
-const buildFixture = (t: TestContext) => {
+/** `lines.txt`, added at head: `fast` lines that match, then the slow ones, then two more. */
+const buildFixture = (t: TestContext, fast = FAST_LINES) => {
   const root = tmpDir(t, "purr-regexsearch-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
@@ -35,7 +36,7 @@ const buildFixture = (t: TestContext) => {
   commit("base");
   const base = shell(root, "git rev-parse HEAD").trim();
   const lines = [
-    ...Array.from({ length: FAST_LINES }, () => "aaa"),
+    ...Array.from({ length: fast }, () => "aaa"),
     ...Array.from({ length: SLOW_LINES }, () => SLOW_LINE),
     "aaa",
     "aaa",
@@ -79,9 +80,14 @@ const countingTicks = async <T>(run: () => Promise<T>): Promise<{ value: T; tick
   }
 };
 
-for (const mode of ["repo", "diff"] as const) {
-  void test(`a ${mode} search whose regex runs past the deadline answers what it found, the event loop free meanwhile`, async (t) => {
-    const { root, base, head } = buildFixture(t);
+for (const [mode, fast] of [
+  ["repo", FAST_LINES],
+  ["diff", FAST_LINES],
+  ["repo", SOME_FAST_LINES],
+  ["diff", SOME_FAST_LINES],
+] as const) {
+  void test(`a ${mode} search whose regex runs past the deadline after ${fast} matches answers them, the event loop free meanwhile`, async (t) => {
+    const { root, base, head } = buildFixture(t, fast);
     const started = Date.now();
     const { value: response, ticks } = await countingTicks(() =>
       runSearch(
@@ -92,8 +98,8 @@ for (const mode of ["repo", "diff"] as const) {
       ),
     );
     assert.equal(response.timedOut, true);
-    assert.equal(response.total, FAST_LINES, "the batch before the slow lines is kept");
-    assert.equal(response.results.length, 500);
+    assert.equal(response.total, fast, "what was matched before the slow lines is kept");
+    assert.equal(response.results.length, Math.min(fast, 500));
     assert.ok(
       Date.now() - started < 5_000,
       `stopped near the deadline (${Date.now() - started}ms)`,
@@ -163,4 +169,40 @@ void test("the service answers the next search after ending a worker past its de
     { start: 0, end: 1 },
   ]);
   next.close();
+});
+
+void test("the deadline stops a grep that has given the regex nothing to match yet", async (t) => {
+  const { root, base, head } = buildFixture(t);
+  // A git grep that runs long and prints nothing: the deadline still ends it.
+  const restore = setGitLauncherForTests((launcher) => ({
+    ...launcher,
+    spawn: (args, options) =>
+      args.includes("grep")
+        ? spawn("/bin/sh", ["-c", "exec sleep 30"], options)
+        : launcher.spawn(args, options),
+  }));
+  t.after(restore);
+  const started = Date.now();
+  const response = await runSearch(
+    gitSources(base, head, root),
+    { q: SLOW, mode: "repo", ctx: null, path: null },
+    undefined,
+    service(t, 300),
+  );
+  assert.equal(response.timedOut, true);
+  assert.equal(response.total, 0);
+  assert.ok(Date.now() - started < 5_000, `stopped at the deadline (${Date.now() - started}ms)`);
+});
+
+void test("a stopped service starts nothing, for a matcher opened before or between its batches", async (t) => {
+  const regex = createRegexSearchService({ deadlineMs: 5_000 });
+  const before = regex.open("/c[a-z]t/");
+  const between = regex.open("/c[a-z]t/");
+  assert.deepEqual(await between.match(["cat"]), [{ start: 0, end: 3 }]);
+  await regex.terminate();
+  await assert.rejects(before.match(["cat"]), /stopped/);
+  await assert.rejects(between.match(["cat"]), /stopped/);
+  assert.equal(before.signal.aborted, true);
+  assert.throws(() => regex.open("/c[a-z]t/"), /stopped/);
+  t.after(() => regex.terminate());
 });

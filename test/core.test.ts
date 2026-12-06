@@ -855,6 +855,25 @@ void test("grepAtRev stops with the reason a promise onLine returned rejects wit
   assert.equal(calls, 1, "nothing after the rejected line");
 });
 
+void test("grepAtRev stopped while a line is held rejects at once, never waiting on the hold", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  const controller = new AbortController();
+  const reason = new Error("abandoned");
+  let calls = 0;
+  const grep = grepAtRev(
+    head,
+    ["-e", "line"],
+    () => {
+      calls += 1;
+      setTimeout(() => controller.abort(reason), 0);
+      return new Promise<void>(() => {}); // never settles
+    },
+    { dir: root, signal: controller.signal },
+  );
+  await assert.rejects(grep, (error) => error === reason);
+  assert.equal(calls, 1);
+});
+
 void test("grepAtRev resolves with no lines when nothing matches — not an error", async (t) => {
   const { root, head } = buildFixture(t);
   assert.deepEqual(await grepLines(head, ["-e", "zzz_definitely_absent_zzz"], { dir: root }), []);

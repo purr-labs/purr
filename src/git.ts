@@ -2879,12 +2879,16 @@ export const grepAtRev = (
     }
     const prefix = `${rev}:`;
     let failed: { reason: unknown } | null = null;
+    // Settles when the grep is stopped: nothing waits on a held line after that.
+    let onStopped = (): void => {};
+    const stopped = new Promise<void>((settle) => (onStopped = settle));
     const stop = (reason: unknown): void => {
       if (failed) return;
       failed = { reason };
       child.kill();
       // A paused stream would hold `close` back: what is left is read, and dropped.
       stdout.resume();
+      onStopped();
     };
     // A record is `<rev>:<path>\0<line>\0<text>\n`. A path may hold a
     // newline but never a NUL, and text never holds a newline, so each field
@@ -2972,8 +2976,10 @@ export const grepAtRev = (
     });
     child.on("close", (status) => {
       void (async () => {
-        // Output git already wrote is read to its end first.
-        for (let held = waiting; held; held = waiting) await held;
+        // Output git already wrote is read to its end first, unless the grep was stopped:
+        // then a line still held is not waited for.
+        const stillHeld = (): Promise<void> | null => (failed ? null : waiting);
+        for (let held = stillHeld(); held; held = stillHeld()) await Promise.race([held, stopped]);
         signal?.removeEventListener("abort", onAbort);
         if (failed) {
           reject(failed.reason);
@@ -2981,11 +2987,8 @@ export const grepAtRev = (
         }
         // A last record without its newline is still whole.
         if (fields.length === delimiters.length - 1) {
-          try {
-            await endField();
-          } catch (error) {
-            stop(error);
-          }
+          const last = endField()?.catch(stop);
+          if (last) await Promise.race([last, stopped]);
         }
         if (failed) {
           reject((failed as { reason: unknown }).reason);
