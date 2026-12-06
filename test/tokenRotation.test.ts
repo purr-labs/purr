@@ -3298,11 +3298,50 @@ void test("a forced Try again never joins a save attempt that started under the 
   assert.equal(attempts, 2, "Try again made its own attempt");
   assert.deepEqual(
     events,
-    ["attempt 1", "allowAgain", "attempt 2"],
-    "the latch is cleared after the background attempt, right before Try again's own",
+    ["attempt 1", "attempt 2", "allowAgain"],
+    "the latch is cleared after the background attempt, inside Try again's own",
   );
   assert.equal(credential.unsaved(), false);
   assert.match((await store.get("github.com:U_1")) ?? "", /"refreshToken":"ref_p1"/);
+});
+
+void test("a forced save that cannot get the lock leaves the refusal latched", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const store = createInMemorySecretStore();
+  const initial = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await store.set("github.com:U_1", serializeCredential(initial));
+  store.set = async () => {
+    throw new SecretStoreError("Secret store write failed: keychain access refused");
+  };
+  const credential = createAppCredential({
+    key: "github.com:U_1",
+    initial,
+    store,
+    profile: hostProfile("github.com"),
+    now: timer.now,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({ access_token: "tok_p1", refresh_token: "ref_p1", expires_in: 28800 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await credential.refresh();
+  assert.equal(credential.unsaved(), true);
+  let cleared = 0;
+  store.allowAgain = () => void cleared++;
+  store.exclusive = async () => {
+    throw new CredentialLockBusyError();
+  };
+  // Try again never gets the lock: it never reached the keychain, so the latch stays set.
+  await credential.retrySave({ force: true });
+  assert.equal(cleared, 0, "the latch is cleared only by an attempt that holds the lock");
+  assert.equal(credential.unsaved(), true);
 });
 
 void test("a save retry that cannot get the lock never rejects", async () => {

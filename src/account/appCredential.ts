@@ -413,13 +413,13 @@ export function createAppCredential(options: {
       return retrySave(opts);
     }
     saveFlightForced = force;
-    // A Try again clears the refusal latch itself, right before its own attempt, so no other
-    // attempt can spend the cleared latch first.
-    if (force) options.store.allowAgain();
     saveFlight = options.store
       .exclusive(async () => {
         if (!isUnsaved || !pair) return;
         if (!force && options.now() - lastSaveAttemptAt < saveRetryMs) return;
+        // A Try again clears the refusal latch itself, holding the lock, right before its own
+        // keychain access: an attempt that never gets this far leaves the refusal latched.
+        if (force) options.store.allowAgain();
         let rawStored: string | null = null;
         try {
           rawStored = await options.store.get(options.key);
