@@ -116,7 +116,8 @@ export const serveGitHubChanges = (
   viewer: string,
   prs: readonly FakeGitHubChange[],
 ): void => {
-  const served: Served[] = prs.map((pr) => ({ pr, threads: [], conversation: [] }));
+  // Copies: an edited description changes what this fake answers, never the caller's input.
+  const served: Served[] = prs.map((pr) => ({ pr: { ...pr }, threads: [], conversation: [] }));
   let ids = 0;
 
   const at = (owner: unknown, name: unknown, number: unknown): Served | undefined =>
@@ -334,6 +335,97 @@ export const serveGitHubChanges = (
     }
     return refused(`Could not resolve to a node with the global id of '${String(threadId)}'`);
   });
+  const noNode = (id: unknown) =>
+    refused(`Could not resolve to a node with the global id of '${String(id)}'`);
+  const reviewCommentOf = (id: unknown) =>
+    served
+      .flatMap((entry) => entry.threads.flatMap((t) => t.comments.nodes))
+      .find((c) => c.id === id);
+  const issueCommentOf = (id: unknown) =>
+    served.flatMap((entry) => entry.conversation).find((c) => c.id === id);
+  const threadOf = (id: unknown) =>
+    served.flatMap((entry) => entry.threads).find((t) => t.id === id);
+
+  gh.respondAlways("updatePullRequestReviewComment(", (request) => {
+    const { commentId, body } = variablesOf(request);
+    const found = reviewCommentOf(commentId);
+    if (!found) return noNode(commentId);
+    found.body = String(body);
+    return ok({ updatePullRequestReviewComment: { pullRequestReviewComment: { id: found.id } } });
+  });
+  gh.respondAlways("deletePullRequestReviewComment(", (request) => {
+    const { commentId } = variablesOf(request);
+    for (const entry of served) {
+      for (const t of entry.threads) {
+        const before = t.comments.nodes.length;
+        t.comments.nodes = t.comments.nodes.filter((c) => c.id !== commentId);
+        if (t.comments.nodes.length === before) continue;
+        // A thread without comments is gone.
+        if (t.comments.nodes.length === 0) entry.threads.splice(entry.threads.indexOf(t), 1);
+        return ok({ deletePullRequestReviewComment: { clientMutationId: null } });
+      }
+    }
+    return noNode(commentId);
+  });
+  const resolving = (resolved: boolean) => (request: FakeRecordedRequest) => {
+    const { threadId } = variablesOf(request);
+    const found = threadOf(threadId);
+    if (!found) return noNode(threadId);
+    found.isResolved = resolved;
+    found.viewerCanResolve = !resolved;
+    found.viewerCanUnresolve = resolved;
+    const name = resolved ? "resolveReviewThread" : "unresolveReviewThread";
+    return ok({ [name]: { thread: { id: found.id, isResolved: resolved } } });
+  };
+  // Newest first: `unresolveReviewThread(` also contains `resolveReviewThread(`.
+  gh.respondAlways("resolveReviewThread(", resolving(true));
+  gh.respondAlways("unresolveReviewThread(", resolving(false));
+  const reacting = (on: boolean) => (request: FakeRecordedRequest) => {
+    const { subjectId, content } = variablesOf(request);
+    const found = reviewCommentOf(subjectId) ?? issueCommentOf(subjectId);
+    if (!found) return noNode(subjectId);
+    const others = found.reactionGroups.filter((group) => group.content !== content);
+    found.reactionGroups = on
+      ? [
+          ...others,
+          { content: String(content), viewerHasReacted: true, reactors: { totalCount: 1 } },
+        ]
+      : others;
+    return ok({ [on ? "addReaction" : "removeReaction"]: { reaction: { content } } });
+  };
+  gh.respondAlways("addReaction(", reacting(true));
+  gh.respondAlways("removeReaction(", reacting(false));
+  gh.respondAlways("updateIssueComment(", (request) => {
+    const { commentId, body } = variablesOf(request);
+    const found = issueCommentOf(commentId);
+    if (!found) return noNode(commentId);
+    found.body = String(body);
+    return ok({ updateIssueComment: { issueComment: { id: found.id } } });
+  });
+  gh.respondAlways("deleteIssueComment(", (request) => {
+    const { commentId } = variablesOf(request);
+    for (const entry of served) {
+      const index = entry.conversation.findIndex((c) => c.id === commentId);
+      if (index === -1) continue;
+      entry.conversation.splice(index, 1);
+      return ok({ deleteIssueComment: { clientMutationId: null } });
+    }
+    return noNode(commentId);
+  });
+  // Newer than the `node(id:` rule, whose text this query also holds.
+  gh.respondAlways("PullRequestBody(", (request) => {
+    const found = served.find(({ pr }) => pr.id === variablesOf(request).id);
+    return ok({ node: found ? { body: found.pr.body } : null });
+  });
+  gh.respondAlways("updatePullRequest(input", (request) => {
+    const { input } = variablesOf(request);
+    const fields = isRecord(input) ? input : {};
+    const found = served.find(({ pr }) => pr.id === fields.pullRequestId);
+    if (!found) return noNode(fields.pullRequestId);
+    if (typeof fields.body === "string") found.pr.body = fields.body;
+    return ok({ updatePullRequest: { pullRequest: { id: found.pr.id, body: found.pr.body } } });
+  });
+
   gh.respondAlways("addComment(", (request) => {
     const { subjectId, body } = variablesOf(request);
     const found = served.find(({ pr }) => pr.id === subjectId);

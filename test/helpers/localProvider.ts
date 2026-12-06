@@ -6,6 +6,7 @@
 // capability that column declares false.
 
 import { execFile } from "node:child_process";
+import { requireCapability } from "../../src/providers/capabilities.ts";
 import { devNull } from "node:os";
 import { promisify } from "node:util";
 import type {
@@ -166,6 +167,24 @@ export const createLocalProvider = ({
     const id = `sandbox-change-${seed.number}`;
     const threads: ReviewThreadPayload[] = [];
     const conversation: ConversationCommentPayload[] = [];
+    let description = seed.body;
+    const reviewComment = (commentId: string): ReviewCommentPayload => {
+      const found = threads.flatMap((t) => t.comments).find((c) => c.id === commentId);
+      if (!found) throw new Error(`no comment ${commentId}`);
+      return found;
+    };
+    const conversationComment = (commentId: string): ConversationCommentPayload => {
+      const found = conversation.find((c) => c.id === commentId);
+      if (!found) throw new Error(`no conversation comment ${commentId}`);
+      return found;
+    };
+    const resolving = (threadId: string, resolved: boolean): void => {
+      const thread = threads.find((t) => t.id === threadId);
+      if (!thread) throw new Error(`no thread ${threadId}`);
+      thread.isResolved = resolved;
+      thread.viewerCanResolve = !resolved;
+      thread.viewerCanUnresolve = resolved;
+    };
     const seeded = seed.seededThread;
     if (seeded) {
       threads.push({
@@ -211,7 +230,7 @@ export const createLocalProvider = ({
         id,
         number: seed.number,
         title: seed.title,
-        body: seed.body,
+        body: description,
         // No site to link to: a local change has no page.
         url: "",
         author: { login: seed.author },
@@ -303,6 +322,38 @@ export const createLocalProvider = ({
         const { pending: _pending, ...rest } = comment(body);
         conversation.push(rest);
         return Promise.resolve();
+      },
+      editComment: async (commentId, body) => {
+        reviewComment(commentId).body = body;
+      },
+      deleteComment: async (commentId) => {
+        const thread = threads.find((t) => t.comments.some((c) => c.id === commentId));
+        if (!thread) throw new Error(`no comment ${commentId}`);
+        thread.comments = thread.comments.filter((c) => c.id !== commentId);
+        // A thread without comments is gone.
+        if (thread.comments.length === 0) threads.splice(threads.indexOf(thread), 1);
+      },
+      resolveThread: async (threadId) => {
+        resolving(threadId, true);
+      },
+      unresolveThread: async (threadId) => {
+        resolving(threadId, false);
+      },
+      react: async (commentId, content, on) => {
+        requireCapability(capabilities, "reactions");
+        const target = conversation.find((c) => c.id === commentId) ?? reviewComment(commentId);
+        const others = target.reactions.filter((group) => group.content !== content);
+        target.reactions = on ? [...others, { content, count: 1, viewerHasReacted: true }] : others;
+      },
+      editConversationComment: async (commentId, body) => {
+        conversationComment(commentId).body = body;
+      },
+      deleteConversationComment: async (commentId) => {
+        conversation.splice(conversation.indexOf(conversationComment(commentId)), 1);
+      },
+      description: async () => description,
+      setDescription: async (body) => {
+        description = body;
       },
     };
   };

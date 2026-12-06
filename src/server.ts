@@ -8713,7 +8713,7 @@ export const startServer = async ({
       // than gh's own auth does. Editing a published comment bumps the PR's
       // `updatedAt` (a pending one doesn't), so acknowledge best-effort.
       await withOwnMutation(ref, async () => {
-        await gh!.updateReviewComment(id, text);
+        await changeOperationsOf(session, gh!, hostCapabilities()).editComment(id, text);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });
       return acknowledgeAndReadReview(entry, ref, lease!);
@@ -8744,7 +8744,7 @@ export const startServer = async ({
       }
       requireOnline();
       await withOwnMutation(ref, async () => {
-        await gh!.deleteReviewComment(id);
+        await changeOperationsOf(session, gh!, hostCapabilities()).deleteComment(id);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });
       return acknowledgeAndReadReview(entry, ref, lease!);
@@ -8789,7 +8789,9 @@ export const startServer = async ({
     "POST review/resolve": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
       requireOnline();
       await withOwnMutation(ref, async () => {
-        await gh!.resolveReviewThread(asThreadBody(body).threadId);
+        await changeOperationsOf(entry.session, gh!, hostCapabilities()).resolveThread(
+          asThreadBody(body).threadId,
+        );
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
       });
       return acknowledgeAndReadReview(entry, ref, lease!);
@@ -8798,7 +8800,9 @@ export const startServer = async ({
     "POST review/unresolve": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
       requireOnline();
       await withOwnMutation(ref, async () => {
-        await gh!.unresolveReviewThread(asThreadBody(body).threadId);
+        await changeOperationsOf(entry.session, gh!, hostCapabilities()).unresolveThread(
+          asThreadBody(body).threadId,
+        );
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
       });
       return acknowledgeAndReadReview(entry, ref, lease!);
@@ -8812,9 +8816,11 @@ export const startServer = async ({
       // it as upstream drift and logs an `activity` event: a tab dot, a feed line and
       // a TabCard row for the user's own thumbs-up.
       await withOwnMutation(ref, async () => {
-        await (remove
-          ? gh!.removeReaction(subjectId, content)
-          : gh!.addReaction(subjectId, content));
+        await changeOperationsOf(entry.session, gh!, hostCapabilities()).react(
+          subjectId,
+          content,
+          !remove,
+        );
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
       });
       return { ok: true, stamp: acknowledgeReviewWrite(entry, ref) };
@@ -8986,7 +8992,10 @@ export const startServer = async ({
       // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
       // the error surface.
       await withOwnMutation(ref, async () => {
-        await gh!.updateIssueComment(id, text);
+        await changeOperationsOf(session, gh!, hostCapabilities()).editConversationComment(
+          id,
+          text,
+        );
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });
       return acknowledgeAndReadReview(entry, ref, lease!);
@@ -9015,7 +9024,7 @@ export const startServer = async ({
       }
       requireOnline();
       await withOwnMutation(ref, async () => {
-        await gh!.deleteIssueComment(id);
+        await changeOperationsOf(session, gh!, hostCapabilities()).deleteConversationComment(id);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });
       return acknowledgeAndReadReview(entry, ref, lease!);
@@ -9081,7 +9090,7 @@ export const startServer = async ({
       const ctx = ctxOf(session);
       const generation = ctx.account.generation();
       const revision = session.ledger.revision;
-      const body = await ctx.github.getPullRequestBody(session.pr.id);
+      const body = await changeOperationsOf(session, ctx.github, hostCapabilities()).description();
       const stamp = await adoptDescription(session, ref, body, generation, revision);
       return { body, stamp };
     },
@@ -9105,13 +9114,14 @@ export const startServer = async ({
       // The generation adoptDescription compares against: the session identity's.
       const generation = ctxOf(session).account.generation();
       requireOnline();
-      const current = await gh!.getPullRequestBody(session.pr.id);
+      const change = changeOperationsOf(session, gh!, hostCapabilities());
+      const current = await change.description();
       if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
         const stamp = await adoptDescription(session, ref, current, generation);
         throw new DescriptionConflictError(current, stamp);
       }
       const stamp = await withOwnMutation(ref, async () => {
-        await gh!.updatePullRequestBody(session.pr.id, text);
+        await change.setDescription(text);
         const adoptedStamp = await adoptDescription(session, ref, text, generation);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
         return adoptedStamp;

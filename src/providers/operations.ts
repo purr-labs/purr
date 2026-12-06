@@ -13,6 +13,7 @@ import type {
   ConversationCommentPayload,
   PrLifecyclePayload,
   ProviderCapabilities,
+  ReactionContent,
   ReviewStatePayload,
   ReviewThreadPayload,
   Side,
@@ -171,4 +172,25 @@ export interface ChangeOperations {
   reply(threadId: string, body: string): Promise<void>;
   /** Adds a top-level conversation comment. */
   postConversationComment(body: string): Promise<void>;
+  /** Edits a review comment (pending or published) to `body`. */
+  editComment(commentId: string, body: string): Promise<void>;
+  /** Deletes a review comment (pending or published). */
+  deleteComment(commentId: string): Promise<void>;
+  /** Marks a thread resolved. */
+  resolveThread(threadId: string): Promise<void>;
+  /** Marks a resolved thread open again. */
+  unresolveThread(threadId: string): Promise<void>;
+  /**
+   * Adds (`on`) or removes the viewer's `content` reaction on a review or conversation
+   * comment. Refused where the column has no `reactions`.
+   */
+  react(commentId: string, content: ReactionContent, on: boolean): Promise<void>;
+  /** Edits a conversation comment to `body`. */
+  editConversationComment(commentId: string, body: string): Promise<void>;
+  /** Deletes a conversation comment. */
+  deleteConversationComment(commentId: string): Promise<void>;
+  /** The change's description, as it stands now. */
+  description(): Promise<string>;
+  /** Replaces the change's description with `body`. */
+  setDescription(body: string): Promise<void>;
 }

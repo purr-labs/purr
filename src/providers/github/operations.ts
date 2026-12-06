@@ -7,6 +7,7 @@ import type { PrGithubState, ProviderCapabilities, ReviewStatePayload } from "@p
 import { computeChecksRollup } from "../../checks.ts";
 import type { GhUser, GitHub, PullRequest } from "../../github.ts";
 import { deriveLifecycle, deriveReviewState } from "../../reviewState.ts";
+import { requireCapability } from "../capabilities.ts";
 import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
 import type {
   Change,
@@ -34,6 +35,16 @@ export type GitHubOperationsClient = Pick<
   | "createSingleComment"
   | "replyToThread"
   | "addConversationComment"
+  | "updateReviewComment"
+  | "deleteReviewComment"
+  | "resolveReviewThread"
+  | "unresolveReviewThread"
+  | "addReaction"
+  | "removeReaction"
+  | "updateIssueComment"
+  | "deleteIssueComment"
+  | "getPullRequestBody"
+  | "updatePullRequestBody"
 >;
 
 const STATES: Readonly<Record<PrGithubState, ChangeState>> = {
@@ -186,5 +197,17 @@ export const githubChangeOperations = (
     reply: (threadId, body) => gh.replyToThread(threadId, body),
     postConversationComment: async (body) =>
       gh.addConversationComment((await target()).pullRequestId, body),
+    editComment: (commentId, body) => gh.updateReviewComment(commentId, body),
+    deleteComment: (commentId) => gh.deleteReviewComment(commentId),
+    resolveThread: (threadId) => gh.resolveReviewThread(threadId),
+    unresolveThread: (threadId) => gh.unresolveReviewThread(threadId),
+    react: async (commentId, content, on) => {
+      requireCapability(capabilities, "reactions");
+      await (on ? gh.addReaction(commentId, content) : gh.removeReaction(commentId, content));
+    },
+    editConversationComment: (commentId, body) => gh.updateIssueComment(commentId, body),
+    deleteConversationComment: (commentId) => gh.deleteIssueComment(commentId),
+    description: async () => gh.getPullRequestBody((await target()).pullRequestId),
+    setDescription: async (body) => gh.updatePullRequestBody((await target()).pullRequestId, body),
   };
 };

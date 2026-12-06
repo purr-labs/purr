@@ -16,7 +16,11 @@ import type {
   ReviewThreadPayload,
   Side,
 } from "@purr/api-types";
-import { NO_CAPABILITIES, PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import {
+  NO_CAPABILITIES,
+  PROVIDER_COLUMNS,
+  UnsupportedCapabilityError,
+} from "../src/providers/capabilities.ts";
 import {
   githubChangeOperations,
   githubRestoredChange,
@@ -322,6 +326,94 @@ for (const adapter of [github, local]) {
     // Context around the change is in the diff.
     await on("RIGHT", 4);
     assert.equal((await ops.threads()).length, 1);
+  });
+
+  void test(`${adapter.name}: a review comment is edited and deleted, and an empty thread goes`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture, NO_CAPABILITIES).change(1);
+    const rootId = await ops.postComment(fixture.commits[1], {
+      path: "b.ts",
+      subjectType: "FILE",
+      body: "root",
+    });
+    const [thread] = await ops.threads();
+    await ops.reply(thread!.id, "reply");
+    await ops.editComment(rootId, "root, edited");
+    const replyId = (await ops.threads())[0]!.comments[1]!.id;
+    await ops.deleteComment(replyId);
+    assert.deepEqual(
+      (await ops.threads()).map((read) => read.comments.map((comment) => comment.body)),
+      [["root, edited"]],
+    );
+    await ops.deleteComment(rootId);
+    assert.deepEqual(await ops.threads(), []);
+  });
+
+  void test(`${adapter.name}: a thread is resolved and opened again`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture, NO_CAPABILITIES).change(1);
+    await ops.postComment(fixture.commits[1], { path: "b.ts", subjectType: "FILE", body: "x" });
+    const [thread] = await ops.threads();
+    const state = async () => {
+      const [read] = await ops.threads();
+      return [read!.isResolved, read!.viewerCanResolve, read!.viewerCanUnresolve];
+    };
+    await ops.resolveThread(thread!.id);
+    assert.deepEqual(await state(), [true, false, true]);
+    await ops.unresolveThread(thread!.id);
+    assert.deepEqual(await state(), [false, true, false]);
+  });
+
+  void test(`${adapter.name}: reactions come and go where the column has them, and are refused where not`, async (t) => {
+    const fixture = repo(t);
+    const world = adapter.world(t, fixture, { ...NO_CAPABILITIES, reactions: true });
+    const ops = world.change(1);
+    const reviewId = await ops.postComment(fixture.commits[1], {
+      path: "b.ts",
+      subjectType: "FILE",
+      body: "x",
+    });
+    await ops.postConversationComment("y");
+    const [conversationComment] = await ops.conversation();
+    const reactions = async () => [
+      (await ops.threads())[0]!.comments[0]!.reactions,
+      (await ops.conversation())[0]!.reactions,
+    ];
+    await ops.react(reviewId, "HEART", true);
+    await ops.react(conversationComment!.id, "ROCKET", true);
+    assert.deepEqual(await reactions(), [
+      [{ content: "HEART", count: 1, viewerHasReacted: true }],
+      [{ content: "ROCKET", count: 1, viewerHasReacted: true }],
+    ]);
+    await ops.react(reviewId, "HEART", false);
+    await ops.react(conversationComment!.id, "ROCKET", false);
+    assert.deepEqual(await reactions(), [[], []]);
+
+    const without = adapter.world(t, repo(t), NO_CAPABILITIES).change(1);
+    await assert.rejects(without.react(reviewId, "HEART", true), UnsupportedCapabilityError);
+  });
+
+  void test(`${adapter.name}: a conversation comment is edited and deleted`, async (t) => {
+    const ops = adapter.world(t, repo(t), NO_CAPABILITIES).change(1);
+    await ops.postConversationComment("first");
+    await ops.postConversationComment("second");
+    const [first, second] = await ops.conversation();
+    await ops.editConversationComment(first!.id, "first, edited");
+    await ops.deleteConversationComment(second!.id);
+    assert.deepEqual(
+      (await ops.conversation()).map((comment) => comment.body),
+      ["first, edited"],
+    );
+  });
+
+  void test(`${adapter.name}: the description is read and replaced, on its own change only`, async (t) => {
+    const world = adapter.world(t, repo(t), NO_CAPABILITIES);
+    const [one, two] = [world.change(1), world.change(2)];
+    assert.equal(await one.description(), "Two commits.");
+    await one.setDescription("Rewritten.");
+    assert.equal(await one.description(), "Rewritten.");
+    assert.equal((await one.open()).body, "Rewritten.");
+    assert.equal(await two.description(), "Two commits.");
   });
 
   void test(`${adapter.name}: a whole-file comment reads back as a file thread`, async (t) => {
