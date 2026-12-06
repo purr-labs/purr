@@ -277,6 +277,31 @@ void test("a registry package whose name mentions github.com stays a registry en
   }
 });
 
+// A valid semver is a registry version, whatever it spells: `1.2.3-git+build`
+// holds `git+`, and `1.2.3-beta.tgz` ends like a tarball.
+void test("a registry version that reads like a source stays a registry entry", () => {
+  for (const version of ["1.2.3-git+build", "1.2.3-beta.tgz", "1.2.3-x.tar.gz"]) {
+    const pnpm = fixture("github-pnpm/pnpm-lock.yaml").replace(
+      "  ms@2.1.3:\n",
+      `  foo@${version}:\n    resolution: {integrity: sha512-x}\n\n  ms@2.1.3:\n`,
+    );
+    const bun = fixture("github-bun/bun.lock").replace(
+      '    "ms": [',
+      `    "foo": ["foo@${version}", "", {}, "sha512-x"],\n\n    "ms": [`,
+    );
+    for (const [label, entries] of [
+      ["pnpm", pnpmLockReader.entries(pnpm)],
+      ["bun", bunLockReader.entries(bun)],
+    ] as const) {
+      assert.equal(
+        entries?.find((e) => e.name === "foo")?.source,
+        "registry",
+        `${label} ${version}`,
+      );
+    }
+  }
+});
+
 // A pnpm v6 key's peer suffix names OTHER packages: `foo@1.0.0(bar@file:…)` is
 // still foo from the registry, whatever bar resolves to.
 void test("a pnpm v6 peer suffix does not change the entry's own source", () => {

@@ -74,6 +74,14 @@ describe("markdown", () => {
     expect(host.querySelector("p")?.textContent).toBe("after");
   });
 
+  it.each([
+    ["<!-->", "one"],
+    ["<!--->", "two"],
+    ["<!-- a --!>", "three"],
+  ])("shows the text after a comment closed by %s, through the sanitizer", (opener, word) => {
+    expect(parse(`${opener} ${word} <!-- x -->\n\nafter`).textContent).toContain(word);
+  });
+
   it("renders inline code and headings", () => {
     expect(markdown("# Title\nuse `foo()`").html).toBe(
       "<h1>Title</h1><p>use <code>foo()</code></p>",

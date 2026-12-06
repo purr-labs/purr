@@ -524,10 +524,14 @@ export const pnpmLockReader: LockfileReader = {
         // of the change summary, which lists registry entries only.
         const paren = rawKey.indexOf("(");
         const ownKey = paren === -1 ? rawKey : rawKey.slice(0, paren);
-        const resolution = splitPackageNameAndVersion(ownKey).rawVersion || ownKey;
+        const ownVersion = splitPackageNameAndVersion(ownKey).rawVersion;
+        const resolution = ownVersion || ownKey;
 
+        // A valid semver is a registry version, however it reads: `1.2.3-git+build`.
         let source: LockEntry["source"] = "registry";
-        if (resolution.startsWith("file:") || resolution.includes("tarball:")) {
+        if (semver.valid(ownVersion)) {
+          source = "registry";
+        } else if (resolution.startsWith("file:") || resolution.includes("tarball:")) {
           source = "file";
         } else if (resolution.startsWith("link:")) {
           source = "link";
@@ -927,6 +931,9 @@ export const bunLockReader: LockfileReader = {
 
       if (firstElem.includes("@workspace:") || target.startsWith("workspace:")) {
         source = "workspace";
+      } else if (semver.valid(target)) {
+        // A registry version, however it reads: `1.2.3-beta.tgz` is no tarball.
+        source = "registry";
       } else if (
         target.startsWith("file:") ||
         target.startsWith("portal:") ||

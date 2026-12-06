@@ -198,24 +198,54 @@ const EMAIL_AUTOLINK = String.raw`(?<emailPrefix>^|[^\w.+-])(?<email>[A-Za-z0-9.
 /** GFM: an email autolink may not end in `-` or `_`. */
 const hasValidGfmEmailTail = (email: string): boolean => !/[-_]$/.test(email);
 
-/** A raw HTML token that is exactly one well-formed comment, whitespace aside. */
-const ONLY_A_COMMENT = /^\s*<!--(?:(?!-->)[\s\S])*-->\s*$/;
+/**
+ * Raw HTML with its comments cut out, each closed where HTML's tokenizer closes
+ * it: `<!-->` and `<!--->` at once, any other at the first `-->` or `--!>`.
+ * `closed` is false when the last comment never closes; `text` then ends where
+ * it opens, since the browser comments out the rest. One forward pass: the
+ * next `-->` and `--!>` are each found once and reused until passed, where a
+ * lazy `<!--[\s\S]*?-->` would rescan the rest from every unclosed opener.
+ */
+const cutHtmlComments = (html: string): { text: string; closed: boolean } => {
+  let text = "";
+  let pos = 0;
+  let close = html.indexOf("-->");
+  let bang = html.indexOf("--!>");
+  for (let open = html.indexOf("<!--"); open !== -1; open = html.indexOf("<!--", pos)) {
+    text += html.slice(pos, open);
+    const body = open + 4;
+    if (html.startsWith(">", body)) {
+      pos = body + 1;
+      continue;
+    }
+    if (html.startsWith("->", body)) {
+      pos = body + 2;
+      continue;
+    }
+    if (close !== -1 && close < body) close = html.indexOf("-->", body);
+    if (bang !== -1 && bang < body) bang = html.indexOf("--!>", body);
+    if (close === -1 && bang === -1) return { text, closed: false };
+    pos = close !== -1 && (bang === -1 || close < bang) ? close + 3 : bang + 4;
+  }
+  return { text: text + html.slice(pos), closed: true };
+};
 
 /**
  * Settles one raw HTML token (`html_block` or `html_inline`). A script outside
  * comments demotes it to escaped text, minus the comments (what GitHub shows).
- * A token that is only a comment is dropped. Anything else stays byte for byte:
- * cutting a comment out of the middle splices its neighbours, so `<!-<!---->-`
- * would become a `<!--` the author never wrote, commenting out the rest of the
- * body. The browser's parser and `sanitizeHtml` drop the comments left in.
+ * A token that is nothing but closed comments is dropped. Anything else stays
+ * byte for byte: cutting a comment out of the middle splices its neighbours, so
+ * `<!-<!---->-` would become a `<!--` the author never wrote, commenting out
+ * the rest of the body. The browser's parser and `sanitizeHtml` drop the
+ * comments left in.
  */
 const settleRawHtml = (token: Token): void => {
-  const withoutComments = token.content.replace(/<!--[\s\S]*?-->/g, "");
-  if (/<\/?script\b/i.test(withoutComments)) {
-    token.content = withoutComments;
+  const { text, closed } = cutHtmlComments(token.content);
+  if (/<\/?script\b/i.test(text)) {
+    token.content = text;
     token.type = "text";
-  } else if (ONLY_A_COMMENT.test(token.content)) {
-    token.content = withoutComments;
+  } else if (closed && text.trim() === "") {
+    token.content = text;
   }
 };
 
