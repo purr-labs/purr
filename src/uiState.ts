@@ -37,7 +37,13 @@ import { join } from "node:path";
 
 import { refFromLocator } from "./providers/github/prKeys.ts";
 import { stateDir } from "./state.ts";
-import { fsImportEvidence, translateUiState, type UiStateShape } from "./uiStateImport.ts";
+import {
+  fsImportEvidence,
+  ImportInputUnreadable,
+  importInput,
+  translateUiState,
+  type UiStateShape,
+} from "./uiStateImport.ts";
 
 /** One bucket of UI state: opaque JSON values keyed by the client's schema names. */
 export type UiBucket = Record<string, unknown>;
@@ -280,13 +286,13 @@ type V1Read =
 
 const readV1 = (): V1Read => {
   for (const path of [v1UiStateFile(), legacyUiStateFile()]) {
-    let text: string;
+    let text: string | undefined;
     try {
-      text = readFileSync(path, "utf8");
+      text = importInput.text(path);
     } catch (error) {
-      if (isErrnoException(error) && error.code === "ENOENT") continue;
       return { status: "failed", path, error };
     }
+    if (text === undefined) continue;
     try {
       return { status: "read", value: JSON.parse(text) };
     } catch (error) {
@@ -330,7 +336,14 @@ const importV1 = (instance: string, now: number): StoredUiState | "unread" | und
     console.warn(`purr: ${v1.path} is not valid JSON (${reason}); UI state starts empty`);
   }
   const value = v1.status === "read" ? v1.value : {};
-  const imported = translateUiState(asStoredV1(value, instance), fsImportEvidence(), now);
+  let imported: UiStateShape;
+  try {
+    imported = translateUiState(asStoredV1(value, instance), fsImportEvidence(), now);
+  } catch (error) {
+    if (!(error instanceof ImportInputUnreadable)) throw error;
+    console.warn(`purr: ${error.message}; UI state is imported once it does`);
+    return "unread";
+  }
   const dir = uiDir();
   const temp = join(dir, `.ui-state.import.${process.pid}.${randomUUID()}.tmp`);
   try {

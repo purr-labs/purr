@@ -11,8 +11,10 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -157,6 +159,74 @@ void test("F1: two instances on two hosts, each attributed by the files on disk"
   assert.deepEqual(uiState.load(cli), expected);
   assert.deepEqual(readJson(v2Path(dir)), expected, "the import is what was published");
   assert.equal(readFileSync(v1Path(dir), "utf8"), v1Before, "v1 is never rewritten");
+});
+
+void test("F1 with any input the import reads unreadable: nothing is published until it reads", (t) => {
+  const cli = "@@INSTALL_ROOT@@/work";
+  const gheRoot = (dir: string): string => join(dir, GHE);
+  const stateOf = (dir: string): string => join(dir, "octo__smoke__1.json");
+  // Each source of evidence, made unreadable and then given back.
+  const cases: { name: string; break: (dir: string) => void; mend: (dir: string) => void }[] = [
+    {
+      name: "the state directory's listing",
+      break: (dir) => chmodSync(dir, 0o300),
+      mend: (dir) => chmodSync(dir, 0o700),
+    },
+    {
+      name: "another host's state directory",
+      break: (dir) => chmodSync(gheRoot(dir), 0o000),
+      mend: (dir) => chmodSync(gheRoot(dir), 0o700),
+    },
+    {
+      name: "another host's settings",
+      break: (dir) => chmodSync(join(gheRoot(dir), "settings.json"), 0o000),
+      mend: (dir) => chmodSync(join(gheRoot(dir), "settings.json"), 0o600),
+    },
+    {
+      name: "a PR's state file",
+      break: (dir) => {
+        renameSync(stateOf(dir), `${stateOf(dir)}.away`);
+        symlinkSync(stateOf(dir), stateOf(dir)); // stat fails (ELOOP) though the name is listed
+      },
+      mend: (dir) => {
+        rmSync(stateOf(dir));
+        renameSync(`${stateOf(dir)}.away`, stateOf(dir));
+      },
+    },
+  ];
+  for (const { name, break: breakInput, mend } of cases) {
+    const dir = tmpDir(t, "purr-ui-import-");
+    const previous = process.env.PURR_STATE_DIR;
+    process.env.PURR_STATE_DIR = dir;
+    try {
+      cpSync(F1_STATE, dir, { recursive: true });
+      breakInput(dir);
+      try {
+        const state = uiState.load(cli);
+        assert.deepEqual(state.sessions, {}, name);
+        assert.throws(() => uiState.save(state), `${name}: writes are refused`);
+      } finally {
+        mend(dir);
+      }
+      assert.equal(existsSync(v2Path(dir)), false, `${name}: no v2 is published`);
+      assert.deepEqual(
+        uiState.load(cli).sessions[cli]?.tabs,
+        [
+          {
+            locator: ghe("faux-org/widgets#7"),
+            repoPath: "faux-org/widgets",
+            repoName: "widgets",
+            repoOwner: "faux-org",
+            number: 7,
+          },
+        ],
+        `${name}: once it reads, the Enterprise tab is on its host`,
+      );
+    } finally {
+      if (previous === undefined) delete process.env.PURR_STATE_DIR;
+      else process.env.PURR_STATE_DIR = previous;
+    }
+  }
 });
 
 void test("a PR whose files are on two hosts, or on none, stays in v1 only", (t) => {

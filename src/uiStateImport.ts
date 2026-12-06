@@ -10,8 +10,12 @@
 // `translateUiState` is pure over the parsed v1 state, an evidence reader and a clock;
 // `fsImportEvidence` is the reader over the state directory. src/uiState.ts reads v1,
 // publishes the result once and owns everything after.
+//
+// Every file and directory the import reads goes through one reader (`importInput`): a
+// missing one is evidence of absence, and any other failure (EACCES, EIO, …) is no evidence at
+// all, so it throws `ImportInputUnreadable` and the import is not published until it reads.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 
 import { isValidHost, normalizeHost } from "./account/hostProfile.ts";
@@ -332,30 +336,79 @@ const translateSession = (session: Bucket, context: SessionContext): Bucket => {
   return out;
 };
 
-/** The settings file's stored identity ids; empty when it is missing or unreadable. */
+/** An input of the import that exists but did not read: the import waits until it does. */
+export class ImportInputUnreadable extends Error {
+  readonly path: string;
+
+  constructor(path: string, cause: unknown) {
+    super(`${path} did not read (${cause instanceof Error ? cause.message : String(cause)})`, {
+      cause,
+    });
+    this.path = path;
+  }
+}
+
+const isMissing = (error: unknown): boolean =>
+  error instanceof Error &&
+  "code" in error &&
+  (error.code === "ENOENT" || error.code === "ENOTDIR");
+
+/**
+ * The one reader of the import's inputs. Each returns undefined for a path that is not there,
+ * and throws `ImportInputUnreadable` for one that is there but does not read.
+ */
+export const importInput = {
+  text: (path: string): string | undefined => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (error) {
+      if (isMissing(error)) return undefined;
+      throw new ImportInputUnreadable(path, error);
+    }
+  },
+  entries: (dir: string): Dirent[] | undefined => {
+    try {
+      return readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      if (isMissing(error)) return undefined;
+      throw new ImportInputUnreadable(dir, error);
+    }
+  },
+  exists: (path: string): boolean => {
+    try {
+      return statSync(path, { throwIfNoEntry: false }) !== undefined;
+    } catch (error) {
+      if (isMissing(error)) return false;
+      throw new ImportInputUnreadable(path, error);
+    }
+  },
+};
+
+/**
+ * The settings file's stored identity ids; empty when it is missing. A file that reads but is
+ * not settings JSON stores no identity the import can match.
+ */
 const readUserIds = (path: string): Set<string> => {
   const ids = new Set<string>();
+  const text = importInput.text(path);
+  if (text === undefined) return ids;
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (!isRecord(parsed) || !Array.isArray(parsed.identities)) return ids;
-    for (const identity of parsed.identities) {
-      if (isRecord(identity) && typeof identity.userId === "string") ids.add(identity.userId);
-    }
+    parsed = JSON.parse(text);
   } catch {
-    // No settings, or unreadable: this host stores no identity the import can match.
+    return ids;
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.identities)) return ids;
+  for (const identity of parsed.identities) {
+    if (isRecord(identity) && typeof identity.userId === "string") ids.add(identity.userId);
   }
   return ids;
 };
 
 /** Whether `dir` is another host's state root: a settings file or a PR state file in it. */
-const holdsHostState = (dir: string): boolean => {
-  if (existsSync(join(dir, "settings.json"))) return true;
-  try {
-    return readdirSync(dir).some(isStateFileName);
-  } catch {
-    return false;
-  }
-};
+const holdsHostState = (dir: string): boolean =>
+  importInput.exists(join(dir, "settings.json")) ||
+  (importInput.entries(dir) ?? []).some((entry) => isStateFileName(entry.name));
 
 /**
  * The evidence on disk: another host is a subdirectory of the state directory named as a
@@ -369,22 +422,20 @@ export const fsImportEvidence = (): ImportEvidence => {
     otherHosts: () => {
       if (others !== undefined) return others;
       const root = stateDir();
-      others = [];
-      try {
-        for (const entry of readdirSync(root, { withFileTypes: true })) {
-          if (!entry.isDirectory()) continue;
-          const name = entry.name;
-          if (!isValidHost(name) || normalizeHost(name) !== name || name === DEFAULT_HOST) {
-            continue;
-          }
-          if (holdsHostState(join(root, name))) others.push(name);
+      const found: string[] = [];
+      // No state directory: a fresh install, one host.
+      for (const entry of importInput.entries(root) ?? []) {
+        if (!entry.isDirectory()) continue;
+        const name = entry.name;
+        if (!isValidHost(name) || normalizeHost(name) !== name || name === DEFAULT_HOST) {
+          continue;
         }
-      } catch {
-        // No state directory: a fresh install, one host.
+        if (holdsHostState(join(root, name))) found.push(name);
       }
+      others = found;
       return others;
     },
-    hasStateFile: (host, slug, number) => existsSync(stateFile(host, slug, number)),
+    hasStateFile: (host, slug, number) => importInput.exists(stateFile(host, slug, number)),
     storedUserIds: (host) => {
       let ids = userIds.get(host);
       if (ids === undefined) {
