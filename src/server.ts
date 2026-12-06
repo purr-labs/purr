@@ -89,7 +89,8 @@ import {
 import type { OperationRegistry } from "./operations.ts";
 import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
-import { deriveLifecycle, deriveReviewState } from "./reviewState.ts";
+import { deriveLifecycle } from "./reviewState.ts";
+import { githubReviewState } from "./providers/github/operations.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
 import { resolveSince, parseSinceScope } from "./range.ts";
 import {
@@ -3270,13 +3271,19 @@ export const statusBaseline = (session: Session): PrStatus => ({
  * say, fall back", and a `null` GitHub sent for a PR it hasn't computed
  * mergeability for yet means exactly that.
  */
-export const pollObservationFrom = (status: PullRequestStatus): PrStatus => {
-  const reviewState = deriveReviewState({
-    reviewRequests: status.reviewRequests,
-    latestReviews: status.latestReviews,
-    headOid: status.headRefOid,
-    reviewDecision: status.reviewDecision,
-  });
+export const pollObservationFrom = (
+  status: PullRequestStatus,
+  capabilities: ProviderCapabilities,
+): PrStatus => {
+  const reviewState = githubReviewState(
+    {
+      reviewRequests: status.reviewRequests,
+      latestReviews: status.latestReviews,
+      headOid: status.headRefOid,
+      reviewDecision: status.reviewDecision,
+    },
+    capabilities,
+  );
   return {
     headOid: status.headRefOid,
     updatedAt: status.updatedAt,
@@ -6301,7 +6308,7 @@ export const startServer = async ({
         session ? { expectedPrId: session.pr.id } : undefined,
       );
       noteServedRead(ctx, generation, ref, session);
-      return pollObservationFrom(status);
+      return pollObservationFrom(status, hostCapabilities());
     },
     onPoll: async (ref, prev, next, stillCurrent) => {
       if (!stillCurrent()) return;
@@ -6569,7 +6576,7 @@ export const startServer = async ({
     options?: { applyIf?: () => boolean },
   ): Promise<void> => {
     if (options?.applyIf && !options.applyIf()) return;
-    const fullValue = pollObservationFrom(status);
+    const fullValue = pollObservationFrom(status, hostCapabilities());
     await poller.acknowledgeOwnUpdate(handle, fullValue, options);
   };
 

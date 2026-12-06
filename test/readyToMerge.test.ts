@@ -626,7 +626,7 @@ void test("wire mappers (pullRequestIdentitiesDetailed, pullRequestStatusFor, an
   const rawStatus = await gh.github.pullRequestStatusFor("octo/purr", 20, {
     capabilities: PROVIDER_COLUMNS.github,
   });
-  const mappedObs = pollObservationFrom(rawStatus);
+  const mappedObs = pollObservationFrom(rawStatus, PROVIDER_COLUMNS.github);
   assert.equal(
     areLowerStackLayersReady({
       stack: mappedObs.stack,

@@ -387,7 +387,7 @@ void test("status parser stack survives the server poll mapper", async (t) => {
   const expected = { number: 42, size: 2, position: 1, baseRefName: "main" };
   assert.deepEqual(status.stack, expected);
   assert.deepEqual(
-    pollObservationFrom(status).stack,
+    pollObservationFrom(status, PROVIDER_COLUMNS.github).stack,
     expected,
     "real poll mapping must preserve the parsed field",
   );

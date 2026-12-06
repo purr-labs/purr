@@ -6,7 +6,11 @@
 import type { PrGithubState, ProviderCapabilities, ReviewStatePayload } from "@purr/api-types";
 import { computeChecksRollup } from "../../checks.ts";
 import type { GhUser, GitHub, PullRequest } from "../../github.ts";
-import { deriveLifecycle, deriveReviewState } from "../../reviewState.ts";
+import {
+  deriveLifecycle,
+  deriveReviewState,
+  type DeriveReviewStateInput,
+} from "../../reviewState.ts";
 import { requireCapability } from "../capabilities.ts";
 import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
 import type {
@@ -73,6 +77,22 @@ const changeReviewOf = ({ githubDecision, ...review }: ReviewStatePayload): Chan
   hostDecision: githubDecision === null ? null : HOST_DECISIONS[githubDecision],
 });
 
+/**
+ * GitHub's review state under `capabilities`: the one place it is derived, for an opened,
+ * restored, polled or re-read pull request alike. A pending review is the viewer's unpublished
+ * batch, so it is no reviewer's state where the column has no batched reviews.
+ */
+export const githubReviewState = (
+  input: DeriveReviewStateInput,
+  capabilities: ProviderCapabilities,
+): ReviewStatePayload =>
+  deriveReviewState({
+    ...input,
+    latestReviews: input.latestReviews.filter(
+      (review) => capabilities.batchedReview || review.state !== "PENDING",
+    ),
+  });
+
 /** A pull request as the review workflow reads it. */
 export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): Change => ({
   id: pr.id,
@@ -98,16 +118,15 @@ export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): C
   // boundary normalizes a live one.
   checks: computeChecksRollup(pr.statusCheckRollup ?? []),
   review: changeReviewOf(
-    deriveReviewState({
-      reviewRequests: pr.reviewRequests ?? [],
-      // A pending review is the viewer's unpublished batch: no reviewer state where the provider
-      // has no pending reviews.
-      latestReviews: (pr.latestReviews ?? []).filter(
-        (review) => capabilities.batchedReview || review.state !== "PENDING",
-      ),
-      headOid: pr.headRefOid,
-      reviewDecision: pr.reviewDecision,
-    }),
+    githubReviewState(
+      {
+        reviewRequests: pr.reviewRequests ?? [],
+        latestReviews: pr.latestReviews ?? [],
+        headOid: pr.headRefOid,
+        reviewDecision: pr.reviewDecision,
+      },
+      capabilities,
+    ),
   ),
   lifecycle: deriveLifecycle({
     state: pr.state,

@@ -1,3 +1,4 @@
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 // The merge routes (GET/POST .../merge, POST .../merge/delete-branch) — a real
 // server against a recording fake `gh`, same scratch-origin shape as
 // reviewersAssigneesRoute.test.ts.
@@ -324,14 +325,20 @@ void test("pollObservationFrom carries mergeability, and omits it when gh answer
     mergeCommit: null,
     closedAt: null,
   };
-  const present = pollObservationFrom({
-    ...base,
-    mergeStateStatus: "UNSTABLE",
-    mergeable: "MERGEABLE",
-  });
+  const present = pollObservationFrom(
+    {
+      ...base,
+      mergeStateStatus: "UNSTABLE",
+      mergeable: "MERGEABLE",
+    },
+    PROVIDER_COLUMNS.github,
+  );
   assert.equal(present.mergeStateStatus, "UNSTABLE");
   assert.equal(present.mergeable, "MERGEABLE");
-  const absent = pollObservationFrom({ ...base, mergeStateStatus: null, mergeable: null });
+  const absent = pollObservationFrom(
+    { ...base, mergeStateStatus: null, mergeable: null },
+    PROVIDER_COLUMNS.github,
+  );
   assert.ok(!("mergeStateStatus" in absent), "a null must be absent, not null");
   assert.ok(!("mergeable" in absent));
 });

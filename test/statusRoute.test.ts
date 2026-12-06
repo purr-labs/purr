@@ -1,3 +1,4 @@
+import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 // The `GET /api/pr/.../status` route: wiring a session's PR fields into the
 // poller's baseline, the same way `server.ts`'s request dispatch does for
 // every PR-scoped route (`statusBaseline` + `poller.track`), and the refresh
@@ -159,7 +160,7 @@ void test("statusBaseline + pollObservationFrom wire a real retarget through the
 
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   const poller = createPoller({
-    fetchStatus: async () => pollObservationFrom(status),
+    fetchStatus: async () => pollObservationFrom(status, PROVIDER_COLUMNS.github),
     intervalMs: 1000,
   });
   t.after(() => poller.stop());
@@ -211,11 +212,14 @@ void test("an empty baseRefName is omitted, never diffed into a phantom retarget
     mergeable: null,
   };
   // And the poll side omits it just the same when GitHub answers nothing.
-  assert.equal("baseRefName" in pollObservationFrom({ ...status, baseRefName: "" }), false);
+  assert.equal(
+    "baseRefName" in pollObservationFrom({ ...status, baseRefName: "" }, PROVIDER_COLUMNS.github),
+    false,
+  );
 
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   const poller = createPoller({
-    fetchStatus: async () => pollObservationFrom(status),
+    fetchStatus: async () => pollObservationFrom(status, PROVIDER_COLUMNS.github),
     intervalMs: 1000,
   });
   t.after(() => poller.stop());

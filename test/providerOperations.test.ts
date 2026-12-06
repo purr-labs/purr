@@ -46,7 +46,7 @@ import {
 import { tmpDir } from "./helpers/tmp.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { openSessionFor } from "../src/review.ts";
-import { prInfo } from "../src/server.ts";
+import { pollObservationFrom, prInfo } from "../src/server.ts";
 
 /**
  * A repository with `main` and a two-commit `feature` branch off it: the first commit changes
@@ -737,4 +737,47 @@ void test("a session builds from a local change, with no GitHub answer and no Gi
   );
   assert.equal(prInfo(session).review.githubDecision, null);
   assert.deepEqual(gh.requests(), []);
+});
+
+void test("a polled status leaves out a pending reviewer by the same rule as an opened change", () => {
+  const review = (state: string, login: string) => ({
+    author: { login },
+    state,
+    commit: { oid: "a".repeat(40) },
+    submittedAt: null,
+  });
+  const status = {
+    headRefOid: "a".repeat(40),
+    updatedAt: "2026-01-01T00:00:00Z",
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [review("PENDING", "viewer"), review("APPROVED", "bob")],
+    state: "OPEN" as const,
+    isDraft: false,
+    assignees: [],
+    reviewDecision: null,
+    baseRefName: "main",
+    mergedAt: null,
+    mergedBy: null,
+    mergeCommit: null,
+    closedAt: null,
+    mergeStateStatus: null,
+    mergeable: null,
+  };
+  const logins = (capabilities: ProviderCapabilities) =>
+    pollObservationFrom(status, capabilities).review?.reviewers.map((reviewer) => reviewer.login);
+  assert.deepEqual(logins(NO_CAPABILITIES), ["bob"]);
+  assert.deepEqual(logins({ ...NO_CAPABILITIES, batchedReview: true })?.toSorted(), [
+    "bob",
+    "viewer",
+  ]);
+});
+
+void test("review state is derived in one place: GitHub's adapter, under a column", () => {
+  const root = join(import.meta.dirname, "..", "src");
+  const derivers = readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((path) => path.endsWith(".ts") && path !== "reviewState.ts")
+    .filter((path) => /\bderiveReviewState\(/.test(readFileSync(join(root, path), "utf8")))
+    .map((path) => path.split(sep).join("/"));
+  assert.deepEqual(derivers, ["providers/github/operations.ts"]);
 });
