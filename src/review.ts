@@ -530,9 +530,10 @@ const buildSession = async (
   // A PR another process owns is only read here: that process records it.
   if (!ledger.readOnly && (state.repoPath !== dir || state.title !== pr.title)) {
     if (state.lastInteractionAt === undefined) {
+      // The ledger's own file: where the PR was asked for, wherever it has moved since.
       state.lastInteractionAt = store.currentInteractionStamp(
-        repo,
-        pr.number,
+        ledger.repo,
+        ledger.number,
         session.account?.host().host,
       );
     }
@@ -682,16 +683,17 @@ export const openSessionFor = async ({
   };
   const gh = effectiveDeps.github;
   if (!gh) throw new Error("openSessionFor requires github in deps or options");
-  // A PR read here is narrowed as it is parsed; a given one is the serving session's own.
-  const pr =
-    explicitPr ??
-    (await gh.pullRequestFor(repo, number, {
-      ...(expectedPrId ? { expectedPrId } : {}),
-      capabilities,
-    }));
+  // A PR read here is narrowed as it is parsed, and found wherever its repository moved; a
+  // given one is the serving session's own, at the serving session's location.
+  const located = explicitPr
+    ? { repo: previous?.repo ?? repo, pr: explicitPr }
+    : await gh.pullRequestLocated(repo, number, {
+        ...(expectedPrId ? { expectedPrId } : {}),
+        capabilities,
+      });
   return buildSession(
-    repo,
-    pr,
+    located.repo,
+    located.pr,
     dir,
     managed,
     ledger,

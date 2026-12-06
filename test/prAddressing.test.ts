@@ -16,6 +16,9 @@ import {
 import { GitHubApiError } from "../src/githubErrors.ts";
 import { addEntry, replayAllOutboxes, type OutboxCommentInput } from "../src/outbox.ts";
 import { openSessionFor } from "../src/review.ts";
+import { reviewPayload } from "../src/server.ts";
+import { serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
+import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { openFixture, mergeBody, boxJson } from "./helpers/mergeRouteFixture.ts";
 import { initRepo, commitFile } from "./helpers/prServer.ts";
@@ -713,4 +716,60 @@ void test("removeReviewRequest resolves moved repo and targets new location via 
   assert.equal(restReqs[0]!.path, "/repos/o/new/pulls/7/requested_reviewers");
   assert.deepEqual(restReqs[0]!.body, { reviewers: ["alice"] });
   assert.ok(!restReqs.some((r) => r.path.includes("o/old")), "o/old was never hit");
+});
+
+void test("a session rebuilt after its repository moved serves the new location: its review reads go there", async (t) => {
+  const repoDir = initRepo(t, "purr-moved-rebuild-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "feature");
+  gitExec(repoDir, "push", "-qf", "origin", `${baseOid}:refs/heads/main`);
+  gitExec(repoDir, "push", "-qf", "origin", `${headOid}:refs/pull/7/head`);
+
+  const gh = fakeGitHub(t);
+  serveGitHubChanges(gh, "viewer", [
+    {
+      owner: "o",
+      name: "new",
+      number: 7,
+      id: "PR_moved",
+      title: "moved",
+      body: "",
+      author: "author1",
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      commits: [headOid],
+      mergeBase: baseOid,
+      isDraft: false,
+      movedFrom: { owner: "o", name: "old" },
+      seededThread: { path: "file.txt", line: 2, body: "on the new repo", pendingReply: "draft" },
+    },
+  ]);
+  gh.github.listTimeline = async () => [];
+  const capabilities = { ...PROVIDER_COLUMNS.github, batchedReview: false };
+
+  // A rebuild asks where the session was opened and names the PR's node id.
+  const session = await openSessionFor({
+    capabilities,
+    repo: "o/old",
+    number: 7,
+    dir: repoDir,
+    // A ledger of its own: no lock shared with any other test or process.
+    ledger: testLedger(emptyReviewState()),
+    github: gh.github,
+    connectivity: gh.connectivity,
+    expectedPrId: "PR_moved",
+  });
+  assert.equal(session.repo, "o/new");
+
+  const payload = await reviewPayload(session, false, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+    signedIn: { has: () => true },
+    capabilities,
+  });
+  assert.deepEqual(
+    payload.threads.map((thread) => thread.comments.map((comment) => comment.body)),
+    [["on the new repo"]],
+  );
 });

@@ -3273,13 +3273,13 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
     }),
   );
 
-  // Hook pullRequestFor (which runs during openFn in the build path) to switch account to bob
-  const origPullRequestFor = gh.github.pullRequestFor.bind(gh.github);
-  gh.github.pullRequestFor = async (repo, number, opts) => {
+  // Hook pullRequestLocated (which runs during openFn in the build path) to switch account to bob
+  const origPullRequestLocated = gh.github.pullRequestLocated.bind(gh.github);
+  gh.github.pullRequestLocated = async (repo, number, opts) => {
     await gh.account.replaceUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
-    return origPullRequestFor(repo, number, opts);
+    return origPullRequestLocated(repo, number, opts);
   };
 
   const { server, answerOpen, pr, ref } = await startPrServer(t, {
