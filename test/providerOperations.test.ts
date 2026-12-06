@@ -100,8 +100,10 @@ interface World {
 
 interface Adapter {
   name: string;
-  /** `column` is the provider's own when not given. */
-  world: (t: TestContext, fixture: Repo, column?: ProviderCapabilities) => World;
+  /** The provider's own column. */
+  ownColumn: ProviderCapabilities;
+  /** The provider under `column`: every test names the column it needs. */
+  world: (t: TestContext, fixture: Repo, column: ProviderCapabilities) => World;
 }
 
 const githubPr = (fixture: Repo, number: 1 | 2): FakeGitHubChange => ({
@@ -135,7 +137,8 @@ const githubPr = (fixture: Repo, number: 1 | 2): FakeGitHubChange => ({
 
 const github: Adapter = {
   name: "github",
-  world: (t, fixture, column = PROVIDER_COLUMNS.github) => {
+  ownColumn: PROVIDER_COLUMNS.github,
+  world: (t, fixture, column) => {
     const gh = fakeGitHub(t, { login: VIEWER });
     serveGitHubChanges(gh, VIEWER, [githubPr(fixture, 1), githubPr(fixture, 2)]);
     return {
@@ -147,12 +150,13 @@ const github: Adapter = {
 
 const local: Adapter = {
   name: "local",
+  ownColumn: LOCAL_TEST_COLUMN,
   world: (_t, fixture, column) => {
     const provider = createLocalProvider({
       git: localGit(fixture.dir),
       viewer: VIEWER,
       now: () => "2026-12-01T00:00:00Z",
-      ...(column === undefined ? {} : { capabilities: column }),
+      capabilities: column,
     });
     const changes = new Map(
       ([1, 2] as const).map((number) => [
@@ -164,6 +168,20 @@ const local: Adapter = {
           author: "hubot",
           baseBranch: "main",
           headBranch: "feature",
+          // Change 2 holds the same slice data as GitHub's change 2.
+          ...(number === 2
+            ? {
+                draft: true,
+                viewerPendingReview: true,
+                seededThread: {
+                  at: fixture.commits[1],
+                  path: "a.ts",
+                  line: 1,
+                  body: "published",
+                  pendingReply: "pending reply",
+                },
+              }
+            : {}),
         }),
       ]),
     );
@@ -200,9 +218,11 @@ const dataForAbsent = (column: ProviderCapabilities, answers: Answers): Provider
     .map(([capability]) => capability);
 };
 
-/** Opens, posts one comment of each kind, and reads everything back. */
+/** Opens, posts one comment of each kind, replies to the first thread, and reads it all back. */
 const exercise = async (ops: ChangeOperations): Promise<Answers> => {
   const opened = await ops.open();
+  const [first] = await ops.threads();
+  if (first) await ops.reply(first.id, "a reply");
   await ops.postComment(opened.head, {
     path: "b.ts",
     subjectType: "LINE",
@@ -226,7 +246,7 @@ const commentsByRoot = (threads: ReviewThreadPayload[]): Record<string, [string,
 for (const adapter of [github, local]) {
   void test(`${adapter.name}: open answers the change's facts`, async (t) => {
     const fixture = repo(t);
-    const opened = await adapter.world(t, fixture).change(1).open();
+    const opened = await adapter.world(t, fixture, NO_CAPABILITIES).change(1).open();
     assert.equal(opened.number, 1);
     assert.equal(opened.title, "Change a, add b");
     assert.equal(opened.body, "Two commits.");
@@ -245,7 +265,7 @@ for (const adapter of [github, local]) {
 
   void test(`${adapter.name}: the diff reads from diffBase to head`, async (t) => {
     const fixture = repo(t);
-    const ops = adapter.world(t, fixture).change(1);
+    const ops = adapter.world(t, fixture, NO_CAPABILITIES).change(1);
     const opened = await ops.open();
     assert.equal(await ops.diffBase(opened), fixture.base);
     const changed = builderGit("-C", fixture.dir, "diff", "--name-only", fixture.base, opened.head);
@@ -254,7 +274,7 @@ for (const adapter of [github, local]) {
 
   void test(`${adapter.name}: a comment at an earlier commit reads back anchored there, and a reply joins it`, async (t) => {
     const fixture = repo(t);
-    const ops = adapter.world(t, fixture).change(1);
+    const ops = adapter.world(t, fixture, NO_CAPABILITIES).change(1);
     await ops.open();
     const id = await ops.postComment(fixture.commits[0], {
       path: "a.ts",
@@ -287,7 +307,7 @@ for (const adapter of [github, local]) {
 
   void test(`${adapter.name}: a line outside the diff is refused, and a context line is not`, async (t) => {
     const fixture = repo(t);
-    const ops = adapter.world(t, fixture).change(1);
+    const ops = adapter.world(t, fixture, NO_CAPABILITIES).change(1);
     const opened = await ops.open();
     const on = (side: Side, line: number) =>
       ops.postComment(opened.head, { path: "a.ts", subjectType: "LINE", line, side, body: "x" });
@@ -306,7 +326,7 @@ for (const adapter of [github, local]) {
 
   void test(`${adapter.name}: a whole-file comment reads back as a file thread`, async (t) => {
     const fixture = repo(t);
-    const ops = adapter.world(t, fixture).change(1);
+    const ops = adapter.world(t, fixture, NO_CAPABILITIES).change(1);
     const opened = await ops.open();
     const id = await ops.postComment(opened.head, {
       path: "b.ts",
@@ -320,7 +340,7 @@ for (const adapter of [github, local]) {
 
   void test(`${adapter.name}: writes land on their own change and no other`, async (t) => {
     const fixture = repo(t);
-    const world = adapter.world(t, fixture);
+    const world = adapter.world(t, fixture, NO_CAPABILITIES);
     const [one, two] = [world.change(1), world.change(2)];
     const [threadsOne, threadsTwo] = [(await one.threads()).length, (await two.threads()).length];
     await two.postConversationComment("on two");
@@ -342,7 +362,7 @@ for (const adapter of [github, local]) {
 
   void test(`${adapter.name}: a conversation comment reads back`, async (t) => {
     const fixture = repo(t);
-    const ops = adapter.world(t, fixture).change(1);
+    const ops = adapter.world(t, fixture, NO_CAPABILITIES).change(1);
     assert.deepEqual(await ops.conversation(), []);
     await ops.postConversationComment("looks fine");
     assert.deepEqual(
@@ -352,8 +372,8 @@ for (const adapter of [github, local]) {
   });
 
   void test(`${adapter.name}: no data for a capability its own column declares false`, async (t) => {
-    const ops = adapter.world(t, repo(t)).change(2);
-    assert.deepEqual(dataForAbsent(ops.capabilities, await exercise(ops)), []);
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(2);
+    assert.deepEqual(dataForAbsent(adapter.ownColumn, await exercise(ops)), []);
   });
 }
 
@@ -366,13 +386,19 @@ void test("the contract check finds data for an absent capability (positive cont
   ]);
 });
 
-// A column may declare any slice capability false: the adapter then sends nothing for it.
-for (const capability of ["draftState", "reactions", "batchedReview"] as const) {
-  void test(`github: no data for ${capability} under a column that declares it false`, async (t) => {
-    const column = { ...ALL_ON, [capability]: false };
-    const ops = github.world(t, repo(t), column).change(2);
-    assert.deepEqual(dataForAbsent(column, await exercise(ops)), []);
-  });
+// Every slice capability, on and off, on every adapter: data for it only where it is on.
+for (const adapter of [github, local]) {
+  for (const capability of ["draftState", "reactions", "batchedReview"] as const) {
+    void test(`${adapter.name}: data for ${capability} under a column with only it`, async (t) => {
+      const ops = adapter.world(t, repo(t), { ...NO_CAPABILITIES, [capability]: true }).change(2);
+      assert.deepEqual(dataForAbsent(NO_CAPABILITIES, await exercise(ops)), [capability]);
+    });
+    void test(`${adapter.name}: no data for ${capability} under a column that declares it false`, async (t) => {
+      const column = { ...ALL_ON, [capability]: false };
+      const ops = adapter.world(t, repo(t), column).change(2);
+      assert.deepEqual(dataForAbsent(column, await exercise(ops)), []);
+    });
+  }
 }
 
 void test("github: without batchedReview the published comments stay and only pending ones go", async (t) => {
@@ -392,7 +418,7 @@ void test("github: without batchedReview the published comments stay and only pe
 
 void test("local: without batchedReview every comment and reply is published and stays", async (t) => {
   const fixture = repo(t);
-  const ops = local.world(t, fixture).change(1);
+  const ops = local.world(t, fixture, LOCAL_TEST_COLUMN).change(1);
   assert.equal(ops.capabilities.batchedReview, false);
   const id = await ops.postComment(fixture.commits[1], {
     path: "b.ts",
@@ -467,7 +493,7 @@ void test("the local default column declares every capability explicitly", () =>
 
 void test("local: a comment is anchored only at a commit of the change", async (t) => {
   const fixture = repo(t);
-  const ops = local.world(t, fixture).change(1);
+  const ops = local.world(t, fixture, LOCAL_TEST_COLUMN).change(1);
   await assert.rejects(
     ops.postComment(fixture.base, { path: "a.ts", subjectType: "FILE", body: "x" }),
     /is not a commit of change 1/,
@@ -477,7 +503,7 @@ void test("local: a comment is anchored only at a commit of the change", async (
 
 void test("local: a thread is outdated only once its file changes after the commit it was written at", async (t) => {
   const fixture = repo(t);
-  const ops = local.world(t, fixture).change(1);
+  const ops = local.world(t, fixture, LOCAL_TEST_COLUMN).change(1);
   await ops.postComment(fixture.commits[0], {
     path: "a.ts",
     subjectType: "LINE",

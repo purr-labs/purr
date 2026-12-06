@@ -12,6 +12,7 @@ import type {
   ConversationCommentPayload,
   ProviderCapabilities,
   ReviewCommentPayload,
+  ReactionGroup,
   ReviewThreadPayload,
   Side,
 } from "@purr/api-types";
@@ -70,6 +71,16 @@ export interface LocalChangeSeed {
   author: string;
   baseBranch: string;
   headBranch: string;
+  /** Whether the change is a draft: answered only where the column has `draftState`. */
+  draft?: boolean;
+  /** The viewer has a pending review here: their replies join it where reviews batch. */
+  viewerPendingReview?: boolean;
+  /**
+   * A thread already here, written at commit `at`: a published root with the viewer's reaction
+   * (answered only where the column has `reactions`), and the viewer's pending reply (answered
+   * only where it has `batchedReview`).
+   */
+  seededThread?: { at: string; path: string; line: number; body: string; pendingReply: string };
 }
 
 export interface LocalProviderOptions {
@@ -106,23 +117,74 @@ export const createLocalProvider = ({
   let ids = 0;
   const nextId = (kind: string): string => `sandbox-${kind}-${++ids}`;
 
-  const comment = (body: string): ReviewCommentPayload => ({
+  const comment = (body: string, pending = false): ReviewCommentPayload => ({
     id: nextId("comment"),
     databaseId: null,
     author: viewer,
     body,
     createdAt: now(),
-    pending: false,
+    pending,
     viewerCanUpdate: true,
     viewerCanDelete: true,
     url: null,
     reactions: [],
   });
 
+  /** What a reader gets of `stored`: no reactions or pending comments the column lacks. */
+  const answered = <C extends { reactions: ReactionGroup[]; pending?: boolean }>(
+    stored: readonly C[],
+  ): C[] =>
+    stored
+      .filter((item) => capabilities.batchedReview || !item.pending)
+      .map((item) => (capabilities.reactions ? item : { ...item, reactions: [] }));
+
+  /** A new thread at commit `at`, anchored as `input` asks, before its comments. */
+  const threadAt = (at: string, input: NewComment): Omit<ReviewThreadPayload, "comments"> => {
+    const line = input.subjectType === "LINE" ? input : null;
+    return {
+      id: nextId("thread"),
+      path: input.path,
+      subjectType: input.subjectType,
+      line: line?.line ?? null,
+      startLine: line?.startLine ?? null,
+      originalLine: line?.line ?? null,
+      originalStartLine: line?.startLine ?? null,
+      originalCommit: at,
+      commit: at,
+      diffHunk: "",
+      side: line?.side ?? "RIGHT",
+      startSide: line?.startLine === undefined ? null : (line.startSide ?? line.side),
+      isResolved: false,
+      isOutdated: false,
+      viewerCanResolve: true,
+      viewerCanUnresolve: false,
+      commentsTruncated: false,
+    };
+  };
+
   const change = (seed: LocalChangeSeed): ChangeOperations => {
     const id = `sandbox-change-${seed.number}`;
     const threads: ReviewThreadPayload[] = [];
     const conversation: ConversationCommentPayload[] = [];
+    const seeded = seed.seededThread;
+    if (seeded) {
+      threads.push({
+        ...threadAt(seeded.at, {
+          path: seeded.path,
+          subjectType: "LINE",
+          line: seeded.line,
+          side: "RIGHT",
+          body: seeded.body,
+        }),
+        comments: [
+          {
+            ...comment(seeded.body),
+            reactions: [{ content: "THUMBS_UP", count: 1, viewerHasReacted: true }],
+          },
+          comment(seeded.pendingReply, true),
+        ],
+      });
+    }
 
     const head = (): Promise<string> =>
       git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]);
@@ -162,8 +224,8 @@ export const createLocalProvider = ({
         deletions,
         changedFiles: files.length,
         updatedAt: now(),
-        // `draftState` is off in this column, so no `draft`.
-        ...(capabilities.draftState ? { draft: false } : {}),
+        // A draft flag only where the column has drafts.
+        ...(capabilities.draftState ? { draft: seed.draft ?? false } : {}),
         checks: { overall: "none", checks: [] },
         // Nobody reviews on this provider.
         review: noReviews(),
@@ -195,27 +257,7 @@ export const createLocalProvider = ({
         }
       }
       const root = comment(input.body);
-      const line = input.subjectType === "LINE" ? input : null;
-      threads.push({
-        id: nextId("thread"),
-        path: input.path,
-        subjectType: input.subjectType,
-        line: line?.line ?? null,
-        startLine: line?.startLine ?? null,
-        originalLine: line?.line ?? null,
-        originalStartLine: line?.startLine ?? null,
-        originalCommit: at,
-        commit: at,
-        diffHunk: "",
-        side: line?.side ?? "RIGHT",
-        startSide: line?.startLine === undefined ? null : (line.startSide ?? line.side),
-        isResolved: false,
-        isOutdated: false,
-        viewerCanResolve: true,
-        viewerCanUnresolve: false,
-        comments: [root],
-        commentsTruncated: false,
-      });
+      threads.push({ ...threadAt(at, input), comments: [root] });
       return root.id;
     };
 
@@ -237,16 +279,24 @@ export const createLocalProvider = ({
           // current, its line is numbered at head.
           const at = thread.originalCommit!;
           const outdated = at !== tip && (await changedBetween(at, tip, thread.path));
-          read.push({ ...thread, isOutdated: outdated, commit: outdated ? at : tip });
+          read.push({
+            ...thread,
+            comments: answered(thread.comments),
+            isOutdated: outdated,
+            commit: outdated ? at : tip,
+          });
         }
         return read;
       },
-      conversation: () => Promise.resolve(structuredClone(conversation)),
+      conversation: () => Promise.resolve(answered(structuredClone(conversation))),
       postComment,
       reply: (threadId, body) => {
         const thread = threads.find((candidate) => candidate.id === threadId);
         if (!thread) return Promise.reject(new Error(`no thread ${threadId}`));
-        thread.comments.push(comment(body));
+        // A reply joins the viewer's pending review where reviews batch; else it is published.
+        thread.comments.push(
+          comment(body, capabilities.batchedReview && seed.viewerPendingReview === true),
+        );
         return Promise.resolve();
       },
       postConversationComment: (body) => {
