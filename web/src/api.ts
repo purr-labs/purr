@@ -1,10 +1,6 @@
-import {
-  CLIENT_PROTOCOL,
-  CLIENT_PROTOCOL_HEADER,
-  parsePrApiPath,
-  type PrLocated,
-} from "@purr/api-types";
+import { parsePrApiPath, type PrLocated } from "@purr/api-types";
 
+import { clientFetch, withClientHeaders } from "./lib/clientFetch.ts";
 import { recordRequest } from "./perfInstrumentation.ts";
 
 /**
@@ -408,7 +404,7 @@ export const resyncAuth = async (): Promise<unknown> => {
     try {
       while (true) {
         try {
-          const response = await fetch("/api/auth");
+          const response = await clientFetch("/api/auth");
           const respRev = response.headers?.get?.("x-purr-account") ?? null;
           let payload: Record<string, unknown> | null = null;
           try {
@@ -570,18 +566,7 @@ const executeFetch = async (
   // header: the response is still adopted against the PR's revision.
   const accountHeader = requestRevision ?? (pr !== null ? currentRevision : null);
 
-  const headers: Record<string, string> = { [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL };
-  if (options?.headers) {
-    if (options.headers instanceof Headers) {
-      options.headers.forEach((v, k) => {
-        headers[k] = v;
-      });
-    } else if (Array.isArray(options.headers)) {
-      for (const [k, v] of options.headers) headers[k] = v;
-    } else {
-      Object.assign(headers, options.headers);
-    }
-  }
+  const headers = withClientHeaders(options?.headers);
   if (options?.body && !headers["content-type"] && !headers["Content-Type"]) {
     headers["content-type"] = "application/json";
   }
@@ -597,10 +582,7 @@ const executeFetch = async (
     if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
       recordRequest(options?.method ?? "GET", path);
     }
-    response = await fetch(path, {
-      ...options,
-      headers,
-    });
+    response = await clientFetch(path, { ...options, headers });
   } catch (cause) {
     if (rethrowAbort && options?.signal?.aborted) throw cause;
     throw new NetworkError("purr is not responding", { cause });

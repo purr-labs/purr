@@ -70,12 +70,9 @@ import {
   type RefinementId,
   type StaleDays,
 } from "./prFilters.ts";
-import {
-  CLIENT_PROTOCOL,
-  CLIENT_PROTOCOL_HEADER,
-  isHeaderSafeId,
-  isPrInvolvement,
-} from "@purr/api-types";
+import { isHeaderSafeId, isPrInvolvement } from "@purr/api-types";
+
+import { clientFetch } from "./clientFetch.ts";
 import { normalizeGitHubLogins } from "@purr/github-refs";
 
 import { asPrIdentity } from "./tabIdentity.ts";
@@ -799,9 +796,9 @@ export type UiStateTransport = (
 ) => Promise<Response>;
 
 const fetchTransport: UiStateTransport = (path, body, keepalive) =>
-  fetch(path, {
+  clientFetch(path, {
     method: "PUT",
-    headers: { "content-type": "application/json", [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL },
+    headers: { "content-type": "application/json" },
     body,
     keepalive,
   });
@@ -1201,9 +1198,9 @@ const importLegacyLayouts = async (): Promise<void> => {
   for (const [text, layout] of layouts) {
     let locator: string | null = null;
     try {
-      const response = await fetch("/api/prs/resolve", {
+      const response = await clientFetch("/api/prs/resolve", {
         method: "POST",
-        headers: { "content-type": "application/json", [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ text }),
       });
       const answer: unknown = response.ok ? await response.json() : null;
@@ -1299,10 +1296,10 @@ export const loadUiState = async (): Promise<void> => {
     // indefinitely with no way out. Past the deadline we paint defaults, which is
     // what a store with nothing saved does anyway.
     const [uiResponse, wsResponse] = await Promise.all([
-      fetch("/api/ui-state", {
+      clientFetch("/api/ui-state", {
         signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
       }).catch(() => null),
-      fetch("/api/whitespace-mode", {
+      clientFetch("/api/whitespace-mode", {
         signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
       }).catch(() => null),
     ]);
@@ -1385,12 +1382,9 @@ export const loadUiState = async (): Promise<void> => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("whitespace") === "1") {
       try {
-        const putRes = await fetch("/api/whitespace-mode", {
+        const putRes = await clientFetch("/api/whitespace-mode", {
           method: "PUT",
-          headers: {
-            "content-type": "application/json",
-            [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
-          },
+          headers: { "content-type": "application/json" },
           body: JSON.stringify({ mode: "hidden" }),
           signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
         });
