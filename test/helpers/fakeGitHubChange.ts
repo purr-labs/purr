@@ -39,6 +39,11 @@ export interface FakeGitHubChange {
   viewerPendingReview?: boolean;
   /** A thread already here: a published root (with a reaction) and the viewer's pending reply. */
   seededThread?: { path: string; line: number; body: string; pendingReply: string };
+  /**
+   * The lines the PR's diff shows (changed lines and their context): a line comment anywhere
+   * else is refused, as GitHub refuses it. Every line is accepted when absent.
+   */
+  diffLines?: readonly { path: string; side: "LEFT" | "RIGHT"; line: number }[];
 }
 
 interface WireComment {
@@ -271,8 +276,34 @@ export const serveGitHubChanges = (
     const found = request.method === "POST" ? atPath(request) : undefined;
     if (!found) return { status: 404, body: { message: "Not Found" } };
     const body = bodyOf(request);
-    const root = comment(String(body.body), String(body.commit_id), "SUBMITTED");
     const file = body.subject_type === "file";
+    const side = body.side === "LEFT" ? "LEFT" : "RIGHT";
+    const shown = (line: unknown, lineSide: unknown) =>
+      found.pr.diffLines?.some(
+        (shownLine) =>
+          shownLine.path === body.path && shownLine.side === lineSide && shownLine.line === line,
+      ) ?? true;
+    if (
+      !file &&
+      (!shown(body.line, side) ||
+        (typeof body.start_line === "number" && !shown(body.start_line, body.start_side ?? side)))
+    ) {
+      return {
+        status: 422,
+        body: {
+          message: "Validation Failed",
+          errors: [
+            {
+              resource: "PullRequestReviewComment",
+              code: "custom",
+              field: "pull_request_review_thread.line",
+              message: "could not be resolved",
+            },
+          ],
+        },
+      };
+    }
+    const root = comment(String(body.body), String(body.commit_id), "SUBMITTED");
     found.threads.push(
       thread(
         {
@@ -281,7 +312,7 @@ export const serveGitHubChanges = (
           // GitHub answers `line: 1` for a whole-file thread.
           line: file ? 1 : Number(body.line),
           startLine: typeof body.start_line === "number" ? body.start_line : null,
-          diffSide: body.side === "LEFT" ? "LEFT" : "RIGHT",
+          diffSide: side,
           startDiffSide:
             body.start_side === "LEFT" ? "LEFT" : body.start_side === "RIGHT" ? "RIGHT" : null,
         },

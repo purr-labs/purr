@@ -14,6 +14,7 @@ import type {
   ProviderCapabilities,
   ProviderCapability,
   ReviewThreadPayload,
+  Side,
 } from "@purr/api-types";
 import { NO_CAPABILITIES, PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import {
@@ -24,7 +25,11 @@ import {
 import { normalizePullRequest } from "../src/github.ts";
 import { mapGhPullRequest } from "../src/prQueries.ts";
 import { rawPr } from "./helpers/rawPrFixture.ts";
-import type { Change, ChangeOperations } from "../src/providers/operations.ts";
+import {
+  LineOutsideDiffError,
+  type Change,
+  type ChangeOperations,
+} from "../src/providers/operations.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { type FakeGitHubChange, serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
@@ -39,7 +44,10 @@ import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { openSessionFor } from "../src/review.ts";
 import { prInfo } from "../src/server.ts";
 
-/** A repository with `main` and a two-commit `feature` branch off it. */
+/**
+ * A repository with `main` and a two-commit `feature` branch off it: the first commit changes
+ * line 1 of the twenty-line a.ts, the second adds the one-line b.ts.
+ */
 interface Repo {
   dir: string;
   base: string;
@@ -56,9 +64,11 @@ const repo = (t: TestContext): Repo => {
     git("commit", "-qm", message);
     return git("rev-parse", "HEAD");
   };
-  const base = commit("a.ts", "export const a = 1;\n", "base");
+  // Twenty lines, so most of a.ts is outside the diff of a change to its first line.
+  const rest = Array.from({ length: 19 }, (_, i) => `// ${i + 2}\n`).join("");
+  const base = commit("a.ts", `export const a = 1;\n${rest}`, "base");
   git("checkout", "-qb", "feature");
-  const first = commit("a.ts", "export const a = 2;\n", "change a");
+  const first = commit("a.ts", `export const a = 2;\n${rest}`, "change a");
   const second = commit("b.ts", "export const b = 1;\n", "add b");
   return { dir, base, commits: [first, second] };
 };
@@ -108,6 +118,13 @@ const githubPr = (fixture: Repo, number: 1 | 2): FakeGitHubChange => ({
   commits: [...fixture.commits],
   mergeBase: fixture.base,
   isDraft: number === 2,
+  // What the PR's diff shows: a.ts's changed first line with three lines of context, and b.ts.
+  diffLines: [
+    ...[1, 2, 3, 4].flatMap((line) =>
+      (["LEFT", "RIGHT"] as const).map((side) => ({ path: "a.ts", side, line })),
+    ),
+    { path: "b.ts", side: "RIGHT", line: 1 },
+  ],
   ...(number === 2
     ? {
         viewerPendingReview: true,
@@ -266,6 +283,25 @@ for (const adapter of [github, local]) {
         [VIEWER, "because"],
       ],
     );
+  });
+
+  void test(`${adapter.name}: a line outside the diff is refused, and a context line is not`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture).change(1);
+    const opened = await ops.open();
+    const on = (side: Side, line: number) =>
+      ops.postComment(opened.head, { path: "a.ts", subjectType: "LINE", line, side, body: "x" });
+    for (const side of ["LEFT", "RIGHT"] as const) {
+      await assert.rejects(
+        on(side, 10),
+        (error: unknown) =>
+          error instanceof LineOutsideDiffError && error.side === side && error.line === 10,
+      );
+    }
+    assert.deepEqual(await ops.threads(), [], "a refused comment leaves no thread");
+    // Context around the change is in the diff.
+    await on("RIGHT", 4);
+    assert.equal((await ops.threads()).length, 1);
   });
 
   void test(`${adapter.name}: a whole-file comment reads back as a file thread`, async (t) => {

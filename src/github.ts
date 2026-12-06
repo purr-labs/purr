@@ -83,6 +83,7 @@ import {
 import { defaultGitRunner } from "./git.ts";
 import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
 import { narrowProviderData } from "./providers/narrow.ts";
+import { LineOutsideDiffError } from "./providers/operations.ts";
 import {
   resolveBaseRepo,
   findPullRequest,
@@ -1431,15 +1432,14 @@ export interface DraftReviewThreadInput {
   body: string;
 }
 
-export class LineOutsideDiffError extends Error {
-  constructor(input: { side: Side; line: number }) {
-    const line = `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
-    super(
-      `GitHub's public API doesn't support comments on ${line}: it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.`,
-    );
-    this.name = "LineOutsideDiffError";
-  }
-}
+/** GitHub's refusal of a comment on `input`'s line, which its diff does not show. */
+const lineOutsideDiff = (input: { side: Side; line: number }): LineOutsideDiffError => {
+  const line = `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
+  return new LineOutsideDiffError(
+    input,
+    `GitHub's public API doesn't support comments on ${line}: it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.`,
+  );
+};
 
 export type AddReviewThreadInput =
   | { path: string; subjectType: "FILE"; body: string }
@@ -4944,7 +4944,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const refusingOutsideDiff =
       (input: { side: Side; line: number }) =>
       (error: unknown): never => {
-        throw isLineUnresolvedError(error) ? new LineOutsideDiffError(input) : error;
+        throw isLineUnresolvedError(error) ? lineOutsideDiff(input) : error;
       };
 
     /**
@@ -5048,7 +5048,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       }
       const thread = result.data.addPullRequestReviewThread.thread;
       if (thread === null) {
-        if (input.subjectType === "LINE") throw new LineOutsideDiffError(input);
+        if (input.subjectType === "LINE") throw lineOutsideDiff(input);
         throw new Error(
           `GitHub didn't accept a comment on ${path}: it isn't one of this pull request's files.`,
         );

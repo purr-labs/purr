@@ -95,7 +95,6 @@ import { resolveSince, parseSinceScope } from "./range.ts";
 import {
   isOnePendingReviewError,
   isEmptyReviewError,
-  LineOutsideDiffError,
   type GitHub,
   type PullRequestListItem,
   type PullRequestStatus,
@@ -444,11 +443,12 @@ import {
 } from "./providers/capabilities.ts";
 import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
-import type {
-  ChangeOperations,
-  ChangeReview,
-  ChangeState,
-  HostReviewDecision,
+import {
+  LineOutsideDiffError,
+  type ChangeOperations,
+  type ChangeReview,
+  type ChangeState,
+  type HostReviewDecision,
 } from "./providers/operations.ts";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {

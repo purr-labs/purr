@@ -13,8 +13,10 @@ import type {
   ProviderCapabilities,
   ReviewCommentPayload,
   ReviewThreadPayload,
+  Side,
 } from "@purr/api-types";
 import {
+  LineOutsideDiffError,
   noReviews,
   type Change,
   type ChangeOperations,
@@ -86,6 +88,14 @@ export interface LocalProvider {
   /** Opens (creates) change `seed.number` and answers its operations. */
   change: (seed: LocalChangeSeed) => ChangeOperations;
 }
+
+/** Whether `patch` (a unified diff, context included) shows `anchor`'s line on its side. */
+const shownIn = (patch: string, anchor: { side: Side; line: number }): boolean =>
+  [...patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].some((hunk) => {
+    const [start, count] =
+      anchor.side === "LEFT" ? [hunk[1], hunk[2] ?? "1"] : [hunk[3], hunk[4] ?? "1"];
+    return anchor.line >= Number(start) && anchor.line < Number(start) + Number(count);
+  });
 
 export const createLocalProvider = ({
   git,
@@ -167,6 +177,22 @@ export const createLocalProvider = ({
       // Anchored only at a commit of this change: never at one it does not hold.
       if (!(await commits(tip)).includes(at)) {
         throw new Error(`${at} is not a commit of change ${seed.number}`);
+      }
+      if (input.subjectType === "LINE") {
+        const base = await git(["merge-base", seed.baseBranch, at]);
+        const patch = await git(["diff", "-U3", base, at, "--", input.path]);
+        const anchors = [
+          { side: input.side, line: input.line },
+          ...(input.startLine === undefined
+            ? []
+            : [{ side: input.startSide ?? input.side, line: input.startLine }]),
+        ];
+        if (!anchors.every((anchor) => shownIn(patch, anchor))) {
+          throw new LineOutsideDiffError(
+            input,
+            "This line isn't in the change's diff: comments go on changed lines and the lines around them.",
+          );
+        }
       }
       const root = comment(input.body);
       const line = input.subjectType === "LINE" ? input : null;

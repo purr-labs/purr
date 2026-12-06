@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { LineOutsideDiffError, type PrTarget } from "../src/github.ts";
+import type { PrTarget } from "../src/github.ts";
+import { LineOutsideDiffError } from "../src/providers/operations.ts";
 import { computeChecksRollup, normalizeCheck } from "../src/checks.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";

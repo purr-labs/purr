@@ -128,6 +128,22 @@ export type NewComment = CommentAnchor & { readonly body: string };
 /** The change's head and base branch, as `diffBase` reads them. */
 export type DiffEnds = Pick<Change, "baseBranch" | "head">;
 
+/**
+ * A comment on a line the change's diff does not show, refused by the provider: every adapter
+ * refuses it with this error, its message the provider's own explanation.
+ */
+export class LineOutsideDiffError extends Error {
+  readonly side: Side;
+  readonly line: number;
+
+  constructor(anchor: { side: Side; line: number }, message: string) {
+    super(message);
+    this.name = "LineOutsideDiffError";
+    this.side = anchor.side;
+    this.line = anchor.line;
+  }
+}
+
 /** `change` with no page of commits left to read. */
 export const withoutCursor = ({ commitsCursor: _read, ...change }: Change): Change => change;
 
