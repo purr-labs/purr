@@ -365,11 +365,11 @@ void test("a location is recognized whatever its scheme's case, and an unknown o
     );
   const upper = pnpmLockReader
     .entries(add("HTTPS://example.org/releases/pkg@1.2.3"))
-    ?.find((e) => e.name.includes("example.org"));
+    ?.find((e) => e.name === "HTTPS://example.org/releases/pkg");
   assert.equal(upper?.source, "url");
   const ftp = pnpmLockReader
     .entries(add("ftp://example.org/releases/pkg@1.2.3"))
-    ?.find((e) => e.name.includes("example.org"));
+    ?.find((e) => e.name === "ftp://example.org/releases/pkg");
   assert.ok(ftp);
   assert.notEqual(ftp.source, "registry");
 
