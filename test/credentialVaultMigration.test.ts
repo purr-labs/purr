@@ -449,6 +449,9 @@ void test("migration: an obsolete boot run that fails after a reader completed t
   assert.equal(await store.get(U1), "cred-1", "the completed migration is not latched over");
   await store.exclusive(() => store.set(U2, "cred-2"));
   assert.equal(await store.get(U2), "cred-2");
+  // Not latched: a read that needs the keychain (the vault re-keyed elsewhere) still asks it.
+  rekeyVault(r.root, r.data);
+  assert.equal(await store.get(U1), "cred-1");
 });
 
 void test("migration: a failed run with no candidates proves completion without the keychain", async (t) => {
@@ -470,6 +473,29 @@ void test("migration: a failed run with no candidates proves completion without 
   // The vault read fails once; a host with no candidates has nothing to migrate.
   await store.migrateLegacy(() => []);
   assert.deepEqual(fake.calls, [], "no keychain call on the failure path");
+});
+
+void test("migration: a failed run with candidates and no cached key proves nothing and asks nothing", async (t) => {
+  const r = migrationRoot(t);
+  r.writePayload({ entries: { [U1]: "cred-1" }, migrated: [U1], owed: [] });
+  const fake = r.fake();
+  let failOnce = true;
+  const store = r.store(fake, {
+    io: {
+      readFileSync: (path) => {
+        if (failOnce && path === r.vaultPath) {
+          failOnce = false;
+          throw Object.assign(new Error("EIO"), { code: "EIO" });
+        }
+        return readFileSync(path, "utf8");
+      },
+    },
+  });
+  await assert.rejects(
+    store.migrateLegacy(() => [U1]),
+    SecretStoreError,
+  );
+  assert.deepEqual(fake.calls, [], "the completion check never reads the key");
 });
 
 void test("migration: an obsolete run never clears a refusal another operation raised meanwhile", async (t) => {
