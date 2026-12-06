@@ -118,6 +118,16 @@ describe("markdown", () => {
       expect(text).not.toContain("end");
     });
 
+    // A `<!--` inside a quoted attribute opens no comment, so a later `-->` in
+    // the text closes nothing: the words between them stay. Read as a comment,
+    // they vanished, and without a script so did the whole block.
+    it.each([
+      '<div title="<!--">first --> second<script>x</script></div>',
+      '<div title="<!--">first --> second</div>',
+    ])("keeps the text before a `-->` that closes no comment: %s", (html) => {
+      expect(dom(html).textContent).toContain("first --> second");
+    });
+
     it("keeps ordinary markup and hides a real comment beside a script", () => {
       const host = dom("<div><strong>Important</strong> <script>x</script> <!-- hidden");
       expect(host.querySelector("strong")?.textContent).toBe("Important");
