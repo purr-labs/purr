@@ -14,8 +14,11 @@ export const LANDING_DEADLINE_MS = 3000;
 export type NavOutcome = "landed" | "failed" | "cancelled";
 export type AckOutcome = "ok" | "failed" | "cancelled";
 
-/** What a command asks a pane or section to show: a line, a file's start, or a restored place. */
-export type RequestKind = "line" | "file" | "restore";
+/**
+ * What a command asks a pane or section to show: a line, a file's start, a
+ * review thread's row (wherever the pane places it), or a restored place.
+ */
+export type RequestKind = "line" | "file" | "thread" | "restore";
 
 /**
  * How long a command waits for its request to be acknowledged; a deadline is
@@ -26,6 +29,8 @@ export type RequestKind = "line" | "file" | "restore";
 const DEADLINE_MS: Record<RequestKind, number> = {
   line: LANDING_DEADLINE_MS,
   file: LANDING_DEADLINE_MS,
+  // Placing the thread (its line map, context rows) comes before the line's own landing window.
+  thread: 2 * LANDING_DEADLINE_MS,
   restore: 4500,
 };
 

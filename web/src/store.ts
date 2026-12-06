@@ -357,10 +357,16 @@ export interface RevealRequest {
   prTab: string;
   panelId: string;
   path: string;
-  /** `expand`: only open a collapsed section (a restore positions the pane itself). */
-  scroll: "line" | "file-start" | "expand";
+  /**
+   * `expand`: only open a collapsed section (a restore positions the pane itself).
+   * `thread`: land on `thread`'s row once the pane has placed it; the pane turns
+   * it into a `line` or `file-start` request (`resolveThreadReveal`).
+   */
+  scroll: "line" | "file-start" | "expand" | "thread";
   /** A line landing's row key (`SIDE:n`): what the pane must show to answer it. */
   target?: string;
+  /** A thread landing's review thread id. */
+  thread?: string;
   /** The command that owns it. */
   token: object;
   /** The request a pane or section answers (`ackRequest`). */
