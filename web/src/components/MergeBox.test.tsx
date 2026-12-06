@@ -972,6 +972,17 @@ describe("offers, bypass consent and operation notices", () => {
     expect(screen.queryByText(TARGET_CHANGED_NOTICE)).toBeNull();
   });
 
+  it("says nothing about the target once the re-read shows the PR merged", async () => {
+    const own = renderRead(mergeRead(makeMergeBox()));
+    fireEvent.click(startButton());
+    await reread(
+      own,
+      makeMergeBox({ prState: "MERGED", gate: "merged", canMerge: false, startActions: [] }),
+    );
+    expect(screen.getByText("Pull request successfully merged and closed")).toBeTruthy();
+    expect(screen.queryByText(TARGET_CHANGED_NOTICE)).toBeNull();
+  });
+
   it("clears consent on collapse, head change, a vanished offer, and a pin change while collapsed", async () => {
     const own = renderRead(mergeRead(mergeAndBypass()));
     // Head change (same pin, never expanded — so only the head can clear it).
