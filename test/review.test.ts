@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -71,7 +72,9 @@ const dummySession = (state: ReviewState): Session => {
     snapshotId: "snapshot-test",
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "pr_1", number: 1, commits: [] } as unknown as Session["pr"],
+    ...sessionChangeOf({ id: "pr_1", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     base: "base_sha",
     head: "head_sha",
     state,
@@ -152,7 +155,9 @@ const fakeSession = (
     // Only `.id` is read (for the GitHub Viewed push); the rest of the real
     // shape is irrelevant to a head-scope review write.
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", number: 1, commits: [] } as unknown as Session["pr"],
+    ...sessionChangeOf({ id: "PR_kwDO_fake", number: 1, commits: [] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -180,7 +185,9 @@ const fakeSessionWithCommits = (
 ): Session => ({
   ...fakeSession(root, base, head, deps),
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
+  ...sessionChangeOf({ id: "PR_kwDO_fake", number: 1, commits } as unknown as Parameters<
+    typeof sessionChangeOf
+  >[0]),
 });
 
 /** Isolates every test's `persist()` call from the real state dir. */
@@ -1024,7 +1031,9 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
     snapshotId: "snapshot-test",
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_1", number: 1, commits: [{ oid: head }] } as Session["pr"],
+    ...sessionChangeOf({ id: "PR_1", number: 1, commits: [{ oid: head }] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     state: { collapsed: [], notes: [], marks: [], acks: [] },
@@ -1096,7 +1105,9 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
   const session: Session = {
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_1", number: 1, commits: [{ oid: head }] } as Session["pr"],
+    ...sessionChangeOf({ id: "PR_1", number: 1, commits: [{ oid: head }] } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -2313,14 +2324,14 @@ void test("resolveDiffPaths caches a span's lookup per session", async (t) => {
     snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
+    ...sessionChangeOf({
       id: "pr_1",
       number: 1,
       commits: [
         { oid: c1Oid, messageHeadline: "c1" },
         { oid: headOid, messageHeadline: "c2" },
       ],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: baseOid,
     head: headOid,
     state: { collapsed: [], notes: [], marks: [], acks: [] },
@@ -2731,7 +2742,7 @@ void test("commits background paging: a refresh over a saved first-page list wit
   saved.pr = {
     ...saved.pr,
     commits: order.slice(0, 100).map((oid) => ({ oid })),
-    commitsEndCursor: undefined,
+    commitsCursor: undefined,
     totalCommits: undefined,
   };
   saved.commitsPaging = undefined;

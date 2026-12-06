@@ -8,6 +8,7 @@ import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 
 import type { PrInfo } from "@purr/api-types";
 import { mentionParticipants, prInfo, reviewPayload } from "../src/server.ts";
@@ -29,7 +30,14 @@ const fakeSession = (
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only repo/pr.number/pr.author are read
   ({
     repo: "octo/widgets",
-    pr: { number: 7, author },
+    pr: {
+      number: 7,
+      author: author && {
+        login: author.login,
+        ...(author.is_bot === undefined ? {} : { isBot: author.is_bot }),
+        ...(author.url === undefined ? {} : { url: author.url }),
+      },
+    },
     head: "abc",
     base: "base",
     state: { collapsed: [], notes: [] },
@@ -313,7 +321,9 @@ void test("mentionParticipants degrades to just the author when the review paylo
 const prInfoWithAuthor = (author: RawPrInput["author"]): PrInfo =>
   prInfo(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- prInfo reads `pr` only
-    { pr: normalizePullRequest(mapGhPullRequest(rawPr({ author }))) } as unknown as Session,
+    sessionChangeOf(
+      normalizePullRequest(mapGhPullRequest(rawPr({ author }))),
+    ) as unknown as Session,
   );
 
 void test("prInfo sends the PR author's known kind: a person's false too, a bot's own URL", () => {
@@ -328,4 +338,18 @@ void test("prInfo sends the PR author's known kind: a person's false too, a bot'
   });
   assert.equal(bot.authorIsBot, true);
   assert.equal(bot.authorUrl, "https://ghe.example:8443/apps/acme-ci");
+});
+
+void test("prInfo spells the change's state and draft the way the wire does", () => {
+  const infoOf = (input: RawPrInput) =>
+    prInfo(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- prInfo reads `pr` only
+      sessionChangeOf(normalizePullRequest(mapGhPullRequest(rawPr(input)))) as unknown as Session,
+    );
+  assert.deepEqual(
+    ["OPEN", "CLOSED", "MERGED"].map((state) => infoOf({ state }).state),
+    ["OPEN", "CLOSED", "MERGED"],
+  );
+  assert.equal(infoOf({ isDraft: true }).isDraft, true);
+  assert.equal(infoOf({ isDraft: false }).isDraft, false);
 });

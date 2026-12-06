@@ -1,4 +1,5 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion */
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -319,11 +320,12 @@ void test("commitViews memo: caches views per whitespace mode; invalidates on le
   const ledgerObj = withLedger({ collapsed: [], notes: [], marks: [], acks: [] });
   const session: Session = {
     repo: "owner/repo",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "p1",
       number: 1,
       commits: [{ oid: c1.oid }, { oid: c2.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: c1.oid,
     head: c2.oid,
     ...ledgerObj,
@@ -460,11 +462,12 @@ void test("prCommitRefs: caches PrCommitRef[] per parent map reference", async (
 
   const session: Session = {
     repo: "owner/repo",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
       id: "p1",
       number: 1,
       commits: [{ oid: c1.oid }, { oid: c2.oid }],
-    } as unknown as Session["pr"],
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base: c1.oid,
     head: c2.oid,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),

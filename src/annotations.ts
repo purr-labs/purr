@@ -609,14 +609,16 @@ export const annotationRollupFor = (
     polled: Pick<PrChecksPayload, "checks" | "headOid">;
     isHead: boolean;
     ownRollup: StatusCheckRollupItem[] | null | undefined;
-    sessionHeadRollup: StatusCheckRollupItem[];
+    /** The checks the session was built with, at its head. */
+    sessionHeadChecks: CheckStatusPayload[];
   },
 ): CheckStatusPayload[] => {
-  const { polled, isHead, ownRollup, sessionHeadRollup } = sources;
+  const { polled, isHead, ownRollup, sessionHeadChecks } = sources;
   if (isHead && polled.headOid === commit && polled.checks.checks.length > 0) {
     return polled.checks.checks;
   }
-  return computeChecksRollup((isHead ? (ownRollup ?? sessionHeadRollup) : ownRollup) ?? []).checks;
+  if (isHead && !ownRollup) return sessionHeadChecks;
+  return computeChecksRollup(ownRollup ?? []).checks;
 };
 
 /**

@@ -4,6 +4,7 @@
 // filesystem so `utimesSync` can backdate a fake clone's `FETCH_HEAD`
 // exactly like `test/core.test.ts` backdates a state file.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -991,8 +992,8 @@ const fakeSession = (dir: string, gh?: FakeGitHub): Session => {
   return {
     repo: "o/r",
     // Only identity matters to the manager here; the PR body is never read.
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double, same convention as test/sessions.test.ts
-    pr: { number: 1 } as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ number: 1 } as unknown as Parameters<typeof sessionChangeOf>[0]),
     head: "head",
     base: "base",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),

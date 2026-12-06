@@ -4,9 +4,17 @@
 // leaving out `draft` without `draftState` and pending comments without `batchedReview`.
 
 import type { PrGithubState, ProviderCapabilities } from "@purr/api-types";
-import type { GitHub, PullRequest } from "../../github.ts";
-import { narrowReviewThreads } from "../narrow.ts";
-import type { ChangeOperations, ChangeState, OpenedChange } from "../operations.ts";
+import { computeChecksRollup } from "../../checks.ts";
+import type { GhUser, GitHub, PullRequest } from "../../github.ts";
+import { deriveLifecycle, deriveReviewState } from "../../reviewState.ts";
+import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
+import type {
+  Change,
+  ChangeActor,
+  ChangeCommit,
+  ChangeOperations,
+  ChangeState,
+} from "../operations.ts";
 
 /** One GitHub pull request: its repo (`owner/name`), number and, once known, its node id. */
 export interface GitHubChange {
@@ -33,27 +41,92 @@ const STATES: Readonly<Record<PrGithubState, ChangeState>> = {
   MERGED: "merged",
 };
 
-/** A pull request as the review workflow opens it. */
-export const openedChangeOf = (
-  pr: PullRequest,
-  capabilities: ProviderCapabilities,
-): OpenedChange => ({
+const actorOf = (user: GhUser): ChangeActor => ({
+  login: user.login,
+  ...(user.is_bot === undefined ? {} : { isBot: user.is_bot }),
+  ...(user.url === undefined ? {} : { url: user.url }),
+});
+
+/** A pull request as the review workflow reads it. */
+export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): Change => ({
   id: pr.id,
   number: pr.number,
   title: pr.title,
   body: pr.body,
-  author: pr.author?.login ?? null,
+  url: pr.url,
+  author: pr.author ? actorOf(pr.author) : null,
   state: STATES[pr.state],
   baseBranch: pr.baseRefName,
+  ...(pr.baseTip === undefined ? {} : { baseTip: pr.baseTip }),
   headBranch: pr.headRefName,
   head: pr.headRefOid,
-  commits: pr.commits.map((commit) => commit.oid),
-  // A named next page means more commits, whatever the count says.
-  commitsComplete:
-    pr.commitsEndCursor === undefined &&
-    pr.commits.length >= (pr.totalCommits ?? pr.commits.length),
+  commits: pr.commits,
+  ...(pr.totalCommits === undefined ? {} : { totalCommits: pr.totalCommits }),
+  ...(pr.commitsEndCursor === undefined ? {} : { commitsCursor: pr.commitsEndCursor }),
+  additions: pr.additions,
+  deletions: pr.deletions,
+  changedFiles: pr.changedFiles,
+  updatedAt: pr.updatedAt,
   ...(capabilities.draftState ? { draft: pr.isDraft } : {}),
+  // A saved answer from an older purr may lack a list: read as empty, as the client's own
+  // boundary normalizes a live one.
+  checks: computeChecksRollup(pr.statusCheckRollup ?? []),
+  review: deriveReviewState({
+    reviewRequests: pr.reviewRequests ?? [],
+    latestReviews: pr.latestReviews ?? [],
+    headOid: pr.headRefOid,
+    reviewDecision: pr.reviewDecision,
+  }),
+  lifecycle: deriveLifecycle({
+    state: pr.state,
+    mergedAt: pr.mergedAt,
+    mergedBy: pr.mergedBy,
+    mergeCommit: pr.mergeCommit,
+    baseRefName: pr.baseRefName,
+    closedAt: pr.closedAt,
+  }),
+  assignees: (pr.assignees ?? []).map((user) => ({ login: user.login })),
+  ...(pr.isPrivate === undefined ? {} : { isPrivate: pr.isPrivate }),
 });
+
+/**
+ * GitHub's own answer for a session's pull request: kept beside the neutral `Change` so the
+ * session cache stores what it always stored, and read only by GitHub's own code.
+ */
+export interface GitHubSource {
+  readonly provider: "github";
+  readonly pr: PullRequest;
+}
+
+/** A session's change and its GitHub source, built together so they never disagree. */
+export const githubSessionChange = (
+  pr: PullRequest,
+  capabilities: ProviderCapabilities,
+): { pr: Change; source: GitHubSource } => ({
+  pr: changeOf(pr, capabilities),
+  source: { provider: "github", pr },
+});
+
+/** The session's change after its description was edited to `body`. */
+export const githubSessionWithBody = (
+  source: GitHubSource,
+  body: string,
+  capabilities: ProviderCapabilities,
+): { pr: Change; source: GitHubSource } =>
+  githubSessionChange({ ...source.pr, body }, capabilities);
+
+/** A saved session's change, as the provider supports it now: narrowed, then mapped. */
+export const githubRestoredChange = (
+  source: GitHubSource,
+  capabilities: ProviderCapabilities,
+): { pr: Change; source: GitHubSource } =>
+  githubSessionChange(narrowProviderData(source.pr, capabilities), capabilities);
+
+/** The pull request `source` holds, with every commit in `commits` and no page left to read. */
+export const githubPrWithAllCommits = (
+  source: GitHubSource,
+  commits: readonly ChangeCommit[],
+): PullRequest => ({ ...source.pr, commits: [...commits], commitsEndCursor: undefined });
 
 /**
  * The operations on `change` through `gh`, a client bound to the identity serving it.
@@ -82,7 +155,7 @@ export const githubChangeOperations = (
   };
   return {
     capabilities,
-    open: async () => openedChangeOf(await read(), capabilities),
+    open: async () => changeOf(await read(), capabilities),
     diffBase: (ends) => gh.mergeBaseFor(bound.repo, ends.baseBranch, ends.head),
     threads: async () =>
       narrowReviewThreads(

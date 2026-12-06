@@ -36,6 +36,8 @@ import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import type { Ledger } from "./ledger.ts";
+import { NO_CAPABILITIES } from "./providers/capabilities.ts";
+import { githubSessionChange } from "./providers/github/operations.ts";
 import { isViewerSessionFileOf, sharedSessionFile, viewerSessionFile } from "./prFiles.ts";
 import {
   composeReviewPayload,
@@ -839,7 +841,8 @@ export const loadSession = async (
   const session: Session = {
     snapshotId,
     repo: data.repo,
-    pr: withAuthorUrlOnOrigin(data.pr, account.host().web),
+    // Mapped with no capabilities here: the owner maps it again with its provider's column.
+    ...githubSessionChange(withAuthorUrlOnOrigin(data.pr, account.host().web), NO_CAPABILITIES),
     head: data.head,
     base: data.base,
     ...(data.pr.commitsEndCursor ? { commitsPaging: "failed" } : {}),
@@ -920,7 +923,8 @@ export const saveSession = (
   const shared: SharedPart = {
     snapshotId: session.snapshotId,
     repo: session.repo,
-    pr: session.pr,
+    // The provider's own answer: what this file has always stored.
+    pr: session.source.pr,
     head: session.head,
     base: session.base,
     dir: session.dir,

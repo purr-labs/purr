@@ -134,7 +134,8 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
 import { storageRoot, cacheDir } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
-import { narrowProviderData, narrowSavedReviewPayload } from "./providers/narrow.ts";
+import { githubPrWithAllCommits, githubRestoredChange } from "./providers/github/operations.ts";
+import { narrowSavedReviewPayload } from "./providers/narrow.ts";
 export { cacheDir } from "./hostStorage.ts";
 
 /** Where the bare auto-clone of `owner/repo` lives. */
@@ -1024,7 +1025,7 @@ export const createSessionManager = (
     });
   };
   const runCommitsDrain = async (ref: PrRef, key: string, session: Session): Promise<void> => {
-    if (session.commitsPaging !== "loading" || !session.pr.commitsEndCursor) return;
+    if (session.commitsPaging !== "loading" || !session.pr.commitsCursor) return;
     const stillCurrent = (): boolean =>
       entries.get(key)?.managed?.entry.session === session &&
       !entries.get(key)?.managed?.entry.viewerStale;
@@ -1037,7 +1038,7 @@ export const createSessionManager = (
       // As the identity the serving session was built as.
       const bound = entries.get(key)?.bound;
       await rebuild(ref, {
-        pr: { ...session.pr, commits: drained, commitsEndCursor: undefined },
+        pr: githubPrWithAllCommits(session.source, drained),
         keepSnapshotId: true,
         ...(bound ? { bound } : {}),
       });
@@ -1121,7 +1122,10 @@ export const createSessionManager = (
         const session = owned(cached.session, ledger);
         // A saved PR is a provider answer like a live one: narrowed on load, before the
         // poller's baseline, the session payload or anything else reads it.
-        session.pr = narrowProviderData(session.pr, deps?.capabilities ?? NO_CAPABILITIES);
+        Object.assign(
+          session,
+          githubRestoredChange(session.source, deps?.capabilities ?? NO_CAPABILITIES),
+        );
         if (deps) {
           session.deps = { ...deps, ...session.deps };
         }
@@ -1443,7 +1447,7 @@ export const createSessionManager = (
       const managed = entries.get(key)?.managed;
       if (!managed || managed.entry.viewerStale) return;
       const session = managed.entry.session;
-      if (session.commitsPaging !== "failed" || !session.pr.commitsEndCursor) return;
+      if (session.commitsPaging !== "failed" || !session.pr.commitsCursor) return;
       let started = false;
       await publishOn(
         session,

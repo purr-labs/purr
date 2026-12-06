@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import assert from "node:assert/strict";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -333,7 +334,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
           number: 1,
           title: "test pr",
           state: "OPEN",
@@ -353,7 +354,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
           reviewRequests: [],
           latestReviews: [],
           files: [],
-        } as unknown as import("../src/github.ts").PullRequest,
+        } as unknown as import("../src/github.ts").PullRequest),
         head: headOid,
         base: headOid,
         state: ledger?.state ?? state,
@@ -1058,7 +1059,7 @@ void test("source token: 403 on a review write produces forbidden code and pull 
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
           number: 1,
           title: "test pr",
           url: "https://github.com/octo/sec/pull/1",
@@ -1078,7 +1079,7 @@ void test("source token: 403 on a review write produces forbidden code and pull 
           mergedBy: null,
           mergeCommit: null,
           closedAt: null,
-        } as unknown as PullRequest,
+        } as unknown as PullRequest),
         head: headOid,
         base: "main",
         dir: repoDir,
@@ -1170,7 +1171,7 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
         snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-        pr: {
+        ...sessionChangeOf({
           id: "PR_123",
           number: 1,
           title: "test pr",
@@ -1191,7 +1192,7 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
           mergedBy: null,
           mergeCommit: null,
           closedAt: null,
-        } as unknown as PullRequest,
+        } as unknown as PullRequest),
         head: headOid,
         base: "main",
         dir: repoDir,

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { computeChecksRollup } from "../src/checks.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -1634,7 +1635,7 @@ void test("annotationRollupFor: after a push, the new head's running checks neve
     polled: newHeadRunning,
     isHead: true,
     ownRollup: undefined,
-    sessionHeadRollup: settled,
+    sessionHeadChecks: computeChecksRollup(settled).checks,
   });
   assert.deepEqual(
     forA.map((check) => [check.name, check.status]),
@@ -1645,7 +1646,7 @@ void test("annotationRollupFor: after a push, the new head's running checks neve
     polled: { ...newHeadRunning, headOid: "A" },
     isHead: true,
     ownRollup: undefined,
-    sessionHeadRollup: settled,
+    sessionHeadChecks: computeChecksRollup(settled).checks,
   });
   assert.equal(polledOnA[0]!.status, "IN_PROGRESS");
 });

@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 import {
@@ -163,7 +164,7 @@ const makeFakeSession = (
   const owner = extra?.owner ?? { scope, account };
   return {
     repo,
-    pr: fakePullRequest(repo, number),
+    ...sessionChangeOf(fakePullRequest(repo, number)),
     head: "1111111111111111111111111111111111111111",
     base: "0000000000000000000000000000000000000000",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -1469,7 +1470,7 @@ void test("the existing GET session viewer-refresh path no longer clears viewerS
     viewerLogin: "alice",
     principal: { host: "github.com", userId: "U_alice", login: "alice" },
   });
-  aliceSession.pr.commits = [{ oid: headOid }];
+  editSessionPr(aliceSession, { commits: [{ oid: headOid }] });
 
   const fileDeps: sessionCache.SessionFileOps = {
     cacheDir: () => cacheDir,
@@ -1590,8 +1591,7 @@ void test("a description save (and every other writer) right after a mismatched 
     viewerLogin: "alice",
     principal: { host: "github.com", userId: "U_alice", login: "alice" },
   });
-  aliceSession.pr.body = "Original PR description";
-  aliceSession.pr.commits = [{ oid: headOid }];
+  editSessionPr(aliceSession, { body: "Original PR description", commits: [{ oid: headOid }] });
 
   const fileDeps: sessionCache.SessionFileOps = {
     cacheDir: () => cacheDir,

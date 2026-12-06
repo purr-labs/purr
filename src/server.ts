@@ -383,6 +383,7 @@ import type {
   PrActivityPayload,
   PrIdentitiesPayload,
   PrChecksPayload,
+  PrGithubState,
   PrInfo,
   PrStatusPayload,
   RangeViewPayload,
@@ -441,6 +442,8 @@ import {
 } from "./providers/capabilities.ts";
 import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
+import { githubSessionWithBody } from "./providers/github/operations.ts";
+import type { ChangeState } from "./providers/operations.ts";
 import type { ChangeOperations } from "./providers/operations.ts";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
@@ -1959,6 +1962,13 @@ const serveStatic = async (
   }
 };
 
+/** A change's state as the wire spells it. */
+const WIRE_STATES: Readonly<Record<ChangeState, PrGithubState>> = {
+  open: "OPEN",
+  closed: "CLOSED",
+  merged: "MERGED",
+};
+
 /** The subset of `Session.pr` the client reads. */
 export const prInfo = (session: Session): PrInfo => ({
   number: session.pr.number,
@@ -1968,40 +1978,25 @@ export const prInfo = (session: Session): PrInfo => ({
   author: session.pr.author?.login,
   // The author's kind whenever it is known (a person's `false` too, so a person whose login
   // matches a catalog App keeps a personal link); omitted while unknown (a legacy stored
-  // author without `is_bot`), and `authorUrl` only for a bot GitHub gave one for.
-  ...(typeof session.pr.author?.is_bot === "boolean"
-    ? { authorIsBot: session.pr.author.is_bot }
+  // author without it), and `authorUrl` only for a bot the provider gave one for.
+  ...(typeof session.pr.author?.isBot === "boolean"
+    ? { authorIsBot: session.pr.author.isBot }
     : {}),
-  ...(session.pr.author?.is_bot && session.pr.author.url !== undefined
+  ...(session.pr.author?.isBot && session.pr.author.url !== undefined
     ? { authorUrl: session.pr.author.url }
     : {}),
-  baseRefName: session.pr.baseRefName,
-  headRefName: session.pr.headRefName,
-  isDraft: session.pr.isDraft,
-  state: session.pr.state,
+  baseRefName: session.pr.baseBranch,
+  headRefName: session.pr.headBranch,
+  isDraft: session.pr.draft ?? false,
+  state: WIRE_STATES[session.pr.state],
   additions: session.pr.additions,
   deletions: session.pr.deletions,
-  // Seeds the header's chip/pill with whatever the session build already
-  // fetched (`statusCheckRollup`/`reviewRequests`/`latestReviews`/lifecycle
-  // fields ride the same `gh pr view` call as everything else in `PrInfo`)
-  // — the poller's own `GET checks` (below) refreshes it afterward on its
-  // 60s tick without a second `gh` call of its own.
-  checks: computeChecksRollup(session.pr.statusCheckRollup),
-  review: deriveReviewState({
-    reviewRequests: session.pr.reviewRequests,
-    latestReviews: session.pr.latestReviews,
-    headOid: session.pr.headRefOid,
-    reviewDecision: session.pr.reviewDecision,
-  }),
-  lifecycle: deriveLifecycle({
-    state: session.pr.state,
-    mergedAt: session.pr.mergedAt,
-    mergedBy: session.pr.mergedBy,
-    mergeCommit: session.pr.mergeCommit,
-    baseRefName: session.pr.baseRefName,
-    closedAt: session.pr.closedAt,
-  }),
-  assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
+  // Seeds the header's chip/pill with what the session build already read; the poller's own
+  // `GET checks` (below) refreshes it afterward on its 60s tick.
+  checks: session.pr.checks,
+  review: session.pr.review,
+  lifecycle: session.pr.lifecycle,
+  assignees: session.pr.assignees,
 });
 
 const sessionPayloadOf = async (
@@ -2408,7 +2403,7 @@ export const mentionParticipants = async (
   // `pr.author ?? ""` already give a ghost author.
   const prAuthor = session.pr.author;
   const author: MentionableUser[] = prAuthor
-    ? [mentionableFrom(prAuthor.login, prAuthor.is_bot, prAuthor.url)]
+    ? [mentionableFrom(prAuthor.login, prAuthor.isBot, prAuthor.url)]
     : [];
   try {
     const payload = await fetchReviewPayload(session);
@@ -3223,36 +3218,24 @@ const recentPrs = async (
  * route's baseline wiring.
  */
 export const statusBaseline = (session: Session): PrStatus => ({
-  headOid: session.pr.headRefOid,
+  headOid: session.pr.head,
   updatedAt: session.pr.updatedAt,
-  checks: computeChecksRollup(session.pr.statusCheckRollup),
-  review: deriveReviewState({
-    reviewRequests: session.pr.reviewRequests,
-    latestReviews: session.pr.latestReviews,
-    headOid: session.pr.headRefOid,
-    reviewDecision: session.pr.reviewDecision,
-  }),
-  lifecycle: deriveLifecycle({
-    state: session.pr.state,
-    mergedAt: session.pr.mergedAt,
-    mergedBy: session.pr.mergedBy,
-    mergeCommit: session.pr.mergeCommit,
-    baseRefName: session.pr.baseRefName,
-    closedAt: session.pr.closedAt,
-  }),
-  prState: session.pr.state,
-  isDraft: session.pr.isDraft,
+  checks: session.pr.checks,
+  review: session.pr.review,
+  lifecycle: session.pr.lifecycle,
+  prState: WIRE_STATES[session.pr.state],
+  isDraft: session.pr.draft ?? false,
   // Seeds `PrActivityPayload.title` from the moment a session is built, so a
   // tracked tab's card/label has a live title before the first poll tick.
   // Absent (not an explicit `undefined`) when the session has no title to give
   // — the same "no spurious own key" care every optional field here takes.
   ...(session.pr.title ? { title: session.pr.title } : {}),
-  assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
+  assignees: session.pr.assignees,
   // Absent, never `""`: `diffStatus` only compares `baseRefName` when BOTH
   // sides are defined, and an empty string is "defined" — a session or a
   // `gh` that answered nothing here would otherwise fabricate a
   // `retarget "" → main` on the very first poll tick.
-  ...(session.pr.baseRefName ? { baseRefName: session.pr.baseRefName } : {}),
+  ...(session.pr.baseBranch ? { baseRefName: session.pr.baseBranch } : {}),
 });
 
 /**
@@ -5940,7 +5923,7 @@ export const startServer = async ({
     if (!lastCompletedFingerprints.has(headKey)) {
       lastCompletedFingerprints.set(
         headKey,
-        computeCompletedRunsFingerprint(computeChecksRollup(session.pr.statusCheckRollup).checks),
+        computeCompletedRunsFingerprint(session.pr.checks.checks),
       );
     }
     if (session.commitChecks) {
@@ -6165,7 +6148,7 @@ export const startServer = async ({
       polled: polledOverride ?? poller.checks(ref),
       isHead: commit === target.head,
       ownRollup: review.validCommitChecks(target, ctxOf(target).account.generation())?.get(commit),
-      sessionHeadRollup: target.pr.statusCheckRollup,
+      sessionHeadChecks: target.pr.checks.checks,
     });
 
   const fetchCommitAnnotations = async (session: Session, commit: string) => {
@@ -6207,7 +6190,16 @@ export const startServer = async ({
     generation: (session) => ctxOf(session).account.generation(),
     fetch: async (session, head, stillCurrent) => {
       await git.fetchPullRequest(
-        { ...session.pr, headRefOid: head },
+        {
+          number: session.pr.number,
+          baseRefName: session.pr.baseBranch,
+          headRefOid: head,
+          ...(session.pr.baseTip === undefined ? {} : { baseTip: session.pr.baseTip }),
+          commits: session.pr.commits,
+          ...(session.pr.totalCommits === undefined
+            ? {}
+            : { totalCommits: session.pr.totalCommits }),
+        },
         {
           dir: session.dir,
           managed: session.clone?.managed ?? false,
@@ -6514,7 +6506,7 @@ export const startServer = async ({
           ...(expectedRevision !== undefined ? { expectRevision: expectedRevision } : {}),
           stillCurrent: stillOwned,
           install: () => {
-            current.pr.body = body;
+            Object.assign(current, githubSessionWithBody(current.source, body, hostCapabilities()));
           },
         });
         if (result.abandoned || !stillOwned()) throw new AccountChangedError("account changed");
@@ -6760,7 +6752,7 @@ export const startServer = async ({
         // Admitted on the PR's ledger until pushed or owed on disk: the owed-sync record is
         // written only while this process owns the PR.
         admit: () => session.ledger.admit(),
-        sessionHeadOid: session.pr.headRefOid,
+        sessionHeadOid: session.pr.head,
         fetchHeadOid: () => poller.currentHeadOid(ref),
         ...(skipIfAlreadyPushed ? { skipIfAlreadyPushed } : {}),
       })
@@ -8598,7 +8590,7 @@ export const startServer = async ({
       // line-anchored addReviewThread never did — captured now, at the
       // same head the diff was shown against when the comment was drafted
       // (or at the anchor commit).
-      const commitId = mode === "single" ? { commitId: anchorCommit ?? session.pr.headRefOid } : {};
+      const commitId = mode === "single" ? { commitId: anchorCommit ?? session.pr.head } : {};
       const input: outbox.OutboxCommentInput =
         comment.subjectType === "FILE"
           ? { path: comment.path, subjectType: "FILE", body: comment.body, mode, ...commitId }
@@ -8641,7 +8633,7 @@ export const startServer = async ({
           // genuine upstream events that happened to land during the post.
           await withOwnMutation(ref, async () => {
             await changeOperationsOf(session, gh!, hostCapabilities()).postComment(
-              anchorCommit ?? session.pr.headRefOid,
+              anchorCommit ?? session.pr.head,
               input,
             );
             await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
@@ -8854,7 +8846,7 @@ export const startServer = async ({
         viewer,
         session.pr.author?.login,
         event,
-        session.pr.author?.is_bot,
+        session.pr.author?.isBot,
       );
       if (blocked !== null) {
         // If session.viewerLogin was carried from an earlier lookup, re-check
@@ -8876,7 +8868,7 @@ export const startServer = async ({
               viewer,
               session.pr.author?.login,
               event,
-              session.pr.author?.is_bot,
+              session.pr.author?.isBot,
             );
           }
         } catch {

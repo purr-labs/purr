@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -51,7 +52,7 @@ const sessionFor = async (root: string, base: string, head: string) => {
   const session: import("../src/review.ts").Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {} as import("../src/review.ts").Session["pr"],
+    ...sessionChangeOf({} as unknown as Parameters<typeof sessionChangeOf>[0]),
     head,
     base,
     ...withLedger(

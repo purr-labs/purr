@@ -6,6 +6,8 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import type { PullRequest } from "../src/github.ts";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 
 import { statusBaseline, pollObservationFrom } from "../src/server.ts";
 import type { Session } from "../src/review.ts";
@@ -19,7 +21,8 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only the fields above are read
   ({
     repo: "o/r",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double, partial pull request
+    ...sessionChangeOf({
       number: 1,
       headRefOid,
       updatedAt,
@@ -35,7 +38,7 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
       mergedBy: null,
       mergeCommit: null,
       closedAt: null,
-    },
+    } as unknown as PullRequest),
     head: headRefOid,
     base: "base",
     state: { collapsed: [], notes: [] },
@@ -82,8 +85,7 @@ void test("statusBaseline seeds the poller's title from the session, and omits i
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
   assert.equal("title" in statusBaseline(session), false);
   const titled = fakeSession("abc123", "2026-01-01T00:00:00Z");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the same `Session` test double the helper above builds
-  (titled as unknown as { pr: { title: string } }).pr.title = "Add widgets";
+  titled.pr.title = "Add widgets";
   assert.equal(statusBaseline(titled).title, "Add widgets");
 });
 
@@ -134,8 +136,7 @@ void test("POST refresh's re-track with the rebuilt session resets the baseline"
  */
 void test("statusBaseline + pollObservationFrom wire a real retarget through the poller", async (t: TestContext) => {
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- same test double `fakeSession` builds
-  (session as unknown as { pr: { baseRefName: string } }).pr.baseRefName = "feat-1";
+  session.pr.baseBranch = "feat-1";
 
   const status = {
     headRefOid: "abc123",
@@ -188,8 +189,7 @@ void test("statusBaseline + pollObservationFrom wire a real retarget through the
  */
 void test("an empty baseRefName is omitted, never diffed into a phantom retarget", async (t: TestContext) => {
   const session = fakeSession("abc123", "2026-01-01T00:00:00Z");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- same test double `fakeSession` builds
-  (session as unknown as { pr: { baseRefName: string } }).pr.baseRefName = "";
+  session.pr.baseBranch = "";
   assert.equal("baseRefName" in statusBaseline(session), false);
 
   const status = {
@@ -251,7 +251,8 @@ const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): Ses
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, deliberately omitting `assignees`
   ({
     repo: "o/r",
-    pr: {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double, partial pull request
+    ...sessionChangeOf({
       number: 1,
       headRefOid,
       updatedAt,
@@ -272,7 +273,7 @@ const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): Ses
       mergeCommit: null,
       closedAt: null,
       // `assignees` intentionally absent.
-    },
+    } as unknown as PullRequest),
     head: headRefOid,
     base: "base",
     state: { collapsed: [], notes: [] },

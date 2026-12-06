@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import assert from "node:assert/strict";
 
@@ -1370,8 +1371,13 @@ const restartFixture = async (
   const github = { head };
   const make = (sync: ViewedSync, at = head, state = store.load("o/r", 1)): Session => ({
     repo: "o/r",
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the fields the import reads
-    pr: { id: "PR_1", number: 1, commits: [], headRefOid: at } as unknown as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({
+      id: "PR_1",
+      number: 1,
+      commits: [],
+      headRefOid: at,
+    } as unknown as Parameters<typeof sessionChangeOf>[0]),
     base,
     head: at,
     dir,

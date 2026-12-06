@@ -4,6 +4,8 @@ import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { mapBounded } from "./mapBounded.ts";
 import type { CapabilitySource } from "./providers/capabilities.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
+import { githubSessionChange, type GitHubSource } from "./providers/github/operations.ts";
+import type { Change } from "./providers/operations.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
   endpointsOf,
@@ -310,7 +312,10 @@ export const hasCapability = (
 export interface Session {
   snapshotId: string;
   repo: string;
-  pr: PullRequest;
+  /** The change under review, in purr's own shape: what every consumer reads. */
+  pr: Change;
+  /** The provider's own answer `pr` was built from, read only by that provider's code. */
+  source: GitHubSource;
   head: string;
   base: string;
   state: ReviewState;
@@ -427,9 +432,9 @@ const buildSession = async (
   const effectivePr: PullRequest =
     pr.commitsEndCursor &&
     previous &&
-    !previous.pr.commitsEndCursor &&
+    !previous.pr.commitsCursor &&
     previous.pr.commits.length > pr.commits.length &&
-    previous.pr.headRefOid === pr.headRefOid
+    previous.pr.head === pr.headRefOid
       ? { ...pr, commits: previous.pr.commits, commitsEndCursor: undefined }
       : pr;
   // GitHub's merge base, resolved BEFORE the fetch takes the clone's git lock
@@ -444,7 +449,7 @@ const buildSession = async (
     previous.baseIsMergeBase &&
     effectivePr.baseTip &&
     previous.pr.baseTip === effectivePr.baseTip &&
-    previous.pr.headRefOid === effectivePr.headRefOid;
+    previous.pr.head === effectivePr.headRefOid;
   const mergeBase = needsRemoteMergeBase
     ? unchanged
       ? previous.base
@@ -489,7 +494,7 @@ const buildSession = async (
   const session: Session = {
     snapshotId: keepSnapshotId && previous ? previous.snapshotId : randomUUID(),
     repo,
-    pr: { ...effectivePr, commits, commitsEndCursor },
+    ...githubSessionChange({ ...effectivePr, commits, commitsEndCursor }, deps.capabilities),
     head,
     base,
     baseIsMergeBase,
@@ -2115,19 +2120,19 @@ export const drainSessionCommits = async (
     label?: string;
   },
 ): Promise<PullRequestCommit[] | null> => {
-  const cursor = session.pr.commitsEndCursor;
+  const cursor = session.pr.commitsCursor;
   const gh = session.deps?.github;
   if (session.commitsPaging !== "loading" || !cursor || !gh) {
     return null;
   }
   const account = session.account ?? gh.account;
   const startGen = account.generation();
-  const startHead = session.pr.headRefOid;
+  const startHead = session.pr.head;
   const firstPage = session.pr.commits;
   const isStillValid = (): boolean =>
     (options?.stillCurrent ? options.stillCurrent() : true) &&
     account.generation() === startGen &&
-    session.pr.headRefOid === startHead &&
+    session.pr.head === startHead &&
     session.pr.commits === firstPage;
 
   if (!isStillValid()) return null;
@@ -3307,7 +3312,7 @@ const settleOwedViewed = (
   if (!currentHeadOid) return;
   void vs
     .settleOwed(reviewKey(session), {
-      sessionHeadOid: session.pr.headRefOid,
+      sessionHeadOid: session.pr.head,
       fetchHeadOid: currentHeadOid,
       reconcile: () => syncViewed(session, deps, { waitForConfirmation: true, stillCurrent }),
     })

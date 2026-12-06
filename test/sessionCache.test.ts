@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -122,7 +123,7 @@ const makeFakeSession = (
   };
   return {
     repo,
-    pr: fakePullRequest(repo, number),
+    ...sessionChangeOf(fakePullRequest(repo, number)),
     head: "1111111111111111111111111111111111111111",
     base: "0000000000000000000000000000000000000000",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
@@ -747,7 +748,7 @@ const readJson = (path: string): Record<string, unknown> => JSON.parse(readFileS
 const persistedFields = (s: Session) => ({
   snapshotId: s.snapshotId,
   repo: s.repo,
-  pr: s.pr,
+  source: s.source,
   head: s.head,
   base: s.base,
   dir: s.dir,
@@ -888,7 +889,7 @@ void test("v2 file for another principal migrates shared part only", async (t) =
     await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), bob, deps),
   );
   assert.equal(restored.viewerStale, true);
-  assert.deepEqual(restored.session.pr, fakePullRequest("octo/widget", 7));
+  assert.deepEqual(restored.session.source.pr, fakePullRequest("octo/widget", 7));
   assert.equal(restored.session.head, HEAD);
   assert.deepEqual(restored.session.commitChecks, new Map(layerChecks));
   assert.equal(restored.session.principal, undefined);
@@ -1566,7 +1567,10 @@ void test("a restored session drops a bot author URL that is not on the configur
   const owner = { scope: createDisposerScope(), account };
   const restoreWithAuthorUrl = async (url: string) => {
     const session = makeFakeSession("octo/widget", 7, cloneDir, { owner, account });
-    session.pr = { ...session.pr, author: { is_bot: true, login: "ci", url } };
+    Object.assign(
+      session,
+      sessionChangeOf({ ...session.source.pr, author: { is_bot: true, login: "ci", url } }),
+    );
     sessionCache.saveSession(
       ref,
       session,
@@ -1589,12 +1593,12 @@ void test("a restored session drops a bot author URL that is not on the configur
   // A legacy session saved with the synthetic github.com URL: the stale URL goes, and the
   // byline falls back to the configured origin.
   assert.deepEqual(await restoreWithAuthorUrl("https://github.com/apps/ci"), {
-    is_bot: true,
+    isBot: true,
     login: "ci",
   });
   // GitHub's own URL on the origin is kept exactly.
   assert.deepEqual(await restoreWithAuthorUrl("https://ghe.example:8443/apps/acme-ci"), {
-    is_bot: true,
+    isBot: true,
     login: "ci",
     url: "https://ghe.example:8443/apps/acme-ci",
   });

@@ -2,6 +2,7 @@
 // runs on session open, succeeds by clearing the legacy keys, and keeps them
 // (without failing the open) when GitHub is unreachable.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -53,8 +54,10 @@ const sessionFor = (state: ReviewState, fake?: FakeGitHub): Session => {
   return {
     snapshotId: "snapshot-test",
     repo: "octo/widgets",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double; only id/number are read
-    pr: { id: "PR_node", number: 7 } as Session["pr"],
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    ...sessionChangeOf({ id: "PR_node", number: 7 } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head: "head-sha",
     base: "base-sha",
     state,

@@ -280,7 +280,7 @@ void test("purr sync opens with the provider's column: no Viewed flags read or s
     const opened = await openSession(target, testOwners(), deps(gh), source);
     const result = await syncCommand(target, testOwners(), deps(gh), source);
     return {
-      draft: opened.pr.isDraft,
+      draft: opened.pr.draft,
       skipped: result.skipped === true,
       viewedReads: viewedRequests(gh).length,
     };
@@ -297,7 +297,7 @@ void test("purr sync opens with the provider's column: no Viewed flags read or s
   });
   assert.equal(
     (await sync(() => ({ ...PROVIDER_COLUMNS.github, draftState: false }))).draft,
-    false,
+    undefined,
   );
   // A PR of another repo is not this clone's: refused before any Viewed read or write, which
   // would otherwise read the clone's repo and write with the other PR's node id.

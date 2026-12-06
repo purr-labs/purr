@@ -14,7 +14,8 @@ import type {
   ReviewCommentPayload,
   ReviewThreadPayload,
 } from "@purr/api-types";
-import type { ChangeOperations, NewComment, OpenedChange } from "../../src/providers/operations.ts";
+import { deriveReviewState } from "../../src/reviewState.ts";
+import type { Change, ChangeOperations, NewComment } from "../../src/providers/operations.ts";
 
 const run = promisify(execFile);
 
@@ -119,21 +120,45 @@ export const createLocalProvider = ({
     const changedBetween = async (from: string, to: string, path: string): Promise<boolean> =>
       (await git(["diff", "--name-only", from, to, "--", path])) !== "";
 
-    const open = async (): Promise<OpenedChange> => {
+    const open = async (): Promise<Change> => {
       const tip = await head();
+      let additions = 0;
+      let deletions = 0;
+      const numstat = await git(["diff", "--numstat", `${seed.baseBranch}...${tip}`]);
+      const files = numstat === "" ? [] : numstat.split("\n");
+      for (const line of files) {
+        const [added = "0", deleted = "0"] = line.split("\t");
+        additions += Number(added) || 0;
+        deletions += Number(deleted) || 0;
+      }
       return {
         id,
         number: seed.number,
         title: seed.title,
         body: seed.body,
-        author: seed.author,
+        // No site to link to: a local change has no page.
+        url: "",
+        author: { login: seed.author },
         state: "open",
         baseBranch: seed.baseBranch,
         headBranch: seed.headBranch,
         head: tip,
-        commits: await commits(tip),
-        commitsComplete: true,
+        commits: (await commits(tip)).map((oid) => ({ oid })),
+        additions,
+        deletions,
+        changedFiles: files.length,
+        updatedAt: now(),
         // `draftState` is off in this column, so no `draft`.
+        ...(capabilities.draftState ? { draft: false } : {}),
+        checks: { overall: "none", checks: [] },
+        review: deriveReviewState({
+          reviewRequests: [],
+          latestReviews: [],
+          headOid: tip,
+          reviewDecision: null,
+        }),
+        lifecycle: { merged: null, closedAt: null },
+        assignees: [],
       };
     };
 

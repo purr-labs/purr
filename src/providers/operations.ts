@@ -4,12 +4,16 @@
 // shape crosses these types.
 //
 // Adapter contract (see `ProviderCapabilities`): an adapter sends no data for a capability its
-// column declares false. Here that means no `draft` on an opened change without `draftState`,
+// column declares false. Here that means no `draft` on a change without `draftState`,
 // no reactions without `reactions`, and no pending comments without `batchedReview`.
 
 import type {
+  AssigneePayload,
+  ChecksRollupPayload,
   ConversationCommentPayload,
+  PrLifecyclePayload,
   ProviderCapabilities,
+  ReviewStatePayload,
   ReviewThreadPayload,
   Side,
 } from "@purr/api-types";
@@ -17,28 +21,66 @@ import type {
 /** Where a change stands. */
 export type ChangeState = "open" | "closed" | "merged";
 
-/** What opening a change for review yields: the facts a review is built on. */
-export interface OpenedChange {
+/** A person or app the provider names: who opened, merged or is assigned to a change. */
+export interface ChangeActor {
+  readonly login: string;
+  /** Whether the provider says this is an app rather than a person. Absent while unknown. */
+  readonly isBot?: boolean;
+  /** The actor's profile as the provider gave it, never built from the login. */
+  readonly url?: string;
+}
+
+/** One commit of a change. */
+export interface ChangeCommit {
+  readonly oid: string;
+}
+
+/**
+ * A change under review as the review workflow reads it: the facts a review is built on and
+ * the answers the session shows, each in purr's own shape. A provider adapter builds it from
+ * its own answer; nothing downstream reads the provider's answer.
+ */
+export interface Change {
   /** The provider's id for the change: opaque to purr, stable while the change exists. */
-  readonly id: string;
-  readonly number: number;
-  readonly title: string;
-  readonly body: string;
+  id: string;
+  number: number;
+  title: string;
+  body: string;
+  /** The change's page on the provider's site. */
+  url: string;
   /** Who opened it; null when the provider no longer knows them (a deleted account). */
-  readonly author: string | null;
-  readonly state: ChangeState;
+  author: ChangeActor | null;
+  state: ChangeState;
   /** The branch the change merges into. */
-  readonly baseBranch: string;
+  baseBranch: string;
+  /** The base branch's tip as the provider last saw it, when it says. */
+  baseTip?: string | null;
   /** The branch the change is built on. */
-  readonly headBranch: string;
+  headBranch: string;
   /** The head commit: what the diff is read at. */
-  readonly head: string;
-  /** The change's commits the provider returned with the open, oldest first. */
-  readonly commits: readonly string[];
-  /** False when the provider holds more commits than `commits` lists. */
-  readonly commitsComplete: boolean;
+  head: string;
+  /** The change's commits known so far, oldest first. */
+  commits: ChangeCommit[];
+  /** How many commits the change has, when the provider says (it may hold more than `commits`). */
+  totalCommits?: number;
+  /** The provider's opaque continuation for the commits past `commits`; absent when none. */
+  commitsCursor?: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** When the provider last saw the change move. */
+  updatedAt: string;
   /** Whether the change is marked draft. Present only where the provider declares `draftState`. */
-  readonly draft?: boolean;
+  draft?: boolean;
+  /** Its CI checks at head. */
+  checks: ChecksRollupPayload;
+  /** Its reviewers and review verdict. */
+  review: ReviewStatePayload;
+  /** Whether and how it was merged or closed. */
+  lifecycle: PrLifecyclePayload;
+  assignees: AssigneePayload[];
+  /** Whether the repository is private, when the provider says. */
+  isPrivate?: boolean;
 }
 
 /** Where a new comment sits: a whole file, or a line (or range of lines) on one side of the diff. */
@@ -59,14 +101,14 @@ export type CommentAnchor =
 export type NewComment = CommentAnchor & { readonly body: string };
 
 /** The change's head and base branch, as `diffBase` reads them. */
-export type DiffEnds = Pick<OpenedChange, "baseBranch" | "head">;
+export type DiffEnds = Pick<Change, "baseBranch" | "head">;
 
 /** The review workflow's operations on one change, bound to it by the adapter's factory. */
 export interface ChangeOperations {
   /** The provider's column: which capabilities the answers below may carry data for. */
   readonly capabilities: ProviderCapabilities;
   /** Reads the change's facts. */
-  open(): Promise<OpenedChange>;
+  open(): Promise<Change>;
   /**
    * The commit the change's diff starts from (the merge base of `head` and `baseBranch`), or
    * null when the provider cannot say; the caller then falls back to the first commit's parent.

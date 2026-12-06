@@ -706,7 +706,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       ref,
       session.repo,
       session.pr.number,
-      session.pr.baseRefName,
+      session.pr.baseBranch,
       gh,
       session.pr.id,
     );
@@ -1057,7 +1057,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       const opsKey = prKeyOf(ref);
       const operations = await operationsOf(opsKey);
       const session = deps.sessions.peek(ref);
-      const baseGuess = session?.pr.baseRefName ?? "main";
+      const baseGuess = session?.pr.baseBranch ?? "main";
       let box: MergeBoxPayload | null = null;
       let boxError: MergeErrorPayload | null = null;
       if (!deps.isOnline()) {
@@ -1186,7 +1186,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         ref,
         session.repo,
         session.pr.number,
-        session.pr.baseRefName,
+        session.pr.baseBranch,
         gh,
         session.pr.id,
       );
@@ -1228,7 +1228,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             ref,
             session.repo,
             session.pr.number,
-            session.pr.baseRefName,
+            session.pr.baseBranch,
             gh,
             session.pr.id,
           );
@@ -1294,7 +1294,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         ref,
         session.repo,
         session.pr.number,
-        session.pr.baseRefName,
+        session.pr.baseBranch,
         gh,
         session.pr.id,
       );

@@ -4,10 +4,12 @@
 // range assembly — the file list must equal `git diff <reviewedOid>..<head>`,
 // with blobs (and so reviewed state) resolved at head.
 
+import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { deriveReviewState } from "../src/reviewState.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -144,7 +146,9 @@ const fakeSession = (
     repo: "o/r",
     // Only `.commits` and `.id` are read off the PR here.
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
+    ...sessionChangeOf({ id: "PR_kwDO_fake", number: 1, commits } as unknown as Parameters<
+      typeof sessionChangeOf
+    >[0]),
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
@@ -304,7 +308,12 @@ void test("attachLastReview diffs from the reviewed commit when the strip lists 
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  session.pr.latestReviews = [latestReview("octocat", "CHANGES_REQUESTED", "2026-08-31T10:00:00Z")];
+  session.pr.review = deriveReviewState({
+    reviewRequests: [],
+    latestReviews: [latestReview("octocat", "CHANGES_REQUESTED", "2026-08-31T10:00:00Z")],
+    headOid: c3,
+    reviewDecision: null,
+  });
   const gh = fakeGitHub(t);
   session.deps = sessionDeps(gh);
   gh.respondWhen(
@@ -329,7 +338,12 @@ void test("attachLastReview anchors on the query's newest review, never the revi
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
   // The strip still lists the older review (it lags a fresh submission); the
   // anchor reads only the query, so it moves to c3 regardless.
-  session.pr.latestReviews = [latestReview("octocat")];
+  session.pr.review = deriveReviewState({
+    reviewRequests: [],
+    latestReviews: [latestReview("octocat")],
+    headOid: c3,
+    reviewDecision: null,
+  });
   const gh = fakeGitHub(t);
   session.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c3 } })]));

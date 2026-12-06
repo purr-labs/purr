@@ -17,7 +17,7 @@ import type {
 } from "@purr/api-types";
 import { NO_CAPABILITIES, PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { githubChangeOperations } from "../src/providers/github/operations.ts";
-import type { ChangeOperations, OpenedChange } from "../src/providers/operations.ts";
+import type { Change, ChangeOperations } from "../src/providers/operations.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { type FakeGitHubChange, serveGitHubChanges } from "./helpers/fakeGitHubChange.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
@@ -146,7 +146,7 @@ const local: Adapter = {
 
 /** What one adapter answered across the slice: everything the contract check reads. */
 interface Answers {
-  opened: OpenedChange;
+  opened: Change;
   threads: ReviewThreadPayload[];
   conversation: ConversationCommentPayload[];
 }
@@ -203,13 +203,16 @@ for (const adapter of [github, local]) {
     assert.equal(opened.number, 1);
     assert.equal(opened.title, "Change a, add b");
     assert.equal(opened.body, "Two commits.");
-    assert.equal(opened.author, "hubot");
+    assert.equal(opened.author?.login, "hubot");
     assert.equal(opened.state, "open");
     assert.equal(opened.baseBranch, "main");
     assert.equal(opened.headBranch, "feature");
     assert.equal(opened.head, fixture.commits[1]);
-    assert.deepEqual(opened.commits, fixture.commits);
-    assert.equal(opened.commitsComplete, true);
+    assert.deepEqual(
+      opened.commits.map((commit) => commit.oid),
+      fixture.commits,
+    );
+    assert.equal(opened.commitsCursor, undefined);
     assert.ok(opened.id.length > 0);
   });
 
@@ -402,8 +405,11 @@ void test("github: a first page with a next page is not the whole commit list", 
     PROVIDER_COLUMNS.github,
   );
   const opened = await ops.open();
-  assert.deepEqual(opened.commits, [fixture.commits[0]]);
-  assert.equal(opened.commitsComplete, false);
+  assert.deepEqual(
+    opened.commits.map((commit) => commit.oid),
+    [fixture.commits[0]],
+  );
+  assert.equal(opened.commitsCursor, "cursor-1");
 });
 
 void test("the local default column declares every capability explicitly", () => {
