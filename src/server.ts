@@ -100,6 +100,7 @@ import {
   type PullRequestListItem,
   type PullRequestStatus,
   type AddReviewThreadInput,
+  type PrTarget,
 } from "./github.ts";
 import {
   actingCandidates,
@@ -7356,56 +7357,61 @@ export const startServer = async ({
     );
   };
 
-  const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => ({
-    ownerCanSend: (owner) => {
-      const current = ctx.account.state();
-      return (
-        current.kind === "signed-in" &&
-        isSamePrincipal(current.principal, owner) &&
-        ctx.account.confirmed()
-      );
-    },
-    // A review-mode entry queued while the PR's provider had pending reviews: refused where it
-    // has none, so the entry stays queued with that reason (its `syncError`) for the viewer to
-    // edit or delete, and no pending review is started.
-    addReviewComment: async (repo, number, pullRequestId, input) => {
-      requireCapability(hostCapabilities(), "batchedReview");
-      return addPendingReviewComment(repo, number, pullRequestId, input, gh);
-    },
-    addSingleComment: (target, commitId, input) =>
+  const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => {
+    /** The operations on the PR an outbox posts to, through `gh`. */
+    const operationsOn = (target: PrTarget): ChangeOperations =>
       changeOperationsFor(
         gh,
         { repo: target.repo, number: target.number, id: target.pullRequestId },
         hostCapabilities(),
-      ).postComment(commitId, input),
-    replyToThread: (threadId, text) => gh.replyToThread(threadId, text),
-    addConversationComment: (pullRequestId, text) => gh.addConversationComment(pullRequestId, text),
-    onReviewPublished: async (repo, number) => {
-      const [owner = "", name = ""] = repo.split("/");
-      const ref = { owner, repo: name, number };
-      const served = sessions.peek?.(ref);
-      // Re-reads through `served`'s own identity: `served`'s last-reviewed baseline spans all of
-      // `you`, so another identity's synced review/reply on this PR moves `served`'s baseline too.
-      if (served) await reviewPublished(ref, served);
-    },
-    onPrSynced: (repo, number) => {
-      const [owner = "", name = ""] = repo.split("/");
-      const ref = { owner, repo: name, number };
-      const key = refKey(ref);
-      perIdentity(ctx).dispatch.viewerReviews.delete(key);
-      sharedReviews.delete(key);
-      const entry = sessions.peekEntry(ref);
-      if (entry) {
-        entry.reviewPayloadStale = true;
-        entry.reviewStaleGen += 1;
-        eventBroker.publishReviewChanged({
-          owner: ref.owner,
-          repo: ref.repo,
-          number: ref.number,
-        });
-      }
-    },
-  });
+      );
+    return {
+      ownerCanSend: (owner) => {
+        const current = ctx.account.state();
+        return (
+          current.kind === "signed-in" &&
+          isSamePrincipal(current.principal, owner) &&
+          ctx.account.confirmed()
+        );
+      },
+      // A review-mode entry queued while the PR's provider had pending reviews: refused where it
+      // has none, so the entry stays queued with that reason (its `syncError`) for the viewer to
+      // edit or delete, and no pending review is started.
+      addReviewComment: async (repo, number, pullRequestId, input) => {
+        requireCapability(hostCapabilities(), "batchedReview");
+        return addPendingReviewComment(repo, number, pullRequestId, input, gh);
+      },
+      addSingleComment: (target, commitId, input) =>
+        operationsOn(target).postComment(commitId, input),
+      replyToThread: (target, threadId, text) => operationsOn(target).reply(threadId, text),
+      addConversationComment: (target, text) => operationsOn(target).postConversationComment(text),
+      onReviewPublished: async (repo, number) => {
+        const [owner = "", name = ""] = repo.split("/");
+        const ref = { owner, repo: name, number };
+        const served = sessions.peek?.(ref);
+        // Re-reads through `served`'s own identity: `served`'s last-reviewed baseline spans all of
+        // `you`, so another identity's synced review/reply on this PR moves `served`'s baseline too.
+        if (served) await reviewPublished(ref, served);
+      },
+      onPrSynced: (repo, number) => {
+        const [owner = "", name = ""] = repo.split("/");
+        const ref = { owner, repo: name, number };
+        const key = refKey(ref);
+        perIdentity(ctx).dispatch.viewerReviews.delete(key);
+        sharedReviews.delete(key);
+        const entry = sessions.peekEntry(ref);
+        if (entry) {
+          entry.reviewPayloadStale = true;
+          entry.reviewStaleGen += 1;
+          eventBroker.publishReviewChanged({
+            owner: ref.owner,
+            repo: ref.repo,
+            number: ref.number,
+          });
+        }
+      },
+    };
+  };
 
   /**
    * Accepts one comment-ish mutation into the PR's outbox and answers with

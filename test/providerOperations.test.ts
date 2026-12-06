@@ -490,6 +490,18 @@ void test("the server builds a change's operations only through the one seam", (
   assert.deepEqual(builders, ["providers/changeOperations.ts"]);
 });
 
+void test("only GitHub's adapter calls the client's thread and comment operations", () => {
+  const root = join(import.meta.dirname, "..", "src");
+  // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).
+  const calls =
+    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment)\(/;
+  const callers = readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((path) => path.endsWith(".ts") && path !== "github.ts")
+    .filter((path) => calls.test(readFileSync(join(root, path), "utf8")))
+    .map((path) => path.split(sep).join("/"));
+  assert.deepEqual(callers, ["providers/github/operations.ts"]);
+});
+
 void test("a pending review is no reviewer's state where the provider has no pending reviews", () => {
   const pr = normalizePullRequest(
     mapGhPullRequest(

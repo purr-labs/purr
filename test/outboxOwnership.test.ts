@@ -142,7 +142,7 @@ void test("a mixed outbox (own, foreign user 2, foreign user 3, legacy) replays 
     addReviewComment: async () => {},
     addSingleComment: async () => {},
     replyToThread: async () => {},
-    addConversationComment: async (_prId: string, body: string) => {
+    addConversationComment: async (_target: unknown, body: string) => {
       dispatched.push(body);
     },
   };

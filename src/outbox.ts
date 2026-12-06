@@ -626,6 +626,13 @@ export const mergeOutbox = (
  * are the SAME calls the online routes make (src/server.ts), so a replayed
  * comment is indistinguishable from one posted online.
  */
+/** The PR an outbox posts to. */
+const targetOf = (outbox: Outbox): PrTarget => ({
+  repo: outbox.repo,
+  number: outbox.number,
+  pullRequestId: outbox.pullRequestId,
+});
+
 export interface ReplayDeps {
   /** Adds one comment to the viewer's pending review, starting it if there is none. */
   addReviewComment: (
@@ -640,8 +647,10 @@ export interface ReplayDeps {
     commitId: string,
     input: OutboxCommentInput,
   ) => Promise<unknown>;
-  replyToThread: (threadId: string, body: string) => Promise<void>;
-  addConversationComment: (subjectId: string, body: string) => Promise<void>;
+  /** Replies on thread `threadId` of `target`. */
+  replyToThread: (target: PrTarget, threadId: string, body: string) => Promise<void>;
+  /** Adds a comment to `target`'s conversation. */
+  addConversationComment: (target: PrTarget, body: string) => Promise<void>;
   /**
    * After a replayed post GitHub records as a submitted review of its own (a
    * single comment, or a reply): the viewer's last review may have moved.
@@ -708,11 +717,7 @@ const dispatchEntry = async (
       if (comment.commitId === undefined) {
         throw new Error("outbox: a single-comment entry is missing its commitId");
       }
-      await deps.addSingleComment(
-        { repo: outbox.repo, number: outbox.number, pullRequestId: outbox.pullRequestId },
-        comment.commitId,
-        threadInputOf(comment),
-      );
+      await deps.addSingleComment(targetOf(outbox), comment.commitId, threadInputOf(comment));
       await reviewPublished(outbox, deps);
     } else {
       await deps.addReviewComment(
@@ -723,10 +728,10 @@ const dispatchEntry = async (
       );
     }
   } else if (entry.kind === "reply") {
-    await deps.replyToThread(entry.threadId, entry.body);
+    await deps.replyToThread(targetOf(outbox), entry.threadId, entry.body);
     await reviewPublished(outbox, deps);
   } else {
-    await deps.addConversationComment(outbox.pullRequestId, entry.body);
+    await deps.addConversationComment(targetOf(outbox), entry.body);
   }
 };
 

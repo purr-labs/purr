@@ -52,10 +52,10 @@ void test("a comment or reply that only joins a pending review re-reads nothing"
 void test("an offline comment or reply that syncs later re-reads the last review too", () => {
   const source = readFileSync(SERVER, "utf8");
   const start = source.indexOf(
-    "const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => ({",
+    "const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => {",
   );
   assert.notEqual(start, -1);
-  const deps = source.slice(start, source.indexOf("\n  });", start));
+  const deps = source.slice(start, source.indexOf("\n  };", start));
   // The outbox calls this hook after a synced single comment or reply (pinned in outbox.test.ts).
   assert.match(deps, /onReviewPublished:[\s\S]*reviewPublished\(/);
 });

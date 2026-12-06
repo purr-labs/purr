@@ -75,7 +75,7 @@ const deps = (
     addReviewComment: async () => {},
     addSingleComment: async () => {},
     replyToThread: async () => {},
-    addConversationComment: async (_subject, body) => {
+    addConversationComment: async (_target, body) => {
       sent.push(body);
       await hold(body);
     },

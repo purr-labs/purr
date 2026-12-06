@@ -370,13 +370,13 @@ const recordingDeps = (
         `single ${target.repo}#${target.number}@${commitId} ${input.path}:${anchor} ${input.body}`,
       );
     },
-    replyToThread: async (threadId, body) => {
+    replyToThread: async (target, threadId, body) => {
       await overrides.reply?.(body);
-      log.push(`reply ${threadId} ${body}`);
+      log.push(`reply ${target.repo}#${target.number} ${threadId} ${body}`);
     },
-    addConversationComment: async (subjectId, body) => {
+    addConversationComment: async (target, body) => {
       await overrides.conversation?.(body);
-      log.push(`conv ${subjectId} ${body}`);
+      log.push(`conv ${target.repo}#${target.number} ${target.pullRequestId} ${body}`);
     },
   };
 };
@@ -433,8 +433,9 @@ void test("replayOutbox dispatches in order through the normal mutations and dro
   assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [
     `comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 one`,
-    "reply T1 two",
-    `conv ${PR_ID} three`,
+    // Each callback is handed the PR it posts to.
+    `reply ${REPO}#${PR} T1 two`,
+    `conv ${REPO}#${PR} ${PR_ID} three`,
   ]);
   assert.equal(loadOutbox(REPO, PR), null);
 });
