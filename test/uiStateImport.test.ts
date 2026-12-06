@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -177,6 +178,54 @@ void test("a PR whose files are on two hosts, or on none, stays in v1 only", (t)
   uiState.patchGlobal(state, { view: "split" });
   uiState.save(state);
   assert.deepEqual(readFileSync(v1Path(dir)), v1Before, "v1 on disk is byte-identical");
+});
+
+const unreadV1 = {
+  version: 1,
+  global: { theme: "dark" },
+  prs: {},
+  sessions: { "/work": { tabs: [{ owner: "o", repo: "r", number: 1 }], activeTab: "o/r#1" } },
+  touched: {},
+  sessionTouched: { "/work": 1 },
+};
+
+void test("a v1 that does not read imports nothing until it does, and blocks no later import", (t) => {
+  const dir = useTempStateDir(t);
+  const tab = { locator: gh("o/r#1"), repoPath: "o/r", repoName: "r", number: 1 };
+
+  // Unreadable (a directory where the file should be): no v2 is published, and a write made
+  // meanwhile is refused rather than published in the user's state's place, on every load.
+  mkdirSync(v1Path(dir), { recursive: true });
+  for (const attempt of ["first load", "next load"]) {
+    const state = uiState.load("/work");
+    assert.deepEqual(state.sessions, {}, attempt);
+    uiState.patchGlobal(state, { view: "split" });
+    assert.throws(() => uiState.save(state), attempt);
+    assert.equal(existsSync(v2Path(dir)), false, `${attempt}: no v2 is published`);
+  }
+
+  rmSync(v1Path(dir), { recursive: true });
+  writeV1(dir, unreadV1);
+  const state = uiState.load("/work");
+  assert.deepEqual(state.sessions["/work"]?.tabs, [tab], "the tabs appear once v1 reads");
+  assert.deepEqual(state.global, { theme: "dark" });
+  uiState.save(state);
+  assert.deepEqual(uiState.load("/work").sessions["/work"]?.tabs, [tab]);
+});
+
+void test("a v1 that reads but is not JSON imports as empty, and stays on disk as it is", (t) => {
+  const dir = useTempStateDir(t);
+  const torn = JSON.stringify(unreadV1).slice(0, 40);
+  mkdirSync(join(dir, "ui"), { recursive: true });
+  writeFileSync(v1Path(dir), torn);
+
+  const state = uiState.load("/work");
+  assert.deepEqual(state.sessions, {});
+  assert.ok(existsSync(v2Path(dir)), "an empty v2 is published");
+  uiState.patchGlobal(state, { view: "split" });
+  uiState.save(state);
+  assert.deepEqual(uiState.load("/work").global, { view: "split" }, "writes land");
+  assert.equal(readFileSync(v1Path(dir), "utf8"), torn, "v1 is untouched");
 });
 
 void test("a removed identity's draft keeps its PR's host", (t) => {

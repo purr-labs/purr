@@ -262,21 +262,47 @@ export interface LoadOptions {
   now?: () => number;
 }
 
-/** The v1 file the import reads: `ui/`, else the pre-move path; empty when neither reads. */
-const readV1 = (): unknown => {
-  for (const path of [v1UiStateFile(), legacyUiStateFile()]) {
-    if (!existsSync(path)) continue;
-    try {
-      return JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      return {};
-    }
-  }
-  return {};
-};
-
 const isErrnoException = (error: unknown): error is NodeJS.ErrnoException =>
   error instanceof Error && "code" in error;
+
+/**
+ * The v1 file the import reads: `ui/`, else the pre-move path. `absent` when neither exists
+ * (an install with no UI state: an empty import). `corrupt` when one reads but is not JSON: it
+ * imports as empty, as an older purr loads such a file, and stays on disk as it is. `failed`
+ * when one exists but does not read (EACCES, EISDIR, EIO…): its content may be fine and read
+ * later, so it must not become a completed, empty v2.
+ */
+type V1Read =
+  | { status: "absent" }
+  | { status: "read"; value: unknown }
+  | { status: "corrupt"; path: string; error: unknown }
+  | { status: "failed"; path: string; error: unknown };
+
+const readV1 = (): V1Read => {
+  for (const path of [v1UiStateFile(), legacyUiStateFile()]) {
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (error) {
+      if (isErrnoException(error) && error.code === "ENOENT") continue;
+      return { status: "failed", path, error };
+    }
+    try {
+      return { status: "read", value: JSON.parse(text) };
+    } catch (error) {
+      return { status: "corrupt", path, error };
+    }
+  }
+  return { status: "absent" };
+};
+
+/**
+ * Stores served while the import waits on a v1 file that did not read: `save` refuses them, so
+ * no write publishes a v2 that would stand in for the user's state. The next load tries again.
+ * An older purr would write over such a file only where it can replace a file it cannot read,
+ * losing it; an empty v2 would hide it the same way, as no import runs once v2 exists.
+ */
+const awaitingImport = new WeakSet<StoredUiState>();
 
 /**
  * Builds v2 from v1 and publishes it, unless another process published first.
@@ -291,8 +317,20 @@ const isErrnoException = (error: unknown): error is NodeJS.ErrnoException =>
  * (an unwritable state dir): the UI still gets its state, and the next load
  * tries again.
  */
-const importV1 = (instance: string, now: number): StoredUiState | undefined => {
-  const imported = translateUiState(asStoredV1(readV1(), instance), fsImportEvidence(), now);
+const importV1 = (instance: string, now: number): StoredUiState | "unread" | undefined => {
+  const v1 = readV1();
+  if (v1.status === "failed" || v1.status === "corrupt") {
+    const reason = v1.error instanceof Error ? v1.error.message : String(v1.error);
+    if (v1.status === "failed") {
+      console.warn(
+        `purr: ${v1.path} did not read (${reason}); its UI state is imported once it does`,
+      );
+      return "unread";
+    }
+    console.warn(`purr: ${v1.path} is not valid JSON (${reason}); UI state starts empty`);
+  }
+  const value = v1.status === "read" ? v1.value : {};
+  const imported = translateUiState(asStoredV1(value, instance), fsImportEvidence(), now);
   const dir = uiDir();
   const temp = join(dir, `.ui-state.import.${process.pid}.${randomUUID()}.tmp`);
   try {
@@ -324,6 +362,11 @@ const importV1 = (instance: string, now: number): StoredUiState | undefined => {
 export const load = (instance: string, options: LoadOptions = {}): StoredUiState => {
   if (!existsSync(uiStateFile())) {
     const unpublished = importV1(instance, (options.now ?? Date.now)());
+    if (unpublished === "unread") {
+      const waiting = EMPTY();
+      awaitingImport.add(waiting);
+      return waiting;
+    }
     if (unpublished) return unpublished;
   }
   try {
@@ -350,6 +393,9 @@ export const load = (instance: string, options: LoadOptions = {}): StoredUiState
  * rewrites anyway. Review state (src/state.ts) does not fsync either.
  */
 export const save = (state: StoredUiState): void => {
+  if (awaitingImport.has(state)) {
+    throw new Error("UI state is not saved until the earlier UI state file reads");
+  }
   const dir = uiDir();
   mkdirSync(dir, { recursive: true });
   reapTempFiles(dir);
