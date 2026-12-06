@@ -74,6 +74,12 @@ const splitPackageNameAndVersion = (raw: string): { name: string; rawVersion: st
   return { name: raw, rawVersion: "" };
 };
 
+/** A pnpm key or version without its peer suffix: `1.0.0(bar@1.0.0)` → `1.0.0`. */
+const withoutPeers = (text: string): string => {
+  const paren = text.indexOf("(");
+  return paren === -1 ? text : text.slice(0, paren);
+};
+
 /**
  * A registry entry is an existing package's name at a semver version. Anything
  * else that reached "registry" is a location no rule above recognized
@@ -528,21 +534,21 @@ export const pnpmLockReader: LockfileReader = {
         const version = normalizeLockedVersion(rawVersion);
 
         // The source is read from this entry's own resolution: the part after its
-        // name, or the whole key when there is none (pnpm v6 writes git and tarball
-        // keys host-first). Never the name (`docs.github.com` is a registry name) and
-        // never the peer suffix, which names other packages: `foo@1.0.0(bar@file:…)`
-        // is still foo from the registry. A misread registry entry would drop out
-        // of the change summary, which lists registry entries only.
-        const paren = rawKey.indexOf("(");
-        const ownKey = paren === -1 ? rawKey : rawKey.slice(0, paren);
-        // A key that is itself a location (pnpm v6 writes `file:`, `link:`, URL and
-        // host-first git keys with no name in front) is read whole:
-        // `file:../vendor@1.2.3` is a directory, not version 1.2.3 of a package.
+        // name, or the whole key when there is none (pnpm v6 writes `file:`,
+        // `link:`, URL and host-first git keys with no name in front). Never the
+        // name (`docs.github.com` and `foo(bar)` are registry names) and never the
+        // peer suffix, which names other packages: `foo@1.0.0(bar@file:…)` is
+        // still foo from the registry. So the name comes off first, at its `@`
+        // (which no name holds), and the suffix after. A misread registry entry
+        // would drop out of the change summary, which lists registry entries only;
+        // a misread location would be listed and looked up publicly. A location
+        // key is read whole: `file:../vendor@1.2.3` is a directory, not 1.2.3.
         const keyIsLocation =
-          /^(?:file:|link:|https?:|git\+|git:\/\/)/i.test(ownKey) || isGitHubResolution(ownKey);
-        const ownVersion = keyIsLocation ? "" : splitPackageNameAndVersion(ownKey).rawVersion;
+          /^(?:file:|link:|https?:|git\+|git:\/\/)/i.test(rawKey) ||
+          isGitHubResolution(withoutPeers(rawKey));
+        const ownVersion = keyIsLocation ? "" : withoutPeers(rawVersion);
         // Schemes are case-insensitive (`HTTPS://` is `https://`).
-        const resolution = (ownVersion || ownKey).toLowerCase();
+        const resolution = (ownVersion || withoutPeers(rawKey)).toLowerCase();
 
         // A valid semver is a registry version, however it reads: `1.2.3-git+build`.
         let source: LockEntry["source"] = "registry";

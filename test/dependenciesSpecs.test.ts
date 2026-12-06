@@ -88,6 +88,8 @@ void test("isExistingPackageName", () => {
     "a b",
     "node_modules",
     "\u212Aelvin",
+    "\ud800x",
+    "@\ud800/x",
     "HTTPS://example.org/pkg",
     "x".repeat(215),
   ])

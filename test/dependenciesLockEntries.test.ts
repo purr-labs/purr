@@ -380,6 +380,35 @@ void test("a location is recognized whatever its scheme's case, and an unknown o
   assert.equal(bunLockReader.entries(bun)?.find((e) => e.name === "pkg")?.source, "url");
 });
 
+// An old package name may hold parentheses: the name comes off at its `@`
+// before any peer suffix is cut, so its resolution is still read.
+void test("a pnpm name with parentheses keeps its own resolution", () => {
+  const add = (key: string) =>
+    fixture("github-pnpm8/pnpm-lock.yaml").replace(
+      "  /ms@2.1.3:\n",
+      `  ${key}:\n    resolution: {integrity: sha512-x}\n    dev: false\n\n  /ms@2.1.3:\n`,
+    );
+  const source = (key: string) =>
+    pnpmLockReader.entries(add(key))?.find((e) => e.name === "foo(bar)")?.source;
+  assert.equal(source("/foo(bar)@1.2.3"), "registry");
+  assert.equal(source("/foo(bar)@1.2.3(baz@1.0.0)"), "registry");
+  assert.equal(source("foo(bar)@file:../1.2.3"), "file");
+});
+
+// A malformed name (a lone surrogate, escaped in the JSON) is no package, and
+// it never stops the rest of the lockfile from being read.
+void test("a bun entry with a malformed name doesn't abort the read", () => {
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "bad": ["\\ud800x@1.0.0", "", {}, "sha512-x"],\n\n    "ms": [',
+  );
+  const entries = bunLockReader.entries(bun);
+  assert.equal(entries?.find((e) => e.name === "ms")?.source, "registry");
+  const bad = entries?.find((e) => e.name.endsWith("x") && e.version === "1.0.0");
+  assert.ok(bad);
+  assert.notEqual(bad.source, "registry");
+});
+
 // A pnpm v6 key's peer suffix names OTHER packages: `foo@1.0.0(bar@file:…)` is
 // still foo from the registry, whatever bar resolves to.
 void test("a pnpm v6 peer suffix does not change the entry's own source", () => {

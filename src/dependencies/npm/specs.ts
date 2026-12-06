@@ -20,7 +20,12 @@ export const isValidPackageName = (name: string): boolean => {
   return PACKAGE_NAME_RE.test(name);
 };
 
-const isUrlSafe = (part: string): boolean => encodeURIComponent(part) === part;
+/**
+ * Printable ASCII that `encodeURIComponent` leaves as is. Total: the ASCII test
+ * comes first, so a lone surrogate (which makes it throw) is just false.
+ */
+const isUrlSafe = (part: string): boolean =>
+  /^[\x21-\x7e]*$/.test(part) && encodeURIComponent(part) === part;
 
 /**
  * A name an existing npm package may have: npm's own `validForOldPackages`
