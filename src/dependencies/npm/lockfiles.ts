@@ -922,6 +922,9 @@ export const bunLockReader: LockfileReader = {
         typeof valNode.children[0]?.value === "string" ? valNode.children[0].value : "";
       const secondElem =
         typeof valNode.children[1]?.value === "string" ? valNode.children[1].value : "";
+      // Bun gives a registry package a string in slot two (its registry URL, ""
+      // for the default); git, tarball and path entries have an object there.
+      const registryShaped = valNode.children[1]?.type === "string";
 
       let source: LockEntry["source"] = "registry";
       const atIdx = firstElem.startsWith("@")
@@ -931,7 +934,7 @@ export const bunLockReader: LockfileReader = {
 
       if (firstElem.includes("@workspace:") || target.startsWith("workspace:")) {
         source = "workspace";
-      } else if (semver.valid(target)) {
+      } else if (registryShaped && semver.valid(target)) {
         // A registry version, however it reads: `1.2.3-beta.tgz` is no tarball.
         source = "registry";
       } else if (

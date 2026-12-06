@@ -302,6 +302,19 @@ void test("a registry version that reads like a source stays a registry entry", 
   }
 });
 
+// Bun gives a registry package a string in slot two (its registry URL, "" for
+// the default); a tarball, path or git entry has an object there. A tarball
+// named like a semver is still a tarball.
+void test("a bun tarball entry named like a semver is not a registry entry", () => {
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "local": ["local@1.2.3-beta.tgz", {}, "sha512-x"],\n\n    "ms": [',
+  );
+  const entry = bunLockReader.entries(bun)?.find((e) => e.name === "local");
+  assert.ok(entry);
+  assert.notEqual(entry.source, "registry");
+});
+
 // A pnpm v6 key's peer suffix names OTHER packages: `foo@1.0.0(bar@file:…)` is
 // still foo from the registry, whatever bar resolves to.
 void test("a pnpm v6 peer suffix does not change the entry's own source", () => {
