@@ -2715,6 +2715,47 @@ void test("commits background paging: serves first 100 commits immediately with 
   );
 });
 
+void test("commits background paging: a cursor wins over a commit count that says the first page is all", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-count-");
+  const pageGate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 117), null),
+  );
+  t.after(() => pageGate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    // The count disagrees with the cursor: more commits remain.
+    totalCommits: 100,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+  const sse = await openEvents(new URL(server.pr).origin);
+  t.after(() => sse.close());
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const initialBody = (await initialRes.json()) as SessionPayload;
+  assert.equal(initialBody.commitsLoading, true);
+
+  await pageGate.reached();
+  sse.events.length = 0;
+  pageGate.release();
+  await waitForEvent(sse.events, "review-published");
+  const finalRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const finalBody = (await finalRes.json()) as SessionPayload;
+  assert.equal(finalBody.commitsLoading, false);
+  assert.deepEqual(
+    finalBody.commits.map((c) => c.oid),
+    order,
+  );
+});
+
 void test("commits background paging: a refresh over a saved first-page list without a cursor pages again", async (t) => {
   const gh = fakeGitHub(t);
   const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-legacy-");

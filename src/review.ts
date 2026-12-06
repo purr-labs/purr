@@ -487,8 +487,10 @@ const buildSession = async (
         : { laneTimeoutMs: LANE_WAIT_MS, laneBusyWhen: laneBusyWhen }),
     },
   );
-  const total = effectivePr.totalCommits ?? commits.length;
-  const commitsEndCursor = commits.length < total ? effectivePr.commitsEndCursor : undefined;
+  // More commits remain while the provider names a next page, whatever its count says; only a
+  // clone that already listed past the provider's page leaves nothing to read.
+  const commitsEndCursor =
+    commits.length > effectivePr.commits.length ? undefined : effectivePr.commitsEndCursor;
   const state = ledger.state;
   const owner: SessionOwner = { scope: ownerScope, account: acct };
   const session: Session = {
