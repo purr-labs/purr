@@ -5,6 +5,7 @@ import { commitFile, initRepo } from "./helpers/prServer.ts";
 import { cachedDependencyChanges, dependencyChanges } from "../src/dependencies/changes.ts";
 import { ECOSYSTEMS } from "../src/dependencies/ecosystems.ts";
 import { fixture } from "./helpers/dependenciesFixtures.ts";
+import { validateNpmQuery } from "../src/dependencies/npm/insight.ts";
 
 const run = (root: string, left: string, right: string) =>
   dependencyChanges({ dir: root, left, right, conflicted: new Set(), scope: "head", view: right });
@@ -823,25 +824,27 @@ void test("lockfile findings: a pnpm v6 file: key ending in a version is not lis
 });
 
 // A location no reader rule knows is still no package: no finding, no lookup.
-// An old capitalized name is a package (npm grandfathers `JSONStream`).
-void test("lockfile findings: only a package name at a version is listed", async (t) => {
+// Any name npm accepts for an existing package is one, and the dependency
+// lookup accepts what the summary lists. (Integrity-only resolutions: a
+// tarball host would let the private-registry filter hide a misread entry.)
+void test("lockfile findings: exactly the existing package names at a version are listed", async (t) => {
   const root = initRepo(t, "purr-lock-names-");
   const left = fixture("github-pnpm8/pnpm-lock.yaml");
+  const entry = (key: string) => [
+    `  ${key}:`,
+    "    resolution: {integrity: sha512-x}",
+    "    dev: false",
+    "",
+  ];
   const right = left.replace(
     "  /ms@2.1.3:\n",
     [
-      "  HTTPS://example.org/releases/pkg@1.2.3:",
-      "    resolution: {tarball: HTTPS://example.org/releases/pkg-1.2.3.tgz}",
-      "    dev: false",
-      "",
-      "  ftp://example.org/releases/other@1.2.3:",
-      "    resolution: {tarball: ftp://example.org/releases/other-1.2.3.tgz}",
-      "    dev: false",
-      "",
-      "  /JSONStream@1.3.5:",
-      "    resolution: {integrity: sha512-x}",
-      "    dev: false",
-      "",
+      ...entry("HTTPS://example.org/releases/pkg@1.2.3"),
+      ...entry("ftp://example.org/releases/other@1.2.3"),
+      ...entry("/\u212Aelvin@1.0.0"),
+      ...entry("/JSONStream@1.3.5"),
+      ...entry("/@scope/_internal@1.0.0"),
+      ...entry("/-foo@1.0.0"),
       "  /ms@2.1.3:\n",
     ].join("\n"),
   );
@@ -850,10 +853,17 @@ void test("lockfile findings: only a package name at a version is listed", async
   const head = commitFile(root, "pnpm-lock.yaml", right, "right");
   const payload = await run(root, base.oid, head.oid);
 
+  const listed = payload.items.filter((i) => i.origin === "lockfile");
   assert.deepEqual(
-    payload.items.filter((i) => i.origin === "lockfile").map((i) => [i.name, i.version]),
-    [["JSONStream", "1.3.5"]],
+    new Set(listed.map((i) => `${i.name}@${i.version}`)),
+    new Set(["-foo@1.0.0", "@scope/_internal@1.0.0", "JSONStream@1.3.5"]),
   );
+  assert.equal(listed.length, 3);
+  for (const item of listed) {
+    const lookup = item.lookup;
+    assert.ok(lookup, item.name);
+    assert.doesNotThrow(() => validateNpmQuery(lookup), item.name);
+  }
 });
 
 void test("lockfile findings 2: npm changed package on versionLine", async (t) => {

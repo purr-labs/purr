@@ -233,11 +233,11 @@ const isOnlyHtmlComments = (html: string): boolean => {
 /**
  * GFM's tagfilter (spec §6.11): the leading `<` of these tags, opening or
  * closing, in any case, becomes `&lt;`, so they show as text, as on GitHub.
- * As in cmark-gfm, the name ends at whitespace, `>` or `/>`: `<scripts>` and
- * `<script/x>` are other tags, which the sanitizer removes.
+ * As in cmark-gfm, the name ends at a space, tab, line break, `>` or `/>`:
+ * `<scripts>` and `<script/x>` are other tags, which the sanitizer removes.
  */
 const GFM_TAGFILTER =
-  /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)(?:[ \t\n\v\f\r]|\/?>))/gi;
+  /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)(?:[ \t\n\r]|\/?>))/gi;
 
 /**
  * Settles one raw HTML token (`html_block` or `html_inline`). A token that is

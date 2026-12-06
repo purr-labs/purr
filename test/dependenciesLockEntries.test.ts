@@ -357,7 +357,7 @@ void test("a non-GitHub URL with github.com in its path is a url entry", () => {
 
 // URL schemes are case-insensitive: a pnpm v6 key written `HTTPS://…` is the
 // same URL location as `https://…`, and an unknown scheme is never a package.
-void test("a pnpm v6 location key is recognized whatever its case or scheme", () => {
+void test("a location is recognized whatever its scheme's case, and an unknown one is no package", () => {
   const add = (key: string) =>
     fixture("github-pnpm8/pnpm-lock.yaml").replace(
       "  /ms@2.1.3:\n",
@@ -372,6 +372,12 @@ void test("a pnpm v6 location key is recognized whatever its case or scheme", ()
     ?.find((e) => e.name.includes("example.org"));
   assert.ok(ftp);
   assert.notEqual(ftp.source, "registry");
+
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "pkg": ["pkg@HTTPS://example.org/releases/pkg-1.2.3", {}],\n\n    "ms": [',
+  );
+  assert.equal(bunLockReader.entries(bun)?.find((e) => e.name === "pkg")?.source, "url");
 });
 
 // A pnpm v6 key's peer suffix names OTHER packages: `foo@1.0.0(bar@file:…)` is

@@ -8,7 +8,7 @@ import type {
 } from "@purr/api-types";
 import { BadRequest } from "../../scope.ts";
 import type { Fetched } from "../fetch.ts";
-import { isValidPackageName } from "./specs.ts";
+import { isExistingPackageName } from "./specs.ts";
 import {
   depsDevPackageUrl,
   depsDevProjectUrl,
@@ -88,7 +88,7 @@ const advisoryComparison = (
 };
 
 export const validateNpmQuery = (query: InsightQuery): void => {
-  if (!isValidPackageName(query.name)) {
+  if (!isExistingPackageName(query.name)) {
     throw new BadRequest("invalid package name");
   }
   if (query.version !== null && query.version !== "") {

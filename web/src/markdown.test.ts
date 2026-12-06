@@ -82,8 +82,8 @@ describe("markdown", () => {
     expect(parse(`${opener} ${word} <!-- x -->\n\nafter`).textContent).toContain(word);
   });
 
-  // `<!--` inside a quoted attribute is no comment; the scanner can't tell, so
-  // when it never closes, the demoted text keeps everything from it on.
+  // `<!--` inside a quoted attribute is no comment: the browser's parser reads
+  // it as attribute text, so the span and its words render beside the script.
   it("keeps the text after an attribute's `<!--` when the block holds an escaped script", () => {
     const host = parse('<div><script></script><span title="<!--">review note</span></div>');
     expect(host.textContent).toContain("<script>");

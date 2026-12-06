@@ -2,7 +2,7 @@ import * as jsonc from "jsonc-parser";
 import semver from "semver";
 import * as yaml from "yaml";
 import type { DeclaredDependency, LockAnswer, LockEntry, LockfileReader } from "../types.ts";
-import { isValidPackageName } from "./specs.ts";
+import { isExistingPackageName } from "./specs.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -75,14 +75,14 @@ const splitPackageNameAndVersion = (raw: string): { name: string; rawVersion: st
 };
 
 /**
- * A registry entry is a package name at a semver version. Anything else that
- * reached "registry" is a location no rule above recognized
+ * A registry entry is an existing package's name at a semver version. Anything
+ * else that reached "registry" is a location no rule above recognized
  * (`HTTPS://example.org/pkg@1.2.3`), never published to the change summary as
- * a package. Old packages may have capitals (`JSONStream`), so the name is
- * checked as npm checks a new one, lowercased, and kept as written.
+ * a package. The name check is the one the dependency lookup applies, so a
+ * listed entry can always be opened.
  */
 const isRegistryEntry = (name: string, version: string): boolean =>
-  !!version && !!semver.valid(version) && isValidPackageName(name.toLowerCase());
+  !!version && !!semver.valid(version) && isExistingPackageName(name);
 
 /**
  * Whether a resolution points at a GitHub repository: a URL on github.com or
@@ -948,6 +948,8 @@ export const bunLockReader: LockfileReader = {
         ? firstElem.indexOf("@", firstElem.indexOf("/") + 1)
         : firstElem.indexOf("@");
       const target = atIdx !== -1 ? firstElem.slice(atIdx + 1) : firstElem;
+      // Schemes are case-insensitive (`HTTPS://` is `https://`).
+      const location = target.toLowerCase();
 
       if (firstElem.includes("@workspace:") || target.startsWith("workspace:")) {
         source = "workspace";
@@ -955,24 +957,24 @@ export const bunLockReader: LockfileReader = {
         // A registry version, however it reads: `1.2.3-beta.tgz` is no tarball.
         source = "registry";
       } else if (
-        target.startsWith("file:") ||
-        target.startsWith("portal:") ||
-        target.startsWith(".") ||
-        target.startsWith("/") ||
-        target.endsWith(".tgz") ||
-        target.endsWith(".tar.gz")
+        location.startsWith("file:") ||
+        location.startsWith("portal:") ||
+        location.startsWith(".") ||
+        location.startsWith("/") ||
+        location.endsWith(".tgz") ||
+        location.endsWith(".tar.gz")
       ) {
         source = "file";
-      } else if (target.startsWith("link:")) {
+      } else if (location.startsWith("link:")) {
         source = "link";
       } else if (
-        target.startsWith("git+") ||
-        target.startsWith("git://") ||
-        target.startsWith("github:") ||
-        isGitHubResolution(target)
+        location.startsWith("git+") ||
+        location.startsWith("git://") ||
+        location.startsWith("github:") ||
+        isGitHubResolution(location)
       ) {
         source = "git";
-      } else if (target.startsWith("http://") || target.startsWith("https://")) {
+      } else if (location.startsWith("http://") || location.startsWith("https://")) {
         source = "url";
       } else if (!registryShaped) {
         // No registry slot: a local path or tarball, whatever its text looks like.

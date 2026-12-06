@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   classifyDenoImport,
   classifySpec,
+  isExistingPackageName,
   isValidPackageName,
 } from "../src/dependencies/npm/specs.ts";
 
@@ -70,6 +71,27 @@ void test("classifyDenoImport: npm specifiers, subpaths dropped; others null", (
   assert.equal(classifyDenoImport("jsr:@std/path@^1.0.0"), null);
   assert.equal(classifyDenoImport("https://deno.land/x/y/mod.ts"), null);
   assert.equal(classifyDenoImport("./local.ts"), null);
+});
+
+// npm's rule for a name already published: capitals, `~'!()*`, a leading `-`
+// or a scoped `_` predate today's rules, but a location or non-ASCII never.
+void test("isExistingPackageName", () => {
+  for (const ok of ["react", "@types/node", "JSONStream", "@scope/_internal", "-foo", "x!", "http"])
+    assert.ok(isExistingPackageName(ok), ok);
+  for (const bad of [
+    "",
+    "_x",
+    ".x",
+    "@scope",
+    "@/x",
+    "@s/.x",
+    "a b",
+    "node_modules",
+    "\u212Aelvin",
+    "HTTPS://example.org/pkg",
+    "x".repeat(215),
+  ])
+    assert.ok(!isExistingPackageName(bad), bad);
 });
 
 void test("isValidPackageName", () => {

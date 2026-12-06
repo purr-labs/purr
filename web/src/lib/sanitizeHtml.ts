@@ -252,7 +252,7 @@ const dropPlainComments = (node: Node): void => {
     if (!(child instanceof Comment) || MARKUP_IN_COMMENT.test(child.data)) return;
     (comments ??= []).push(child);
   }
-  for (const comment of comments ?? []) node.removeChild(comment);
+  if (comments) for (const comment of comments) node.removeChild(comment);
 };
 
 // Attribute hook: enforces URL scheme restrictions and class token allowlists.

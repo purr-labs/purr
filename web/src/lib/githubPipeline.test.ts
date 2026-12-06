@@ -388,7 +388,7 @@ describe("githubPipeline", () => {
       );
     });
 
-    // cmark-gfm's tagfilter ends the name at whitespace, `>` or `/>` only: any
+    // cmark-gfm's tagfilter ends the name at space, tab, CR, LF, `>` or `/>`: any
     // other tag is left for the sanitizer, as on GitHub. (Inside an HTML block,
     // where markdown-it keeps text it wouldn't take as an inline tag.)
     it.each([
@@ -397,6 +397,8 @@ describe("githubPipeline", () => {
       ["</style >", true],
       ["<script/example>", false],
       ["<scripts>", false],
+      ["<script\vx>", false],
+      ["<script\fx>", false],
     ])("applies the tagfilter to %s: %s", (tag, filtered) => {
       const md = new MarkdownIt({ html: true });
       md.use(githubPipeline, { webUrl: GITHUB });
