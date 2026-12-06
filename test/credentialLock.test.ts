@@ -1,11 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, stat, utimes, writeFile } from "node:fs/promises";
-import { existsSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   acquireFileLock,
+  acquireFileLockHandle,
   CredentialLockBusyError,
   LOCK_ORPHAN_MS,
   LOCK_WAIT_MS,
@@ -216,4 +225,156 @@ void test("a waiter that loses the takeover race does not steal the winner's loc
   );
 
   assert.equal(await readFile(lockPath, "utf8"), winnerContent);
+});
+
+/** Timer seams: the heartbeat never fires unless the test ticks it. */
+const manualHeartbeat = (): {
+  setInterval: (fn: () => void, ms: number) => unknown;
+  clearInterval: (handle: unknown) => void;
+  tick: () => void;
+  cleared: () => boolean;
+} => {
+  let fn: (() => void) | null = null;
+  let cleared = false;
+  return {
+    setInterval: (cb) => {
+      fn = cb;
+      return { manual: true };
+    },
+    clearInterval: () => {
+      cleared = true;
+    },
+    tick: () => fn?.(),
+    cleared: () => cleared,
+  };
+};
+
+const ageLock = (path: string, ms: number): void => {
+  const old = new Date(Date.now() - ms);
+  utimesSync(path, old, old);
+};
+
+void test("a paused holder is overtaken and its resumed publish is rejected", async (t) => {
+  const dir = tmpDir(t, "purr-cred-lock-paused-");
+  const lockPath = join(dir, "credentials.lock");
+
+  const timers = manualHeartbeat();
+  const a = await acquireFileLockHandle(lockPath, timers);
+  assert.equal(a.stillHeld(), true);
+
+  // A pauses past the orphan age: no heartbeat runs, its mtime goes stale.
+  ageLock(lockPath, 1_000);
+  const b = await acquireFileLockHandle(lockPath, {
+    orphanMs: 200,
+    waitMs: 150,
+    isAlive: () => true,
+    sleep: async () => {},
+  });
+  t.after(() => b.release());
+  assert.equal(b.stillHeld(), true);
+
+  // A resumes: it no longer holds the lock, and releasing leaves B's lock alone.
+  assert.equal(a.stillHeld(), false);
+  await a.release();
+  assert.equal(existsSync(lockPath), true);
+  assert.equal(b.stillHeld(), true);
+  assert.equal(timers.cleared(), true, "release stops the heartbeat");
+});
+
+void test("a running holder's heartbeat keeps the lock past the orphan age", async (t) => {
+  const dir = tmpDir(t, "purr-cred-lock-heartbeat-");
+  const lockPath = join(dir, "credentials.lock");
+
+  const timers = manualHeartbeat();
+  const a = await acquireFileLockHandle(lockPath, timers);
+  t.after(() => a.release());
+
+  ageLock(lockPath, 1_000);
+  const before = statSync(lockPath).mtimeMs;
+  timers.tick();
+  assert.ok(statSync(lockPath).mtimeMs > before, "the heartbeat refreshes the mtime");
+
+  await assert.rejects(
+    acquireFileLockHandle(lockPath, {
+      orphanMs: 200,
+      waitMs: 150,
+      isAlive: () => true,
+      sleep: async () => {},
+    }),
+    CredentialLockBusyError,
+  );
+  assert.equal(a.stillHeld(), true);
+});
+
+void test("the heartbeat beats through the held descriptor, not by reopening the path", async (t) => {
+  // chmod cannot take access away on Windows or from root.
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const dir = tmpDir(t, "purr-cred-lock-heldfd-");
+  const lockPath = join(dir, "credentials.lock");
+  const timers = manualHeartbeat();
+  const a = await acquireFileLockHandle(lockPath, timers);
+  t.after(async () => {
+    if (existsSync(lockPath)) chmodSync(lockPath, 0o600);
+    await a.release();
+  });
+  ageLock(lockPath, 60_000);
+  // The path can no longer be opened; the descriptor held since creation still can beat.
+  chmodSync(lockPath, 0o000);
+  const before = statSync(lockPath).mtimeMs;
+  timers.tick();
+  assert.ok(statSync(lockPath).mtimeMs > before, "the heartbeat refreshed the mtime");
+});
+
+void test("the heartbeat never touches a successor's file", async (t) => {
+  const dir = tmpDir(t, "purr-cred-lock-successor-");
+  const lockPath = join(dir, "credentials.lock");
+
+  const timers = manualHeartbeat();
+  const a = await acquireFileLockHandle(lockPath, timers);
+
+  const successor = join(dir, "successor");
+  writeFileSync(successor, JSON.stringify({ pid: process.pid, at: Date.now(), token: "other" }));
+  renameSync(successor, lockPath);
+  ageLock(lockPath, 60_000);
+  const before = statSync(lockPath).mtimeMs;
+
+  timers.tick();
+  assert.equal(statSync(lockPath).mtimeMs, before, "the successor's mtime is unchanged");
+  assert.equal(a.stillHeld(), false);
+  await a.release();
+});
+
+void test("release unlinks only a lock that still holds the owner token", async (t) => {
+  const dir = tmpDir(t, "purr-cred-lock-token-release-");
+  const lockPath = join(dir, "credentials.lock");
+
+  const a = await acquireFileLockHandle(lockPath, manualHeartbeat());
+  // Same process id, another holder's token (another store or context in this process).
+  writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), token: "other" }));
+  await a.release();
+  assert.equal(existsSync(lockPath), true, "another token's lock is not unlinked");
+
+  unlinkSync(lockPath);
+  const b = await acquireFileLockHandle(lockPath, manualHeartbeat());
+  await b.release();
+  assert.equal(existsSync(lockPath), false, "the owner's own lock is unlinked");
+  assert.equal(b.stillHeld(), false);
+});
+
+void test("release never unlinks a successor's lock swapped in after its token check", async (t) => {
+  const dir = tmpDir(t, "purr-cred-lock-release-swap-");
+  const lockPath = join(dir, "credentials.lock");
+  const successor = JSON.stringify({ pid: process.pid, at: Date.now(), token: "successor" });
+  const a = await acquireFileLockHandle(lockPath, {
+    ...manualHeartbeat(),
+    // A pauses after reading its own token; B takes over and writes its own lock file.
+    beforeReleaseUnlink: () => {
+      const next = join(dir, "next");
+      writeFileSync(next, successor);
+      renameSync(next, lockPath);
+    },
+  });
+  await a.release();
+  assert.equal(existsSync(lockPath), true, "the successor's lock file stays");
+  assert.equal(await readFile(lockPath, "utf8"), successor);
 });

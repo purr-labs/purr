@@ -180,6 +180,8 @@ export function createAppCredential(options: {
   let lastRefreshFailure: { error: unknown; at: number } | null = null;
   let flight: Promise<RefreshOutcome> | null = null;
   let saveFlight: Promise<void> | null = null;
+  /** The attempt in flight is a Try again (made after `allowAgain`), so another may join it. */
+  let saveFlightForced = false;
   const retryMs = options.retryMs ?? RETRY_MS;
   const saveRetryMs = options.saveRetryMs ?? SAVE_RETRY_MS;
 
@@ -395,11 +397,25 @@ export function createAppCredential(options: {
       return fromStore ? "adopted" : "refreshed";
     });
   }
+  /**
+   * Saves an unsaved pair again, at most every `saveRetryMs`. `force` is Try again: it clears
+   * the store's refusal latch right before its own attempt, and never joins a background
+   * attempt that began before it (one that read under the refusal it retries).
+   */
   async function retrySave(opts?: { force?: boolean }): Promise<void> {
     const force = opts?.force === true;
     if (!isUnsaved || !pair) return;
     if (!force && options.now() - lastSaveAttemptAt < saveRetryMs) return;
-    if (saveFlight) return saveFlight;
+    if (saveFlight) {
+      if (!force || saveFlightForced) return saveFlight;
+      // Wait the background attempt out, then make Try again's own.
+      await saveFlight;
+      return retrySave(opts);
+    }
+    saveFlightForced = force;
+    // A Try again clears the refusal latch itself, right before its own attempt, so no other
+    // attempt can spend the cleared latch first.
+    if (force) options.store.allowAgain();
     saveFlight = options.store
       .exclusive(async () => {
         if (!isUnsaved || !pair) return;

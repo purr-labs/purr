@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   createAccount,
@@ -26,6 +26,13 @@ import { fingerprint, type FingerprintStore } from "../src/account/fingerprints.
 import { storageRoot, stateDir, userStateDir } from "../src/hostStorage.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import {
+  createFakeBunSecrets as createSharedFakeBunSecrets,
+  keychainCalls,
+  POSIX_STORAGE,
+  vaultKeyItemOf,
+} from "./helpers/fakeBunSecrets.ts";
+import { VAULT_FILE } from "../src/account/vault.ts";
 
 const isDbusServiceUnavailable = (e: unknown): boolean =>
   e instanceof Error && e.message.includes("D-Bus");
@@ -84,15 +91,21 @@ void test("createSecretStore: stores in keychain when Bun.secrets succeeds", asy
   });
 
   assert.equal(store.kind, "keychain");
-  await store.set("github.com:U_123", "secret_tok_1");
+  await store.exclusive(() => store.set("github.com:U_123", "secret_tok_1"));
   assert.equal(await store.get("github.com:U_123"), "secret_tok_1");
   assert.equal(
     existsSync(fallbackPath),
     false,
     "fallback file must not be written when keychain succeeds",
   );
+  assert.equal(existsSync(join(tmp, VAULT_FILE)), true, "the credential is in the vault");
+  assert.deepEqual(
+    [...fakeSecrets.data.keys()],
+    [`purr:${vaultKeyItemOf(join(tmp, VAULT_FILE))}`],
+    "the keychain holds the vault key only, no per-name item",
+  );
 
-  await store.delete("github.com:U_123");
+  await store.exclusive(() => store.delete("github.com:U_123"));
   assert.equal(await store.get("github.com:U_123"), null);
 });
 
@@ -113,7 +126,7 @@ void test("createSecretStore: secret service unavailable falls back to file stor
     isServiceUnavailable: isDbusServiceUnavailable,
   });
 
-  await store.set("github.com:U_456", "secret_tok_fallback");
+  await store.exclusive(() => store.set("github.com:U_456", "secret_tok_fallback"));
   assert.equal(store.kind, "file", "kind transitions to file when service unavailable");
   assert.equal(existsSync(fallbackPath), true, "fallback file exists");
 
@@ -144,7 +157,7 @@ void test("createSecretStore: any other Bun.secrets error (locked, denied) throw
   const secretValue = "super_secret_token_never_log_me";
   await assert.rejects(
     async () => {
-      await store.set("github.com:U_789", secretValue);
+      await store.exclusive(() => store.set("github.com:U_789", secretValue));
     },
     (err: unknown) => {
       assert.ok(err instanceof SecretStoreError, "must be SecretStoreError");
@@ -164,41 +177,55 @@ void test("createSecretStore: any other Bun.secrets error (locked, denied) throw
 void test("createSecretStore: refusal latch prevents subsequent Bun.secrets calls until allowAgain, while service unavailable does not latch", async (t) => {
   const tmp = tmpDir(t, "purr-sec-latch-");
   const fallbackPath = join(tmp, "credentials.json");
-  const fakeSecrets = createFakeBunSecrets();
-  const deniedError = new Error("User denied keychain access");
-  fakeSecrets.failWith = deniedError;
+  const keychainLockPath = join(tmp, "credentials.lock");
+  const data = new Map<string, string>();
+  // An earlier process saved a sign-in: the vault and its key exist.
+  const seeder = createSharedFakeBunSecrets({ data });
+  const seedStore = createSecretStore({
+    secrets: seeder,
+    fallbackPath,
+    keychainLockPath,
+    isServiceUnavailable: isDbusServiceUnavailable,
+  });
+  await seedStore.exclusive(() => seedStore.set("github.com:U_1", "tok"));
+  const keyName = vaultKeyItemOf(join(tmp, VAULT_FILE));
 
+  const fakeSecrets = createSharedFakeBunSecrets({ data });
+  fakeSecrets.failWith = new Error("User denied keychain access");
   const store = createSecretStore({
     secrets: fakeSecrets,
     fallbackPath,
-    keychainLockPath: join(tmp, "credentials.lock"),
+    keychainLockPath,
     isServiceUnavailable: isDbusServiceUnavailable,
   });
 
-  // A refused get sets the latch
+  // A refused key read sets the latch
   await assert.rejects(async () => {
     await store.get("github.com:U_1");
   }, SecretStoreError);
-  assert.equal(fakeSecrets.calls.length, 1);
-  assert.equal(fakeSecrets.calls[0]?.op, "get");
+  assert.deepEqual(keychainCalls(fakeSecrets), [`get ${keyName}`]);
 
   // Subsequent get, set, delete throw SecretStoreError WITHOUT calling fake Bun secrets
   await assert.rejects(async () => {
     await store.get("github.com:U_1");
   }, SecretStoreError);
   await assert.rejects(async () => {
-    await store.set("github.com:U_1", "tok");
+    await store.exclusive(() => store.set("github.com:U_1", "tok"));
   }, SecretStoreError);
   await assert.rejects(async () => {
-    await store.delete("github.com:U_1");
+    await store.exclusive(() => store.delete("github.com:U_1"));
   }, SecretStoreError);
   assert.equal(fakeSecrets.calls.length, 1, "Bun.secrets must not be called while latched");
 
   // allowAgain lets the next call through
   fakeSecrets.failWith = undefined;
   store.allowAgain();
-  assert.equal(await store.get("github.com:U_1"), null);
-  assert.equal(fakeSecrets.calls.length, 2, "allowAgain allows next Bun.secrets call");
+  assert.equal(await store.get("github.com:U_1"), "tok");
+  assert.deepEqual(
+    keychainCalls(fakeSecrets),
+    [`get ${keyName}`, `get ${keyName}`],
+    "allowAgain allows the next key read",
+  );
 
   // Service unavailable does NOT latch (falls back to file as today)
   const tmp2 = tmpDir(t, "purr-sec-avail-");
@@ -213,12 +240,161 @@ void test("createSecretStore: refusal latch prevents subsequent Bun.secrets call
     isServiceUnavailable: isDbusServiceUnavailable,
   });
 
-  // Initial get encounters service unavailable -> falls back to file store
+  // With nothing saved yet a read answers without the keychain; the first save falls back
   assert.equal(await store2.get("github.com:U_2"), null);
+  assert.equal(fakeSecrets2.calls.length, 0);
+  await store2.exclusive(() => store2.set("github.com:U_2", "saved_to_file"));
   assert.equal(store2.kind, "file");
   // Subsequent calls use file store, no SecretStoreError thrown
-  await store2.set("github.com:U_2", "saved_to_file");
-  assert.equal(await store2.get("github.com:U_2"), "saved_to_file");
+  await store2.set("github.com:U_2", "saved_again");
+  assert.equal(await store2.get("github.com:U_2"), "saved_again");
+});
+
+const DBUS = (): Error => new Error("Cannot autolaunch D-Bus without X11 $DISPLAY");
+
+void test("createSecretStore: two stores for one host with different service outcomes never split it", async (t) => {
+  const pair = (dir: string) => {
+    const fallbackPath = join(dir, "github.com", "credentials.json");
+    const make = (secrets: BunSecrets) =>
+      createSecretStore({
+        secrets,
+        fallbackPath,
+        keychainLockPath: join(dir, "credentials.lock"),
+        isServiceUnavailable: isDbusServiceUnavailable,
+      });
+    const unavailable = createSharedFakeBunSecrets();
+    unavailable.failWith = DBUS();
+    // Both built before any file exists.
+    return { fallbackPath, make, a: make(unavailable), b: make(createSharedFakeBunSecrets()) };
+  };
+
+  // Order 1: A (no secret service) writes first and starts credentials.json; B follows the file.
+  const one = pair(tmpDir(t, "purr-sec-split-1-"));
+  await one.a.exclusive(() => one.a.set("github.com:U_A", "tok_a"));
+  assert.equal(existsSync(one.fallbackPath), true);
+  await one.b.exclusive(() => one.b.set("github.com:U_B", "tok_b"));
+  assert.equal(one.b.kind, "file");
+  assert.equal(existsSync(join(dirname(one.fallbackPath), "..", VAULT_FILE)), false);
+  const fresh = one.make(createSharedFakeBunSecrets());
+  assert.equal(fresh.kind, "file");
+  assert.equal(await fresh.get("github.com:U_A"), "tok_a");
+  assert.equal(await fresh.get("github.com:U_B"), "tok_b");
+
+  // Order 2: B writes the vault first; A's write is a storage error, never a plaintext file.
+  const two = pair(tmpDir(t, "purr-sec-split-2-"));
+  await two.b.exclusive(() => two.b.set("github.com:U_B", "tok_b"));
+  await assert.rejects(
+    two.a.exclusive(() => two.a.set("github.com:U_A", "tok_a")),
+    SecretStoreError,
+  );
+  assert.equal(existsSync(two.fallbackPath), false);
+  assert.equal(two.a.kind, "keychain");
+});
+
+void test("createSecretStore: a plaintext host stays on its file beside a vaulted host", async (t) => {
+  const dir = tmpDir(t, "purr-sec-mixed-");
+  const keychainLockPath = join(dir, "credentials.lock");
+  const data = new Map<string, string>();
+  const storeFor = (host: string) =>
+    createSecretStore({
+      secrets: createSharedFakeBunSecrets({ data }),
+      fallbackPath: join(dir, host, "credentials.json"),
+      keychainLockPath,
+      isServiceUnavailable: isDbusServiceUnavailable,
+    });
+  // ghe.corp signed in when there was no secret service: it has a plaintext file.
+  mkdirSync(join(dir, "ghe.corp"), { recursive: true });
+  writeFileSync(
+    join(dir, "ghe.corp", "credentials.json"),
+    JSON.stringify({ "ghe.corp:U_1": "old" }),
+  );
+  const vaulted = storeFor("github.com");
+  await vaulted.exclusive(() => vaulted.set("github.com:U_2", "tok_2"));
+  assert.equal(existsSync(join(dir, VAULT_FILE)), true);
+
+  const plain = storeFor("ghe.corp");
+  assert.equal(plain.kind, "file");
+  assert.equal(await plain.get("ghe.corp:U_1"), "old");
+  await plain.exclusive(() => plain.set("ghe.corp:U_1", "new"));
+  assert.equal(plain.kind, "file");
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "ghe.corp", "credentials.json"), "utf8")), {
+    "ghe.corp:U_1": "new",
+  });
+  assert.equal(
+    await vaulted.get("ghe.corp:U_1"),
+    null,
+    "the plaintext host's credential is not in the vault",
+  );
+  assert.equal(await vaulted.get("github.com:U_2"), "tok_2");
+});
+
+void test("createSecretStore: an existing vault without Bun.secrets is a storage error, and a sign-in writes no credentials.json", async (t) => {
+  const dir = tmpDir(t, "purr-sec-no-bun-");
+  const fallbackPath = join(dir, "github.com", "credentials.json");
+  const keychainLockPath = join(dir, "credentials.lock");
+  const seeded = createSecretStore({
+    secrets: createSharedFakeBunSecrets(),
+    fallbackPath,
+    keychainLockPath,
+    isServiceUnavailable: isDbusServiceUnavailable,
+  });
+  await seeded.exclusive(() => seeded.set("github.com:U_1", "tok"));
+
+  const store = createSecretStore({
+    secrets: null,
+    fallbackPath,
+    keychainLockPath,
+    isServiceUnavailable: isDbusServiceUnavailable,
+  });
+  assert.equal(store.kind, "keychain");
+  await assert.rejects(store.get("github.com:U_1"), SecretStoreError);
+  store.allowAgain();
+  await assert.rejects(
+    store.exclusive(() => store.set("github.com:U_2", "tok_2")),
+    SecretStoreError,
+  );
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_2", login: "two" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    settings: createInMemorySettingsStore({ mode: "auto" }),
+    secrets: store,
+    now: () => 1_000,
+  });
+  await account.ready;
+  await assert.rejects(account.activate("token", "tok_2"), SecretStoreError);
+  assert.equal(existsSync(fallbackPath), false, "no plaintext file hides the vault");
+});
+
+void test("createSecretStore: two hosts falling back to files write concurrently under one lock", async (t) => {
+  const dir = tmpDir(t, "purr-sec-two-files-");
+  const keychainLockPath = join(dir, "credentials.lock");
+  const storeFor = (host: string) => {
+    const fake = createSharedFakeBunSecrets();
+    fake.failWith = DBUS();
+    return createSecretStore({
+      secrets: fake,
+      fallbackPath: join(dir, host, "credentials.json"),
+      keychainLockPath,
+      isServiceUnavailable: isDbusServiceUnavailable,
+    });
+  };
+  const x = storeFor("github.com");
+  const y = storeFor("ghe.corp");
+  await Promise.all([
+    x.exclusive(() => x.set("github.com:U_1", "tok_x")),
+    y.exclusive(() => y.set("ghe.corp:U_2", "tok_y")),
+    x.exclusive(() => x.set("github.com:U_3", "tok_x3")),
+  ]);
+  assert.equal(x.kind, "file");
+  assert.equal(y.kind, "file");
+  assert.equal(await x.get("github.com:U_1"), "tok_x");
+  assert.equal(await x.get("github.com:U_3"), "tok_x3");
+  assert.equal(await y.get("ghe.corp:U_2"), "tok_y");
+  assert.equal(existsSync(join(dir, VAULT_FILE)), false);
+  assert.equal(existsSync(keychainLockPath), false);
 });
 
 void test("activate('token', T) validates with a candidate lease while other requests keep the old lease", async (t) => {
@@ -396,6 +572,8 @@ void test("activate: Bun.secrets failure leaves account untouched and rethrows S
   assert.equal(account.generation(), genBefore, "generation untouched");
   assert.equal(account.revision(), revBefore, "revision untouched");
   assert.equal(existsSync(fallbackPath), false, "nothing written to fallback file");
+  assert.equal(existsSync(join(tmp, VAULT_FILE)), false, "no vault entry written");
+  assert.equal(fakeSecrets.data.size, 0, "no per-name keychain item written");
 });
 
 void test("activate() after a latched refusal calls the store (latch cleared)", async (t) => {
@@ -692,9 +870,11 @@ void test("SecretStore handles multi-key storage and deletion with fallback file
     isServiceUnavailable: () => true,
   });
 
-  await store.set("github.com:U_1", "tok1");
-  await store.set("github.com:U_2", "tok2");
-  await store.set("ghe.corp:U_3", "tok3");
+  await store.exclusive(async () => {
+    await store.set("github.com:U_1", "tok1");
+    await store.set("github.com:U_2", "tok2");
+    await store.set("ghe.corp:U_3", "tok3");
+  });
 
   assert.equal(await store.get("github.com:U_1"), "tok1");
   assert.equal(await store.get("github.com:U_2"), "tok2");
@@ -770,6 +950,7 @@ void test("persisted mode {source: 'token'} does not fall back to gh after TTL: 
     fallbackPath,
     keychainLockPath: join(tmp, "credentials.lock"),
     isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
   });
 
   let currentTime = 1_000;
@@ -793,6 +974,12 @@ void test("persisted mode {source: 'token'} does not fall back to gh after TTL: 
   await account.ready;
   assert.deepEqual(account.state(), { kind: "unverified", source: "token" });
   assert.deepEqual(settingsStore.get().mode, { source: "token" });
+  assert.equal(
+    fakeSecrets.data.has("purr:github.com:U_offline"),
+    false,
+    "boot moved the legacy item into the vault",
+  );
+  assert.equal(existsSync(join(tmp, VAULT_FILE)), true);
 
   // Advance time past TTL
   currentTime += 70_000;
@@ -1219,7 +1406,7 @@ void test("useGh race: signOut during useGh aborts with AccountChangedError and 
   assert.equal(settingsStore.get().mode, "signed-out");
 });
 
-void test("createSecretStore.exclusive picks lock path by store kind at call time and userStateDir ignores PURR_STATE_DIR", async (t) => {
+void test("createSecretStore.exclusive locks credentials.lock for both kinds and userStateDir ignores PURR_STATE_DIR", async (t) => {
   const tmp = tmpDir(t, "purr-sec-excl-");
   const fallbackPath = join(tmp, "state", "credentials.json");
   const keychainLockPath = join(tmp, "user-state", "credentials.lock");
@@ -1241,22 +1428,14 @@ void test("createSecretStore.exclusive picks lock path by store kind at call tim
 
   // Flip store kind to "file" at runtime
   fakeSecrets.failWith = new Error("Cannot autolaunch D-Bus without X11 $DISPLAY");
-  await store.get("github.com:U_flip");
+  await store.exclusive(() => store.set("github.com:U_flip", "tok"));
   assert.equal(store.kind, "file");
 
   await store.exclusive(async () => {
-    assert.equal(
-      existsSync(`${fallbackPath}.lock`),
-      true,
-      "file store must hold fallbackPath.lock",
-    );
-    assert.equal(existsSync(keychainLockPath), false);
+    assert.equal(existsSync(keychainLockPath), true, "file store must hold keychainLockPath too");
+    assert.equal(existsSync(`${fallbackPath}.lock`), false, "no per-host lock any more");
   });
-  assert.equal(
-    existsSync(`${fallbackPath}.lock`),
-    false,
-    "fallbackPath.lock released after exclusive",
-  );
+  assert.equal(existsSync(keychainLockPath), false, "keychainLockPath released after exclusive");
 
   // userStateDir ignores PURR_STATE_DIR while stateDir delegates when PURR_STATE_DIR is unset
   const prevStateDir = process.env.PURR_STATE_DIR;

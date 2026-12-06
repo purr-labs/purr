@@ -14,6 +14,7 @@ import { createSecretStore, SecretStoreError } from "../src/account/secrets.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, githubFor } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { POSIX_STORAGE, rekeyVault } from "./helpers/fakeBunSecrets.ts";
 import {
   createFakeTimerController,
   createInMemoryFingerprintStore,
@@ -23,6 +24,26 @@ import {
 const DARWIN_COPY = keychainRefusalCopy("darwin");
 const OTHER_COPY = keychainRefusalCopy("linux");
 const DARWIN_AGAIN_COPY = keychainRefusalCopy("darwin", { again: true });
+
+const isKeyItem = (name: string): boolean => name.startsWith("vault-key/");
+
+/** The stored value for `name`, read through a fresh store (a new process) on `data`. */
+const readThroughStore = async (
+  dir: string,
+  data: Map<string, string>,
+  name: string,
+): Promise<string | null> =>
+  createSecretStore({
+    secrets: {
+      get: async (o) => data.get(`${o.service}:${o.name}`) ?? null,
+      set: async (o) => void data.set(`${o.service}:${o.name}`, o.value),
+      delete: async (o) => void data.delete(`${o.service}:${o.name}`),
+    },
+    fallbackPath: join(dir, "credentials.json"),
+    keychainLockPath: join(dir, "credentials.lock"),
+    isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
+  }).get(name);
 
 void test("boot read refused for source 'app' does not retry until manual retry", async (t) => {
   const timer = createFakeTimerController(1_000_000);
@@ -380,20 +401,22 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
     expiresAt: 1_000_000 + 3600 * 1000,
     clientId: "client_purr",
   };
+  // An older purr's per-identity item: the boot migrates it into the vault.
   const secretData = new Map<string, string>();
   secretData.set("purr:github.com:alice", serializeCredential(initialPair));
 
-  let setCalls = 0;
-  let failSet = false;
+  let keyReads = 0;
+  let failKeyRead = false;
+  let rekeyOnRefresh = false;
   const fakeSecrets = {
     async get(opts: { service: string; name: string }): Promise<string | null> {
+      if (isKeyItem(opts.name)) {
+        keyReads++;
+        if (failKeyRead) throw new Error("User denied keychain access");
+      }
       return secretData.get(`${opts.service}:${opts.name}`) ?? null;
     },
     async set(opts: { service: string; name: string; value: string }): Promise<void> {
-      setCalls++;
-      if (failSet) {
-        throw new Error("User denied keychain write");
-      }
       secretData.set(`${opts.service}:${opts.name}`, opts.value);
     },
     async delete(opts: { service: string; name: string }): Promise<void> {
@@ -406,6 +429,7 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
     fallbackPath: join(tmp, "credentials.json"),
     keychainLockPath: join(tmp, "credentials.lock"),
     isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
   });
 
   const account = createAccount({
@@ -419,15 +443,22 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
     settings,
     clientId: "client_purr",
     platform: "darwin",
-    fetch: async () =>
-      new Response(
+    fetch: async () => {
+      if (rekeyOnRefresh) {
+        // While GitHub rotates the pair, the vault is re-keyed and the keychain starts refusing.
+        rekeyOnRefresh = false;
+        rekeyVault(tmp, secretData);
+        failKeyRead = true;
+      }
+      return new Response(
         JSON.stringify({
           access_token: "tok_rotated_v2",
           refresh_token: "ref_rotated_v2",
           expires_in: 28800,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+      );
+    },
   });
 
   const gh = fakeGitHub(t);
@@ -447,13 +478,15 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
 
   await account.ready;
   assert.equal(account.state().kind, "signed-in");
+  assert.equal(secretData.has("purr:github.com:alice"), false, "the legacy item was migrated");
+  const bootKeyReads = keyReads;
 
-  // Advance to expiry and fail the save attempt on rotation
-  failSet = true;
+  // Advance to expiry and fail the save attempt on rotation (its key read is refused)
+  rekeyOnRefresh = true;
   await timer.advance(3600 * 1000);
   const lease = await account.lease();
   assert.equal(lease.authorize("https://api.github.com/rest"), "tok_rotated_v2");
-  assert.equal(setCalls, 1);
+  assert.equal(keyReads, bootKeyReads + 1);
 
   // State has warning and keychainRetry
   const authRes1 = await fetch(`${base}/api/auth`);
@@ -463,11 +496,11 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
   assert.equal(authPayload1.keychainRetry, true);
   assert.ok(typeof authPayload1.warning === "string");
 
-  // Advance time past SAVE_RETRY_MS: retrySave attempts under latch and makes no Bun.secrets set call
+  // Advance time past SAVE_RETRY_MS: retrySave attempts under latch and makes no Bun.secrets call
   await timer.advance(70_000);
   await account.lease();
   for (let i = 0; i < 5; i++) await Promise.resolve();
-  assert.equal(setCalls, 1, "retrySave under latch makes no Bun.secrets set call");
+  assert.equal(keyReads, bootKeyReads + 1, "retrySave under latch makes no Bun.secrets call");
 
   // A Try again that the keychain refuses too says so, keeping the revision
   const retryRevision = typeof authPayload1.revision === "string" ? authPayload1.revision : "";
@@ -479,13 +512,13 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
   assert.equal(refusedRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const refusedPayload = (await refusedRes.json()) as Record<string, unknown>;
-  assert.equal(setCalls, 2);
+  assert.equal(keyReads, bootKeyReads + 2);
   assert.equal(refusedPayload.revision, retryRevision);
   assert.equal(refusedPayload.warning, UNSAVED_REFUSED_AGAIN_WARNING);
   assert.equal(refusedPayload.keychainRetry, true);
 
   // Now POST /api/auth/keychain-retry saves it
-  failSet = false;
+  failKeyRead = false;
   const retryRes = await fetch(`${base}/api/auth/keychain-retry`, {
     method: "POST",
     headers: { "x-purr-account": retryRevision },
@@ -493,14 +526,15 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
   assert.equal(retryRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const retryPayload = (await retryRes.json()) as Record<string, unknown>;
-  assert.equal(setCalls, 3);
+  assert.equal(keyReads, bootKeyReads + 3);
   assert.equal(retryPayload.state, "signed-in");
   assert.equal("warning" in retryPayload, false);
   assert.equal("keychainRetry" in retryPayload, false);
 
-  // Store holds the rotated pair
-  const saved = secretData.get("purr:github.com:alice");
+  // Store holds the rotated pair; the legacy item is gone
+  const saved = await readThroughStore(tmp, secretData, "github.com:alice");
   assert.ok(saved && saved.includes("tok_rotated_v2") && saved.includes("ref_rotated_v2"));
+  assert.equal(secretData.has("purr:github.com:alice"), false);
 });
 
 const refusal = (): Error => new Error("User canceled the operation.");
@@ -532,14 +566,15 @@ const unsavedUnderLatch = async (t: TestContext, respond: (rotation: number) => 
       if (refuse) throw refusal();
       return secretData.get(`${opts.service}:${opts.name}`) ?? null;
     },
-    async set(): Promise<void> {
+    async set(opts: { service: string; name: string; value: string }): Promise<void> {
       calls.keychain++;
-      refuse = true;
-      throw refusal();
+      if (refuse) throw refusal();
+      secretData.set(`${opts.service}:${opts.name}`, opts.value);
     },
-    async delete(): Promise<void> {
+    async delete(opts: { service: string; name: string }): Promise<void> {
       calls.keychain++;
-      throw refusal();
+      if (refuse) throw refusal();
+      secretData.delete(`${opts.service}:${opts.name}`);
     },
   };
   const secrets = createSecretStore({
@@ -547,6 +582,7 @@ const unsavedUnderLatch = async (t: TestContext, respond: (rotation: number) => 
     fallbackPath: join(tmp, "credentials.json"),
     keychainLockPath: join(tmp, "credentials.lock"),
     isServiceUnavailable: () => false,
+    io: POSIX_STORAGE,
   });
   const sentRefreshTokens: string[] = [];
   let rotation = 1;
@@ -565,13 +601,19 @@ const unsavedUnderLatch = async (t: TestContext, respond: (rotation: number) => 
       const body = typeof init?.body === "string" ? init.body : "";
       sentRefreshTokens.push(new URLSearchParams(body).get("refresh_token") ?? "");
       rotation++;
+      if (rotation === 2) {
+        // While GitHub rotates the pair, the vault is re-keyed and the keychain starts refusing.
+        rekeyVault(tmp, secretData);
+        refuse = true;
+      }
       return rotation === 2 ? rotated(2) : respond(rotation);
     },
   });
   await account.ready;
   assert.equal(account.state().kind, "signed-in");
+  assert.equal(secretData.has("purr:github.com:alice"), false, "the legacy item was migrated");
 
-  // First expiry: the store read works, the save of the rotated pair is refused.
+  // First expiry: the store read works, the save of the rotated pair is refused (its key read).
   await timer.advance(3600 * 1000);
   const first = await account.lease();
   assert.equal(first.authorize("https://api.github.com/rest"), "tok_v2");

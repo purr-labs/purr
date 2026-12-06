@@ -1,33 +1,42 @@
+// The secret store for one host's stored credentials.
+//
+// Where the keychain works, every credential lives in one encrypted file, the
+// credential vault, opened with one random key kept in the OS keychain
+// (`vaultStore.ts`): the key is read at most once per process, so identity
+// operations make no keychain call and, on macOS, ask for no password. Hosts
+// whose `credentials.json` exists (no secret service when they first signed
+// in) keep that plaintext file.
+//
+// The backing (spec §4.1) is decided from the files on disk and re-evaluated
+// on every operation: the host's `credentials.json` → file; else the vault →
+// vault, even without a working keychain (an inaccessible vault is a storage
+// error, never a reason to start a plaintext file that would hide it); else no
+// `Bun.secrets` → file; else vault. The only transition to file, when the
+// secret service is unavailable at key creation, happens under the lock after
+// re-checking that neither file exists, so two stores for one host never split
+// it. `exclusive` takes one lock, `credentials.lock`, for both backings; while
+// the vault backs the host, `set` and `delete` run only inside it.
+//
+// `vaultStore.ts` holds the rest: the transaction rule, the keychain calls
+// that may still run under the lock, the boot migration of older per-identity
+// keychain items, and why Windows keeps those items until a name is removed.
+
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { acquireFileLock } from "./credentialLock.ts";
+import { SecretStoreError, type BunSecrets, type SecretStore } from "./secretStoreTypes.ts";
+import { VAULT_FILE } from "./vault.ts";
+import {
+  createVaultStore,
+  SecretServiceUnavailableError,
+  type VaultStoreIo,
+} from "./vaultStore.ts";
 
-export interface BunSecrets {
-  get(options: { service: string; name: string }): Promise<string | null>;
-  set(options: { service: string; name: string; value: string }): Promise<void>;
-  delete(options: { service: string; name: string }): Promise<void>;
-}
+export { SecretStoreError, type BunSecrets, type SecretStore } from "./secretStoreTypes.ts";
 
 declare const Bun: {
   secrets: BunSecrets;
 };
-
-export interface SecretStore {
-  readonly kind: "keychain" | "file";
-  get(n: string): Promise<string | null>;
-  set(n: string, v: string): Promise<void>;
-  delete(n: string): Promise<void>;
-  exclusive<T>(fn: () => Promise<T>): Promise<T>;
-  allowAgain(): void;
-}
-
-export class SecretStoreError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "SecretStoreError";
-  }
-}
 
 export const defaultIsServiceUnavailable = (err: unknown): boolean => {
   if (!(err instanceof Error)) return false;
@@ -65,8 +74,6 @@ export const defaultIsServiceUnavailable = (err: unknown): boolean => {
   );
 };
 
-const SERVICE_NAME = "purr";
-
 function loadFallback(path: string): Record<string, string> {
   try {
     const raw = readFileSync(path, "utf8");
@@ -103,31 +110,29 @@ function saveFallback(path: string, data: Record<string, string>): void {
   }
 }
 
-function sanitizeErrorMessage(err: unknown, secretValue?: string): string {
-  let msg = err instanceof Error ? err.message : String(err);
-  if (secretValue && secretValue.length > 0) {
-    msg = msg.replaceAll(secretValue, "[REDACTED]");
-  }
-  return msg;
-}
-
 export const createSecretStore = (deps: {
   secrets?: typeof Bun.secrets | null;
   fallbackPath: string;
   keychainLockPath: string;
   isServiceUnavailable: (e: unknown) => boolean;
+  /** Test seam: the vault's storage semantics (e.g. `platform`); production uses the host's. */
+  io?: VaultStoreIo;
 }): SecretStore => {
-  const hasSecrets = Boolean(
-    deps.secrets &&
-    typeof deps.secrets.get === "function" &&
-    typeof deps.secrets.set === "function" &&
-    typeof deps.secrets.delete === "function",
-  );
-  // Once the fallback file exists, stick with "file" to avoid silent migration of a stored token
-  // between the file store and keychain across restarts.
-  let kind: "keychain" | "file" =
-    !hasSecrets || existsSync(deps.fallbackPath) ? "file" : "keychain";
-  let refused = false;
+  const vaultPath = join(dirname(deps.keychainLockPath), VAULT_FILE);
+  const vault = createVaultStore({
+    secrets: deps.secrets,
+    vaultPath,
+    lockPath: deps.keychainLockPath,
+    fallbackPath: deps.fallbackPath,
+    isServiceUnavailable: deps.isServiceUnavailable,
+    io: deps.io,
+  });
+  let kind: "keychain" | "file" = vault.backing() === "file" ? "file" : "keychain";
+  /** Re-applies the backing rule from the files on disk; `kind` follows it. */
+  const follow = (): "keychain" | "file" => {
+    kind = vault.backing() === "file" ? "file" : "keychain";
+    return kind;
+  };
 
   const fileStore = {
     async get(n: string): Promise<string | null> {
@@ -148,81 +153,63 @@ export const createSecretStore = (deps: {
     },
   };
 
+  /**
+   * A vault write, or, when the secret service turned out unavailable at key creation, the
+   * transition to the plaintext file. Runs inside the transaction `vault` requires, so the
+   * re-check that neither file exists and the file's first write are under the lock.
+   */
+  async function write(
+    op: "write" | "delete",
+    vaultWrite: () => Promise<void>,
+    fileWrite: () => Promise<void>,
+  ): Promise<void> {
+    if (follow() === "file") return fileWrite();
+    try {
+      await vaultWrite();
+    } catch (err: unknown) {
+      if (!(err instanceof SecretServiceUnavailableError)) throw err;
+      if (existsSync(vaultPath)) {
+        throw new SecretStoreError(`Secret store ${op} failed: secret service unavailable`);
+      }
+      kind = "file";
+      await fileWrite();
+    }
+  }
+
   return {
     get kind(): "keychain" | "file" {
       return kind;
     },
     allowAgain(): void {
-      refused = false;
+      vault.allowAgain();
     },
     async get(n: string): Promise<string | null> {
-      if (kind === "file" || !hasSecrets || !deps.secrets) {
-        return fileStore.get(n);
-      }
-      if (refused) {
-        throw new SecretStoreError("Secret store read failed: keychain access refused");
-      }
-      try {
-        return await deps.secrets.get({ service: SERVICE_NAME, name: n });
-      } catch (err: unknown) {
-        if (deps.isServiceUnavailable(err)) {
-          kind = "file";
-          return fileStore.get(n);
-        }
-        refused = true;
-        throw new SecretStoreError(`Secret store read failed: ${sanitizeErrorMessage(err)}`, {
-          cause: err,
-        });
-      }
+      if (follow() === "file") return fileStore.get(n);
+      const value = await vault.get(n);
+      // The host switched to the plaintext file during the read (a migration run it started
+      // found `credentials.json`): the file answers it.
+      return follow() === "file" ? fileStore.get(n) : value;
     },
     async set(n: string, v: string): Promise<void> {
-      if (kind === "file" || !hasSecrets || !deps.secrets) {
-        return fileStore.set(n, v);
-      }
-      if (refused) {
-        throw new SecretStoreError("Secret store write failed: keychain access refused");
-      }
-      try {
-        await deps.secrets.set({ service: SERVICE_NAME, name: n, value: v });
-      } catch (err: unknown) {
-        if (deps.isServiceUnavailable(err)) {
-          kind = "file";
-          return fileStore.set(n, v);
-        }
-        refused = true;
-        throw new SecretStoreError(`Secret store write failed: ${sanitizeErrorMessage(err, v)}`, {
-          cause: err,
-        });
-      }
+      await write(
+        "write",
+        () => vault.set(n, v),
+        () => fileStore.set(n, v),
+      );
     },
     async delete(n: string): Promise<void> {
-      if (kind === "file" || !hasSecrets || !deps.secrets) {
-        return fileStore.delete(n);
-      }
-      if (refused) {
-        throw new SecretStoreError("Secret store delete failed: keychain access refused");
-      }
-      try {
-        await deps.secrets.delete({ service: SERVICE_NAME, name: n });
-      } catch (err: unknown) {
-        if (deps.isServiceUnavailable(err)) {
-          kind = "file";
-          return fileStore.delete(n);
-        }
-        refused = true;
-        throw new SecretStoreError(`Secret store delete failed: ${sanitizeErrorMessage(err)}`, {
-          cause: err,
-        });
-      }
+      await write(
+        "delete",
+        () => vault.delete(n),
+        () => fileStore.delete(n),
+      );
     },
-    async exclusive<T>(fn: () => Promise<T>): Promise<T> {
-      const lockPath = kind === "keychain" ? deps.keychainLockPath : `${deps.fallbackPath}.lock`;
-      const release = await acquireFileLock(lockPath);
-      try {
-        return await fn();
-      } finally {
-        await release();
-      }
+    exclusive<T>(fn: () => Promise<T>): Promise<T> {
+      return vault.exclusive(fn);
+    },
+    async migrateLegacy(candidates: () => readonly string[]): Promise<void> {
+      if (follow() === "file") return;
+      await vault.migrateLegacy(candidates);
     },
   };
 };

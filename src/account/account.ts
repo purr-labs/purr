@@ -278,6 +278,35 @@ const keychainRefusalParts = (
         next: "Unlock it and choose Try again",
       };
 
+/**
+ * The secret store name of one GitHub user's stored credential on a host. Every read, write,
+ * delete and migration of a stored credential names it through this helper; vault names are
+ * opaque, nothing parses them.
+ */
+export const credentialName = (host: string, userId: string): string => `${host}:${userId}`;
+
+/**
+ * The names whose credential an older purr may have left in its own keychain item (one item
+ * per identity): every stored App or token identity, plus the active user of a legacy explicit
+ * sign-in whose identity entry was never written. gh identities never had one.
+ */
+export const legacyCredentialNames = (host: string, saved: AccountSettingsData): string[] => {
+  const names = new Set<string>();
+  for (const identity of saved.identities ?? []) {
+    if (identity.source === "app" || identity.source === "token") {
+      names.add(credentialName(host, identity.userId));
+    }
+  }
+  if (
+    typeof saved.mode === "object" &&
+    (saved.mode.source === "app" || saved.mode.source === "token") &&
+    saved.activeUserId
+  ) {
+    names.add(credentialName(host, saved.activeUserId));
+  }
+  return [...names];
+};
+
 /** The sign-in screen's copy. `again`: the user's own Try again was refused too. */
 export const keychainRefusalCopy = (
   platform: NodeJS.Platform = process.platform,
@@ -1454,7 +1483,7 @@ export const createAccount = (deps: {
 
   function makeAppCredential(userId: string, initial: AppCredential) {
     return createAppCredential({
-      key: `${profile.host}:${userId}`,
+      key: credentialName(profile.host, userId),
       initial,
       store: secretStore,
       profile,
@@ -1491,7 +1520,7 @@ export const createAccount = (deps: {
       return;
     }
     const expected = saved.userId;
-    const keyName = `${profile.host}:${expected}`;
+    const keyName = credentialName(profile.host, expected);
     let stored: string | null = null;
     try {
       stored = await secretStore.get(keyName);
@@ -1553,7 +1582,7 @@ export const createAccount = (deps: {
       }
       if (state.kind === "signed-in" && appCredential?.unsaved()) {
         const credential = appCredential;
-        secretStore.allowAgain();
+        // Clears the refusal latch right before its own attempt (after any attempt in flight).
         await credential.retrySave({ force: true });
         refusedAgain = appCredential === credential && credential.unsaved();
         return;
@@ -1567,6 +1596,19 @@ export const createAccount = (deps: {
   }
 
   async function runInitialLoad(): Promise<void> {
+    if (serve === "active") {
+      // Once per process, before the first credential read: move an older purr's per-identity
+      // keychain items into the vault. A failure latches the keychain state; Try again re-runs it.
+      try {
+        await secretStore.migrateLegacy?.(() =>
+          legacyCredentialNames(profile.host, settingsStore.get()),
+        );
+      } catch (err: unknown) {
+        console.error(
+          `purr: credential vault migration failed (${err instanceof Error ? err.name : typeof err})`,
+        );
+      }
+    }
     lastReadTime = deps.now();
     const saved = settingsStore.get();
     const entry = served(saved).entry;
@@ -2130,7 +2172,7 @@ export const createAccount = (deps: {
       await secretStore.exclusive(async () => {
         const entry = settingsStore.get().identities?.find((i) => i.userId === userId);
         if (!owned(entry)) return;
-        await secretStore.delete(`${profile.host}:${userId}`);
+        await secretStore.delete(credentialName(profile.host, userId));
       });
     } catch {
       // best effort deletion
@@ -2159,7 +2201,7 @@ export const createAccount = (deps: {
       token,
       candidateGen,
       async (principal) => {
-        const keyName = `${profile.host}:${principal.userId}`;
+        const keyName = credentialName(profile.host, principal.userId);
         await secretStore.exclusive(async () => {
           // Snapshot the previous credential before writing; if read fails, fail activation before any write
           const previousSecret = await secretStore.get(keyName);
@@ -2302,7 +2344,7 @@ export const createAccount = (deps: {
       }
       return { token: read.token, credential: null, fallback: read.pinnedFallback, stale: false };
     }
-    const stored = await secretStore.get(`${profile.host}:${entry.userId}`);
+    const stored = await secretStore.get(credentialName(profile.host, entry.userId));
     if (!stored) throw new SignedOutError(`purr has no saved sign-in for @${entry.login}`);
     if (entry.source === "token") {
       return { token: stored, credential: null, fallback: false, stale: false };
@@ -2603,7 +2645,7 @@ export const createAccount = (deps: {
           settingsStore.set(withoutIdentity(cur, userId));
           if (removed.source === "gh") return;
           try {
-            await secretStore.delete(`${profile.host}:${userId}`);
+            await secretStore.delete(credentialName(profile.host, userId));
           } catch {
             // best effort deletion
           }
