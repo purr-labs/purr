@@ -17,6 +17,8 @@ let calls: Recorded[] = [];
 let served: unknown = { global: {}, prs: {} };
 /** What `POST /api/prs/resolve` answers, by the text asked about. */
 let resolved: Record<string, unknown> = {};
+/** When set, `POST /api/prs/resolve` answers 503: the server could not read the text now. */
+let resolveDown = false;
 
 const LAYOUT = {
   dock: { grid: {} },
@@ -27,6 +29,7 @@ const LAYOUT = {
 beforeEach(() => {
   served = { global: {}, prs: {} };
   resolved = {};
+  resolveDown = false;
   calls = [];
   vi.useFakeTimers();
   vi.stubGlobal(
@@ -35,6 +38,9 @@ beforeEach(() => {
       const body: unknown =
         typeof options?.body === "string" ? JSON.parse(options.body) : undefined;
       calls.push({ path, method: options?.method ?? "GET", body });
+      if (path === "/api/prs/resolve" && resolveDown) {
+        return Promise.resolve(new Response("{}", { status: 503 }));
+      }
       if (path === "/api/prs/resolve") {
         const text =
           typeof body === "object" && body !== null && "text" in body ? String(body.text) : "";
@@ -71,6 +77,7 @@ describe("legacy layouts", () => {
     ]);
     expect(readPr("L7").layout).toMatchObject({ active: "panel-1" });
     expect(calls.filter((call) => call.method === "PUT").map((call) => call.path)).toEqual([
+      "/api/ui-state/global",
       `/api/ui-state/pr/${encodeURIComponent("L7")}`,
     ]);
   });
@@ -83,7 +90,10 @@ describe("legacy layouts", () => {
     expect(calls.filter((call) => call.path === "/api/prs/resolve").map((c) => c.body)).toEqual([
       { text: "not-a-ref" },
     ]);
-    expect(calls.filter((call) => call.method === "PUT")).toEqual([]);
+    // The server answered for it (no PR): nothing to place, and nothing left to try again.
+    expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+      { legacyLayoutsImported: true },
+    ]);
   });
 
   it("never overwrites a layout the PR already has", async () => {
@@ -94,6 +104,48 @@ describe("legacy layouts", () => {
     await loadUiState();
     await vi.advanceTimersByTimeAsync(300);
     expect(readPr("L7").layout).toMatchObject({ panels: [{ path: "kept.ts" }] });
-    expect(calls.filter((call) => call.method === "PUT")).toEqual([]);
+    expect(calls.filter((call) => call.method === "PUT").map((call) => call.path)).toEqual([
+      "/api/ui-state/global",
+    ]);
+  });
+
+  it("tries again on the next boot when the first reading failed, though the prefs landed", async () => {
+    localStorage.setItem("purr.view", "split");
+    localStorage.setItem("purr.layout.octo/purr#7", JSON.stringify(LAYOUT));
+    resolved = { "octo/purr#7": ref("L7") };
+    const puts = () => calls.filter((call) => call.method === "PUT");
+
+    resolveDown = true;
+    await loadUiState();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(readPr("L7").layout).toBeUndefined();
+    // Everything the first boot wrote to the global bucket, as the server now holds it.
+    const firstGlobal: Record<string, unknown> = {};
+    for (const call of puts()) {
+      if (call.path === "/api/ui-state/global" && typeof call.body === "object" && call.body) {
+        Object.assign(firstGlobal, call.body);
+      }
+    }
+    expect(firstGlobal).toEqual({ view: "split" });
+
+    // The next boot reads back the prefs the first one wrote: the store is no longer empty.
+    resetUiState();
+    restoreUiStateTransport();
+    calls = [];
+    resolveDown = false;
+    served = { global: firstGlobal, prs: {} };
+    await loadUiState();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(readPr("L7").layout).toMatchObject({ active: "panel-1" });
+    expect(puts().map((call) => call.body)).toContainEqual({ legacyLayoutsImported: true });
+
+    // Once every layout is placed, later boots ask the server nothing.
+    resetUiState();
+    restoreUiStateTransport();
+    calls = [];
+    served = { global: { ...firstGlobal, legacyLayoutsImported: true }, prs: {} };
+    await loadUiState();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls.filter((call) => call.path === "/api/prs/resolve")).toEqual([]);
   });
 });

@@ -188,6 +188,12 @@ export interface GlobalUiState {
   browseStaleDays: StaleDays;
   autoGroupByBranch?: boolean;
   autoGroupByTitle?: boolean;
+  /**
+   * The pre-store localStorage layouts were all read by the server and placed (see
+   * `importLegacyLayouts`). Kept apart from the prefs import, whose guard is an empty global
+   * bucket: a layout whose reading failed is tried again on the next boot.
+   */
+  legacyLayoutsImported?: boolean;
   showCiAnnotations?: boolean;
   showDependencyInsights?: boolean;
   markdownDiffMode?: RenderedDiffViewMode;
@@ -663,6 +669,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "browseReview", asGuarded(raw.browseReview, isBrowseReview));
   set(out, "browseStaleDays", asStaleDays(raw.browseStaleDays));
   set(out, "autoGroupByBranch", asBoolean(raw.autoGroupByBranch));
+  set(out, "legacyLayoutsImported", asBoolean(raw.legacyLayoutsImported));
   set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
   set(out, "showCiAnnotations", asBoolean(raw.showCiAnnotations));
   set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
@@ -1158,8 +1165,6 @@ const importLegacyState = (): void => {
   }
   const global = legacyGlobal();
   if (Object.keys(global).length > 0) persistGlobal(global);
-  const layouts = legacyLayouts();
-  if (layouts.size > 0) void importLegacyLayouts(layouts);
 };
 
 const LEGACY_LAYOUT_PREFIX = "purr.layout.";
@@ -1184,9 +1189,15 @@ const legacyLayouts = (): Map<string, SavedLayout> => {
 /**
  * Each legacy layout under the PR its text names, as the server reads it (the client never
  * builds a locator). Fired from the boot without holding up the first paint; a layout the PR
- * already has, or text that names no PR, is left alone.
+ * already has, or text that names no PR, is left alone. Marked done (`legacyLayoutsImported`)
+ * only once the server has answered for every layout: one it could not answer for keeps the
+ * import for the next boot.
  */
-const importLegacyLayouts = async (layouts: Map<string, SavedLayout>): Promise<void> => {
+const importLegacyLayouts = async (): Promise<void> => {
+  if (cache.global.legacyLayoutsImported === true) return;
+  const layouts = legacyLayouts();
+  if (layouts.size === 0) return;
+  let answeredAll = true;
   for (const [text, layout] of layouts) {
     let locator: string | null = null;
     try {
@@ -1196,15 +1207,18 @@ const importLegacyLayouts = async (layouts: Map<string, SavedLayout>): Promise<v
         body: JSON.stringify({ text }),
       });
       const answer: unknown = response.ok ? await response.json() : null;
-      if (isRecord(answer) && isRecord(answer.ref) && typeof answer.ref.locator === "string") {
+      if (!isRecord(answer)) answeredAll = false;
+      else if (isRecord(answer.ref) && typeof answer.ref.locator === "string") {
         locator = answer.ref.locator;
       }
     } catch {
-      // Unreachable now: the layout stays in localStorage for the next empty-store boot.
+      // Unreachable now: the layout is tried again on the next boot.
+      answeredAll = false;
     }
     if (locator === null || cache.prs[locator]?.layout !== undefined) continue;
     persistPr({ locator }, { layout });
   }
+  if (answeredAll) persistGlobal({ legacyLayoutsImported: true });
 };
 
 /* -------------------------------------------------------------- the boot */
@@ -1398,6 +1412,7 @@ export const loadUiState = async (): Promise<void> => {
   bootWhitespaceMode = wsMode;
 
   if (Object.keys(cache.global).length === 0) importLegacyState();
+  void importLegacyLayouts();
   // Fired, not awaited: the import must not hold up the first paint, and the
   // request is already on its way by the time this returns. Awaiting it put a
   // whole network round-trip in front of the app for no benefit.
