@@ -690,6 +690,23 @@ export const useActing = (ref: PrRefPayload | null): PrActingPayload | undefined
   return useQuery(options).data;
 };
 
+/**
+ * The PR's acting revision, and whether its answer stands: read, not being re-read, and not
+ * refused since. A refused re-read (a signed-out default's 401) keeps the answer before it as
+ * data, which then no longer says who the PR acts as.
+ */
+export const useActingRevision = (
+  ref: PrRefPayload | null,
+): { revision: string | undefined; stands: boolean } => {
+  const scoped = isPrScoped();
+  const options = useMemo(
+    () => (scoped && ref ? actingQuery(ref) : NO_ACTING_ANSWER),
+    [scoped, ref?.owner, ref?.repo, ref?.number],
+  );
+  const { data, status, fetchStatus } = useQuery(options);
+  return { revision: data?.revision, stands: status === "success" && fetchStatus === "idle" };
+};
+
 // oxlint-disable-next-line purr/query-definitions -- the observer of no PR: never fetches
 const NO_ACTING = {
   queryKey: actingKey("none"),

@@ -3,7 +3,7 @@ import {
   removeResetMutations,
   rereadActingWhere,
   resetScopedViewerQueries,
-  useActing,
+  useActingRevision,
   usePrRevisions,
 } from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
@@ -665,15 +665,17 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
   const snapshotId = useSnapshotId(pr, { enabled: false });
   // The account revision a token-bearing attachment is fetched as, which its URL names
   // (`acct`) so the browser's cache never serves it to another account or credential: the
-  // PR's acting answer (its bound account, or the default for an unbound PR), which a PR
-  // bound to a working account has even while the default is signed out. Else the auth
-  // answer's: with no PR, or for a signed-out default the acting answer refuses (401).
+  // PR's acting answer (its bound account, or the default for an unbound PR), else the auth
+  // answer's with no PR. While the default is signed out, the acting answer counts only
+  // while it stands (a PR bound to a working account still has one); one being re-read, or
+  // refused (401) with the answer before it kept, gives way to the auth answer's.
   // Undefined while unknown: the image waits rather than guess.
-  const acting = useActing(pr);
-  const acct =
-    pr && isPrScoped()
-      ? (acting?.revision ?? (auth?.state === "signed-out" ? auth.revision : undefined))
-      : auth?.revision;
+  const acting = useActingRevision(pr);
+  const acct = !(pr && isPrScoped())
+    ? auth?.revision
+    : auth?.state === "signed-out"
+      ? ((acting.stands ? acting.revision : undefined) ?? auth.revision)
+      : acting.revision;
   return useCallback(
     (url: string) => {
       let parsed: URL | null = null;

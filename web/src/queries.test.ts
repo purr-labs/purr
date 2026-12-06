@@ -532,6 +532,37 @@ describe("useImageUrlResolver", () => {
       await waitFor(() => expect(result.current(attachment)).toBe(proxied("hubot.4")));
     });
 
+    it("leaves an acting answer a signed-out re-read refused, though its data is kept", async () => {
+      uninstall = installPrScope();
+      queryClient.setQueryData(authKey(), makeAuth({ revision: "default.1" }));
+      acting(null, "default.1");
+      const { result } = renderHook(() => useImageUrlResolver(), { wrapper: appRootWrapper });
+      expect(result.current(attachment)).toBe(proxied("default.1"));
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() =>
+          Promise.resolve(
+            new Response(JSON.stringify({ error: "signed out", code: "signed-out" }), {
+              status: 401,
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        ),
+      );
+      await act(async () => {
+        queryClient.setQueryData(
+          authKey(),
+          makeAuth({ state: "signed-out", revision: "default.2", identities: [] }),
+        );
+        await queryClient.refetchQueries({ queryKey: actingKey(prA) }).catch(() => {});
+      });
+      const state = queryClient.getQueryState(actingKey(prA));
+      expect(state?.status).toBe("error");
+      expect(state?.data).toBeDefined();
+      await waitFor(() => expect(result.current(attachment)).toBe(proxied("default.2")));
+    });
+
     it("waits while the acting answer is unknown, and names nobody on shared images", () => {
       uninstall = installPrScope();
       vi.stubGlobal(
