@@ -7,6 +7,7 @@ import {
   createFakeBunSecrets,
   keychainCalls,
   POSIX_STORAGE,
+  rekeyVault,
   vaultKeyItemOf,
   type FakeBunSecrets,
 } from "./helpers/fakeBunSecrets.ts";
@@ -448,6 +449,106 @@ void test("migration: an obsolete boot run that fails after a reader completed t
   assert.equal(await store.get(U1), "cred-1", "the completed migration is not latched over");
   await store.exclusive(() => store.set(U2, "cred-2"));
   assert.equal(await store.get(U2), "cred-2");
+  // Not latched: a read that needs the keychain (the vault re-keyed elsewhere) still asks it.
+  rekeyVault(r.root, r.data);
+  assert.equal(await store.get(U1), "cred-1");
+});
+
+void test("migration: a failed run with no candidates proves completion without the keychain", async (t) => {
+  const r = migrationRoot(t);
+  r.writePayload({ entries: { [OTHER_HOST]: "x" }, migrated: [OTHER_HOST], owed: [] });
+  const fake = r.fake();
+  let failOnce = true;
+  const store = r.store(fake, {
+    io: {
+      readFileSync: (path) => {
+        if (failOnce && path === r.vaultPath) {
+          failOnce = false;
+          throw Object.assign(new Error("EIO"), { code: "EIO" });
+        }
+        return readFileSync(path, "utf8");
+      },
+    },
+  });
+  // The vault read fails once; a host with no candidates has nothing to migrate.
+  await store.migrateLegacy(() => []);
+  assert.deepEqual(fake.calls, [], "no keychain call on the failure path");
+});
+
+void test("migration: a failed run with candidates and no cached key proves nothing and asks nothing", async (t) => {
+  const r = migrationRoot(t);
+  r.writePayload({ entries: { [U1]: "cred-1" }, migrated: [U1], owed: [] });
+  const fake = r.fake();
+  let failOnce = true;
+  const store = r.store(fake, {
+    io: {
+      readFileSync: (path) => {
+        if (failOnce && path === r.vaultPath) {
+          failOnce = false;
+          throw Object.assign(new Error("EIO"), { code: "EIO" });
+        }
+        return readFileSync(path, "utf8");
+      },
+    },
+  });
+  await assert.rejects(
+    store.migrateLegacy(() => [U1]),
+    SecretStoreError,
+  );
+  assert.deepEqual(fake.calls, [], "the completion check never reads the key");
+});
+
+void test("migration: an obsolete run never clears a refusal another operation raised meanwhile", async (t) => {
+  const r = migrationRoot(t);
+  r.seedLegacy(U1, "cred-1");
+  const fake = r.fake();
+  const get = fake.get.bind(fake);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let paused!: () => void;
+  const bootReading = new Promise<void>((resolve) => (paused = resolve));
+  let legacyReads = 0;
+  fake.get = async (options) => {
+    if (options.name === U1 && ++legacyReads === 1) {
+      paused();
+      await gate;
+      throw DENIED();
+    }
+    return await get(options);
+  };
+  let spoilNextRead = false;
+  const store = r.store(fake, {
+    io: {
+      readFileSync: (path) => {
+        if (spoilNextRead && path === r.vaultPath) {
+          spoilNextRead = false;
+          return "not a vault";
+        }
+        return readFileSync(path, "utf8");
+      },
+    },
+  });
+  const boot = store.migrateLegacy(() => [U1]);
+  await bootReading;
+  // A reader holding the lock completes the migration.
+  assert.equal(await store.exclusive(() => store.get(U1)), "cred-1");
+  // A separate write finds the vault unreadable and latches its own refusal.
+  spoilNextRead = true;
+  await assert.rejects(
+    store.exclusive(() => store.set(U2, "x")),
+    SecretStoreError,
+  );
+  // The obsolete boot run now fails; it must not clear that refusal.
+  release();
+  await boot.catch(() => undefined);
+  // Another process re-keys the vault: reading it now needs a keychain call, which the
+  // latch refuses without asking.
+  rekeyVault(r.root, r.data);
+  const calls = keychainCalls(fake).length;
+  await assert.rejects(store.get(U1), SecretStoreError, "the separate refusal still holds");
+  assert.equal(keychainCalls(fake).length, calls, "no keychain call while latched");
+  store.allowAgain();
+  assert.equal(await store.get(U1), "cred-1");
 });
 
 // Races with other stores
