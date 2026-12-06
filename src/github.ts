@@ -2857,12 +2857,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     /** `value` if it's already an array, else `[]` — the one guard every array-shaped field below applies. */
 
-    /** A PR by explicit repo and number — over HTTP GraphQL with gh parity. */
-    const pullRequestFor = async (
+    /**
+     * A PR by explicit repo and number — over HTTP GraphQL with gh parity — with the repo it was
+     * found in: with `expectedPrId`, a PR whose repository moved is found at its new location.
+     */
+    const pullRequestLocated = async (
       repo: string,
       number: number,
       opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
-    ): Promise<PullRequest> => {
+    ): Promise<{ repo: string; pr: PullRequest }> => {
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
       const repoName = parsed?.repo ?? repo.split("/")[1]!;
@@ -2896,7 +2899,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           typeof retryRes.data?.repository?.isPrivate === "boolean"
             ? { isPrivate: retryRes.data.repository.isPrivate }
             : {};
-        return { ...normalizePullRequest(mapGhPullRequestFromNode(retryPr)), ...retryPrivacy };
+        return {
+          repo: loc.repo,
+          pr: { ...normalizePullRequest(mapGhPullRequestFromNode(retryPr)), ...retryPrivacy },
+        };
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
@@ -2904,8 +2910,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         typeof res.data?.repository?.isPrivate === "boolean"
           ? { isPrivate: res.data.repository.isPrivate }
           : {};
-      return { ...normalizePullRequest(mapGhPullRequestFromNode(pr)), ...privacy };
+      return { repo, pr: { ...normalizePullRequest(mapGhPullRequestFromNode(pr)), ...privacy } };
     };
+
+    /** A PR by explicit repo and number: `pullRequestLocated`'s PR. */
+    const pullRequestFor = async (
+      repo: string,
+      number: number,
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+    ): Promise<PullRequest> => (await pullRequestLocated(repo, number, opts)).pr;
 
     /**
      * Pages a PR's remaining commits past the initial 100 by PR node id,
@@ -6758,6 +6771,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repoInvolvement,
       pullRequest,
       pullRequestFor,
+      pullRequestLocated,
       drainPullRequestCommits,
       pullRequestStatusFor,
       searchPrs,
