@@ -439,9 +439,9 @@ describe("useImageUrlResolver", () => {
     expect(resolve("https://sub.github.com/user-attachments/assets/x")).toBe(
       "https://sub.github.com/user-attachments/assets/x",
     );
-    expect(resolve("https://github.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
-    );
+    // No host known yet: whether a github.com attachment goes with a token isn't either,
+    // so it waits rather than share a cache entry with a private answer.
+    expect(resolve("https://github.com/user-attachments/assets/x")).toMatch(/^data:image\/gif/);
     expect(resolve("https://private-user-images.githubusercontent.com/x")).toBe(
       "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx&pr=octo%2Fpurr%23105",
     );
@@ -460,59 +460,65 @@ describe("useImageUrlResolver", () => {
     const resolve = renderHook(() => useImageUrlResolver(), { wrapper: appRootWrapper }).result
       .current;
     expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105&as=1",
+      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105&acct=rev.1",
     );
   });
 
-  // The browser caches by URL: a token-bearing attachment's URL names the identity it is
-  // fetched as, so after a switch one account's attachment is never served from cache to
-  // another. The PR's acting identity, else the active one; "" signed out.
-  describe("names the identity a token-bearing attachment is fetched as", () => {
+  // The browser caches by URL: a token-bearing attachment's URL names the account revision it
+  // is fetched as, which moves with the identity and its credential, so one account's
+  // attachment is never served from cache to another. The PR's acting answer, else the auth
+  // answer (no PR, or signed out).
+  describe("names the account revision a token-bearing attachment is fetched as", () => {
     const attachment = "https://github.com/user-attachments/assets/x";
-    const proxied = (as: string) =>
-      `/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105&as=${as}`;
+    const proxied = (acct: string) =>
+      `/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105&acct=${acct}`;
     let uninstall: () => void = () => {};
-    afterEach(() => uninstall());
+    afterEach(() => {
+      uninstall();
+      vi.unstubAllGlobals();
+    });
     const resolveWith = () =>
       renderHook(() => useImageUrlResolver(), { wrapper: appRootWrapper }).result.current;
-    const acting = (userId: string | null) =>
+    const acting = (userId: string | null, revision: string) =>
       queryClient.setQueryData(
         actingKey(prA),
-        adoptActing(prA, { userId, login: userId, revision: "rev.1", notice: null, choices: [] }),
+        adoptActing(prA, { userId, login: userId, revision, notice: null, choices: [] }),
       );
 
-    it("the PR's acting identity", () => {
+    it("the PR's acting answer, bound or not", () => {
       uninstall = installPrScope();
-      queryClient.setQueryData(authKey(), makeAuth());
-      acting("u-hubot");
-      expect(resolveWith()(attachment)).toBe(proxied("u-hubot"));
+      queryClient.setQueryData(authKey(), makeAuth({ revision: "default.1" }));
+      acting("u-hubot", "hubot.3");
+      expect(resolveWith()(attachment)).toBe(proxied("hubot.3"));
+      acting(null, "default.1");
+      expect(resolveWith()(attachment)).toBe(proxied("default.1"));
     });
 
-    it("the active identity for a PR no identity is bound to", () => {
+    it("the auth answer when signed out, without waiting on an acting answer", () => {
       uninstall = installPrScope();
-      queryClient.setQueryData(authKey(), makeAuth());
-      acting(null);
-      expect(resolveWith()(attachment)).toBe(proxied("1"));
-    });
-
-    it("nobody when signed out", () => {
-      queryClient.setQueryData(authKey(), makeAuth({ state: "signed-out", identities: [] }));
-      expect(resolveWith()(attachment)).toBe(proxied(""));
-    });
-
-    it("waits while the PR's acting identity is unknown, and names nobody on shared assets", () => {
-      uninstall = installPrScope();
-      queryClient.setQueryData(authKey(), makeAuth());
       vi.stubGlobal(
         "fetch",
         vi.fn(() => new Promise<Response>(() => {})),
       );
+      queryClient.setQueryData(
+        authKey(),
+        makeAuth({ state: "signed-out", revision: "default.2", identities: [] }),
+      );
+      expect(resolveWith()(attachment)).toBe(proxied("default.2"));
+    });
+
+    it("waits while the acting answer is unknown, and names nobody on shared images", () => {
+      uninstall = installPrScope();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>(() => {})),
+      );
+      queryClient.setQueryData(authKey(), makeAuth());
       const resolve = resolveWith();
       expect(resolve(attachment)).toMatch(/^data:image\/gif/);
       expect(resolve("https://avatars.githubusercontent.com/u/1")).toBe(
         "/api/asset-proxy?url=https%3A%2F%2Favatars.githubusercontent.com%2Fu%2F1&pr=octo%2Fpurr%23105",
       );
-      vi.unstubAllGlobals();
     });
   });
 
@@ -558,15 +564,15 @@ describe("useImageUrlResolver", () => {
     // Tenant attachment on the account's tenant is routed to the asset proxy, as the
     // identity it is fetched as.
     expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105&as=1",
+      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105&acct=rev.1",
     );
     // Attachment on another tenant is not proxied
     expect(resolve("https://other.ghe.com/user-attachments/assets/x")).toBe(
       "https://other.ghe.com/user-attachments/assets/x",
     );
-    // github.com attachment is still proxied (anonymously)
+    // github.com attachment is still proxied, anonymously: an empty `acct` names no account
     expect(resolve("https://github.com/user-attachments/assets/x")).toBe(
-      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105",
+      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx&pr=octo%2Fpurr%23105&acct=",
     );
 
     // Rendered markdown <img> tag uses the proxied URL for the matching tenant
@@ -576,7 +582,7 @@ describe("useImageUrlResolver", () => {
       resolve,
     );
     expect(html).toContain(
-      'src="/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fuuid&amp;pr=octo%2Fpurr%23105&amp;as=1"',
+      'src="/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fuuid&amp;pr=octo%2Fpurr%23105&amp;acct=rev.1"',
     );
 
     const { html: otherHtml } = markdown(

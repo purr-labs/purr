@@ -659,37 +659,42 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
   const auth = useContext(CachedAuthContext);
   // The configured host as spelled (`AuthPayload.host`), never the navigation origin: the
   // proxy's eligibility is decided by host. From the auth answer, else boot (which extends
-  // it); with neither nothing is guessed: github.com and user-content attachments stay
-  // eligible, a tenant's waits for its host.
+  // it); with neither nothing is guessed: user-content images stay eligible, and an
+  // attachment waits for the host.
   const accountHost = auth?.host ?? boot.data?.host ?? "";
   const snapshotId = useSnapshotId(pr, { enabled: false });
-  // The identity a token-bearing attachment is fetched as, which its URL names (`as`) so
-  // the browser's cache never serves one account's attachment to another: the PR's
-  // acting identity, else (no PR, or one no identity is bound to) the active one; ""
-  // signed out. Undefined while unknown: the image waits rather than guess.
+  // The account revision a token-bearing attachment is fetched as, which its URL names
+  // (`acct`) so the browser's cache never serves it to another account or credential: the
+  // PR's acting answer (its bound account, or the default for an unbound PR), else (no PR,
+  // or signed out, when the acting answer is a 401) the auth answer's. Undefined while
+  // unknown: the image waits rather than guess.
   const acting = useActing(pr);
-  const activeAs =
-    auth === null || auth === undefined
-      ? undefined
-      : auth.state === "signed-out"
-        ? ""
-        : (auth.identities.find((identity) => identity.status === "active")?.userId ?? "");
-  const actingAs = pr && isPrScoped() ? (acting === undefined ? undefined : acting.userId) : null;
-  const fetchedAs = actingAs === undefined ? undefined : (actingAs ?? activeAs);
+  const acct =
+    pr && isPrScoped() && auth?.state !== "signed-out" ? acting?.revision : auth?.revision;
   return useCallback(
     (url: string) => {
-      const entry = (() => {
-        try {
-          return assetProxyEntry(new URL(url), accountHost);
-        } catch {
-          return null;
+      let parsed: URL | null = null;
+      try {
+        parsed = new URL(url);
+      } catch {
+        parsed = null;
+      }
+      const entry = parsed ? assetProxyEntry(parsed, accountHost) : null;
+      if (parsed && entry) {
+        const proxied = `/api/asset-proxy?url=${encodeURIComponent(url)}${
+          pr ? `&pr=${encodeURIComponent(prKey(pr))}` : ""
+        }`;
+        // An attachment may be private: until the account host is known, whether this one
+        // goes with a token isn't, so it waits. One that goes without names no account
+        // (`acct=`), which also keeps it off any URL an older version cached it under.
+        const attachment = parsed.pathname.startsWith("/user-attachments/");
+        if (attachment && accountHost === "") return PENDING_IMAGE_URL;
+        if (entry.sendToken) {
+          return acct === undefined
+            ? PENDING_IMAGE_URL
+            : `${proxied}&acct=${encodeURIComponent(acct)}`;
         }
-      })();
-      if (entry) {
-        const prParam = pr ? `&pr=${encodeURIComponent(prKey(pr))}` : "";
-        if (!entry.sendToken) return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}`;
-        if (fetchedAs === undefined) return PENDING_IMAGE_URL;
-        return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}&as=${encodeURIComponent(fetchedAs)}`;
+        return attachment ? `${proxied}&acct=` : proxied;
       }
       if (/^https?:\/\//i.test(url)) return url;
       if (!pr) return url;
@@ -701,7 +706,7 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
         snapshotId && snapshotId !== "unbound" ? `&snapshot=${encodeURIComponent(snapshotId)}` : "";
       return `${prApiPath(pr)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head${snapshotParam}`;
     },
-    [pr, accountHost, snapshotId, fetchedAs],
+    [pr, accountHost, snapshotId, acct],
   );
 };
 

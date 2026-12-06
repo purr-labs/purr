@@ -932,8 +932,12 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       });
       const r = renderHook(() => useImageUrlResolver(), { wrapper: createWrapper(queryClient) });
 
-      const asset = "https://acme.ghe.com/user-attachments/assets/id";
-      expect(r.result.current(asset)).toBe(asset);
+      // On github.com its attachment goes with a token, so it waits for the auth answer's
+      // revision; the tenant's is not proxied.
+      const asset = "https://github.com/user-attachments/assets/id";
+      const tenantAsset = "https://acme.ghe.com/user-attachments/assets/id";
+      expect(r.result.current(asset)).toMatch(/^data:image\/gif/);
+      expect(r.result.current(tenantAsset)).toBe(tenantAsset);
 
       await act(async () => {
         queryClient.setQueryData(bootQuery().queryKey, {
@@ -946,7 +950,12 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         await new Promise((res) => setTimeout(res, 0));
       });
 
-      expect(r.result.current(asset)).toContain("/api/asset-proxy?");
+      // On the tenant, github.com's attachment goes anonymously, naming no account; the
+      // tenant's own now goes with a token, so it waits for the revision.
+      expect(r.result.current(asset)).toMatch(
+        /^\/api\/asset-proxy\?url=https%3A%2F%2Fgithub\.com%2F.*&acct=$/,
+      );
+      expect(r.result.current(tenantAsset)).toMatch(/^data:image\/gif/);
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });

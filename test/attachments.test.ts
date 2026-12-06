@@ -908,10 +908,12 @@ void test("the asset-proxy route rejects upstream responses exceeding content-le
 });
 
 // The browser caches an attachment by its URL. A token-bearing one is fetched
-// as an account, so its URL names that identity (`as`), and only an answer
-// fetched as exactly that identity may be cached under it: after an account
-// switch, one account's attachment must not be served to another from cache.
-void test("the asset-proxy caches a token-bearing attachment only under the identity it was fetched as", async (t) => {
+// as an account, so its URL names that account's revision (`acct`), which moves
+// with the identity and with every change of its credential; only an answer
+// fetched as exactly that revision may be cached under it. After an account
+// switch, sign-out or new token, one account's attachment must not be served
+// to another from cache.
+void test("the asset-proxy caches a token-bearing attachment only under the account revision it was fetched as", async (t) => {
   const gh = fakeGitHub(t);
   const server = await startServer({
     port: 0,
@@ -923,6 +925,10 @@ void test("the asset-proxy caches a token-bearing attachment only under the iden
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${String(address.port)}`;
+  const auth: unknown = await fetch(`${base}/api/auth`).then((r) => r.json());
+  assert.ok(auth && typeof auth === "object" && "revision" in auth);
+  const revision = auth.revision;
+  assert.ok(typeof revision === "string" && revision !== "");
 
   const upstream: string[] = [];
   const originalFetch = globalThis.fetch;
@@ -935,24 +941,26 @@ void test("the asset-proxy caches a token-bearing attachment only under the iden
   });
   const attachment = encodeURIComponent("https://github.com/user-attachments/assets/x");
   const avatar = encodeURIComponent("https://avatars.githubusercontent.com/u/1");
+  const proxy = (query: string) => fetch(`${base}/api/asset-proxy?url=${query}`);
 
-  const mine = await fetch(`${base}/api/asset-proxy?url=${attachment}&as=U_octocat`);
+  const mine = await proxy(`${attachment}&acct=${encodeURIComponent(revision)}`);
   assert.equal(mine.status, 200);
   assert.equal(mine.headers.get("cache-control"), "private, max-age=86400");
-  assert.equal(upstream.length, 1);
 
-  // Named as another identity than the one served: refused, and nothing fetched.
-  const other = await fetch(`${base}/api/asset-proxy?url=${attachment}&as=U_hubot`);
-  assert.equal(other.status, 409);
-  assert.equal(upstream.length, 1);
+  // Named as another revision (an older credential, another account): still served as
+  // the server's own account, but never cached under that name.
+  const other = await proxy(`${attachment}&acct=${encodeURIComponent(`${revision}0`)}`);
+  assert.equal(other.status, 200);
+  assert.equal(other.headers.get("cache-control"), "no-store");
 
-  // Named as nobody: served, but never cached.
-  const unnamed = await fetch(`${base}/api/asset-proxy?url=${attachment}`);
+  // Named as nobody: served, never cached.
+  const unnamed = await proxy(attachment);
   assert.equal(unnamed.status, 200);
   assert.equal(unnamed.headers.get("cache-control"), "no-store");
+  assert.equal(upstream.length, 3);
 
   // An asset without the token is the same for every account: cached as before.
-  const shared = await fetch(`${base}/api/asset-proxy?url=${avatar}`);
+  const shared = await proxy(avatar);
   assert.equal(shared.status, 200);
   assert.equal(shared.headers.get("cache-control"), "private, max-age=86400");
 });
