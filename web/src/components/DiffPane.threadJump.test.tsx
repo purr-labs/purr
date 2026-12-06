@@ -1,6 +1,6 @@
 // "Jump to diff" lands where the diff draws the thread's card: the jump names
 // the thread, and the pane that placed it turns that into its row
-// (`useThreadLanding` → `resolveThreadReveal`), so the two never disagree.
+// (`ThreadLanding` → `resolveThreadReveal`), so the two never disagree.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -268,6 +268,8 @@ describe("Jump to diff lands on the thread's placed row", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
     expect(reveals).toEqual([{ scroll: "thread" }]);
+    // The "not in this view" block says it is still locating, not why it has no row.
+    expect(document.querySelector("[data-unplaced-pending]")).not.toBeNull();
     act(() => {
       queryClient.setQueryData(
         rangeViewKey(fixtureRef, "unbound", since, "hidden"),

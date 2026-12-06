@@ -938,6 +938,22 @@ export const settleHidden = (
   return { ...placements, unplaced, reasons, pending, hidden: [] };
 };
 
+/**
+ * The same placements with every "no row" verdict held back as still
+ * locating: for a view whose own payload can change the answer and has not
+ * arrived yet (a fetched scope's range view, which can add revisions a thread
+ * is numbered at — `composeSession`'s `sinceRevs`).
+ */
+export const deferVerdicts = (placements: ThreadPlacements): ThreadPlacements =>
+  placements.unplaced.length === 0
+    ? placements
+    : {
+        ...placements,
+        unplaced: [],
+        reasons: new Map(),
+        pending: [...placements.pending, ...placements.unplaced.map((thread) => thread.id)],
+      };
+
 /* -------------------------------------------------------- context expansion
  *
  * GitHub shows a comment on an unchanged line by expanding the hunk around

@@ -5613,7 +5613,7 @@ const threadScope = (thread: ReviewThreadPayload, session: SessionPayload | unde
 
 /**
  * A thread jump: opens `options.scope` (else `threadScope`) and lands on the
- * row that view's diff draws the thread's card on (`useThreadLanding`), so
+ * row that view's diff draws the thread's card on (`ThreadLanding` in DiffPane), so
  * the jump and the card never disagree; a FILE thread has no row and opens
  * at its file's start.
  */

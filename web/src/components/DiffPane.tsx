@@ -976,6 +976,7 @@ import {
   placedRangeStart,
   placeThreads,
   presentRows,
+  deferVerdicts,
   settleHidden,
   spliceContext,
   threadsAt,
@@ -3462,13 +3463,18 @@ export const useThreadPlacements = <F extends PlacementFile>(
     },
     [binary, expand, hunks, rightBlob, lineRequests, linesFor, filled],
   );
+  // A fetched scope's range view can add revisions a thread is numbered at:
+  // until it lands, no thread is known to have no row here.
+  const viewLoaded = !isFetchedScope(scope) || rangeViewOf(session, scope) !== undefined;
   const placements = useMemo(() => {
-    if (!session || !sides || first.hidden.length === 0) return first;
-    // Second pass against the expanded rows, then each still-hidden thread's
-    // verdict from `expansionFate`.
-    const second = placeThreads(threads, session, sides, lookup, shownPresent);
-    return settleHidden(second, expansionFate);
-  }, [first, threads, session, sides, lookup, shownPresent, expansionFate]);
+    const settled =
+      !session || !sides || first.hidden.length === 0
+        ? first
+        : // Second pass against the expanded rows, then each still-hidden
+          // thread's verdict from `expansionFate`.
+          settleHidden(placeThreads(threads, session, sides, lookup, shownPresent), expansionFate);
+    return viewLoaded ? settled : deferVerdicts(settled);
+  }, [first, threads, session, sides, lookup, shownPresent, expansionFate, viewLoaded]);
   const draftPlacements = useMemo(() => {
     if (firstDrafts.hidden.length === 0) return firstDrafts;
     return settleHiddenDrafts(firstDrafts, shownPresent, expansionFate);
@@ -3829,10 +3835,6 @@ const useThreadLandingRequest = (path: string, enabled: boolean): RevealRequest 
  * still being placed (its line map, context rows) is waited for; the
  * request's deadline is the backstop.
  *
- * A fetched scope's verdicts wait for its range view too: until it lands, the
- * session can lack revisions the view adds (`composeSession`'s `sinceRevs`),
- * so an "unplaced" verdict before then may not be final.
- *
  * Mounted only while a landing is in flight: the sections it isn't aimed at
  * carry no effect for it.
  */
@@ -3840,25 +3842,22 @@ const ThreadLanding = ({
   request,
   placements,
   path,
-  scope,
 }: {
   request: RevealRequest;
   placements: ThreadPlacements;
   path: string;
-  scope: string;
 }): null => {
   const queryClient = useQueryClient();
   const session = useConsumerSession();
   const snapshotId = session?.snapshotId ?? "unbound";
-  const viewReady = !isFetchedScope(scope) || rangeViewOf(session, scope) !== undefined;
   useEffect(() => {
     const id = request.thread;
     if (id === undefined) return;
     if (!isDiffReady(queryClient, snapshotId, path)) return;
     const placed = placements.byId.get(id);
     if (placed) resolveThreadReveal(request, { side: placed.side, line: placed.line });
-    else if (viewReady && placements.reasons.has(id)) resolveThreadReveal(request, null);
-  }, [request, placements, queryClient, snapshotId, path, viewReady]);
+    else if (placements.reasons.has(id)) resolveThreadReveal(request, null);
+  }, [request, placements, queryClient, snapshotId, path]);
   return null;
 };
 
@@ -3942,12 +3941,7 @@ const PlacementsProvider = <F extends PlacementFile>({
               <SymbolMetaContext.Provider value={symbolMeta}>
                 {expansionMount}
                 {landing && (
-                  <ThreadLanding
-                    request={landing}
-                    placements={placements}
-                    path={filePath}
-                    scope={scope}
-                  />
+                  <ThreadLanding request={landing} placements={placements} path={filePath} />
                 )}
                 {!isCommit && showUnplaced && (
                   <>

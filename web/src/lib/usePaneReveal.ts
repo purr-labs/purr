@@ -82,7 +82,7 @@ export const usePaneReveal = ({
   }, [revealRequest]);
 
   useEffect(() => {
-    // A thread landing waits for the pane to place it (`useThreadLanding`),
+    // A thread landing waits for the pane to place it (`ThreadLanding` in DiffPane),
     // which turns it into a line or file-start request.
     if (
       !revealRequest ||
