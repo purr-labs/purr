@@ -1074,7 +1074,9 @@ export const persistPr = (ref: PrLocated, patch: Partial<PrUiState>): void => {
  * once — a user upgrading purr keeps their prefs, provided they reopen on the
  * SAME port they last used (on a new port there is nothing to find, which is
  * the whole reason this store exists). The legacy keys are
- * left in place: harmless, and a downgrade keeps working.
+ * left in place: harmless, and a downgrade keeps working. The per-PR layouts
+ * (`purr.layout.*`) were imported the same way by every build from v0.3.0 on,
+ * and are no longer read.
  */
 
 const legacyItem = (key: string): string | null => {
@@ -1082,14 +1084,6 @@ const legacyItem = (key: string): string | null => {
     return localStorage.getItem(key);
   } catch {
     return null;
-  }
-};
-
-const legacyKeys = (): string[] => {
-  try {
-    return Object.keys(localStorage);
-  } catch {
-    return [];
   }
 };
 
@@ -1158,112 +1152,6 @@ const importLegacyState = (): void => {
   }
   const global = legacyGlobal();
   if (Object.keys(global).length > 0) persistGlobal(global);
-};
-
-const LEGACY_LAYOUT_PREFIX = "purr.layout.";
-
-/** The pre-store per-PR Dockview layouts, keyed by the `owner/repo#n` text they were saved under. */
-const legacyLayouts = (): Map<string, SavedLayout> => {
-  const found = new Map<string, SavedLayout>();
-  for (const key of legacyKeys()) {
-    if (!key.startsWith(LEGACY_LAYOUT_PREFIX)) continue;
-    const raw = legacyItem(key);
-    if (raw === null) continue;
-    try {
-      const layout = parseSavedLayout(JSON.parse(raw));
-      if (layout) found.set(key.slice(LEGACY_LAYOUT_PREFIX.length), layout);
-    } catch {
-      // An unparseable legacy layout is simply not imported.
-    }
-  }
-  return found;
-};
-
-/**
- * The legacy layout texts this origin's import has settled, kept in this origin's own
- * localStorage beside the layouts: another origin (another port) has its own layouts and its
- * own record. The layouts themselves stay, so a downgrade keeps them.
- */
-const LEGACY_LAYOUTS_SETTLED = "purr.layoutsImported";
-
-const settledLegacyLayouts = (): Set<string> => {
-  try {
-    const parsed: unknown = JSON.parse(legacyItem(LEGACY_LAYOUTS_SETTLED) ?? "[]");
-    return new Set(Array.isArray(parsed) ? parsed.filter((t) => typeof t === "string") : []);
-  } catch {
-    return new Set();
-  }
-};
-
-const settleLegacyLayout = (text: string): void => {
-  const settled = settledLegacyLayouts();
-  settled.add(text);
-  try {
-    localStorage.setItem(LEGACY_LAYOUTS_SETTLED, JSON.stringify([...settled]));
-  } catch {
-    // Not recorded: the next boot asks again, and finds the layout placed.
-  }
-};
-
-/** The locator the server reads `text` as; null when it names no PR; undefined when unanswered. */
-const resolveLegacyText = async (text: string): Promise<string | null | undefined> => {
-  try {
-    const response = await clientFetch("/api/prs/resolve", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
-    const answer: unknown = response.ok ? await response.json() : null;
-    if (!isRecord(answer)) return undefined;
-    return isRecord(answer.ref) && typeof answer.ref.locator === "string"
-      ? answer.ref.locator
-      : null;
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * Writes one imported layout and says whether the server stored it. Sent on its own rather
- * than through the debounced queue: the queue confirms nothing per key, and the import records
- * an entry as settled only once its layout is durable.
- */
-const storeLegacyLayout = async (locator: string, layout: SavedLayout): Promise<boolean> => {
-  try {
-    const response = await clientFetch(`/api/ui-state/pr/${encodeURIComponent(locator)}`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ layout }),
-    });
-    if (!response.ok) return false;
-    return (await rejectedKeys(response)).layout === undefined;
-  } catch {
-    return false;
-  }
-};
-
-/**
- * Each of this origin's legacy layouts not yet settled, under the PR its text names as the
- * server reads it (the client never builds a locator). Fired from the boot without holding up
- * the first paint, on every boot, one entry at a time: a PR that already has a layout keeps
- * it, text that names no PR is settled with nothing placed, and an entry is settled only once
- * its layout is stored. Anything unanswered or unstored is tried again on the next boot.
- */
-const importLegacyLayouts = async (): Promise<void> => {
-  const settled = settledLegacyLayouts();
-  for (const [text, layout] of legacyLayouts()) {
-    if (settled.has(text)) continue;
-    const locator = await resolveLegacyText(text);
-    if (locator === undefined) continue;
-    if (locator !== null && cache.prs[locator]?.layout === undefined) {
-      if (!(await storeLegacyLayout(locator, layout))) continue;
-      // Stored: the cache follows the server unless this window placed a layout meanwhile.
-      if (cache.prs[locator]?.layout === undefined) {
-        cache = { ...cache, prs: { ...cache.prs, [locator]: { ...cache.prs[locator], layout } } };
-      }
-    }
-    settleLegacyLayout(text);
-  }
 };
 
 /* -------------------------------------------------------------- the boot */
@@ -1454,7 +1342,6 @@ export const loadUiState = async (): Promise<void> => {
   bootWhitespaceMode = wsMode;
 
   if (Object.keys(cache.global).length === 0) importLegacyState();
-  void importLegacyLayouts();
   // Fired, not awaited: the import must not hold up the first paint, and the
   // request is already on its way by the time this returns. Awaiting it put a
   // whole network round-trip in front of the app for no benefit.
