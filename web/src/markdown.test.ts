@@ -64,6 +64,16 @@ const proxyResolver = (url: string): string => {
 };
 
 describe("markdown", () => {
+  // Through the sanitizer too: once a forged `<!--` comments the text out,
+  // nothing later can bring it back.
+  it("shows the text after `<!-<!---->-` as GitHub does, and drops the comments", () => {
+    const html = markdown("<div>\n<!-<!---->- shown\n</div>\n\nafter").html;
+    expect(html).not.toContain("<!--");
+    const host = parse("<div>\n<!-<!---->- shown\n</div>\n\nafter");
+    expect(host.textContent).toContain("- shown");
+    expect(host.querySelector("p")?.textContent).toBe("after");
+  });
+
   it("renders inline code and headings", () => {
     expect(markdown("# Title\nuse `foo()`").html).toBe(
       "<h1>Title</h1><p>use <code>foo()</code></p>",

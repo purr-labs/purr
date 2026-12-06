@@ -5,6 +5,12 @@ import { join } from "node:path";
 const sh = (cwd: string, c: string): string =>
   execFileSync("/bin/sh", ["-c", c], { cwd, encoding: "utf8" }).trim();
 const G = "git -c user.email=t@t -c user.name=t";
+/** Git with an argument list: what a commit message or a revision goes through, never a shell line. */
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+    cwd,
+    encoding: "utf8",
+  }).trim();
 
 export interface Shapes {
   root: string;
@@ -26,8 +32,9 @@ export interface Shapes {
 
 export const buildShapes = (root: string): Shapes => {
   const commit = (m: string) => {
-    sh(root, `git add -A && ${G} commit -qm '${m}'`);
-    return sh(root, "git rev-parse HEAD");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", m);
+    return git(root, "rev-parse", "HEAD");
   };
   sh(root, "git init -q -b main");
   writeFileSync(join(root, "b.txt"), "line 1\nline 2\nline 3\n");
@@ -70,7 +77,7 @@ export const buildShapes = (root: string): Shapes => {
   writeFileSync(join(root, "mix.txt"), "l1\nl2-resolved\nl3\nl4\nl5\nl6\nl7\nl8\nl9-main\nl10\n");
   sh(root, `git add mix.txt && ${G} commit -q --no-edit`);
   const merge9 = sh(root, "git rev-parse HEAD");
-  const baseOf = (y: string) => sh(root, `git merge-base ${y} main`);
+  const baseOf = (y: string) => git(root, "merge-base", y, "main");
   return {
     root,
     p2: {
@@ -88,6 +95,6 @@ export const buildShapes = (root: string): Shapes => {
 };
 
 export const patchLines = (root: string, from: string, to: string): string[] =>
-  sh(root, `git diff ${from} ${to}`)
+  git(root, "diff", from, to)
     .split("\n")
     .filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l));

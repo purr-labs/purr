@@ -359,6 +359,18 @@ describe("githubPipeline", () => {
       expect(inlineHtml).toContain("<p>hi  there</p>");
     });
 
+    // Cutting the inner `<!---->` out of `<!-<!---->-` would forge a `<!--` the
+    // author never wrote, and it would comment out the rest of the body: text
+    // GitHub shows (it reads `<!-<!---->` as one bogus comment) hidden in purr.
+    it("never forges a comment opener out of the text around a comment", () => {
+      const host = render("<div>\n<!-<!---->- shown\n</div>\n\nafter");
+      expect(host.textContent).toContain("- shown");
+      expect(host.querySelector("p")?.textContent).toBe("after");
+
+      const link = render('hi <a title="<!-<!---->-">x</a> there').querySelector("a");
+      expect(link?.getAttribute("title")).toBe("<!-<!---->-");
+    });
+
     it("still demotes a real <script> tag outside an HTML comment to visible escaped text", () => {
       const html = renderWithPipeline("<!-- safe --><script>alert(1)</script>");
       expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");

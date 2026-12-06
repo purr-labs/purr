@@ -780,6 +780,29 @@ void test("lockfile findings 1: pnpm v9 added package", async (t) => {
   });
 });
 
+// A name is not a source: `docs.github.com` is a registry package (npm names may
+// hold dots), so its addition must be listed like any other.
+void test("lockfile findings: a registry package whose name mentions github.com is listed", async (t) => {
+  const root = initRepo(t, "purr-lock-dotted-");
+  const left = fixture("github-pnpm/pnpm-lock.yaml");
+  const right = left
+    .replace(
+      "  ms@2.1.3:\n",
+      "  docs.github.com@1.2.3:\n    resolution: {integrity: sha512-x}\n\n  ms@2.1.3:\n",
+    )
+    .replace("  ms@2.1.3: {}\n", "  docs.github.com@1.2.3: {}\n\n  ms@2.1.3: {}\n");
+
+  const base = commitFile(root, "pnpm-lock.yaml", left, "left");
+  const head = commitFile(root, "pnpm-lock.yaml", right, "right");
+  const payload = await run(root, base.oid, head.oid);
+
+  const added = payload.items.filter((i) => i.origin === "lockfile");
+  assert.deepEqual(
+    added.map((i) => [i.name, i.change, i.version]),
+    [["docs.github.com", "added", "1.2.3"]],
+  );
+});
+
 void test("lockfile findings 2: npm changed package on versionLine", async (t) => {
   const root = initRepo(t, "purr-lock-npm-bump-");
   const left = fixture("npm/package-lock.json");

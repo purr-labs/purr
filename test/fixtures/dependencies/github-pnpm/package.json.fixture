@@ -1,0 +1,1 @@
+{"name":"github-deps","version":"1.0.0","private":true,"dependencies":{"is-positive":"github:kevva/is-positive","is-negative":"git+https://github.com/kevva/is-negative.git","positive-tarball":"https://codeload.github.com/kevva/is-positive/tar.gz/refs/tags/3.0.0","ms":"2.1.3"}}

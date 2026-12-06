@@ -240,6 +240,63 @@ void test("old formats return null: pnpm v5, npm v1, deno v3", () => {
   assert.equal(denoLockReader.entries(denoV3Text), null);
 });
 
+// The github-* fixtures were made by the real tools from one package.json: a
+// `github:` shorthand, a `git+https://github.com` URL, a codeload tarball, and ms
+// from the registry.
+void test("GitHub-hosted dependencies are git in pnpm v9, pnpm v6 and bun lockfiles", () => {
+  for (const [path, reader] of [
+    ["github-pnpm/pnpm-lock.yaml", pnpmLockReader],
+    ["github-pnpm8/pnpm-lock.yaml", pnpmLockReader],
+    ["github-bun/bun.lock", bunLockReader],
+  ] as const) {
+    const entries = reader.entries(fixture(path));
+    assert.ok(entries, path);
+    const sources = entries.map((e) => (e.name === "ms" ? `ms=${e.source}` : e.source));
+    assert.deepEqual(sources.toSorted(), ["git", "git", "git", "ms=registry"], path);
+  }
+});
+
+// npm names may hold dots, so `docs.github.com` is a registry package. Read as
+// git, it would drop out of the change summary, which lists registry entries only.
+void test("a registry package whose name mentions github.com stays a registry entry", () => {
+  const pnpm = fixture("github-pnpm/pnpm-lock.yaml").replace(
+    "  ms@2.1.3:\n",
+    "  docs.github.com@1.2.3:\n    resolution: {integrity: sha512-x}\n\n  ms@2.1.3:\n",
+  );
+  const bun = fixture("github-bun/bun.lock").replace(
+    '    "ms": [',
+    '    "docs.github.com": ["docs.github.com@1.2.3", "", {}, "sha512-x"],\n\n    "ms": [',
+  );
+  for (const [label, entries] of [
+    ["pnpm", pnpmLockReader.entries(pnpm)],
+    ["bun", bunLockReader.entries(bun)],
+  ] as const) {
+    const entry = entries?.find((e) => e.name === "docs.github.com");
+    assert.equal(entry?.source, "registry", label);
+    assert.equal(entry?.version, "1.2.3", label);
+  }
+});
+
+// A pnpm v6 key's peer suffix names OTHER packages: `foo@1.0.0(bar@file:…)` is
+// still foo from the registry, whatever bar resolves to.
+void test("a pnpm v6 peer suffix does not change the entry's own source", () => {
+  const base = fixture("github-pnpm8/pnpm-lock.yaml");
+  for (const peer of [
+    "bar@file:../bar",
+    "bar@link:../bar",
+    "bar@git+https://x/y",
+    "x.github.com@1.0.0",
+  ]) {
+    const text = base.replace(
+      "  /ms@2.1.3:\n",
+      `  /foo@1.0.0(${peer}):\n    resolution: {integrity: sha512-x}\n    dev: false\n\n  /ms@2.1.3:\n`,
+    );
+    const entry = pnpmLockReader.entries(text)?.find((e) => e.name === "foo");
+    assert.equal(entry?.source, "registry", peer);
+    assert.equal(entry?.version, "1.0.0", peer);
+  }
+});
+
 void test("bun local tarball fixture yields zero registry entries", () => {
   const text = fixture("bun-local/bun.lock");
   const entries = bunLockReader.entries(text);

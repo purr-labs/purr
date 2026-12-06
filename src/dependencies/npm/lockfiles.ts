@@ -73,6 +73,22 @@ const splitPackageNameAndVersion = (raw: string): { name: string; rawVersion: st
   return { name: raw, rawVersion: "" };
 };
 
+/**
+ * Whether a resolution points at a GitHub repository: a URL on github.com or
+ * its tarball host codeload.github.com, or pnpm v6's host-first key
+ * (`github.com/owner/repo/sha`, `@codeload.github.com/…`). Takes the resolution
+ * alone, never the package name: npm names may hold dots, so in
+ * `docs.github.com@1.2.3` only `1.2.3` is looked at, and it is a registry version.
+ */
+const isGitHubResolution = (resolution: string): boolean => {
+  if (resolution.startsWith("github.com/") || resolution.startsWith("@codeload.github.com/")) {
+    return true;
+  }
+  if (!URL.canParse(resolution)) return false;
+  const host = new URL(resolution).hostname;
+  return host === "github.com" || host === "codeload.github.com";
+};
+
 /** Strip a leading "/", peer suffixes "(…)…" and "_…", and an alias "name@" or "/name/" prefix. */
 export const normalizeLockedVersion = (raw: string): string => {
   let v = raw.startsWith("/") ? raw.slice(1) : raw;
@@ -500,22 +516,28 @@ export const pnpmLockReader: LockfileReader = {
         const { name, rawVersion } = splitPackageNameAndVersion(rawKey);
         const version = normalizeLockedVersion(rawVersion);
 
+        // The source is read from this entry's own resolution: the part after its
+        // name, or the whole key when there is none (pnpm v6 writes git and tarball
+        // keys host-first). Never the name (`docs.github.com` is a registry name) and
+        // never the peer suffix, which names other packages: `foo@1.0.0(bar@file:…)`
+        // is still foo from the registry. A misread registry entry would drop out
+        // of the change summary, which lists registry entries only.
+        const paren = rawKey.indexOf("(");
+        const ownKey = paren === -1 ? rawKey : rawKey.slice(0, paren);
+        const resolution = splitPackageNameAndVersion(ownKey).rawVersion || ownKey;
+
         let source: LockEntry["source"] = "registry";
-        if (
-          rawKey.startsWith("file:") ||
-          rawKey.includes("@file:") ||
-          rawKey.includes("tarball:")
-        ) {
+        if (resolution.startsWith("file:") || resolution.includes("tarball:")) {
           source = "file";
-        } else if (rawKey.startsWith("link:") || rawKey.includes("@link:")) {
+        } else if (resolution.startsWith("link:")) {
           source = "link";
         } else if (
-          rawKey.includes("git+") ||
-          rawKey.includes("git://") ||
-          rawKey.includes("github.com")
+          resolution.includes("git+") ||
+          resolution.includes("git://") ||
+          isGitHubResolution(resolution)
         ) {
           source = "git";
-        } else if (rawKey.startsWith("http://") || rawKey.startsWith("https://")) {
+        } else if (resolution.startsWith("http://") || resolution.startsWith("https://")) {
           source = "url";
         }
 
@@ -920,7 +942,7 @@ export const bunLockReader: LockfileReader = {
         target.startsWith("git+") ||
         target.startsWith("git://") ||
         target.startsWith("github:") ||
-        firstElem.includes("github.com")
+        isGitHubResolution(target)
       ) {
         source = "git";
       } else if (target.startsWith("http://") || target.startsWith("https://")) {

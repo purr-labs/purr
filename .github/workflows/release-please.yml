@@ -44,6 +44,12 @@ on:
 permissions:
   contents: read
 
+# No job here, nor the build it calls (release.yml), restores or saves the
+# Actions cache: a release must not run files another run could have saved.
+# A caller's cache-mode caps the workflows it calls, so this also covers
+# steps added later, which the per-step no-cache settings would not.
+cache-mode: none
+
 # One run at a time, so two runs never publish at once, across main and every
 # release line. Waiting runs queue in order (queue: max keeps up to 100)
 # instead of replacing each other: a run on main must not replace the run on

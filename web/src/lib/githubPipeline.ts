@@ -198,6 +198,27 @@ const EMAIL_AUTOLINK = String.raw`(?<emailPrefix>^|[^\w.+-])(?<email>[A-Za-z0-9.
 /** GFM: an email autolink may not end in `-` or `_`. */
 const hasValidGfmEmailTail = (email: string): boolean => !/[-_]$/.test(email);
 
+/** A raw HTML token that is exactly one well-formed comment, whitespace aside. */
+const ONLY_A_COMMENT = /^\s*<!--(?:(?!-->)[\s\S])*-->\s*$/;
+
+/**
+ * Settles one raw HTML token (`html_block` or `html_inline`). A script outside
+ * comments demotes it to escaped text, minus the comments (what GitHub shows).
+ * A token that is only a comment is dropped. Anything else stays byte for byte:
+ * cutting a comment out of the middle splices its neighbours, so `<!-<!---->-`
+ * would become a `<!--` the author never wrote, commenting out the rest of the
+ * body. The browser's parser and `sanitizeHtml` drop the comments left in.
+ */
+const settleRawHtml = (token: Token): void => {
+  const withoutComments = token.content.replace(/<!--[\s\S]*?-->/g, "");
+  if (/<\/?script\b/i.test(withoutComments)) {
+    token.content = withoutComments;
+    token.type = "text";
+  } else if (ONLY_A_COMMENT.test(token.content)) {
+    token.content = withoutComments;
+  }
+};
+
 /**
  * Markdown-it plugin implementing purr's GitHub post-processing pipeline on the token stream.
  *
@@ -241,15 +262,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
     );
 
     for (const blockToken of state.tokens) {
-      if (blockToken.type === "html_block") {
-        const withoutComments = blockToken.content.replace(/<!--[\s\S]*?-->/g, "");
-        if (/<\/?script\b/i.test(withoutComments)) {
-          blockToken.content = withoutComments;
-          blockToken.type = "text";
-        } else if (withoutComments !== blockToken.content) {
-          blockToken.content = withoutComments;
-        }
-      }
+      if (blockToken.type === "html_block") settleRawHtml(blockToken);
 
       if (blockToken.type !== "inline" || !blockToken.children) continue;
 
@@ -268,14 +281,8 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
         // written instead of silently swallowing it. `sanitizeHtml` runs last and
         // remains the boundary that makes any script element inert regardless.
         if (token.type === "html_inline") {
-          const withoutComments = token.content.replace(/<!--[\s\S]*?-->/g, "");
-          if (/<\/?script\b/i.test(withoutComments)) {
-            token.content = withoutComments;
-            token.type = "text";
-          } else {
-            if (withoutComments !== token.content) {
-              token.content = withoutComments;
-            }
+          settleRawHtml(token);
+          if (token.type === "html_inline") {
             if (/^<a[\s>]/i.test(token.content)) {
               linkDepth++;
             } else if (/^<\/a\s*>/i.test(token.content)) {
