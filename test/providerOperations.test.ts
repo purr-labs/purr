@@ -35,6 +35,9 @@ import {
   localGitEnv,
 } from "./helpers/localProvider.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
+import { openSessionFor } from "../src/review.ts";
+import { prInfo } from "../src/server.ts";
 
 /** A repository with `main` and a two-commit `feature` branch off it. */
 interface Repo {
@@ -525,4 +528,47 @@ void test("a pending review is no reviewer's state where the provider has no pen
       ]),
     );
   }
+});
+
+void test("a session builds from a local change, with no GitHub answer and no GitHub call", async (t) => {
+  const fixture = repo(t);
+  const provider = createLocalProvider({
+    git: localGit(fixture.dir),
+    viewer: VIEWER,
+    now: () => "2026-12-01T00:00:00Z",
+  });
+  const opened = await provider
+    .change({
+      number: 1,
+      title: "Change a, add b",
+      body: "Two commits.",
+      author: "hubot",
+      baseBranch: "main",
+      headBranch: "feature",
+    })
+    .open();
+  // The build's client, for a provider that has none to call.
+  const gh = fakeGitHub(t, { login: VIEWER });
+  // The commits come from git (the provider's own fetch is a separate step): a local origin.
+  builderGit("-C", fixture.dir, "remote", "add", "origin", fixture.dir);
+  builderGit("-C", fixture.dir, "update-ref", "refs/pull/1/head", fixture.commits[1]);
+
+  const session = await openSessionFor({
+    repo: "local/sandbox",
+    number: 1,
+    dir: fixture.dir,
+    ledger: testLedger(emptyReviewState()),
+    github: gh.github,
+    capabilities: LOCAL_TEST_COLUMN,
+    opened: { pr: opened },
+  });
+
+  assert.equal(session.source, undefined);
+  assert.equal(session.head, fixture.commits[1]);
+  assert.deepEqual(
+    session.pr.commits.map((commit) => commit.oid),
+    fixture.commits,
+  );
+  assert.equal(prInfo(session).review.githubDecision, null);
+  assert.deepEqual(gh.requests(), []);
 });

@@ -353,3 +353,25 @@ void test("prInfo spells the change's state and draft the way the wire does", ()
   assert.equal(infoOf({ isDraft: true }).isDraft, true);
   assert.equal(infoOf({ isDraft: false }).isDraft, false);
 });
+
+void test("prInfo spells the host's own review decision in its wire field", () => {
+  const wireReviewOf = (reviewDecision: string) =>
+    prInfo(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- prInfo reads `pr` only
+      sessionChangeOf(
+        normalizePullRequest(mapGhPullRequest(rawPr({ reviewDecision }))),
+      ) as unknown as Session,
+    ).review;
+  assert.deepEqual(
+    ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", ""].map((decision) => {
+      const { githubDecision, reviewRequired } = wireReviewOf(decision);
+      return [githubDecision, reviewRequired];
+    }),
+    [
+      ["APPROVED", false],
+      ["CHANGES_REQUESTED", false],
+      ["REVIEW_REQUIRED", true],
+      [null, false],
+    ],
+  );
+});

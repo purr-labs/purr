@@ -36,6 +36,31 @@ export interface ChangeCommit {
 }
 
 /**
+ * What the host's own review rules conclude, where it has any (a rule requiring an approval,
+ * say): null where it has none or reaches no conclusion.
+ */
+export type HostReviewDecision = "approved" | "changes-requested" | "review-required" | null;
+
+/** A change's reviewers and review verdict, with the host's own decision beside purr's. */
+export type ChangeReview = Omit<ReviewStatePayload, "githubDecision"> & {
+  hostDecision: HostReviewDecision;
+};
+
+/** The review state of a change nobody has reviewed or been asked to review. */
+export const noReviews = (): ChangeReview => ({
+  decision: "none",
+  reviewRequired: false,
+  approvedBy: [],
+  changesRequestedBy: [],
+  commentedBy: [],
+  dismissed: [],
+  awaiting: [],
+  latest: null,
+  reviewers: [],
+  hostDecision: null,
+});
+
+/**
  * A change under review as the review workflow reads it: the facts a review is built on and
  * the answers the session shows, each in purr's own shape. A provider adapter builds it from
  * its own answer; nothing downstream reads the provider's answer.
@@ -75,7 +100,7 @@ export interface Change {
   /** Its CI checks at head. */
   checks: ChecksRollupPayload;
   /** Its reviewers and review verdict. */
-  review: ReviewStatePayload;
+  review: ChangeReview;
   /** Whether and how it was merged or closed. */
   lifecycle: PrLifecyclePayload;
   assignees: AssigneePayload[];
@@ -102,6 +127,9 @@ export type NewComment = CommentAnchor & { readonly body: string };
 
 /** The change's head and base branch, as `diffBase` reads them. */
 export type DiffEnds = Pick<Change, "baseBranch" | "head">;
+
+/** `change` with no page of commits left to read. */
+export const withoutCursor = ({ commitsCursor: _read, ...change }: Change): Change => change;
 
 /** The review workflow's operations on one change, bound to it by the adapter's factory. */
 export interface ChangeOperations {

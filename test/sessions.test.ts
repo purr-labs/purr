@@ -34,6 +34,7 @@ import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import * as review from "../src/review.ts";
 import type { Session } from "../src/review.ts";
+import type { PullRequest } from "../src/github.ts";
 import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
 import type { Ledger } from "../src/ledger.ts";
 import { createPrOwners, OwnedElsewhereError } from "../src/prOwners.ts";
@@ -1698,11 +1699,10 @@ void test("a saved pull request is mapped again on restore, under the provider's
       {
         load: (ref, ledger) => {
           const saved = fakeSession(ref, ledger);
+          const pr = { ...saved.source?.pr, isDraft: true };
           // As the cache loads it: GitHub's answer kept, the change mapped with no capabilities.
-          Object.assign(
-            saved,
-            githubSessionChange({ ...saved.source.pr, isDraft: true }, NO_CAPABILITIES),
-          );
+          // oxlint-disable-next-line no-unsafe-type-assertion -- test double, partial pull request
+          Object.assign(saved, githubSessionChange(pr as PullRequest, NO_CAPABILITIES));
           return rehomed(saved, ledger);
         },
       },

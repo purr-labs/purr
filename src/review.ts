@@ -5,7 +5,7 @@ import { mapBounded } from "./mapBounded.ts";
 import type { CapabilitySource } from "./providers/capabilities.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
 import { githubSessionChange, type GitHubSource } from "./providers/github/operations.ts";
-import type { Change } from "./providers/operations.ts";
+import { withoutCursor, type Change } from "./providers/operations.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
   endpointsOf,
@@ -38,7 +38,6 @@ import type {
   CommitChecksCursor,
   DraftReviewThreadInput,
   GitHub,
-  PullRequest,
   PullRequestCommit,
   StatusCheckRollupItem,
   ViewerReview,
@@ -314,8 +313,11 @@ export interface Session {
   repo: string;
   /** The change under review, in purr's own shape: what every consumer reads. */
   pr: Change;
-  /** The provider's own answer `pr` was built from, read only by that provider's code. */
-  source: GitHubSource;
+  /**
+   * The provider's own answer `pr` was opened from, read only by that provider's code (its
+   * session cache); absent for a provider that keeps none.
+   */
+  source?: GitHubSource;
   head: string;
   base: string;
   state: ReviewState;
@@ -411,9 +413,15 @@ export interface DiffForOptions {
  */
 const LANE_WAIT_MS = 5_000;
 
+/** A session's change, and the provider's own answer it was opened from, if it keeps one. */
+export interface SessionChange {
+  pr: Change;
+  source?: GitHubSource;
+}
+
 const buildSession = async (
   repo: string,
-  pr: PullRequest,
+  opened: SessionChange,
   dir: string,
   managed: boolean,
   ledger: Ledger,
@@ -429,13 +437,14 @@ const buildSession = async (
   // clone), carry that list forward so a rebuild for the same head does not
   // fall back to the first page again. Longer, not merely cursor-less: a
   // session saved before paging existed has GitHub's first page and no cursor.
-  const effectivePr: PullRequest =
-    pr.commitsEndCursor &&
+  const { pr } = opened;
+  const effectivePr: Change =
+    pr.commitsCursor &&
     previous &&
     !previous.pr.commitsCursor &&
     previous.pr.commits.length > pr.commits.length &&
-    previous.pr.head === pr.headRefOid
-      ? { ...pr, commits: previous.pr.commits, commitsEndCursor: undefined }
+    previous.pr.head === pr.head
+      ? withoutCursor({ ...pr, commits: previous.pr.commits })
       : pr;
   // GitHub's merge base, resolved BEFORE the fetch takes the clone's git lock
   // — and only when it will actually be used, so a full clone (which computes
@@ -449,7 +458,7 @@ const buildSession = async (
     previous.baseIsMergeBase &&
     effectivePr.baseTip &&
     previous.pr.baseTip === effectivePr.baseTip &&
-    previous.pr.head === effectivePr.headRefOid;
+    previous.pr.head === effectivePr.head;
   const mergeBase = needsRemoteMergeBase
     ? unchanged
       ? previous.base
@@ -457,14 +466,21 @@ const buildSession = async (
           gh,
           { repo, number: effectivePr.number, id: effectivePr.id },
           deps.capabilities,
-        ).diffBase({ baseBranch: effectivePr.baseRefName, head: effectivePr.headRefOid })
+        ).diffBase({ baseBranch: effectivePr.baseBranch, head: effectivePr.head })
     : null;
   const ownerScope = deps?.scope ?? gh.scope;
   const acct = deps?.account ?? gh.account;
   if (!ownerScope) throw new Error("buildSession requires an owner scope");
   if (!acct) throw new Error("buildSession requires an account");
   const { head, base, history, baseIsMergeBase, commits } = await git.fetchPullRequest(
-    effectivePr,
+    {
+      number: effectivePr.number,
+      baseRefName: effectivePr.baseBranch,
+      headRefOid: effectivePr.head,
+      ...(effectivePr.baseTip === undefined ? {} : { baseTip: effectivePr.baseTip }),
+      commits: effectivePr.commits,
+      ...(effectivePr.totalCommits === undefined ? {} : { totalCommits: effectivePr.totalCommits }),
+    },
     {
       dir,
       managed,
@@ -489,18 +505,22 @@ const buildSession = async (
   );
   // More commits remain while the provider names a next page, whatever its count says; only a
   // clone that already listed past the provider's page leaves nothing to read.
-  const commitsEndCursor =
-    commits.length > effectivePr.commits.length ? undefined : effectivePr.commitsEndCursor;
+  const commitsCursor =
+    commits.length > effectivePr.commits.length ? undefined : effectivePr.commitsCursor;
   const state = ledger.state;
   const owner: SessionOwner = { scope: ownerScope, account: acct };
   const session: Session = {
     snapshotId: keepSnapshotId && previous ? previous.snapshotId : randomUUID(),
     repo,
-    ...githubSessionChange({ ...effectivePr, commits, commitsEndCursor }, deps.capabilities),
+    pr: {
+      ...withoutCursor({ ...effectivePr, commits }),
+      ...(commitsCursor ? { commitsCursor } : {}),
+    },
+    ...(opened.source ? { source: opened.source } : {}),
     head,
     base,
     baseIsMergeBase,
-    ...(commitsEndCursor ? { commitsPaging: "loading" } : {}),
+    ...(commitsCursor ? { commitsPaging: "loading" } : {}),
     state,
     ledger,
     dir,
@@ -592,7 +612,8 @@ export const openSession = async (
   // never a directory purr will run a fetch job in.
   const ledger = await ledgerForCli(owners, repo, pr.number, gh.account.host().host);
   const scope = deps.scope ?? gh.scope;
-  const session = await buildSession(repo, pr, dir, false, ledger, undefined, {
+  const opened = githubSessionChange(pr, capabilities);
+  const session = await buildSession(repo, opened, dir, false, ledger, undefined, {
     ...deps,
     scope,
     github: gh,
@@ -645,7 +666,8 @@ export interface OpenSessionForOptions {
   baseChangeDeps?: BaseChangeDeps;
   expectedPrId?: string;
   previous?: Session;
-  pr?: PullRequest;
+  /** The change to build from instead of reading it: the serving session's, extended. */
+  opened?: SessionChange;
   keepSnapshotId?: boolean;
 }
 
@@ -664,7 +686,7 @@ export const openSessionFor = async ({
   baseChangeDeps: explicitBaseChangeDeps,
   expectedPrId,
   previous,
-  pr: explicitPr,
+  opened: explicitOpened,
   keepSnapshotId,
   capabilities,
 }: OpenSessionForOptions): Promise<Session> => {
@@ -685,15 +707,17 @@ export const openSessionFor = async ({
   if (!gh) throw new Error("openSessionFor requires github in deps or options");
   // A PR read here is narrowed as it is parsed, and found wherever its repository moved; a
   // given one is the serving session's own, at the serving session's location.
-  const located = explicitPr
-    ? { repo: previous?.repo ?? repo, pr: explicitPr }
-    : await gh.pullRequestLocated(repo, number, {
-        ...(expectedPrId ? { expectedPrId } : {}),
-        capabilities,
-      });
+  const located = explicitOpened
+    ? { repo: previous?.repo ?? repo, opened: explicitOpened }
+    : await gh
+        .pullRequestLocated(repo, number, {
+          ...(expectedPrId ? { expectedPrId } : {}),
+          capabilities,
+        })
+        .then((read) => ({ repo: read.repo, opened: githubSessionChange(read.pr, capabilities) }));
   return buildSession(
     located.repo,
-    located.pr,
+    located.opened,
     dir,
     managed,
     ledger,

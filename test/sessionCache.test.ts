@@ -1,5 +1,6 @@
 import { test, type TestContext } from "node:test";
-import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
+import { withoutCursor } from "../src/providers/operations.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -889,7 +890,7 @@ void test("v2 file for another principal migrates shared part only", async (t) =
     await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), bob, deps),
   );
   assert.equal(restored.viewerStale, true);
-  assert.deepEqual(restored.session.source.pr, fakePullRequest("octo/widget", 7));
+  assert.deepEqual(restored.session.source?.pr, fakePullRequest("octo/widget", 7));
   assert.equal(restored.session.head, HEAD);
   assert.deepEqual(restored.session.commitChecks, new Map(layerChecks));
   assert.equal(restored.session.principal, undefined);
@@ -1567,10 +1568,7 @@ void test("a restored session drops a bot author URL that is not on the configur
   const owner = { scope: createDisposerScope(), account };
   const restoreWithAuthorUrl = async (url: string) => {
     const session = makeFakeSession("octo/widget", 7, cloneDir, { owner, account });
-    Object.assign(
-      session,
-      sessionChangeOf({ ...session.source.pr, author: { is_bot: true, login: "ci", url } }),
-    );
+    editSessionPr(session, { author: { is_bot: true, login: "ci", url } });
     sessionCache.saveSession(
       ref,
       session,
@@ -1602,4 +1600,54 @@ void test("a restored session drops a bot author URL that is not on the configur
     login: "ci",
     url: "https://ghe.example:8443/apps/acme-ci",
   });
+});
+
+void test("a saved session keeps what it learned since GitHub answered: every commit, no page left, an edited description", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const account = fakeAccount();
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account },
+  };
+  const session = makeFakeSession("octo/widget", 7, cloneDir, {
+    owner: { scope: createDisposerScope(), account },
+    account,
+  });
+  // GitHub answered the first page, with a next one to read.
+  editSessionPr(session, {
+    body: "as opened",
+    commits: [{ oid: "a".repeat(40) }],
+    commitsEndCursor: "cursor-1",
+  });
+  // Since then: the rest of the commits were read, and the description was edited.
+  session.pr = {
+    ...withoutCursor(session.pr),
+    body: "edited",
+    commits: [{ oid: "a".repeat(40) }, { oid: "b".repeat(40) }],
+  };
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, account),
+    testWriterContext(session),
+  );
+
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the file this test just wrote
+  const saved = readJson(sessionCache.sessionCacheFile(ref, deps)).pr as Record<string, unknown>;
+  assert.equal(saved.body, "edited");
+  assert.deepEqual(saved.commits, [{ oid: "a".repeat(40) }, { oid: "b".repeat(40) }]);
+  assert.equal(saved.commitsEndCursor, undefined);
 });

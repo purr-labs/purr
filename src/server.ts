@@ -384,6 +384,7 @@ import type {
   PrIdentitiesPayload,
   PrChecksPayload,
   PrGithubState,
+  ReviewStatePayload,
   PrInfo,
   PrStatusPayload,
   RangeViewPayload,
@@ -442,9 +443,12 @@ import {
 } from "./providers/capabilities.ts";
 import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
-import { githubSessionWithBody } from "./providers/github/operations.ts";
-import type { ChangeState } from "./providers/operations.ts";
-import type { ChangeOperations } from "./providers/operations.ts";
+import type {
+  ChangeOperations,
+  ChangeReview,
+  ChangeState,
+  HostReviewDecision,
+} from "./providers/operations.ts";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
   createInsightService,
@@ -1969,6 +1973,21 @@ const WIRE_STATES: Readonly<Record<ChangeState, PrGithubState>> = {
   merged: "MERGED",
 };
 
+const WIRE_DECISIONS: Readonly<
+  Record<NonNullable<HostReviewDecision>, NonNullable<ReviewStatePayload["githubDecision"]>>
+> = {
+  approved: "APPROVED",
+  "changes-requested": "CHANGES_REQUESTED",
+  "review-required": "REVIEW_REQUIRED",
+};
+
+/** A change's review state as the wire spells it, the host's decision in its wire field. */
+const wireReview = ({ decision, hostDecision, ...rest }: ChangeReview): ReviewStatePayload => ({
+  decision,
+  githubDecision: hostDecision === null ? null : WIRE_DECISIONS[hostDecision],
+  ...rest,
+});
+
 /** The subset of `Session.pr` the client reads. */
 export const prInfo = (session: Session): PrInfo => ({
   number: session.pr.number,
@@ -1994,7 +2013,7 @@ export const prInfo = (session: Session): PrInfo => ({
   // Seeds the header's chip/pill with what the session build already read; the poller's own
   // `GET checks` (below) refreshes it afterward on its 60s tick.
   checks: session.pr.checks,
-  review: session.pr.review,
+  review: wireReview(session.pr.review),
   lifecycle: session.pr.lifecycle,
   assignees: session.pr.assignees,
 });
@@ -3221,7 +3240,7 @@ export const statusBaseline = (session: Session): PrStatus => ({
   headOid: session.pr.head,
   updatedAt: session.pr.updatedAt,
   checks: session.pr.checks,
-  review: session.pr.review,
+  review: wireReview(session.pr.review),
   lifecycle: session.pr.lifecycle,
   prState: WIRE_STATES[session.pr.state],
   isDraft: session.pr.draft ?? false,
@@ -6506,7 +6525,7 @@ export const startServer = async ({
           ...(expectedRevision !== undefined ? { expectRevision: expectedRevision } : {}),
           stillCurrent: stillOwned,
           install: () => {
-            Object.assign(current, githubSessionWithBody(current.source, body, hostCapabilities()));
+            current.pr = { ...current.pr, body };
           },
         });
         if (result.abandoned || !stillOwned()) throw new AccountChangedError("account changed");

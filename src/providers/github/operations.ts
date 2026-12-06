@@ -3,7 +3,7 @@
 // parses by the column (`narrowProviderData`); the adapter keeps the rest of the contract,
 // leaving out `draft` without `draftState` and pending comments without `batchedReview`.
 
-import type { PrGithubState, ProviderCapabilities } from "@purr/api-types";
+import type { PrGithubState, ProviderCapabilities, ReviewStatePayload } from "@purr/api-types";
 import { computeChecksRollup } from "../../checks.ts";
 import type { GhUser, GitHub, PullRequest } from "../../github.ts";
 import { deriveLifecycle, deriveReviewState } from "../../reviewState.ts";
@@ -11,9 +11,10 @@ import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
 import type {
   Change,
   ChangeActor,
-  ChangeCommit,
   ChangeOperations,
+  ChangeReview,
   ChangeState,
+  HostReviewDecision,
 } from "../operations.ts";
 
 /** One GitHub pull request: its repo (`owner/name`), number and, once known, its node id. */
@@ -47,6 +48,20 @@ const actorOf = (user: GhUser): ChangeActor => ({
   ...(user.url === undefined ? {} : { url: user.url }),
 });
 
+const HOST_DECISIONS: Readonly<
+  Record<NonNullable<ReviewStatePayload["githubDecision"]>, HostReviewDecision>
+> = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes-requested",
+  REVIEW_REQUIRED: "review-required",
+};
+
+/** GitHub's review state, its `reviewDecision` read as the host's own decision. */
+const changeReviewOf = ({ githubDecision, ...review }: ReviewStatePayload): ChangeReview => ({
+  ...review,
+  hostDecision: githubDecision === null ? null : HOST_DECISIONS[githubDecision],
+});
+
 /** A pull request as the review workflow reads it. */
 export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): Change => ({
   id: pr.id,
@@ -71,16 +86,18 @@ export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): C
   // A saved answer from an older purr may lack a list: read as empty, as the client's own
   // boundary normalizes a live one.
   checks: computeChecksRollup(pr.statusCheckRollup ?? []),
-  review: deriveReviewState({
-    reviewRequests: pr.reviewRequests ?? [],
-    // A pending review is the viewer's unpublished batch: no reviewer state where the provider
-    // has no pending reviews.
-    latestReviews: (pr.latestReviews ?? []).filter(
-      (review) => capabilities.batchedReview || review.state !== "PENDING",
-    ),
-    headOid: pr.headRefOid,
-    reviewDecision: pr.reviewDecision,
-  }),
+  review: changeReviewOf(
+    deriveReviewState({
+      reviewRequests: pr.reviewRequests ?? [],
+      // A pending review is the viewer's unpublished batch: no reviewer state where the provider
+      // has no pending reviews.
+      latestReviews: (pr.latestReviews ?? []).filter(
+        (review) => capabilities.batchedReview || review.state !== "PENDING",
+      ),
+      headOid: pr.headRefOid,
+      reviewDecision: pr.reviewDecision,
+    }),
+  ),
   lifecycle: deriveLifecycle({
     state: pr.state,
     mergedAt: pr.mergedAt,
@@ -111,14 +128,6 @@ export const githubSessionChange = (
   source: { provider: "github", pr },
 });
 
-/** The session's change after its description was edited to `body`. */
-export const githubSessionWithBody = (
-  source: GitHubSource,
-  body: string,
-  capabilities: ProviderCapabilities,
-): { pr: Change; source: GitHubSource } =>
-  githubSessionChange({ ...source.pr, body }, capabilities);
-
 /** A saved session's change, as the provider supports it now: narrowed, then mapped. */
 export const githubRestoredChange = (
   source: GitHubSource,
@@ -126,11 +135,17 @@ export const githubRestoredChange = (
 ): { pr: Change; source: GitHubSource } =>
   githubSessionChange(narrowProviderData(source.pr, capabilities), capabilities);
 
-/** The pull request `source` holds, with every commit in `commits` and no page left to read. */
-export const githubPrWithAllCommits = (
-  source: GitHubSource,
-  commits: readonly ChangeCommit[],
-): PullRequest => ({ ...source.pr, commits: [...commits], commitsEndCursor: undefined });
+/**
+ * The pull request to save for a session: GitHub's answer, with what the session learned since
+ * (every commit, the paging left, an edited description), as the session cache has always
+ * stored it.
+ */
+export const githubSavedPullRequest = (source: GitHubSource, change: Change): PullRequest => ({
+  ...source.pr,
+  body: change.body,
+  commits: change.commits,
+  commitsEndCursor: change.commitsCursor,
+});
 
 /**
  * The operations on `change` through `gh`, a client bound to the identity serving it.

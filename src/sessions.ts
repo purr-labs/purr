@@ -18,7 +18,7 @@ export { refKey } from "./processStamps.ts";
 import { publishCheckAnnotationsUpdated } from "./events.ts";
 
 import * as git from "./git.ts";
-import type { GitHub, PullRequest } from "./github.ts";
+import type { GitHub } from "./github.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { ViewedSync } from "./viewedSync.ts";
 import type { BaseChangeDeps } from "./baseChange.ts";
@@ -134,7 +134,8 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
 import { storageRoot, cacheDir } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
-import { githubPrWithAllCommits, githubRestoredChange } from "./providers/github/operations.ts";
+import { githubRestoredChange } from "./providers/github/operations.ts";
+import { withoutCursor } from "./providers/operations.ts";
 import { narrowSavedReviewPayload } from "./providers/narrow.ts";
 export { cacheDir } from "./hostStorage.ts";
 
@@ -430,8 +431,9 @@ export interface SessionEntry {
 }
 
 export interface RebuildOptions {
-  pr?: PullRequest;
-  /** Keep the serving session's snapshot id; honoured only together with `pr`. */
+  /** The change to build from instead of reading it: the serving session's, extended. */
+  opened?: review.SessionChange;
+  /** Keep the serving session's snapshot id; honoured only together with `opened`. */
   keepSnapshotId?: boolean;
 }
 
@@ -711,8 +713,8 @@ export const createOpenFn =
       // into `clone_busy`.
       ...(deepen ? { laneBusyWhen: () => deepen.finishing(dir) } : {}),
       ...(previous ? { expectedPrId: previous.pr.id, previous } : {}),
-      ...(options?.pr ? { pr: options.pr } : {}),
-      ...(options?.pr && options.keepSnapshotId ? { keepSnapshotId: true } : {}),
+      ...(options?.opened ? { opened: options.opened } : {}),
+      ...(options?.opened && options.keepSnapshotId ? { keepSnapshotId: true } : {}),
     });
     // Drafts saved by a pre-native-reviews purr become a GitHub pending
     // review on first open; failure keeps them local and never fails the open.
@@ -1038,7 +1040,10 @@ export const createSessionManager = (
       // As the identity the serving session was built as.
       const bound = entries.get(key)?.bound;
       await rebuild(ref, {
-        pr: githubPrWithAllCommits(session.source, drained),
+        opened: {
+          pr: { ...withoutCursor(session.pr), commits: drained },
+          ...(session.source ? { source: session.source } : {}),
+        },
         keepSnapshotId: true,
         ...(bound ? { bound } : {}),
       });
@@ -1122,10 +1127,12 @@ export const createSessionManager = (
         const session = owned(cached.session, ledger);
         // A saved PR is a provider answer like a live one: narrowed on load, before the
         // poller's baseline, the session payload or anything else reads it.
-        Object.assign(
-          session,
-          githubRestoredChange(session.source, deps?.capabilities ?? NO_CAPABILITIES),
-        );
+        if (session.source) {
+          Object.assign(
+            session,
+            githubRestoredChange(session.source, deps?.capabilities ?? NO_CAPABILITIES),
+          );
+        }
         if (deps) {
           session.deps = { ...deps, ...session.deps };
         }
@@ -1273,7 +1280,7 @@ export const createSessionManager = (
     // The serving session can learn of a newer last review while this one
     // builds: the swap keeps it rather than reinstating the build's older read.
     const serving = servingOfThisAccount();
-    if (options?.pr && serving !== previousAtStart) {
+    if (options?.opened && serving !== previousAtStart) {
       return (entries.get(key)?.managed ?? build(session, commitViewsOf(deps))).entry;
     }
     entries.get(key)?.managed?.resetViews();
@@ -1332,7 +1339,7 @@ export const createSessionManager = (
     // move together, and the session it replaces is retired. It swaps in only
     // while the build's identity still serves the PR, checked with the install.
     const swapped = await ledger.publish({
-      ...(options?.pr && previousAtStart ? { expectCurrent: previousAtStart } : {}),
+      ...(options?.opened && previousAtStart ? { expectCurrent: previousAtStart } : {}),
       ...(stillBound && bound ? { stillCurrent: () => stillBound(ref, bound.account) } : {}),
       install: () => {
         const swapAccount = session.account ?? sessionAccount ?? initialAccount;
@@ -1355,7 +1362,7 @@ export const createSessionManager = (
     });
     if (swapped.abandoned) throw new AccountChangedError("binding moved");
     startDrains(ref, key, managed);
-    if (!managed.entry.viewerStale && !options?.pr) {
+    if (!managed.entry.viewerStale && !options?.opened) {
       if (session.sideReadsDeferred) {
         const stillCurrent = () =>
           entries.get(key)?.managed?.entry.session === session &&

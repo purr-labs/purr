@@ -4,12 +4,11 @@
 // range assembly — the file list must equal `git diff <reviewedOid>..<head>`,
 // with blobs (and so reviewed state) resolved at head.
 
-import { sessionChangeOf } from "./helpers/sessionChange.ts";
+import { editSessionPr, sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { deriveReviewState } from "../src/reviewState.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -308,10 +307,10 @@ void test("attachLastReview diffs from the reviewed commit when the strip lists 
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  session.pr.review = deriveReviewState({
+  editSessionPr(session, {
     reviewRequests: [],
     latestReviews: [latestReview("octocat", "CHANGES_REQUESTED", "2026-08-31T10:00:00Z")],
-    headOid: c3,
+    headRefOid: c3,
     reviewDecision: null,
   });
   const gh = fakeGitHub(t);
@@ -338,10 +337,10 @@ void test("attachLastReview anchors on the query's newest review, never the revi
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
   // The strip still lists the older review (it lags a fresh submission); the
   // anchor reads only the query, so it moves to c3 regardless.
-  session.pr.review = deriveReviewState({
+  editSessionPr(session, {
     reviewRequests: [],
     latestReviews: [latestReview("octocat")],
-    headOid: c3,
+    headRefOid: c3,
     reviewDecision: null,
   });
   const gh = fakeGitHub(t);

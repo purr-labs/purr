@@ -14,8 +14,12 @@ import type {
   ReviewCommentPayload,
   ReviewThreadPayload,
 } from "@purr/api-types";
-import { deriveReviewState } from "../../src/reviewState.ts";
-import type { Change, ChangeOperations, NewComment } from "../../src/providers/operations.ts";
+import {
+  noReviews,
+  type Change,
+  type ChangeOperations,
+  type NewComment,
+} from "../../src/providers/operations.ts";
 
 const run = promisify(execFile);
 
@@ -151,12 +155,8 @@ export const createLocalProvider = ({
         // `draftState` is off in this column, so no `draft`.
         ...(capabilities.draftState ? { draft: false } : {}),
         checks: { overall: "none", checks: [] },
-        review: deriveReviewState({
-          reviewRequests: [],
-          latestReviews: [],
-          headOid: tip,
-          reviewDecision: null,
-        }),
+        // Nobody reviews on this provider.
+        review: noReviews(),
         lifecycle: { merged: null, closedAt: null },
         assignees: [],
       };

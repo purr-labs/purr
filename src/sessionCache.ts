@@ -37,7 +37,7 @@ import { AccountChangedError, SignedOutError, type Account } from "./account/acc
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import type { Ledger } from "./ledger.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
-import { githubSessionChange } from "./providers/github/operations.ts";
+import { githubSavedPullRequest, githubSessionChange } from "./providers/github/operations.ts";
 import { isViewerSessionFileOf, sharedSessionFile, viewerSessionFile } from "./prFiles.ts";
 import {
   composeReviewPayload,
@@ -154,6 +154,8 @@ export type SessionLoadResult = RestoredOutcome | UnrestorableOutcome | NoFileOu
 export type SessionWriteResult =
   | { outcome: "written" }
   | { outcome: "stale-aborted" }
+  /** The session's provider keeps no answer of its own, so there is nothing to store. */
+  | { outcome: "not-kept" }
   | { outcome: "disk-failed"; error: unknown };
 
 export interface SessionWriteContext {
@@ -892,6 +894,8 @@ export const saveSession = (
   if (deps.account.generation() !== context.generation) {
     return { outcome: "stale-aborted" };
   }
+  const { source } = session;
+  if (!source) return { outcome: "not-kept" };
 
   const normHost = normalizeHost(host);
   const read = readStored(ref, normHost, deps, context.principal);
@@ -923,8 +927,8 @@ export const saveSession = (
   const shared: SharedPart = {
     snapshotId: session.snapshotId,
     repo: session.repo,
-    // The provider's own answer: what this file has always stored.
-    pr: session.source.pr,
+    // GitHub's answer with what the session learned since: what this file has always stored.
+    pr: githubSavedPullRequest(source, session.pr),
     head: session.head,
     base: session.base,
     dir: session.dir,

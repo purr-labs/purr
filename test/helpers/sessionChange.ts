@@ -13,8 +13,9 @@ export const sessionChangeOf = (pr: PullRequest) =>
  * change built from it move together, so a cache save keeps the change.
  */
 export const editSessionPr = (
-  session: { source: { pr: PullRequest } },
+  session: { source?: { pr: PullRequest } },
   edit: Partial<PullRequest>,
 ): void => {
+  if (!session.source) throw new Error("a test session without GitHub's answer");
   Object.assign(session, sessionChangeOf({ ...session.source.pr, ...edit }));
 };
