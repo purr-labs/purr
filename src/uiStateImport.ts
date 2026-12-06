@@ -15,7 +15,7 @@
 // missing one is evidence of absence, and any other failure (EACCES, EIO, …) is no evidence at
 // all, so it throws `ImportInputUnreadable` and the import is not published until it reads.
 
-import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { isValidHost, normalizeHost } from "./account/hostProfile.ts";
@@ -366,9 +366,9 @@ export const importInput = {
       throw new ImportInputUnreadable(path, error);
     }
   },
-  entries: (dir: string): Dirent[] | undefined => {
+  names: (dir: string): string[] | undefined => {
     try {
-      return readdirSync(dir, { withFileTypes: true });
+      return readdirSync(dir);
     } catch (error) {
       if (isMissing(error)) return undefined;
       throw new ImportInputUnreadable(dir, error);
@@ -377,6 +377,15 @@ export const importInput = {
   exists: (path: string): boolean => {
     try {
       return statSync(path, { throwIfNoEntry: false }) !== undefined;
+    } catch (error) {
+      if (isMissing(error)) return false;
+      throw new ImportInputUnreadable(path, error);
+    }
+  },
+  /** Whether `path` is a directory, through any symlink, as the server's storage paths see it. */
+  isDirectory: (path: string): boolean => {
+    try {
+      return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
     } catch (error) {
       if (isMissing(error)) return false;
       throw new ImportInputUnreadable(path, error);
@@ -408,11 +417,12 @@ const readUserIds = (path: string): Set<string> => {
 /** Whether `dir` is another host's state root: a settings file or a PR state file in it. */
 const holdsHostState = (dir: string): boolean =>
   importInput.exists(join(dir, "settings.json")) ||
-  (importInput.entries(dir) ?? []).some((entry) => isStateFileName(entry.name));
+  (importInput.names(dir) ?? []).some(isStateFileName);
 
 /**
- * The evidence on disk: another host is a subdirectory of the state directory named as a
- * normalized host that holds that host's settings or PR state; github.com's root is the
+ * The evidence on disk: another host is a subdirectory of the state directory (a symlink to one
+ * counts, as the server's storage paths follow it) named as a normalized host that holds that
+ * host's settings or PR state; github.com's root is the
  * state directory itself.
  */
 export const fsImportEvidence = (): ImportEvidence => {
@@ -424,13 +434,12 @@ export const fsImportEvidence = (): ImportEvidence => {
       const root = stateDir();
       const found: string[] = [];
       // No state directory: a fresh install, one host.
-      for (const entry of importInput.entries(root) ?? []) {
-        if (!entry.isDirectory()) continue;
-        const name = entry.name;
+      for (const name of importInput.names(root) ?? []) {
         if (!isValidHost(name) || normalizeHost(name) !== name || name === DEFAULT_HOST) {
           continue;
         }
-        if (holdsHostState(join(root, name))) found.push(name);
+        const dir = join(root, name);
+        if (importInput.isDirectory(dir) && holdsHostState(dir)) found.push(name);
       }
       others = found;
       return others;

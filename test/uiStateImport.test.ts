@@ -161,6 +161,24 @@ void test("F1: two instances on two hosts, each attributed by the files on disk"
   assert.equal(readFileSync(v1Path(dir), "utf8"), v1Before, "v1 is never rewritten");
 });
 
+void test("F1 with its Enterprise state directory behind a symlink: the tab keeps its host", (t) => {
+  const dir = useTempStateDir(t);
+  cpSync(F1_STATE, dir, { recursive: true });
+  const elsewhere = join(tmpDir(t, "purr-ui-import-elsewhere-"), GHE);
+  renameSync(join(dir, GHE), elsewhere);
+  symlinkSync(elsewhere, join(dir, GHE));
+  const cli = "@@INSTALL_ROOT@@/work";
+  assert.deepEqual(uiState.load(cli).sessions[cli]?.tabs, [
+    {
+      locator: ghe("faux-org/widgets#7"),
+      repoPath: "faux-org/widgets",
+      repoName: "widgets",
+      repoOwner: "faux-org",
+      number: 7,
+    },
+  ]);
+});
+
 void test("F1 with any input the import reads unreadable: nothing is published until it reads", (t) => {
   const cli = "@@INSTALL_ROOT@@/work";
   const gheRoot = (dir: string): string => join(dir, GHE);
@@ -181,6 +199,18 @@ void test("F1 with any input the import reads unreadable: nothing is published u
       name: "another host's settings",
       break: (dir) => chmodSync(join(gheRoot(dir), "settings.json"), 0o000),
       mend: (dir) => chmodSync(join(gheRoot(dir), "settings.json"), 0o600),
+    },
+    {
+      name: "another host's state directory, behind a symlink to a place that does not read",
+      break: (dir) => {
+        // Outside the state directory, so only the link leads to it.
+        const hidden = `${dir}-hidden`;
+        mkdirSync(hidden);
+        renameSync(gheRoot(dir), join(hidden, GHE));
+        symlinkSync(join(hidden, GHE), gheRoot(dir));
+        chmodSync(hidden, 0o000);
+      },
+      mend: (dir) => chmodSync(`${dir}-hidden`, 0o700),
     },
     {
       name: "a PR's state file",
