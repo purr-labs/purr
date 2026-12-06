@@ -94,13 +94,15 @@ const recorder = (s: SingleIdentity, { namesIdentity = false } = {}) => {
   let viewerSeen = 0;
   let readsSeen: Record<string, number> = {};
   let answers: string[] = [];
-  let acting: { userId: string | null; revision: string } | null = null;
+  let acting: { identityKey: string | null; revision: string } | null = null;
+  /** With `namesIdentity`: the PR requests sent naming an identity, and those naming none. */
+  const prRequests: { named: number; unnamed: string[] } = { named: 0, unnamed: [] };
 
   const readActing = async (): Promise<void> => {
     const res = await fetch(`${s.pr}/acting`);
     const parsed = asRecord(await res.text());
     acting = {
-      userId: typeof parsed.userId === "string" ? parsed.userId : null,
+      identityKey: typeof parsed.identityKey === "string" ? parsed.identityKey : null,
       revision: typeof parsed.revision === "string" ? parsed.revision : "",
     };
   };
@@ -116,14 +118,21 @@ const recorder = (s: SingleIdentity, { namesIdentity = false } = {}) => {
       if (namesIdentity && prPath && acting?.revision !== s.gh.account.revision()) {
         await readActing();
       }
-      const identity = namesIdentity && prPath ? (acting?.userId ?? null) : null;
+      const identity = namesIdentity && prPath ? (acting?.identityKey ?? null) : null;
+      const headers: Record<string, string> = {
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        ...(method !== "GET" ? { "x-purr-account": s.gh.account.revision() } : {}),
+        ...(identity !== null ? { "x-purr-identity": identity } : {}),
+      };
+      if (namesIdentity && prPath) {
+        // Counted from the headers as sent.
+        if (headers["x-purr-identity"] === undefined) {
+          prRequests.unnamed.push(`${method} ${path} (${accountOf(s)})`);
+        } else prRequests.named += 1;
+      }
       return fetch(prPath ? `${s.pr}${path}` : `${origin}${path}`, {
         method,
-        headers: {
-          ...(body !== undefined ? { "content-type": "application/json" } : {}),
-          ...(method !== "GET" ? { "x-purr-account": s.gh.account.revision() } : {}),
-          ...(identity !== null ? { "x-purr-identity": identity } : {}),
-        },
+        headers,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
     };
@@ -178,7 +187,7 @@ const recorder = (s: SingleIdentity, { namesIdentity = false } = {}) => {
     answers = [];
   };
 
-  return { log, call, step };
+  return { log, call, step, prRequests };
 };
 
 const EXPECTED: StepLog[] = [
@@ -508,4 +517,14 @@ void test("one identity, PR requests naming the tab's identity: the same log", a
   const rec = recorder(s, { namesIdentity: true });
   await runScript(s, rec);
   assert.deepEqual(rec.log, EXPECTED_NAMED);
+  // Every PR request named the identity by the key the acting answer gave, but the one sent
+  // while signed out, when the answer names none...
+  assert.equal(rec.prRequests.named, 12);
+  assert.deepEqual(rec.prRequests.unnamed, ["GET /review (signed-out user)"]);
+  // ...and the server reads that name: another identity's key is refused.
+  const other = await fetch(`${s.pr}/review`, {
+    headers: { "x-purr-identity": "github:github.com:U_someone_else" },
+  });
+  assert.equal(other.status, 409);
+  assert.equal(asRecord(await other.text()).code, "identity-changed");
 });
