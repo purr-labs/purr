@@ -19,6 +19,7 @@ import type {
 } from "@purr/api-types";
 import {
   LineOutsideDiffError,
+  ThreadNotOnChangeError,
   noReviews,
   type Change,
   type ChangeOperations,
@@ -311,7 +312,7 @@ export const createLocalProvider = ({
       postComment,
       reply: (threadId, body) => {
         const thread = threads.find((candidate) => candidate.id === threadId);
-        if (!thread) return Promise.reject(new Error(`no thread ${threadId}`));
+        if (!thread) return Promise.reject(new ThreadNotOnChangeError(threadId));
         // A reply joins the viewer's pending review where reviews batch; else it is published.
         thread.comments.push(
           comment(body, capabilities.batchedReview && seed.viewerPendingReview === true),

@@ -145,6 +145,17 @@ export class LineOutsideDiffError extends Error {
   }
 }
 
+/** A reply named a thread that is not on the change the operations are bound to. */
+export class ThreadNotOnChangeError extends Error {
+  readonly threadId: string;
+
+  constructor(threadId: string) {
+    super("That thread is not on this change, so the reply was not posted.");
+    this.name = "ThreadNotOnChangeError";
+    this.threadId = threadId;
+  }
+}
+
 /** `change` with no page of commits left to read. */
 export const withoutCursor = ({ commitsCursor: _read, ...change }: Change): Change => change;
 
@@ -168,7 +179,7 @@ export interface ChangeOperations {
    * shown at, or an earlier commit of the change). Answers the new comment's id.
    */
   postComment(at: string, comment: NewComment): Promise<string>;
-  /** Replies to a thread. */
+  /** Replies to a thread of this change; refuses one that is not (`ThreadNotOnChangeError`). */
   reply(threadId: string, body: string): Promise<void>;
   /** Adds a top-level conversation comment. */
   postConversationComment(body: string): Promise<void>;

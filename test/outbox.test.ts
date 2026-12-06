@@ -4,7 +4,14 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, symlinkSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -125,7 +132,7 @@ void test("addEntry persists to the state dir and survives a reload", (t) => {
   // A fresh load (what a restarted server does) sees the same entry.
   const loaded = loadOutbox(REPO, PR);
   assert.ok(loaded);
-  assert.equal(loaded.pullRequestId, PR_ID);
+  assert.equal(loaded.entries[0]!.changeId, PR_ID);
   assert.equal(loaded.entries.length, 1);
   assert.equal(loaded.entries[0]!.id, entry.id);
   assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 1);
@@ -142,7 +149,7 @@ void test("listOutboxes survives repo names containing '__' (contents, not filen
   assert.equal(listed.length, 1);
   assert.equal(listed[0]!.repo, repo);
   assert.equal(listed[0]!.number, 12);
-  assert.equal(listed[0]!.pullRequestId, "PR_dunder");
+  assert.equal(listed[0]!.entries[0]!.changeId, "PR_dunder");
   // The identity round-trips into the direct loader and removal too.
   const loaded = loadOutbox(repo, 12);
   assert.ok(loaded);
@@ -420,6 +427,66 @@ void test("a synced single comment or reply reports a published review; pending 
   const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
   assert.deepEqual(outcome, { synced: 4, failed: 0, aborted: false });
   assert.deepEqual(published, [`${REPO}#${PR}`, `${REPO}#${PR}`]);
+});
+
+void test("each entry replays to the pull request it was written on, not a later one at the same number", async (t) => {
+  useTempStateDir(t);
+  addEntry(REPO, PR, "PR_original", { kind: "conversation", body: "first" }, TEST_OWNER);
+  addEntry(REPO, PR, "PR_original", { kind: "reply", threadId: "T1", body: "second" }, TEST_OWNER);
+  // The number now names another pull request there.
+  addEntry(REPO, PR, "PR_replacement", { kind: "conversation", body: "third" }, TEST_OWNER);
+
+  const posted: string[] = [];
+  const deps: ReplayDeps = {
+    ...recordingDeps(),
+    replyToThread: async (target, threadId, body) => {
+      posted.push(`${target.pullRequestId} reply ${threadId} ${body}`);
+    },
+    addConversationComment: async (target, body) => {
+      posted.push(`${target.pullRequestId} conv ${body}`);
+    },
+  };
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
+  assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
+  assert.deepEqual(posted, [
+    "PR_original conv first",
+    "PR_original reply T1 second",
+    "PR_replacement conv third",
+  ]);
+});
+
+void test("an outbox written with one pull request id for the whole file gives it to every entry", (t) => {
+  const dir = useTempStateDir(t);
+  const file = join(dir, "octo__repo__7.outbox.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      repo: REPO,
+      number: PR,
+      pullRequestId: "PR_written_before",
+      entries: [
+        { kind: "conversation", body: "older", id: "e1", createdAt: "2026-01-01T00:00:00.000Z" },
+      ],
+      host: "github.com",
+    }),
+  );
+  const loaded = loadOutbox(REPO, PR);
+  assert.deepEqual(
+    loaded?.entries.map((entry) => entry.changeId),
+    ["PR_written_before"],
+  );
+  assert.deepEqual(
+    listOutboxes().map((outbox) => outbox.entries[0]?.changeId),
+    ["PR_written_before"],
+  );
+  // A new entry keeps its own id beside it, and the file is written in the current shape.
+  addEntry(REPO, PR, "PR_new", { kind: "conversation", body: "newer" }, TEST_OWNER);
+  const rewritten: unknown = JSON.parse(readFileSync(file, "utf8"));
+  assert.ok(rewritten && typeof rewritten === "object" && !("pullRequestId" in rewritten));
+  assert.deepEqual(
+    loadOutbox(REPO, PR)?.entries.map((entry) => entry.changeId),
+    ["PR_written_before", "PR_new"],
+  );
 });
 
 void test("replayOutbox dispatches in order through the normal mutations and drops successes", async (t) => {

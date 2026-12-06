@@ -446,6 +446,7 @@ import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narro
 import { changeOperationsFor } from "./providers/changeOperations.ts";
 import {
   LineOutsideDiffError,
+  ThreadNotOnChangeError,
   type ChangeOperations,
   type ChangeReview,
   type ChangeState,
@@ -12129,6 +12130,7 @@ export const startServer = async ({
         error instanceof review.UnknownParentError ||
         error instanceof LineBeforeInputError ||
         error instanceof LineOutsideDiffError ||
+        error instanceof ThreadNotOnChangeError ||
         error instanceof StaleScopeError ||
         error instanceof diffSearch.SearchQueryError ||
         error instanceof attachments.AttachmentError

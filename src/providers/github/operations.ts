@@ -21,6 +21,7 @@ import type {
   ChangeState,
   HostReviewDecision,
 } from "../operations.ts";
+import { ThreadNotOnChangeError } from "../operations.ts";
 
 /** One GitHub pull request: its repo (`owner/name`), number and, once known, its node id. */
 export interface GitHubChange {
@@ -38,6 +39,7 @@ export type GitHubOperationsClient = Pick<
   | "listConversationComments"
   | "createSingleComment"
   | "replyToThread"
+  | "reviewThreadPullRequest"
   | "addConversationComment"
   | "updateReviewComment"
   | "deleteReviewComment"
@@ -213,7 +215,14 @@ export const githubChangeOperations = (
       ),
     conversation: () => gh.listConversationComments(bound.repo, bound.number, capabilities),
     postComment: async (at, comment) => gh.createSingleComment(await target(), at, comment),
-    reply: (threadId, body) => gh.replyToThread(threadId, body),
+    reply: async (threadId, body) => {
+      // GitHub addresses a thread by its global id alone: check it is on this change first.
+      const { pullRequestId } = await target();
+      if ((await gh.reviewThreadPullRequest(threadId)) !== pullRequestId) {
+        throw new ThreadNotOnChangeError(threadId);
+      }
+      await gh.replyToThread(threadId, body);
+    },
     postConversationComment: async (body) =>
       gh.addConversationComment((await target()).pullRequestId, body),
     editComment: (commentId, body) => gh.updateReviewComment(commentId, body),

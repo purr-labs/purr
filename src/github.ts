@@ -5370,6 +5370,29 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * Reads the pull request's current body description.
      */
+    /** The node id of the pull request review thread `threadId` is on; null when it names none. */
+    const reviewThreadPullRequest = async (threadId: string): Promise<string | null> => {
+      const lease = await getLease();
+      const response = await graphql<{
+        node?: { pullRequest?: { id?: string } | null } | null;
+      }>(
+        lease,
+        `
+          query ReviewThreadPullRequest($id: ID!) {
+            node(id: $id) {
+              ... on PullRequestReviewThread {
+                pullRequest {
+                  id
+                }
+              }
+            }
+          }
+        `,
+        { id: threadId },
+      );
+      return response.data?.node?.pullRequest?.id ?? null;
+    };
+
     const getPullRequestBody = async (pullRequestId: string): Promise<string> => {
       const lease = await getLease();
       const response = await graphql<{
@@ -6801,6 +6824,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       updateReviewComment,
       deleteReviewComment,
       replyToThread,
+      reviewThreadPullRequest,
       resolveReviewThread,
       unresolveReviewThread,
       getPullRequestBody,

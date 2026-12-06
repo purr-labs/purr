@@ -337,6 +337,11 @@ export const serveGitHubChanges = (
   });
   const noNode = (id: unknown) =>
     refused(`Could not resolve to a node with the global id of '${String(id)}'`);
+  gh.respondAlways("ReviewThreadPullRequest(", (request) => {
+    const { id } = variablesOf(request);
+    const owner = served.find((entry) => entry.threads.some((candidate) => candidate.id === id));
+    return ok({ node: owner ? { pullRequest: { id: owner.pr.id } } : null });
+  });
   const reviewCommentOf = (id: unknown) =>
     served
       .flatMap((entry) => entry.threads.flatMap((t) => t.comments.nodes))

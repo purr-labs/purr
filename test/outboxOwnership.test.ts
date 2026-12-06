@@ -367,7 +367,7 @@ void test("discard removes", async (t) => {
   await server.close();
 });
 
-void test("container pullRequestId untouched by another host", async (t) => {
+void test("an entry from another host keeps its own pull request beside the first host's", async (t) => {
   const store = useTempStateDir(t);
   const hostAOwner = { host: "github.com", userId: "U_alice", login: "alice" };
   const hostBOwner = { host: "ghe.corp.internal", userId: "U_bob", login: "bob" };
@@ -380,11 +380,6 @@ void test("container pullRequestId untouched by another host", async (t) => {
     hostAOwner,
     store,
   );
-
-  const loaded1 = loadOutbox(REPO, PR, store);
-  assert.equal(loaded1?.pullRequestId, "PR_hostA_123");
-
-  // An entry arrives with another host's pullRequestId
   addEntry(
     REPO,
     PR,
@@ -394,49 +389,16 @@ void test("container pullRequestId untouched by another host", async (t) => {
     store,
   );
 
-  const loaded2 = loadOutbox(REPO, PR, store);
-  assert.equal(
-    loaded2?.pullRequestId,
-    "PR_hostA_123",
-    "container pullRequestId must remain untouched by another host",
+  assert.deepEqual(
+    loadOutbox(REPO, PR, store)?.entries.map((entry) => [
+      entry.kind === "comment" ? entry.comment.body : entry.body,
+      entry.changeId,
+    ]),
+    [
+      ["from host A", "PR_hostA_123"],
+      ["from host B", "PR_hostB_999"],
+    ],
   );
-  assert.equal(loaded2?.entries.length, 2);
-});
-
-void test("legacy-only container pullRequestId untouched by another host", async (t) => {
-  const store = useTempStateDir(t);
-  const hostBOwner = { host: "ghe.corp.internal", userId: "U_bob", login: "bob" };
-
-  // Legacy entry written before ownership tracking (unqualified namespace = github.com)
-  addEntry(
-    REPO,
-    PR,
-    "PR_legacy_123",
-    { kind: "conversation", body: "legacy entry" },
-    undefined,
-    store,
-  );
-
-  const loaded1 = loadOutbox(REPO, PR, store);
-  assert.equal(loaded1?.pullRequestId, "PR_legacy_123");
-
-  // An entry arrives from an enterprise host
-  addEntry(
-    REPO,
-    PR,
-    "PR_enterprise_999",
-    { kind: "conversation", body: "enterprise entry" },
-    hostBOwner,
-    store,
-  );
-
-  const loaded2 = loadOutbox(REPO, PR, store);
-  assert.equal(
-    loaded2?.pullRequestId,
-    "PR_legacy_123",
-    "legacy-only container pullRequestId must remain untouched by another host",
-  );
-  assert.equal(loaded2?.entries.length, 2);
 });
 
 void test("an owned entry is dispatched when the account transitions to signed-in as its owner, and a foreign entry is not", async (t) => {

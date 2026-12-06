@@ -31,6 +31,7 @@ import { mapGhPullRequest } from "../src/prQueries.ts";
 import { rawPr } from "./helpers/rawPrFixture.ts";
 import {
   LineOutsideDiffError,
+  ThreadNotOnChangeError,
   type Change,
   type ChangeOperations,
 } from "../src/providers/operations.ts";
@@ -450,6 +451,25 @@ for (const adapter of [github, local]) {
     assert.equal((await two.threads()).length, threadsTwo + 1);
     assert.deepEqual(await one.conversation(), []);
     assert.equal((await one.threads()).length, threadsOne);
+  });
+
+  void test(`${adapter.name}: a reply to another change's thread is refused, and nothing is posted`, async (t) => {
+    const fixture = repo(t);
+    const world = adapter.world(t, fixture, NO_CAPABILITIES);
+    const [one, two] = [world.change(1), world.change(2)];
+    const id = await two.postComment(fixture.commits[1], {
+      path: "b.ts",
+      subjectType: "FILE",
+      body: "on two",
+    });
+    const root = (await two.threads()).find((thread) => thread.comments[0]?.id === id)!;
+    await assert.rejects(one.reply(root.id, "meant for one"), ThreadNotOnChangeError);
+    assert.deepEqual(
+      (await two.threads())
+        .find((thread) => thread.id === root.id)
+        ?.comments.map((comment) => comment.body),
+      ["on two"],
+    );
   });
 
   void test(`${adapter.name}: a conversation comment reads back`, async (t) => {
