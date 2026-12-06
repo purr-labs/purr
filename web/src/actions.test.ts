@@ -17,6 +17,7 @@ import type {
   PrChecksPayload,
   PrRefPayload,
   ReviewPayload,
+  ReviewThreadPayload,
   SessionPayload,
   DiffHunk,
   MarkBatchResponse,
@@ -7148,25 +7149,75 @@ describe("review inbox actions", () => {
     expect(state.focusLine).toBe("LEFT:7");
   });
 
-  it("jumpToThread opens head without flashing a row for a live thread numbered at a force-pushed commit", () => {
-    // The anchor commit is still a since-view revision, but no longer a PR
-    // commit: head numbers the line differently and no commit view exists.
-    const rewritten = "f00dbabe00000000000000000000000000000000";
-    seedSession(queryClient, fixtureRef, makeSession({ sinceRevs: [rewritten] }));
+  // The viewer's review commit when this session predates it: a revision the
+  // session can name (its since scope's reviewed commit) but not open as a
+  // view. GitHub numbers the thread's line there; the diff maps it to head.
+  const reviewed = "f00dbabe00000000000000000000000000000000";
+  const seedStaleSession = (): SessionPayload => {
+    const session = makeSession({ sinceRevs: [reviewed] });
+    seedSession(queryClient, fixtureRef, session);
     useUi.setState({ scope: "head", focusLine: null, flashLine: null });
-    const thread = makeThread({
-      id: "T_pushed",
+    return session;
+  };
+  const threadAtReviewed = (): ReviewThreadPayload =>
+    makeThread({
+      id: "T_reviewed",
       path: "src/widget.ts",
-      commit: rewritten,
-      originalCommit: rewritten,
+      commit: reviewed,
+      originalCommit: reviewed,
       originalLine: 12,
       line: 12,
       isOutdated: false,
     });
-    jumpToThread(thread);
+  // Ten lines inserted above line 12 between the two blobs: 12 → 22.
+  const shifted: LineMapPayload = {
+    status: "mapped",
+    hunks: [{ fromStart: 5, fromCount: 0, toStart: 6, toCount: 10 }],
+  };
+
+  it("jumpToThread lands a thread numbered at a revision newer than the session where the diff places it", async () => {
+    const session = seedStaleSession();
+    queryClient.setQueryData(
+      lineMapKey(
+        fixtureRef,
+        "unbound",
+        { rev: reviewed, path: "src/widget.ts" },
+        { rev: session.head, path: "src/widget.ts" },
+      ),
+      shifted,
+    );
+    jumpToThread(threadAtReviewed());
+    await vi.waitFor(() => expect(useUi.getState().focusLine).toBe("RIGHT:22"));
     const state = useUi.getState();
     expect(state.scope).toBe("head");
     expect(state.path).toBe("src/widget.ts");
+    expect(state.flashLine).toBe("RIGHT:22");
+  });
+
+  it("jumpToThread fetches the line map the diff would place such a thread with", async () => {
+    seedStaleSession();
+    mockLineMap(shifted);
+    jumpToThread(threadAtReviewed());
+    await vi.waitFor(() => expect(useUi.getState().focusLine).toBe("RIGHT:22"));
+    const urls = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => (input instanceof Request ? input.url : input.toString()));
+    expect(urls.some((url) => url.includes("/linemap?"))).toBe(true);
+  });
+
+  it("jumpToThread opens the file without a flash when that line map cannot be had", async () => {
+    seedStaleSession();
+    // A 404 is final, not retried: the map is not to be had.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(new Response(JSON.stringify({ error: "gone" }), { status: 404 })),
+      ),
+    );
+    jumpToThread(threadAtReviewed());
+    await vi.waitFor(() => expect(useUi.getState().path).toBe("src/widget.ts"));
+    const state = useUi.getState();
+    expect(state.scope).toBe("head");
     expect(state.focusLine).toBeNull();
     expect(state.flashLine).toBeNull();
   });
