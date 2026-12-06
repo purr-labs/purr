@@ -107,6 +107,8 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
+          # No cache on a release: a release workflow must not restore files a pull request could have saved.
+          no-cache: ${{ inputs.release == true }}
           bun-version-file: package.json
 
       - run: bun install --frozen-lockfile --ignore-scripts
@@ -145,12 +147,16 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
+          # No cache on a release: a release workflow must not restore files a pull request could have saved.
+          no-cache: ${{ inputs.release == true }}
           bun-version-file: package.json
 
       - run: rustup target add "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
+      # Test builds only, for the same reason as setup-bun's no-cache above.
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.release }}
         with:
           workspaces: desktop -> target
           key: ${{ matrix.target }}

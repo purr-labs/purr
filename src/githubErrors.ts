@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from "@purr/github-refs";
 import type { HostProfile } from "./account/hostProfile.ts";
 
 export class GitHubApiError extends Error {
@@ -498,7 +499,7 @@ export const ssoAuthoriseUrl = (
     if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
       return null;
     }
-    return `${profile.web.replace(/\/+$/, "")}/orgs/${orgLogin}/sso`;
+    return `${trimTrailingSlashes(profile.web)}/orgs/${orgLogin}/sso`;
   } catch {
     return null;
   }

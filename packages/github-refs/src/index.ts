@@ -565,11 +565,22 @@ export const isOnOrigin = (href: string, origin: string): boolean => {
 };
 
 /**
+ * `text` without its trailing slashes, in linear time. The regex `/\/+$/`
+ * backtracks over every run of slashes that doesn't end the string, which is
+ * quadratic on a long one.
+ */
+export const trimTrailingSlashes = (text: string): string => {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0x2f) end--;
+  return text.slice(0, end);
+};
+
+/**
  * A web URL on `origin` (a canonical origin, `AuthPayload.webOrigin`):
  * `path` is absolute and already encoded (`/owner/repo/pull/1`).
  */
 export const webUrl = (origin: string, path: string): string =>
-  `${origin.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
+  `${trimTrailingSlashes(origin)}/${path.replace(/^\/+/, "")}`;
 
 /** `webUrl` bound to one origin: what link builders on the client take. */
 export type WebUrlBuilder = (path: string) => string;

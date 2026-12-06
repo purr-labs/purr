@@ -60,6 +60,15 @@ void test("webUrl joins an origin and an absolute path with exactly one slash", 
   assert.equal(webUrl("https://github.com", "/apps/x#L1"), "https://github.com/apps/x#L1");
 });
 
+// A trailing-slash regex (`/\/+$/`) backtracks over every run of slashes that
+// does not end the string: quadratic, ~4 s for this input. Trimming is linear.
+void test("webUrl trims an origin in linear time, however many slashes it holds", () => {
+  const origin = `https://h${"/".repeat(50_000)}x`;
+  const started = performance.now();
+  assert.equal(webUrl(`${origin}//`, "//p"), `${origin}/p`);
+  assert.ok(performance.now() - started < 100, "webUrl took over 100 ms");
+});
+
 const kind = (text: string): string => urlInput(text).kind;
 
 void test("urlInput: one rule for what input is a link, and whether it is usable", () => {

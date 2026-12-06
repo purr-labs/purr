@@ -1,4 +1,5 @@
 import { GITHUB_ACCESS_TOKEN_URL, PURR_OAUTH_CLIENT_ID } from "@purr/constants";
+import { trimTrailingSlashes } from "@purr/github-refs";
 import { type HostProfile } from "./hostProfile.ts";
 import { SecretStoreError, type SecretStore } from "./secrets.ts";
 import { TOKEN_ENDPOINT_TIMEOUT_MS } from "./oauthApp.ts";
@@ -105,7 +106,7 @@ export function getAccessTokenUrl(profile: HostProfile): string {
     return GITHUB_ACCESS_TOKEN_URL;
   }
   const tokenPath = new URL(GITHUB_ACCESS_TOKEN_URL).pathname;
-  return `${profile.web.replace(/\/+$/, "")}${tokenPath}`;
+  return `${trimTrailingSlashes(profile.web)}${tokenPath}`;
 }
 
 export function validateRefreshDestination(targetUrl: string, profile: HostProfile): URL {
