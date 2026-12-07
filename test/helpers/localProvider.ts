@@ -351,7 +351,7 @@ export const createLocalProvider = ({
         title: seed.title,
         body: description,
         // No site to link to: a local change has no page.
-        url: "",
+        url: null,
         author: { login: seed.author },
         state: merged === null ? "open" : "merged",
         baseBranch: seed.baseBranch,

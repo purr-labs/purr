@@ -800,7 +800,12 @@ export interface PrInfo {
   number: number;
   title: string;
   body: string;
-  url: string;
+  /**
+   * Where the PR opens outside purr, as its provider answers: its page, or null when the
+   * provider has none. With null nothing links out to the PR or its repository, and no link
+   * is built on the host's origin in its place.
+   */
+  url: string | null;
   author?: string;
   /** Whether the PR's author is a GitHub App (e.g. a Dependabot-opened PR) or a person, from GitHub's own actor type — see `ReviewCommentPayload.authorIsBot`'s own doc for why this can never be guessed from the login string. Absent while unknown. */
   authorIsBot?: boolean;

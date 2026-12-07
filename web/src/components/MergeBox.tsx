@@ -937,8 +937,12 @@ export const MergeBox = (): ReactNode => {
   const drawerOpen = useUi((state) => state.drawerOpen);
   const session = useSession().data;
   const webUrl = useWebUrl();
-  // GitHub's own URL for the PR first; built on the host's origin otherwise; null while unknown.
-  const prUrl = pr === null ? null : session?.pr.url || webUrl?.(prPagePath(pr)) || null;
+  // GitHub's own URL for the PR first; built on the host's origin otherwise; null while unknown
+  // or when the PR's provider has no page.
+  const prUrl =
+    pr === null || session?.pr.url === null
+      ? null
+      : session?.pr.url || webUrl?.(prPagePath(pr)) || null;
   const status = useStatus().data;
   const checks = useChecks().data;
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);

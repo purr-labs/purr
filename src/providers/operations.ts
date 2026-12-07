@@ -230,8 +230,12 @@ export interface Change {
   number: number;
   title: string;
   body: string;
-  /** The change's page on the provider's site. */
-  url: string;
+  /**
+   * Where the change opens outside purr: its page on the provider's site, or null when the
+   * provider has no such page. Null is an answer, not an unknown: nothing links out, and no
+   * link is built in its place.
+   */
+  url: string | null;
   /** Who opened it; null when the provider no longer knows them (a deleted account). */
   author: ChangeActor | null;
   state: ChangeState;

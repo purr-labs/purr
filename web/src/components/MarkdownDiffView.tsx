@@ -1925,8 +1925,9 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   const rawPr = surface.kind === "commit" ? null : pr;
 
   // The PR's own URL (GitHub supplied it), else built on the host's web origin; null while
-  // neither is known, and file links then carry no `href`.
+  // neither is known, or when the PR's provider has no page, and file links then carry no `href`.
   const repoBaseUrl = useMemo(() => {
+    if (session?.pr.url === null) return null;
     const fromPrUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "");
     if (fromPrUrl) return fromPrUrl;
     return webUrl?.(`/${encodeURIComponent(repoPath).replace(/%2F/gi, "/")}`) ?? null;

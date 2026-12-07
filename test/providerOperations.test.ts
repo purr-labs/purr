@@ -1637,8 +1637,19 @@ void test("a local change builds with its provider's fetch, and its session neve
     "the provider fetched the change into the clone",
   );
   assert.equal(prInfo(session).review.githubDecision, null);
+  // The provider has no page for the change: the client is told there is nowhere to link.
+  assert.equal(prInfo(session).url, null);
   assert.deepEqual(gh.requests(), []);
   assert.equal(leases, 0);
+});
+
+void test("where a change opens outside purr is its provider's answer: GitHub's page, or none", async (t) => {
+  const fixture = repo(t);
+  assert.equal(
+    (await github.world(t, fixture, ALL_ON).change(1).open()).url,
+    "https://github.com/octo/widgets/pull/1",
+  );
+  assert.equal((await local.world(t, fixture, ALL_ON).change(1).open()).url, null);
 });
 
 void test("a local change fetches a commit its clone misses from its provider, holding no account", async (t) => {
