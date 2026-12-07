@@ -491,6 +491,28 @@ void test("a review started elsewhere in the meantime: the create's 422 falls ba
   assert.ok(callMatching(gh, "addPullRequestReviewComment")?.args.includes("reviewId=PRR_other"));
 });
 
+void test("a review create refused as already pending, with none to join: GitHub's 422 in its words", async (t) => {
+  const { gh, repo, post } = await setup(t);
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
+  gh.respondWhen("pulls/1/reviews", {
+    status: 422,
+    body: {
+      message: "Validation Failed",
+      errors: [{ message: "user_id can only have one pending review per pull request" }],
+    },
+  });
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
+  const response = await post({
+    path: "f.txt",
+    line: 6,
+    side: "RIGHT",
+    body: "x",
+    commit: repo.c1,
+  });
+  assert.equal(response.status, 422);
+  assert.match(await response.text(), /one pending review per pull request/);
+});
+
 const ONE_PENDING = JSON.stringify({
   data: null,
   errors: [{ message: "user_id can only have one pending review per pull request" }],
@@ -545,6 +567,24 @@ void test("a review body GitHub refuses on a review started without one is left 
   });
   assert.equal(response.status, 200, await response.clone().text());
   assert.ok(callMatching(gh, "updatePullRequestReview(input"));
+});
+
+void test("a submitted review's body GitHub refuses as missing answers GitHub's error as it stands", async (t) => {
+  const { gh, prUrl } = await setup(t);
+  gh.respondWhen(
+    "updatePullRequestReview(input",
+    JSON.stringify({
+      data: null,
+      errors: [{ message: "Could not edit a review with a missing body" }],
+    }),
+  );
+  const response = await fetch(`${prUrl}/review/reviews`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ id: "PRR_sub", body: "edited" }),
+  });
+  assert.equal(response.status, 500);
+  assert.match(await response.text(), /Could not edit a review with a missing body/);
 });
 
 void test("a single comment GitHub refuses because a review is pending says so in the shared words", async (t) => {

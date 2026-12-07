@@ -442,6 +442,7 @@ import {
 import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
 import {
+  answeredError,
   EmptyReviewError,
   LineOutsideDiffError,
   ReviewAlreadyPendingError,
@@ -12074,7 +12075,7 @@ export const startServer = async ({
         servedCtx.kind.pinned !== identities.default.account.storedUserId() &&
         servedCtx.account.state().kind === "signed-out"
           ? new IdentitySignedOutError(storedLoginOf(servedCtx.kind.pinned))
-          : caught;
+          : answeredError(caught);
       if (writeOpContext) {
         writeOpContext.ops.refuse(writeOpContext.id);
         if (error instanceof NotOwnerError) {

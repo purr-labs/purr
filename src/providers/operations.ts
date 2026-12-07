@@ -171,8 +171,9 @@ export class ThreadNotOnChangeError extends Error {
  * has a pending review on the change (one started elsewhere since it was last read).
  */
 export class ReviewAlreadyPendingError extends Error {
-  constructor(message: string) {
-    super(message);
+  /** `refusal`: the provider's own error, when there is one, answered over HTTP as it is. */
+  constructor(message: string, refusal?: unknown) {
+    super(message, refusal === undefined ? undefined : { cause: refusal });
     this.name = "ReviewAlreadyPendingError";
   }
 }
@@ -207,11 +208,22 @@ export class EmptyReviewError extends Error {
  * started without it). The comment is still sent on submit.
  */
 export class ReviewBodyRefusedError extends Error {
-  constructor(message: string) {
-    super(message);
+  /** `refusal`: the provider's own error, when there is one, answered over HTTP as it is. */
+  constructor(message: string, refusal?: unknown) {
+    super(message, refusal === undefined ? undefined : { cause: refusal });
     this.name = "ReviewBodyRefusedError";
   }
 }
+
+/**
+ * What a request answers for `error`: a provider's own refusal behind a neutral one, so the
+ * HTTP answer stays the provider's (its status and wording); any other error as it is.
+ */
+export const answeredError = (error: unknown): unknown =>
+  (error instanceof ReviewAlreadyPendingError || error instanceof ReviewBodyRefusedError) &&
+  error.cause !== undefined
+    ? error.cause
+    : error;
 
 /** `change` with no page of commits left to read. */
 export const withoutCursor = ({ commitsCursor: _read, ...change }: Change): Change => change;

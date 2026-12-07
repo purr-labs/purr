@@ -109,7 +109,10 @@ export type GitHubDiffPosition = (
 /** GitHub's "one pending review per pull request" refusal, as the review workflow names it. */
 const pendingElsewhere = (error: unknown): never => {
   if (!isOnePendingReviewError(error)) throw error;
-  throw new ReviewAlreadyPendingError(error instanceof Error ? error.message : String(error));
+  throw new ReviewAlreadyPendingError(
+    error instanceof Error ? error.message : String(error),
+    error,
+  );
 };
 
 const draftThread = ({
@@ -377,6 +380,7 @@ export const githubChangeOperations = (
         if (!isMissingBodyQuirk(error)) throw error;
         throw new ReviewBodyRefusedError(
           "GitHub won't set an overall comment on a review started without one.",
+          error,
         );
       }
     },
