@@ -152,12 +152,18 @@ const refused = (message: string): FakeAnswer => ({
   body: { data: null, errors: [{ message }] },
 });
 
+/** What a test does to the served PRs from outside, as someone else would. */
+export interface ServedGitHubChanges {
+  /** Pushes commit `oid` onto PR `number`'s head branch. */
+  push: (number: number, oid: string) => void;
+}
+
 /** Serves `prs` on `gh`'s engine, answering writes as `viewer`. */
 export const serveGitHubChanges = (
   gh: FakeGitHub,
   viewer: string,
   prs: readonly FakeGitHubChange[],
-): void => {
+): ServedGitHubChanges => {
   // Copies: an edited description changes what this fake answers, never the caller's input.
   const served: Served[] = prs.map((pr) => ({
     pr: { ...pr },
@@ -436,6 +442,9 @@ export const serveGitHubChanges = (
     }
     if (found.merged !== null) {
       return { status: 200, body: { status: "merged", details: { sha: found.merged.sha } } };
+    }
+    if (found.pr.isDraft) {
+      return { status: 405, body: { message: "Pull request is in draft state" } };
     }
     if (bodyOf(request).sha !== found.pr.headRefOid) {
       return {
@@ -1038,4 +1047,13 @@ export const serveGitHubChanges = (
   gh.respondAlways("viewer { id login }", () =>
     ok({ viewer: { id: `U_${viewer}`, login: viewer } }),
   );
+  return {
+    push: (number, oid) => {
+      // A merged PR keeps the head it merged at.
+      for (const entry of served.filter(({ pr, merged }) => pr.number === number && !merged)) {
+        entry.pr.headRefOid = oid;
+        entry.pr.commits = [...entry.pr.commits, oid];
+      }
+    },
+  };
 };

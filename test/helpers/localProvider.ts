@@ -4,8 +4,15 @@
 // runs with an allowlisted environment, never the parent's, and only ever in its own
 // repository. It declares its own capability column, and its answers carry no data for a
 // capability that column declares false.
+//
+// A contract double, not a template for a real provider. Known simplifications a real provider
+// must not copy:
+// - its review history reads against the change's branches, so a merge, a squash or a deleted
+//   branch can leave reviewed commits without a ref that keeps them fetchable;
+// - it writes refs in a working repository, so updating a checked-out branch leaves that
+//   checkout's index and files behind the ref.
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { requireCapability } from "../../src/providers/capabilities.ts";
 import { devNull } from "node:os";
 import { resolve } from "node:path";
@@ -78,6 +85,25 @@ export const localGitEnv = (): NodeJS.ProcessEnv => ({
 /** Runs git in `dir` with the allowlisted environment. */
 export type LocalGit = (args: readonly string[]) => Promise<string>;
 
+/** Runs `git update-ref --stdin` in `dir` with `commands`: every update, or none. */
+const refTransaction = (dir: string, commands: readonly string[]): Promise<void> =>
+  new Promise((done, reject) => {
+    const child = spawn("git", ["-C", dir, "update-ref", "--stdin"], {
+      env: localGitEnv(),
+      stdio: ["pipe", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) done();
+      else reject(new Error(`git update-ref failed: ${stderr.trim()}`));
+    });
+    child.stdin.end(`${commands.join("\n")}\n`);
+  });
+
 export const localGit =
   (dir: string): LocalGit =>
   async (args) =>
@@ -117,6 +143,8 @@ export interface LocalProviderOptions {
   now: () => string;
   /** The provider's column; `LOCAL_TEST_COLUMN` when not given. */
   capabilities?: ProviderCapabilities;
+  /** Test hook: runs once a merge's commit is made, before any ref moves. */
+  beforeMergeWrite?: () => Promise<void>;
 }
 
 const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
@@ -147,6 +175,7 @@ export const createLocalProvider = ({
   viewer,
   now,
   capabilities = LOCAL_TEST_COLUMN,
+  beforeMergeWrite,
 }: LocalProviderOptions): LocalProvider => {
   const git = localGit(repo);
   let ids = 0;
@@ -229,7 +258,7 @@ export const createLocalProvider = ({
     const viewed: Record<string, string> = {};
     let assigned: string[] = [];
     // The change's merge into its base branch: the base it merged onto and the commit it made.
-    let merged: { at: string; base: string; commitOid: string } | null = null;
+    let merged: { at: string; base: string; head: string; commitOid: string } | null = null;
     // Each merge's id, as its submission named it, and the commit it made.
     const mergeCommits = new Map<string, string>();
     let autoMerge: MergeAutoMergeInfo | null = null;
@@ -290,8 +319,11 @@ export const createLocalProvider = ({
       });
     }
 
+    // Once merged, the change's head is the one that merged, wherever its branch goes after.
     const head = async (): Promise<string> =>
-      deletedHead ?? (await git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]));
+      merged?.head ??
+      deletedHead ??
+      (await git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]));
     /** The base the change's commits and diff are read against: where it merged, once merged. */
     const baseOf = (): string => merged?.base ?? seed.baseBranch;
     const commits = async (tip: string): Promise<string[]> => {
@@ -829,6 +861,10 @@ export const createLocalProvider = ({
         if (request.sha !== tip) {
           return refusal("head_moved", "The change's head moved since it was read.");
         }
+        // Whatever the gate refuses, the merge refuses: a draft here.
+        if (capabilities.draftState && seed.draft === true) {
+          return refusal("not_mergeable", "The change is a draft.");
+        }
         if (!METHODS.includes(request.method)) {
           return refusal("method_not_allowed", `${request.method} merges aren't offered here.`);
         }
@@ -845,13 +881,23 @@ export const createLocalProvider = ({
           request.method === "MERGE" ? [onto, tip] : [onto],
           message,
         );
+        await beforeMergeWrite?.();
         try {
-          // Only from the base this merge read: a base that moved meanwhile is not overwritten.
-          await git(["update-ref", `refs/heads/${seed.baseBranch}`, commitOid, onto]);
+          // One transaction: the base moves only from the base this merge read, and only while
+          // the head is still the one merged. Either moving meanwhile moves nothing.
+          await refTransaction(repo, [
+            "start",
+            `verify refs/heads/${seed.headBranch} ${tip}`,
+            `update refs/heads/${seed.baseBranch} ${commitOid} ${onto}`,
+            "commit",
+          ]);
         } catch {
-          return refusal("base_moved", `${seed.baseBranch} moved while merging.`);
+          const moved = (await branchTip(seed.headBranch)) !== tip;
+          return moved
+            ? refusal("head_moved", "The change's head moved while merging.")
+            : refusal("base_moved", `${seed.baseBranch} moved while merging.`);
         }
-        merged = { at: now(), base: onto, commitOid };
+        merged = { at: now(), base: onto, head: tip, commitOid };
         const mergeId = nextId("merge");
         mergeCommits.set(mergeId, commitOid);
         touch();

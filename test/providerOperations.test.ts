@@ -117,7 +117,18 @@ const ALL_ON: ProviderCapabilities = {
  */
 interface World {
   change: (number: 1 | 2) => ChangeOperations;
+  /** Someone pushes a commit onto change `number`'s head branch; answers the new head. */
+  push: (number: 1 | 2) => string;
 }
+
+/** Commits a new file onto the fixture's checked-out `feature` branch, as a push would land. */
+const pushOnto = (fixture: Repo): string => {
+  const git = (...args: string[]) => builderGit("-C", fixture.dir, ...args);
+  writeFileSync(join(fixture.dir, "pushed.ts"), "export const pushed = 1;\n");
+  git("add", "pushed.ts");
+  git("commit", "-qm", "pushed");
+  return git("rev-parse", "HEAD");
+};
 
 interface Adapter {
   name: string;
@@ -163,10 +174,15 @@ const github: Adapter = {
   ownColumn: PROVIDER_COLUMNS.github,
   world: (t, fixture, column) => {
     const gh = fakeGitHub(t, { login: VIEWER });
-    serveGitHubChanges(gh, VIEWER, [githubPr(fixture, 1), githubPr(fixture, 2)]);
+    const served = serveGitHubChanges(gh, VIEWER, [githubPr(fixture, 1), githubPr(fixture, 2)]);
     return {
       change: (number) =>
         githubChangeOperations(gh.github, { repo: "octo/widgets", number }, column),
+      push: (number) => {
+        const oid = pushOnto(fixture);
+        served.push(number, oid);
+        return oid;
+      },
     };
   },
 };
@@ -212,7 +228,7 @@ const local: Adapter = {
         }),
       ]),
     );
-    return { change: (number) => changes.get(number)! };
+    return { change: (number) => changes.get(number)!, push: () => pushOnto(fixture) };
   },
 };
 
@@ -874,7 +890,8 @@ for (const adapter of [github, local]) {
   });
 
   void test(`${adapter.name}: a merge at the head lands; its result names the commit, and the change reads merged`, async (t) => {
-    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    const world = adapter.world(t, repo(t), adapter.ownColumn);
+    const ops = world.change(1);
     const opened = await ops.open();
     const read = await ops.mergeGate("main");
     assert.equal(read.headBranch === null, false);
@@ -902,6 +919,9 @@ for (const adapter of [github, local]) {
     const after = await ops.open();
     assert.equal(after.state, "merged");
     assert.equal(after.lifecycle.merged?.commitOid, sha);
+    // A push after the merge leaves the change at the head that merged.
+    world.push(1);
+    assert.equal((await ops.open()).head, opened.head);
     assert.equal((await ops.status()).prState, "MERGED");
     const again = await ops.mergeGate("main");
     assert.equal(again.boxFor(NO_CHECKS, { mergeDisabled: false }).prState, "MERGED");
@@ -919,6 +939,41 @@ for (const adapter of [github, local]) {
     );
     assert.equal(submission.outcome, "rejected");
     assert.equal(submission.details?.code, "head_moved");
+    assert.equal((await ops.open()).state, "open");
+  });
+
+  void test(`${adapter.name}: a merge of the head read before a push is refused, and merges nothing`, async (t) => {
+    const world = adapter.world(t, repo(t), adapter.ownColumn);
+    const ops = world.change(1);
+    const read = await ops.mergeGate("main");
+    const { headRefOid } = read.boxFor(NO_CHECKS, { mergeDisabled: false });
+    const pushed = world.push(1);
+    const submission = await ops.merge(
+      { action: "direct_merge", method: "MERGE", sha: headRefOid, bypass: false },
+      { timeoutMs: 10_000 },
+    );
+    assert.equal(submission.outcome, "rejected");
+    assert.equal(submission.details?.code, "head_moved");
+    const after = await ops.open();
+    assert.equal(after.state, "open");
+    assert.equal(after.head, pushed);
+  });
+
+  void test(`${adapter.name}: a draft is not merged: the merge refuses what its gate refuses`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(2);
+    const { head } = await ops.open();
+    const box = (await ops.mergeGate("main")).boxFor(NO_CHECKS, { mergeDisabled: false });
+    assert.equal(box.isDraft, true);
+    assert.equal(
+      box.startActions.some((offer) => offer.action === "merge"),
+      false,
+    );
+    const submission = await ops.merge(
+      { action: "direct_merge", method: "MERGE", sha: head, bypass: false },
+      { timeoutMs: 10_000 },
+    );
+    assert.equal(submission.outcome, "rejected");
+    assert.equal(submission.details?.code, "not_mergeable");
     assert.equal((await ops.open()).state, "open");
   });
 
@@ -1251,6 +1306,39 @@ void test("github: a commit's checks and the lines its completed runs annotate r
     read.runs.map(({ checkName }) => checkName),
     ["lint"],
   );
+});
+
+void test("local: a push while merging moves nothing: the merge is refused as a moved head", async (t) => {
+  const fixture = repo(t);
+  let pushed: string | null = null;
+  const provider = createLocalProvider({
+    repo: fixture.dir,
+    viewer: VIEWER,
+    now: () => "2026-12-01T00:00:00Z",
+    beforeMergeWrite: async () => {
+      pushed = pushOnto(fixture);
+    },
+  });
+  const ops = provider.change({
+    number: 1,
+    title: "Change a, add b",
+    body: "",
+    author: "hubot",
+    baseBranch: "main",
+    headBranch: "feature",
+  });
+  const { head } = await ops.open();
+  const submission = await ops.merge(
+    { action: "direct_merge", method: "MERGE", sha: head, bypass: false },
+    { timeoutMs: 10_000 },
+  );
+  assert.equal(submission.outcome, "rejected");
+  assert.equal(submission.details?.code, "head_moved");
+  // The base never moved, and the change is open at the pushed head.
+  assert.equal(await localGit(fixture.dir)(["rev-parse", "main"]), fixture.base);
+  const after = await ops.open();
+  assert.equal(after.state, "open");
+  assert.equal(after.head, pushed);
 });
 
 void test("github: a first page with a next page is not the whole commit list", async (t) => {
