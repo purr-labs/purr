@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import type { PullRequest } from "../src/github.ts";
 import { sessionChangeOf } from "./helpers/sessionChange.ts";
 
-import { statusBaseline, pollObservationFrom } from "../src/server.ts";
+import { statusBaseline } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import type { Session } from "../src/review.ts";
 import { createPoller } from "../src/poller.ts";
 import type { PrRef } from "../src/sessions.ts";

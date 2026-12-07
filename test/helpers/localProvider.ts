@@ -495,6 +495,23 @@ export const createLocalProvider = ({
         baseTip: await git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]),
       }),
       olderReviewCommits: async () => ({ commits: [], before: null }),
+      // The same facts as an open, in the poller's shape; this host has no review rules.
+      status: async () => {
+        const opened = await open();
+        const { hostDecision: _none, ...review } = opened.review;
+        return {
+          headOid: opened.head,
+          updatedAt: opened.updatedAt,
+          checks: opened.checks,
+          review: { ...review, githubDecision: null },
+          lifecycle: opened.lifecycle,
+          prState: "OPEN",
+          ...(opened.draft === undefined ? {} : { isDraft: opened.draft }),
+          title: opened.title,
+          assignees: opened.assignees,
+          baseRefName: opened.baseBranch,
+        };
+      },
       viewedFiles: async () => {
         requireCapability(capabilities, "reviewedFiles");
         return { ...viewed };

@@ -6,7 +6,7 @@ import { createPoller } from "../src/poller.ts";
 import type { PrStatus, QueueObservation } from "../src/poller.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type { Account } from "../src/account/account.ts";
-import { pollObservationFrom } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { normalizePullRequestStatus } from "../src/github.ts";
 import { mapGhPullRequestStatusFromNode } from "../src/prQueries.ts";
 import { computeReviewers, deriveReviewState } from "../src/reviewState.ts";

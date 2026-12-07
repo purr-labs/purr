@@ -84,6 +84,8 @@ import { defaultGitRunner } from "./git.ts";
 import { legacyKey, legacyKeyAsGiven, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { narrowProviderData } from "./providers/narrow.ts";
 import { LineOutsideDiffError } from "./providers/operations.ts";
+import { pollObservationFrom } from "./providers/github/status.ts";
+import type { PrStatus } from "./poller/types.ts";
 import {
   resolveBaseRepo,
   findPullRequest,
@@ -2965,12 +2967,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * The refresh-indicator poller's call: over HTTP GraphQL with gh parity.
      * Async so a slow/offline gh never blocks the request path that schedules it.
+     * `answer` turns the status into what the caller takes, inside this one async body.
      */
-    const pullRequestStatusFor = async (
+    const readPullRequestStatus = async <T>(
       repo: string,
       number: number,
       opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
-    ): Promise<PullRequestStatus> => {
+      answer: (status: PullRequestStatus) => T,
+    ): Promise<T> => {
       const parsed = splitRepoName(repo);
       const owner = parsed?.owner ?? repo.split("/")[0]!;
       const repoName = parsed?.repo ?? repo.split("/")[1]!;
@@ -3002,14 +3006,36 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         await drainFollowUpPages((query, variables) => graphql(lease, query, variables), retryPr);
         const retryStatus = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(retryPr));
         enrichStatusWithStack(retryStatus, retryPr);
-        return retryStatus;
+        return answer(retryStatus);
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
       const status = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(pr));
       enrichStatusWithStack(status, pr);
-      return status;
+      return answer(status);
     };
+
+    /** A PR's status as GitHub answers it. */
+    const pullRequestStatusFor = (
+      repo: string,
+      number: number,
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+    ): Promise<PullRequestStatus> => readPullRequestStatus(repo, number, opts, (status) => status);
+
+    /**
+     * A PR's status in the poller's shape. Mapped inside the read itself, not in a step after
+     * it: the answer settles exactly when the bare status read does, so the reads a write
+     * starts after its status read (its own review reread) keep their place ahead of the
+     * background reads already waiting, as they do on the rate limit.
+     */
+    const pullRequestObservationFor = (
+      repo: string,
+      number: number,
+      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
+    ): Promise<PrStatus> =>
+      readPullRequestStatus(repo, number, opts, (status) =>
+        pollObservationFrom(status, opts.capabilities),
+      );
 
     /**
      * Pull request resolution for bare numbers, URLs, branches, owner:branch, or no-target (current branch).
@@ -6823,6 +6849,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       pullRequestLocated,
       drainPullRequestCommits,
       pullRequestStatusFor,
+      pullRequestObservationFor,
       searchPrs,
       listPullRequests,
       setViewed,

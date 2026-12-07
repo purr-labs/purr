@@ -89,15 +89,12 @@ import {
 import type { OperationRegistry } from "./operations.ts";
 import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
-import { deriveLifecycle } from "./reviewState.ts";
-import { githubReviewState } from "./providers/github/operations.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
 import { resolveSince, parseSinceScope } from "./range.ts";
 import {
   PendingReviewElsewhereError,
   type GitHub,
   type PullRequestListItem,
-  type PullRequestStatus,
   type AddReviewThreadInput,
   type PrTarget,
 } from "./github.ts";
@@ -3271,66 +3268,6 @@ export const statusBaseline = (session: Session): PrStatus => ({
 });
 
 /**
- * Maps one `gh pr view --json <PR_STATUS_FIELDS>` observation to `PrStatus` for
- * the poller. The poll loop (`fetchStatus`) and every mutation's own refetch both
- * map through this. Includes `headOid` and `updatedAt`, which
- * `acknowledgeOwnUpdate` consumes through an observation handle.
- * Exported for direct unit-testing of the mapping's null→absent handling.
- *
- * `mergeStateStatus`/`mergeable` are `X | null` on the wire but ABSENT here when
- * null: `PrChecksPayload`'s contract is "absent means the poller has nothing to
- * say, fall back", and a `null` GitHub sent for a PR it hasn't computed
- * mergeability for yet means exactly that.
- */
-export const pollObservationFrom = (
-  status: PullRequestStatus,
-  capabilities: ProviderCapabilities,
-): PrStatus => {
-  const reviewState = githubReviewState(
-    {
-      reviewRequests: status.reviewRequests,
-      latestReviews: status.latestReviews,
-      headOid: status.headRefOid,
-      reviewDecision: status.reviewDecision,
-    },
-    capabilities,
-  );
-  return {
-    headOid: status.headRefOid,
-    updatedAt: status.updatedAt,
-    checks: computeChecksRollup(status.statusCheckRollup),
-    review: reviewState,
-    anonymousReviews: reviewState.anonymousReviews,
-    ...(reviewState.hasUnidentifiedAnonymousReviews && {
-      hasUnidentifiedAnonymousReviews: true,
-    }),
-    lifecycle: deriveLifecycle({
-      state: status.state,
-      mergedAt: status.mergedAt,
-      mergedBy: status.mergedBy,
-      mergeCommit: status.mergeCommit,
-      baseRefName: status.baseRefName,
-      closedAt: status.closedAt,
-    }),
-    prState: status.state,
-    isDraft: status.isDraft,
-    assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
-    // Absent, never `""`: a `gh` (or fixture) that didn't answer `title` must
-    // leave the tracked title alone rather than blanking an open tab's label.
-    ...(status.title === undefined || status.title === "" ? {} : { title: status.title }),
-    ...(status.mergeStateStatus !== null && { mergeStateStatus: status.mergeStateStatus }),
-    ...(status.mergeable !== null && { mergeable: status.mergeable }),
-    // Absent, never `""` — same reason as `statusBaseline` above: an empty
-    // answer must read as "nothing to say", not as a base branch named "".
-    ...(status.baseRefName ? { baseRefName: status.baseRefName } : {}),
-    ...(status.stack !== undefined ? { stack: status.stack } : {}),
-    ...(status.inMergeQueue === true ? { inMergeQueue: true } : {}),
-    ...(status.autoMergeEnabled === true ? { autoMergeEnabled: true } : {}),
-    ...(status.stackLayers !== undefined ? { stackLayers: status.stackLayers } : {}),
-  };
-};
-
-/**
  * `poller.checks(ref)`'s `lifecycle.merged.into` is `gh pr view`'s
  * `baseRefName` (`pollObservationFrom`/`statusBaseline` above, which cannot
  * know the stack — they only read one PR's own fields, see their own docs).
@@ -4738,17 +4675,25 @@ export const startServer = async ({
       return value;
     });
   };
-  /** `ref`'s status, read as `ctx` (fenced), as its provider supports it. */
+  /**
+   * `ref`'s status, read as `ctx` (fenced), as its provider supports it; `expectedPrId` checks
+   * the address still names that pull request.
+   */
   const readStatus = (
     ctx: IdentityContext,
     ref: PrRef,
     options?: { expectedPrId: string },
-  ): Promise<PullRequestStatus> =>
+  ): Promise<PrStatus> =>
     fencedAs(ctx, (gh) =>
-      gh.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number, {
-        ...options,
-        capabilities: hostCapabilities(),
-      }),
+      changeOperationsFor(
+        gh,
+        {
+          repo: `${ref.owner}/${ref.repo}`,
+          number: ref.number,
+          ...(options === undefined ? {} : { id: options.expectedPrId }),
+        },
+        hostCapabilities(),
+      ).status(),
     );
   /**
    * A write's lease is still current for the account of the session serving it: the
@@ -6395,7 +6340,7 @@ export const startServer = async ({
         session ? { expectedPrId: session.pr.id } : undefined,
       );
       noteServedRead(ctx, generation, ref, session);
-      return pollObservationFrom(status, hostCapabilities());
+      return status;
     },
     onPoll: async (ref, prev, next, stillCurrent) => {
       if (!stillCurrent()) return;
@@ -6659,12 +6604,11 @@ export const startServer = async ({
    */
   const commitAcknowledgeObservation = async (
     handle: ObservationHandle,
-    status: PullRequestStatus,
+    status: PrStatus,
     options?: { applyIf?: () => boolean },
   ): Promise<void> => {
     if (options?.applyIf && !options.applyIf()) return;
-    const fullValue = pollObservationFrom(status, hostCapabilities());
-    await poller.acknowledgeOwnUpdate(handle, fullValue, options);
+    await poller.acknowledgeOwnUpdate(handle, status, options);
   };
 
   /**
@@ -6743,19 +6687,17 @@ export const startServer = async ({
         deadline !== undefined
           ? Math.min(deadline, started + mergeAckTimeoutMs)
           : started + mergeAckTimeoutMs;
-      let lastStatus: PullRequestStatus | null = null;
+      let lastStatus: PrStatus | null = null;
       while (true) {
         lastStatus = await readStatus(readsAs, ref, prOpts);
-        if (lastStatus.headRefOid !== fromOid) break;
+        if (lastStatus.headOid !== fromOid) break;
         if (now() >= timeoutDeadline) break;
         await sleep(1000);
       }
       if (lastStatus !== null) {
         await commitAcknowledgeObservation(handle, lastStatus);
       }
-      return lastStatus !== null && lastStatus.headRefOid !== fromOid
-        ? lastStatus.headRefOid
-        : null;
+      return lastStatus !== null && lastStatus.headOid !== fromOid ? lastStatus.headOid : null;
     } catch {
       return null;
     }

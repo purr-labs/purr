@@ -309,7 +309,7 @@ export const serveGitHubChanges = (
     return { status: 200, body: { node_id: review.id } };
   });
 
-  gh.respondAlways("PurrPullRequest", (request) => {
+  const pullRequestAt = (request: FakeRecordedRequest): FakeAnswer => {
     const found = atVariables(request);
     if (found) return ok(prAnswer(found).data);
     const v = variablesOf(request);
@@ -326,7 +326,10 @@ export const serveGitHubChanges = (
       );
     }
     return ok({ repository: { pullRequest: null } });
-  });
+  };
+  gh.respondAlways("PurrPullRequest", pullRequestAt);
+  // The poller's status read: the same pull request, as its own operation.
+  gh.respondAlways("PurrPullRequestStatus", pullRequestAt);
   gh.respondAlways("compare/", (request) => {
     const found = atPath(request);
     if (!found) return { status: 404, body: { message: "Not Found" } };

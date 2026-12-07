@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createPoller, diffStatus, type PrStatus, type QueueObservation } from "../src/poller.ts";
-import { pollObservationFrom } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type { PrIdentity, PrStackSummaryRead } from "@purr/api-types";

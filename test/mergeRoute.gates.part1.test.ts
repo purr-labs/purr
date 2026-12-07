@@ -18,7 +18,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { pollObservationFrom, pollerOf } from "../src/server.ts";
+import { pollerOf } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { reportGitHubFailure } from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";

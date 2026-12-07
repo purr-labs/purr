@@ -21,11 +21,8 @@ import {
   type PullRequest,
 } from "../../github.ts";
 import { isMissingBodyQuirk } from "../../githubErrors.ts";
-import {
-  deriveLifecycle,
-  deriveReviewState,
-  type DeriveReviewStateInput,
-} from "../../reviewState.ts";
+import { deriveLifecycle } from "../../reviewState.ts";
+import { githubReviewState } from "./status.ts";
 import { requireCapability } from "../capabilities.ts";
 import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
 import type {
@@ -94,6 +91,7 @@ export type GitHubOperationsClient = Pick<
   | "olderReviewCommits"
   | "viewedStates"
   | "setViewed"
+  | "pullRequestObservationFor"
 >;
 
 /**
@@ -155,22 +153,6 @@ const changeReviewOf = ({ githubDecision, ...review }: ReviewStatePayload): Chan
   ...review,
   hostDecision: githubDecision === null ? null : HOST_DECISIONS[githubDecision],
 });
-
-/**
- * GitHub's review state under `capabilities`: the one place it is derived, for an opened,
- * restored, polled or re-read pull request alike. A pending review is the viewer's unpublished
- * batch, so it is no reviewer's state where the column has no batched reviews.
- */
-export const githubReviewState = (
-  input: DeriveReviewStateInput,
-  capabilities: ProviderCapabilities,
-): ReviewStatePayload =>
-  deriveReviewState({
-    ...input,
-    latestReviews: input.latestReviews.filter(
-      (review) => capabilities.batchedReview || review.state !== "PENDING",
-    ),
-  });
 
 /** A pull request as the review workflow reads it. */
 export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): Change => ({
@@ -418,6 +400,11 @@ export const githubChangeOperations = (
     mentionable: (query) => gh.listMentionableUsers(bound.repo, query),
     lastReview: (others) => gh.viewerLastReview(bound.repo, bound.number, others),
     olderReviewCommits: (before) => gh.olderReviewCommits(bound.repo, bound.number, before),
+    status: () =>
+      gh.pullRequestObservationFor(bound.repo, bound.number, {
+        ...(bound.id === undefined ? {} : { expectedPrId: bound.id }),
+        capabilities,
+      }),
     viewedFiles: async () => {
       requireCapability(capabilities, "reviewedFiles");
       return gh.viewedStates(bound.repo, bound.number);

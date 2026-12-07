@@ -23,6 +23,7 @@ import type {
   Side,
 } from "@purr/api-types";
 import type { OlderReviewCommitsPage, ViewedStatesMap, ViewerReviewLookup } from "../github.ts";
+import type { PrStatus } from "../poller/types.ts";
 import type { PullRequestRange } from "../git.ts";
 
 /** Where a change stands. */
@@ -324,6 +325,11 @@ export interface ChangeOperations {
   lastReview(others: readonly string[]): Promise<ViewerReviewLookup>;
   /** The review commits on the page before cursor `before`, and the cursor past them. */
   olderReviewCommits(before: string): Promise<OlderReviewCommitsPage>;
+  /**
+   * The change's status as the poller tracks it: head, checks, review state, lifecycle and the
+   * rest, read fresh. A change bound to an id is checked to still be that change.
+   */
+  status(): Promise<PrStatus>;
   /** The viewer's Viewed flag on each of the change's files. Refused without `reviewedFiles`. */
   viewedFiles(): Promise<ViewedStatesMap>;
   /** Sets (or clears) the viewer's Viewed flag on `path`. Refused without `reviewedFiles`. */

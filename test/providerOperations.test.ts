@@ -27,6 +27,7 @@ import {
   githubRestoredChange,
   githubSessionChange,
 } from "../src/providers/github/operations.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { normalizePullRequest } from "../src/github.ts";
 import { mapGhPullRequest } from "../src/prQueries.ts";
 import { rawPr } from "./helpers/rawPrFixture.ts";
@@ -59,7 +60,7 @@ import {
   prepareRemoteLastReview,
   syncViewed,
 } from "../src/review.ts";
-import { pollObservationFrom, prInfo } from "../src/server.ts";
+import { prInfo } from "../src/server.ts";
 
 /**
  * A repository with `main` and a two-commit `feature` branch off it: the first commit changes
@@ -624,6 +625,21 @@ for (const adapter of [github, local]) {
     await assert.rejects(without.markViewed("b.ts", true), UnsupportedCapabilityError);
   });
 
+  void test(`${adapter.name}: the status the poller reads agrees with the change's open`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    await ops.requestReview("octocat");
+    await ops.assign("hubot");
+    const opened = await ops.open();
+    const status = await ops.status();
+    assert.equal(status.headOid, opened.head);
+    assert.equal(status.title, opened.title);
+    assert.equal(status.baseRefName, opened.baseBranch);
+    assert.equal(status.prState, "OPEN");
+    assert.deepEqual(status.assignees, opened.assignees);
+    assert.deepEqual(status.review?.awaiting, ["octocat"]);
+    assert.deepEqual(status.lifecycle, opened.lifecycle);
+  });
+
   void test(`${adapter.name}: the change's author can be mentioned`, async (t) => {
     const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
     assert.deepEqual(
@@ -893,6 +909,20 @@ void test("github: once an open finds the change at its new location, reads foll
   assert.ok((await ops.threads()).some((thread) => thread.comments[0]?.id === id));
 });
 
+void test("github: a status read bound to its pull request follows it when the address names another", async (t) => {
+  const fixture = repo(t);
+  const gh = fakeGitHub(t, { login: VIEWER });
+  serveGitHubChanges(gh, VIEWER, [
+    { ...githubPr(fixture, 1), movedFrom: { owner: "octo", name: "old" } },
+  ]);
+  const ops = githubChangeOperations(
+    gh.github,
+    { repo: "octo/old", number: 1, id: "PR_1" },
+    ALL_ON,
+  );
+  assert.equal((await ops.status()).headOid, fixture.commits[1]);
+});
+
 void test("github: a first page with a next page is not the whole commit list", async (t) => {
   const fixture = repo(t);
   const gh = fakeGitHub(t, { login: VIEWER });
@@ -990,7 +1020,7 @@ void test("only GitHub's adapter calls the client's thread and comment operation
   const root = join(import.meta.dirname, "..", "src");
   // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).
   const calls =
-    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers|viewerLastReview|viewedStates|setViewed)\(/;
+    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers|viewerLastReview|viewedStates|setViewed|pullRequestStatusFor|pullRequestObservationFor)\(/;
   const callers = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts") && path !== "github.ts")
     .filter((path) => calls.test(readFileSync(join(root, path), "utf8")))
@@ -1146,11 +1176,11 @@ void test("a polled status leaves out a pending reviewer by the same rule as an 
   ]);
 });
 
-void test("review state is derived in one place: GitHub's adapter, under a column", () => {
+void test("review state is derived in one place: GitHub's status module, under a column", () => {
   const root = join(import.meta.dirname, "..", "src");
   const derivers = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts") && path !== "reviewState.ts")
     .filter((path) => /\bderiveReviewState\(/.test(readFileSync(join(root, path), "utf8")))
     .map((path) => path.split(sep).join("/"));
-  assert.deepEqual(derivers, ["providers/github/operations.ts"]);
+  assert.deepEqual(derivers, ["providers/github/status.ts"]);
 });

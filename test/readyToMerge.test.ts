@@ -9,7 +9,7 @@ import {
   isSinglePrReadyToMerge,
   type ReadyToMergeFacts,
 } from "../src/readyToMerge.ts";
-import { pollObservationFrom } from "../src/server.ts";
+import { pollObservationFrom } from "../src/providers/github/status.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
