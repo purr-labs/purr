@@ -64,6 +64,7 @@ import {
   syncViewed,
 } from "../src/review.ts";
 import { prInfo } from "../src/server.ts";
+import { createScopeDeps, ensureScope, recoverReviewed } from "../src/scopeResolver.ts";
 
 /**
  * A repository with `main` and a two-commit `feature` branch off it: the first commit changes
@@ -1636,6 +1637,70 @@ void test("a local change builds with its provider's fetch, and its session neve
     "the provider fetched the change into the clone",
   );
   assert.equal(prInfo(session).review.githubDecision, null);
+  assert.deepEqual(gh.requests(), []);
+  assert.equal(leases, 0);
+});
+
+void test("a local change fetches a commit its clone misses from its provider, holding no account", async (t) => {
+  const fixture = repo(t);
+  const { source, opened } = await localSessionSource(fixture, ALL_ON);
+  const clone = tmpDir(t, "purr-local-clone-");
+  builderGit("init", "--bare", "-q", clone);
+  const gh = fakeGitHub(t, { login: VIEWER });
+  await gh.account.ready;
+  let leases = 0;
+  const lease = gh.account.lease.bind(gh.account);
+  gh.account.lease = (...args) => {
+    leases += 1;
+    return lease(...args);
+  };
+  const session = await openSessionFor({
+    repo: "local/sandbox",
+    number: 1,
+    dir: clone,
+    ledger: testLedger(emptyReviewState()),
+    deps: {
+      github: gh.github,
+      connectivity: gh.connectivity,
+      account: gh.account,
+      scope: gh.github.scope,
+      youLogins: () => undefined,
+    },
+    capabilities: source.operations.capabilities,
+    located: { repo: "local/sandbox", opened: { pr: opened, source } },
+  });
+  // The scope deps a server gives every session: they fetch as the serving GitHub account. With
+  // GitHub unreachable, as the change's own provider needs no network.
+  const deps = {
+    ...createScopeDeps({
+      account: gh.account,
+      scope: gh.github.scope,
+      connectivity: gh.connectivity,
+    }),
+    isOnline: () => false,
+  };
+  const present = (oid: string): boolean =>
+    builderGit("-C", clone, "rev-list", "--all").split("\n").includes(oid);
+
+  // A commit that lands in the provider's repository after the clone was filled.
+  const reviewed = pushOnto(fixture);
+  assert.equal(present(reviewed), false);
+  assert.deepEqual(await recoverReviewed(session, reviewed, deps), {
+    fetched: true,
+    offline: false,
+  });
+  assert.equal(present(reviewed), true);
+
+  // Another, after that fetch.
+  writeFileSync(join(fixture.dir, "later.ts"), "export const later = 1;\n");
+  builderGit("-C", fixture.dir, "add", "later.ts");
+  builderGit("-C", fixture.dir, "commit", "-qm", "later");
+  const since = builderGit("-C", fixture.dir, "rev-parse", "HEAD");
+  assert.equal(present(since), false);
+  // A review the provider reported at a commit the clone has not seen yet.
+  session.reviewCommits = [since];
+  await ensureScope(session, { kind: "since", oid: since }, deps);
+  assert.equal(present(since), true, "the since scope fetched its reviewed commit");
   assert.deepEqual(gh.requests(), []);
   assert.equal(leases, 0);
 });

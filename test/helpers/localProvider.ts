@@ -1012,14 +1012,17 @@ export const createLocalProvider = ({
     };
   };
 
+  // Every branch of the provider's own repository into the clone, with the allowlisted env.
+  const fetchBranches = async (dir: string): Promise<void> => {
+    if (resolve(dir) === resolve(repo)) return;
+    await localGit(dir)(["fetch", "--no-tags", repo, "+refs/heads/*:refs/local-provider/*"]);
+  };
+
   const source = (seed: LocalChangeSeed): LocalSource => ({
     provider: "local",
     operations: change(seed),
-    // The change's commits come from the provider's own repository, with the allowlisted env.
     fetch: async (dir, opened) => {
-      if (resolve(dir) !== resolve(repo)) {
-        await localGit(dir)(["fetch", "--no-tags", repo, "+refs/heads/*:refs/local-provider/*"]);
-      }
+      await fetchBranches(dir);
       const base = await git(["merge-base", opened.baseBranch, opened.head]);
       const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
       return {
@@ -1029,6 +1032,13 @@ export const createLocalProvider = ({
         history: "full",
         commits: listed === "" ? [] : listed.split("\n").map((oid) => ({ oid })),
       };
+    },
+    fetchCommit: async (dir, oid) => {
+      await fetchBranches(dir);
+      return localGit(dir)(["cat-file", "-e", `${oid}^{commit}`]).then(
+        () => true,
+        () => false,
+      );
     },
   });
 

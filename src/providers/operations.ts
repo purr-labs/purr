@@ -612,4 +612,6 @@ export interface LocalSource {
   readonly operations: ChangeOperations;
   /** Brings `change`'s commits into the clone at `dir` from the provider's own origin. */
   fetch(dir: string, change: Change): Promise<PullRequestRange>;
+  /** Brings commit `oid` into the clone at `dir` from the provider's own origin: whether it is there now. */
+  fetchCommit(dir: string, oid: string): Promise<boolean>;
 }

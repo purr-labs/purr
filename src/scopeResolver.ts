@@ -13,6 +13,7 @@ import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { createHash } from "node:crypto";
 import { publishOn, type Ledger } from "./ledger.ts";
 import type { Account, Lease } from "./account/account.ts";
+import type { LocalSource } from "./providers/operations.ts";
 import { captureCurrency, maybeOwnerOf, type DisposerScope, type SessionOwner } from "./cache.ts";
 
 import * as git from "./git.ts";
@@ -41,7 +42,30 @@ export interface ScopeSession extends PrRelativeSession {
   ledger?: Ledger;
   owner: SessionOwner;
   account: Account;
+  /** The provider serving the change. One that serves it with no identity fetches on its own. */
+  source?: { readonly provider: "github" } | Pick<LocalSource, "provider" | "fetchCommit">;
 }
+
+/**
+ * How a commit missing from the session's clone is fetched, and whether it can be now: a change
+ * its own provider serves fetches from that provider, holding no identity and needing no
+ * network; any other through `deps`, as the serving account, while online. `fetch` is
+ * undefined when nothing fetches.
+ */
+const commitFetchOf = (
+  session: ScopeSession,
+  deps: ScopeDeps | undefined,
+): { online: boolean; fetch: ((oid: string) => Promise<boolean>) | undefined } => {
+  const source = session.source;
+  if (source?.provider === "local") {
+    return { online: true, fetch: (oid) => source.fetchCommit(session.dir, oid) };
+  }
+  const fetchOid = deps?.fetchOid;
+  return {
+    online: deps ? deps.isOnline() : connectivity.isOnline(),
+    fetch: fetchOid && ((oid) => fetchOid(oid, session.dir)),
+  };
+};
 
 export interface ResolvedScope {
   scope: Scope;
@@ -215,10 +239,10 @@ export const recoverReviewed = async (
 
   if (await git.depthLimited(session.dir)) return { fetched: false, offline: false };
   if (!stillCurrent()) return { fetched: false, offline: false };
-  const online = deps ? deps.isOnline() : connectivity.isOnline();
-  if (!online) return { fetched: false, offline: true };
+  const fetcher = commitFetchOf(session, deps);
+  if (!fetcher.online) return { fetched: false, offline: true };
 
-  const fetched = deps?.fetchOid ? await deps.fetchOid(reviewed, session.dir) : false;
+  const fetched = fetcher.fetch ? await fetcher.fetch(reviewed) : false;
   if (!stillCurrent()) return { fetched: false, offline: false };
 
   if (fetched) {
@@ -623,9 +647,9 @@ const sinceRecord = async (
   const reviewed = scope.oid;
   const shallow = await git.depthLimited(session.dir);
   let present = await git.hasCommit(reviewed, session.dir);
-  const online = deps ? deps.isOnline() : connectivity.isOnline();
-  if (!present && !shallow && online && deps?.fetchOid) {
-    present = await deps.fetchOid(reviewed, session.dir);
+  const fetcher = commitFetchOf(session, deps);
+  if (!present && !shallow && fetcher.online && fetcher.fetch) {
+    present = await fetcher.fetch(reviewed);
     const currency = resolver ? captureCurrency(resolver) : undefined;
     const stillCurrent = () => (currency ? currency.check() : true);
     if (present && stillCurrent()) {
@@ -639,7 +663,7 @@ const sinceRecord = async (
     }
   }
   if (!present) {
-    const reason: ScopeBaselineReason = shallow ? "shallow" : online ? "fetch" : "offline";
+    const reason: ScopeBaselineReason = shallow ? "shallow" : fetcher.online ? "fetch" : "offline";
     const u = await unavailableSince(session, reviewed, reason);
     return {
       scope,
