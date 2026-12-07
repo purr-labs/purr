@@ -870,6 +870,38 @@ void test("PATCH review/reviews updates a submitted PullRequestReview body via u
   assert.equal(payload.timeline[0]?.viewerCanUpdate, true);
 });
 
+void test("a write's own status read, at an address that now names another PR, follows the PR under review by its id", async (t) => {
+  const { pr, gh } = await openOwnPrSession(t);
+  gh.respondWhen(
+    "updatePullRequestReview",
+    JSON.stringify({
+      data: { updatePullRequestReview: { pullRequestReview: { id: "PRR_sub" } } },
+    }),
+  );
+  // The number was reused: the address answers for another PR.
+  gh.respondAlways(
+    "PurrPullRequestStatus",
+    rawPrResponse({ id: "PR_replacement", number: 1, headRefOid: "f".repeat(40) }),
+  );
+  gh.respondAlways(
+    "nameWithOwner",
+    JSON.stringify({ data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } } }),
+  );
+  const res = await fetch(`${pr}/review/reviews`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ id: "PRR_sub", body: "edited" }),
+  });
+  await res.text();
+  const located = gh
+    .requests()
+    .filter((r) => r.endpoint === "graphql" && JSON.stringify(r.body).includes("nameWithOwner"))
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side read of the GraphQL variables
+    .map((r) => (r.body as { variables?: { id?: unknown } }).variables?.id);
+  assert.ok(located.length > 0, "the status read looked the PR up by its id");
+  assert.ok(located.every((id) => typeof id === "string" && id !== "PR_replacement"));
+});
+
 void test("GET range?since=<oid> resolves a force-pushed thread originalCommit not in PullRequestReview.commit", async (t) => {
   const { pr, gh, cloneDir } = await openOwnPrSession(t);
 

@@ -1083,6 +1083,37 @@ const unconfirmedWithB = (t: TestContext) => {
 const markRequestsOf = (gh: ReturnType<typeof fakeGitHub>) =>
   gh.requests().filter((r) => JSON.stringify(r.body ?? "").includes("markFileAsViewed"));
 
+void test("a Viewed push goes through the client leased for it, never the root client", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  gh.respondAlways(
+    "markFileAsViewed(",
+    JSON.stringify({ data: { markFileAsViewed: { clientMutationId: null } } }),
+  );
+  const sentBy: string[] = [];
+  const github: GitHub = {
+    ...gh.github,
+    setViewed: async (...args) => {
+      sentBy.push("root");
+      return gh.github.setViewed(...args);
+    },
+    withLease: (lease) => {
+      const leased = gh.github.withLease(lease);
+      return {
+        ...leased,
+        setViewed: async (...args) => {
+          sentBy.push("leased");
+          return leased.setViewed(...args);
+        },
+      };
+    },
+  };
+  const sync = createViewedSync({ owns: () => true, github, scope: gh.scope });
+  t.after(() => sync.stop());
+  await sync.pushViewedChanges("o/r#1", viewedTarget("PR"), [{ path: "a.ts", reviewed: true }]);
+  assert.deepEqual(sentBy, ["leased"]);
+});
+
 void test("a Viewed push queued while unconfirmed waits as pending and is sent after confirm", async (t) => {
   const gh = unconfirmedWithB(t);
   await gh.account.ready;
