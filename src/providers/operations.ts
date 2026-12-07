@@ -167,6 +167,17 @@ export class ThreadNotOnChangeError extends Error {
 }
 
 /**
+ * The change's address now names another change than the one bound (its number was reused, or
+ * the repository moved): a read there would answer for the other change, so it is refused.
+ */
+export class ChangeReplacedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ChangeReplacedError";
+  }
+}
+
+/**
  * A review could not be started, or a single comment published, because the viewer already
  * has a pending review on the change (one started elsewhere since it was last read).
  */

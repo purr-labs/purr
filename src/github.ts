@@ -346,10 +346,21 @@ export interface PullRequestListItem {
 
 export type ViewedStatesMap = Record<string, string>;
 
+/**
+ * The viewer's Viewed flags on a PR's files, and the ids of the PRs the address named, one per
+ * distinct answer across the read's pages: more than one, or another than expected, means the
+ * address named another PR partway.
+ */
+export interface ViewedStatesRead {
+  pullRequestIds: readonly string[];
+  states: ViewedStatesMap;
+}
+
 interface ViewedStatesPage {
   data: {
     repository: {
       pullRequest: {
+        id?: string;
         files: {
           nodes: { path: string; viewerViewedState: string }[];
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -945,6 +956,17 @@ const permissionInBody = (body: unknown): RepoPermission =>
 /** The repository's `visibility` inside a GraphQL error body, when it answered one. */
 const visibilityInBody = (body: unknown): RepoVisibility =>
   repoVisibilityOf(repositoryInBody(body)?.visibility);
+
+/** The distinct ids of the PRs the Viewed read's pages answered for, in page order. */
+const viewedStatesPullRequestIds = (
+  result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
+): string[] => {
+  const pages = Array.isArray(result) ? result : [result];
+  const ids = pages
+    .map((page) => page?.data?.repository?.pullRequest?.id)
+    .filter((id): id is string => typeof id === "string");
+  return [...new Set(ids)];
+};
 
 const flattenViewedStates = (
   result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
@@ -3559,11 +3581,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           pageInfo{hasNextPage endCursor}
           nodes{path viewerViewedState}
         }
+        id
       }
     }
   }`;
 
-    const viewedStates = async (repo: string, number: number): Promise<ViewedStatesMap> => {
+    const viewedStates = async (repo: string, number: number): Promise<ViewedStatesRead> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const pages = await graphqlPages<ViewedStatesPage["data"]>(lease, VIEWED_STATES_QUERY, {
@@ -3571,7 +3594,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         name,
         number,
       });
-      return flattenViewedStates(pages);
+      return {
+        pullRequestIds: viewedStatesPullRequestIds(pages),
+        states: flattenViewedStates(pages),
+      };
     };
 
     /* --------------------------------------------------- native review support

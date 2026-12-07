@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { sessionChangeOf } from "./helpers/sessionChange.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
+import { ChangeReplacedError } from "../src/providers/operations.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -2134,6 +2135,90 @@ void test("syncViewed pushes local unreviewed state to GitHub even when remote i
       (r.body as { query: string }).query.includes("unmarkFileAsViewed"),
   );
   assert.ok(mutationReq, "syncViewed must push unmark to GitHub when local file is unreviewed");
+});
+
+void test("syncViewed where the address now names another PR reads nothing as its flags and pushes nothing", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  // The number was reused: the address answers for another PR, whose file is Viewed.
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            id: `${session.pr.id}_replacement`,
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  await assert.rejects(syncViewed(session), ChangeReplacedError);
+  const mutations = gh.requests().filter(
+    (r) =>
+      r.endpoint === "graphql" &&
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      /FileAsViewed/.test((r.body as { query?: string } | undefined)?.query ?? ""),
+  );
+  assert.deepEqual(mutations, [], "no Viewed flag is pushed against the bound PR");
+});
+
+void test("syncViewed where the address names another PR from its second page reads nothing and pushes nothing", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  const page = (id: string, viewed: string, next: string | null) =>
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            id,
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: viewed }],
+              pageInfo: { hasNextPage: next !== null, endCursor: next },
+            },
+          },
+        },
+      },
+    });
+  // The first page answers for the PR under review; the number is reused before the second.
+  gh.respondWhen("viewerViewedState", page(session.pr.id, "VIEWED", "c1"));
+  gh.respondWhen("viewerViewedState", page(`${session.pr.id}_replacement`, "UNVIEWED", null));
+  gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+  gh.respondWhen(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  await assert.rejects(syncViewed(session), ChangeReplacedError);
+  const mutations = gh.requests().filter(
+    (r) =>
+      r.endpoint === "graphql" &&
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      /FileAsViewed/.test((r.body as { query?: string } | undefined)?.query ?? ""),
+  );
+  assert.deepEqual(mutations, [], "no Viewed flag is pushed against the bound PR");
 });
 
 void test("syncViewed: account switch between remote read and writes sends no writes as B", async (t) => {

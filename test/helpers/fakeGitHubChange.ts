@@ -716,6 +716,7 @@ export const serveGitHubChanges = (
     return ok({
       repository: {
         pullRequest: {
+          id: found.pr.id,
           files: {
             pageInfo: { hasNextPage: false, endCursor: null },
             nodes: paths.map((path) => ({

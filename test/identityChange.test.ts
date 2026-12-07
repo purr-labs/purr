@@ -1305,7 +1305,10 @@ void test("Viewed import: positive control imports eligible file; generation swi
     sessionControl.ledger.attach(sessionControl);
     const ghControl = fakeGitHub(t);
     ghControl.account = account;
-    ghControl.github.viewedStates = async () => ({ "file.txt": "VIEWED" });
+    ghControl.github.viewedStates = async () => ({
+      pullRequestIds: [sessionControl.pr.id],
+      states: { "file.txt": "VIEWED" },
+    });
 
     await review.importViewedStates(sessionControl, {
       capabilities: PROVIDER_COLUMNS.github,
@@ -1338,7 +1341,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
     ghGuarded.github.viewedStates = async () => {
       readBlocked.resolve();
       await allowRead.promise;
-      return { "file.txt": "VIEWED" };
+      return { pullRequestIds: [sessionGuarded.pr.id], states: { "file.txt": "VIEWED" } };
     };
 
     const importPromise = review.importViewedStates(sessionGuarded, {

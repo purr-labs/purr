@@ -625,7 +625,7 @@ void test("viewedStates uses $endCursor for pagination and flattens paginated fi
       },
     }),
   );
-  const result = await gh.github.viewedStates("owner/repo", 42);
+  const { states: result } = await gh.github.viewedStates("owner/repo", 42);
   const reqs = gh.requests();
   assert.equal(reqs.length, 2);
   const req0 = reqs[0]!;
@@ -679,7 +679,7 @@ void test("viewedStates uses $endCursor and flattens paginated files", async (t)
       },
     }),
   );
-  const result = await gh.github.viewedStates("owner/repo", 42);
+  const { states: result } = await gh.github.viewedStates("owner/repo", 42);
   const reqs = gh.requests();
   assert.equal(reqs.length, 2);
   const req0 = reqs[0]!;

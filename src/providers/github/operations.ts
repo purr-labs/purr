@@ -24,6 +24,7 @@ import { isMissingBodyQuirk } from "../../githubErrors.ts";
 import { deriveLifecycle } from "../../reviewState.ts";
 import { githubReviewState } from "./status.ts";
 import { requireCapability } from "../capabilities.ts";
+import { legacyKeyAsGivenOfSlug } from "./prKeys.ts";
 import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
 import type {
   Change,
@@ -35,6 +36,7 @@ import type {
   NewLineComment,
 } from "../operations.ts";
 import {
+  ChangeReplacedError,
   CommentMisplacedError,
   EmptyReviewError,
   LineOutsideDiffError,
@@ -411,7 +413,17 @@ export const githubChangeOperations = (
       }),
     viewedFiles: async () => {
       requireCapability(capabilities, "reviewedFiles");
-      return gh.viewedStates(bound.repo, bound.number);
+      const { pullRequestIds, states } = await gh.viewedStates(bound.repo, bound.number);
+      // A Viewed read by address answers, page by page, for whichever PR the address names
+      // then: flags from any page of another PR are never compared with (or pushed against)
+      // this one's. A page naming no PR carries no other PR's flags.
+      const expected = bound.id ?? pullRequestIds[0];
+      if (pullRequestIds.some((id) => id !== expected)) {
+        throw new ChangeReplacedError(
+          `${legacyKeyAsGivenOfSlug(bound.repo, bound.number)} now names another pull request than the one under review.`,
+        );
+      }
+      return states;
     },
     markViewed: async (path, viewed) => {
       requireCapability(capabilities, "reviewedFiles");
