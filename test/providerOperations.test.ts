@@ -31,8 +31,10 @@ import { normalizePullRequest } from "../src/github.ts";
 import { mapGhPullRequest } from "../src/prQueries.ts";
 import { rawPr } from "./helpers/rawPrFixture.ts";
 import {
+  CommentMisplacedError,
   EmptyReviewError,
   LineOutsideDiffError,
+  ReviewAlreadyPendingError,
   ReviewBodyRefusedError,
   ThreadNotOnChangeError,
   type Change,
@@ -445,6 +447,100 @@ for (const adapter of [github, local]) {
     assert.equal((await ops.threads())[0]!.comments.at(-1)!.pending, false);
   });
 
+  void test(`${adapter.name}: a review started with a comment holds it pending, and comments added join it`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture, ALL_ON).change(1);
+    assert.equal(await ops.pendingReview(), null);
+    const id = await ops.startReview({
+      comments: [{ path: "b.ts", subjectType: "LINE", line: 1, side: "RIGHT", body: "why b?" }],
+    });
+    assert.equal((await ops.pendingReview())?.id, id);
+    await ops.addToReview(id, { path: "a.ts", subjectType: "FILE", body: "and a" });
+    await ops.addToReview(id, {
+      path: "a.ts",
+      subjectType: "LINE",
+      line: 4,
+      side: "RIGHT",
+      startLine: 1,
+      body: "these lines",
+    });
+    const read = await ops.threads();
+    assert.deepEqual(
+      read.map((thread) => [
+        thread.path,
+        thread.subjectType,
+        thread.startLine,
+        thread.comments.map((comment) => [comment.body, comment.pending]),
+      ]),
+      [
+        ["b.ts", "LINE", null, [["why b?", true]]],
+        ["a.ts", "FILE", null, [["and a", true]]],
+        ["a.ts", "LINE", 1, [["these lines", true]]],
+      ],
+    );
+    await ops.submitReview(id, "COMMENT");
+    assert.ok((await ops.threads()).every((thread) => !thread.comments[0]!.pending));
+  });
+
+  void test(`${adapter.name}: a review starts with its overall comment and several comments at once`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(1);
+    const id = await ops.startReview({
+      body: "overall",
+      comments: [
+        { path: "a.ts", subjectType: "LINE", line: 1, side: "RIGHT", body: "one" },
+        { path: "b.ts", subjectType: "LINE", line: 1, side: "RIGHT", body: "two" },
+      ],
+    });
+    assert.deepEqual(await ops.pendingReview(), { id, body: "overall" });
+    assert.deepEqual(commentsByRoot(await ops.threads()), {
+      one: [["one", true]],
+      two: [["two", true]],
+    });
+  });
+
+  void test(`${adapter.name}: a review is not started twice, and a refused line starts none`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(1);
+    await assert.rejects(
+      ops.startReview({
+        comments: [{ path: "a.ts", subjectType: "LINE", line: 10, side: "RIGHT", body: "x" }],
+      }),
+      LineOutsideDiffError,
+    );
+    assert.equal(await ops.pendingReview(), null, "a refused line leaves no review behind");
+    const id = await ops.startReview({ body: "first" });
+    await assert.rejects(ops.startReview({ body: "second" }), ReviewAlreadyPendingError);
+    await assert.rejects(
+      ops.startReviewAt((await ops.open()).commits[0]!.oid, {
+        path: "a.ts",
+        subjectType: "LINE",
+        line: 1,
+        side: "RIGHT",
+        body: "x",
+      }),
+      ReviewAlreadyPendingError,
+    );
+    assert.deepEqual(await ops.pendingReview(), { id, body: "first" });
+  });
+
+  void test(`${adapter.name}: a review started at an earlier commit anchors its comment there`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture, ALL_ON).change(1);
+    const id = await ops.startReviewAt(fixture.commits[0], {
+      path: "a.ts",
+      subjectType: "LINE",
+      line: 1,
+      side: "RIGHT",
+      body: "at the first commit",
+    });
+    assert.equal((await ops.pendingReview())?.id, id);
+    const [started] = await ops.threads();
+    assert.equal(started?.originalCommit, fixture.commits[0]);
+    assert.deepEqual(
+      started?.comments.map((comment) => [comment.body, comment.pending]),
+      [["at the first commit", true]],
+    );
+  });
+
   void test(`${adapter.name}: discarding the pending review drops its comments and nothing else`, async (t) => {
     const ops = adapter.world(t, repo(t), ALL_ON).change(2);
     const pending = await ops.pendingReview();
@@ -468,6 +564,17 @@ for (const adapter of [github, local]) {
     assert.equal(await ops.pendingReview(), null);
     await assert.rejects(ops.submitReview("any", "APPROVE", "lgtm"), UnsupportedCapabilityError);
     await assert.rejects(ops.discardReview("any"), UnsupportedCapabilityError);
+    const comment = {
+      path: "b.ts",
+      subjectType: "LINE",
+      line: 1,
+      side: "RIGHT",
+      body: "x",
+    } as const;
+    await assert.rejects(ops.startReview({ body: "overall" }), UnsupportedCapabilityError);
+    await assert.rejects(ops.startReviewAt("any", comment), UnsupportedCapabilityError);
+    await assert.rejects(ops.addToReview("any", comment), UnsupportedCapabilityError);
+    await assert.rejects(ops.addToReviewAt("any", "any", comment), UnsupportedCapabilityError);
   });
 
   void test(`${adapter.name}: a conversation comment is edited and deleted`, async (t) => {
@@ -622,6 +729,74 @@ void test("local: without batchedReview every comment and reply is published and
   });
 });
 
+void test("github: a single comment GitHub refuses while a review is pending is named as such", async (t) => {
+  const fixture = repo(t);
+  const gh = fakeGitHub(t, { login: VIEWER });
+  serveGitHubChanges(gh, VIEWER, [githubPr(fixture, 1)]);
+  gh.respondWhen("/comments", {
+    status: 422,
+    body: { message: "user_id can only have one pending review per pull request" },
+  });
+  const ops = githubChangeOperations(gh.github, { repo: "octo/widgets", number: 1 }, ALL_ON);
+  await assert.rejects(
+    ops.postComment(fixture.commits[1], { path: "b.ts", subjectType: "FILE", body: "x" }),
+    ReviewAlreadyPendingError,
+  );
+});
+
+void test("github: a comment joining a review at an earlier commit is checked against where GitHub put it", async (t) => {
+  const fixture = repo(t);
+  const gh = fakeGitHub(t, { login: VIEWER });
+  serveGitHubChanges(gh, VIEWER, [githubPr(fixture, 1)]);
+  const row = { type: "add" as const, text: "export const a = 2;", oldNumber: null, newNumber: 1 };
+  const ops = githubChangeOperations(
+    gh.github,
+    { repo: "octo/widgets", number: 1 },
+    ALL_ON,
+    async (_commit, _path, _side, line) => (line === 1 ? { position: 2, row } : null),
+  );
+  const id = await ops.startReview({ body: "overall" });
+  const comment = { path: "a.ts", subjectType: "LINE", line: 1, side: "RIGHT", body: "x" } as const;
+  const placedAt = (diffHunk: string) =>
+    JSON.stringify({
+      data: { addPullRequestReviewComment: { comment: { id: "PRRC_at", diffHunk } } },
+    });
+
+  gh.respondWhen(
+    "addPullRequestReviewComment(",
+    placedAt("@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;"),
+  );
+  await ops.addToReviewAt(id, fixture.commits[0], comment);
+
+  gh.respondWhen("addPullRequestReviewComment(", placedAt("@@ -1 +1 @@\n-export const a = 1;"));
+  gh.respondWhen("deletePullRequestReviewComment(", JSON.stringify({ data: {} }));
+  await assert.rejects(
+    ops.addToReviewAt(id, fixture.commits[0], comment),
+    (error: unknown) => error instanceof CommentMisplacedError && error.withdrawn,
+  );
+
+  await assert.rejects(
+    ops.addToReviewAt(id, fixture.commits[0], { ...comment, line: 10 }),
+    LineOutsideDiffError,
+  );
+});
+
+void test("local: a comment joins the pending review at an earlier commit", async (t) => {
+  const fixture = repo(t);
+  const ops = local.world(t, fixture, ALL_ON).change(1);
+  const id = await ops.startReview({ body: "overall" });
+  await ops.addToReviewAt(id, fixture.commits[0], {
+    path: "a.ts",
+    subjectType: "LINE",
+    line: 1,
+    side: "RIGHT",
+    body: "x",
+  });
+  const [joined] = await ops.threads();
+  assert.equal(joined?.originalCommit, fixture.commits[0]);
+  assert.equal(joined?.comments[0]?.pending, true);
+});
+
 void test("github: a pending review started without an overall comment refuses one, as such", async (t) => {
   const ops = github.world(t, repo(t), ALL_ON).change(2);
   const pending = await ops.pendingReview();
@@ -760,7 +935,7 @@ void test("only GitHub's adapter calls the client's thread and comment operation
   const root = join(import.meta.dirname, "..", "src");
   // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).
   const calls =
-    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|submitPendingReview|deletePendingReview)\(/;
+    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview)\(/;
   const callers = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts") && path !== "github.ts")
     .filter((path) => calls.test(readFileSync(join(root, path), "utf8")))

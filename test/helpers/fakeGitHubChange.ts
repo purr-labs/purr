@@ -241,6 +241,61 @@ export const serveGitHubChanges = (
       ...(pr.commitsEndCursor === undefined ? {} : { commitsEndCursor: pr.commitsEndCursor }),
     });
 
+  /** Whether the PR's diff shows `line` of `path` on `side`. */
+  const shownIn = (entry: Served, path: unknown, side: unknown, line: unknown): boolean =>
+    entry.pr.diffLines?.some(
+      (shown) => shown.path === path && shown.side === side && shown.line === line,
+    ) ?? true;
+  /** Whether a new thread's lines (`line`, and `startLine` for a range) are all shown. */
+  const placeable = (entry: Served, input: Record<string, unknown>): boolean => {
+    const side = input.side === "LEFT" ? "LEFT" : "RIGHT";
+    const startSide = input.startSide ?? input.start_side ?? side;
+    const startLine = input.startLine ?? input.start_line;
+    return (
+      shownIn(entry, input.path, side, input.line) &&
+      (typeof startLine !== "number" || shownIn(entry, input.path, startSide, startLine))
+    );
+  };
+  /** A pending thread from `input` (GraphQL or REST field names) at `commit`. */
+  const pendingThread = (input: Record<string, unknown>, commit: string): WireThread => {
+    const file = input.subjectType === "FILE";
+    const startLine = input.startLine ?? input.start_line;
+    const startSide = input.startSide ?? input.start_side;
+    return thread(
+      {
+        path: String(input.path),
+        subjectType: file ? "FILE" : "LINE",
+        line: file ? 1 : Number(input.line),
+        startLine: typeof startLine === "number" ? startLine : null,
+        diffSide: input.side === "LEFT" ? "LEFT" : "RIGHT",
+        startDiffSide: startSide === "LEFT" ? "LEFT" : startSide === "RIGHT" ? "RIGHT" : null,
+      },
+      comment(String(input.body), commit, "PENDING"),
+    );
+  };
+  const ONE_PENDING = "user_id can only have one pending review per pull request";
+  /** Starts `entry`'s pending review, with overall comment `body` when given. */
+  const startPending = (entry: Served, body: unknown) => {
+    const text = typeof body === "string" ? body : "";
+    entry.pending = { id: `PRR_${++ids}`, body: text, bodyless: text === "" };
+    return entry.pending;
+  };
+  // A review started at an earlier commit (REST), registered first so no GraphQL rule's
+  // text is ever taken for it.
+  gh.respondAlways("/reviews", (request) => {
+    const found = request.method === "POST" ? atPath(request) : undefined;
+    if (!found) return { status: 404, body: { message: "Not Found" } };
+    if (found.pending) return { status: 422, body: { message: ONE_PENDING } };
+    const body = bodyOf(request);
+    const comments = Array.isArray(body.comments) ? body.comments.filter(isRecord) : [];
+    if (!comments.every((input) => placeable(found, input))) {
+      return { status: 422, body: { message: "Line could not be resolved" } };
+    }
+    const review = startPending(found, body.body);
+    for (const input of comments) found.threads.push(pendingThread(input, String(body.commit_id)));
+    return { status: 200, body: { node_id: review.id } };
+  });
+
   gh.respondAlways("PurrPullRequest", (request) => {
     const found = atVariables(request);
     if (found) return ok(prAnswer(found).data);
@@ -486,6 +541,35 @@ export const serveGitHubChanges = (
     });
   });
   const pendingOf = (id: unknown) => served.find((entry) => entry.pending?.id === id);
+  gh.respondAlways("addPullRequestReview(input", (request) => {
+    const variables = variablesOf(request);
+    // Two shapes: the fields themselves, or the whole input with its threads.
+    const input = isRecord(variables.input) ? variables.input : variables;
+    const found = served.find(({ pr }) => pr.id === input.pullRequestId);
+    if (!found) return noNode(input.pullRequestId);
+    if (found.pending) return refused(ONE_PENDING);
+    const threads = Array.isArray(input.threads) ? input.threads.filter(isRecord) : [];
+    if (!threads.every((draft) => placeable(found, draft))) {
+      return refused("Line could not be resolved");
+    }
+    const review = startPending(found, input.body);
+    for (const draft of threads) found.threads.push(pendingThread(draft, found.pr.headRefOid));
+    return ok({
+      addPullRequestReview: { pullRequestReview: { id: review.id, body: review.body } },
+    });
+  });
+  gh.respondAlways("addPullRequestReviewThread(", (request) => {
+    const variables = variablesOf(request);
+    const owner = pendingOf(variables.reviewId);
+    if (!owner) return noNode(variables.reviewId);
+    // A line GitHub can't place answers no thread, not an error.
+    if (variables.subjectType !== "FILE" && !placeable(owner, variables)) {
+      return ok({ addPullRequestReviewThread: { thread: null } });
+    }
+    const added = pendingThread(variables, owner.pr.headRefOid);
+    owner.threads.push(added);
+    return ok({ addPullRequestReviewThread: { thread: { id: added.id } } });
+  });
   const pendingComments = (entry: Served) =>
     entry.threads.flatMap((t) => t.comments.nodes).filter((c) => c.state === "PENDING");
   gh.respondAlways("updatePullRequestReview(input", (request) => {

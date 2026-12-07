@@ -7,7 +7,13 @@ import { localChangeAt, type LocalChange, type LocalChanges } from "./providers/
 import { parsePrRef } from "@purr/github-refs";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
 import { githubSessionChange, type GitHubSource } from "./providers/github/operations.ts";
-import { withoutCursor, type Change, type LocalSource } from "./providers/operations.ts";
+import {
+  ReviewBodyRefusedError,
+  withoutCursor,
+  type Change,
+  type LocalSource,
+  type NewLineComment,
+} from "./providers/operations.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
   endpointsOf,
@@ -38,7 +44,6 @@ import {
 } from "./account/account.ts";
 import type {
   CommitChecksCursor,
-  DraftReviewThreadInput,
   GitHub,
   PullRequestCommit,
   StatusCheckRollupItem,
@@ -1252,7 +1257,6 @@ const reviewedFields = (
  * (reviewed-independent) shape — the cheap part of `viewBetween`, no `git`
  * spawns involved. */
 import type { Scope } from "@purr/scope";
-import { isMissingBodyQuirk } from "./githubErrors.ts";
 const applyReviewed = async (
   session: Session,
   shape: { files: FileShape[]; churn: ChurnPayload },
@@ -3457,7 +3461,8 @@ const settleOwedViewed = (
 };
 
 /** A legacy local draft as the pending-review thread it becomes. */
-const asThread = (draft: store.LegacyDraft): DraftReviewThreadInput => ({
+const asThread = (draft: store.LegacyDraft): NewLineComment => ({
+  subjectType: "LINE",
   path: draft.path,
   line: draft.line,
   side: draft.side === "LEFT" ? "LEFT" : "RIGHT",
@@ -3484,8 +3489,9 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
   const gh = githubFor(session, effectiveDeps);
+  const capabilities = effectiveDeps?.capabilities;
   // Drafts can only be cleared by the PR's owner: a read-only view leaves them.
-  if (session.ledger.readOnly || !gh) return;
+  if (session.ledger.readOnly || !gh || !capabilities) return;
   if (!store.legacyLocalDrafts(session.state)) return;
 
   const account = deps?.account ? deps.account : session.account;
@@ -3509,33 +3515,33 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
     if (!legacy) return;
     try {
       requireBound();
-      const existing = await pinnedGh.getPendingReview(
-        session.repo,
-        session.pr.number,
-        session.pr.id,
+      const change = changeOperationsFor(
+        pinnedGh,
+        { repo: session.repo, number: session.pr.number, id: session.pr.id },
+        capabilities,
       );
+      const existing = await change.pendingReview();
       requireBound();
       if (!existing) {
         // No pending review yet: body + every draft go up in ONE atomic
-        // mutation — a failure posts nothing, so a retry can't duplicate.
-        await pinnedGh.createPendingReviewWithThreads(
-          session.pr.id,
-          legacy.reviewBody,
-          legacy.drafts.map(asThread),
-        );
+        // write — a failure posts nothing, so a retry can't duplicate.
+        await change.startReview({
+          body: legacy.reviewBody,
+          comments: legacy.drafts.map(asThread),
+        });
       } else {
         // Joining an existing pending review has no atomic batch mutation, so
         // each draft is cleared (and persisted) the moment it posts — a
         // mid-way failure keeps only the drafts that never made it up.
         if (legacy.reviewBody) {
           try {
-            await pinnedGh.updatePendingReviewBody(existing.id, legacy.reviewBody);
+            await change.setReviewBody(existing.id, legacy.reviewBody);
           } catch (error) {
-            // Only GitHub's bodyless-review quirk is non-fatal: the drafts
-            // still migrate, and the body is unrecoverable either way. Any
-            // other failure (an account change included) keeps the saved
-            // text for the next open.
-            if (!isMissingBodyQuirk(error)) throw error;
+            // Only a body the provider refuses on this review is non-fatal:
+            // the drafts still migrate, and the body is unrecoverable either
+            // way. Any other failure (an account change included) keeps the
+            // saved text for the next open.
+            if (!(error instanceof ReviewBodyRefusedError)) throw error;
             console.log(
               `could not carry the saved review body onto the existing pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
             );
@@ -3543,7 +3549,7 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
         }
         for (const draft of legacy.drafts) {
           requireBound();
-          await pinnedGh.addReviewThread(existing.id, { ...asThread(draft), subjectType: "LINE" });
+          await change.addToReview(existing.id, asThread(draft));
           store.clearLegacyLocalDraft(session.state, draft);
           persist(session);
         }

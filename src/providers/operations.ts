@@ -130,6 +130,9 @@ export type CommentAnchor =
 /** A new comment on the diff. */
 export type NewComment = CommentAnchor & { readonly body: string };
 
+/** A new comment on a line (or range of lines) of the diff. */
+export type NewLineComment = Extract<NewComment, { subjectType: "LINE" }>;
+
 /** The change's head and base branch, as `diffBase` reads them. */
 export type DiffEnds = Pick<Change, "baseBranch" | "head">;
 
@@ -157,6 +160,31 @@ export class ThreadNotOnChangeError extends Error {
     super("That thread is not on this change, so the reply was not posted.");
     this.name = "ThreadNotOnChangeError";
     this.threadId = threadId;
+  }
+}
+
+/**
+ * A review could not be started, or a single comment published, because the viewer already
+ * has a pending review on the change (one started elsewhere since it was last read).
+ */
+export class ReviewAlreadyPendingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReviewAlreadyPendingError";
+  }
+}
+
+/**
+ * A comment the provider placed on another line than the one asked for, so the adapter took
+ * it back (`withdrawn`), or could not (then it is still in the viewer's pending review).
+ */
+export class CommentMisplacedError extends Error {
+  readonly withdrawn: boolean;
+
+  constructor(message: string, withdrawn: boolean) {
+    super(message);
+    this.name = "CommentMisplacedError";
+    this.withdrawn = withdrawn;
   }
 }
 
@@ -202,7 +230,9 @@ export interface ChangeOperations {
   conversation(): Promise<ConversationCommentPayload[]>;
   /**
    * Publishes one comment at once, anchored in the diff at commit `at` (the head the diff was
-   * shown at, or an earlier commit of the change). Answers the new comment's id.
+   * shown at, or an earlier commit of the change). Answers the new comment's id. A provider
+   * that publishes nothing while the viewer has a pending review refuses with
+   * `ReviewAlreadyPendingError`.
    */
   postComment(at: string, comment: NewComment): Promise<string>;
   /** Replies to a thread of this change; refuses one that is not (`ThreadNotOnChangeError`). */
@@ -237,6 +267,26 @@ export interface ChangeOperations {
    * `batchedReview`: such a provider has no pending reviews to read.
    */
   pendingReview(): Promise<PendingReviewPayload | null>;
+  /**
+   * Starts the viewer's pending review with overall comment `body` and `comments`, in one write:
+   * a comment the provider refuses (`LineOutsideDiffError`) leaves no review behind. Answers
+   * the review's id. Refused with `ReviewAlreadyPendingError` when the viewer has one already,
+   * and without `batchedReview`.
+   */
+  startReview(start: { body?: string; comments?: readonly NewLineComment[] }): Promise<string>;
+  /**
+   * Starts the viewer's pending review with `comment` anchored at commit `at`, an earlier
+   * commit of the change. Refused as `startReview` is.
+   */
+  startReviewAt(at: string, comment: NewLineComment): Promise<string>;
+  /** Adds `comment` (anchored at head) to pending review `reviewId`. Refused without `batchedReview`. */
+  addToReview(reviewId: string, comment: NewComment): Promise<void>;
+  /**
+   * Adds `comment`, on one line, anchored at commit `at` (an earlier commit of the change), to
+   * pending review `reviewId`. A comment the provider places elsewhere is refused with
+   * `CommentMisplacedError`. Refused without `batchedReview`.
+   */
+  addToReviewAt(reviewId: string, at: string, comment: NewLineComment): Promise<void>;
   /**
    * Sets review `reviewId`'s overall comment: the viewer's pending review, or one they
    * submitted. A provider that will not set it refuses with `ReviewBodyRefusedError`.

@@ -94,7 +94,6 @@ import { githubReviewState } from "./providers/github/operations.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
 import { resolveSince, parseSinceScope } from "./range.ts";
 import {
-  isOnePendingReviewError,
   PendingReviewElsewhereError,
   type GitHub,
   type PullRequestListItem,
@@ -179,7 +178,6 @@ import type { BaseChangeDeps } from "./baseChange.ts";
 import * as attachments from "./attachments.ts";
 import * as outbox from "./outbox.ts";
 import { createReviewPublisher } from "./reviewPublisher.ts";
-import { hunkEndsAt } from "./commitAnchor.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider } from "./userProfile.ts";
@@ -449,6 +447,7 @@ import { changeOperationsFor } from "./providers/changeOperations.ts";
 import {
   EmptyReviewError,
   LineOutsideDiffError,
+  ReviewAlreadyPendingError,
   ReviewBodyRefusedError,
   ThreadNotOnChangeError,
   type ChangeOperations,
@@ -2251,6 +2250,7 @@ const changeOperationsOf = (
     gh,
     { repo: session.repo, number: session.pr.number, id: session.pr.id },
     capabilities,
+    (commit, path, side, line) => review.commitDiffPosition(session, commit, path, side, line),
   );
 
 /**
@@ -7320,94 +7320,85 @@ export const startServer = async ({
    * `create` makes (returning its id) — `create` null means "don't create"
    * (`id` null then). THE one place purr creates a pending review: under the
    * per-PR lock, and a create that still loses to a review another client
-   * started since the lookup (422 "one pending review") returns that review
+   * started since the lookup (`ReviewAlreadyPendingError`) returns that review
    * instead of failing. `created` says which happened: a create may carry
    * content (a comment at an earlier commit, a body) that an existing review
-   * still needs added.
+   * still needs added. `writer` is the account the review is written as.
    */
   const getOrCreatePendingReview = (
     repo: string,
     number: number,
-    changeId: string,
+    change: ChangeOperations,
     create: (() => Promise<string>) | null,
-    gh: GitHub,
+    writer: Account,
   ): Promise<{ id: string | null; body: string; created: boolean }> =>
-    withPendingReviewLock(legacyKeyAsGivenOfSlug(repo, number), gh.account, async () => {
-      const pending = await gh.getPendingReview(repo, number, changeId);
+    withPendingReviewLock(legacyKeyAsGivenOfSlug(repo, number), writer, async () => {
+      const pending = await change.pendingReview();
       if (pending) return { ...pending, created: false };
       if (!create) return { id: null, body: "", created: false };
       try {
         return { id: await create(), body: "", created: true };
       } catch (error) {
-        if (!isOnePendingReviewError(error)) throw error;
-        const raced = await gh.getPendingReview(repo, number, changeId);
+        if (!(error instanceof ReviewAlreadyPendingError)) throw error;
+        const raced = await change.pendingReview();
         if (!raced) throw error;
         return { ...raced, created: false };
       }
     });
 
-  const ensurePendingReviewFor = async (
+  /** The viewer's pending review on a PR, started empty when there is none; answers its id. */
+  const ensurePendingReview = async (
     repo: string,
     number: number,
-    pullRequestId: string,
-    gh: GitHub,
+    change: ChangeOperations,
+    writer: Account,
   ): Promise<string> => {
     const { id } = await getOrCreatePendingReview(
       repo,
       number,
-      pullRequestId,
-      async () => (await gh.createPendingReview(pullRequestId)).id,
-      gh,
+      change,
+      () => change.startReview({}),
+      writer,
     );
     if (id === null) throw new Error("no pending review was created");
     return id;
   };
-  const ensurePendingReview = (session: Session, gh: GitHub): Promise<string> =>
-    ensurePendingReviewFor(session.repo, session.pr.number, session.pr.id, gh);
 
   /**
    * Adds one comment to the viewer's pending review — the one path both the
    * online route and the outbox replay take. With no pending review yet, a
-   * LINE comment starts the review AND its thread in one mutation, so a line
-   * GitHub refuses (`github.LineOutsideDiffError`) leaves no empty pending
-   * review behind. A FILE comment can't ride that mutation
-   * (`DraftPullRequestReviewThread` has no `subjectType`), so it
-   * gets-or-creates the review first.
+   * LINE comment starts the review AND its thread in one write, so a line
+   * the provider refuses (`LineOutsideDiffError`) leaves no empty pending
+   * review behind. A FILE comment gets-or-creates the review first.
    */
   const addPendingReviewComment = async (
     repo: string,
     number: number,
-    pullRequestId: string,
+    change: ChangeOperations,
     input: AddReviewThreadInput,
-    gh: GitHub,
+    writer: Account,
   ): Promise<void> => {
     if (input.subjectType === "FILE") {
-      await gh.addReviewThread(
-        await ensurePendingReviewFor(repo, number, pullRequestId, gh),
-        input,
-      );
+      await change.addToReview(await ensurePendingReview(repo, number, change, writer), input);
       return;
     }
     const pending = await getOrCreatePendingReview(
       repo,
       number,
-      pullRequestId,
-      () => gh.createPendingReviewWithThread(pullRequestId, input),
-      gh,
+      change,
+      () => change.startReview({ comments: [input] }),
+      writer,
     );
     if (pending.created) return;
     if (pending.id === null) throw new Error("no pending review was created");
-    await gh.addReviewThread(pending.id, input);
+    await change.addToReview(pending.id, input);
   };
 
   /**
    * A review (not single) comment at an earlier PR commit — see
-   * src/commitAnchor.ts. With no pending review yet, REST create-review
-   * starts one AT the commit, ranges included. Joining an existing one has
-   * only the deprecated position-based mutation: single lines only (the
-   * shared `commentModes` rule), and the position is checked against
-   * GitHub's returned `diffHunk` — a mismatch would be a comment on the wrong
-   * line, so it is withdrawn and reported.
+   * src/commitAnchor.ts. With no pending review yet, the review starts AT
+   * the commit, ranges included. Joining an existing one takes single lines
+   * only (the shared `commentModes` rule).
    */
   const addReviewCommentAtCommit = async (
     session: Session,
@@ -7424,49 +7415,22 @@ export const startServer = async ({
       ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
       body,
     };
+    const change = changeOperationsOf(session, gh, hostCapabilities());
     const pending = await getOrCreatePendingReview(
       session.repo,
       session.pr.number,
-      session.pr.id,
-      () =>
-        gh.createPendingReviewAtCommit(
-          { repo: session.repo, number: session.pr.number, pullRequestId: session.pr.id },
-          commit,
-          lineInput,
-        ),
-      gh,
+      change,
+      () => change.startReviewAt(commit, lineInput),
+      gh.account,
     );
     if (pending.created || pending.id === null) return;
-    const pendingId = pending.id;
     const refusal = commentModes({
       atCommit: true,
       range: startLine !== undefined,
       pendingReview: true,
     }).review;
     if (refusal !== null) throw new BadRequest(refusal);
-    const at = await review.commitDiffPosition(session, commit, path, side, line);
-    if (!at) {
-      throw new BadRequest(
-        `line ${line} is not part of this pull request's diff at ${commit.slice(0, 7)}`,
-      );
-    }
-    const posted = await gh.addReviewCommentAtCommit(pendingId, {
-      commitId: commit,
-      path,
-      position: at.position,
-      body,
-    });
-    if (hunkEndsAt(posted.diffHunk, side, line, at.row)) return;
-    try {
-      await gh.deleteReviewComment(posted.id);
-    } catch {
-      throw new Error(
-        "GitHub put this comment on a different line than the one you chose, and purr couldn't take it back — delete it from your pending review before submitting.",
-      );
-    }
-    throw new Error(
-      "GitHub put this comment on a different line than the one you chose, so purr took it back.",
-    );
+    await change.addToReviewAt(pending.id, commit, lineInput);
   };
 
   const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => {
@@ -7491,7 +7455,13 @@ export const startServer = async ({
       // edit or delete, and no pending review is started.
       addReviewComment: async (repo, number, pullRequestId, input) => {
         requireCapability(hostCapabilities(), "batchedReview");
-        return addPendingReviewComment(repo, number, pullRequestId, input, gh);
+        return addPendingReviewComment(
+          repo,
+          number,
+          operationsOn({ repo, number, pullRequestId }),
+          input,
+          gh.account,
+        );
       },
       addSingleComment: (target, commitId, input) =>
         operationsOn(target).postComment(commitId, input),
@@ -8779,7 +8749,13 @@ export const startServer = async ({
           // so it may now be the viewer's last review.
           await reviewPublished(ref, session);
         } else {
-          await addPendingReviewComment(session.repo, session.pr.number, session.pr.id, input, gh!);
+          await addPendingReviewComment(
+            session.repo,
+            session.pr.number,
+            changeOperationsOf(session, gh!, hostCapabilities()),
+            input,
+            gh!.account,
+          );
         }
       } catch (error) {
         // We only just found out we're offline: keep the comment anyway.
@@ -8789,7 +8765,7 @@ export const startServer = async ({
         }
         // The shared rule, in GitHub's words: no single comment while the
         // viewer has a pending review (the client withholds the button first).
-        if (mode === "single" && isOnePendingReviewError(error)) {
+        if (mode === "single" && error instanceof ReviewAlreadyPendingError) {
           throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
         }
         throw error;
@@ -8940,13 +8916,11 @@ export const startServer = async ({
       const session = entry.session;
       requireOnline();
       const text = asReviewBodyBody(body).body ?? "";
+      const change = changeOperationsOf(session, gh!, hostCapabilities());
       const setBody = async (pending: { id: string; body: string }): Promise<void> => {
         if (pending.body === text) return;
         try {
-          await changeOperationsOf(session, gh!, hostCapabilities()).setReviewBody(
-            pending.id,
-            text,
-          );
+          await change.setReviewBody(pending.id, text);
         } catch (error) {
           // Persistence here is best-effort: the submit route passes the body along anyway.
           if (!(error instanceof ReviewBodyRefusedError)) throw error;
@@ -8958,9 +8932,9 @@ export const startServer = async ({
       const pending = await getOrCreatePendingReview(
         session.repo,
         session.pr.number,
-        session.pr.id,
-        text ? async () => (await gh!.createPendingReview(session.pr.id, text)).id : null,
-        gh!,
+        change,
+        text ? () => change.startReview({ body: text }) : null,
+        gh!.account,
       );
       if (!pending.created && pending.id !== null) {
         await setBody({ id: pending.id, body: pending.body });
@@ -9020,9 +8994,15 @@ export const startServer = async ({
       if (blocked !== null) throw new BadRequest(blocked);
       // Submitting with no pending review (e.g. a plain Approve) still goes
       // through a pending review — created and submitted in one request.
-      const reviewId = await ensurePendingReview(session, gh!);
+      const change = changeOperationsOf(session, gh!, hostCapabilities());
+      const reviewId = await ensurePendingReview(
+        session.repo,
+        session.pr.number,
+        change,
+        gh!.account,
+      );
       const result = await withOwnMutation(ref, async () => {
-        const submitted = await changeOperationsOf(session, gh!, hostCapabilities())
+        const submitted = await change
           .submitReview(reviewId, event, text)
           .catch((error: unknown) => {
             if (error instanceof EmptyReviewError) throw new BadRequest(error.message);

@@ -26,6 +26,7 @@ import type {
 import {
   EmptyReviewError,
   LineOutsideDiffError,
+  ReviewAlreadyPendingError,
   ThreadNotOnChangeError,
   noReviews,
   type Change,
@@ -284,7 +285,26 @@ export const createLocalProvider = ({
       };
     };
 
-    const postComment = async (at: string, input: NewComment): Promise<string> => {
+    /** Adds `input` as a new thread at commit `at`, once it is placed: pending or published. */
+    const addThread = async (
+      at: string,
+      input: NewComment,
+      unpublished: boolean,
+    ): Promise<string> => {
+      await place(at, input);
+      const root = comment(input.body, unpublished);
+      threads.push({ ...threadAt(at, input), comments: [root] });
+      return root.id;
+    };
+    const startPending = (body = ""): PendingReviewPayload => {
+      requireCapability(capabilities, "batchedReview");
+      if (pending) throw new ReviewAlreadyPendingError("A review is already pending here.");
+      pending = { id: nextId("review"), body };
+      return pending;
+    };
+
+    /** Refuses `input` at `at` unless `at` is a commit of the change and its diff shows the line. */
+    const place = async (at: string, input: NewComment): Promise<void> => {
       const tip = await head();
       // Anchored only at a commit of this change: never at one it does not hold.
       if (!(await commits(tip)).includes(at)) {
@@ -306,10 +326,9 @@ export const createLocalProvider = ({
           );
         }
       }
-      const root = comment(input.body);
-      threads.push({ ...threadAt(at, input), comments: [root] });
-      return root.id;
     };
+    const postComment = (at: string, input: NewComment): Promise<string> =>
+      addThread(at, input, false);
 
     return {
       capabilities,
@@ -386,6 +405,30 @@ export const createLocalProvider = ({
       },
       timeline: async () => structuredClone(timeline),
       pendingReview: async () => (pending === null ? null : { ...pending }),
+      startReview: async ({ body, comments = [] }) => {
+        requireCapability(capabilities, "batchedReview");
+        const tip = await head();
+        // All or nothing: every comment is placed before the review starts.
+        for (const input of comments) await place(tip, input);
+        const review = startPending(body);
+        for (const input of comments) await addThread(tip, input, true);
+        return review.id;
+      },
+      startReviewAt: async (at, input) => {
+        requireCapability(capabilities, "batchedReview");
+        await place(at, input);
+        const review = startPending();
+        await addThread(at, input, true);
+        return review.id;
+      },
+      addToReview: async (reviewId, input) => {
+        pendingNamed(reviewId);
+        await addThread(await head(), input, true);
+      },
+      addToReviewAt: async (reviewId, at, input) => {
+        pendingNamed(reviewId);
+        await addThread(at, input, true);
+      },
       setReviewBody: async (reviewId, body) => {
         const submitted = timeline.find(
           (event): event is TimelineReviewEvent => event.type === "review" && event.id === reviewId,

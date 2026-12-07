@@ -3,9 +3,23 @@
 // parses by the column (`narrowProviderData`); the adapter keeps the rest of the contract,
 // leaving out `draft` without `draftState` and pending comments without `batchedReview`.
 
-import type { PrGithubState, ProviderCapabilities, ReviewStatePayload } from "@purr/api-types";
+import type {
+  DiffLine,
+  PrGithubState,
+  ProviderCapabilities,
+  ReviewStatePayload,
+  Side,
+} from "@purr/api-types";
+import { hunkEndsAt } from "../../commitAnchor.ts";
 import { computeChecksRollup } from "../../checks.ts";
-import { isEmptyReviewError, type GhUser, type GitHub, type PullRequest } from "../../github.ts";
+import {
+  isEmptyReviewError,
+  isOnePendingReviewError,
+  type DraftReviewThreadInput,
+  type GhUser,
+  type GitHub,
+  type PullRequest,
+} from "../../github.ts";
 import { isMissingBodyQuirk } from "../../githubErrors.ts";
 import {
   deriveLifecycle,
@@ -21,8 +35,16 @@ import type {
   ChangeReview,
   ChangeState,
   HostReviewDecision,
+  NewLineComment,
 } from "../operations.ts";
-import { EmptyReviewError, ReviewBodyRefusedError, ThreadNotOnChangeError } from "../operations.ts";
+import {
+  CommentMisplacedError,
+  EmptyReviewError,
+  LineOutsideDiffError,
+  ReviewAlreadyPendingError,
+  ReviewBodyRefusedError,
+  ThreadNotOnChangeError,
+} from "../operations.ts";
 
 /** One GitHub pull request: its repo (`owner/name`), number and, once known, its node id. */
 export interface GitHubChange {
@@ -57,7 +79,47 @@ export type GitHubOperationsClient = Pick<
   | "updatePendingReviewBody"
   | "submitPendingReview"
   | "deletePendingReview"
+  | "createPendingReview"
+  | "createPendingReviewWithThread"
+  | "createPendingReviewWithThreads"
+  | "createPendingReviewAtCommit"
+  | "addReviewThread"
+  | "addReviewCommentAtCommit"
 >;
+
+/**
+ * Where a line of the change's diff at an earlier commit sits for GitHub's position-based
+ * comment: its position in base...commit and the diff row there, or null when the diff does
+ * not show it. Read from purr's own clone of the change.
+ */
+export type GitHubDiffPosition = (
+  commit: string,
+  path: string,
+  side: Side,
+  line: number,
+) => Promise<{ position: number; row: DiffLine } | null>;
+
+/** GitHub's "one pending review per pull request" refusal, as the review workflow names it. */
+const pendingElsewhere = (error: unknown): never => {
+  if (!isOnePendingReviewError(error)) throw error;
+  throw new ReviewAlreadyPendingError(error instanceof Error ? error.message : String(error));
+};
+
+const draftThread = ({
+  path,
+  line,
+  side,
+  startLine,
+  startSide,
+  body,
+}: NewLineComment): DraftReviewThreadInput => ({
+  path,
+  line,
+  side,
+  ...(startLine === undefined ? {} : { startLine }),
+  ...(startSide === undefined ? {} : { startSide }),
+  body,
+});
 
 const STATES: Readonly<Record<PrGithubState, ChangeState>> = {
   OPEN: "open",
@@ -191,11 +253,14 @@ export const githubSavedPullRequest = (source: GitHubSource, change: Change): Pu
  *
  * Every read and write goes to one change: its location and id are bound together, and when
  * an open finds the change at a new location (its repository moved), every later read follows.
+ * `diffPosition` places a comment joining a pending review at an earlier commit; without it,
+ * such a comment is refused.
  */
 export const githubChangeOperations = (
   gh: GitHubOperationsClient,
   change: GitHubChange,
   capabilities: ProviderCapabilities,
+  diffPosition?: GitHubDiffPosition,
 ): ChangeOperations => {
   let bound: GitHubChange = change;
   const read = async (): Promise<PullRequest> => {
@@ -220,7 +285,8 @@ export const githubChangeOperations = (
         capabilities,
       ),
     conversation: () => gh.listConversationComments(bound.repo, bound.number, capabilities),
-    postComment: async (at, comment) => gh.createSingleComment(await target(), at, comment),
+    postComment: async (at, comment) =>
+      gh.createSingleComment(await target(), at, comment).catch(pendingElsewhere),
     reply: async (threadId, body) => {
       // GitHub addresses a thread by its global id alone: check it is on this change first.
       const { pullRequestId } = await target();
@@ -244,10 +310,73 @@ export const githubChangeOperations = (
     description: async () => gh.getPullRequestBody((await target()).pullRequestId),
     setDescription: async (body) => gh.updatePullRequestBody((await target()).pullRequestId, body),
     timeline: () => gh.listTimeline(bound.repo, bound.number, capabilities),
-    pendingReview: async () => {
-      if (!capabilities.batchedReview) return null;
-      const { repo, number, pullRequestId } = await target();
-      return gh.getPendingReview(repo, number, pullRequestId);
+    pendingReview: () => {
+      if (!capabilities.batchedReview) return Promise.resolve(null);
+      // Asked in the caller's own turn, as the review read's other reads are: they all take
+      // their lease before an identity removed mid-read can refuse one of them a new one.
+      if (bound.id !== undefined) return gh.getPendingReview(bound.repo, bound.number, bound.id);
+      return target().then(({ repo, number, pullRequestId }) =>
+        gh.getPendingReview(repo, number, pullRequestId),
+      );
+    },
+    startReview: async ({ body, comments = [] }) => {
+      requireCapability(capabilities, "batchedReview");
+      const { pullRequestId } = await target();
+      const [only, ...more] = comments;
+      // One comment and no body: the call that names a refused line as such.
+      const started =
+        only !== undefined && more.length === 0 && !body
+          ? gh.createPendingReviewWithThread(pullRequestId, only)
+          : comments.length === 0
+            ? gh.createPendingReview(pullRequestId, body).then((review) => review.id)
+            : gh
+                .createPendingReviewWithThreads(
+                  pullRequestId,
+                  body ?? "",
+                  comments.map(draftThread),
+                )
+                .then((review) => review.id);
+      return started.catch(pendingElsewhere);
+    },
+    startReviewAt: async (at, comment) => {
+      requireCapability(capabilities, "batchedReview");
+      return gh.createPendingReviewAtCommit(await target(), at, comment).catch(pendingElsewhere);
+    },
+    addToReview: async (reviewId, comment) => {
+      requireCapability(capabilities, "batchedReview");
+      await gh.addReviewThread(reviewId, comment);
+    },
+    addToReviewAt: async (reviewId, at, comment) => {
+      requireCapability(capabilities, "batchedReview");
+      // Joining a review at an earlier commit has only GitHub's position-based write: the
+      // position is read from the diff at `at`, and GitHub's answer is checked against it.
+      const { path, side, line, body } = comment;
+      const placed = diffPosition ? await diffPosition(at, path, side, line) : null;
+      if (!placed) {
+        throw new LineOutsideDiffError(
+          comment,
+          `line ${line} is not part of this pull request's diff at ${at.slice(0, 7)}`,
+        );
+      }
+      const posted = await gh.addReviewCommentAtCommit(reviewId, {
+        commitId: at,
+        path,
+        position: placed.position,
+        body,
+      });
+      if (hunkEndsAt(posted.diffHunk, side, line, placed.row)) return;
+      try {
+        await gh.deleteReviewComment(posted.id);
+      } catch {
+        throw new CommentMisplacedError(
+          "GitHub put this comment on a different line than the one you chose, and purr couldn't take it back — delete it from your pending review before submitting.",
+          false,
+        );
+      }
+      throw new CommentMisplacedError(
+        "GitHub put this comment on a different line than the one you chose, so purr took it back.",
+        true,
+      );
     },
     setReviewBody: async (reviewId, body) => {
       try {
