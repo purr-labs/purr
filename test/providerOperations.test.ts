@@ -65,7 +65,12 @@ import {
   syncViewed,
 } from "../src/review.ts";
 import { prInfo } from "../src/server.ts";
-import { createScopeDeps, ensureScope, recoverReviewed } from "../src/scopeResolver.ts";
+import {
+  createScopeDeps,
+  ensureScope,
+  FETCH_RETRY_MS,
+  recoverReviewed,
+} from "../src/scopeResolver.ts";
 
 /**
  * A repository with `main` and a two-commit `feature` branch off it: the first commit changes
@@ -1675,17 +1680,21 @@ void test("where a change opens outside purr is its provider's answer: GitHub's 
   assert.equal((await local.world(t, fixture, ALL_ON).change(1).open()).url, null);
 });
 
-void test("a local change fetches a commit its clone misses from its provider, holding no account", async (t) => {
-  const fixture = repo(t);
+/**
+ * A local change's session, served beside a GitHub client and account that count every lease,
+ * with the scope deps a server gives every session (they fetch as the serving GitHub account),
+ * GitHub unreachable, and a clock the test moves.
+ */
+const localSessionBesideGitHub = async (t: TestContext, fixture: Repo) => {
   const { source, opened } = await localSessionSource(fixture, ALL_ON);
   const clone = tmpDir(t, "purr-local-clone-");
   builderGit("init", "--bare", "-q", clone);
   const gh = fakeGitHub(t, { login: VIEWER });
   await gh.account.ready;
-  let leases = 0;
+  const counted = { leases: 0, now: Date.now() };
   const lease = gh.account.lease.bind(gh.account);
   gh.account.lease = (...args) => {
-    leases += 1;
+    counted.leases += 1;
     return lease(...args);
   };
   const session = await openSessionFor({
@@ -1703,8 +1712,6 @@ void test("a local change fetches a commit its clone misses from its provider, h
     capabilities: source.operations.capabilities,
     located: { repo: "local/sandbox", opened: { pr: opened, source } },
   });
-  // The scope deps a server gives every session: they fetch as the serving GitHub account. With
-  // GitHub unreachable, as the change's own provider needs no network.
   const deps = {
     ...createScopeDeps({
       account: gh.account,
@@ -1712,9 +1719,16 @@ void test("a local change fetches a commit its clone misses from its provider, h
       connectivity: gh.connectivity,
     }),
     isOnline: () => false,
+    now: () => counted.now,
   };
   const present = (oid: string): boolean =>
     builderGit("-C", clone, "rev-list", "--all").split("\n").includes(oid);
+  return { gh, counted, session, deps, present };
+};
+
+void test("a local change fetches a commit its clone misses from its provider, holding no account", async (t) => {
+  const fixture = repo(t);
+  const { gh, counted, session, deps, present } = await localSessionBesideGitHub(t, fixture);
 
   // A commit that lands in the provider's repository after the clone was filled.
   const reviewed = pushOnto(fixture);
@@ -1736,7 +1750,35 @@ void test("a local change fetches a commit its clone misses from its provider, h
   await ensureScope(session, { kind: "since", oid: since }, deps);
   assert.equal(present(since), true, "the since scope fetched its reviewed commit");
   assert.deepEqual(gh.requests(), []);
-  assert.equal(leases, 0);
+  assert.equal(counted.leases, 0);
+});
+
+void test("a local change retries a commit its provider lacked, with GitHub unreachable", async (t) => {
+  const fixture = repo(t);
+  const { gh, counted, session, deps, present } = await localSessionBesideGitHub(t, fixture);
+  // A commit the provider's repository holds on no branch yet: no fetch can bring it.
+  const git = (...args: string[]) => builderGit("-C", fixture.dir, ...args);
+  git("checkout", "-qb", "later");
+  writeFileSync(join(fixture.dir, "later.ts"), "export const later = 1;\n");
+  git("add", "later.ts");
+  git("commit", "-qm", "later");
+  const since = git("rev-parse", "HEAD");
+  git("checkout", "-q", "feature");
+  git("branch", "-D", "later");
+  session.reviewCommits = [since];
+
+  const missed = await ensureScope(session, { kind: "since", oid: since }, deps);
+  assert.equal(missed.baseline, "unavailable");
+  assert.equal(present(since), false);
+
+  // The provider gains it; once the retry interval has passed, the scope asks again.
+  git("branch", "later", since);
+  counted.now += FETCH_RETRY_MS;
+  const found = await ensureScope(session, { kind: "since", oid: since }, deps);
+  assert.notEqual(found.baseline, "unavailable");
+  assert.equal(present(since), true);
+  assert.deepEqual(gh.requests(), []);
+  assert.equal(counted.leases, 0);
 });
 
 void test("a polled status leaves out a pending reviewer by the same rule as an opened change", () => {

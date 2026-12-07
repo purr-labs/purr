@@ -342,10 +342,10 @@ const landed = (value: ResolvedScope, stamp: Stamp): EntryState =>
  * `degraded` one lost while offline, once back online, or after an account
  * change. A running retry is never due.
  */
-const isDue = (entry: Entry, deps?: ScopeDeps): boolean => {
+const isDue = (session: ScopeSession, entry: Entry, deps?: ScopeDeps): boolean => {
   const state = entry.state;
-  const online = deps ? deps.isOnline() : connectivity.isOnline();
-  if (!online) return false;
+  // Reachable as the fetch would reach it: a change its own provider serves needs no network.
+  if (!commitFetchOf(session, deps).online) return false;
   if (state.kind === "degraded") return state.offline || accountChangedSince(state, deps);
   if (state.kind !== "settled" || state.value.baseline !== "unavailable") return false;
   if (state.value.reason === "offline") return true;
@@ -475,7 +475,7 @@ export const dueScopes = (session: ScopeSession, deps?: ScopeDeps): Scope[] => {
   const resolver = resolverOf(session, deps);
   if (resolver.isDisposed()) return [];
   return [...(resolver.entries.get(session)?.values() ?? [])]
-    .filter((entry) => isDue(entry, deps))
+    .filter((entry) => isDue(session, entry, deps))
     .map((entry) => entry.scope);
 };
 
@@ -484,7 +484,7 @@ export const isSettledScope = (session: ScopeSession, scope: Scope, deps?: Scope
   const resolver = resolverOf(session, deps);
   if (resolver.isDisposed()) return false;
   const entry = resolver.entries.get(session)?.get(formatScope(scope));
-  return entry !== undefined && valueOf(entry) !== undefined && !isDue(entry, deps);
+  return entry !== undefined && valueOf(entry) !== undefined && !isDue(session, entry, deps);
 };
 
 /** A scope's state, for tests and diagnostics; undefined when nothing is cached. */
@@ -854,7 +854,7 @@ const ensureWith = (
   const existing = map.get(key);
   if (!existing) return begin(session, map, key, scope, x, y, deps, resolver);
   const previous = valueOf(existing);
-  if (previous !== undefined && isDue(existing, deps)) {
+  if (previous !== undefined && isDue(session, existing, deps)) {
     return beginRetry(session, map, key, existing, previous, deps, resolver);
   }
   return promiseOf(existing);
