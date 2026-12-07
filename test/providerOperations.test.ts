@@ -712,6 +712,20 @@ for (const adapter of [github, local]) {
     }
   });
 
+  void test(`${adapter.name}: a review answers its request, and a new request supersedes the verdict`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(1);
+    const verdict = async () => {
+      const [{ review: opened }, { review: polled }] = [await ops.open(), await ops.status()];
+      return [opened.decision, opened.awaiting, polled?.decision, polled?.awaiting];
+    };
+    await ops.requestReview(VIEWER);
+    assert.deepEqual(await verdict(), ["requested", [VIEWER], "requested", [VIEWER]]);
+    await ops.submitReview(await ops.startReview({}), "APPROVE");
+    assert.deepEqual(await verdict(), ["approved", [], "approved", []]);
+    await ops.requestReview(VIEWER);
+    assert.deepEqual(await verdict(), ["requested", [VIEWER], "requested", [VIEWER]]);
+  });
+
   void test(`${adapter.name}: a plain approval lands, and reads back as the verdict everywhere`, async (t) => {
     const fixture = repo(t);
     const ops = adapter.world(t, fixture, ALL_ON).change(1);
@@ -1010,6 +1024,30 @@ void test("github: once an open finds the change at its new location, reads foll
     ["after the move"],
   );
   assert.ok((await ops.threads()).some((thread) => thread.comments[0]?.id === id));
+});
+
+void test("local: the change's update time moves with a write, never with a read", async (t) => {
+  const fixture = repo(t);
+  let tick = 0;
+  const ops = createLocalProvider({
+    repo: fixture.dir,
+    viewer: VIEWER,
+    now: () => new Date(Date.UTC(2026, 11, 1, 0, 0, ++tick)).toISOString(),
+  }).change({
+    number: 1,
+    title: "Change a, add b",
+    body: "Two commits.",
+    author: "hubot",
+    baseBranch: "main",
+    headBranch: "feature",
+  });
+  const first = (await ops.status()).updatedAt;
+  assert.equal((await ops.status()).updatedAt, first, "a second read is no activity");
+  assert.equal((await ops.open()).updatedAt, first);
+  await ops.postConversationComment("hello");
+  const written = (await ops.status()).updatedAt;
+  assert.ok(written > first, "a comment is activity");
+  assert.equal((await ops.status()).updatedAt, written);
 });
 
 void test("github: a status read bound to its pull request follows it when the address names another", async (t) => {

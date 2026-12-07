@@ -693,6 +693,8 @@ export const serveGitHubChanges = (
       submittedAt: CREATED_AT,
       commit: { oid: owner.pr.headRefOid },
     });
+    // A review answers its request: GitHub no longer lists the reviewer as requested.
+    owner.requested = owner.requested.filter((login) => login !== viewer);
     owner.pending = null;
     return ok({ submitPullRequestReview: { pullRequestReview: { state, url } } });
   });

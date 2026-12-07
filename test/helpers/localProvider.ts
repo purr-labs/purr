@@ -207,6 +207,12 @@ export const createLocalProvider = ({
     }));
     const OLDER = "local-older-reviews";
     let requested: string[] = [];
+    // When the change last changed (a write others see, or a push), never when it was read.
+    let updatedAt = now();
+    let lastHead: string | null = null;
+    const touch = (): void => {
+      updatedAt = now();
+    };
     // The viewer's Viewed flags, by path, where the column has them.
     const viewed: Record<string, string> = {};
     let assigned: string[] = [];
@@ -301,7 +307,7 @@ export const createLocalProvider = ({
         additions,
         deletions,
         changedFiles: files.length,
-        updatedAt: now(),
+        updatedAt: movedTo(tip),
         // A draft flag only where the column has drafts.
         ...(capabilities.draftState ? { draft: seed.draft ?? false } : {}),
         checks: { overall: "none", checks: [] },
@@ -311,17 +317,29 @@ export const createLocalProvider = ({
       };
     };
 
+    /** The change's update time, moved on by a push to `tip` since the last read. */
+    const movedTo = (tip: string): string => {
+      if (lastHead !== null && lastHead !== tip) touch();
+      lastHead = tip;
+      return updatedAt;
+    };
+
     /**
      * The review state at head `tip`: each reviewer's latest verdict (stale once given at
-     * another commit), and those asked who have not answered since.
+     * another commit), and those asked since: a request supersedes the reviewer's verdict, and
+     * a review answers the request.
      */
     const reviewAt = (tip: string): ChangeReview => {
-      const latest = new Map(submitted.map((review) => [review.login, review]));
+      const latest = new Map(
+        submitted
+          .filter((review) => !requested.includes(review.login))
+          .map((review) => [review.login, review]),
+      );
       const verdicts = [...latest.values()];
       const by = (state: ReviewEventState) =>
         verdicts.filter((review) => review.state === state).map((review) => review.login);
-      const awaiting = requested.filter((login) => !latest.has(login));
-      const newest = submitted.at(-1);
+      const awaiting = requested;
+      const newest = submitted.filter((review) => latest.get(review.login) === review).at(-1);
       const approvedBy = by("APPROVED");
       const changesRequestedBy = by("CHANGES_REQUESTED");
       const commentedBy = by("COMMENTED");
@@ -411,6 +429,7 @@ export const createLocalProvider = ({
     };
     const postComment = async (at: string, input: NewComment): Promise<string> => {
       await place(at, input);
+      touch();
       return pushThread(at, input, false);
     };
 
@@ -448,15 +467,18 @@ export const createLocalProvider = ({
         if (!thread) return Promise.reject(new ThreadNotOnChangeError(threadId));
         // A reply joins the viewer's pending review where reviews batch; else it is published.
         thread.comments.push(comment(body, pending !== null));
+        if (pending === null) touch();
         return Promise.resolve();
       },
       postConversationComment: (body) => {
         const { pending: _pending, ...rest } = comment(body);
         conversation.push(rest);
+        touch();
         return Promise.resolve();
       },
       editComment: async (commentId, body) => {
         reviewComment(commentId).body = body;
+        touch();
       },
       deleteComment: async (commentId) => {
         const thread = threads.find((t) => t.comments.some((c) => c.id === commentId));
@@ -464,28 +486,35 @@ export const createLocalProvider = ({
         thread.comments = thread.comments.filter((c) => c.id !== commentId);
         // A thread without comments is gone.
         if (thread.comments.length === 0) threads.splice(threads.indexOf(thread), 1);
+        touch();
       },
       resolveThread: async (threadId) => {
         resolving(threadId, true);
+        touch();
       },
       unresolveThread: async (threadId) => {
         resolving(threadId, false);
+        touch();
       },
       react: async (commentId, content, on) => {
         requireCapability(capabilities, "reactions");
         const target = conversation.find((c) => c.id === commentId) ?? reviewComment(commentId);
         const others = target.reactions.filter((group) => group.content !== content);
         target.reactions = on ? [...others, { content, count: 1, viewerHasReacted: true }] : others;
+        touch();
       },
       editConversationComment: async (commentId, body) => {
         conversationComment(commentId).body = body;
+        touch();
       },
       deleteConversationComment: async (commentId) => {
         conversation.splice(conversation.indexOf(conversationComment(commentId)), 1);
+        touch();
       },
       description: async () => description,
       setDescription: async (body) => {
         description = body;
+        touch();
       },
       timeline: async () => structuredClone(timeline),
       pendingReview: async () => (pending === null ? null : { ...pending }),
@@ -540,6 +569,8 @@ export const createLocalProvider = ({
         for (const item of published) item.pending = false;
         const state = VERDICTS[event];
         submitted.push({ login: viewer, oid, submittedAt: now(), state });
+        requested = toggled(requested, viewer, false);
+        touch();
         timeline.push({
           type: "review",
           id: review.id,
@@ -607,15 +638,19 @@ export const createLocalProvider = ({
       },
       requestReview: async (login) => {
         requested = toggled(requested, login, true);
+        touch();
       },
       withdrawReviewRequest: async (login) => {
         requested = toggled(requested, login, false);
+        touch();
       },
       assign: async (login) => {
         assigned = toggled(assigned, login, true);
+        touch();
       },
       unassign: async (login) => {
         assigned = toggled(assigned, login, false);
+        touch();
       },
       // The change's own participants: there is no directory of people beyond them.
       mentionable: async (query) =>
