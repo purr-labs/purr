@@ -292,11 +292,11 @@ void test("spec §5.3: open session on o/old#7, warm caches; rename o/old -> o/n
     },
   });
 
-  const readPr = await gh.github.pullRequestFor("o/old", 7, {
+  const read = await gh.github.pullRequestLocated("o/old", 7, {
     expectedPrId: session.pr.id,
     capabilities: PROVIDER_COLUMNS.github,
   });
-  assert.equal(readPr.id, "PR_node_old_pr");
+  assert.equal(read.pr.id, "PR_node_old_pr");
 });
 
 void test("spec §5.3 read mismatch: fails with RepositoryMovedError when node no longer resolves", async (t) => {
@@ -339,7 +339,7 @@ void test("spec §5.3 read mismatch: fails with RepositoryMovedError when node n
 
   await assert.rejects(
     () =>
-      gh.github.pullRequestFor("o/old", 7, {
+      gh.github.pullRequestLocated("o/old", 7, {
         expectedPrId: "PR_node_expected",
         capabilities: PROVIDER_COLUMNS.github,
       }),

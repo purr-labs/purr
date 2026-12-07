@@ -241,7 +241,7 @@ void test("an empty baseRefName is omitted, never diffed into a phantom retarget
  * This is narrowly about `statusBaseline` (and `prInfo`/the poller's
  * `fetchStatus`/`acknowledgeOwnUpdate` wiring in server.ts, all of which map
  * over `assignees` too): a `Session` built directly, as this test double
- * does, bypasses `src/github.ts`'s `pullRequestFor`/`pullRequestStatusFor` —
+ * does, bypasses `src/github.ts`'s `pullRequestLocated`/`pullRequestStatusFor` —
  * the ONE place a real `gh` response is normalized (every array-shaped field
  * defaulted to `[]` if absent; see `normalizePullRequest`/
  * `normalizePullRequestStatus` and their own dedicated, per-field coverage

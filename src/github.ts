@@ -2908,13 +2908,6 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       return { repo, pr: { ...normalizePullRequest(mapGhPullRequestFromNode(pr)), ...privacy } };
     };
 
-    /** A PR by explicit repo and number: `pullRequestLocated`'s PR. */
-    const pullRequestFor = async (
-      repo: string,
-      number: number,
-      opts: { expectedPrId?: string; capabilities: ProviderCapabilities },
-    ): Promise<PullRequest> => (await pullRequestLocated(repo, number, opts)).pr;
-
     /**
      * Pages a PR's remaining commits past the initial 100 by PR node id,
      * oldest first, re-acquiring the account lease before each page.
@@ -3020,17 +3013,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     /**
      * Pull request resolution for bare numbers, URLs, branches, owner:branch, or no-target (current branch).
      * URLs and numbers are parsed locally; branches, owner:branch, and current branch use findPullRequest.
-     * All PR fetching goes over HTTP GraphQL via pullRequestFor. Answers the PR with the
+     * All PR fetching goes over HTTP GraphQL via pullRequestLocated. Answers the PR with the
      * repo (`owner/repo`) it was read from.
      */
     const pullRequest = async (
       target: string | undefined,
       opts: { capabilities: ProviderCapabilities },
     ): Promise<{ repo: string; pr: PullRequest }> => {
-      const read = async (repo: string, number: number) => ({
-        repo,
-        pr: await pullRequestFor(repo, number, opts),
-      });
+      const read = (repo: string, number: number) => pullRequestLocated(repo, number, opts);
       const trimmed = target?.trim();
       if (!trimmed) {
         const repo = await currentRepo();
@@ -6830,7 +6820,6 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       reachRead,
       repoInvolvement,
       pullRequest,
-      pullRequestFor,
       pullRequestLocated,
       drainPullRequestCommits,
       pullRequestStatusFor,
