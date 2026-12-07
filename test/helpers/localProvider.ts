@@ -937,6 +937,8 @@ export const createLocalProvider = ({
         await git(["update-ref", `refs/heads/${seed.headBranch}`, commitOid, tip]);
         touch();
       },
+      // The local viewer, with no account behind it.
+      viewer: async () => viewer,
       // No CI runs here: every commit of the change reports no checks.
       commitChecks: async () =>
         new Map((await commits(await head())).map((oid) => [oid, null] as const)),

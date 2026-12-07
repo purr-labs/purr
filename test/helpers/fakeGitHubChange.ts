@@ -1034,4 +1034,8 @@ export const serveGitHubChanges = (
       },
     });
   });
+  // Who the token acts as.
+  gh.respondAlways("viewer { id login }", () =>
+    ok({ viewer: { id: `U_${viewer}`, login: viewer } }),
+  );
 };

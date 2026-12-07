@@ -1009,6 +1009,11 @@ for (const adapter of [github, local]) {
     assert.deepEqual([read.annotations, read.runs, read.drain], [[], [], undefined]);
   });
 
+  void test(`${adapter.name}: the viewer is who acts on the change`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    assert.equal(await ops.viewer(), VIEWER);
+  });
+
   void test(`${adapter.name}: no data for a capability its own column declares false`, async (t) => {
     const ops = adapter.world(t, repo(t), adapter.ownColumn).change(2);
     assert.deepEqual(dataForAbsent(adapter.ownColumn, await exercise(ops)), []);

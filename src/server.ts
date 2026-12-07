@@ -8936,6 +8936,7 @@ export const startServer = async ({
       const { session } = entry;
       requireOnline();
       const { event, body: text } = asSubmitBody(body);
+      const change = changeOperationsOf(session, gh!, hostCapabilities());
       let viewer = session.viewerLogin;
       let blocked = eventBlockedReason(
         viewer,
@@ -8947,13 +8948,13 @@ export const startServer = async ({
         // If session.viewerLogin was carried from an earlier lookup, re-check
         // live viewer login in case of `gh auth switch` before refusing with 400.
         // As the session's own identity: the default's cached login for the default's
-        // session, a pinned identity's own (`gh` is its GitHub) for a session bound to it,
-        // so the default's login is never written into another identity's session.
+        // session, a pinned identity's own (who acts on the change through `gh`) for a session
+        // bound to it, so the default's login is never written into another identity's session.
         try {
           const liveViewer =
             opts?.served === undefined || opts.served.kind === "default"
               ? await viewerLogin()
-              : await gh!.getViewerLogin();
+              : await change.viewer();
           if (liveViewer !== null && liveViewer !== viewer) {
             await publishOn(session, () => {
               session.viewerLogin = liveViewer;
@@ -8973,7 +8974,6 @@ export const startServer = async ({
       if (blocked !== null) throw new BadRequest(blocked);
       // Submitting with no pending review (e.g. a plain Approve) still goes
       // through a pending review — created and submitted in one request.
-      const change = changeOperationsOf(session, gh!, hostCapabilities());
       const reviewId = await ensurePendingReview(
         session.repo,
         session.pr.number,

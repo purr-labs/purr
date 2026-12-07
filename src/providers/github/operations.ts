@@ -132,6 +132,7 @@ export type GitHubOperationsClient = Pick<
   | "commitChecksRollups"
   | "drainCommitChecksRollups"
   | "checkAnnotationsFor"
+  | "getViewerLogin"
 >;
 
 /**
@@ -655,6 +656,7 @@ export const githubChangeOperations = (
         updateMethod: method,
       });
     },
+    viewer: () => gh.getViewerLogin(),
     commitChecks: () => gh.commitChecksRollups(bound.repo, bound.number),
     commitChecksFirstPage: () =>
       gh.commitChecksRollups(bound.repo, bound.number, { firstPageOnly: true }),

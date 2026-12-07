@@ -491,6 +491,8 @@ export interface ChangeOperations {
    * Refused without `nativeStacks`.
    */
   rebaseStackLayer(input: { expectedHeadOid: string }): Promise<void>;
+  /** The login acting on the change through this provider; null when it cannot tell now. */
+  viewer(): Promise<string | null>;
   /** Each of the change's commits' checks, by oid; null for a commit the provider reports none on. */
   commitChecks(): Promise<Map<string, StatusCheckRollupItem[] | null>>;
   /** The first page of `commitChecks`, with the cursor to read the rest from when there is more. */
