@@ -8,9 +8,14 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { UNSUPPORTED_CODE } from "@purr/api-types";
+import { prApiPath, UNSUPPORTED_CODE } from "@purr/api-types";
+import type { Server } from "node:http";
+import { launchWeb } from "../src/launch.ts";
+import { createPrOwners } from "../src/prOwners.ts";
+import { PROVIDER_COLUMNS, UnservedOperationError } from "../src/providers/capabilities.ts";
+import type { LocalChanges } from "../src/providers/localChanges.ts";
 import { startServer, type StartServerOptions } from "../src/server.ts";
-import { openSessionFor } from "../src/review.ts";
+import { openSession, openSessionFor, syncCommand } from "../src/review.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -20,7 +25,10 @@ import { tmpDir } from "./helpers/tmp.ts";
 
 const VIEWER = "octocat";
 const KEY = "local/sandbox#1";
-const ENCODED = encodeURIComponent(KEY);
+/** The change's locator: at this point a registered local change is named as a GitHub PR is. */
+const LOCATOR = "github:github.com:local/sandbox#1";
+const ENCODED = encodeURIComponent(LOCATOR);
+const PATH = prApiPath({ locator: LOCATOR });
 
 /** A repository with `main` and a `feature` branch one commit ahead. */
 const sandbox = (t: TestContext): { dir: string; head: string } => {
@@ -39,21 +47,21 @@ const post = { method: "POST", headers: { "Content-Type": "application/json" }, 
 
 /** Every request form that names the local change, and the answer each must get. */
 const REQUESTS: { path: string; init?: RequestInit; status: number; unsupported?: true }[] = [
-  { path: "/api/pr/local/sandbox/1/review", status: 404, unsupported: true },
-  { path: "/api/pr/local/sandbox/1/review/ops/op-1", status: 404, unsupported: true },
-  { path: "/api/pr/local/sandbox/1/sync-status", status: 404, unsupported: true },
-  { path: "/api/pr/local/sandbox/1/annotations?scope=head", status: 404, unsupported: true },
-  { path: "/api/pr/local/sandbox/1/merge", status: 404, unsupported: true },
+  { path: `${PATH}/review`, status: 404, unsupported: true },
+  { path: `${PATH}/review/ops/op-1`, status: 404, unsupported: true },
+  { path: `${PATH}/sync-status`, status: 404, unsupported: true },
+  { path: `${PATH}/annotations?scope=head`, status: 404, unsupported: true },
+  { path: `${PATH}/merge`, status: 404, unsupported: true },
   {
-    path: "/api/pr/local/sandbox/1/merge/rebase-stack",
+    path: `${PATH}/merge/rebase-stack`,
     init: post,
     status: 404,
     unsupported: true,
   },
-  { path: "/api/pr/local/sandbox/1/review/viewed", init: post, status: 404, unsupported: true },
+  { path: `${PATH}/review/viewed`, init: post, status: 404, unsupported: true },
   // A tab naming another identity: no identity is resolved for a local change at all.
   {
-    path: "/api/pr/local/sandbox/1/session",
+    path: `${PATH}/session`,
     init: { headers: { "X-Purr-Identity": "U_somebody_else" } },
     status: 200,
   },
@@ -69,7 +77,12 @@ const REQUESTS: { path: string; init?: RequestInit; status: number; unsupported?
     init: {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ window: "w1", seq: 1, prs: [KEY], acting: { [KEY]: "U_octocat" } }),
+      body: JSON.stringify({
+        window: "w1",
+        seq: 1,
+        prs: [LOCATOR],
+        acting: { [LOCATOR]: "github:github.com:U_octocat" },
+      }),
     },
     status: 200,
   },
@@ -95,18 +108,12 @@ interface World {
   mark: () => Promise<void>;
 }
 
-/**
- * A server with `local/sandbox#1` registered, started with `options`. The lease count starts
- * before the server does, so a pre-open at startup is counted too.
- */
-const world = async (
-  t: TestContext,
-  options: Pick<StartServerOptions, "initial" | "launchTarget"> = {},
-  signedOut = false,
-): Promise<World> => {
+/** `local/sandbox#1` registered with a local provider, and a fake GitHub counting its use. */
+const registered = async (t: TestContext, signedOut = false) => {
   withEnv(t, {
     PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
     PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
+    PURR_GC: "0",
   });
   const { dir, head } = sandbox(t);
   const source = createLocalProvider({
@@ -127,6 +134,7 @@ const world = async (
   const gh = fakeGitHub(t, { login: VIEWER });
   await gh.account.ready;
   if (signedOut) await gh.account.signOut();
+  // Counted from here, before any server or command starts.
   let leases = 0;
   const lease = gh.account.lease.bind(gh.account);
   gh.account.lease = (...args) => {
@@ -134,45 +142,33 @@ const world = async (
     return lease(...args);
   };
   let builds = 0;
-  const server = await startServer({
-    initial: null,
-    ...options,
-    port: 0,
-    open: false,
-    github: gh.github,
-    connectivity: gh.connectivity,
-    account: gh.account,
-    localChanges: new Map([
-      [
-        KEY,
-        {
-          open: async () => {
-            builds += 1;
-            return openSessionFor({
+  const localChanges: LocalChanges = new Map([
+    [
+      KEY,
+      {
+        open: async () => {
+          builds += 1;
+          return openSessionFor({
+            repo: "local/sandbox",
+            number: 1,
+            dir: clone,
+            ledger: testLedger(emptyReviewState(), { repo: "local/sandbox", number: 1 }),
+            deps: { account: gh.account, scope: gh.github.scope, youLogins: () => undefined },
+            capabilities: source.operations.capabilities,
+            located: {
               repo: "local/sandbox",
-              number: 1,
-              dir: clone,
-              ledger: testLedger(emptyReviewState(), { repo: "local/sandbox", number: 1 }),
-              deps: { account: gh.account, scope: gh.github.scope, youLogins: () => undefined },
-              capabilities: source.operations.capabilities,
-              located: {
-                repo: "local/sandbox",
-                opened: { pr: await source.operations.open(), source },
-              },
-            });
-          },
+              opened: { pr: await source.operations.open(), source },
+            },
+          });
         },
-      ],
-    ]),
-  });
-  t.after(() => server.close());
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-
+      },
+    ],
+  ]);
   let before = 0;
   let leasesBefore = 0;
   return {
-    base: `http://127.0.0.1:${address.port}`,
+    gh,
+    localChanges,
     head,
     capabilities: source.operations.capabilities,
     builds: () => builds,
@@ -195,9 +191,49 @@ const world = async (
   };
 };
 
+/**
+ * A server with `local/sandbox#1` registered, started with `options` by `startServer`, or by the
+ * web launcher the CLI and desktop start it with. A pre-open at startup is counted too.
+ */
+const world = async (
+  t: TestContext,
+  options: Pick<StartServerOptions, "initial" | "launchTarget"> = {},
+  signedOut = false,
+  via: "startServer" | "launchWeb" = "startServer",
+): Promise<World> => {
+  const r = await registered(t, signedOut);
+  const shared = {
+    port: 0,
+    open: false,
+    github: r.gh.github,
+    connectivity: r.gh.connectivity,
+    account: r.gh.account,
+    localChanges: r.localChanges,
+  };
+  let server: Server;
+  if (via === "launchWeb") {
+    const launched = await launchWeb({ initial: null, ...options, ...shared });
+    t.after(() => launched.stopBackground());
+    server = launched.server;
+  } else {
+    server = await startServer({ initial: null, ...options, ...shared });
+  }
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    head: r.head,
+    capabilities: r.capabilities,
+    builds: r.builds,
+    mark: r.mark,
+    assertUntouched: r.assertUntouched,
+  };
+};
+
 /** The served session of the local change: its head and the column it reports. */
 const assertSession = async ({ base, head, capabilities }: World): Promise<void> => {
-  const res = await fetch(`${base}/api/pr/local/sandbox/1/session`);
+  const res = await fetch(`${base}${PATH}/session`);
   const text = await res.text();
   assert.equal(res.status, 200, text);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
@@ -244,7 +280,13 @@ void test("opening a registered local change by name looks up no repository and 
   });
   const text = await res.text();
   assert.equal(res.status, 200, text);
-  assert.deepEqual(parsed(text).ref, { owner: "local", repo: "sandbox", number: 1 });
+  assert.deepEqual(parsed(text).ref, {
+    locator: LOCATOR,
+    repoPath: "local/sandbox",
+    repoName: "sandbox",
+    repoOwner: "local",
+    number: 1,
+  });
   await assertSession(w);
   await w.assertUntouched();
 });
@@ -270,10 +312,11 @@ for (const signedOut of [false, true]) {
     const text = await boot.text();
     assert.equal(boot.status, 200, text);
     assert.deepEqual(parsed(text).initialPr, {
-      owner: "local",
-      repo: "sandbox",
+      locator: LOCATOR,
+      repoPath: "local/sandbox",
+      repoName: "sandbox",
+      repoOwner: "local",
       number: 1,
-      locator: "github:github.com:local/sandbox#1",
     });
     // The boot's own reads (the working directory's repository, the viewer) name no PR.
     await w.mark();
@@ -282,3 +325,40 @@ for (const signedOut of [false, true]) {
     await w.assertUntouched();
   });
 }
+
+void test("the web launcher registers local changes: a local launch PR reaches no GitHub path", async (t) => {
+  const w = await world(
+    t,
+    { initial: { owner: "local", repo: "sandbox", number: 1 } },
+    false,
+    "launchWeb",
+  );
+  assert.equal(w.builds(), 1);
+  await w.assertUntouched();
+  await assertSession(w);
+  assert.equal(w.builds(), 1);
+  await w.assertUntouched();
+});
+
+void test("the terminal's status opens a registered local change through its provider, and sync refuses it", async (t) => {
+  const r = await registered(t);
+  const owners = createPrOwners({ host: "github.com" });
+  t.after(() => owners.closeAll());
+  const deps = {
+    github: r.gh.github,
+    connectivity: r.gh.connectivity,
+    account: r.gh.account,
+    youLogins: () => undefined,
+  };
+  const columns = () => PROVIDER_COLUMNS.github;
+  await r.mark();
+  const session = await openSession(KEY, owners, deps, columns, r.localChanges);
+  assert.equal(session.head, r.head);
+  assert.equal(r.builds(), 1);
+  await assert.rejects(
+    syncCommand(KEY, owners, deps, columns, r.localChanges),
+    UnservedOperationError,
+  );
+  assert.equal(r.builds(), 1);
+  await r.assertUntouched();
+});

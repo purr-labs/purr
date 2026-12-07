@@ -437,7 +437,7 @@ import type {
   ProviderCapabilities,
   ProviderCapability,
 } from "@purr/api-types";
-import type { LocalChange, LocalChanges } from "./providers/localChanges.ts";
+import { localChangeAt, type LocalChange, type LocalChanges } from "./providers/localChanges.ts";
 import {
   NO_CAPABILITIES,
   providerCapabilities,
@@ -5826,7 +5826,7 @@ export const startServer = async ({
    * The one decision, made where a request names a PR (its path, a `?prs=` list, a `?pr=`) and
    * before any identity is chosen, a lease taken or a session opened.
    */
-  const localChangeOf = (ref: PrRef): LocalChange | undefined => localChanges.get(refKey(ref));
+  const localChangeOf = (ref: PrRef): LocalChange | undefined => localChangeAt(localChanges, ref);
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each local change's one session build, by ref key
   const localSessions = new Map<string, Promise<Session>>();
   /** The local change's session, built once by its provider. */

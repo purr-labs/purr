@@ -4,6 +4,8 @@
 // every other is GitHub's. Nothing about a request (its order, a live session, a header) moves
 // that decision.
 
+import type { PrRef } from "@purr/github-refs";
+import { refKey } from "../processStamps.ts";
 import type { Session } from "../review.ts";
 
 /** One change a local provider serves. */
@@ -14,3 +16,10 @@ export interface LocalChange {
 
 /** The registered local changes, keyed by `refKey` of the address requests name them by. */
 export type LocalChanges = ReadonlyMap<string, LocalChange>;
+
+/**
+ * The local change registered at `ref`, or undefined when GitHub serves it: the one decision of
+ * which provider serves a PR, for the server's requests and pre-opens and the terminal commands.
+ */
+export const localChangeAt = (changes: LocalChanges, ref: PrRef): LocalChange | undefined =>
+  changes.get(refKey(ref));

@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { mapBounded } from "./mapBounded.ts";
-import type { CapabilitySource } from "./providers/capabilities.ts";
+import { UnservedOperationError, type CapabilitySource } from "./providers/capabilities.ts";
+import { localChangeAt, type LocalChange, type LocalChanges } from "./providers/localChanges.ts";
+import { parsePrRef } from "@purr/github-refs";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
 import { githubSessionChange, type GitHubSource } from "./providers/github/operations.ts";
 import { withoutCursor, type Change, type LocalSource } from "./providers/operations.ts";
@@ -664,15 +666,31 @@ export const ledgerForCli = async (
   }
 };
 
-/** Opens a PR resolved from the cwd's repo (the classic `purr [pr]` path). */
+/** The local change `target` names, when it names one registered in `localChanges`. */
+const localChangeNamed = (
+  target: string | undefined,
+  localChanges: LocalChanges,
+  origin: string,
+): LocalChange | undefined => {
+  const named = target === undefined ? null : parsePrRef(target.trim(), { origin });
+  return named ? localChangeAt(localChanges, named) : undefined;
+};
+
+/**
+ * Opens a PR resolved from the cwd's repo (the classic `purr [pr]` path). A target naming a
+ * registered local change opens through its provider, before any GitHub read or lease.
+ */
 export const openSession = async (
   target: string | undefined,
   owners: PrOwners,
   cliDeps: Omit<ReviewDeps, "capabilities">,
   source: CapabilitySource,
+  localChanges: LocalChanges = new Map(),
 ): Promise<Session> => {
   const gh = cliDeps.github;
   if (!gh) throw new Error("openSession requires github in deps");
+  const local = localChangeNamed(target, localChanges, gh.account.host().web);
+  if (local) return local.open();
   const capabilities = source(gh.account.host().host);
   const { repo, pr } = await gh.pullRequest(target, { capabilities });
   // The session is the PR's own repo throughout: its ledger, its reads and its writes. The cwd
@@ -711,7 +729,15 @@ export const syncCommand = async (
   owners: PrOwners,
   cliDeps: Omit<ReviewDeps, "capabilities">,
   source: CapabilitySource,
-): Promise<SyncViewedResult> => syncViewed(await openSession(target, owners, cliDeps, source));
+  localChanges: LocalChanges = new Map(),
+): Promise<SyncViewedResult> => {
+  // Sync pushes Viewed marks to GitHub: a local change's provider has none to push to.
+  const origin = cliDeps.github?.account.host().web;
+  if (origin !== undefined && localChangeNamed(target, localChanges, origin)) {
+    throw new UnservedOperationError("sync");
+  }
+  return syncViewed(await openSession(target, owners, cliDeps, source, localChanges));
+};
 
 /** Options for opening a PR against an explicit repo and clone directory. */
 export interface OpenSessionForOptions {
