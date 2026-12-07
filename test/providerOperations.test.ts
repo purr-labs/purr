@@ -1389,6 +1389,38 @@ void test("the merge workflow reads no provider's wording: only GitHub's adapter
   assert.doesNotMatch(service, /githubErrors\.ts|GitHubApiError/);
 });
 
+void test("local: a ref write git refuses with neither branch moved is git's failure, not a moved branch", async (t) => {
+  const fixture = repo(t);
+  const lock = join(fixture.dir, ".git", "refs", "heads", "feature.lock");
+  const provider = createLocalProvider({
+    repo: fixture.dir,
+    viewer: VIEWER,
+    now: () => "2026-12-01T00:00:00Z",
+    // Another git process holds the head branch's lock while the merge moves its refs.
+    beforeMergeWrite: async () => {
+      writeFileSync(lock, "");
+    },
+  });
+  const ops = provider.change({
+    number: 1,
+    title: "Change a, add b",
+    body: "",
+    author: "hubot",
+    baseBranch: "main",
+    headBranch: "feature",
+  });
+  const { head } = await ops.open();
+  await assert.rejects(
+    ops.merge(
+      { action: "direct_merge", method: "MERGE", sha: head, bypass: false },
+      { timeoutMs: 10_000 },
+    ),
+    /feature\.lock/,
+  );
+  assert.equal(await localGit(fixture.dir)(["rev-parse", "main"]), fixture.base);
+  assert.equal((await ops.open()).state, "open");
+});
+
 void test("github: a first page with a next page is not the whole commit list", async (t) => {
   const fixture = repo(t);
   const gh = fakeGitHub(t, { login: VIEWER });

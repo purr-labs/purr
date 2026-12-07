@@ -891,11 +891,15 @@ export const createLocalProvider = ({
             `update refs/heads/${seed.baseBranch} ${commitOid} ${onto}`,
             "commit",
           ]);
-        } catch {
-          const moved = (await branchTip(seed.headBranch)) !== tip;
-          return moved
-            ? refusal("head_moved", "The change's head moved while merging.")
-            : refusal("base_moved", `${seed.baseBranch} moved while merging.`);
+        } catch (error) {
+          if ((await branchTip(seed.headBranch)) !== tip) {
+            return refusal("head_moved", "The change's head moved while merging.");
+          }
+          if ((await branchTip(seed.baseBranch)) !== onto) {
+            return refusal("base_moved", `${seed.baseBranch} moved while merging.`);
+          }
+          // Neither moved: git itself failed (a held ref lock, say), and says why.
+          throw error;
         }
         merged = { at: now(), base: onto, head: tip, commitOid };
         const mergeId = nextId("merge");
