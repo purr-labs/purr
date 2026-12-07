@@ -17,12 +17,27 @@ import {
   isLineUnresolvedError,
   isOnePendingReviewError,
   lineOutsideDiffAmong,
+  type AsyncMergeResponse,
   type DraftReviewThreadInput,
+  type MergeBoxWire,
   type GhUser,
   type GitHub,
   type PullRequest,
 } from "../../github.ts";
-import { isMissingBodyQuirk } from "../../githubErrors.ts";
+import {
+  GitHubAbortError,
+  GitHubNetworkError,
+  GitHubTimeoutError,
+  isMissingBodyQuirk,
+} from "../../githubErrors.ts";
+import {
+  deriveMergeBox,
+  headRefIdOf,
+  pullRequestIdOf,
+  stackRebaseCandidate,
+  unmergedStackLayers,
+} from "../../mergeBox.ts";
+import { classifyAsyncMergeResponse } from "../../mergeErrors.ts";
 import { deriveLifecycle } from "../../reviewState.ts";
 import { githubReviewState } from "./status.ts";
 import { requireCapability } from "../capabilities.ts";
@@ -35,6 +50,9 @@ import type {
   ChangeReview,
   ChangeState,
   HostReviewDecision,
+  MergeGateRead,
+  MergeResultAnswer,
+  MergeSubmission,
   NewLineComment,
 } from "../operations.ts";
 import {
@@ -96,7 +114,129 @@ export type GitHubOperationsClient = Pick<
   | "viewedStates"
   | "setViewed"
   | "pullRequestObservationFor"
+  | "mergeBoxFor"
+  | "stackLinearity"
+  | "lease"
+  | "resolvePrLocation"
+  | "mergeAsync"
+  | "mergeAsyncResult"
+  | "mergeLayersFor"
+  | "headRefOidFor"
+  | "deleteRef"
+  | "enablePullRequestAutoMerge"
+  | "disablePullRequestAutoMerge"
+  | "dequeuePullRequest"
+  | "updatePullRequestBranch"
+  | "mergeQueueExists"
 >;
+
+/**
+ * Each unmerged layer's `behindBy` against its own base, or null when any layer lacks the names
+ * to compare or the read fails: a missing answer leaves the offer off, it never fails the box.
+ */
+const stackBehindOf = async (
+  wire: MergeBoxWire,
+  repo: string,
+  gh: Pick<GitHub, "stackLinearity">,
+): Promise<(number | null)[] | null> => {
+  const layers = unmergedStackLayers(wire).map((layer) => ({
+    headRefName: layer.pullRequest.headRefName ?? "",
+    baseRefName: layer.pullRequest.baseRefName ?? "",
+  }));
+  if (layers.length === 0 || layers.some((l) => !l.headRefName || !l.baseRefName)) return null;
+  try {
+    return await gh.stackLinearity(repo, layers);
+  } catch {
+    return null;
+  }
+};
+
+/** A merge box read, as the merge workflow takes it. */
+const mergeGateOf = (
+  wire: MergeBoxWire,
+  base: string,
+  repo: string,
+  gh: Pick<GitHub, "stackLinearity">,
+): MergeGateRead => ({
+  boxFor: (checks, options) => deriveMergeBox(wire, checks, options),
+  readStackBehind: async ({ mergeDisabled }) => {
+    if (stackRebaseCandidate(wire, { mergeDisabled })) {
+      wire.stackBehind = await stackBehindOf(wire, repo, gh);
+    }
+  },
+  changeId: pullRequestIdOf(wire),
+  headBranch: headRefIdOf(wire),
+  target: wire.effectiveTarget ?? null,
+  queue:
+    wire.repository === null || wire.repository === undefined
+      ? null
+      : {
+          branch: wire.effectiveTarget ?? wire.repository.pullRequest?.baseRefName ?? base,
+          exists: wire.repository.mergeQueue !== null,
+        },
+  stackLayers: unmergedStackLayers(wire).map((layer) => ({
+    number: layer.pullRequest.number,
+    changeId: layer.pullRequest.id!,
+    headOid: layer.pullRequest.headRefOid!,
+    headBranch: layer.pullRequest.headRef?.id ?? null,
+  })),
+});
+
+/** What GitHub's answer to the merge PUT means for the operation. */
+export const mergeSubmissionOf = (response: AsyncMergeResponse): MergeSubmission => {
+  const { httpStatus } = response;
+  if (httpStatus === 202) {
+    return {
+      outcome: "accepted",
+      httpStatus,
+      ...(response.status !== null && { status: response.status }),
+      ...(response.uuid !== undefined && { uuid: response.uuid }),
+      origin: "ours",
+    };
+  }
+  if (httpStatus === 200 && (response.status === "merged" || response.status === "enqueued")) {
+    return {
+      outcome: "already",
+      httpStatus,
+      status: response.status,
+      ...(response.sha !== undefined && { details: { sha: response.sha } }),
+      origin: "observed",
+    };
+  }
+  if (httpStatus === 409 && response.uuid !== undefined) {
+    return {
+      outcome: "accepted",
+      httpStatus,
+      ...(response.status !== null && { status: response.status }),
+      uuid: response.uuid,
+      origin: "adopted",
+      ...(response.adopted !== undefined && { adopted: response.adopted }),
+    };
+  }
+  if (httpStatus < 400 || httpStatus >= 500) {
+    return { outcome: "indeterminate", httpStatus, origin: "ours" };
+  }
+  const classified = classifyAsyncMergeResponse(response);
+  return {
+    outcome: "rejected",
+    httpStatus,
+    details: { message: classified.message, code: classified.code },
+    origin: "ours",
+  };
+};
+
+/** GitHub's answer to a merge-result read, as the merge records take it. */
+const mergeResultOf = (response: AsyncMergeResponse): MergeResultAnswer =>
+  response.httpStatus === 404
+    ? { kind: "not_found" }
+    : response.status === null
+      ? { kind: "unrecognized" }
+      : {
+          kind: "status",
+          status: response.status,
+          ...(response.message !== undefined && { message: response.message }),
+          ...(response.sha !== undefined && { sha: response.sha }),
+        };
 
 /**
  * Where a line of the change's diff at an earlier commit sits for GitHub's position-based
@@ -440,6 +580,89 @@ export const githubChangeOperations = (
     markViewed: async (path, viewed) => {
       requireCapability(capabilities, "reviewedFiles");
       await gh.setViewed((await target()).pullRequestId, path, viewed);
+    },
+    mergeGate: async (base) =>
+      mergeGateOf(
+        await gh.mergeBoxFor(bound.repo, bound.number, base, {
+          ...(bound.id ? { expectedPrId: bound.id } : {}),
+          capabilities,
+        }),
+        base,
+        bound.repo,
+        gh,
+      ),
+    relocate: async () => {
+      const { pullRequestId } = await target();
+      const location = await gh.resolvePrLocation(await gh.lease(), pullRequestId);
+      bound = { ...location, id: pullRequestId };
+      return location;
+    },
+    merge: async (request, { timeoutMs }) => {
+      if (request.action === "merge_queue") requireCapability(capabilities, "mergeQueue");
+      try {
+        return mergeSubmissionOf(
+          await gh.mergeAsync({ repo: bound.repo, number: bound.number }, request, { timeoutMs }),
+        );
+      } catch (error) {
+        // No HTTP answer (timeout, network): the merge may or may not have been taken.
+        if (
+          error instanceof GitHubNetworkError ||
+          error instanceof GitHubTimeoutError ||
+          error instanceof GitHubAbortError
+        ) {
+          return { outcome: "indeterminate", origin: "ours" };
+        }
+        throw error;
+      }
+    },
+    mergeResult: async (id, { timeoutMs }) =>
+      mergeResultOf(
+        await gh.mergeAsyncResult(
+          bound.id === undefined
+            ? { repo: bound.repo, number: bound.number }
+            : { repo: bound.repo, number: bound.number, pullRequestId: bound.id },
+          id,
+          { timeoutMs },
+        ),
+      ),
+    mergeSetLayers: (changeIds, { timeoutMs }) => gh.mergeLayersFor(changeIds, { timeoutMs }),
+    branchHead: (branch) => gh.headRefOidFor(branch),
+    deleteBranch: (branch) => gh.deleteRef(branch),
+    enableAutoMerge: async (input) => {
+      requireCapability(capabilities, "autoMerge");
+      return gh.enablePullRequestAutoMerge({
+        pullRequestId: (await target()).pullRequestId,
+        ...input,
+      });
+    },
+    disableAutoMerge: async () => {
+      requireCapability(capabilities, "autoMerge");
+      await gh.disablePullRequestAutoMerge({ pullRequestId: (await target()).pullRequestId });
+    },
+    dequeue: async () => {
+      requireCapability(capabilities, "mergeQueue");
+      await gh.dequeuePullRequest({ id: (await target()).pullRequestId });
+    },
+    updateBranch: async ({ expectedHeadOid, method }) => {
+      requireCapability(capabilities, "updateFromBase");
+      await gh.updatePullRequestBranch({
+        pullRequestId: (await target()).pullRequestId,
+        expectedHeadOid,
+        updateMethod: method,
+      });
+    },
+    // GitHub rebases a stack's layer as it updates any branch: by rebase.
+    rebaseStackLayer: async ({ expectedHeadOid }) => {
+      requireCapability(capabilities, "nativeStacks");
+      await gh.updatePullRequestBranch({
+        pullRequestId: (await target()).pullRequestId,
+        expectedHeadOid,
+        updateMethod: "REBASE",
+      });
+    },
+    queueExists: async (branch) => {
+      requireCapability(capabilities, "mergeQueue");
+      return gh.mergeQueueExists(bound.repo, branch);
     },
   };
 };

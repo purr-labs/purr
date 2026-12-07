@@ -76,17 +76,18 @@ void test("GET .../merge derives the box from one GraphQL read", async (t) => {
   assert.equal(box.stack, null, "a non-stacked PR carries no stack");
 });
 
-void test("mergeService routes all mergeBox reads through a single readBox seam", () => {
+void test("mergeService routes all merge-gate reads through a single readGate seam", () => {
   const source = readFileSync(new URL("../src/mergeService.ts", import.meta.url).pathname, "utf-8");
-  const matches = [...source.matchAll(/\.mergeBoxFor\(/g)];
+  const matches = [...source.matchAll(/\.mergeGate\(/g)];
   assert.equal(
     matches.length,
     1,
-    `mergeBoxFor must only be called once in mergeService.ts (inside readBox), found ${matches.length}`,
+    `mergeGate must only be called once in mergeService.ts (inside readGate), found ${matches.length}`,
   );
+  assert.doesNotMatch(source, /\.mergeBoxFor\(/);
   assert.match(
     source,
-    /const readBox = async \(\s*ref: PrRef,\s*repo: string,\s*number: number,\s*base: string,/,
+    /const readGate = async \(\s*ref: PrRef,\s*change: ChangeOperations,\s*base: string,[^]*?change\.mergeGate\(base\)/,
   );
 });
 

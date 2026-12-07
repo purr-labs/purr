@@ -15,6 +15,7 @@ import type { AsyncMergeResponse } from "./github.ts";
 import { classifyGitHubError } from "./connectivity.ts";
 import { RateLimitedError, RepositoryMovedError } from "./github.ts";
 import { GitHubApiError } from "./githubErrors.ts";
+import { MergeWriteRefusedError } from "./providers/operations.ts";
 import { responseErrorText, stringifyStderr } from "./responseErrors.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -83,6 +84,8 @@ const codeFor = (text: string): MergeErrorCode | undefined => {
  * User-facing error text from child failures follows src/responseErrors.ts.
  */
 export const classifyMergeError = (error: unknown): ClassifiedMergeError => {
+  // A refusal the provider's adapter already named.
+  if (error instanceof MergeWriteRefusedError) return { code: error.code, message: error.message };
   if (error instanceof RepositoryMovedError) {
     return {
       code: "repository-moved",

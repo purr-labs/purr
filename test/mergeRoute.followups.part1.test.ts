@@ -178,7 +178,9 @@ void test("CANCELS rows at module scope are pure objects reading only parameters
     branchDeletion: { offered: false, fork: false, defaultBranch: false },
   } as unknown as MergeBoxPayload;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const dummyWire = {} as unknown as import("../src/github.ts").MergeBoxWire;
+  const dummyRead = {
+    headBranch: null,
+  } as unknown as import("../src/providers/operations.ts").MergeGateRead;
   const gate: import("@purr/api-types").MergeErrorPayload["gate"] = {
     status: "CLEAN",
     isDraft: false,
@@ -188,7 +190,7 @@ void test("CANCELS rows at module scope are pure objects reading only parameters
     session: dummySession,
     ref: dummyRef,
     box: dummyBox,
-    wire: dummyWire,
+    read: dummyRead,
     gate,
   };
 

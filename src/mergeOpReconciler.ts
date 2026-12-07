@@ -9,7 +9,8 @@
 import type { MergeLayerOutcome } from "@purr/api-types";
 
 import { AccountChangedError } from "./account/account.ts";
-import { RepositoryMovedError, type AsyncMergeResponse, type PrTarget } from "./github.ts";
+import { RepositoryMovedError } from "./github.ts";
+import type { MergeResultAnswer } from "./providers/operations.ts";
 import { terminalSafe } from "./terminalText.ts";
 import {
   captureCurrency,
@@ -41,7 +42,7 @@ export interface MergeOpReconcilerDeps {
    */
   getResult: (
     prKey: string,
-    target: PrTarget,
+    target: MergeResultTarget,
     uuid: string,
     timeoutMs: number,
     startedBy?: MergeStarter,
@@ -67,7 +68,14 @@ export interface MergeOpReconcilerDeps {
  * starter is still stored (its context is not live and signed in now), so a not-found says
  * only that this identity cannot see the merge.
  */
-export type MergeResultRead = AsyncMergeResponse & { notByStarter?: boolean };
+export type MergeResultRead = MergeResultAnswer & { notByStarter?: boolean };
+
+/** The change a merge's result is read on: where it lives and its id. */
+export interface MergeResultTarget {
+  repo: string;
+  number: number;
+  changeId: string;
+}
 
 export interface MergeOpReconciler {
   start: () => void;
@@ -182,22 +190,22 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       }
       return;
     }
-    const target: PrTarget = {
+    const target: MergeResultTarget = {
       repo: `${owner}/${repo}`,
       number,
-      pullRequestId: entry.nodeId,
+      changeId: entry.nodeId,
     };
     try {
       const response = await deps.getResult(prKey, target, uuid, timeoutMs, files.claim.startedBy);
-      if (response.httpStatus === 404 && response.notByStarter === true) {
+      if (response.kind === "not_found" && response.notByStarter === true) {
         // Pending, never lost, until the starter reads it or is removed.
         if (currency.check()) lastPolledAt.set(opId, now());
         return;
       }
-      if (response.httpStatus === 404) {
+      if (response.kind === "not_found") {
         candidate = { kind: "error", error: "not_found", observedAt };
-      } else if (response.status === null) {
-        // GitHub answered, but not with the async envelope: nothing learned.
+      } else if (response.kind === "unrecognized") {
+        // The provider answered, but not with a merge's state: nothing learned.
         candidate = { kind: "error", error: "transport", observedAt };
       } else {
         candidate = {

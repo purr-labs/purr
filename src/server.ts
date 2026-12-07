@@ -6431,11 +6431,19 @@ export const startServer = async ({
       return answers;
     },
     // A provider without merge queues has none on any branch: nothing to ask.
-    queueExists: async (ref, branch) =>
-      hostCapabilities().mergeQueue &&
-      (await fencedAs(bindings.contextOf(ref), (gh) =>
-        gh.mergeQueueExists(`${ref.owner}/${ref.repo}`, branch),
-      )),
+    queueExists: async (ref, branch) => {
+      const capabilities = hostCapabilities();
+      return (
+        capabilities.mergeQueue &&
+        (await fencedAs(bindings.contextOf(ref), (gh) =>
+          changeOperationsFor(
+            gh,
+            { repo: `${ref.owner}/${ref.repo}`, number: ref.number },
+            capabilities,
+          ).queueExists(branch),
+        ))
+      );
+    },
     onDiff: async (ref, stillCurrent) => {
       if (!stillCurrent()) return;
       // `GET status` compares `updatedAt` with the session's baseline, so this
@@ -6509,14 +6517,24 @@ export const startServer = async ({
     getResult: async (observed, target, uuid, timeoutMs, startedBy) => {
       const reader = mergeReaderOf(observed, startedBy);
       const response = await fencedAs(reader.ctx, (gh) =>
-        gh.mergeAsyncResult(target, uuid, { timeoutMs }),
+        changeOperationsFor(
+          gh,
+          { repo: target.repo, number: target.number, id: target.changeId },
+          hostCapabilities(),
+        ).mergeResult(uuid, { timeoutMs }),
       );
       return reader.notByStarter ? { ...response, notByStarter: true } : response;
     },
-    refreshLayers: async (observed, nodeIds, timeoutMs, startedBy) =>
-      await fencedAs(mergeReaderOf(observed, startedBy).ctx, (gh) =>
-        gh.mergeLayersFor(nodeIds, { timeoutMs }),
-      ),
+    refreshLayers: async (observed, nodeIds, timeoutMs, startedBy) => {
+      const ref = refOfPrKey(observed);
+      return await fencedAs(mergeReaderOf(observed, startedBy).ctx, (gh) =>
+        changeOperationsFor(
+          gh,
+          { repo: `${ref.owner}/${ref.repo}`, number: ref.number },
+          hostCapabilities(),
+        ).mergeSetLayers(nodeIds, { timeoutMs }),
+      );
+    },
     publish: (view) => {
       eventBroker.broadcast("merge-operation", view);
       // A settled own merge decides any MERGED transition the poller is holding.
@@ -6706,21 +6724,31 @@ export const startServer = async ({
 
   /**
    * Waits for a non-active stack layer's head to move after rebase (rebase-stack design §4).
-   * Reads only the branch tip, `headRefOidFor`, polling about once a second.
+   * Reads only the branch tip, `branchHead`, polling about once a second.
    */
   const waitForRefMove = async (
     session: Session,
-    refId: string,
+    layer: { number: number; changeId: string | null },
+    branch: string,
     fromOid: string,
     deadline: number,
   ): Promise<string | null> => {
     // The identity the cascade was admitted as, even if the PR's binding has moved since.
     const ctx = ctxOf(session);
+    const change = changeOperationsFor(
+      ctx.github,
+      {
+        repo: session.repo,
+        number: layer.number,
+        ...(layer.changeId === null ? {} : { id: layer.changeId }),
+      },
+      hostCapabilities(),
+    );
     const started = now();
     const timeoutDeadline = Math.min(deadline, started + mergeAckTimeoutMs);
     while (true) {
       try {
-        const currentOid = await ctx.github.headRefOidFor(refId);
+        const currentOid = await change.branchHead(branch);
         if (currentOid !== null && currentOid !== fromOid) return currentOid;
       } catch (error) {
         // A changed account ends the cascade now, and so does a removed identity (its

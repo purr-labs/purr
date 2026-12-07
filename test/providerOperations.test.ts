@@ -12,6 +12,7 @@ import { join, sep } from "node:path";
 import type {
   ConversationCommentPayload,
   PendingReviewPayload,
+  PrChecksPayload,
   ProviderCapabilities,
   ProviderCapability,
   ReviewThreadPayload,
@@ -213,6 +214,24 @@ const local: Adapter = {
     );
     return { change: (number) => changes.get(number)! };
   },
+};
+
+/** No checks and no reviews: the merge box with nothing in its way. */
+const NO_CHECKS: PrChecksPayload = {
+  checks: { overall: "none", checks: [] },
+  review: {
+    decision: "none",
+    githubDecision: null,
+    reviewRequired: false,
+    approvedBy: [],
+    changesRequestedBy: [],
+    commentedBy: [],
+    dismissed: [],
+    awaiting: [],
+    latest: null,
+    reviewers: [],
+  },
+  lifecycle: { merged: null, closedAt: null },
 };
 
 /** What one adapter answered across the slice: everything the contract check reads. */
@@ -852,6 +871,119 @@ for (const adapter of [github, local]) {
       (await ops.conversation()).map((comment) => [comment.author, comment.body]),
       [[VIEWER, "looks fine"]],
     );
+  });
+
+  void test(`${adapter.name}: a merge at the head lands; its result names the commit, and the change reads merged`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    const opened = await ops.open();
+    const read = await ops.mergeGate("main");
+    assert.equal(read.headBranch === null, false);
+    assert.equal(read.target, "main");
+    assert.deepEqual(read.stackLayers, []);
+    const box = read.boxFor(NO_CHECKS, { mergeDisabled: false });
+    assert.equal(box.headRefOid, opened.head);
+    assert.equal(box.prState, "OPEN");
+    assert.equal(box.canMerge, true);
+    assert.ok(box.methods.includes("MERGE"));
+    assert.ok(box.startActions.some((offer) => offer.action === "merge"));
+    // Merging switched off offers nothing to start.
+    assert.deepEqual(read.boxFor(NO_CHECKS, { mergeDisabled: true }).startActions, []);
+
+    const submission = await ops.merge(
+      { action: "direct_merge", method: "MERGE", sha: opened.head, bypass: false },
+      { timeoutMs: 10_000 },
+    );
+    assert.equal(submission.outcome, "accepted");
+    assert.equal(submission.origin, "ours");
+    const result = await ops.mergeResult(submission.uuid!, { timeoutMs: 10_000 });
+    assert.equal(result.kind === "status" && result.status, "merged");
+    const sha = result.kind === "status" ? result.sha : undefined;
+    assert.equal(typeof sha, "string");
+    const after = await ops.open();
+    assert.equal(after.state, "merged");
+    assert.equal(after.lifecycle.merged?.commitOid, sha);
+    assert.equal((await ops.status()).prState, "MERGED");
+    const again = await ops.mergeGate("main");
+    assert.equal(again.boxFor(NO_CHECKS, { mergeDisabled: false }).prState, "MERGED");
+    assert.deepEqual(await ops.mergeSetLayers([read.changeId!], { timeoutMs: 10_000 }), [
+      { number: 1, outcome: "merged" },
+    ]);
+  });
+
+  void test(`${adapter.name}: a merge of a head that moved is refused as such, and merges nothing`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture, adapter.ownColumn).change(1);
+    const submission = await ops.merge(
+      { action: "direct_merge", method: "MERGE", sha: fixture.commits[0], bypass: false },
+      { timeoutMs: 10_000 },
+    );
+    assert.equal(submission.outcome, "rejected");
+    assert.equal(submission.details?.code, "head_moved");
+    assert.equal((await ops.open()).state, "open");
+  });
+
+  void test(`${adapter.name}: a second merge finds the first, at its commit`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    const { head } = await ops.open();
+    const request = { action: "direct_merge", method: "SQUASH", sha: head, bypass: false } as const;
+    const first = await ops.merge(request, { timeoutMs: 10_000 });
+    const result = await ops.mergeResult(first.uuid!, { timeoutMs: 10_000 });
+    const second = await ops.merge(request, { timeoutMs: 10_000 });
+    assert.equal(second.outcome, "already");
+    assert.equal(second.status, "merged");
+    assert.equal(second.details?.sha, result.kind === "status" ? result.sha : null);
+  });
+
+  void test(`${adapter.name}: a merge the provider never took has no result`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    assert.deepEqual(await ops.mergeResult("no-such-merge", { timeoutMs: 10_000 }), {
+      kind: "not_found",
+    });
+  });
+
+  void test(`${adapter.name}: the head branch is read and deleted, and then reads as gone`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    const { head } = await ops.open();
+    const read = await ops.mergeGate("main");
+    const branch = read.headBranch!;
+    assert.equal(read.boxFor(NO_CHECKS, { mergeDisabled: false }).branchDeletion.offered, true);
+    assert.equal(await ops.branchHead(branch), head);
+    await ops.deleteBranch(branch);
+    assert.equal(await ops.branchHead(branch), null);
+    const after = await ops.mergeGate("main");
+    assert.equal(after.headBranch, null);
+    assert.equal(
+      after.boxFor(NO_CHECKS, { mergeDisabled: false }).branchDeletion.headRefDeleted,
+      true,
+    );
+    // The change keeps its head without its branch.
+    assert.equal((await ops.open()).head, head);
+  });
+
+  void test(`${adapter.name}: merge writes a column lacks are refused`, async (t) => {
+    const ops = adapter.world(t, repo(t), NO_CAPABILITIES).change(1);
+    const { head } = await ops.open();
+    const refusals: [string, () => Promise<unknown>][] = [
+      ["enableAutoMerge", () => ops.enableAutoMerge({ expectedHeadOid: head })],
+      ["disableAutoMerge", () => ops.disableAutoMerge()],
+      ["dequeue", () => ops.dequeue()],
+      ["updateBranch", () => ops.updateBranch({ expectedHeadOid: head, method: "MERGE" })],
+      ["rebaseStackLayer", () => ops.rebaseStackLayer({ expectedHeadOid: head })],
+      ["queueExists", () => ops.queueExists("main")],
+      [
+        "merge through a queue",
+        () => ops.merge({ action: "merge_queue", sha: head }, { timeoutMs: 10_000 }),
+      ],
+    ];
+    for (const [name, write] of refusals) {
+      await assert.rejects(write, UnsupportedCapabilityError, name);
+    }
+    assert.equal((await ops.open()).state, "open");
+  });
+
+  void test(`${adapter.name}: a base with no merge queue reads as none`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(1);
+    assert.equal(await ops.queueExists("main"), false);
   });
 
   void test(`${adapter.name}: no data for a capability its own column declares false`, async (t) => {

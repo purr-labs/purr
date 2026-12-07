@@ -313,6 +313,16 @@ void test("happy cascade on a 3-layer stack: mutation inputs in order with expec
     { pullRequestId: "PR_smoke2", expectedHeadOid: "2".repeat(40), updateMethod: "REBASE" },
     { pullRequestId: "PR_smoke3", expectedHeadOid: "3".repeat(40), updateMethod: "REBASE" },
   ]);
+
+  // Each upper layer's wait watches that layer's own branch.
+  const watched = gh
+    .requests()
+    .filter(
+      (r) =>
+        r.endpoint === "graphql" && isRecord(r.body) && String(r.body.query).includes("HeadRefOid"),
+    )
+    .map((r) => (isRecord(r.body) && isRecord(r.body.variables) ? r.body.variables.id : null));
+  assert.deepEqual(watched, ["REF_2", "REF_3"]);
 });
 
 /* ------------------------------------------- skip on "no new commits" */

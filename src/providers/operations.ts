@@ -11,7 +11,13 @@ import type {
   AssigneePayload,
   ChecksRollupPayload,
   ConversationCommentPayload,
+  EnableAutoMergeResultPayload,
+  MergeBoxPayload,
+  MergeErrorCode,
+  MergeLayerOutcome,
+  MergeMethod,
   MentionableUser,
+  PrChecksPayload,
   PrLifecyclePayload,
   ProviderCapabilities,
   PendingReviewPayload,
@@ -21,10 +27,75 @@ import type {
   TimelineEventPayload,
   ReviewThreadPayload,
   Side,
+  UpdateBranchMethod,
 } from "@purr/api-types";
+import type { MergeOpSubmitted } from "../mergeOps.ts";
 import type { OlderReviewCommitsPage, ViewedStatesMap, ViewerReviewLookup } from "../github.ts";
 import type { PrStatus } from "../poller/types.ts";
 import type { PullRequestRange } from "../git.ts";
+
+/** An unmerged layer of the change's stack, as a merge of the stack reads it. */
+export interface MergeStackLayer {
+  readonly number: number;
+  readonly changeId: string;
+  readonly headOid: string;
+  /** The layer's head branch, as `branchHead` takes it; null when the provider named none. */
+  readonly headBranch: string | null;
+}
+
+/**
+ * One read of the change's merge gate: the facts every merge write checks, and the box the
+ * merge read shows, derived from them.
+ */
+export interface MergeGateRead {
+  /** The box for `checks` (the poller's), with purr's merging switched off when `mergeDisabled`. */
+  boxFor(checks: PrChecksPayload, options: { mergeDisabled: boolean }): MergeBoxPayload;
+  /**
+   * Reads how far behind its base each unmerged stack layer is, when the box may offer a stack
+   * rebase (`mergeDisabled` as `boxFor` takes it); boxes derived after it show the offer.
+   */
+  readStackBehind(options: { mergeDisabled: boolean }): Promise<void>;
+  /** The change's id as this read found it; null when it found none. */
+  readonly changeId: string | null;
+  /** The change's head branch, as `branchHead` and `deleteBranch` take it; null when gone. */
+  readonly headBranch: string | null;
+  /** The branch a merge lands on (a stack's trunk for a stacked change), where the provider names one. */
+  readonly target: string | null;
+  /** That branch and whether it has a merge queue; null when the repository was not read. */
+  readonly queue: { readonly branch: string; readonly exists: boolean } | null;
+  /** The stack's unmerged layers, lowest first; empty for a change in no stack. */
+  readonly stackLayers: readonly MergeStackLayer[];
+}
+
+/** A merge as asked for: through the target's queue, or directly with a method. */
+export type MergeRequest =
+  | {
+      action: "direct_merge";
+      method: MergeMethod;
+      sha: string;
+      bypass: boolean;
+      commitTitle?: string;
+      commitMessage?: string;
+    }
+  | { action: "merge_queue"; sha: string };
+
+type WithoutDetectedAt<T> = T extends unknown ? Omit<T, "detectedAt"> : never;
+
+/** What the provider's answer to a merge means for purr's record of it. */
+export type MergeSubmission = WithoutDetectedAt<MergeOpSubmitted>;
+
+/** A merge's result as the provider answers it, by the id its submission named. */
+export type MergeResultAnswer =
+  /** The provider has no merge by that id (or does not show it to this reader). */
+  | { kind: "not_found" }
+  /** The provider answered, but not with a merge's state: nothing learned. */
+  | { kind: "unrecognized" }
+  | {
+      kind: "status";
+      status: "pending" | "merged" | "enqueued" | "failed";
+      message?: string;
+      sha?: string;
+    };
 
 /** Where a change stands. */
 export type ChangeState = "open" | "closed" | "merged";
@@ -174,6 +245,20 @@ export class ChangeReplacedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ChangeReplacedError";
+  }
+}
+
+/**
+ * The provider refused a merge write (an update, an auto-merge, a dequeue, a branch deletion)
+ * for a reason it names: `code` is what the refusal means for purr, `message` the provider's
+ * words.
+ */
+export class MergeWriteRefusedError extends Error {
+  readonly code: MergeErrorCode;
+  constructor(code: MergeErrorCode, message: string) {
+    super(message);
+    this.name = "MergeWriteRefusedError";
+    this.code = code;
   }
 }
 
@@ -357,6 +442,49 @@ export interface ChangeOperations {
   viewedFiles(): Promise<ViewedStatesMap>;
   /** Sets (or clears) the viewer's Viewed flag on `path`. Refused without `reviewedFiles`. */
   markViewed(path: string, viewed: boolean): Promise<void>;
+  /**
+   * Reads the change's merge gate. `base` is the base branch purr last knew, for a provider
+   * that reads its queue by name. A change bound to an id is checked to still be that change.
+   */
+  mergeGate(base: string): Promise<MergeGateRead>;
+  /** Where the change lives now, read by its id (a moved repository); later calls go there. */
+  relocate(): Promise<{ repo: string; number: number }>;
+  /**
+   * Asks the provider to merge the change. A merge sent without an answer (a timeout, the
+   * network) is indeterminate; a refusal the provider names is thrown.
+   */
+  merge(request: MergeRequest, options: { timeoutMs: number }): Promise<MergeSubmission>;
+  /** The result of the merge whose submission named `id`. */
+  mergeResult(id: string, options: { timeoutMs: number }): Promise<MergeResultAnswer>;
+  /** Each change of a stack merge's set (by change id): its number and where it stands. */
+  mergeSetLayers(changeIds: string[], options: { timeoutMs: number }): Promise<MergeLayerOutcome[]>;
+  /** The commit branch `branch` (as the gate names it) points at; null when it is gone. */
+  branchHead(branch: string): Promise<string | null>;
+  /** Deletes branch `branch` (as the gate names it). */
+  deleteBranch(branch: string): Promise<void>;
+  /**
+   * Merges the change when its requirements pass, at head `expectedHeadOid`; `method` and the
+   * commit text are omitted on a queued target. Refused without `autoMerge`.
+   */
+  enableAutoMerge(input: {
+    expectedHeadOid: string;
+    mergeMethod?: MergeMethod;
+    commitHeadline?: string;
+    commitBody?: string;
+  }): Promise<EnableAutoMergeResultPayload["autoMerge"]>;
+  /** Stops merging the change when ready. Refused without `autoMerge`. */
+  disableAutoMerge(): Promise<void>;
+  /** Takes the change out of its merge queue. Refused without `mergeQueue`. */
+  dequeue(): Promise<void>;
+  /** Brings the change's branch up to date with its base, from head `expectedHeadOid`. Refused without `updateFromBase`. */
+  updateBranch(input: { expectedHeadOid: string; method: UpdateBranchMethod }): Promise<void>;
+  /**
+   * Rebases the change onto its base as a layer of its stack, from head `expectedHeadOid`.
+   * Refused without `nativeStacks`.
+   */
+  rebaseStackLayer(input: { expectedHeadOid: string }): Promise<void>;
+  /** Whether branch `branch` of the change's repository merges through a queue. Refused without `mergeQueue`. */
+  queueExists(branch: string): Promise<boolean>;
 }
 
 /**

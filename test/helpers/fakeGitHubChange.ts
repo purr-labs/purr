@@ -119,6 +119,12 @@ interface Served {
   assignees: string[];
   /** The viewer's Viewed flag by path. */
   viewed: Record<string, string>;
+  /** The PR's merge: the commit it made. */
+  merged: { sha: string } | null;
+  /** Each merge request's uuid and the commit it made. */
+  merges: Map<string, string>;
+  /** The head branch was deleted. */
+  headRefDeleted: boolean;
 }
 
 const CREATED_AT = "2026-12-01T00:00:00Z";
@@ -166,6 +172,9 @@ export const serveGitHubChanges = (
     requested: [],
     assignees: [],
     viewed: {},
+    merged: null,
+    merges: new Map(),
+    headRefDeleted: false,
   }));
   let ids = 0;
 
@@ -245,8 +254,15 @@ export const serveGitHubChanges = (
     entry.threads.push(seeded);
   }
 
-  const prAnswer = ({ pr, requested, assignees, reviewedAt }: Served) =>
+  const prAnswer = ({ pr, requested, assignees, reviewedAt, merged }: Served) =>
     rawPr({
+      ...(merged === null
+        ? {}
+        : {
+            mergedAt: CREATED_AT,
+            mergedBy: { login: viewer },
+            mergeCommit: { oid: merged.sha },
+          }),
       reviewRequests: requested.map((login) => ({ login })),
       // Each reviewer's latest review, as GitHub's `latestReviews` lists them.
       latestReviews: [...new Map(reviewedAt.map((review) => [review.login, review])).values()].map(
@@ -268,7 +284,7 @@ export const serveGitHubChanges = (
       headRefName: pr.headRefName,
       headRefOid: pr.headRefOid,
       isDraft: pr.isDraft,
-      state: "OPEN",
+      state: merged === null ? "OPEN" : "MERGED",
       commits: pr.commits.map((oid) => ({ oid })),
       totalCommits: pr.totalCommits ?? pr.commits.length,
       ...(pr.commitsEndCursor === undefined ? {} : { commitsEndCursor: pr.commitsEndCursor }),
@@ -354,6 +370,102 @@ export const serveGitHubChanges = (
     const found = atPath(request);
     if (!found) return { status: 404, body: { message: "Not Found" } };
     return { status: 200, body: { merge_base_commit: { sha: found.pr.mergeBase }, files: [] } };
+  });
+  // Merging: the box's read, a merge request and its result, the head branch and its deletion.
+  const headRefId = (pr: FakeGitHubChange): string => `REF_${pr.id}`;
+  gh.respondAlways("query MergeBox", (request) => {
+    const found = atVariables(request);
+    if (!found) return ok({ repository: { pullRequest: null } });
+    const { pr } = found;
+    const open = found.merged === null;
+    return ok({
+      repository: {
+        id: `R_${pr.owner}_${pr.name}`,
+        viewerPermission: "WRITE",
+        mergeCommitAllowed: true,
+        squashMergeAllowed: true,
+        rebaseMergeAllowed: true,
+        viewerDefaultMergeMethod: "MERGE",
+        deleteBranchOnMerge: false,
+        autoMergeAllowed: true,
+        defaultBranchRef: { name: pr.baseRefName },
+        mergeQueue: null,
+        pullRequest: {
+          id: pr.id,
+          number: pr.number,
+          state: open ? "OPEN" : "MERGED",
+          isDraft: pr.isDraft,
+          headRefOid: pr.headRefOid,
+          baseRefName: pr.baseRefName,
+          mergeStateStatus: open ? "CLEAN" : "UNKNOWN",
+          mergeable: open ? "MERGEABLE" : "UNKNOWN",
+          headRef: found.headRefDeleted ? null : { id: headRefId(pr), name: pr.headRefName },
+          headRepository: { id: `R_${pr.owner}_${pr.name}` },
+          baseRepository: { id: `R_${pr.owner}_${pr.name}` },
+          autoMergeRequest: null,
+          mergeQueueEntry: null,
+          viewerCanUpdateBranch: false,
+          viewerCanMergeAsAdmin: false,
+          viewerCanEnableAutoMerge: false,
+          viewerCanDisableAutoMerge: false,
+          reviewDecision: null,
+          baseRef: null,
+          mergeHeadline: `Merge pull request #${pr.number} from ${pr.headRefName}`,
+          mergeBody: pr.title,
+          squashHeadline: `${pr.title} (#${pr.number})`,
+          squashBody: "",
+          stackEntry: null,
+          stack: null,
+        },
+      },
+    });
+  });
+  gh.respondAlways("query MergeBoxQueue", () => ok({ repository: { mergeQueue: null } }));
+  gh.respondAlways("/merge-async", (request) => {
+    const found = atPath(request);
+    if (!found) return { status: 404, body: { message: "Not Found" } };
+    if (request.method === "GET") {
+      const uuid = request.path.split("/").at(-1) ?? "";
+      const sha = found.merges.get(uuid);
+      if (sha === undefined) return { status: 404, body: { message: "Not Found" } };
+      return { status: 200, body: { status: "merged", details: { sha } } };
+    }
+    if (found.merged !== null) {
+      return { status: 200, body: { status: "merged", details: { sha: found.merged.sha } } };
+    }
+    if (bodyOf(request).sha !== found.pr.headRefOid) {
+      return {
+        status: 409,
+        body: { message: "Head branch was modified. Review and try the merge again." },
+      };
+    }
+    const n = ++ids;
+    const uuid = `merge-${n}`;
+    const sha = n.toString(16).padStart(40, "e");
+    found.merged = { sha };
+    found.merges.set(uuid, sha);
+    return { status: 202, body: { status: "pending", details: { uuid } } };
+  });
+  gh.respondAlways("deleteRef(input", (request) => {
+    const input = variablesOf(request).input;
+    const refId = isRecord(input) ? input.refId : undefined;
+    const found = served.find(({ pr }) => headRefId(pr) === refId);
+    if (!found || found.headRefDeleted) {
+      return refused(`Could not resolve to a node with the global id of '${String(refId)}'`);
+    }
+    found.headRefDeleted = true;
+    return ok({ deleteRef: { clientMutationId: null } });
+  });
+  gh.respondAlways("query MergeLayers", (request) => {
+    const asked = variablesOf(request).ids;
+    return ok({
+      nodes: (Array.isArray(asked) ? asked : []).map((id) => {
+        const found = served.find(({ pr }) => pr.id === id);
+        return found
+          ? { number: found.pr.number, state: found.merged === null ? "OPEN" : "MERGED" }
+          : null;
+      }),
+    });
   });
   gh.respondAlways("node(id:", (request) => {
     const found = served.find(({ pr }) => pr.id === variablesOf(request).id);
@@ -815,5 +927,12 @@ export const serveGitHubChanges = (
     } = comment(String(body), found.pr.headRefOid, "SUBMITTED");
     found.conversation.push(issueComment);
     return ok({ addComment: { commentEdge: { node: { id: issueComment.id } } } });
+  });
+  // A ref's lookup holds the node lookup's text: registered after it, so it is matched first.
+  gh.respondAlways("query HeadRefOid", (request) => {
+    const id = variablesOf(request).id;
+    const found = served.find(({ pr }) => headRefId(pr) === id);
+    if (!found || found.headRefDeleted) return ok({ node: null });
+    return ok({ node: { target: { oid: found.pr.headRefOid } } });
   });
 };

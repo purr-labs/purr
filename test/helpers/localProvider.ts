@@ -12,6 +12,11 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type {
   ConversationCommentPayload,
+  MergeLayerOutcome,
+  MergeAutoMergeInfo,
+  MergeBoxPayload,
+  MergeErrorCode,
+  MergeMethod,
   PendingReviewPayload,
   ProviderCapabilities,
   ReviewEventState,
@@ -26,6 +31,7 @@ import type {
 import {
   EmptyReviewError,
   LineOutsideDiffError,
+  MergeWriteRefusedError,
   ReviewAlreadyPendingError,
   ThreadNotOnChangeError,
   noReviews,
@@ -33,8 +39,11 @@ import {
   type ChangeOperations,
   type ChangeReview,
   type LocalSource,
+  type MergeGateRead,
+  type MergeSubmission,
   type NewComment,
 } from "../../src/providers/operations.ts";
+import { canMergeGate, checkCountsFor, mergeGateFor, offeredActions } from "../../src/mergeBox.ts";
 
 const run = promisify(execFile);
 
@@ -140,6 +149,8 @@ export const createLocalProvider = ({
 }: LocalProviderOptions): LocalProvider => {
   const git = localGit(repo);
   let ids = 0;
+  // Every change opened, by id: where a merge set's layers stand.
+  const layers = new Map<string, () => MergeLayerOutcome>();
   const nextId = (kind: string): string => `sandbox-${kind}-${++ids}`;
 
   const comment = (body: string, pending = false): ReviewCommentPayload => ({
@@ -216,6 +227,14 @@ export const createLocalProvider = ({
     // The viewer's Viewed flags, by path, where the column has them.
     const viewed: Record<string, string> = {};
     let assigned: string[] = [];
+    // The change's merge into its base branch: the base it merged onto and the commit it made.
+    let merged: { at: string; base: string; commitOid: string } | null = null;
+    // Each merge's id, as its submission named it, and the commit it made.
+    const mergeCommits = new Map<string, string>();
+    let autoMerge: MergeAutoMergeInfo | null = null;
+    // The head when the change's branch was deleted: a change keeps its head without its branch.
+    let deletedHead: string | null = null;
+    layers.set(id, () => ({ number: seed.number, outcome: merged === null ? "open" : "merged" }));
     /** `list` with `login` added once, or taken out. */
     const toggled = (list: string[], login: string, on: boolean): string[] => [
       ...list.filter((item) => item !== login),
@@ -270,10 +289,12 @@ export const createLocalProvider = ({
       });
     }
 
-    const head = (): Promise<string> =>
-      git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]);
+    const head = async (): Promise<string> =>
+      deletedHead ?? (await git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]));
+    /** The base the change's commits and diff are read against: where it merged, once merged. */
+    const baseOf = (): string => merged?.base ?? seed.baseBranch;
     const commits = async (tip: string): Promise<string[]> => {
-      const out = await git(["rev-list", "--reverse", tip, "--not", seed.baseBranch]);
+      const out = await git(["rev-list", "--reverse", tip, "--not", baseOf()]);
       return out === "" ? [] : out.split("\n");
     };
 
@@ -284,7 +305,7 @@ export const createLocalProvider = ({
       const tip = await head();
       let additions = 0;
       let deletions = 0;
-      const numstat = await git(["diff", "--numstat", `${seed.baseBranch}...${tip}`]);
+      const numstat = await git(["diff", "--numstat", `${baseOf()}...${tip}`]);
       const files = numstat === "" ? [] : numstat.split("\n");
       for (const line of files) {
         const [added = "0", deleted = "0"] = line.split("\t");
@@ -299,7 +320,7 @@ export const createLocalProvider = ({
         // No site to link to: a local change has no page.
         url: "",
         author: { login: seed.author },
-        state: "open",
+        state: merged === null ? "open" : "merged",
         baseBranch: seed.baseBranch,
         headBranch: seed.headBranch,
         head: tip,
@@ -312,7 +333,13 @@ export const createLocalProvider = ({
         ...(capabilities.draftState ? { draft: seed.draft ?? false } : {}),
         checks: { overall: "none", checks: [] },
         review: reviewAt(tip),
-        lifecycle: { merged: null, closedAt: null },
+        lifecycle: {
+          merged:
+            merged === null
+              ? null
+              : { by: viewer, at: merged.at, commitOid: merged.commitOid, into: seed.baseBranch },
+          closedAt: null,
+        },
         assignees: assigned.map((login) => ({ login })),
       };
     };
@@ -432,6 +459,57 @@ export const createLocalProvider = ({
       touch();
       return pushThread(at, input, false);
     };
+
+    /** The commit `branch` points at, or null when there is no such branch. */
+    const branchTip = async (branch: string): Promise<string | null> => {
+      try {
+        return await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+      } catch {
+        return null;
+      }
+    };
+    const baseTip = (): Promise<string> =>
+      git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]);
+    /** The tree `ours` and `theirs` merge to, or null when they conflict. */
+    const mergedTree = async (ours: string, theirs: string): Promise<string | null> => {
+      try {
+        return (await git(["merge-tree", "--write-tree", ours, theirs])).split("\n")[0] ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const isAncestor = async (ancestor: string, of: string): Promise<boolean> => {
+      try {
+        await git(["merge-base", "--is-ancestor", ancestor, of]);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    /** A commit of `tree` on `parents`, made as the viewer. */
+    const commitTree = (tree: string, parents: readonly string[], message: string) =>
+      git([
+        "-c",
+        `user.name=${viewer}`,
+        "-c",
+        `user.email=${viewer}@localhost`,
+        "commit-tree",
+        tree,
+        ...parents.flatMap((parent) => ["-p", parent]),
+        "-m",
+        message,
+      ]);
+    // A merge commit or one squashed commit: this provider rebases nothing onto its base.
+    const METHODS: readonly MergeMethod[] = ["MERGE", "SQUASH"];
+    const defaults = {
+      MERGE: { headline: `Merge change #${seed.number} from ${seed.headBranch}`, body: seed.title },
+      SQUASH: { headline: `${seed.title} (#${seed.number})`, body: "" },
+    };
+    const refusal = (code: MergeErrorCode, message: string): MergeSubmission => ({
+      outcome: "rejected",
+      details: { message, code },
+      origin: "ours",
+    });
 
     return {
       capabilities,
@@ -621,7 +699,7 @@ export const createLocalProvider = ({
           checks: opened.checks,
           review: { ...review, githubDecision: null },
           lifecycle: opened.lifecycle,
-          prState: "OPEN",
+          prState: opened.state === "merged" ? "MERGED" : "OPEN",
           ...(opened.draft === undefined ? {} : { isDraft: opened.draft }),
           title: opened.title,
           assignees: opened.assignees,
@@ -662,6 +740,209 @@ export const createLocalProvider = ({
         for (const thread of threads) thread.comments = thread.comments.filter((c) => !c.pending);
         threads.splice(0, threads.length, ...threads.filter((t) => t.comments.length > 0));
         pending = null;
+      },
+      // `base` names where a provider reads its queue: this one has no queues to read.
+      mergeGate: async (): Promise<MergeGateRead> => {
+        const tip = await head();
+        const onto = await baseTip();
+        const unmerged = merged === null;
+        const conflicted = unmerged && (await mergedTree(onto, tip)) === null;
+        const behind = unmerged && !(await isAncestor(onto, tip));
+        const headBranch = (await branchTip(seed.headBranch)) === null ? null : seed.headBranch;
+        const prState = unmerged ? "OPEN" : "MERGED";
+        const isDraft = capabilities.draftState && (seed.draft ?? false);
+        const mergeStateStatus = conflicted ? "DIRTY" : "CLEAN";
+        const gate = mergeGateFor({ state: prState, isDraft, mergeStateStatus });
+        const facts = {
+          viewerCanMergeAsAdmin: false,
+          viewerCanEnableAutoMerge: capabilities.autoMerge,
+          viewerCanDisableAutoMerge: capabilities.autoMerge,
+          effectiveTarget: seed.baseBranch,
+        };
+        return {
+          boxFor: (checks, { mergeDisabled }) => {
+            const box: Omit<MergeBoxPayload, "startActions" | "cancelActions"> = {
+              headRefOid: tip,
+              prState,
+              isDraft,
+              mergeStateStatus,
+              mergeableState: conflicted ? "CONFLICTING" : "MERGEABLE",
+              gate,
+              canMerge: canMergeGate({ gate, state: prState, isDraft }),
+              blocked: null,
+              checkCounts: checkCountsFor(checks),
+              methods: [...METHODS],
+              defaultMethod: "MERGE",
+              defaults,
+              writeAccess: true,
+              viewerCanMergeAsAdmin: false,
+              updateBranchOffered:
+                capabilities.updateFromBase && !mergeDisabled && unmerged && behind && !conflicted,
+              stackRebase: null,
+              baseRefName: seed.baseBranch,
+              effectiveTarget: seed.baseBranch,
+              headRefName: headBranch,
+              branchDeletion: {
+                automatic: false,
+                offered: headBranch !== null && headBranch !== seed.baseBranch,
+                headRefDeleted: headBranch === null,
+                fork: false,
+                defaultBranch: false,
+              },
+              autoMerge,
+              autoMergeAllowed: capabilities.autoMerge,
+              queueTarget: false,
+              mergeDisabled,
+              stack: null,
+              inQueue: null,
+            };
+            return { ...box, ...offeredActions(box, facts) };
+          },
+          // In no stack: there is no stack to rebase.
+          readStackBehind: async () => {},
+          changeId: id,
+          headBranch,
+          target: seed.baseBranch,
+          queue: { branch: seed.baseBranch, exists: false },
+          stackLayers: [],
+        };
+      },
+      // A local change never moves.
+      relocate: async () => ({ repo, number: seed.number }),
+      merge: async (request) => {
+        if (request.action === "merge_queue") {
+          requireCapability(capabilities, "mergeQueue");
+          return refusal("not_mergeable", `${seed.baseBranch} has no merge queue.`);
+        }
+        const tip = await head();
+        const onto = await baseTip();
+        // Already merged: the merge it made, as found.
+        if (merged !== null) {
+          return {
+            outcome: "already",
+            status: "merged",
+            details: { sha: merged.commitOid },
+            origin: "observed",
+          };
+        }
+        if (request.sha !== tip) {
+          return refusal("head_moved", "The change's head moved since it was read.");
+        }
+        if (!METHODS.includes(request.method)) {
+          return refusal("method_not_allowed", `${request.method} merges aren't offered here.`);
+        }
+        const tree = await mergedTree(onto, tip);
+        if (tree === null) return refusal("not_mergeable", "The change conflicts with its base.");
+        const message = [
+          request.commitTitle ?? defaults[request.method === "MERGE" ? "MERGE" : "SQUASH"].headline,
+          request.commitMessage ?? "",
+        ]
+          .filter((part) => part !== "")
+          .join("\n\n");
+        const commitOid = await commitTree(
+          tree,
+          request.method === "MERGE" ? [onto, tip] : [onto],
+          message,
+        );
+        try {
+          // Only from the base this merge read: a base that moved meanwhile is not overwritten.
+          await git(["update-ref", `refs/heads/${seed.baseBranch}`, commitOid, onto]);
+        } catch {
+          return refusal("base_moved", `${seed.baseBranch} moved while merging.`);
+        }
+        merged = { at: now(), base: onto, commitOid };
+        const mergeId = nextId("merge");
+        mergeCommits.set(mergeId, commitOid);
+        touch();
+        return { outcome: "accepted", status: "merged", uuid: mergeId, origin: "ours" };
+      },
+      mergeResult: async (mergeId) => {
+        const sha = mergeCommits.get(mergeId);
+        return sha === undefined
+          ? { kind: "not_found" }
+          : { kind: "status", status: "merged", sha };
+      },
+      mergeSetLayers: async (changeIds) =>
+        changeIds.flatMap((changeId) => {
+          const layer = layers.get(changeId);
+          return layer === undefined ? [] : [layer()];
+        }),
+      branchHead: branchTip,
+      deleteBranch: async (branch) => {
+        // Only the change's own head branch, never its base or another change's.
+        if (branch !== seed.headBranch || branch === seed.baseBranch) {
+          throw new MergeWriteRefusedError("forbidden", `${branch} is not this change's branch.`);
+        }
+        const tip = await head();
+        await git(["update-ref", "-d", `refs/heads/${branch}`, tip]);
+        deletedHead = tip;
+        touch();
+      },
+      enableAutoMerge: async ({ expectedHeadOid, mergeMethod }) => {
+        requireCapability(capabilities, "autoMerge");
+        if ((await head()) !== expectedHeadOid) {
+          throw new MergeWriteRefusedError(
+            "head_moved",
+            "The change's head moved since it was read.",
+          );
+        }
+        autoMerge = { enabledAt: now(), mergeMethod: mergeMethod ?? null, login: viewer };
+        touch();
+        return autoMerge;
+      },
+      disableAutoMerge: async () => {
+        requireCapability(capabilities, "autoMerge");
+        autoMerge = null;
+        touch();
+      },
+      dequeue: async () => {
+        requireCapability(capabilities, "mergeQueue");
+        throw new MergeWriteRefusedError("not_mergeable", "The change is in no merge queue.");
+      },
+      updateBranch: async ({ expectedHeadOid, method }) => {
+        requireCapability(capabilities, "updateFromBase");
+        const tip = await head();
+        const onto = await baseTip();
+        if (tip !== expectedHeadOid) {
+          throw new MergeWriteRefusedError(
+            "head_moved",
+            "The change's head moved since it was read.",
+          );
+        }
+        if (await isAncestor(onto, tip)) {
+          throw new MergeWriteRefusedError(
+            "already_up_to_date",
+            "The change is up to date with its base.",
+          );
+        }
+        if (method !== "MERGE") {
+          throw new MergeWriteRefusedError(
+            "method_not_allowed",
+            "Only a merge brings a change up to date here.",
+          );
+        }
+        const tree = await mergedTree(tip, onto);
+        if (tree === null) {
+          throw new MergeWriteRefusedError(
+            "update_conflict",
+            "The change conflicts with its base.",
+          );
+        }
+        const commitOid = await commitTree(
+          tree,
+          [tip, onto],
+          `Merge ${seed.baseBranch} into ${seed.headBranch}`,
+        );
+        await git(["update-ref", `refs/heads/${seed.headBranch}`, commitOid, tip]);
+        touch();
+      },
+      rebaseStackLayer: async () => {
+        requireCapability(capabilities, "nativeStacks");
+        throw new MergeWriteRefusedError("not_mergeable", "The change is in no stack.");
+      },
+      queueExists: async () => {
+        requireCapability(capabilities, "mergeQueue");
+        return false;
       },
     };
   };
