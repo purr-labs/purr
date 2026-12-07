@@ -197,3 +197,26 @@ void test("classifyGraphqlMergeError and classifyMergeError match message distin
     assert.equal(fromMerge.message, message);
   }
 });
+
+void test("a draft refusal is named only as GitHub's whole sentence, never inside another refusal", () => {
+  for (const message of [
+    "Pull request is in draft.",
+    "Pull request is in draft state",
+    "pull request is in draft",
+  ]) {
+    assert.equal(
+      classifyAsyncMergeResponse({ httpStatus: 405, status: null, errorMessage: message }).code,
+      "not_mergeable",
+      message,
+    );
+  }
+  // A repository rule named after the sentence is the rule's refusal: forbidden.
+  const rule = 'Access denied by repository rule "Pull request is in draft state".';
+  assert.equal(
+    classifyAsyncMergeResponse({ httpStatus: 403, status: null, errorMessage: rule }).code,
+    "forbidden",
+  );
+  // Nor is it a draft refusal from the other envelopes.
+  assert.notEqual(classifyMergeError(apiFailure(rule, 403)).code, "not_mergeable");
+  assert.notEqual(classifyGraphqlMergeError(apiFailure(rule, 403)).code, "not_mergeable");
+});
