@@ -440,6 +440,7 @@ import {
   providerCapabilities,
   requireCapability,
   UnsupportedCapabilityError,
+  UnservedOperationError,
   type CapabilitySource,
 } from "./providers/capabilities.ts";
 import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
@@ -447,6 +448,7 @@ import { changeOperationsFor } from "./providers/changeOperations.ts";
 import {
   LineOutsideDiffError,
   ThreadNotOnChangeError,
+  type LocalSource,
   type ChangeOperations,
   type ChangeReview,
   type ChangeState,
@@ -2856,6 +2858,14 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "POST merge/dequeue": "mergeQueue",
   "POST merge/rebase-stack": "nativeStacks",
 };
+
+/**
+ * The PR routes a change its own provider serves answers: each reads only the session, its clone
+ * and its ledger, or goes through the provider's operations. Every other route is refused for
+ * such a change before any identity is chosen (`UnservedOperationError`), so none reaches GitHub.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: routes served for a local change
+const LOCAL_ROUTES: ReadonlySet<string> = new Set(["GET session"]);
 
 /**
  * The PR routes whose body can ask for a capability, and which one: a review-mode comment joins
@@ -5804,6 +5814,18 @@ export const startServer = async ({
       },
     },
   );
+
+  /**
+   * The source of `ref`'s change when its own provider serves it, as its live session says: the
+   * one dispatch the PR routes make on the provider before any identity is chosen.
+   */
+  const localSourceOf = (ref: PrRef): LocalSource | undefined => {
+    const source = sessions.peek(ref)?.source;
+    return source?.provider === "local" ? source : undefined;
+  };
+  /** The column `ref`'s change answers from: its own provider's, else its GitHub host's. */
+  const columnOf = (ref: PrRef): ProviderCapabilities =>
+    localSourceOf(ref)?.operations.capabilities ?? hostCapabilities();
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) => {
     const { ctx, dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = servedAs(entry.session);
     return refreshViewerState(ref, entry, {
@@ -8027,7 +8049,7 @@ export const startServer = async ({
         ),
       );
       rememberSessionShapes(entry.session);
-      return { ...value, ref: sessionRef(ref), stamp, capabilities: hostCapabilities() };
+      return { ...value, ref: sessionRef(ref), stamp, capabilities: columnOf(ref) };
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
@@ -10776,11 +10798,17 @@ export const startServer = async ({
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
     // A route's own capability is refused from the host's column alone: before the PR's
     // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
+    // The PR's provider is dispatched on here, first: a change its own provider serves is
+    // answered from that provider's column, and only on the routes it serves.
+    const localSource = scoped ? localSourceOf(scoped.ref) : undefined;
+    const column = scoped ? columnOf(scoped.ref) : hostCapabilities();
     const routeCapability = scoped ? ROUTE_CAPABILITIES[routeKey] : undefined;
-    let refusal: UnsupportedCapabilityError | null =
-      routeCapability && !hostCapabilities()[routeCapability]
+    let refusal: UnsupportedCapabilityError | UnservedOperationError | null =
+      routeCapability && !column[routeCapability]
         ? new UnsupportedCapabilityError(routeCapability)
-        : null;
+        : localSource && !LOCAL_ROUTES.has(routeKey)
+          ? new UnservedOperationError(routeKey)
+          : null;
     // The body, when it was read before the resolve: only for a route whose body can ask for a
     // capability the host's column declares false, so that refusal comes before routing too.
     let earlyBody: { body: unknown } | { error: unknown } | null = null;
@@ -10797,7 +10825,7 @@ export const startServer = async ({
       if (res.closed || res.destroyed) release();
       else res.on("close", release);
       const bodyRouteCapability = BODY_CAPABILITY_ROUTES[routeKey];
-      if (bodyRouteCapability && !hostCapabilities()[bodyRouteCapability]) {
+      if (bodyRouteCapability && !column[bodyRouteCapability]) {
         try {
           const body = await readBody(req);
           earlyBody = { body };
@@ -11646,7 +11674,10 @@ export const startServer = async ({
         else res.on("close", end);
         seedFingerprints(ref, entry.session);
         startCarryOver(ref, entry.session);
-        poller.touch(ref, statusBaseline(entry.session));
+        // The status poller reads GitHub: it watches only a change GitHub hosts.
+        if (entry.session.source.provider === "github") {
+          poller.touch(ref, statusBaseline(entry.session));
+        }
         triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
           refreshViewerStateForEntry(r, e),
         );
@@ -12113,7 +12144,7 @@ export const startServer = async ({
         }
         return;
       }
-      if (error instanceof UnsupportedCapabilityError) {
+      if (error instanceof UnsupportedCapabilityError || error instanceof UnservedOperationError) {
         return sendJson(res, 404, { error: error.message, code: error.code });
       }
       if (error instanceof NotFound || error instanceof MoveNotFoundError) {

@@ -2443,6 +2443,7 @@ void test("migrateLocalDrafts: account switch during initial pending-review read
   const session = {
     repo: "octo/widgets",
     pr: { id: "PR", number: 7 },
+    source: { provider: "github" },
     head: "h",
     base: "b",
     dir: "/tmp",

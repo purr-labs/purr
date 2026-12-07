@@ -166,6 +166,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   const session = {
     repo: "owner/repo",
     pr: { number: 1 },
+    source: { provider: "github" },
     commitChecks: undefined,
     commitChecksGeneration: undefined,
   } as unknown as Session;

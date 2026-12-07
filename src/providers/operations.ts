@@ -18,6 +18,7 @@ import type {
   ReviewThreadPayload,
   Side,
 } from "@purr/api-types";
+import type { PullRequestRange } from "../git.ts";
 
 /** Where a change stands. */
 export type ChangeState = "open" | "closed" | "merged";
@@ -204,4 +205,16 @@ export interface ChangeOperations {
   description(): Promise<string>;
   /** Replaces the change's description with `body`. */
   setDescription(body: string): Promise<void>;
+}
+
+/**
+ * The source of a change whose provider serves it with no identity: its operations, bound to the
+ * change when it was opened, and its own fetch. Nothing reachable from it holds an account, a
+ * lease, a token or a transport.
+ */
+export interface LocalSource {
+  readonly provider: "local";
+  readonly operations: ChangeOperations;
+  /** Brings `change`'s commits into the clone at `dir` from the provider's own origin. */
+  fetch(dir: string, change: Change): Promise<PullRequestRange>;
 }

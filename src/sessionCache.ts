@@ -895,7 +895,7 @@ export const saveSession = (
     return { outcome: "stale-aborted" };
   }
   const { source } = session;
-  if (!source) return { outcome: "not-kept" };
+  if (source.provider !== "github") return { outcome: "not-kept" };
 
   const normHost = normalizeHost(host);
   const read = readStored(ref, normHost, deps, context.principal);

@@ -46,7 +46,14 @@ import {
 } from "./helpers/localProvider.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
-import { openSessionFor } from "../src/review.ts";
+import {
+  attachCommitChecks,
+  importViewedStates,
+  migrateLocalDrafts,
+  openSessionFor,
+  prepareRemoteLastReview,
+  syncViewed,
+} from "../src/review.ts";
 import { pollObservationFrom, prInfo } from "../src/server.ts";
 
 /**
@@ -158,7 +165,7 @@ const local: Adapter = {
   ownColumn: LOCAL_TEST_COLUMN,
   world: (_t, fixture, column) => {
     const provider = createLocalProvider({
-      git: localGit(fixture.dir),
+      repo: fixture.dir,
       viewer: VIEWER,
       now: () => "2026-12-01T00:00:00Z",
       capabilities: column,
@@ -716,47 +723,78 @@ void test("a pending review is no reviewer's state where the provider has no pen
   }
 });
 
-void test("a session builds from a local change, with no GitHub answer and no GitHub call", async (t) => {
-  const fixture = repo(t);
-  const provider = createLocalProvider({
-    git: localGit(fixture.dir),
+/** A change of the local provider over `fixture`, as a session's source, and the change opened. */
+const localSessionSource = async (fixture: Repo, column: ProviderCapabilities) => {
+  const source = createLocalProvider({
+    repo: fixture.dir,
     viewer: VIEWER,
     now: () => "2026-12-01T00:00:00Z",
+    capabilities: column,
+  }).source({
+    number: 1,
+    title: "Change a, add b",
+    body: "Two commits.",
+    author: "hubot",
+    baseBranch: "main",
+    headBranch: "feature",
   });
-  const opened = await provider
-    .change({
-      number: 1,
-      title: "Change a, add b",
-      body: "Two commits.",
-      author: "hubot",
-      baseBranch: "main",
-      headBranch: "feature",
-    })
-    .open();
-  // The build's client, for a provider that has none to call.
+  return { source, opened: await source.operations.open() };
+};
+
+void test("a local change builds with its provider's fetch, and its session never uses a GitHub client or lease", async (t) => {
+  const fixture = repo(t);
+  // Every capability on, so what keeps GitHub out is the dispatch on the provider, not a column.
+  const { source, opened } = await localSessionSource(fixture, ALL_ON);
+  // The clone the provider fetches into: its own repository is the only origin.
+  const clone = tmpDir(t, "purr-local-clone-");
+  builderGit("init", "--bare", "-q", clone);
+  // A GitHub client, account and owner scope in the session's deps, as the server gives them:
+  // recorded, never used.
   const gh = fakeGitHub(t, { login: VIEWER });
-  // The commits come from git (the provider's own fetch is a separate step): a local origin.
-  builderGit("-C", fixture.dir, "remote", "add", "origin", fixture.dir);
-  builderGit("-C", fixture.dir, "update-ref", "refs/pull/1/head", fixture.commits[1]);
+  await gh.account.ready;
+  let leases = 0;
+  const lease = gh.account.lease.bind(gh.account);
+  gh.account.lease = (...args) => {
+    leases += 1;
+    return lease(...args);
+  };
 
   const session = await openSessionFor({
     repo: "local/sandbox",
     number: 1,
-    dir: fixture.dir,
+    dir: clone,
     ledger: testLedger(emptyReviewState()),
-    github: gh.github,
-    capabilities: LOCAL_TEST_COLUMN,
-    located: { repo: "local/sandbox", opened: { pr: opened } },
+    deps: {
+      github: gh.github,
+      connectivity: gh.connectivity,
+      account: gh.account,
+      scope: gh.github.scope,
+      youLogins: () => undefined,
+    },
+    capabilities: source.operations.capabilities,
+    located: { repo: "local/sandbox", opened: { pr: opened, source } },
   });
+  // Every GitHub read and write a session makes after its build.
+  await prepareRemoteLastReview(session);
+  await attachCommitChecks(session);
+  await importViewedStates(session);
+  assert.deepEqual(await syncViewed(session), { pushed: 0, total: 0, skipped: true });
+  await migrateLocalDrafts(session);
 
-  assert.equal(session.source, undefined);
+  assert.equal(session.source.provider, "local");
   assert.equal(session.head, fixture.commits[1]);
   assert.deepEqual(
     session.pr.commits.map((commit) => commit.oid),
     fixture.commits,
   );
+  assert.equal(
+    builderGit("-C", clone, "cat-file", "-t", fixture.commits[1]).trim(),
+    "commit",
+    "the provider fetched the change into the clone",
+  );
   assert.equal(prInfo(session).review.githubDecision, null);
   assert.deepEqual(gh.requests(), []);
+  assert.equal(leases, 0);
 });
 
 void test("a polled status leaves out a pending reviewer by the same rule as an opened change", () => {

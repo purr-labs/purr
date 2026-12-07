@@ -1056,7 +1056,7 @@ export const createSessionManager = (
           repo: session.repo,
           opened: {
             pr: { ...withoutCursor(session.pr), commits: drained },
-            ...(session.source ? { source: session.source } : {}),
+            source: session.source,
           },
         },
         keepSnapshotId: true,
@@ -1142,7 +1142,7 @@ export const createSessionManager = (
         const session = owned(cached.session, ledger);
         // A saved PR is a provider answer like a live one: narrowed on load, before the
         // poller's baseline, the session payload or anything else reads it.
-        if (session.source) {
+        if (session.source.provider === "github") {
           Object.assign(
             session,
             githubRestoredChange(session.source, deps?.capabilities ?? NO_CAPABILITIES),

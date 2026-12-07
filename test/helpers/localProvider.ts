@@ -8,6 +8,7 @@
 import { execFile } from "node:child_process";
 import { requireCapability } from "../../src/providers/capabilities.ts";
 import { devNull } from "node:os";
+import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type {
   ConversationCommentPayload,
@@ -23,6 +24,7 @@ import {
   noReviews,
   type Change,
   type ChangeOperations,
+  type LocalSource,
   type NewComment,
 } from "../../src/providers/operations.ts";
 
@@ -86,8 +88,8 @@ export interface LocalChangeSeed {
 }
 
 export interface LocalProviderOptions {
-  /** Runs git in the provider's own repository. */
-  git: LocalGit;
+  /** The provider's own repository: where its changes live, and the only origin it fetches. */
+  repo: string;
   /** Who acts: the local viewer's name, with no account behind it. */
   viewer: string;
   now: () => string;
@@ -100,6 +102,8 @@ export interface LocalProvider {
   readonly capabilities: ProviderCapabilities;
   /** Opens (creates) change `seed.number` and answers its operations. */
   change: (seed: LocalChangeSeed) => ChangeOperations;
+  /** Opens (creates) change `seed.number` as a session's source: its operations and its fetch. */
+  source: (seed: LocalChangeSeed) => LocalSource;
 }
 
 /** Whether `patch` (a unified diff, context included) shows `anchor`'s line on its side. */
@@ -111,11 +115,12 @@ const shownIn = (patch: string, anchor: { side: Side; line: number }): boolean =
   });
 
 export const createLocalProvider = ({
-  git,
+  repo,
   viewer,
   now,
   capabilities = LOCAL_TEST_COLUMN,
 }: LocalProviderOptions): LocalProvider => {
+  const git = localGit(repo);
   let ids = 0;
   const nextId = (kind: string): string => `sandbox-${kind}-${++ids}`;
 
@@ -359,5 +364,25 @@ export const createLocalProvider = ({
     };
   };
 
-  return { capabilities, change };
+  const source = (seed: LocalChangeSeed): LocalSource => ({
+    provider: "local",
+    operations: change(seed),
+    // The change's commits come from the provider's own repository, with the allowlisted env.
+    fetch: async (dir, opened) => {
+      if (resolve(dir) !== resolve(repo)) {
+        await localGit(dir)(["fetch", "--no-tags", repo, "+refs/heads/*:refs/local-provider/*"]);
+      }
+      const base = await git(["merge-base", opened.baseBranch, opened.head]);
+      const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
+      return {
+        head: opened.head,
+        base,
+        baseIsMergeBase: true,
+        history: "full",
+        commits: listed === "" ? [] : listed.split("\n").map((oid) => ({ oid })),
+      };
+    },
+  });
+
+  return { capabilities, change, source };
 };

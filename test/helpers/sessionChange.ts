@@ -3,6 +3,7 @@
 import type { PullRequest } from "../../src/github.ts";
 import { PROVIDER_COLUMNS } from "../../src/providers/capabilities.ts";
 import { githubSessionChange } from "../../src/providers/github/operations.ts";
+import type { ChangeSource } from "../../src/review.ts";
 
 /** `pr` and `source` for a test session over `pr`, under GitHub's column. */
 export const sessionChangeOf = (pr: PullRequest) =>
@@ -13,9 +14,10 @@ export const sessionChangeOf = (pr: PullRequest) =>
  * change built from it move together, so a cache save keeps the change.
  */
 export const editSessionPr = (
-  session: { source?: { pr: PullRequest } },
+  session: { source: ChangeSource },
   edit: Partial<PullRequest>,
 ): void => {
-  if (!session.source) throw new Error("a test session without GitHub's answer");
-  Object.assign(session, sessionChangeOf({ ...session.source.pr, ...edit }));
+  const { source } = session;
+  if (source.provider !== "github") throw new Error("a test session without GitHub's answer");
+  Object.assign(session, sessionChangeOf({ ...source.pr, ...edit }));
 };

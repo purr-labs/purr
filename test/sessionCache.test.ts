@@ -890,7 +890,9 @@ void test("v2 file for another principal migrates shared part only", async (t) =
     await sessionCache.loadSession(layerRef, testLedger(emptyReviewState()), bob, deps),
   );
   assert.equal(restored.viewerStale, true);
-  assert.deepEqual(restored.session.source?.pr, fakePullRequest("octo/widget", 7));
+  const restoredSource = restored.session.source;
+  assert.ok(restoredSource.provider === "github");
+  assert.deepEqual(restoredSource.pr, fakePullRequest("octo/widget", 7));
   assert.equal(restored.session.head, HEAD);
   assert.deepEqual(restored.session.commitChecks, new Map(layerChecks));
   assert.equal(restored.session.principal, undefined);

@@ -387,6 +387,7 @@ void test("session commit-view cache does not retain dropped session in owner sc
           owner: { scope, account },
           account,
           deps: { scope },
+          source: { provider: "github" },
           ledger,
           state: ledger.state,
         }) as unknown as Session,

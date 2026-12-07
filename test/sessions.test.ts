@@ -1699,7 +1699,8 @@ void test("a saved pull request is mapped again on restore, under the provider's
       {
         load: (ref, ledger) => {
           const saved = fakeSession(ref, ledger);
-          const pr = { ...saved.source?.pr, isDraft: true };
+          assert.ok(saved.source.provider === "github");
+          const pr = { ...saved.source.pr, isDraft: true };
           // As the cache loads it: GitHub's answer kept, the change mapped with no capabilities.
           // oxlint-disable-next-line no-unsafe-type-assertion -- test double, partial pull request
           Object.assign(saved, githubSessionChange(pr as PullRequest, NO_CAPABILITIES));

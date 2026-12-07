@@ -66,6 +66,17 @@ export class UnsupportedCapabilityError extends Error {
   }
 }
 
+/**
+ * A route its PR's provider does not serve: an operation that is not a capability of any column
+ * (it is the provider's own, and this provider has none yet). 404 `unsupported`, before any work.
+ */
+export class UnservedOperationError extends Error {
+  readonly code = UNSUPPORTED_CODE;
+  constructor(operation: string) {
+    super(`this provider does not serve ${operation}`);
+  }
+}
+
 /** Refuses with `UnsupportedCapabilityError` unless `capability` is on. */
 export const requireCapability = (
   capabilities: ProviderCapabilities,
