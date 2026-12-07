@@ -92,6 +92,8 @@ const repo = (t: TestContext): Repo => {
 };
 
 const VIEWER = "mona";
+/** Another of the viewer's logins. */
+const OTHER_LOGIN = "mona-work";
 
 /** Every capability on: a test column for GitHub data with every slice feature present. */
 const ALL_ON: ProviderCapabilities = {
@@ -149,6 +151,8 @@ const githubPr = (fixture: Repo, number: 1 | 2): FakeGitHubChange => ({
     ? {
         viewerPendingReview: true,
         seededThread: { path: "a.ts", line: 1, body: "published", pendingReply: "pending reply" },
+        reviewsByOthers: [{ login: OTHER_LOGIN, at: fixture.commits[0], state: "APPROVED" }],
+        olderReviewCommits: [fixture.base],
       }
     : {}),
 });
@@ -198,6 +202,10 @@ const local: Adapter = {
                   body: "published",
                   pendingReply: "pending reply",
                 },
+                reviewsByOthers: [
+                  { login: OTHER_LOGIN, at: fixture.commits[0], state: "APPROVED" },
+                ],
+                olderReviewCommits: [fixture.base],
               }
             : {}),
         }),
@@ -638,6 +646,86 @@ for (const adapter of [github, local]) {
     assert.deepEqual(status.assignees, opened.assignees);
     assert.deepEqual(status.review?.awaiting, ["octocat"]);
     assert.deepEqual(status.lifecycle, opened.lifecycle);
+  });
+
+  void test(`${adapter.name}: two submits of one review: one lands, one is refused`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(2);
+    const pending = await ops.pendingReview();
+    const outcomes = await Promise.allSettled([
+      ops.submitReview(pending!.id, "COMMENT", "first"),
+      ops.submitReview(pending!.id, "COMMENT", "second"),
+    ]);
+    assert.deepEqual(outcomes.map((outcome) => outcome.status).toSorted(), [
+      "fulfilled",
+      "rejected",
+    ]);
+    assert.equal((await ops.timeline()).filter((event) => event.type === "review").length, 1);
+  });
+
+  void test(`${adapter.name}: a comment added while its review is discarded leaves nothing pending`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(2);
+    const pending = await ops.pendingReview();
+    await Promise.allSettled([
+      ops.addToReview(pending!.id, { path: "b.ts", subjectType: "FILE", body: "racing" }),
+      ops.discardReview(pending!.id),
+    ]);
+    assert.equal(await ops.pendingReview(), null);
+    const bodies = (await ops.threads()).flatMap((thread) =>
+      thread.comments.map((comment) => comment.body),
+    );
+    assert.ok(
+      !bodies.includes("racing"),
+      "the added comment went with its review, or never landed",
+    );
+  });
+
+  void test(`${adapter.name}: a line outside the diff starts no review, with or without a body`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(1);
+    const outside = {
+      path: "a.ts",
+      subjectType: "LINE",
+      line: 10,
+      side: "RIGHT",
+      body: "x",
+    } as const;
+    for (const body of [undefined, "overall"]) {
+      await assert.rejects(
+        ops.startReview({ ...(body === undefined ? {} : { body }), comments: [outside] }),
+        LineOutsideDiffError,
+      );
+      assert.equal(await ops.pendingReview(), null);
+    }
+  });
+
+  void test(`${adapter.name}: a plain approval lands, and reads back as the verdict everywhere`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture, ALL_ON).change(1);
+    const submitted = await ops.submitReview(await ops.startReview({}), "APPROVE");
+    assert.equal(submitted.state, "APPROVED");
+    const { review } = await ops.open();
+    assert.equal(review.decision, "approved");
+    assert.deepEqual(review.approvedBy, [VIEWER]);
+    const [event] = (await ops.timeline()).filter((item) => item.type === "review");
+    assert.deepEqual([event?.state, event?.body], ["APPROVED", ""]);
+    assert.equal((await ops.lastReview([])).review?.state, "APPROVED");
+  });
+
+  void test(`${adapter.name}: another of the viewer's logins' review counts, and older review commits page in`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture, ALL_ON).change(2);
+    assert.equal((await ops.lastReview([])).review, null, "not counted unless it is one of yours");
+    const found = await ops.lastReview([OTHER_LOGIN]);
+    assert.deepEqual(found.review, {
+      oid: fixture.commits[0],
+      submittedAt: "2026-12-01T00:00:00Z",
+      state: "APPROVED",
+      by: OTHER_LOGIN,
+    });
+    assert.ok(found.reviewCommitsBefore !== null, "a page remains before the first");
+    assert.deepEqual(await ops.olderReviewCommits(found.reviewCommitsBefore), {
+      commits: [fixture.base],
+      before: null,
+    });
   });
 
   void test(`${adapter.name}: the change's author can be mentioned`, async (t) => {

@@ -31,6 +31,7 @@ import {
   noReviews,
   type Change,
   type ChangeOperations,
+  type ChangeReview,
   type LocalSource,
   type NewComment,
 } from "../../src/providers/operations.ts";
@@ -86,6 +87,10 @@ export interface LocalChangeSeed {
   draft?: boolean;
   /** The viewer has a pending review here: their replies join it where reviews batch. */
   viewerPendingReview?: boolean;
+  /** Reviews other people (another of the viewer's logins, say) submitted, oldest first. */
+  reviewsByOthers?: { login: string; at: string; state: ReviewEventState }[];
+  /** Review commits on the page before the first: what paging back finds. */
+  olderReviewCommits?: string[];
   /**
    * A thread already here, written at commit `at`: a published root with the viewer's reaction
    * (answered only where the column has `reactions`), and the viewer's pending reply (answered
@@ -189,7 +194,18 @@ export const createLocalProvider = ({
     let description = seed.body;
     const timeline: TimelineEventPayload[] = [];
     // The viewer's submitted reviews, oldest first, with the head each was submitted at.
-    const submitted: { oid: string; submittedAt: string; state: ReviewEventState }[] = [];
+    const submitted: {
+      login: string;
+      oid: string;
+      submittedAt: string;
+      state: ReviewEventState;
+    }[] = (seed.reviewsByOthers ?? []).map(({ login, at, state }) => ({
+      login,
+      oid: at,
+      submittedAt: now(),
+      state,
+    }));
+    const OLDER = "local-older-reviews";
     let requested: string[] = [];
     // The viewer's Viewed flags, by path, where the column has them.
     const viewed: Record<string, string> = {};
@@ -289,34 +305,75 @@ export const createLocalProvider = ({
         // A draft flag only where the column has drafts.
         ...(capabilities.draftState ? { draft: seed.draft ?? false } : {}),
         checks: { overall: "none", checks: [] },
-        // Asked reviewers await; nobody's verdict is recorded on this provider.
-        review:
-          requested.length === 0
-            ? noReviews()
-            : {
-                ...noReviews(),
-                decision: "requested",
-                awaiting: [...requested],
-                reviewers: requested.map((login) => ({
-                  login,
-                  state: "REQUESTED",
-                  reviewedCommitOid: null,
-                  stale: false,
-                  submittedAt: null,
-                })),
-              },
+        review: reviewAt(tip),
         lifecycle: { merged: null, closedAt: null },
         assignees: assigned.map((login) => ({ login })),
       };
     };
 
-    /** Adds `input` as a new thread at commit `at`, once it is placed: pending or published. */
-    const addThread = async (
-      at: string,
-      input: NewComment,
-      unpublished: boolean,
-    ): Promise<string> => {
-      await place(at, input);
+    /**
+     * The review state at head `tip`: each reviewer's latest verdict (stale once given at
+     * another commit), and those asked who have not answered since.
+     */
+    const reviewAt = (tip: string): ChangeReview => {
+      const latest = new Map(submitted.map((review) => [review.login, review]));
+      const verdicts = [...latest.values()];
+      const by = (state: ReviewEventState) =>
+        verdicts.filter((review) => review.state === state).map((review) => review.login);
+      const awaiting = requested.filter((login) => !latest.has(login));
+      const newest = submitted.at(-1);
+      const approvedBy = by("APPROVED");
+      const changesRequestedBy = by("CHANGES_REQUESTED");
+      const commentedBy = by("COMMENTED");
+      return {
+        ...noReviews(),
+        decision:
+          changesRequestedBy.length > 0
+            ? "changes_requested"
+            : approvedBy.length > 0
+              ? "approved"
+              : commentedBy.length > 0
+                ? "commented"
+                : awaiting.length > 0
+                  ? "requested"
+                  : "none",
+        approvedBy,
+        changesRequestedBy,
+        commentedBy,
+        awaiting,
+        latest:
+          newest === undefined
+            ? null
+            : {
+                login: newest.login,
+                state: newest.state,
+                submittedAt: newest.submittedAt,
+                stale: newest.oid !== tip,
+              },
+        reviewers: [
+          ...awaiting.map((login) => ({
+            login,
+            state: "REQUESTED" as const,
+            reviewedCommitOid: null,
+            stale: false,
+            submittedAt: null,
+          })),
+          ...verdicts.map((review) => ({
+            login: review.login,
+            state: review.state,
+            reviewedCommitOid: review.oid,
+            stale: review.oid !== tip,
+            submittedAt: review.submittedAt,
+          })),
+        ],
+      };
+    };
+
+    /**
+     * Adds a thread at commit `at` from `input`, already placed there: pending or published.
+     * Synchronous, so a caller that has done its reads commits its change in one step.
+     */
+    const pushThread = (at: string, input: NewComment, unpublished: boolean): string => {
       const root = comment(input.body, unpublished);
       threads.push({ ...threadAt(at, input), comments: [root] });
       return root.id;
@@ -352,8 +409,10 @@ export const createLocalProvider = ({
         }
       }
     };
-    const postComment = (at: string, input: NewComment): Promise<string> =>
-      addThread(at, input, false);
+    const postComment = async (at: string, input: NewComment): Promise<string> => {
+      await place(at, input);
+      return pushThread(at, input, false);
+    };
 
     return {
       capabilities,
@@ -430,29 +489,36 @@ export const createLocalProvider = ({
       },
       timeline: async () => structuredClone(timeline),
       pendingReview: async () => (pending === null ? null : { ...pending }),
+      // Each write does its git reads first, then checks the review and changes the state in one
+      // synchronous step, so two writes in flight never both act on one review.
       startReview: async ({ body, comments = [] }) => {
         requireCapability(capabilities, "batchedReview");
         const tip = await head();
         // All or nothing: every comment is placed before the review starts.
         for (const input of comments) await place(tip, input);
         const review = startPending(body);
-        for (const input of comments) await addThread(tip, input, true);
+        for (const input of comments) pushThread(tip, input, true);
         return review.id;
       },
       startReviewAt: async (at, input) => {
         requireCapability(capabilities, "batchedReview");
         await place(at, input);
         const review = startPending();
-        await addThread(at, input, true);
+        pushThread(at, input, true);
         return review.id;
       },
       addToReview: async (reviewId, input) => {
         pendingNamed(reviewId);
-        await addThread(await head(), input, true);
+        const tip = await head();
+        await place(tip, input);
+        pendingNamed(reviewId);
+        pushThread(tip, input, true);
       },
       addToReviewAt: async (reviewId, at, input) => {
         pendingNamed(reviewId);
-        await addThread(at, input, true);
+        await place(at, input);
+        pendingNamed(reviewId);
+        pushThread(at, input, true);
       },
       setReviewBody: async (reviewId, body) => {
         const published = timeline.find(
@@ -462,15 +528,18 @@ export const createLocalProvider = ({
         else pendingNamed(reviewId).body = body;
       },
       submitReview: async (reviewId, event, given) => {
+        pendingNamed(reviewId);
+        const oid = await head();
         const review = pendingNamed(reviewId);
         const body = given ?? review.body;
         const published = pendingComments();
-        if (body === "" && published.length === 0) {
+        // An approval needs nothing in it; any other verdict says something.
+        if (event !== "APPROVE" && body === "" && published.length === 0) {
           throw new EmptyReviewError("An empty review can't be submitted.");
         }
         for (const item of published) item.pending = false;
         const state = VERDICTS[event];
-        submitted.push({ oid: await head(), submittedAt: now(), state });
+        submitted.push({ login: viewer, oid, submittedAt: now(), state });
         timeline.push({
           type: "review",
           id: review.id,
@@ -485,16 +554,32 @@ export const createLocalProvider = ({
         pending = null;
         return { state };
       },
-      // Only the viewer reviews here, and every review is on the one page.
-      lastReview: async () => ({
-        login: viewer,
-        review: submitted.at(-1) ?? null,
-        reviewCommits: [...new Set(submitted.map((review) => review.oid))],
-        reviewCommitsBefore: null,
-        baseChanges: [],
-        baseTip: await git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]),
+      // The viewer's newest review, or one by another of their logins (`by` names it).
+      lastReview: async (others) => {
+        const mine = submitted.findLast(
+          (review) => review.login === viewer || others.includes(review.login),
+        );
+        return {
+          login: viewer,
+          review:
+            mine === undefined
+              ? null
+              : {
+                  oid: mine.oid,
+                  submittedAt: mine.submittedAt,
+                  state: mine.state,
+                  ...(mine.login === viewer ? {} : { by: mine.login }),
+                },
+          reviewCommits: [...new Set(submitted.map((review) => review.oid))],
+          reviewCommitsBefore: (seed.olderReviewCommits ?? []).length > 0 ? OLDER : null,
+          baseChanges: [],
+          baseTip: await git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]),
+        };
+      },
+      olderReviewCommits: async (before) => ({
+        commits: before === OLDER ? [...(seed.olderReviewCommits ?? [])] : [],
+        before: null,
       }),
-      olderReviewCommits: async () => ({ commits: [], before: null }),
       // The same facts as an open, in the poller's shape; this host has no review rules.
       status: async () => {
         const opened = await open();

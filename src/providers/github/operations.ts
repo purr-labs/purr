@@ -317,10 +317,10 @@ export const githubChangeOperations = (
       requireCapability(capabilities, "batchedReview");
       const { pullRequestId } = await target();
       const [only, ...more] = comments;
-      // One comment and no body: the call that names a refused line as such.
+      // One comment: the call that names a refused line as such.
       const started =
-        only !== undefined && more.length === 0 && !body
-          ? gh.createPendingReviewWithThread(pullRequestId, only)
+        only !== undefined && more.length === 0
+          ? gh.createPendingReviewWithThread(pullRequestId, only, body)
           : comments.length === 0
             ? gh.createPendingReview(pullRequestId, body).then((review) => review.id)
             : gh

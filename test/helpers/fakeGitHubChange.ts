@@ -40,6 +40,10 @@ export interface FakeGitHubChange {
    * refuses to set one): their replies join it, unpublished.
    */
   viewerPendingReview?: boolean;
+  /** Reviews other people (another of the viewer's logins, say) submitted, oldest first. */
+  reviewsByOthers?: { login: string; at: string; state: string }[];
+  /** Review commits on the page before the first: what paging back finds. */
+  olderReviewCommits?: string[];
   /** A thread already here: a published root (with a reaction) and the viewer's pending reply. */
   seededThread?: { path: string; line: number; body: string; pendingReply: string };
   /**
@@ -108,8 +112,8 @@ interface Served {
   /** The viewer's pending review; `bodyless` when it was started without an overall comment. */
   pending: { id: string; body: string; bodyless: boolean } | null;
   reviews: WireReview[];
-  /** Every submitted review's commit, oldest first: the since-review reads' answer. */
-  reviewedAt: { state: string; submittedAt: string; commit: { oid: string } }[];
+  /** Every submitted review, oldest first: the since-review reads' answer. */
+  reviewedAt: { login: string; state: string; submittedAt: string; commit: { oid: string } }[];
   /** Logins asked to review, and logins assigned. */
   requested: string[];
   assignees: string[];
@@ -118,6 +122,8 @@ interface Served {
 }
 
 const CREATED_AT = "2026-12-01T00:00:00Z";
+/** The cursor of the review page before the first. */
+const OLDER = "reviews-before-first-page";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -151,7 +157,12 @@ export const serveGitHubChanges = (
       ? { id: `PRR_pending_${pr.number}`, body: "", bodyless: true }
       : null,
     reviews: [],
-    reviewedAt: [],
+    reviewedAt: (pr.reviewsByOthers ?? []).map(({ login, at, state }) => ({
+      login,
+      state,
+      submittedAt: CREATED_AT,
+      commit: { oid: at },
+    })),
     requested: [],
     assignees: [],
     viewed: {},
@@ -234,9 +245,18 @@ export const serveGitHubChanges = (
     entry.threads.push(seeded);
   }
 
-  const prAnswer = ({ pr, requested, assignees }: Served) =>
+  const prAnswer = ({ pr, requested, assignees, reviewedAt }: Served) =>
     rawPr({
       reviewRequests: requested.map((login) => ({ login })),
+      // Each reviewer's latest review, as GitHub's `latestReviews` lists them.
+      latestReviews: [...new Map(reviewedAt.map((review) => [review.login, review])).values()].map(
+        ({ login, state, submittedAt, commit }) => ({
+          author: { login },
+          state,
+          submittedAt,
+          commit,
+        }),
+      ),
       assignees: assignees.map((login) => ({ login })),
       id: pr.id,
       number: pr.number,
@@ -552,11 +572,14 @@ export const serveGitHubChanges = (
         pullRequest: {
           baseRef: { target: { oid: found.pr.mergeBase } },
           reviews: {
-            pageInfo: { hasPreviousPage: false, startCursor: null },
-            nodes: found.reviewedAt.map((review) => ({
+            pageInfo:
+              (found.pr.olderReviewCommits ?? []).length > 0
+                ? { hasPreviousPage: true, startCursor: OLDER }
+                : { hasPreviousPage: false, startCursor: null },
+            nodes: found.reviewedAt.map(({ login, ...review }) => ({
               ...review,
-              viewerDidAuthor: true,
-              author: { login: viewer },
+              viewerDidAuthor: login === viewer,
+              author: { login },
             })),
           },
           timelineItems: { nodes: [] },
@@ -564,15 +587,21 @@ export const serveGitHubChanges = (
       },
     });
   });
-  gh.respondAlways("reviews(last:100,before:", () =>
-    ok({
+  gh.respondAlways("reviews(last:100,before:", (request) => {
+    const found = atVariables(request);
+    const older =
+      found && variablesOf(request).before === OLDER ? (found.pr.olderReviewCommits ?? []) : [];
+    return ok({
       repository: {
         pullRequest: {
-          reviews: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+          reviews: {
+            pageInfo: { hasPreviousPage: false, startCursor: null },
+            nodes: older.map((oid) => ({ submittedAt: CREATED_AT, commit: { oid } })),
+          },
         },
       },
-    }),
-  );
+    });
+  });
   gh.respondAlways("timelineItems(first:100", (request) => {
     const found = atVariables(request);
     if (!found) return ok({ repository: { pullRequest: null } });
@@ -635,7 +664,8 @@ export const serveGitHubChanges = (
     if (!owner?.pending) return noNode(reviewId);
     const text = typeof body === "string" ? body : owner.pending.body;
     const published = pendingComments(owner);
-    if (text === "" && published.length === 0) {
+    // GitHub takes an approval with nothing in it; any other verdict must say something.
+    if (event !== "APPROVE" && text === "" && published.length === 0) {
       return refused("You need to leave a comment indicating the requested changes.");
     }
     for (const item of published) item.state = "SUBMITTED";
@@ -657,7 +687,12 @@ export const serveGitHubChanges = (
       author: { login: viewer, __typename: "User", url: `https://github.com/${viewer}` },
       comments: { totalCount: published.length },
     });
-    owner.reviewedAt.push({ state, submittedAt: CREATED_AT, commit: { oid: owner.pr.headRefOid } });
+    owner.reviewedAt.push({
+      login: viewer,
+      state,
+      submittedAt: CREATED_AT,
+      commit: { oid: owner.pr.headRefOid },
+    });
     owner.pending = null;
     return ok({ submitPullRequestReview: { pullRequestReview: { state, url } } });
   });

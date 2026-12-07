@@ -5000,25 +5000,26 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       };
 
     /**
-     * Starts the viewer's pending review WITH its first LINE thread, in one
-     * mutation: a line GitHub refuses then leaves no empty pending review behind
-     * (which would also withhold "Add single comment" until discarded). Returns
-     * the review's id.
+     * Starts the viewer's pending review WITH its first LINE thread (and its
+     * overall `body`, when given), in one mutation: a line GitHub refuses then
+     * leaves no empty pending review behind (which would also withhold "Add
+     * single comment" until discarded). Returns the review's id.
      */
     const createPendingReviewWithThread = async (
       pullRequestId: string,
       input: AddReviewThreadInput & { subjectType: "LINE" },
+      body = "",
     ): Promise<string> => {
-      const { path, line, side, startLine, startSide, body } = input;
+      const { path, line, side, startLine, startSide } = input;
       const thread: DraftReviewThreadInput = {
         path,
         line,
         side,
         ...(startLine !== undefined ? { startLine } : {}),
         ...(startSide !== undefined ? { startSide } : {}),
-        body,
+        body: input.body,
       };
-      const review = await createPendingReviewWithThreads(pullRequestId, "", [thread]).catch(
+      const review = await createPendingReviewWithThreads(pullRequestId, body, [thread]).catch(
         refusingOutsideDiff(input),
       );
       return review.id;
