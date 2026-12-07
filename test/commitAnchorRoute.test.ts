@@ -527,6 +527,26 @@ void test("a review body saved while another client starts the review sets the b
   assert.ok(callMatching(gh, "updatePullRequestReview(input")?.args.includes("reviewId=PRR_won"));
 });
 
+void test("a review body GitHub refuses on a review started without one is left to the submit", async (t) => {
+  const { gh, prUrl } = await setup(t);
+  gh.respondWhen("reviews(states:[PENDING]", pendingAnswer("PRR_bodyless"));
+  gh.respondWhen(
+    "updatePullRequestReview(input",
+    JSON.stringify({
+      data: null,
+      errors: [{ message: "Could not edit a review with a missing body" }],
+    }),
+  );
+  answerReviewRead(gh, "PRR_bodyless");
+  const response = await fetch(`${prUrl}/review/body`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ body: "overall" }),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.ok(callMatching(gh, "updatePullRequestReview(input"));
+});
+
 void test("a single comment GitHub refuses because a review is pending says so in the shared words", async (t) => {
   const { gh, post } = await setup(t);
   gh.respondWhen("pulls/1/comments", {

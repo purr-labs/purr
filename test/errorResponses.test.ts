@@ -1043,7 +1043,11 @@ void test("source token: 403 on a review write produces forbidden code and pull 
 
   gh.respondAlways("reviews", {
     status: 200,
-    body: { data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_123" }] } } } } },
+    body: {
+      data: {
+        repository: { pullRequest: { id: "PR_1", reviews: { nodes: [{ id: "PRR_123" }] } } },
+      },
+    },
   });
   gh.respondAlways("submitPullRequestReview", {
     status: 403,
@@ -1067,6 +1071,7 @@ void test("source token: 403 on a review write produces forbidden code and pull 
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         ...sessionChangeOf({
+          id: "PR_1",
           number: 1,
           title: "test pr",
           url: "https://github.com/octo/sec/pull/1",

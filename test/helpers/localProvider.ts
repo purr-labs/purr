@@ -12,13 +12,19 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type {
   ConversationCommentPayload,
+  PendingReviewPayload,
   ProviderCapabilities,
+  ReviewEventState,
   ReviewCommentPayload,
   ReactionGroup,
   ReviewThreadPayload,
   Side,
+  SubmitEvent,
+  TimelineEventPayload,
+  TimelineReviewEvent,
 } from "@purr/api-types";
 import {
+  EmptyReviewError,
   LineOutsideDiffError,
   ThreadNotOnChangeError,
   noReviews,
@@ -97,6 +103,12 @@ export interface LocalProviderOptions {
   capabilities?: ProviderCapabilities;
 }
 
+const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
+  COMMENT: "COMMENTED",
+  APPROVE: "APPROVED",
+  REQUEST_CHANGES: "CHANGES_REQUESTED",
+};
+
 /** A local provider holding changes in one repository. */
 export interface LocalProvider {
   readonly capabilities: ProviderCapabilities;
@@ -174,6 +186,19 @@ export const createLocalProvider = ({
     const threads: ReviewThreadPayload[] = [];
     const conversation: ConversationCommentPayload[] = [];
     let description = seed.body;
+    const timeline: TimelineEventPayload[] = [];
+    // The viewer's unsubmitted review: only where reviews batch.
+    let pending: PendingReviewPayload | null =
+      capabilities.batchedReview && seed.viewerPendingReview === true
+        ? { id: nextId("review"), body: "" }
+        : null;
+    const pendingNamed = (reviewId: string): PendingReviewPayload => {
+      requireCapability(capabilities, "batchedReview");
+      if (pending?.id !== reviewId) throw new Error(`no pending review ${reviewId}`);
+      return pending;
+    };
+    const pendingComments = (): ReviewCommentPayload[] =>
+      threads.flatMap((t) => t.comments).filter((c) => c.pending);
     const reviewComment = (commentId: string): ReviewCommentPayload => {
       const found = threads.flatMap((t) => t.comments).find((c) => c.id === commentId);
       if (!found) throw new Error(`no comment ${commentId}`);
@@ -319,9 +344,7 @@ export const createLocalProvider = ({
         const thread = threads.find((candidate) => candidate.id === threadId);
         if (!thread) return Promise.reject(new ThreadNotOnChangeError(threadId));
         // A reply joins the viewer's pending review where reviews batch; else it is published.
-        thread.comments.push(
-          comment(body, capabilities.batchedReview && seed.viewerPendingReview === true),
-        );
+        thread.comments.push(comment(body, pending !== null));
         return Promise.resolve();
       },
       postConversationComment: (body) => {
@@ -360,6 +383,44 @@ export const createLocalProvider = ({
       description: async () => description,
       setDescription: async (body) => {
         description = body;
+      },
+      timeline: async () => structuredClone(timeline),
+      pendingReview: async () => (pending === null ? null : { ...pending }),
+      setReviewBody: async (reviewId, body) => {
+        const submitted = timeline.find(
+          (event): event is TimelineReviewEvent => event.type === "review" && event.id === reviewId,
+        );
+        if (submitted) submitted.body = body;
+        else pendingNamed(reviewId).body = body;
+      },
+      submitReview: async (reviewId, event, given) => {
+        const review = pendingNamed(reviewId);
+        const body = given ?? review.body;
+        const published = pendingComments();
+        if (body === "" && published.length === 0) {
+          throw new EmptyReviewError("An empty review can't be submitted.");
+        }
+        for (const item of published) item.pending = false;
+        const state = VERDICTS[event];
+        timeline.push({
+          type: "review",
+          id: review.id,
+          at: now(),
+          actor: viewer,
+          state,
+          body,
+          url: null,
+          commentCount: published.length,
+          viewerCanUpdate: true,
+        });
+        pending = null;
+        return { state };
+      },
+      discardReview: async (reviewId) => {
+        pendingNamed(reviewId);
+        for (const thread of threads) thread.comments = thread.comments.filter((c) => !c.pending);
+        threads.splice(0, threads.length, ...threads.filter((t) => t.comments.length > 0));
+        pending = null;
       },
     };
   };

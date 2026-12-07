@@ -27,10 +27,11 @@ const fakeSession = (
   gh: FakeGitHub,
   author: { login: string; is_bot?: boolean; url?: string } | null = { login: "pr-author" },
 ): Session =>
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only repo/pr.number/pr.author are read
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only repo/pr.id/pr.number/pr.author are read
   ({
     repo: "octo/widgets",
     pr: {
+      id: "PR_7",
       number: 7,
       author: author && {
         login: author.login,

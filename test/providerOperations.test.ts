@@ -11,6 +11,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import type {
   ConversationCommentPayload,
+  PendingReviewPayload,
   ProviderCapabilities,
   ProviderCapability,
   ReviewThreadPayload,
@@ -30,7 +31,9 @@ import { normalizePullRequest } from "../src/github.ts";
 import { mapGhPullRequest } from "../src/prQueries.ts";
 import { rawPr } from "./helpers/rawPrFixture.ts";
 import {
+  EmptyReviewError,
   LineOutsideDiffError,
+  ReviewBodyRefusedError,
   ThreadNotOnChangeError,
   type Change,
   type ChangeOperations,
@@ -206,6 +209,7 @@ interface Answers {
   opened: Change;
   threads: ReviewThreadPayload[];
   conversation: ConversationCommentPayload[];
+  pending: PendingReviewPayload | null;
 }
 
 /**
@@ -222,7 +226,8 @@ const dataForAbsent = (column: ProviderCapabilities, answers: Answers): Provider
     ["reactions", comments.some((comment) => comment.reactions.length > 0)],
     [
       "batchedReview",
-      answers.threads.some((thread) => thread.comments.some((comment) => comment.pending)),
+      answers.pending !== null ||
+        answers.threads.some((thread) => thread.comments.some((comment) => comment.pending)),
     ],
   ];
   return carries
@@ -243,7 +248,12 @@ const exercise = async (ops: ChangeOperations): Promise<Answers> => {
     body: "why b?",
   });
   await ops.postConversationComment("looks fine");
-  return { opened, threads: await ops.threads(), conversation: await ops.conversation() };
+  return {
+    opened,
+    threads: await ops.threads(),
+    conversation: await ops.conversation(),
+    pending: await ops.pendingReview(),
+  };
 };
 
 /** Each thread's comments, as `[body, pending]`, keyed by its root's body. */
@@ -401,6 +411,65 @@ for (const adapter of [github, local]) {
     await assert.rejects(without.react(reviewId, "HEART", true), UnsupportedCapabilityError);
   });
 
+  void test(`${adapter.name}: submitting the pending review publishes its comments, with the verdict on the timeline`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(2);
+    const pending = await ops.pendingReview();
+    assert.ok(pending, "change 2 holds the viewer's pending review");
+    const [seeded] = await ops.threads();
+    await ops.reply(seeded!.id, "joins it");
+    const submitted = await ops.submitReview(pending.id, "APPROVE", "lgtm");
+    assert.equal(submitted.state, "APPROVED");
+    assert.equal(await ops.pendingReview(), null);
+    assert.deepEqual(commentsByRoot(await ops.threads()), {
+      published: [
+        ["published", false],
+        ["pending reply", false],
+        ["joins it", false],
+      ],
+    });
+    const reviews = (await ops.timeline()).filter((event) => event.type === "review");
+    assert.deepEqual(
+      reviews.map((event) => [event.actor, event.state, event.body, event.commentCount]),
+      [[VIEWER, "APPROVED", "lgtm", 2]],
+    );
+
+    // A submitted review's overall comment is edited in place.
+    await ops.setReviewBody(reviews[0]!.id, "lgtm, edited");
+    const edited = (await ops.timeline()).filter((event) => event.type === "review");
+    assert.deepEqual(
+      edited.map((event) => event.body),
+      ["lgtm, edited"],
+    );
+    // Its comments now stand published: a reply is published at once.
+    await ops.reply(seeded!.id, "after");
+    assert.equal((await ops.threads())[0]!.comments.at(-1)!.pending, false);
+  });
+
+  void test(`${adapter.name}: discarding the pending review drops its comments and nothing else`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(2);
+    const pending = await ops.pendingReview();
+    await ops.discardReview(pending!.id);
+    assert.equal(await ops.pendingReview(), null);
+    assert.deepEqual(commentsByRoot(await ops.threads()), { published: [["published", false]] });
+    assert.deepEqual(await ops.timeline(), []);
+  });
+
+  void test(`${adapter.name}: an empty review is refused, and stays pending`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(2);
+    const pending = await ops.pendingReview();
+    const [seeded] = await ops.threads();
+    await ops.deleteComment(seeded!.comments[1]!.id);
+    await assert.rejects(ops.submitReview(pending!.id, "COMMENT", ""), EmptyReviewError);
+    assert.equal((await ops.pendingReview())?.id, pending!.id);
+  });
+
+  void test(`${adapter.name}: without batchedReview there is no pending review, and review writes are refused`, async (t) => {
+    const ops = adapter.world(t, repo(t), { ...ALL_ON, batchedReview: false }).change(2);
+    assert.equal(await ops.pendingReview(), null);
+    await assert.rejects(ops.submitReview("any", "APPROVE", "lgtm"), UnsupportedCapabilityError);
+    await assert.rejects(ops.discardReview("any"), UnsupportedCapabilityError);
+  });
+
   void test(`${adapter.name}: a conversation comment is edited and deleted`, async (t) => {
     const ops = adapter.world(t, repo(t), NO_CAPABILITIES).change(1);
     await ops.postConversationComment("first");
@@ -553,6 +622,22 @@ void test("local: without batchedReview every comment and reply is published and
   });
 });
 
+void test("github: a pending review started without an overall comment refuses one, as such", async (t) => {
+  const ops = github.world(t, repo(t), ALL_ON).change(2);
+  const pending = await ops.pendingReview();
+  await assert.rejects(ops.setReviewBody(pending!.id, "overall"), ReviewBodyRefusedError);
+});
+
+void test("local: a pending review's overall comment is set, and submitted with it", async (t) => {
+  const ops = local.world(t, repo(t), ALL_ON).change(2);
+  const pending = await ops.pendingReview();
+  await ops.setReviewBody(pending!.id, "overall");
+  assert.equal((await ops.pendingReview())?.body, "overall");
+  await ops.submitReview(pending!.id, "COMMENT");
+  const [review] = (await ops.timeline()).filter((event) => event.type === "review");
+  assert.equal(review?.body, "overall");
+});
+
 void test("github: once an open finds the change at its new location, reads follow it", async (t) => {
   const fixture = repo(t);
   const gh = fakeGitHub(t, { login: VIEWER });
@@ -675,7 +760,7 @@ void test("only GitHub's adapter calls the client's thread and comment operation
   const root = join(import.meta.dirname, "..", "src");
   // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).
   const calls =
-    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment)\(/;
+    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|submitPendingReview|deletePendingReview)\(/;
   const callers = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts") && path !== "github.ts")
     .filter((path) => calls.test(readFileSync(join(root, path), "utf8")))

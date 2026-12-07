@@ -96,7 +96,6 @@ import { resolveSince, parseSinceScope } from "./range.ts";
 import {
   isOnePendingReviewError,
   PendingReviewElsewhereError,
-  isEmptyReviewError,
   type GitHub,
   type PullRequestListItem,
   type PullRequestStatus,
@@ -154,7 +153,6 @@ import { AccountNotWritableError, AccountUnconfirmedError } from "./githubTransp
 import {
   GitHubApiError,
   GitHubNetworkError,
-  isMissingBodyQuirk,
   isNotFoundOrInaccessible,
   isSamlForbidden,
   RateLimitedError,
@@ -449,7 +447,9 @@ import {
 import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narrow.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
 import {
+  EmptyReviewError,
   LineOutsideDiffError,
+  ReviewBodyRefusedError,
   ThreadNotOnChangeError,
   type ChangeOperations,
   type ChangeReview,
@@ -2318,10 +2318,7 @@ export const reviewPayload = async (
   let timelineError: string | undefined;
   try {
     const [pending, threads, conversation, timeline] = await Promise.all([
-      // A provider without pending reviews has none to read.
-      deps.capabilities.batchedReview
-        ? gh.getPendingReview(session.repo, session.pr.number, session.pr.id)
-        : null,
+      change.pendingReview(),
       change.threads(),
       change.conversation(),
       // Known cost, deliberately left alone: this is a `--paginate` fetch on
@@ -2338,14 +2335,12 @@ export const reviewPayload = async (
       // empty timeline instead. Network failures still fall through to the
       // catch below (and so to the cached offline payload), since those mean
       // the whole read is untrustworthy, not just this part of it.
-      gh
-        .listTimeline(session.repo, session.pr.number, deps.capabilities)
-        .catch((error: unknown) => {
-          if (isNetworkError(error)) throw error;
-          const raw = error instanceof Error ? error.message : String(error);
-          timelineError = raw.trim() || "could not load timeline";
-          return [];
-        }),
+      change.timeline().catch((error: unknown) => {
+        if (isNetworkError(error)) throw error;
+        const raw = error instanceof Error ? error.message : String(error);
+        timelineError = raw.trim() || "could not load timeline";
+        return [];
+      }),
     ]);
     payload = narrowReviewPayload(
       {
@@ -8948,13 +8943,13 @@ export const startServer = async ({
       const setBody = async (pending: { id: string; body: string }): Promise<void> => {
         if (pending.body === text) return;
         try {
-          await gh!.updatePendingReviewBody(pending.id, text);
+          await changeOperationsOf(session, gh!, hostCapabilities()).setReviewBody(
+            pending.id,
+            text,
+          );
         } catch (error) {
-          // A pending review created bodyless (e.g. on github.com, or by a
-          // comment) can never take a body via the API. Persistence here is
-          // best-effort — the submit route passes the body along anyway,
-          // which GitHub accepts even on bodyless pending reviews.
-          if (!isMissingBodyQuirk(error)) throw error;
+          // Persistence here is best-effort: the submit route passes the body along anyway.
+          if (!(error instanceof ReviewBodyRefusedError)) throw error;
         }
       };
       // Creating WITH the body is the only way it stays editable (GitHub
@@ -9027,13 +9022,11 @@ export const startServer = async ({
       // through a pending review — created and submitted in one request.
       const reviewId = await ensurePendingReview(session, gh!);
       const result = await withOwnMutation(ref, async () => {
-        const submitted = await gh!
-          .submitPendingReview(reviewId, event, text)
+        const submitted = await changeOperationsOf(session, gh!, hostCapabilities())
+          .submitReview(reviewId, event, text)
           .catch((error: unknown) => {
-            if (!isEmptyReviewError(error)) throw error;
-            throw new BadRequest(
-              "GitHub won't submit an empty review — write an overall comment or add an inline comment first.",
-            );
+            if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
+            throw error;
           });
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
         return submitted;
@@ -9043,14 +9036,19 @@ export const startServer = async ({
       // it here (best-effort inside `attachLastReview`) rather than leaving
       // the rail entry pointing at the previous review until the next refresh.
       await reviewPublished(ref, session);
-      return { state: result.state, url: result.url, stamp: acknowledgeReviewWrite(entry, ref) };
+      return {
+        state: result.state,
+        ...(result.url === undefined ? {} : { url: result.url }),
+        stamp: acknowledgeReviewWrite(entry, ref),
+      };
     },
 
     "DELETE review": async (entry, ref, _url, _body, _scopes, _op, req, gh, lease) => {
       const session = entry.session;
       requireOnline();
-      const pending = await gh!.getPendingReview(session.repo, session.pr.number, session.pr.id);
-      if (pending) await gh!.deletePendingReview(pending.id);
+      const change = changeOperationsOf(session, gh!, hostCapabilities());
+      const pending = await change.pendingReview();
+      if (pending) await change.discardReview(pending.id);
       // Record OUR OWN discard so the immediate reconcile below (and only
       // it, within PENDING_DISCARD_WINDOW_MS) strips the discarded review's
       // comments if they linger in reviewThreads for a beat (read-after-
@@ -9148,7 +9146,7 @@ export const startServer = async ({
       const { id, body: text } = asCommentEditBody(body);
       requireOnline();
       await withOwnMutation(ref, async () => {
-        await gh!.updatePendingReviewBody(id, text);
+        await changeOperationsOf(entry.session, gh!, hostCapabilities()).setReviewBody(id, text);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
       });
       return acknowledgeAndReadReview(entry, ref, lease!);
@@ -12255,6 +12253,7 @@ export const startServer = async ({
         error instanceof LineBeforeInputError ||
         error instanceof LineOutsideDiffError ||
         error instanceof ThreadNotOnChangeError ||
+        error instanceof ReviewBodyRefusedError ||
         error instanceof StaleScopeError ||
         error instanceof diffSearch.SearchQueryError ||
         error instanceof attachments.AttachmentError

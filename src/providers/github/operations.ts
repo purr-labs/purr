@@ -5,7 +5,8 @@
 
 import type { PrGithubState, ProviderCapabilities, ReviewStatePayload } from "@purr/api-types";
 import { computeChecksRollup } from "../../checks.ts";
-import type { GhUser, GitHub, PullRequest } from "../../github.ts";
+import { isEmptyReviewError, type GhUser, type GitHub, type PullRequest } from "../../github.ts";
+import { isMissingBodyQuirk } from "../../githubErrors.ts";
 import {
   deriveLifecycle,
   deriveReviewState,
@@ -21,7 +22,7 @@ import type {
   ChangeState,
   HostReviewDecision,
 } from "../operations.ts";
-import { ThreadNotOnChangeError } from "../operations.ts";
+import { EmptyReviewError, ReviewBodyRefusedError, ThreadNotOnChangeError } from "../operations.ts";
 
 /** One GitHub pull request: its repo (`owner/name`), number and, once known, its node id. */
 export interface GitHubChange {
@@ -51,6 +52,11 @@ export type GitHubOperationsClient = Pick<
   | "deleteIssueComment"
   | "getPullRequestBody"
   | "updatePullRequestBody"
+  | "listTimeline"
+  | "getPendingReview"
+  | "updatePendingReviewBody"
+  | "submitPendingReview"
+  | "deletePendingReview"
 >;
 
 const STATES: Readonly<Record<PrGithubState, ChangeState>> = {
@@ -237,5 +243,35 @@ export const githubChangeOperations = (
     deleteConversationComment: (commentId) => gh.deleteIssueComment(commentId),
     description: async () => gh.getPullRequestBody((await target()).pullRequestId),
     setDescription: async (body) => gh.updatePullRequestBody((await target()).pullRequestId, body),
+    timeline: () => gh.listTimeline(bound.repo, bound.number, capabilities),
+    pendingReview: async () => {
+      if (!capabilities.batchedReview) return null;
+      const { repo, number, pullRequestId } = await target();
+      return gh.getPendingReview(repo, number, pullRequestId);
+    },
+    setReviewBody: async (reviewId, body) => {
+      try {
+        await gh.updatePendingReviewBody(reviewId, body);
+      } catch (error) {
+        // A pending review GitHub created without a body never takes one through the API.
+        if (!isMissingBodyQuirk(error)) throw error;
+        throw new ReviewBodyRefusedError(
+          "GitHub won't set an overall comment on a review started without one.",
+        );
+      }
+    },
+    submitReview: async (reviewId, event, body) => {
+      requireCapability(capabilities, "batchedReview");
+      return gh.submitPendingReview(reviewId, event, body).catch((error: unknown) => {
+        if (!isEmptyReviewError(error)) throw error;
+        throw new EmptyReviewError(
+          "GitHub won't submit an empty review — write an overall comment or add an inline comment first.",
+        );
+      });
+    },
+    discardReview: async (reviewId) => {
+      requireCapability(capabilities, "batchedReview");
+      await gh.deletePendingReview(reviewId);
+    },
   };
 };

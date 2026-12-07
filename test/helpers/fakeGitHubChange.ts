@@ -1,6 +1,6 @@
 // GitHub pull requests served by the fake engine as GitHub would: each PR's read, its merge
-// base, its review threads and conversation, and the writes that add to them (a single
-// comment, a reply, a conversation comment). Every answer is looked up by what the request
+// base, its review threads, conversation and timeline, and the writes that add to them (a
+// single comment, a reply, a conversation comment, the viewer's pending review). Every answer is looked up by what the request
 // names (repo and number, node id, thread id), so a write aimed at one PR never lands on
 // another. Writes change what later reads answer, so a test can open, read, write and read
 // back through the real client, with no network.
@@ -35,7 +35,10 @@ export interface FakeGitHubChange {
    * number, as GitHub answers after a move.
    */
   movedFrom?: { owner: string; name: string };
-  /** The viewer has a pending review here: their replies join it, unpublished. */
+  /**
+   * The viewer has a pending review here, started without an overall comment (so GitHub
+   * refuses to set one): their replies join it, unpublished.
+   */
   viewerPendingReview?: boolean;
   /** A thread already here: a published root (with a reaction) and the viewer's pending reply. */
   seededThread?: { path: string; line: number; body: string; pendingReply: string };
@@ -85,10 +88,26 @@ interface WireThread {
 
 type WireIssueComment = Omit<WireComment, "state" | "originalCommit" | "commit" | "diffHunk">;
 
+/** A submitted review, as the timeline answers it. */
+interface WireReview {
+  __typename: "PullRequestReview";
+  id: string;
+  state: string;
+  body: string;
+  url: string;
+  submittedAt: string;
+  viewerCanUpdate: boolean;
+  author: WireComment["author"];
+  comments: { totalCount: number };
+}
+
 interface Served {
   pr: FakeGitHubChange;
   threads: WireThread[];
   conversation: WireIssueComment[];
+  /** The viewer's pending review; `bodyless` when it was started without an overall comment. */
+  pending: { id: string; body: string; bodyless: boolean } | null;
+  reviews: WireReview[];
 }
 
 const CREATED_AT = "2026-12-01T00:00:00Z";
@@ -117,7 +136,15 @@ export const serveGitHubChanges = (
   prs: readonly FakeGitHubChange[],
 ): void => {
   // Copies: an edited description changes what this fake answers, never the caller's input.
-  const served: Served[] = prs.map((pr) => ({ pr: { ...pr }, threads: [], conversation: [] }));
+  const served: Served[] = prs.map((pr) => ({
+    pr: { ...pr },
+    threads: [],
+    conversation: [],
+    pending: pr.viewerPendingReview
+      ? { id: `PRR_pending_${pr.number}`, body: "", bodyless: true }
+      : null,
+    reviews: [],
+  }));
   let ids = 0;
 
   const at = (owner: unknown, name: unknown, number: unknown): Served | undefined =>
@@ -328,7 +355,7 @@ export const serveGitHubChanges = (
       const target = entry.threads.find((candidate) => candidate.id === threadId);
       if (!target) continue;
       // With a pending review open, a reply joins it.
-      const state = entry.pr.viewerPendingReview ? "PENDING" : "SUBMITTED";
+      const state = entry.pending ? "PENDING" : "SUBMITTED";
       const reply = comment(String(body), entry.pr.headRefOid, state);
       target.comments.nodes.push(reply);
       return ok({ addPullRequestReviewThreadReply: { comment: { id: reply.id } } });
@@ -429,6 +456,89 @@ export const serveGitHubChanges = (
     if (!found) return noNode(fields.pullRequestId);
     if (typeof fields.body === "string") found.pr.body = fields.body;
     return ok({ updatePullRequest: { pullRequest: { id: found.pr.id, body: found.pr.body } } });
+  });
+
+  gh.respondAlways("reviews(states:[PENDING],first:1)", (request) => {
+    const found = atVariables(request);
+    if (!found) return ok({ repository: { pullRequest: null } });
+    const { pending } = found;
+    return ok({
+      repository: {
+        pullRequest: {
+          id: found.pr.id,
+          reviews: { nodes: pending ? [{ id: pending.id, body: pending.body }] : [] },
+        },
+      },
+    });
+  });
+  gh.respondAlways("timelineItems(first:100", (request) => {
+    const found = atVariables(request);
+    if (!found) return ok({ repository: { pullRequest: null } });
+    return ok({
+      repository: {
+        pullRequest: {
+          timelineItems: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: structuredClone(found.reviews),
+          },
+        },
+      },
+    });
+  });
+  const pendingOf = (id: unknown) => served.find((entry) => entry.pending?.id === id);
+  const pendingComments = (entry: Served) =>
+    entry.threads.flatMap((t) => t.comments.nodes).filter((c) => c.state === "PENDING");
+  gh.respondAlways("updatePullRequestReview(input", (request) => {
+    const { reviewId, body } = variablesOf(request);
+    const submitted = served.flatMap((entry) => entry.reviews).find((r) => r.id === reviewId);
+    const owner = pendingOf(reviewId);
+    if (!submitted && !owner?.pending) return noNode(reviewId);
+    if (owner?.pending?.bodyless) return refused("Could not edit a review with a missing body");
+    if (submitted) submitted.body = String(body);
+    if (owner?.pending) owner.pending.body = String(body);
+    return ok({ updatePullRequestReview: { pullRequestReview: { id: reviewId } } });
+  });
+  gh.respondAlways("submitPullRequestReview(", (request) => {
+    const { reviewId, event, body } = variablesOf(request);
+    const owner = pendingOf(reviewId);
+    if (!owner?.pending) return noNode(reviewId);
+    const text = typeof body === "string" ? body : owner.pending.body;
+    const published = pendingComments(owner);
+    if (text === "" && published.length === 0) {
+      return refused("You need to leave a comment indicating the requested changes.");
+    }
+    for (const item of published) item.state = "SUBMITTED";
+    const state =
+      event === "APPROVE"
+        ? "APPROVED"
+        : event === "REQUEST_CHANGES"
+          ? "CHANGES_REQUESTED"
+          : "COMMENTED";
+    const url = `https://github.com/${owner.pr.owner}/${owner.pr.name}/pull/${owner.pr.number}#pullrequestreview-${++ids}`;
+    owner.reviews.push({
+      __typename: "PullRequestReview",
+      id: owner.pending.id,
+      state,
+      body: text,
+      url,
+      submittedAt: CREATED_AT,
+      viewerCanUpdate: true,
+      author: { login: viewer, __typename: "User", url: `https://github.com/${viewer}` },
+      comments: { totalCount: published.length },
+    });
+    owner.pending = null;
+    return ok({ submitPullRequestReview: { pullRequestReview: { state, url } } });
+  });
+  gh.respondAlways("deletePullRequestReview(input", (request) => {
+    const { reviewId } = variablesOf(request);
+    const owner = pendingOf(reviewId);
+    if (!owner) return noNode(reviewId);
+    for (const t of owner.threads) {
+      t.comments.nodes = t.comments.nodes.filter((c) => c.state !== "PENDING");
+    }
+    owner.threads = owner.threads.filter((t) => t.comments.nodes.length > 0);
+    owner.pending = null;
+    return ok({ deletePullRequestReview: { pullRequestReview: { id: reviewId } } });
   });
 
   gh.respondAlways("addComment(", (request) => {

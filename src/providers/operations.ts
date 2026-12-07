@@ -13,8 +13,11 @@ import type {
   ConversationCommentPayload,
   PrLifecyclePayload,
   ProviderCapabilities,
+  PendingReviewPayload,
   ReactionContent,
   ReviewStatePayload,
+  SubmitEvent,
+  TimelineEventPayload,
   ReviewThreadPayload,
   Side,
 } from "@purr/api-types";
@@ -157,6 +160,28 @@ export class ThreadNotOnChangeError extends Error {
   }
 }
 
+/**
+ * A review submitted with nothing in it (no overall comment, no comments), refused by the
+ * provider: its message is the provider's own explanation.
+ */
+export class EmptyReviewError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EmptyReviewError";
+  }
+}
+
+/**
+ * A review's overall comment the provider will not set (some reviews cannot take one once
+ * started without it). The comment is still sent on submit.
+ */
+export class ReviewBodyRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReviewBodyRefusedError";
+  }
+}
+
 /** `change` with no page of commits left to read. */
 export const withoutCursor = ({ commitsCursor: _read, ...change }: Change): Change => change;
 
@@ -205,6 +230,31 @@ export interface ChangeOperations {
   description(): Promise<string>;
   /** Replaces the change's description with `body`. */
   setDescription(body: string): Promise<void>;
+  /** The change's conversation events (submitted reviews and the like), oldest first. */
+  timeline(): Promise<TimelineEventPayload[]>;
+  /**
+   * The viewer's unsubmitted review here, or null. Always null where the column has no
+   * `batchedReview`: such a provider has no pending reviews to read.
+   */
+  pendingReview(): Promise<PendingReviewPayload | null>;
+  /**
+   * Sets review `reviewId`'s overall comment: the viewer's pending review, or one they
+   * submitted. A provider that will not set it refuses with `ReviewBodyRefusedError`.
+   */
+  setReviewBody(reviewId: string, body: string): Promise<void>;
+  /**
+   * Submits pending review `reviewId` with `event`'s verdict and overall comment `body` (none
+   * when absent): its comments are
+   * published. Refused without `batchedReview`; an empty review is refused with
+   * `EmptyReviewError`. Answers the verdict and, where the provider has one, the review's page.
+   */
+  submitReview(
+    reviewId: string,
+    event: SubmitEvent,
+    body?: string,
+  ): Promise<{ state: string; url?: string }>;
+  /** Discards pending review `reviewId` and its comments. Refused without `batchedReview`. */
+  discardReview(reviewId: string): Promise<void>;
 }
 
 /**
