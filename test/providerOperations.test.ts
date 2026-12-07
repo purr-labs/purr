@@ -986,6 +986,29 @@ for (const adapter of [github, local]) {
     assert.equal(await ops.queueExists("main"), false);
   });
 
+  void test(`${adapter.name}: every commit of the change has its checks entry, and a whole first page has no more`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    const { commits } = await ops.open();
+    const all = await ops.commitChecks();
+    assert.deepEqual(
+      [...all.keys()],
+      commits.map((commit) => commit.oid),
+    );
+    const first = await ops.commitChecksFirstPage();
+    assert.equal(first.cursor, null);
+    assert.deepEqual(first.checks, all);
+  });
+
+  void test(`${adapter.name}: annotations are refused without ciAnnotations, and a commit with no runs annotates nothing`, async (t) => {
+    const fixture = repo(t);
+    const without = adapter.world(t, fixture, NO_CAPABILITIES).change(1);
+    await assert.rejects(without.checkAnnotations(fixture.commits[1]), UnsupportedCapabilityError);
+    const ops = adapter.world(t, fixture, ALL_ON).change(1);
+    const read = await ops.checkAnnotations(fixture.commits[1]);
+    assert.equal(read.commit, fixture.commits[1]);
+    assert.deepEqual([read.annotations, read.runs, read.drain], [[], [], undefined]);
+  });
+
   void test(`${adapter.name}: no data for a capability its own column declares false`, async (t) => {
     const ops = adapter.world(t, repo(t), adapter.ownColumn).change(2);
     assert.deepEqual(dataForAbsent(adapter.ownColumn, await exercise(ops)), []);
@@ -1196,6 +1219,35 @@ void test("github: a status read bound to its pull request follows it when the a
   assert.equal((await ops.status()).headOid, fixture.commits[1]);
 });
 
+void test("github: a commit's checks and the lines its completed runs annotate read back", async (t) => {
+  const fixture = repo(t);
+  const gh = fakeGitHub(t, { login: VIEWER });
+  serveGitHubChanges(gh, VIEWER, [
+    {
+      ...githubPr(fixture, 1),
+      checkRuns: {
+        [fixture.commits[1]]: [{ name: "lint", conclusion: "FAILURE", path: "b.ts", line: 1 }],
+      },
+    },
+  ]);
+  const ops = githubChangeOperations(gh.github, { repo: "octo/widgets", number: 1 }, ALL_ON);
+  const checks = await ops.commitChecks();
+  assert.equal(checks.get(fixture.commits[0]), null);
+  assert.deepEqual(
+    checks.get(fixture.commits[1])?.map(({ name, conclusion }) => [name, conclusion]),
+    [["lint", "FAILURE"]],
+  );
+  const read = await ops.checkAnnotations(fixture.commits[1]);
+  assert.deepEqual(
+    read.annotations.map(({ path, message }) => [path, message]),
+    [["b.ts", "lint failed here"]],
+  );
+  assert.deepEqual(
+    read.runs.map(({ checkName }) => checkName),
+    ["lint"],
+  );
+});
+
 void test("github: a first page with a next page is not the whole commit list", async (t) => {
   const fixture = repo(t);
   const gh = fakeGitHub(t, { login: VIEWER });
@@ -1293,7 +1345,7 @@ void test("only GitHub's adapter calls the client's thread and comment operation
   const root = join(import.meta.dirname, "..", "src");
   // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).
   const calls =
-    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers|viewerLastReview|viewedStates|setViewed|pullRequestStatusFor|pullRequestObservationFor)\(/;
+    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers|viewerLastReview|viewedStates|setViewed|pullRequestStatusFor|pullRequestObservationFor|commitChecksRollups|drainCommitChecksRollups|checkAnnotationsFor)\(/;
   const callers = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts") && path !== "github.ts")
     .filter((path) => calls.test(readFileSync(join(root, path), "utf8")))

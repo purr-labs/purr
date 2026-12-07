@@ -51,6 +51,10 @@ export interface FakeGitHubChange {
    * else is refused, as GitHub refuses it. Every line is accepted when absent.
    */
   diffLines?: readonly { path: string; side: "LEFT" | "RIGHT"; line: number }[];
+  /** Completed check runs by commit, each annotating one line: a commit not named has none. */
+  checkRuns?: Readonly<
+    Record<string, readonly { name: string; conclusion: string; path: string; line: number }[]>
+  >;
 }
 
 interface WireComment {
@@ -934,5 +938,100 @@ export const serveGitHubChanges = (
     const found = served.find(({ pr }) => headRefId(pr) === id);
     if (!found || found.headRefDeleted) return ok({ node: null });
     return ok({ node: { target: { oid: found.pr.headRefOid } } });
+  });
+  // Each commit's checks, and the completed runs at a commit with what they annotate.
+  gh.respondAlways("statusCheckRollup{", (request) => {
+    const found = atVariables(request);
+    if (!found) return ok({ repository: { pullRequest: null } });
+    const runs = found.pr.checkRuns ?? {};
+    return ok({
+      repository: {
+        pullRequest: {
+          commits: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: found.pr.commits.map((oid) => ({
+              commit: {
+                id: `C_${oid}`,
+                oid,
+                statusCheckRollup:
+                  runs[oid] === undefined
+                    ? null
+                    : {
+                        contexts: {
+                          nodes: runs[oid].map(({ name, conclusion }) => ({
+                            __typename: "CheckRun",
+                            name,
+                            conclusion,
+                            status: "COMPLETED",
+                            detailsUrl: null,
+                            startedAt: CREATED_AT,
+                            completedAt: CREATED_AT,
+                            checkSuite: null,
+                          })),
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                        },
+                      },
+              },
+            })),
+          },
+        },
+      },
+    });
+  });
+  gh.respondAlways("checkSuites(first:20", (request) => {
+    const v = variablesOf(request);
+    // A commit's runs belong to the repository, whichever of its PRs names them.
+    const runs =
+      served
+        .filter(({ pr }) => pr.owner === v.owner && pr.name === v.name)
+        .map(({ pr }) => pr.checkRuns?.[String(v.commit)])
+        .find((named) => named !== undefined) ?? [];
+    return ok({
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes:
+              runs.length === 0
+                ? []
+                : [
+                    {
+                      id: `CS_${String(v.commit)}`,
+                      workflowRun: null,
+                      checkRuns: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: runs.map(({ name, conclusion, path, line }, index) => ({
+                          databaseId: index + 1,
+                          name,
+                          detailsUrl: null,
+                          conclusion,
+                          completedAt: CREATED_AT,
+                          title: name,
+                          summary: "",
+                          text: "",
+                          annotations: {
+                            totalCount: 1,
+                            nodes: [
+                              {
+                                path,
+                                annotationLevel: "FAILURE",
+                                title: name,
+                                message: `${name} failed here`,
+                                rawDetails: null,
+                                location: {
+                                  start: { line, column: null },
+                                  end: { line, column: null },
+                                },
+                              },
+                            ],
+                          },
+                        })),
+                      },
+                    },
+                  ],
+          },
+        },
+      },
+    });
   });
 };

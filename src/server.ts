@@ -316,7 +316,6 @@ import {
   computeCompletedRunsFingerprint,
   createAnnotationsCache,
   hasPendingCheckRun,
-  mapCheckSuites,
   selectAnnotationEvidence,
   type AnnotationsCache,
 } from "./annotations.ts";
@@ -6164,7 +6163,11 @@ export const startServer = async ({
     }
     try {
       const oldMap = currentChecks;
-      const freshMap = await ctxGithub.commitChecksRollups(session.repo, session.pr.number);
+      const freshMap = await changeOperationsOf(
+        session,
+        ctxGithub,
+        hostCapabilities(),
+      ).commitChecks();
       if (!stillCurrent() || session.commitChecks !== oldChecks) {
         return;
       }
@@ -6211,15 +6214,8 @@ export const startServer = async ({
       sessionHeadChecks: target.pr.checks.checks,
     });
 
-  const fetchCommitAnnotations = async (session: Session, commit: string) => {
-    const { suites, drain } = await ctxOf(session).github.checkAnnotationsFor(session.repo, commit);
-    const firstPage = mapCheckSuites(commit, suites);
-    if (!drain) return firstPage;
-    return {
-      ...firstPage,
-      drain: async () => mapCheckSuites(commit, await drain()),
-    };
-  };
+  const fetchCommitAnnotations = (session: Session, commit: string) =>
+    changeOperationsOf(session, ctxOf(session).github, hostCapabilities()).checkAnnotations(commit);
   onBackgroundRebuild = (ref, session, stillCurrent, refillChecks = true) => {
     if (refillChecks) void refillCommitChecks(ref, session, stillCurrent, true);
     const { ctx, dispatch: served, scopeDeps: servedScopeDeps } = servedAs(session);

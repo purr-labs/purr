@@ -38,6 +38,7 @@ import {
   unmergedStackLayers,
 } from "../../mergeBox.ts";
 import { classifyAsyncMergeResponse } from "../../mergeErrors.ts";
+import { mapCheckSuites } from "../../annotations.ts";
 import { deriveLifecycle } from "../../reviewState.ts";
 import { githubReviewState } from "./status.ts";
 import { requireCapability } from "../capabilities.ts";
@@ -128,6 +129,9 @@ export type GitHubOperationsClient = Pick<
   | "dequeuePullRequest"
   | "updatePullRequestBranch"
   | "mergeQueueExists"
+  | "commitChecksRollups"
+  | "drainCommitChecksRollups"
+  | "checkAnnotationsFor"
 >;
 
 /**
@@ -650,6 +654,18 @@ export const githubChangeOperations = (
         expectedHeadOid,
         updateMethod: method,
       });
+    },
+    commitChecks: () => gh.commitChecksRollups(bound.repo, bound.number),
+    commitChecksFirstPage: () =>
+      gh.commitChecksRollups(bound.repo, bound.number, { firstPageOnly: true }),
+    moreCommitChecks: (firstPage, cursor) =>
+      gh.drainCommitChecksRollups(bound.repo, bound.number, firstPage, cursor),
+    checkAnnotations: async (commit) => {
+      requireCapability(capabilities, "ciAnnotations");
+      const { suites, drain } = await gh.checkAnnotationsFor(bound.repo, commit);
+      const firstPage = mapCheckSuites(commit, suites);
+      if (!drain) return firstPage;
+      return { ...firstPage, drain: async () => mapCheckSuites(commit, await drain()) };
     },
     // GitHub rebases a stack's layer as it updates any branch: by rebase.
     rebaseStackLayer: async ({ expectedHeadOid }) => {

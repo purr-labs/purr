@@ -2175,12 +2175,14 @@ export const attachCommitChecks = async (
   const effectiveDeps = deps ?? session.deps;
   const gh = githubFor(session, effectiveDeps);
   const conn = effectiveDeps?.connectivity ?? connectivity;
-  if (!conn.isOnline() || !gh) return;
+  if (!conn.isOnline() || !gh || !effectiveDeps) return;
   const startGen = gh.account.generation();
   try {
-    const first = await gh.commitChecksRollups(session.repo, session.pr.number, {
-      firstPageOnly: true,
-    });
+    const first = await githubOperationsOn(
+      session,
+      gh,
+      effectiveDeps.capabilities,
+    ).commitChecksFirstPage();
     if (gh.account.generation() === startGen) {
       session.commitChecks = first.checks;
       session.commitChecksGeneration = startGen;
@@ -2210,7 +2212,8 @@ export const drainCommitChecks = async (
 ): Promise<void> => {
   const paging = session.commitChecksPaging;
   const gh = githubFor(session);
-  if (!paging || !gh) return;
+  const capabilities = session.deps?.capabilities;
+  if (!paging || !gh || !capabilities) return;
   const wasLoading = paging === "loading";
   const firstPageChecks = session.commitChecks;
   const cursor = session.commitChecksCursor;
@@ -2229,15 +2232,11 @@ export const drainCommitChecks = async (
   if (!isStillValid()) return;
 
   try {
+    const change = githubOperationsOn(session, gh, capabilities);
     const fullChecks =
       wasLoading && firstPageChecks && cursor
-        ? await gh.drainCommitChecksRollups(
-            session.repo,
-            session.pr.number,
-            firstPageChecks,
-            cursor,
-          )
-        : await gh.commitChecksRollups(session.repo, session.pr.number);
+        ? await change.moreCommitChecks(firstPageChecks, cursor)
+        : await change.commitChecks();
     if (!isStillValid()) return;
     session.commitChecks = fullChecks;
     session.commitChecksGeneration = startGen;

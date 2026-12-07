@@ -44,6 +44,7 @@ import {
   type NewComment,
 } from "../../src/providers/operations.ts";
 import { canMergeGate, checkCountsFor, mergeGateFor, offeredActions } from "../../src/mergeBox.ts";
+import { mapCheckSuites } from "../../src/annotations.ts";
 
 const run = promisify(execFile);
 
@@ -935,6 +936,18 @@ export const createLocalProvider = ({
         );
         await git(["update-ref", `refs/heads/${seed.headBranch}`, commitOid, tip]);
         touch();
+      },
+      // No CI runs here: every commit of the change reports no checks.
+      commitChecks: async () =>
+        new Map((await commits(await head())).map((oid) => [oid, null] as const)),
+      commitChecksFirstPage: async () => ({
+        checks: new Map((await commits(await head())).map((oid) => [oid, null] as const)),
+        cursor: null,
+      }),
+      moreCommitChecks: async (firstPage) => new Map(firstPage),
+      checkAnnotations: async (commit) => {
+        requireCapability(capabilities, "ciAnnotations");
+        return mapCheckSuites(commit, []);
       },
       rebaseStackLayer: async () => {
         requireCapability(capabilities, "nativeStacks");

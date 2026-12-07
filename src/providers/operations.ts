@@ -30,7 +30,15 @@ import type {
   UpdateBranchMethod,
 } from "@purr/api-types";
 import type { MergeOpSubmitted } from "../mergeOps.ts";
-import type { OlderReviewCommitsPage, ViewedStatesMap, ViewerReviewLookup } from "../github.ts";
+import type { AnnotationsFetchedPage } from "../annotations.ts";
+import type {
+  CommitChecksCursor,
+  CommitChecksFirstPage,
+  OlderReviewCommitsPage,
+  StatusCheckRollupItem,
+  ViewedStatesMap,
+  ViewerReviewLookup,
+} from "../github.ts";
 import type { PrStatus } from "../poller/types.ts";
 import type { PullRequestRange } from "../git.ts";
 
@@ -483,6 +491,20 @@ export interface ChangeOperations {
    * Refused without `nativeStacks`.
    */
   rebaseStackLayer(input: { expectedHeadOid: string }): Promise<void>;
+  /** Each of the change's commits' checks, by oid; null for a commit the provider reports none on. */
+  commitChecks(): Promise<Map<string, StatusCheckRollupItem[] | null>>;
+  /** The first page of `commitChecks`, with the cursor to read the rest from when there is more. */
+  commitChecksFirstPage(): Promise<CommitChecksFirstPage>;
+  /** `commitChecks`: `firstPage` completed from `cursor`. */
+  moreCommitChecks(
+    firstPage: ReadonlyMap<string, StatusCheckRollupItem[] | null>,
+    cursor: CommitChecksCursor,
+  ): Promise<Map<string, StatusCheckRollupItem[] | null>>;
+  /**
+   * The completed check runs at `commit` and the lines they annotate: the first page, with a
+   * `drain` for the rest when there is more. Refused without `ciAnnotations`.
+   */
+  checkAnnotations(commit: string): Promise<AnnotationsFetchedPage>;
   /** Whether branch `branch` of the change's repository merges through a queue. Refused without `mergeQueue`. */
   queueExists(branch: string): Promise<boolean>;
 }
