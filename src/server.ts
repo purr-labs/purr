@@ -437,7 +437,9 @@ import type {
   ProviderCapabilities,
   ProviderCapability,
 } from "@purr/api-types";
+import type { LocalChange, LocalChanges } from "./providers/localChanges.ts";
 import {
+  NO_CAPABILITIES,
   providerCapabilities,
   requireCapability,
   UnsupportedCapabilityError,
@@ -449,7 +451,6 @@ import { changeOperationsFor } from "./providers/changeOperations.ts";
 import {
   LineOutsideDiffError,
   ThreadNotOnChangeError,
-  type LocalSource,
   type ChangeOperations,
   type ChangeReview,
   type ChangeState,
@@ -2730,6 +2731,8 @@ export interface StartServerOptions {
   mergeAckTimeoutMs?: number;
   /** Custom session opener; defaults to defaultOpen. Used by route tests. */
   openFn?: (ref: PrRef, ledger: Ledger, previous?: Session) => Session | Promise<Session>;
+  /** The changes a local provider serves, by the address requests name them with. */
+  localChanges?: LocalChanges;
   /** Dependency insight service; defaults to production service with disk caching. */
   dependencyInsight?: InsightService;
   /** Test hook: overrides the outline resolver for GET definition (defaults to createHighlightSides.outline). */
@@ -2868,14 +2871,6 @@ const ROUTE_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "POST merge/dequeue": "mergeQueue",
   "POST merge/rebase-stack": "nativeStacks",
 };
-
-/**
- * The PR routes a change its own provider serves answers: each reads only the session, its clone
- * and its ledger, or goes through the provider's operations. Every other route is refused for
- * such a change before any identity is chosen (`UnservedOperationError`), so none reaches GitHub.
- */
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: routes served for a local change
-const LOCAL_ROUTES: ReadonlySet<string> = new Set(["GET session"]);
 
 /**
  * The PR routes whose body can ask for a capability, and which one: a review-mode comment joins
@@ -4545,6 +4540,7 @@ export const startServer = async ({
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
   openFn: explicitOpenFn,
+  localChanges = new Map(),
   mergeOpStoreOptions,
   mergeAckTimeoutMs = MERGE_ACK_TIMEOUT_MS,
   github: unadmittedRootGithub,
@@ -5826,16 +5822,62 @@ export const startServer = async ({
   );
 
   /**
-   * The source of `ref`'s change when its own provider serves it, as its live session says: the
-   * one dispatch the PR routes make on the provider before any identity is chosen.
+   * Which provider serves `ref`: the local change registered at its address, or GitHub (none).
+   * The one decision, made where a request names a PR (its path, a `?prs=` list, a `?pr=`) and
+   * before any identity is chosen, a lease taken or a session opened.
    */
-  const localSourceOf = (ref: PrRef): LocalSource | undefined => {
-    const source = sessions.peek(ref)?.source;
-    return source?.provider === "local" ? source : undefined;
+  const localChangeOf = (ref: PrRef): LocalChange | undefined => localChanges.get(refKey(ref));
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each local change's one session build, by ref key
+  const localSessions = new Map<string, Promise<Session>>();
+  /** The local change's session, built once by its provider. */
+  const localSessionOf = (ref: PrRef, change: LocalChange): Promise<Session> => {
+    const key = refKey(ref);
+    let built = localSessions.get(key);
+    if (!built) {
+      // The PR is served from it once built, as an open attaches a GitHub session.
+      built = change.open().then((session) => {
+        session.ledger.attach(session);
+        return session;
+      });
+      built.catch(() => localSessions.delete(key));
+      localSessions.set(key, built);
+    }
+    return built;
   };
-  /** The column `ref`'s change answers from: its own provider's, else its GitHub host's. */
-  const columnOf = (ref: PrRef): ProviderCapabilities =>
-    localSourceOf(ref)?.operations.capabilities ?? hostCapabilities();
+  /**
+   * Serves a request on a local change's path: only the routes its provider serves, from its
+   * own session. Nothing here chooses an identity, takes a lease or registers an operation.
+   */
+  const serveLocalChange = async (
+    res: ServerResponse,
+    ref: PrRef,
+    routeKey: string,
+    change: LocalChange,
+  ): Promise<void> => {
+    if (routeKey !== "GET session") {
+      const refusal = new UnservedOperationError(routeKey);
+      return sendJson(res, 404, { error: refusal.message, code: refusal.code });
+    }
+    const mode = currentWhitespaceMode();
+    const session = await localSessionOf(ref, change);
+    const { value, stamp } = await session.ledger.read((s) =>
+      sessionPayloadOf(s, (m) => review.commitViews(s, m), mode),
+    );
+    const capabilities =
+      session.source.provider === "local"
+        ? session.source.operations.capabilities
+        : NO_CAPABILITIES;
+    const payload: SessionPayload = { ...value, ref: sessionRef(ref), stamp, capabilities };
+    return sendJson(res, 200, payload);
+  };
+  /** `?prs=` split by provider: the local changes' keys, and GitHub's. */
+  const prKeysByProvider = (raw: string | null) => {
+    const keys = parsePrLocators(raw, account.host().host);
+    return {
+      github: keys.filter(({ ref }) => !localChangeOf(ref)),
+      local: keys.filter(({ ref }) => localChangeOf(ref)),
+    };
+  };
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) => {
     const { ctx, dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = servedAs(entry.session);
     return refreshViewerState(ref, entry, {
@@ -8063,7 +8105,7 @@ export const startServer = async ({
         ),
       );
       rememberSessionShapes(entry.session);
-      return { ...value, ref: sessionRef(ref), stamp, capabilities: columnOf(ref) };
+      return { ...value, ref: sessionRef(ref), stamp, capabilities: hostCapabilities() };
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
@@ -10597,8 +10639,9 @@ export const startServer = async ({
      * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
     "GET /api/activity": (url): Record<string, PrActivityPayload> => {
-      const prs = parsePrLocators(url.searchParams.get("prs"), account.host().host);
-      poller.noteOpen(prs.map(({ ref }) => ref));
+      // GitHub's poller watches only GitHub's PRs; a local change has no polled activity.
+      const prs = prKeysByProvider(url.searchParams.get("prs"));
+      poller.noteOpen(prs.github.map(({ ref }) => ref));
       if (url.searchParams.has("active")) {
         const rawActive = url.searchParams.get("active")?.trim();
         if (!rawActive) {
@@ -10612,8 +10655,11 @@ export const startServer = async ({
         poller.noteActivity(undefined);
       }
       const result: Record<string, PrActivityPayload> = {};
-      for (const { locator: key, ref } of prs) {
+      for (const { locator: key, ref } of prs.github) {
         result[key] = wireActivity(account.host().host, ref, poller.activity(ref));
+      }
+      for (const { locator: key } of prs.local) {
+        result[key] = { headOid: "", updatedAt: "", checksOverall: "none", events: [] };
       }
       return result;
     },
@@ -10634,8 +10680,9 @@ export const startServer = async ({
      * `remote.status` that says why (`src/prIdentity.ts`).
      */
     "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
+      // GitHub answers GitHub's PRs; a local change's key is absent (the tab keeps its own).
       const prs = [
-        ...parsePrLocators(url.searchParams.get("prs"), account.host().host),
+        ...prKeysByProvider(url.searchParams.get("prs")).github,
         ...parseTextRefs(url.searchParams.get("refs")),
       ];
       poller.noteOpen(prs.map(({ ref }) => ref));
@@ -10797,17 +10844,24 @@ export const startServer = async ({
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
     // A route's own capability is refused from the host's column alone: before the PR's
     // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
-    // The PR's provider is dispatched on here, first: a change its own provider serves is
-    // answered from that provider's column, and only on the routes it serves.
-    const localSource = scoped ? localSourceOf(scoped.ref) : undefined;
-    const column = scoped ? columnOf(scoped.ref) : hostCapabilities();
+    // The PR's provider is decided first: a local change is served by its own provider, before
+    // anything below chooses an identity, takes a lease or registers an operation.
+    const localChange = scoped ? localChangeOf(scoped.ref) : undefined;
+    if (scoped && localChange) {
+      try {
+        return await serveLocalChange(res, scoped.ref, routeKey, localChange);
+      } catch (error) {
+        return sendJson(res, 500, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const column = hostCapabilities();
     const routeCapability = scoped ? ROUTE_CAPABILITIES[routeKey] : undefined;
-    let refusal: UnsupportedCapabilityError | UnservedOperationError | null =
+    let refusal: UnsupportedCapabilityError | null =
       routeCapability && !column[routeCapability]
         ? new UnsupportedCapabilityError(routeCapability)
-        : localSource && !LOCAL_ROUTES.has(routeKey)
-          ? new UnservedOperationError(routeKey)
-          : null;
+        : null;
     // The body, when it was read before the resolve: only for a route whose body can ask for a
     // capability the host's column declares false, so that refusal comes before routing too.
     let earlyBody: { body: unknown } | { error: unknown } | null = null;
@@ -11047,6 +11101,11 @@ export const startServer = async ({
         const prLocated = prParam ? refFromLocator(prParam) : null;
         const prRef =
           prLocated && prLocated.host === normalizeHost(account.host().host) ? prLocated.ref : null;
+        // A local change's assets are its provider's: no GitHub account is picked or leased.
+        if (prRef && localChangeOf(prRef)) {
+          const unserved = new UnservedOperationError("asset-proxy");
+          return sendJson(res, 404, { error: unserved.message, code: unserved.code });
+        }
         const namedIdentity = namedIdentityOf(req, account.host().host);
         const proxyCtx =
           (prRef ? bindings.heldBy(prRef) : null) ??
@@ -11673,10 +11732,7 @@ export const startServer = async ({
         else res.on("close", end);
         seedFingerprints(ref, entry.session);
         startCarryOver(ref, entry.session);
-        // The status poller reads GitHub: it watches only a change GitHub hosts.
-        if (entry.session.source.provider === "github") {
-          poller.touch(ref, statusBaseline(entry.session));
-        }
+        poller.touch(ref, statusBaseline(entry.session));
         triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
           refreshViewerStateForEntry(r, e),
         );
@@ -12143,7 +12199,7 @@ export const startServer = async ({
         }
         return;
       }
-      if (error instanceof UnsupportedCapabilityError || error instanceof UnservedOperationError) {
+      if (error instanceof UnsupportedCapabilityError) {
         return sendJson(res, 404, { error: error.message, code: error.code });
       }
       // The pull request at the address is not the change written on: a state conflict.
