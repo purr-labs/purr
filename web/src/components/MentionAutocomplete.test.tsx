@@ -203,6 +203,31 @@ describe("useMentionAutocomplete", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("a read-only editor opens no popup on a click or Tab, and its text stays as it is", () => {
+    resetUi();
+    renderWithData(<Harness onEnter={vi.fn()} />, { mentionable: CANDIDATES });
+    const textarea = getTextarea();
+    textarea.readOnly = true;
+    textarea.value = "Please ask @oc";
+    textarea.selectionStart = textarea.value.length;
+    textarea.selectionEnd = textarea.value.length;
+    fireEvent.click(textarea);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.keyDown(textarea, { key: "Tab" });
+    expect(textarea.value).toBe("Please ask @oc");
+  });
+
+  it("an editor locked while its popup is open takes no candidate", () => {
+    resetUi();
+    renderWithData(<Harness onEnter={vi.fn()} />, { mentionable: CANDIDATES });
+    const textarea = getTextarea();
+    typeAt(textarea, "hi @", 4);
+    textarea.readOnly = true;
+    fireEvent.mouseDown(screen.getByRole("option", { name: /bob/ }));
+    expect(textarea.value).toBe("hi @");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("Escape dismisses the popup without touching the text", () => {
     resetUi();
     renderWithData(<Harness onEnter={vi.fn()} />, { mentionable: CANDIDATES });

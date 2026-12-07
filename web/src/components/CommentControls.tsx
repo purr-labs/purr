@@ -28,6 +28,7 @@ import { ButtonProgress } from "./Spinner.tsx";
 import { ActingAs } from "./ActingAs.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { openInBrowser } from "../lib/openInBrowser.ts";
+import { isEditableField } from "../lib/editableField.ts";
 
 export const commentControlsRecipe = sva({
   slots: ["controls", "menuLayer", "menu", "threadActions"],
@@ -87,7 +88,8 @@ export const insertMarkdownQuote = (
   draftKey: string,
   body: string,
 ): void => {
-  if (!textarea) return;
+  // A composer locked while it posts keeps the text it sent.
+  if (!textarea || !isEditableField(textarea)) return;
   const quoted = body
     .replace(/\r\n/g, "\n")
     .split("\n")

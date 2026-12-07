@@ -545,6 +545,21 @@ describe("ConversationPane timeline events", () => {
     );
   });
 
+  it("Quote reply leaves a composer locked while it posts as it is", async () => {
+    const review = makeReview({
+      conversation: [makeConversationComment({ id: "IC_q", body: "first line" })],
+    });
+    renderPane(review);
+    conversationTextarea().value = "being posted";
+    // As the composer sets it while its comment posts.
+    conversationTextarea().readOnly = true;
+    const card = document.querySelector<HTMLElement>("[data-comment-card]")!;
+    fireEvent.click(within(card).getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote reply" }));
+    expect(conversationTextarea().value).toBe("being posted");
+    expect(useUi.getState().drafts[conversationDraftKey()]).toBeUndefined();
+  });
+
   it("renders a review dismissal with its message", () => {
     const review = makeReview({
       timeline: [
