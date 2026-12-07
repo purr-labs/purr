@@ -11,6 +11,7 @@ import {
   ReviewBodyRefusedError,
   withoutCursor,
   type Change,
+  type ChangeOperations,
   type LocalSource,
   type NewLineComment,
 } from "./providers/operations.ts";
@@ -326,6 +327,18 @@ export const hasCapability = (
  */
 export const githubFor = (session: Session, deps?: ReviewDeps): GitHub | undefined =>
   session.source.provider === "github" ? (deps ?? session.deps)?.github : undefined;
+
+/** The operations on `session`'s pull request through `gh`, a client serving it, under `capabilities`. */
+const githubOperationsOn = (
+  session: Session,
+  gh: GitHub,
+  capabilities: ProviderCapabilities,
+): ChangeOperations =>
+  changeOperationsFor(
+    gh,
+    { repo: session.repo, number: session.pr.number, id: session.pr.id },
+    capabilities,
+  );
 
 /** An open review, bundling the PR, its diff range, and persisted progress. */
 export interface Session {
@@ -1840,11 +1853,9 @@ export const prepareRemoteLastReview = async (
 
   let lookup: ViewerReviewLookup | null = null;
   try {
-    lookup = await changeOperationsFor(
-      gh,
-      { repo: session.repo, number: session.pr.number, id: session.pr.id },
-      effectiveReviewDeps!.capabilities,
-    ).lastReview(others);
+    lookup = await githubOperationsOn(session, gh, effectiveReviewDeps!.capabilities).lastReview(
+      others,
+    );
   } catch (error) {
     if (
       error instanceof AccountChangedError ||
@@ -3287,12 +3298,13 @@ export const syncViewed = async (
     const queueDecides = vs.queueDecides(key);
     const paths = (await headShape(session)).files.map((f) => f.path);
     const coverage = await scopeCoverage(session, undefined, mode);
-    const remote = await client.viewedStates(session.repo, session.pr.number);
+    const operations = githubOperationsOn(session, client, effectiveDeps!.capabilities);
+    const remote = await operations.viewedFiles();
     const { changes, counted } = syncChanges(paths, coverage, remote);
     let pushed = 0;
     for (const change of changes) {
       if (queueDecides(change.path)) continue;
-      await client.setViewed(session.pr.id, change.path, change.reviewed);
+      await operations.markViewed(change.path, change.reviewed);
       vs.recordConfirmed(key, change.path, change.reviewed);
       pushed += 1;
     }
@@ -3400,7 +3412,7 @@ export const importViewedStates = async (
       acks: session.state.acks,
       names: session.state.names,
     };
-    const remote = await gh.viewedStates(session.repo, session.pr.number);
+    const remote = await githubOperationsOn(session, gh, effectiveDeps!.capabilities).viewedFiles();
     if (!Object.values(remote).some((status) => status === "VIEWED")) return;
 
     const untouched = (path: string): boolean =>
@@ -3519,11 +3531,7 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
     if (!legacy) return;
     try {
       requireBound();
-      const change = changeOperationsFor(
-        pinnedGh,
-        { repo: session.repo, number: session.pr.number, id: session.pr.id },
-        capabilities,
-      );
+      const change = githubOperationsOn(session, pinnedGh, capabilities);
       const existing = await change.pendingReview();
       requireBound();
       if (!existing) {

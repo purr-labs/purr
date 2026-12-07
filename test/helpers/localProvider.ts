@@ -191,6 +191,8 @@ export const createLocalProvider = ({
     // The viewer's submitted reviews, oldest first, with the head each was submitted at.
     const submitted: { oid: string; submittedAt: string; state: ReviewEventState }[] = [];
     let requested: string[] = [];
+    // The viewer's Viewed flags, by path, where the column has them.
+    const viewed: Record<string, string> = {};
     let assigned: string[] = [];
     /** `list` with `login` added once, or taken out. */
     const toggled = (list: string[], login: string, on: boolean): string[] => [
@@ -493,6 +495,14 @@ export const createLocalProvider = ({
         baseTip: await git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]),
       }),
       olderReviewCommits: async () => ({ commits: [], before: null }),
+      viewedFiles: async () => {
+        requireCapability(capabilities, "reviewedFiles");
+        return { ...viewed };
+      },
+      markViewed: async (path, on) => {
+        requireCapability(capabilities, "reviewedFiles");
+        viewed[path] = on ? "VIEWED" : "UNVIEWED";
+      },
       requestReview: async (login) => {
         requested = toggled(requested, login, true);
       },

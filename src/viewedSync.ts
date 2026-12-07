@@ -18,7 +18,9 @@
 // superseded intent.
 
 import type { GitHub } from "./github.ts";
-import type { SyncStatusPayload } from "@purr/api-types";
+import type { ProviderCapabilities, SyncStatusPayload } from "@purr/api-types";
+import { changeOperationsFor } from "./providers/changeOperations.ts";
+import type { GitHubChange } from "./providers/github/operations.ts";
 import { registerAccountScoped, type DisposerScope } from "./cache.ts";
 import {
   AccountChangedError,
@@ -39,8 +41,20 @@ export interface ViewedChange {
   principal?: Principal | null;
 }
 
+/** The change Viewed flags are pushed to, bound to its provider id, and its provider's column. */
+export interface ViewedTarget {
+  readonly change: GitHubChange & { readonly id: string };
+  readonly capabilities: ProviderCapabilities;
+}
+
 /** Injectable so tests can record calls and simulate `gh` failures. */
-export type ViewedPusher = (pullRequestId: string, path: string, viewed: boolean) => Promise<void>;
+export type ViewedPusher = (target: ViewedTarget, path: string, viewed: boolean) => Promise<void>;
+
+/** Pushes through the change's own operations on `gh`, the client the push is written as. */
+const operationsPusher =
+  (gh: GitHub): ViewedPusher =>
+  (target, path, viewed) =>
+    changeOperationsFor(gh, target.change, target.capabilities).markViewed(path, viewed);
 
 /** One path's chain: the intent actually being (or about to be) pushed, and its generation. */
 interface PathState {
@@ -518,7 +532,7 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
 
   const drive = async (
     state: PrSyncState,
-    pullRequestId: string,
+    target: ViewedTarget,
     path: string,
     pathState: PathState,
     push: ViewedPusher,
@@ -537,8 +551,8 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
             // The lease may have waited (for confirmation, say) past a `forget`: a dropped
             // PR's push stays dropped.
             if (state.forgotten) return false;
-            const pusher = push === defaultPusher ? gh.setViewed : push;
-            await pusher(pullRequestId, path, intent);
+            const pusher = push === defaultPusher ? operationsPusher(gh) : push;
+            await pusher(target, path, intent);
             return true;
           });
           if (!ok) {
@@ -561,9 +575,9 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
             dropIfSwitched(state, intentPrincipal, ownership);
             return;
           }
-          await push(pullRequestId, path, intent);
+          await push(target, path, intent);
         } else {
-          await push(pullRequestId, path, intent);
+          await push(target, path, intent);
         }
         if (pathState.generation === generation) {
           state.failed.delete(path);
@@ -595,7 +609,7 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
 
   const enqueue = (
     state: PrSyncState,
-    pullRequestId: string,
+    target: ViewedTarget,
     path: string,
     reviewed: boolean,
     push: ViewedPusher,
@@ -621,15 +635,17 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
     state.paths.set(path, pathState);
     state.pending.add(path);
     state.failed.delete(path);
-    pathState.settled = drive(state, pullRequestId, path, pathState, push);
+    pathState.settled = drive(state, target, path, pathState, push);
     return pathState.settled;
   };
 
-  const defaultPusher: ViewedPusher | undefined = options.github?.setViewed;
+  const defaultPusher: ViewedPusher | undefined = options.github
+    ? operationsPusher(options.github)
+    : undefined;
 
   const pushViewedChanges = async (
     key: string,
-    pullRequestId: string,
+    target: ViewedTarget,
     changes: ViewedChange[],
     push: ViewedPusher | undefined = defaultPusher,
   ): Promise<void> => {
@@ -642,19 +658,12 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
     for (const [path, reviewed] of state.failed) {
       if (!changedPaths.has(path)) {
         const principal = state.paths.get(path)?.principal ?? currentOrLastKnownPrincipal();
-        waits.push(enqueue(state, pullRequestId, path, reviewed, push, principal));
+        waits.push(enqueue(state, target, path, reviewed, push, principal));
       }
     }
     for (const { path, reviewed, principal } of changes) {
       waits.push(
-        enqueue(
-          state,
-          pullRequestId,
-          path,
-          reviewed,
-          push,
-          principal ?? currentOrLastKnownPrincipal(),
-        ),
+        enqueue(state, target, path, reviewed, push, principal ?? currentOrLastKnownPrincipal()),
       );
     }
     await Promise.all(waits);
@@ -663,7 +672,7 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
   const dispatchBatch = async (
     state: PrSyncState,
     key: string,
-    pullRequestId: string,
+    target: ViewedTarget,
     batchOpts: QueueViewedOptions,
   ): Promise<void> => {
     state.batchTimer = null;
@@ -694,7 +703,7 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
       }
       if (state.forgotten) return;
       if (headMatches) {
-        settled = pushViewedChanges(key, pullRequestId, batch, batchOpts.push);
+        settled = pushViewedChanges(key, target, batch, batchOpts.push);
         // A push that waits (unconfirmed, unverified) was owed on disk as it was queued: the
         // PR need not stay owned while it waits.
         if (wouldDefer()) letGo();
@@ -717,14 +726,14 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
 
   const queueViewedChanges = (
     key: string,
-    pullRequestId: string,
+    target: ViewedTarget,
     changes: ViewedChange[],
     opts: QueueViewedOptions,
   ): Promise<void> => {
     const state = stateFor(key);
     if (state.batchOptions && state.batchOptions.sessionHeadOid !== opts.sessionHeadOid) {
       if (state.batchTimer) clearTimeout(state.batchTimer);
-      void dispatchBatch(state, key, pullRequestId, state.batchOptions);
+      void dispatchBatch(state, key, target, state.batchOptions);
     }
     const principal = currentOrLastKnownPrincipal();
     for (const { path, reviewed } of changes) {
@@ -768,7 +777,7 @@ export const createViewedSync = (options: ViewedSyncOptions) => {
     }
     if (state.batchTimer) clearTimeout(state.batchTimer);
     state.batchTimer = setTimeout(() => {
-      void dispatchBatch(state, key, pullRequestId, opts);
+      void dispatchBatch(state, key, target, opts);
     }, opts.debounceMs ?? defaultDebounceMs());
     return state.batchDone.promise;
   };
@@ -1055,17 +1064,17 @@ export const syncStatus = (key: string): SyncStatusPayload => defaultViewedSync.
 
 export const pushViewedChanges = (
   key: string,
-  pullRequestId: string,
+  target: ViewedTarget,
   changes: ViewedChange[],
   push?: ViewedPusher,
-): Promise<void> => defaultViewedSync.pushViewedChanges(key, pullRequestId, changes, push);
+): Promise<void> => defaultViewedSync.pushViewedChanges(key, target, changes, push);
 
 export const queueViewedChanges = (
   key: string,
-  pullRequestId: string,
+  target: ViewedTarget,
   changes: ViewedChange[],
   options: QueueViewedOptions,
-): Promise<void> => defaultViewedSync.queueViewedChanges(key, pullRequestId, changes, options);
+): Promise<void> => defaultViewedSync.queueViewedChanges(key, target, changes, options);
 
 export const needsReconcile = (key: string): boolean => defaultViewedSync.needsReconcile(key);
 

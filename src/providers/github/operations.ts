@@ -92,6 +92,8 @@ export type GitHubOperationsClient = Pick<
   | "listMentionableUsers"
   | "viewerLastReview"
   | "olderReviewCommits"
+  | "viewedStates"
+  | "setViewed"
 >;
 
 /**
@@ -416,5 +418,13 @@ export const githubChangeOperations = (
     mentionable: (query) => gh.listMentionableUsers(bound.repo, query),
     lastReview: (others) => gh.viewerLastReview(bound.repo, bound.number, others),
     olderReviewCommits: (before) => gh.olderReviewCommits(bound.repo, bound.number, before),
+    viewedFiles: async () => {
+      requireCapability(capabilities, "reviewedFiles");
+      return gh.viewedStates(bound.repo, bound.number);
+    },
+    markViewed: async (path, viewed) => {
+      requireCapability(capabilities, "reviewedFiles");
+      await gh.setViewed((await target()).pullRequestId, path, viewed);
+    },
   };
 };

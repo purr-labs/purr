@@ -197,7 +197,7 @@ export { asMergeBody, asEnableAutoMergeBody, MergeDisabledError, MergeRefused };
 import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
 import { storageRoot, importLegacy, isDefaultHost } from "./hostStorage.ts";
-import type { ViewedChange } from "./viewedSync.ts";
+import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
 import { createScopeDeps } from "./scopeResolver.ts";
@@ -6854,6 +6854,12 @@ export const startServer = async ({
    * next call's retry), but the promise is still caught defensively rather
    * than left floating.
    */
+  /** Where a session's Viewed flags are pushed: its pull request, under the host's column. */
+  const viewedTargetOf = (session: Session): ViewedTarget => ({
+    change: { repo: session.repo, number: session.pr.number, id: session.pr.id },
+    capabilities: hostCapabilities(),
+  });
+
   const pushImplicitViewed = (
     session: Session,
     ref: PrRef,
@@ -6862,7 +6868,7 @@ export const startServer = async ({
   ): void => {
     if (changes.length === 0 || !hostCapabilities().reviewedFiles) return;
     servedAs(session)
-      .dispatch.viewedSync.queueViewedChanges(refKey(ref), session.pr.id, changes, {
+      .dispatch.viewedSync.queueViewedChanges(refKey(ref), viewedTargetOf(session), changes, {
         // Admitted on the PR's ledger until pushed or owed on disk: the owed-sync record is
         // written only while this process owns the PR.
         admit: () => session.ledger.admit(),

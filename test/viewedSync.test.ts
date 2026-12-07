@@ -39,8 +39,8 @@ const recordingPusher = (
   failing: Set<string> = new Set(),
 ): { pusher: ViewedPusher; calls: [string, string, boolean][] } => {
   const calls: [string, string, boolean][] = [];
-  const pusher: ViewedPusher = async (pullRequestId, path, viewed) => {
-    calls.push([pullRequestId, path, viewed]);
+  const pusher: ViewedPusher = async (target, path, viewed) => {
+    calls.push([target.change.id, path, viewed]);
     if (failing.has(path)) throw new Error(`gh rejected ${path}`);
   };
   return { pusher, calls };
@@ -49,7 +49,12 @@ const recordingPusher = (
 void test("pushes exactly the given changes and reports none pending or failed on success", async (t) => {
   t.after(resetForTests);
   const { pusher, calls } = recordingPusher();
-  await pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   assert.deepEqual(calls, [["PR_id", "a.ts", true]]);
   assert.deepEqual(syncStatus("o/r#1"), {
     pending: [],
@@ -62,7 +67,12 @@ void test("pushes exactly the given changes and reports none pending or failed o
 void test("a failed push is recorded in `failed` and left out of `pending` once settled", async (t) => {
   t.after(resetForTests);
   const { pusher } = recordingPusher(new Set(["a.ts"]));
-  await pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   assert.deepEqual(syncStatus("o/r#1"), {
     pending: [],
     failed: ["a.ts"],
@@ -75,7 +85,12 @@ void test("a failed path is retried on the PR's next call, alongside the new cha
   t.after(resetForTests);
   const failing = new Set(["a.ts"]);
   const { pusher, calls } = recordingPusher(failing);
-  await pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   assert.deepEqual(syncStatus("o/r#1"), {
     pending: [],
     failed: ["a.ts"],
@@ -85,7 +100,12 @@ void test("a failed path is retried on the PR's next call, alongside the new cha
 
   // a.ts now succeeds; b.ts is the new change from a second reviewed toggle.
   failing.delete("a.ts");
-  await pushViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: false }], pusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "b.ts", reviewed: false }],
+    pusher,
+  );
   assert.deepEqual(
     calls.slice(1),
     [
@@ -105,7 +125,12 @@ void test("a failed path is retried on the PR's next call, alongside the new cha
 void test("a newer change for the same path overrides a stale failed retry", async (t) => {
   t.after(resetForTests);
   const { pusher } = recordingPusher(new Set(["a.ts"]));
-  await pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   assert.deepEqual(syncStatus("o/r#1"), {
     pending: [],
     failed: ["a.ts"],
@@ -115,14 +140,24 @@ void test("a newer change for the same path overrides a stale failed retry", asy
 
   // The user unmarked it before the retry ever fired — the unmark is what should be pushed.
   const { pusher: secondPusher, calls } = recordingPusher();
-  await pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], secondPusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: false }],
+    secondPusher,
+  );
   assert.deepEqual(calls, [["PR_id", "a.ts", false]]);
 });
 
 void test("different PRs track failures independently", async (t) => {
   t.after(resetForTests);
   const { pusher } = recordingPusher(new Set(["a.ts"]));
-  await pushViewedChanges("o/r#1", "PR_id_1", [{ path: "a.ts", reviewed: true }], pusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id_1"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   assert.deepEqual(syncStatus("o/r#1"), {
     pending: [],
     failed: ["a.ts"],
@@ -142,7 +177,7 @@ void test("a bulk mark's several flipped paths are all pushed", async (t) => {
   const { pusher, calls } = recordingPusher();
   await pushViewedChanges(
     "o/r#1",
-    "PR_id",
+    viewedTarget("PR_id"),
     [
       { path: "a.ts", reviewed: true },
       { path: "b.ts", reviewed: true },
@@ -184,7 +219,7 @@ interface HeldCall {
 /** A pusher whose promises the test controls, so it can force overlapping calls. */
 const controllablePusher = (): { pusher: ViewedPusher; calls: HeldCall[] } => {
   const calls: HeldCall[] = [];
-  const pusher: ViewedPusher = (pullRequestId, path, reviewed) =>
+  const pusher: ViewedPusher = (_target, path, reviewed) =>
     new Promise<void>((resolve, reject) => {
       calls.push({ path, reviewed, resolve, reject });
     });
@@ -198,7 +233,12 @@ void test("mark then unmark before the first push lands never dispatches two ove
   t.after(resetForTests);
   const { pusher, calls } = controllablePusher();
 
-  const first = pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  const first = pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   await flush();
   assert.equal(calls.length, 1, "the mark dispatches immediately");
   assert.deepEqual(syncStatus("o/r#1"), {
@@ -208,7 +248,12 @@ void test("mark then unmark before the first push lands never dispatches two ove
     staleEpoch: 0,
   });
 
-  const second = pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], pusher);
+  const second = pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: false }],
+    pusher,
+  );
   await flush();
   assert.equal(calls.length, 1, "the unmark must not dispatch a second, overlapping push");
 
@@ -231,9 +276,19 @@ void test("a stale in-flight push that fails after being superseded never resurr
   t.after(resetForTests);
   const { pusher, calls } = controllablePusher();
 
-  const first = pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  const first = pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   await flush();
-  const second = pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], pusher);
+  const second = pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: false }],
+    pusher,
+  );
   await flush();
   assert.equal(calls.length, 1);
 
@@ -261,7 +316,12 @@ void test("a stale in-flight push that fails after being superseded never resurr
 void test("a genuine failure — not superseded by anything newer — is recorded in `failed`", async (t) => {
   t.after(resetForTests);
   const { pusher, calls } = controllablePusher();
-  const call = pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  const call = pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   await flush();
   calls[0]!.reject(new Error("gh rejected"));
   await call;
@@ -283,11 +343,21 @@ void test("pending reflects one live chain through both the in-flight push and i
     staleEpoch: 0,
   });
 
-  const first = pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  const first = pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   await flush();
   assert.deepEqual(syncStatus("o/r#1").pending, ["a.ts"]);
 
-  const second = pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], pusher);
+  const second = pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: false }],
+    pusher,
+  );
   await flush();
   assert.deepEqual(syncStatus("o/r#1").pending, ["a.ts"], "still one live chain, not settled yet");
 
@@ -327,7 +397,7 @@ void test("a head-matched batch dispatches after the debounce window, verified e
   t.after(resetForTests);
   const { pusher, calls } = recordingPusher();
   const head = headSource(SESSION_HEAD);
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], {
+  await queueViewedChanges("o/r#1", viewedTarget("PR_id"), [{ path: "a.ts", reviewed: true }], {
     admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
@@ -355,8 +425,18 @@ void test("rapid marks inside the window coalesce into one verification and one 
     push: pusher,
     debounceMs: 25,
   };
-  const first = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], options);
-  const second = queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], options);
+  const first = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    options,
+  );
+  const second = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "b.ts", reviewed: true }],
+    options,
+  );
   assert.equal(first, second, "marks in the same window share one batch settle");
   assert.deepEqual(
     syncStatus("o/r#1").pending.toSorted(),
@@ -390,8 +470,18 @@ void test("a newer intent for the same path within the window replaces the older
     push: pusher,
     debounceMs: 25,
   };
-  const first = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], options);
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], options);
+  const first = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    options,
+  );
+  await queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: false }],
+    options,
+  );
   await first;
   assert.deepEqual(calls, [["PR_id", "a.ts", false]], "one push, carrying the final intent");
 });
@@ -409,7 +499,7 @@ void test("a moved head drops the whole batch: nothing pushed, nothing retried, 
   };
   await queueViewedChanges(
     "o/r#1",
-    "PR_id",
+    viewedTarget("PR_id"),
     [
       { path: "a.ts", reviewed: true },
       { path: "b.ts", reviewed: true },
@@ -429,7 +519,12 @@ void test("a moved head drops the whole batch: nothing pushed, nothing retried, 
   // verification passes, e.g. the upstream commits were force-pushed away)
   // pushes only ITS changes: the dropped verdicts are gone, not queued.
   head.set(SESSION_HEAD);
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "c.ts", reviewed: true }], options);
+  await queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "c.ts", reviewed: true }],
+    options,
+  );
   assert.deepEqual(calls, [["PR_id", "c.ts", true]], "dropped paths were not retried");
   assert.equal(syncStatus("o/r#1").staleSkipped, true, "only a reconciliation clears the flag");
 });
@@ -437,12 +532,17 @@ void test("a moved head drops the whole batch: nothing pushed, nothing retried, 
 void test("a stale skip also drops failed-retry paths — their verdicts are just as stale", async (t) => {
   t.after(resetForTests);
   const { pusher } = recordingPusher(new Set(["a.ts"]));
-  await pushViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], pusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    pusher,
+  );
   assert.deepEqual(syncStatus("o/r#1").failed, ["a.ts"]);
 
   const { pusher: nextPusher, calls } = recordingPusher();
   const head = headSource("bbbb222");
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], {
+  await queueViewedChanges("o/r#1", viewedTarget("PR_id"), [{ path: "b.ts", reviewed: true }], {
     admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
@@ -462,7 +562,7 @@ void test("an unverifiable head (gh offline) pushes anyway — the guard is best
   t.after(resetForTests);
   const { pusher, calls } = recordingPusher();
   const head = headSource(new Error("gh: rate limited"));
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], {
+  await queueViewedChanges("o/r#1", viewedTarget("PR_id"), [{ path: "a.ts", reviewed: true }], {
     admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
@@ -484,7 +584,7 @@ void test("an unverifiable head (gh offline) pushes anyway — the guard is best
 const causeStaleSkip = async (key: string): Promise<void> => {
   const { pusher } = recordingPusher();
   const head = headSource("moved00");
-  await queueViewedChanges(key, "PR_id", [{ path: "a.ts", reviewed: true }], {
+  await queueViewedChanges(key, viewedTarget("PR_id"), [{ path: "a.ts", reviewed: true }], {
     admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
@@ -565,23 +665,33 @@ void test("a batch straddling a refresh is verified against ITS OWN session head
   // GitHub's current head is B throughout: the PR moved, the user refreshed.
   const head = headSource("bbbb222");
   // An old-session mark, still waiting out a long window when the refresh lands.
-  const oldBatch = queueViewedChanges("o/r#1", "PR_id", [{ path: "old.ts", reviewed: true }], {
-    admit: () => () => {},
-    sessionHeadOid: SESSION_HEAD,
-    fetchHeadOid: head.fetch,
-    push: pusher,
-    debounceMs: 1000,
-  });
+  const oldBatch = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "old.ts", reviewed: true }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: SESSION_HEAD,
+      fetchHeadOid: head.fetch,
+      push: pusher,
+      debounceMs: 1000,
+    },
+  );
   // The first mark on the REBUILT session (head B) arrives mid-window. It
   // must not adopt the old buffer: verifying old.ts against head B would
   // "match" and push a verdict computed against head A.
-  const newBatch = queueViewedChanges("o/r#1", "PR_id", [{ path: "new.ts", reviewed: true }], {
-    admit: () => () => {},
-    sessionHeadOid: "bbbb222",
-    fetchHeadOid: head.fetch,
-    push: pusher,
-    debounceMs: 5,
-  });
+  const newBatch = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "new.ts", reviewed: true }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: "bbbb222",
+      fetchHeadOid: head.fetch,
+      push: pusher,
+      debounceMs: 5,
+    },
+  );
   await Promise.all([oldBatch, newBatch]);
   assert.deepEqual(calls, [["PR_id", "new.ts", true]], "only the new-session verdict went out");
   assert.equal(needsReconcile("o/r#1"), true, "the flushed old batch was stale-dropped");
@@ -599,13 +709,23 @@ void test("an in-flight push that fails AFTER a stale drop never resurrects into
     debounceMs: 1,
   };
   // Batch 1 dispatches (head still matching) and its push is held in flight.
-  const first = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], options);
+  const first = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    options,
+  );
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(calls.length, 1, "batch 1's push is in flight");
 
   // The PR moves; batch 2 is stale-dropped (which also clears failed-retries).
   head.set("moved00");
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], options);
+  await queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "b.ts", reviewed: true }],
+    options,
+  );
   assert.equal(syncStatus("o/r#1").staleSkipped, true);
 
   // Batch 1's held push now fails — its old-head verdict must be discarded,
@@ -616,7 +736,12 @@ void test("an in-flight push that fails AFTER a stale drop never resurrects into
 
   // A later healthy batch pushes only its own change.
   head.set(SESSION_HEAD);
-  const third = queueViewedChanges("o/r#1", "PR_id", [{ path: "c.ts", reviewed: true }], options);
+  const third = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "c.ts", reviewed: true }],
+    options,
+  );
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(
     calls.slice(1).map((call) => call.path),
@@ -644,7 +769,12 @@ void test("batch dispatch is serialized: a slow verification cannot let a newer 
   };
 
   // Batch 1 (mark) dispatches; its verification fetch is held open.
-  const first = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], options);
+  const first = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    options,
+  );
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(fetches.length, 1, "batch 1 is verifying");
 
@@ -652,7 +782,12 @@ void test("batch dispatch is serialized: a slow verification cannot let a newer 
   // verifies. Un-serialized, its (faster) verification would enqueue the
   // unmark FIRST — and batch 1's later mark would supersede it, leaving
   // GitHub opposite the user's final intent.
-  const second = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], options);
+  const second = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: false }],
+    options,
+  );
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(fetches.length, 1, "batch 2's verification waits for batch 1's dispatch");
 
@@ -702,18 +837,23 @@ void test("keepsLocalDecision reports true for buffered, pending, and failed unm
 
   // 1. Buffered unmark
   const { pusher, calls } = controllablePusher();
-  const unmarkPromise = queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: false }], {
-    admit: () => () => {},
-    sessionHeadOid: SESSION_HEAD,
-    fetchHeadOid: head.fetch,
-    push: pusher,
-    debounceMs: 100,
-  });
+  const unmarkPromise = queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: false }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: SESSION_HEAD,
+      fetchHeadOid: head.fetch,
+      push: pusher,
+      debounceMs: 100,
+    },
+  );
   assert.equal(keepsLocalDecision("o/r#1", "a.ts"), true, "buffered unmark reports true");
   assert.equal(keepsLocalDecision("o/r#1", "b.ts"), false, "unrelated path reports false");
 
   // Buffered mark (not unmark)
-  void queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], {
+  void queueViewedChanges("o/r#1", viewedTarget("PR_id"), [{ path: "b.ts", reviewed: true }], {
     admit: () => () => {},
     sessionHeadOid: SESSION_HEAD,
     fetchHeadOid: head.fetch,
@@ -727,9 +867,14 @@ void test("keepsLocalDecision reports true for buffered, pending, and failed unm
   assert.equal(keepsLocalDecision("o/r#1", "a.ts"), true, "in-flight unmark reports true");
 
   // Settle with failure
-  await pushViewedChanges("o/r#2", "PR_id", [{ path: "fail.ts", reviewed: false }], async () => {
-    throw new Error("gh failed");
-  });
+  await pushViewedChanges(
+    "o/r#2",
+    viewedTarget("PR_id"),
+    [{ path: "fail.ts", reviewed: false }],
+    async () => {
+      throw new Error("gh failed");
+    },
+  );
   assert.equal(keepsLocalDecision("o/r#2", "fail.ts"), true, "failed unmark retry reports true");
 
   // Settle unmarkPromise to clean up
@@ -740,6 +885,7 @@ void test("keepsLocalDecision reports true for buffered, pending, and failed unm
 /* ------------------------------------------- skipIfAlreadyPushed */
 
 import { recordConfirmed } from "../src/viewedSync.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 void test("queueViewedChanges skipIfAlreadyPushed skips redundant true pushes based on confirmed state", async (t) => {
   t.after(resetForTests);
@@ -756,23 +902,43 @@ void test("queueViewedChanges skipIfAlreadyPushed skips redundant true pushes ba
 
   // (a) confirmed true + nothing pending -> skipped
   recordConfirmed("o/r#1", "a.ts", true);
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], options);
+  await queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "a.ts", reviewed: true }],
+    options,
+  );
   assert.deepEqual(calls, [], "confirmed true + nothing pending is skipped");
 
   // (b) intent true but the push failed -> not skipped (since confirmed is not true)
   const { pusher: failPusher } = recordingPusher(new Set(["b.ts"]));
-  await pushViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], failPusher);
+  await pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "b.ts", reviewed: true }],
+    failPusher,
+  );
   assert.deepEqual(syncStatus("o/r#1").failed, ["b.ts"]);
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], options);
+  await queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "b.ts", reviewed: true }],
+    options,
+  );
   assert.deepEqual(calls, [["PR_id", "b.ts", true]], "intent true but push failed is not skipped");
 
   // (c) after recordConfirmed(key, path, false) -> a flip push of true is NOT skipped
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "c.ts", reviewed: true }], {
+  await queueViewedChanges("o/r#1", viewedTarget("PR_id"), [{ path: "c.ts", reviewed: true }], {
     ...options,
     skipIfAlreadyPushed: false,
   });
   recordConfirmed("o/r#1", "c.ts", false);
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "c.ts", reviewed: true }], options);
+  await queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "c.ts", reviewed: true }],
+    options,
+  );
   assert.deepEqual(
     calls.slice(1), // ignore b.ts call
     [
@@ -785,7 +951,12 @@ void test("queueViewedChanges skipIfAlreadyPushed skips redundant true pushes ba
   // (d) write-driven pushes (no option) are never skipped
   recordConfirmed("o/r#1", "d.ts", true);
   const writeOptions = { ...options, skipIfAlreadyPushed: false };
-  await queueViewedChanges("o/r#1", "PR_id", [{ path: "d.ts", reviewed: true }], writeOptions);
+  await queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_id"),
+    [{ path: "d.ts", reviewed: true }],
+    writeOptions,
+  );
   assert.deepEqual(
     calls.slice(3),
     [["PR_id", "d.ts", true]],
@@ -809,7 +980,7 @@ void test("stop() isolates active push count so in-flight releases do not drive 
   // Start a push that remains in flight
   const pushPromise = sync.pushViewedChanges(
     "o/r#1",
-    "PR_id",
+    viewedTarget("PR_id"),
     [{ path: "a.ts", reviewed: true }],
     inFlightPusher,
   );
@@ -841,7 +1012,7 @@ void test("stop() isolates active push count so in-flight releases do not drive 
 
   const secondPush = sync.pushViewedChanges(
     "o/r#2",
-    "PR_id",
+    viewedTarget("PR_id"),
     [{ path: "b.ts", reviewed: true }],
     newGenPusher,
   );
@@ -852,7 +1023,12 @@ void test("stop() isolates active push count so in-flight releases do not drive 
 
   // Launch 5 more pushes simultaneously while secondPush is still active
   const pushes = Array.from({ length: 5 }, (_, i) =>
-    sync.pushViewedChanges(`o/r#3`, "PR_id", [{ path: `file${i}.ts`, reviewed: true }], slowPusher),
+    sync.pushViewedChanges(
+      `o/r#3`,
+      viewedTarget("PR_id"),
+      [{ path: `file${i}.ts`, reviewed: true }],
+      slowPusher,
+    ),
   );
 
   // Let them run, then release second push
@@ -878,7 +1054,7 @@ void test("Viewed queue: a gh token for another user discovered at dispatch does
   gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
   gh.account.ghLogout("octocat");
   gh.account.advance(60001);
-  await sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  await sync.pushViewedChanges("o/r#1", viewedTarget("PR"), [{ path: "a.ts", reviewed: true }]);
   const state = gh.account.state();
   assert.equal(state.kind === "signed-out" && state.reason, "mismatch");
   const markRequests = gh
@@ -913,7 +1089,9 @@ void test("a Viewed push queued while unconfirmed waits as pending and is sent a
   const sync = createViewedSync({ owns: () => true, github: gh.github, scope: gh.scope });
   t.after(() => sync.stop());
 
-  const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  const pushed = sync.pushViewedChanges("o/r#1", viewedTarget("PR"), [
+    { path: "a.ts", reviewed: true },
+  ]);
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(sync.syncStatus("o/r#1"), {
     pending: ["a.ts"],
@@ -936,7 +1114,9 @@ void test("a push waiting for confirmation when its PR is forgotten is not sent 
   const sync = createViewedSync({ owns: () => true, github: gh.github, scope: gh.scope });
   t.after(() => sync.stop());
 
-  const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  const pushed = sync.pushViewedChanges("o/r#1", viewedTarget("PR"), [
+    { path: "a.ts", reviewed: true },
+  ]);
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(sync.syncStatus("o/r#1").pending, ["a.ts"], "the push waits for confirmation");
 
@@ -954,7 +1134,9 @@ void test("pushes an identity change drops leave their PR owing a reconciliation
   // As the server does: a second stop from its onChange handler, after the scoped reset.
   gh.account.onChange(() => sync.stop());
 
-  const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  const pushed = sync.pushViewedChanges("o/r#1", viewedTarget("PR"), [
+    { path: "a.ts", reviewed: true },
+  ]);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(sync.needsReconcile("o/r#1"), false);
 
@@ -994,7 +1176,9 @@ void test("a sign-out drops deferred pushes without leaving anything owed", asyn
   t.after(() => sync.stop());
   gh.account.onChange(() => sync.stop());
 
-  const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  const pushed = sync.pushViewedChanges("o/r#1", viewedTarget("PR"), [
+    { path: "a.ts", reviewed: true },
+  ]);
   await new Promise((r) => setTimeout(r, 20));
   await gh.account.signOut();
   await pushed;
@@ -1012,7 +1196,7 @@ void test("a stale skip owed under one identity is not carried to another", asyn
   await gh.account.confirm("U_octocat");
   const sync = createViewedSync({ owns: () => true, github: gh.github, scope: gh.scope });
   t.after(() => sync.stop());
-  await sync.queueViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }], {
+  await sync.queueViewedChanges("o/r#1", viewedTarget("PR"), [{ path: "a.ts", reviewed: true }], {
     admit: () => () => {},
     sessionHeadOid: "old",
     fetchHeadOid: async () => "new",
@@ -1231,22 +1415,27 @@ void test("forget drops one PR's pushes only", async (t) => {
   t.after(() => sync.stop());
   const gate = Promise.withResolvers<void>();
   const sent: [string, string, boolean][] = [];
-  const gated: ViewedPusher = async (pullRequestId, path, viewed) => {
-    sent.push([pullRequestId, path, viewed]);
+  const gated: ViewedPusher = async (target, path, viewed) => {
+    sent.push([target.change.id, path, viewed]);
     await gate.promise;
   };
   // PR 1's push is in flight and already superseded: its chain would push again.
   const inFlight = sync.pushViewedChanges(
     "o/r#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "a.ts", reviewed: true }],
     gated,
   );
-  void sync.pushViewedChanges("o/r#1", "PR_1", [{ path: "a.ts", reviewed: false }], gated);
+  void sync.pushViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_1"),
+    [{ path: "a.ts", reviewed: false }],
+    gated,
+  );
   // PR 2's pushes take the other two slots; PR 1's next push waits for one.
   const other = sync.pushViewedChanges(
     "o/r#2",
-    "PR_2",
+    viewedTarget("PR_2"),
     [
       { path: "x.ts", reviewed: true },
       { path: "y.ts", reviewed: true },
@@ -1255,27 +1444,37 @@ void test("forget drops one PR's pushes only", async (t) => {
   );
   const waiting = sync.pushViewedChanges(
     "o/r#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "b.ts", reviewed: true }],
     gated,
   );
   // PR 1's first batch is verifying GitHub's head; its next is still in its debounce window.
   const headRead = Promise.withResolvers<string>();
-  const verifying = sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "d.ts", reviewed: true }], {
-    admit: () => () => {},
-    sessionHeadOid: "head",
-    fetchHeadOid: () => headRead.promise,
-    push: gated,
-    debounceMs: 0,
-  });
+  const verifying = sync.queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_1"),
+    [{ path: "d.ts", reviewed: true }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: "head",
+      fetchHeadOid: () => headRead.promise,
+      push: gated,
+      debounceMs: 0,
+    },
+  );
   await new Promise((resolve) => setTimeout(resolve, 5));
-  const buffered = sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "c.ts", reviewed: true }], {
-    admit: () => () => {},
-    sessionHeadOid: "head",
-    fetchHeadOid: async () => "head",
-    push: gated,
-    debounceMs: 60_000,
-  });
+  const buffered = sync.queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_1"),
+    [{ path: "c.ts", reviewed: true }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: "head",
+      fetchHeadOid: async () => "head",
+      push: gated,
+      debounceMs: 60_000,
+    },
+  );
 
   sync.forget("o/r#1");
 
@@ -1428,7 +1627,7 @@ const restartFixture = async (
     // The process ends before the push goes out: its pusher never answers.
     void sync.pushViewedChanges(
       "o/r#1",
-      "PR_1",
+      viewedTarget("PR_1"),
       [{ path: "file.txt", reviewed: false }],
       () => new Promise<void>(() => {}),
     );
@@ -1519,7 +1718,7 @@ const restartedWithHeldRead = async (
     await writeReviewed(session, true);
     const pushed = sync.queueViewedChanges(
       "o/r#1",
-      "PR_1",
+      viewedTarget("PR_1"),
       [{ path: "file.txt", reviewed: true }],
       {
         admit: () => () => {},
@@ -1592,7 +1791,7 @@ void test("a reconciliation leaves the protection of a path the queue decided me
   // While it runs, the queue takes the path's decision; its push has not landed.
   void sync.pushViewedChanges(
     "o/r#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "file.txt", reviewed: false }],
     () => new Promise<void>(() => {}),
   );
@@ -1610,7 +1809,7 @@ void test("a mark owed at one head is not sent after the file changes upstream",
   await writeReviewed(old, true);
   await before.pushViewedChanges(
     "o/r#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "file.txt", reviewed: true }],
     async () => {
       throw new Error("offline");
@@ -1644,7 +1843,7 @@ void test("a session opened at an older head than GitHub's leaves the owed sync 
   await writeReviewed(f.make(before), true);
   await before.pushViewedChanges(
     "o/r#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "file.txt", reviewed: true }],
     async () => {
       throw new Error("offline");
@@ -1673,7 +1872,7 @@ void test("a recheck reconciled after a failed uncheck leaves nothing owed for a
   await writeReviewed(session, false);
   await sync.pushViewedChanges(
     "o/r#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "file.txt", reviewed: false }],
     async () => {
       throw new Error("offline");
@@ -1686,12 +1885,17 @@ void test("a recheck reconciled after a failed uncheck leaves nothing owed for a
   await writeReviewed(session, true);
   const newHead = commitFile(f.dir, "other.txt", "unrelated\n", "elsewhere").oid;
   f.github.head = newHead;
-  await sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "file.txt", reviewed: true }], {
-    admit: () => () => {},
-    sessionHeadOid: f.head,
-    fetchHeadOid: async () => newHead,
-    debounceMs: 0,
-  });
+  await sync.queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_1"),
+    [{ path: "file.txt", reviewed: true }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: f.head,
+      fetchHeadOid: async () => newHead,
+      debounceMs: 0,
+    },
+  );
   const refreshed = f.make(sync, newHead);
   assert.equal(await f.reviewed(refreshed), true);
   await sync.reconcileAfterRefresh("o/r#1", () => syncViewed(refreshed));
@@ -1716,7 +1920,7 @@ void test("a push failing after its PR was forgotten records nothing for a resta
   let dispatched = false;
   const inFlight = sync.pushViewedChanges(
     "o/r#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "file.txt", reviewed: false }],
     async () => {
       dispatched = true;
@@ -1790,18 +1994,23 @@ void test("a confirmed identity's successful push touches no owed-sync file", as
     },
   });
   t.after(() => sync.resetForTests());
-  await sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "file.txt", reviewed: true }], {
-    admit: () => () => {},
-    sessionHeadOid: f.head,
-    fetchHeadOid: async () => f.head,
-    debounceMs: 0,
-    push: async () => {},
-  });
+  await sync.queueViewedChanges(
+    "o/r#1",
+    viewedTarget("PR_1"),
+    [{ path: "file.txt", reviewed: true }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: f.head,
+      fetchHeadOid: async () => f.head,
+      debounceMs: 0,
+      push: async () => {},
+    },
+  );
   assert.deepEqual(accessed, [], "pushes that go out at once keep no record");
   // A failed push is what records an owed sync.
   await sync.pushViewedChanges(
     "o/r#1",
-    "PR_1",
+    viewedTarget("PR_1"),
     [{ path: "file.txt", reviewed: false }],
     async () => {
       throw new Error("offline");

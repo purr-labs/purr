@@ -64,6 +64,7 @@ import { pollerOf, sessionsOf } from "../src/server.ts";
 import { startPrServer, boundOf } from "./helpers/prServer.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import type { SessionPayload } from "@purr/api-types";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 const dummySession = (state: ReviewState): Session => {
   const scope = createDisposerScope();
@@ -1722,13 +1723,18 @@ void test("importViewedStates does not resurrect a file with a pending unmark in
 
   // Buffer a pending unmark for stable.ts via viewedSync
   const sessionKey = `${session.repo}#${session.pr.number}`.toLowerCase();
-  void queueViewedChanges(sessionKey, session.pr.id, [{ path: "stable.ts", reviewed: false }], {
-    admit: () => () => {},
-    sessionHeadOid: head,
-    fetchHeadOid: async () => head,
-    push: async () => {},
-    debounceMs: 5000,
-  });
+  void queueViewedChanges(
+    sessionKey,
+    viewedTarget(session.pr.id),
+    [{ path: "stable.ts", reviewed: false }],
+    {
+      admit: () => () => {},
+      sessionHeadOid: head,
+      fetchHeadOid: async () => head,
+      push: async () => {},
+      debounceMs: 5000,
+    },
+  );
 
   // GitHub still returns VIEWED because the unmark hasn't settled yet
   gh.respondWhen(

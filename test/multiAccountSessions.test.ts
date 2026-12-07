@@ -33,6 +33,7 @@ import { boxJson, STACK_ONE_BEHIND, stackBox, stackPin } from "./helpers/mergeRo
 import { createScopeResolver, resolverOf } from "../src/scopeResolver.ts";
 import { answerReviews, pullRequest } from "./helpers/multiAccountServer.ts";
 import { located } from "./helpers/wireKeys.ts";
+import { viewedTarget } from "./helpers/viewedTarget.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 
@@ -465,7 +466,7 @@ void test("a refresh of a bound session reads as its identity and reconciles its
   // A push hubot dropped as stale: the next refresh owes hubot a Viewed reconcile.
   await viewed.queueViewedChanges(
     refKey(ref),
-    "PR_smoke1",
+    viewedTarget("PR_smoke1"),
     [{ path: "file.txt", reviewed: true }],
     {
       admit: () => () => {},

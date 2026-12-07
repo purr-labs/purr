@@ -613,6 +613,17 @@ for (const adapter of [github, local]) {
     assert.deepEqual(await ops.olderReviewCommits("any"), { commits: [], before: null });
   });
 
+  void test(`${adapter.name}: a file is marked viewed and unmarked, and both are refused without reviewedFiles`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(1);
+    await ops.markViewed("b.ts", true);
+    assert.equal((await ops.viewedFiles())["b.ts"], "VIEWED");
+    await ops.markViewed("b.ts", false);
+    assert.notEqual((await ops.viewedFiles())["b.ts"], "VIEWED");
+    const without = adapter.world(t, repo(t), { ...ALL_ON, reviewedFiles: false }).change(1);
+    await assert.rejects(without.viewedFiles(), UnsupportedCapabilityError);
+    await assert.rejects(without.markViewed("b.ts", true), UnsupportedCapabilityError);
+  });
+
   void test(`${adapter.name}: the change's author can be mentioned`, async (t) => {
     const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
     assert.deepEqual(
@@ -979,7 +990,7 @@ void test("only GitHub's adapter calls the client's thread and comment operation
   const root = join(import.meta.dirname, "..", "src");
   // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).
   const calls =
-    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers|viewerLastReview)\(/;
+    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers|viewerLastReview|viewedStates|setViewed)\(/;
   const callers = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts") && path !== "github.ts")
     .filter((path) => calls.test(readFileSync(join(root, path), "utf8")))

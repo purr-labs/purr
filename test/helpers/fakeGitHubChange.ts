@@ -113,6 +113,8 @@ interface Served {
   /** Logins asked to review, and logins assigned. */
   requested: string[];
   assignees: string[];
+  /** The viewer's Viewed flag by path. */
+  viewed: Record<string, string>;
 }
 
 const CREATED_AT = "2026-12-01T00:00:00Z";
@@ -152,6 +154,7 @@ export const serveGitHubChanges = (
     reviewedAt: [],
     requested: [],
     assignees: [],
+    viewed: {},
   }));
   let ids = 0;
 
@@ -666,6 +669,38 @@ export const serveGitHubChanges = (
     owner.pending = null;
     return ok({ deletePullRequestReview: { pullRequestReview: { id: reviewId } } });
   });
+
+  // Viewed flags: the PR's files are the paths its diff shows.
+  gh.respondAlways("files(first:100,after:$endCursor)", (request) => {
+    const found = atVariables(request);
+    if (!found) return ok({ repository: { pullRequest: null } });
+    const paths = [...new Set((found.pr.diffLines ?? []).map((line) => line.path))];
+    return ok({
+      repository: {
+        pullRequest: {
+          files: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: paths.map((path) => ({
+              path,
+              viewerViewedState: found.viewed[path] ?? "UNVIEWED",
+            })),
+          },
+        },
+      },
+    });
+  });
+  const viewing = (on: boolean) => (request: FakeRecordedRequest) => {
+    const { input } = variablesOf(request);
+    const fields = isRecord(input) ? input : {};
+    const found = served.find(({ pr }) => pr.id === fields.pullRequestId);
+    if (!found) return noNode(fields.pullRequestId);
+    found.viewed[String(fields.path)] = on ? "VIEWED" : "UNVIEWED";
+    const name = on ? "markFileAsViewed" : "unmarkFileAsViewed";
+    return ok({ [name]: { clientMutationId: null } });
+  };
+  // Newest first: `unmarkFileAsViewed(` also contains `markFileAsViewed(`.
+  gh.respondAlways("markFileAsViewed(", viewing(true));
+  gh.respondAlways("unmarkFileAsViewed(", viewing(false));
 
   // People by login: a user's id names its login, so a write by id finds them again.
   gh.respondAlways("user(login: $login)", (request) =>
