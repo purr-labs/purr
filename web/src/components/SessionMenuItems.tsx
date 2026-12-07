@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import type { PrRefPayload } from "@purr/api-types";
 import { css } from "styled-system/css";
 
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
-import { sessionTitle } from "../lib/sessionRow.ts";
+import { hasDetails, prLabel } from "../lib/prRef.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import type { TabGroup, TabGroupColor, TabGroupRecord } from "../lib/tabGroups.ts";
 import {
@@ -21,6 +20,7 @@ import {
 } from "../store.ts";
 import { Menu } from "@/ui";
 
+import type { PrTab } from "../lib/prRef.ts";
 const groupColorDotClass = css({
   width: "[8px]",
   height: "[8px]",
@@ -87,7 +87,7 @@ const copyMenuText = (value: string, successMessage: string): void => {
 };
 
 export interface SessionRowMenuItemsProps {
-  tab: PrRefPayload;
+  tab: PrTab;
   tabTitle: string | undefined;
   headRefName?: string;
   tabGroups: readonly TabGroupRecord[];
@@ -111,7 +111,9 @@ export const SessionRowMenuItems = ({
   onClose,
 }: SessionRowMenuItemsProps): ReactNode => {
   const key = tab.locator;
-  const fullRef = sessionTitle(tab);
+  const fullRef = prLabel(tab);
+  // A tab still opening has no name yet: nothing that copies or saves one is offered until it does.
+  const named = hasDetails(tab);
   const availableGroups = tabGroups.filter((g) => !g.keys.includes(key));
 
   return (
@@ -155,6 +157,7 @@ export const SessionRowMenuItems = ({
         </Menu.Item>
       )}
       <Menu.Item
+        disabled={!named}
         onClick={(event) => {
           event.stopPropagation();
           onEnsureOpen?.();
@@ -176,6 +179,7 @@ export const SessionRowMenuItems = ({
         </Menu.Item>
       )}
       <Menu.Item
+        disabled={!named}
         onClick={(event) => {
           event.stopPropagation();
           copyMenuText(fullRef, `Copied ${fullRef}`);
@@ -202,9 +206,9 @@ export const SessionRowMenuItems = ({
 
 export interface CustomGroupMenuItemsProps {
   group: TabGroup;
-  activePr: PrRefPayload | null;
+  activePr: PrTab | null;
   onEdit: () => void;
-  onActivateTab: (tab: PrRefPayload) => void;
+  onActivateTab: (tab: PrTab) => void;
 }
 
 export const CustomGroupMenuItems = ({

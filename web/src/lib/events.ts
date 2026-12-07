@@ -26,7 +26,6 @@ import {
   prActingEventSchema,
   type MoveIndexUpdatedEvent,
   type PrLocated,
-  type PrRefPayload,
   type RangeViewPayload,
   type SessionPayload,
   type WhitespaceMode,
@@ -63,6 +62,7 @@ import { useUi } from "../store.ts";
 import { resendPresence, startPresence, windowId } from "./presence.ts";
 import { isPrRepo } from "./prRef.ts";
 
+import type { PrTab } from "./prRef.ts";
 const cachedSessionPrs = (): PrLocated[] =>
   queryClient
     .getQueryCache()
@@ -707,10 +707,7 @@ export const handleReviewPublished = (data: string): boolean => {
  * Rechecks each open tab's review records after a reconnect: `onScreen`
  * first, then the others one at a time, raising needs via `recheckReviewRecords`.
  */
-const recheckTabs = async (
-  onScreen: PrRefPayload | null,
-  tabs: readonly PrRefPayload[],
-): Promise<void> => {
+const recheckTabs = async (onScreen: PrTab | null, tabs: readonly PrTab[]): Promise<void> => {
   const rest = onScreen ? tabs.filter((tab) => tab.locator !== onScreen.locator) : tabs;
   for (const tab of onScreen ? [onScreen, ...rest] : rest) {
     await recheckReviewRecords(tab);

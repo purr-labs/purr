@@ -392,6 +392,7 @@ import type {
   ReviewedBulkResult,
   ReviewedResult,
   UndoResult,
+  PrRefPayload,
   SearchResponse,
   SessionPayload,
   Side,
@@ -1996,7 +1997,7 @@ const sessionPayloadOf = async (
   session: Session,
   commitViewsFn: (mode: WhitespaceMode) => Promise<CommitView[]>,
   mode: WhitespaceMode,
-): Promise<Omit<SessionPayload, "stamp">> => {
+): Promise<Omit<SessionPayload, "stamp" | "ref">> => {
   const collector = createReadCollector();
   return withReadCollector(collector, async () => {
     const commits = await commitViewsFn(mode);
@@ -7816,6 +7817,19 @@ export const startServer = async ({
     }
   };
 
+  /**
+   * The PR a session answer is for, as the client keeps it: a tab a link opened by its locator
+   * alone takes its details from here. A PR route's ref was named by a locator on this host, so
+   * it always has one.
+   */
+  const sessionRef = (ref: PrRef): PrRefPayload => {
+    const wired = wireRef(account.host().host, ref);
+    if (wired === undefined) {
+      throw new Error("no locator names this PR on the served host");
+    }
+    return wired;
+  };
+
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": async (entry, ref): Promise<SessionPayload> => {
       const mode = currentWhitespaceMode();
@@ -7839,7 +7853,7 @@ export const startServer = async ({
         ),
       );
       rememberSessionShapes(entry.session);
-      return { ...value, stamp };
+      return { ...value, ref: sessionRef(ref), stamp };
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
@@ -9001,7 +9015,12 @@ export const startServer = async ({
         ),
       );
       const checks = poller.checks(ref);
-      return { ...value, stamp, ...(checks.stamp ? { refreshedChecks: checks } : {}) };
+      return {
+        ...value,
+        ref: sessionRef(ref),
+        stamp,
+        ...(checks.stamp ? { refreshedChecks: checks } : {}),
+      };
     },
 
     "GET status": async (entry, ref): Promise<PrStatusPayload> => {
@@ -11971,10 +11990,16 @@ export const startServer = async ({
         return sendJson(res, 503, { error: message, code: "outline_unavailable" });
       }
       if (error instanceof LaneBusyError) {
+        // The PR's repo, for a client that knows the PR by its locator alone: it watches that
+        // repo's clone to retry once the download lets go.
+        const busyRepo = scoped?.ref
+          ? wireRef(account.host().host, scoped.ref)?.repoPath
+          : undefined;
         return sendJson(res, 503, {
           error:
             "This repo's history download is finishing and is using the clone right now — it will be available as soon as that finishes, or stop the download in Settings → Storage.",
           code: "clone_busy",
+          ...(busyRepo === undefined ? {} : { repo: busyRepo }),
         });
       }
       // Distinct from the above: this server was started with no storage

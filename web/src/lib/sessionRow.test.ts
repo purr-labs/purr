@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { BrowsePrRow, PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import { prLabel, prShortLabel } from "./prRef.ts";
 
 import {
   browseRowState,
   sessionAriaLabel,
-  sessionLabel,
   sessionRowState,
   sessionSince,
-  sessionTitle,
   unseenSessionCount,
 } from "./sessionRow.ts";
 
@@ -34,19 +33,19 @@ const prC: PrRefPayload = {
 };
 
 describe("sessionRow", () => {
-  describe("sessionLabel", () => {
+  describe("prShortLabel", () => {
     it("formats repo#number", () => {
-      expect(sessionLabel(prA)).toBe("purr#7");
-      expect(sessionLabel(prB)).toBe("widgets#3");
-      expect(sessionLabel(prC)).toBe("tool#42");
+      expect(prShortLabel(prA)).toBe("purr#7");
+      expect(prShortLabel(prB)).toBe("widgets#3");
+      expect(prShortLabel(prC)).toBe("tool#42");
     });
   });
 
-  describe("sessionTitle", () => {
+  describe("prLabel", () => {
     it("formats owner/repo#number", () => {
-      expect(sessionTitle(prA)).toBe("octo/purr#7");
-      expect(sessionTitle(prB)).toBe("octo/widgets#3");
-      expect(sessionTitle(prC)).toBe("other/tool#42");
+      expect(prLabel(prA)).toBe("octo/purr#7");
+      expect(prLabel(prB)).toBe("octo/widgets#3");
+      expect(prLabel(prC)).toBe("other/tool#42");
     });
   });
 

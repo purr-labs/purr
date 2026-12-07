@@ -8,12 +8,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { webUrl, type WebUrlBuilder } from "@purr/github-refs";
-import type {
-  AuthPayload,
-  GhAccountsPayload,
-  PrActingPayload,
-  PrRefPayload,
-} from "@purr/api-types";
+import type { AuthPayload, GhAccountsPayload, PrActingPayload } from "@purr/api-types";
 import { api, ApiError, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { youOf } from "../lib/you.ts";
@@ -21,6 +16,7 @@ import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { authKey, ghAccountsKey, prKey, usageKey } from "./keys.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<typeof authKey>> =>
   defineQuery({
     class: "live",
@@ -116,7 +112,7 @@ export const servedByAnotherIdentity = (
  * per thread adds no observer. A PR other than the active one reads its
  * cached answer.
  */
-export const useActingLogin = (pr?: PrRefPayload | null): string | null => {
+export const useActingLogin = (pr?: PrTab | null): string | null => {
   const auth = useContext(CachedAuthContext) ?? undefined;
   const active = useContext(ActivePrActingContext);
   if (auth === undefined) return null;

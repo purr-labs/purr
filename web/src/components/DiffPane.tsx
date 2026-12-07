@@ -1109,6 +1109,7 @@ import {
   replyDraftKey,
   saveDraft,
   saveDraftFor,
+  selectDescribedPr,
   setActivePanel,
   setHoveredBlameOid,
   setMarkdownMode,
@@ -2840,8 +2841,12 @@ export const Composer = ({
   // An in-flight image upload blocks submission too: the body still holds the
   // upload's `![Uploading …]()` placeholder until it settles.
   const busy = posting || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
   const finishClose = onDone ?? closeComposer;
   const save = async (chosen: CommentMode): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -2986,7 +2991,7 @@ export const Composer = ({
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
           <Button
             onClick={() => void save("single")}
-            disabled={busy || singleRefusal !== null}
+            disabled={busy || singleRefusal !== null || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -3000,7 +3005,7 @@ export const Composer = ({
           <Button
             variant="primary"
             onClick={() => void save("review")}
-            disabled={busy || reviewRefusal !== null}
+            disabled={busy || reviewRefusal !== null || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -3067,6 +3072,8 @@ export const FileComposer = ({
   draft.bindUpload(attach);
   // An in-flight upload blocks submission: the body still holds its placeholder.
   const busy = posting || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
   // A whole-file comment is always at head, on no range: only the
   // pending-review rule can refuse it.
   const singleRefusal = commentModes({
@@ -3078,6 +3085,8 @@ export const FileComposer = ({
   const [failure, setFailure] = useState<string | null>(null);
   const finishClose = onDone ?? (() => closeFileComposer(path));
   const save = async (chosen: CommentMode): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -3195,7 +3204,7 @@ export const FileComposer = ({
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
           <Button
             onClick={() => void save("single")}
-            disabled={busy || singleRefusal !== null}
+            disabled={busy || singleRefusal !== null || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -3209,7 +3218,7 @@ export const FileComposer = ({
           <Button
             variant="primary"
             onClick={() => void save("review")}
-            disabled={busy}
+            disabled={busy || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress

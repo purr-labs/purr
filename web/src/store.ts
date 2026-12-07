@@ -37,6 +37,7 @@ import type {
 import { findUsesQuery } from "@purr/symbols";
 
 import type { LastSeenMark } from "./lib/activity.ts";
+import { hasDetails, type PrTab } from "./lib/prRef.ts";
 import { FOCUSABLE } from "./lib/focusTrap.ts";
 import { mergeIdentity } from "./lib/tabIdentity.ts";
 import {
@@ -59,7 +60,7 @@ import {
   replyDraftKey,
   type DraftMeta,
 } from "./lib/drafts.ts";
-import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
+import { isLegacyPrParam, isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import type { InboxFilter } from "./lib/inbox.ts";
 import { panelLayoutOf } from "./lib/layoutStorage.ts";
 
@@ -602,11 +603,11 @@ export interface UiState extends PrSnapshot {
   /** One-shot search-sheet prefill consumed on the open edge. */
   searchPrefill: { query: string; path: string | null } | null;
   /** The open PR — the app's top-level route key. Null shows the landing. */
-  pr: PrRefPayload | null;
+  pr: PrTab | null;
   /** Image currently displayed in the in-app lightbox modal, or null when closed. */
   lightboxImage: LightboxImage | null;
   /** Every open PR tab, in strip order. `pr` is always one of these (or null). */
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
   /** Custom PR tab groups. */
   tabGroups: readonly TabGroupRecord[];
   /** Branch names dismissed from auto-grouping by headRefName. */
@@ -632,7 +633,7 @@ export interface UiState extends PrSnapshot {
    * foreground review session visited in memory. Cleared when that PR is closed
    * or when the last PR is closed, and never set on background-open or reorder.
    */
-  lastReviewRef: PrRefPayload | null;
+  lastReviewRef: PrTab | null;
   /**
    * Whether the top-level route is final. False only during boot, and only when
    * an active tab was RESTORED from the saved session: `purr <pr>` outranks it,
@@ -642,10 +643,9 @@ export interface UiState extends PrSnapshot {
    */
   routeSettled: boolean;
   /**
-   * The location hash whose PR the server is reading (`routeToHash` in App.tsx), null when none
-   * is: the one record of which PR the URL asks for while it is not open yet. Only that hash's
-   * answer opens its PR, and nothing else routes (the boot answer, the hash's own sync) while
-   * it is set.
+   * The boot location hash whose legacy `owner/repo/number` link the server is reading
+   * (`routeToHash` in App.tsx), null when none is: until it is answered, nothing else routes
+   * (the boot answer, a restored tab, the hash's own sync).
    */
   pendingLink: string | null;
   /** Inactive tabs' UI state, keyed by locator. */
@@ -1023,9 +1023,11 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
 /* ------------------------------------------------------- the boot session
  *
  * The saved tab strip and the URL, reconciled. A deep-linked PR is always the
- * active tab: the restored tab that is that PR, or else the PR the server reads
- * the link as, opened once it answers (`unresolvedLinkedPr`); otherwise the
- * saved active tab is restored. `purr <pr>`'s pre-opened PR is NOT known
+ * active tab: the restored tab that is that PR, or else a tab opened by the
+ * link's locator at once, which loads like any tab whose session builds. A
+ * legacy `owner/repo/number` link is the one the server reads first
+ * (`unresolvedLinkedPr`), opened once it answers; otherwise the saved active
+ * tab is restored. `purr <pr>`'s pre-opened PR is NOT known
  * yet (it arrives from `GET /api/boot`) — see `restoredActiveTab` below.
  */
 
@@ -1034,19 +1036,27 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
 const savedSession = readSession();
 const savedTabs = savedSession.tabs ?? [];
 
-/** The URL's `pr`, when one of the restored tabs is the PR it names. */
-const linkedPr: PrRefPayload | null =
+/**
+ * The URL's `pr` as a tab: the restored tab that is that PR, or a tab by the link's locator
+ * alone, whose details arrive with its session. Null for no link, or a legacy one.
+ */
+const linkedPr: PrTab | null =
   hashLocation.pr === null
     ? null
-    : (savedTabs.find((tab) => tab.locator === hashLocation.pr) ?? null);
+    : (savedTabs.find((tab) => tab.locator === hashLocation.pr) ??
+      (isLegacyPrParam(hashLocation.pr) ? null : { locator: hashLocation.pr }));
 
 /**
- * The URL's `pr` when no restored tab is that PR (a shared link, a legacy `owner/repo/number`
- * link): text the server reads (`usePrRoute` in App.tsx), which then opens it.
+ * The URL's `pr` when it is a legacy `owner/repo/number` no restored tab is: text the server
+ * reads (`routeToHash` in App.tsx), which then opens it.
  */
-export const unresolvedLinkedPr: string | null = linkedPr === null ? hashLocation.pr : null;
+export const unresolvedLinkedPr: string | null =
+  hashLocation.pr !== null && linkedPr === null ? hashLocation.pr : null;
 
-const initialTabs: readonly PrRefPayload[] = savedTabs;
+const initialTabs: readonly PrTab[] =
+  linkedPr !== null && !savedTabs.some((tab) => tab.locator === linkedPr.locator)
+    ? [...savedTabs, linkedPr]
+    : savedTabs;
 
 /** The saved active tab, but only if it is still one of the restored tabs. */
 const savedActive =
@@ -1054,8 +1064,7 @@ const savedActive =
     (tab) => savedSession.activeTab != null && tab.locator === savedSession.activeTab,
   ) ?? null;
 
-const initialPr: PrRefPayload | null =
-  linkedPr ?? (unresolvedLinkedPr === null ? savedActive : null);
+const initialPr: PrTab | null = linkedPr ?? (unresolvedLinkedPr === null ? savedActive : null);
 
 /**
  * True when the tab active at boot came from the RESTORED session rather than
@@ -1230,7 +1239,7 @@ const sameKey = (a: PrLocated, b: PrLocated): boolean => a.locator === b.locator
  */
 const identityPatch = (
   state: UiState,
-  ref: PrRefPayload,
+  ref: PrTab,
   identity: PrIdentity | undefined,
 ): Partial<Pick<UiState, "identities">> => {
   if (!identity) return {};
@@ -1242,7 +1251,7 @@ const identityPatch = (
 
 const routeViaPatch = (
   state: UiState,
-  ref: PrRefPayload,
+  ref: PrTab,
   via: readonly string[] | null | undefined,
 ): Partial<Pick<UiState, "tabRouteVia">> => {
   const key = ref.locator;
@@ -1279,14 +1288,14 @@ const stashActive = (state: UiState): Record<string, PrSnapshot> =>
  * an entry the next persist would then have to prune again.
  */
 const runAutoGroupRules = (state: {
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
   identities: Readonly<Record<string, PrIdentity>>;
   tabGroups: readonly TabGroupRecord[];
   dismissedBranches: readonly string[];
   dismissedTitles: readonly string[];
   autoGroupByBranch: boolean;
   autoGroupByTitle: boolean;
-}): { tabs: readonly PrRefPayload[]; tabGroups: readonly TabGroupRecord[] } => {
+}): { tabs: readonly PrTab[]; tabGroups: readonly TabGroupRecord[] } => {
   let { tabs, tabGroups } = state;
   if (state.autoGroupByBranch) {
     const branchRes = applyBranchRules({
@@ -1368,7 +1377,7 @@ export const clearTabRouteVia = (pr: string): void => {
   });
 };
 
-type TabOpenListener = (pr: PrRefPayload) => void;
+type TabOpenListener = (pr: PrTab) => void;
 const tabOpenListeners = new Set<TabOpenListener>();
 export const onTabOpen = (listener: TabOpenListener): (() => void) => {
   tabOpenListeners.add(listener);
@@ -1378,7 +1387,7 @@ export const onTabOpen = (listener: TabOpenListener): (() => void) => {
 };
 
 export const openTab = (
-  ref: PrRefPayload,
+  ref: PrTab,
   identity?: PrIdentity,
   via?: readonly string[] | null,
 ): void => {
@@ -1461,7 +1470,7 @@ export const openTab = (
  * tab) or anyone's stash, unlike `openTab`, which always activates.
  */
 export const openTabBackground = (
-  ref: PrRefPayload,
+  ref: PrTab,
   identity?: PrIdentity,
   via?: readonly string[] | null,
 ): void => {
@@ -1501,7 +1510,7 @@ export const openTabBackground = (
   });
 };
 
-type TabCloseListener = (pr: PrRefPayload) => void;
+type TabCloseListener = (pr: PrTab) => void;
 const tabCloseListeners = new Set<TabCloseListener>();
 export const onTabClose = (listener: TabCloseListener): (() => void) => {
   tabCloseListeners.add(listener);
@@ -1513,7 +1522,7 @@ export const onTabClose = (listener: TabCloseListener): (() => void) => {
 /** Helper for closing multiple tabs and pruning tabGroups cleanly */
 const closeTabsInternal = (
   state: UiState,
-  predicate: (tab: PrRefPayload) => boolean,
+  predicate: (tab: PrTab) => boolean,
 ): Partial<UiState> => {
   const tabsToClose = state.tabs.filter(predicate);
   if (tabsToClose.length === 0) return state;
@@ -1610,7 +1619,7 @@ const closeTabsInternal = (
  * its right neighbor (else the left one); closing the last tab shows the
  * landing.
  */
-export const closeTab = (ref: PrRefPayload): void => {
+export const closeTab = (ref: PrTab): void => {
   useUi.setState((state) => closeTabsInternal(state, (tab) => sameKey(tab, ref)));
 };
 
@@ -2160,8 +2169,8 @@ export const sortTabs = (criterion: "unread" | "repo" | "updated"): void => {
         return timeB - timeA;
       }
       if (criterion === "repo") {
-        const repoA = a.tabs[0]?.repoPath.toLowerCase() ?? "";
-        const repoB = b.tabs[0]?.repoPath.toLowerCase() ?? "";
+        const repoA = a.tabs[0]?.repoPath?.toLowerCase() ?? "";
+        const repoB = b.tabs[0]?.repoPath?.toLowerCase() ?? "";
         const cmp = repoA.localeCompare(repoB);
         if (cmp !== 0) return cmp;
         const numA = a.tabs[0]?.number ?? 0;
@@ -2207,6 +2216,31 @@ export const nextInGroup = (): void => {
   const nextTab = group.tabs[nextIdx]!;
   openTab(nextTab, state.identities[nextTab.locator]);
 };
+
+/**
+ * The active PR once the server has described it (its repo and number), null while none is
+ * active or its tab still opens by its locator alone: for whatever names the PR to a person.
+ */
+export const selectDescribedPr = (state: UiState): PrRefPayload | null =>
+  state.pr !== null && hasDetails(state.pr) ? state.pr : null;
+
+/**
+ * Gives a tab opened by its locator alone the details its session answered with (the server's
+ * own ref for it). A tab whose details are known keeps them.
+ */
+export const adoptPrDetails = (ref: PrRefPayload): void =>
+  useUi.setState((state) => {
+    const pending = (tab: PrTab | null): boolean =>
+      tab !== null && tab.locator === ref.locator && !hasDetails(tab);
+    if (!state.tabs.some(pending) && !pending(state.pr) && !pending(state.lastReviewRef)) {
+      return state;
+    }
+    return {
+      tabs: state.tabs.map((tab) => (pending(tab) ? ref : tab)),
+      pr: pending(state.pr) ? ref : state.pr,
+      lastReviewRef: pending(state.lastReviewRef) ? ref : state.lastReviewRef,
+    };
+  });
 
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
 export const showLanding = (): void => {

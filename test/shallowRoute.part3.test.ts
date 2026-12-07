@@ -383,9 +383,11 @@ void test("a refresh during the finishing fetch answers clone_busy, with copy th
   const startedAt = Date.now();
   const response = await fetch(`${h.prPath}/refresh`, { method: "POST" });
   const elapsed = Date.now() - startedAt;
-  const body = await json<{ code: string; error: string }>(response);
+  const body = await json<{ code: string; error: string; repo?: string }>(response);
   assert.equal(response.status, 503, JSON.stringify(body));
   assert.equal(body.code, "clone_busy");
+  // The PR's repo, for a tab that knows the PR by its locator alone to watch the clone.
+  assert.equal(body.repo, `${h.fixture.owner}/${h.fixture.repo}`);
   // Verb-neutral: the client (which knows whether this was an open or a refresh)
   // supplies that word, so this must not hard-code one.
   assert.match(body.error, /history download is finishing/);

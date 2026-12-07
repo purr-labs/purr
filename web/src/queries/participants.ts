@@ -4,14 +4,15 @@
 
 import { createContext, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { PrLocated, PrRefPayload } from "@purr/api-types";
+import type { PrLocated } from "@purr/api-types";
 import { buildParticipantKinds, type ParticipantKind } from "../lib/mentionLinks.ts";
 import { DISABLED_REVIEW_QUERY_OPTIONS, reviewQuery } from "./review.ts";
 import { DISABLED_SESSION_QUERY_OPTIONS, sessionQuery } from "./session.ts";
 import { useReviewProjection } from "./reviewMutations.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 /** A ref no review is ever cached under, while no PR is open. */
-const NO_PR: PrRefPayload = {
+const NO_PR: PrTab = {
   locator: "none",
   repoPath: "",
   repoName: "",

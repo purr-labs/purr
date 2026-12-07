@@ -4,12 +4,13 @@ import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/a
 import { fileFilter } from "./lib/files.ts";
 import { addPending, resetPendingReview } from "./lib/pendingReview.ts";
 import { ackRequest, currentNav, resetNav } from "./navTransaction.ts";
-import { diffQueryOptions, marksQueryOptions, sessionKey } from "./queries.ts";
+import { diffQueryOptions, marksQueryOptions, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { goBack, goForward, jump, navigateUnreviewed } from "./reviewNavigation.ts";
 import {
   ensureRangeView,
   goToFileLine,
+  jumpToDraft,
   jumpToBlameCommit,
   jumpToDefinition,
   jumpToPendingComment,
@@ -25,8 +26,16 @@ import {
 } from "./actions.ts";
 import { activePanelId, paneKey, pinCurrentPlace, registerPane } from "./navRegistry.ts";
 import type { Place } from "./lib/visitList.ts";
-import { closePanelById, useUi } from "./store.ts";
-import { makeFile, makeRangeView, makeSession, resetUi, testRef } from "./test/fixtures.tsx";
+import { adoptPrDetails, closePanelById, useUi } from "./store.ts";
+import {
+  makeFile,
+  makeRangeView,
+  makeReview,
+  makeSession,
+  makeThread,
+  resetUi,
+  testRef,
+} from "./test/fixtures.tsx";
 
 const pr: PrRefPayload = testRef(7);
 
@@ -773,6 +782,45 @@ describe("Back / Forward", () => {
     await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
   });
 
+  it("lands and records a jump from a restored reply draft when its opening tab takes its details", async () => {
+    const opening = { locator: pr.locator };
+    resetUi({
+      pr: opening,
+      tabs: [opening],
+      scope: "head",
+      path: "a.ts",
+      booted: true,
+      view: "unified",
+      drawerOpen: true,
+    });
+    queryClient.setQueryData(
+      sessionKey(pr),
+      makeSession({ headFiles: [fileView("a.ts", 1), fileView("b.ts", 1)] }),
+    );
+    queryClient.setQueryData(
+      reviewKey(pr),
+      makeReview({ threads: [makeThread({ id: "T1", path: "b.ts", line: 1 })] }),
+    );
+    cacheDiff("a.ts", [1]);
+    cacheDiff("b.ts", [1]);
+    setMarks({});
+    autoAck = false;
+
+    jumpToDraft({ kind: "reply", key: "reply|T1", threadId: "T1", text: "Restored reply" });
+    expect(currentNav()).not.toBeNull();
+    // The session answers: the opening tab takes its details, under the same locator.
+    adoptPrDetails(pr);
+    expect(useUi.getState().pr).toBe(pr);
+    expect(currentNav()).not.toBeNull();
+
+    await vi.waitFor(() => expect(useUi.getState().revealRequest).not.toBeNull());
+    ackRequest(useUi.getState().revealRequest!.id, true);
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
+    expect(useUi.getState()).toMatchObject({ path: "b.ts", replyTo: "T1" });
+    await goBack();
+    expect(useUi.getState().path).toBe("a.ts");
+  });
+
   it("cancels an earlier flashLine timer when a second jump flashes the same line key", () => {
     vi.useFakeTimers();
     try {
@@ -801,7 +849,7 @@ describe("Back / Forward", () => {
   it("a thread jump from a commit tab lands in the PR review, which places threads", () => {
     seed([fileView("a.ts", 1)], "a.ts");
     const ref = useUi.getState().pr;
-    openCommitSession(ref!.repoPath, "c1oid", "a.ts");
+    openCommitSession(pr.repoPath, "c1oid", "a.ts");
     expect(useUi.getState().activeCommit?.oid).toBe("c1oid");
     void jump(() => ({
       kind: "diff",
@@ -818,7 +866,7 @@ describe("Back / Forward", () => {
   it("a FILE thread's jump from a commit tab opens its file in the PR review", () => {
     seed([fileView("a.ts", 1)], "a.ts");
     const ref = useUi.getState().pr;
-    openCommitSession(ref!.repoPath, "c1oid", "a.ts");
+    openCommitSession(pr.repoPath, "c1oid", "a.ts");
     void jump(() => ({ kind: "diff", path: "a.ts", target: { kind: "file-start" }, thread: "F1" }));
     const state = useUi.getState();
     expect(state.activeCommit).toBeNull();

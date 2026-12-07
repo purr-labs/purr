@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import type { PrActivityPayload } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
 
@@ -15,6 +15,7 @@ import { reviewQuery, sessionQuery } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ReviewPillPartsView, StatusLineView } from "./statusIcons.tsx";
 
+import type { PrTab } from "../lib/prRef.ts";
 const cardClass = css({
   display: "flex",
   flexDirection: "column",
@@ -142,7 +143,7 @@ const chipKindOf = (kind: string): "open" | "merged" | "closed" | "draft" => {
 };
 
 export interface TabCardProps {
-  tab: PrRefPayload;
+  tab: PrTab;
   activity?: PrActivityPayload;
   mark?: LastSeenMark;
   /** The strip's login (`useStripViewerLogin`): the review pill's "you". */

@@ -4,23 +4,20 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
-  PrRefPayload,
   SessionPayload,
 } from "@purr/api-types";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { effectiveReviewDecision } from "./browseCourt.ts";
 
 import { isFailingCheck, isRunningCheck } from "./checks.ts";
-import { refOf } from "./prRef.ts";
+import { prLabel, refOf, type PrTab } from "./prRef.ts";
 import { sessionRowState } from "./sessionRow.ts";
 import { usePrRevisions } from "../queries/acting.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { checksQuery } from "../queries/checks.ts";
 import { projectChecks, useChecksMutationUpdates } from "../queries/checksMutations.ts";
 
-export const useGroupStatusChecks = (
-  tabs: readonly PrRefPayload[],
-): Record<string, PrChecksPayload> => {
+export const useGroupStatusChecks = (tabs: readonly PrTab[]): Record<string, PrChecksPayload> => {
   const client = useQueryClient();
   const combine = useCallback(
     (results: readonly { data?: PrChecksPayload }[]) => {
@@ -58,9 +55,7 @@ export const useGroupStatusChecks = (
   }, [client, data, tabs, updates]);
 };
 
-export const useGroupStatusSessions = (
-  tabs: readonly PrRefPayload[],
-): Record<string, SessionPayload> => {
+export const useGroupStatusSessions = (tabs: readonly PrTab[]): Record<string, SessionPayload> => {
   const client = useQueryClient();
   const combine = useCallback(
     (results: readonly { data?: SessionPayload }[]) => {
@@ -89,7 +84,7 @@ export const useGroupStatusSessions = (
 };
 
 export interface GroupStatusItem {
-  tab: PrRefPayload;
+  tab: PrTab;
   repo: string;
   branch?: string;
   title?: string;
@@ -112,7 +107,7 @@ export interface GroupStatusCounts {
 }
 
 export const computeGroupStatusCounts = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   identities: Readonly<Record<string, PrIdentity>>,
   checks?: Readonly<Record<string, PrChecksPayload>> | null,
   sessions?: Readonly<Record<string, SessionPayload>> | null,
@@ -134,7 +129,7 @@ export const computeGroupStatusCounts = (
     const identity = identities[key];
     const act = activity?.[key];
     const branch = identity?.headRefName;
-    const repo = `${tab.repoPath}#${tab.number}`;
+    const repo = prLabel(tab);
 
     let isMerged = identity?.state === "MERGED" || act?.prState === "MERGED";
     let isClosed = identity?.state === "CLOSED" || act?.prState === "CLOSED";

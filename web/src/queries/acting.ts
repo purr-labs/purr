@@ -724,9 +724,22 @@ export const usePrRevision = (ref: PrLocated | null): string | null | undefined 
 };
 
 /**
+ * Why a PR has no acting answer for its views to wait on, else null: purr's own server could
+ * not be reached for it (a transient failure past the quick retries), or it refused the PR
+ * outright (a malformed locator, or another host's), which no wait will change.
+ */
+const waitingFailure = (data: unknown, reason: Error | null): Error | null =>
+  data === undefined &&
+  reason !== null &&
+  (isTransientError(reason) ||
+    (reason instanceof ApiError &&
+      (reason.code === "invalid-locator" || reason.code === "unserved-host")))
+    ? reason
+    : null;
+
+/**
  * Reactive: the PR's revision, as `usePrRevision` reads it, and why the PR
- * has no acting answer when purr's own server could not be reached for it
- * (a transient failure past the quick retries), else null. One observer for
+ * has no acting answer (`waitingFailure`), else null. One observer for
  * both: the session waits on that answer without asking for anything else,
  * so the failure is what it shows meanwhile — the failure the PR's own read
  * would have met. Cleared once the answer lands.
@@ -743,7 +756,7 @@ export const usePrRevisionState = (
   const reason = error ?? failureReason;
   return {
     revision: scoped ? data : global,
-    unreachable: data === undefined && reason !== null && isTransientError(reason) ? reason : null,
+    unreachable: waitingFailure(data, reason),
   };
 };
 
@@ -789,8 +802,7 @@ export const useActivePrValues = (
   const { data, error, failureReason } = useQuery(options);
   const revisionValue = scoped ? data?.revision : global;
   const reason = error ?? failureReason;
-  const unreachable =
-    revisionValue === undefined && reason !== null && isTransientError(reason) ? reason : null;
+  const unreachable = waitingFailure(revisionValue, reason);
   const revision = useMemo(
     () => ({
       ref,

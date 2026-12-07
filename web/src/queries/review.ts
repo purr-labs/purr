@@ -6,7 +6,7 @@ import {
   type NotifyOnChangeProps,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrLocated, PrRefPayload, ReviewPayload } from "@purr/api-types";
+import type { PrLocated, ReviewPayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { reviewDisabledKey, reviewKey } from "./keys.ts";
@@ -14,8 +14,9 @@ import { useRoutedPr } from "./session.ts";
 import { useActivePrRevision } from "./acting.ts";
 import { useReviewProjection } from "./reviewMutations.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 export const ReviewContext = createContext<ReviewPayload | undefined>(undefined);
-const emptyRef: PrRefPayload = {
+const emptyRef: PrTab = {
   locator: "none",
   repoPath: "",
   repoName: "",

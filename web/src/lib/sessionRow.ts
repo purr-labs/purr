@@ -4,7 +4,6 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
-  PrRefPayload,
 } from "@purr/api-types";
 
 import { moveTabs } from "../store.ts";
@@ -18,11 +17,7 @@ import {
 } from "./activity.ts";
 import { summarizeDiffSize, type DiffSizeStats } from "./diffSize.ts";
 import { isTrackedActivity } from "./tabCard.ts";
-
-/** A tab row's ref text, `repo#n`: the repo's own name as the server sends it. */
-export const sessionLabel = ({ repoName, number }: PrRefPayload): string => `${repoName}#${number}`;
-
-export const sessionTitle = ({ repoPath, number }: PrRefPayload): string => `${repoPath}#${number}`;
+import { prLabel, type PrTab } from "./prRef.ts";
 
 const STATE_ARIA_SUFFIX: Partial<Record<SessionRowState, string>> = {
   ready: "ready to merge",
@@ -32,7 +27,7 @@ const STATE_ARIA_SUFFIX: Partial<Record<SessionRowState, string>> = {
 };
 
 export const sessionAriaLabel = (
-  ref: PrRefPayload,
+  ref: PrTab,
   title: string | undefined,
   activity: Pick<TabActivity, "showDot" | "unseenCount">,
   state?: SessionRowState | null,
@@ -40,7 +35,7 @@ export const sessionAriaLabel = (
   actingLogin?: string | null,
   size?: DiffSizeStats,
 ): string => {
-  const named = title ? `${sessionTitle(ref)} — ${title}` : sessionTitle(ref);
+  const named = title ? `${prLabel(ref)} — ${title}` : prLabel(ref);
   const stateLabel = state ? STATE_ARIA_SUFFIX[state] : undefined;
   const withState = stateLabel ? `${named} · ${stateLabel}` : named;
   const withLogin = actingLogin ? `${withState} · as @${actingLogin}` : withState;
@@ -54,7 +49,7 @@ export const sessionAriaLabel = (
 
 /** How many tabs show a dot. Takes no "you": whether a dot is lit does not depend on who you are, only its colour does. */
 export const unseenSessionCount = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   activity: Record<string, PrActivityPayload> | undefined | null,
   lastSeen: Record<string, LastSeenMark | undefined> | undefined | null,
 ): number => {
@@ -214,9 +209,9 @@ export const commitSessionDisplayMove = ({
 }: {
   keys: readonly string[];
   at: number;
-  moved?: PrRefPayload;
-  displayTabs: readonly PrRefPayload[];
-  tabs: readonly PrRefPayload[];
+  moved?: PrTab;
+  displayTabs: readonly PrTab[];
+  tabs: readonly PrTab[];
 }): number | null => {
   const keySet = new Set(keys);
   const blockAt = displayTabs.findIndex((tab) => keySet.has(tab.locator));

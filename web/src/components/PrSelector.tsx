@@ -50,7 +50,7 @@ import { Box, Chip, Kbd, Menu } from "@/ui";
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import { useResolvedPr } from "../queries/resolve.ts";
 import { filterPaletteCommands, type PaletteCommand } from "../lib/commandPalette.ts";
-import { refOf } from "../lib/prRef.ts";
+import { hasDetails, refOf } from "../lib/prRef.ts";
 import {
   initialScope,
   inScope,
@@ -88,6 +88,7 @@ import {
   buildShortcutGateSnapshot,
   closeActiveModal,
   createTabGroup,
+  selectDescribedPr,
   setSelectorCommandMode,
   toast,
   useUi,
@@ -638,8 +639,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const recents = useRecentPrs();
   const auth = useAuth();
   const session = useSession();
-  const tabs = useUi((state) => state.tabs);
-  const currentPr = useUi((state) => state.pr);
+  // A tab still opening by its locator alone has no repo or number to find or scope by.
+  const openTabs = useUi((state) => state.tabs);
+  const tabs = useMemo(() => openTabs.filter(hasDetails), [openTabs]);
+  const currentPr = useUi(selectDescribedPr);
   // The boot payload carries gh's resolved base repo (staleTime Infinity —
   // one cheap fetch, shared with the route's own boot query), which is both
   // the default scope and what a typed bare `#42` falls back to.

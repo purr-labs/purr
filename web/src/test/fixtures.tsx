@@ -73,6 +73,7 @@ import {
 import { rangeViewQuery, registerRequestedRangeScope } from "../queries/range.ts";
 import { authKey } from "../queries/keys.ts";
 import { useUi, type UiState } from "../store.ts";
+import type { PrTab } from "../lib/prRef.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => {
   const additions = overrides.additions ?? 0;
@@ -275,6 +276,7 @@ export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => (
 export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => {
   const commits = overrides.commits ?? [makeCommit()];
   return {
+    ref: fixtureRef,
     repo: "octo/purr",
     base: "base-sha",
     head: "head-sha",
@@ -392,7 +394,7 @@ export const linearCommits = <
  */
 export const seedRangeView = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrTab,
   scope: string,
   view: RangeViewPayload,
   snapshotId?: string,
@@ -413,7 +415,7 @@ export const seedRangeView = (
  */
 export const seedSession = (
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrTab,
   session: SessionPayload & { ranges?: Record<string, RangeViewPayload> },
 ): void => {
   if (!("ranges" in session)) {

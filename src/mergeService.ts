@@ -797,6 +797,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         deleteBranch: input.deleteBranch,
       },
       ...startedByOf(gh),
+      ...(session.pr.url ? { prUrl: session.pr.url } : {}),
     });
     await deps.mergeOps.publishChanged(opsKey);
 

@@ -46,7 +46,6 @@ import type {
   PrIdentity,
   PrInvolvement,
   PrLocated,
-  PrRefPayload,
   RabbitHolePlacement,
   SearchMode,
   UiStatePayload,
@@ -88,6 +87,7 @@ import {
   type LightFamilyId,
 } from "./themeFamilies.ts";
 
+import type { PrTab } from "./prRef.ts";
 /* ------------------------------------------------------------- the schema */
 
 export type ProgressMode = "files" | "size" | "size-excl-generated";
@@ -221,7 +221,7 @@ export interface GlobalUiState {
  */
 export interface SessionUiState {
   /** Every open PR tab, in strip order — restored at boot. */
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
   /** The locator of the tab that was active, or null (the landing). */
   activeTab: string | null;
   /**
@@ -397,22 +397,27 @@ const asInspector = (value: unknown): InspectorState | undefined => {
 };
 
 /**
- * A saved tab: the PR's locator (never parsed), its repo path, name, owner and number (display
- * and the finder's scope only).
+ * A saved tab: the PR's locator (never parsed), with its repo path, name, owner and number
+ * (display and the finder's scope only) when the server had said them. A tab a link opened and
+ * closed before its session answered is saved by its locator alone, and loads like any other.
  */
-const asPrRef = (value: unknown): PrRefPayload | undefined => {
+const asPrRef = (value: unknown): PrTab | undefined => {
   if (!isRecord(value)) return undefined;
   const { locator, repoPath, repoName, repoOwner, number } = value;
-  if (typeof locator !== "string" || locator === "" || typeof repoPath !== "string")
-    return undefined;
-  if (typeof repoName !== "string" || typeof repoOwner !== "string") return undefined;
-  if (typeof number !== "number" || !Number.isInteger(number) || number <= 0) return undefined;
-  return { locator, repoPath, repoName, repoOwner, number };
+  if (typeof locator !== "string" || locator === "") return undefined;
+  const described =
+    typeof repoPath === "string" &&
+    typeof repoName === "string" &&
+    typeof repoOwner === "string" &&
+    typeof number === "number" &&
+    Number.isInteger(number) &&
+    number > 0;
+  return described ? { locator, repoPath, repoName, repoOwner, number } : { locator };
 };
 
-const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {
+const asTabs = (value: unknown): readonly PrTab[] | undefined => {
   if (!Array.isArray(value)) return undefined;
-  const refs = value.map(asPrRef).filter((ref): ref is PrRefPayload => ref !== undefined);
+  const refs = value.map(asPrRef).filter((ref): ref is PrTab => ref !== undefined);
   // Deduplicated by key: two tabs for one PR would render two strip entries
   // fighting over the same stash slot.
   const seen = new Set<string>();
@@ -440,7 +445,7 @@ const asTabs = (value: unknown): readonly PrRefPayload[] | undefined => {
  */
 const asTabIdentities = (
   value: unknown,
-  tabs: readonly PrRefPayload[] | undefined,
+  tabs: readonly PrTab[] | undefined,
 ): Readonly<Record<string, PrIdentity>> | undefined => {
   if (!isRecord(value)) return undefined;
   const open = new Set((tabs ?? []).map((ref) => ref.locator));
@@ -460,7 +465,7 @@ const asTabIdentities = (
  */
 const asTabActing = (
   value: unknown,
-  tabs: readonly PrRefPayload[] | undefined,
+  tabs: readonly PrTab[] | undefined,
 ): Readonly<Record<string, string>> | undefined => {
   if (!isRecord(value)) return undefined;
   const open = new Set((tabs ?? []).map((ref) => ref.locator));
@@ -475,7 +480,7 @@ const asTabActing = (
 
 export const asTabGroups = (
   value: unknown,
-  tabs: readonly PrRefPayload[] | undefined,
+  tabs: readonly PrTab[] | undefined,
 ): readonly TabGroupRecord[] | undefined => {
   if (!Array.isArray(value)) return undefined;
   const validKeys = new Set((tabs ?? []).map((ref) => ref.locator));

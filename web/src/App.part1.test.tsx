@@ -1044,12 +1044,13 @@ const asPatch = (body: string): Record<string, unknown> => {
  * session was gone for good. Being offline is not a verdict on a PR.
  */
 /** The server's `clone_busy` 503 — a 5xx that is neither a failure nor an offline. */
-const cloneBusyResponse = (): Response =>
+const cloneBusyResponse = (repo?: string): Response =>
   new Response(
     JSON.stringify({
       error:
         "This repo's history download is finishing and is using the clone right now — it will be available as soon as that finishes, or stop the download in Settings → Storage.",
       code: "clone_busy",
+      ...(repo === undefined ? {} : { repo }),
     }),
     { status: 503, headers: { "content-type": "application/json" } },
   );
@@ -1141,6 +1142,42 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
         // The clone route is polled once a second while the finisher runs, so
         // this needs more than one interval's worth of patience.
         await waitFor(() => expect(prTitle()).toBeDefined(), { timeout: 5_000 });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("retries itself for a tab a link opened by its locator alone, watching the repo the refusal names", async () => {
+      let finishing = true;
+      const clonePolls: string[] = [];
+      const fetchSpy = vi.fn((path: string) => {
+        if (path.includes("/api/storage/clone")) {
+          clonePolls.push(path);
+          return Promise.resolve(new Response(JSON.stringify(clonePayloadFor(finishing))));
+        }
+        if (path.includes("/session")) {
+          return Promise.resolve(
+            finishing
+              ? cloneBusyResponse("octo/purr")
+              : new Response(JSON.stringify(makeSession())),
+          );
+        }
+        return Promise.resolve(new Response("{}"));
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+      try {
+        const linked = { locator: fixtureRef.locator };
+        resetUi({ pr: linked, tabs: [linked], booted: false });
+        renderAppNoSessions();
+        await waitFor(() =>
+          expect(screen.getByText(/history download is finishing/)).toBeDefined(),
+        );
+        expect(useUi.getState().tabs).toEqual([linked]);
+        await waitFor(() => expect(clonePolls.length).toBeGreaterThan(0));
+        expect(clonePolls.every((path) => path.includes("/octo/purr"))).toBe(true);
+        finishing = false;
+        await waitFor(() => expect(prTitle()).toBeDefined(), { timeout: 5_000 });
+        expect(useUi.getState().pr).toEqual(fixtureRef);
       } finally {
         vi.unstubAllGlobals();
       }

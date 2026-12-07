@@ -7,7 +7,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrChecksPayload, PrLocated, PrRefPayload } from "@purr/api-types";
+import type { PrChecksPayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import { checksDisabledKey, checksKey } from "./keys.ts";
@@ -17,7 +17,8 @@ import { previousGithubData } from "./account.ts";
 import { useActivePrRevision } from "./acting.ts";
 import { useChecksProjection } from "./checksMutations.ts";
 
-const emptyRef: PrRefPayload = {
+import type { PrTab } from "../lib/prRef.ts";
+const emptyRef: PrTab = {
   locator: "none",
   repoPath: "",
   repoName: "",

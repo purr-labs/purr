@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { AuthPayload, PrRefPayload, SessionPayload } from "@purr/api-types";
+import type { AuthPayload, SessionPayload } from "@purr/api-types";
 import { LucideProvider } from "lucide-react";
 import { css } from "styled-system/css";
 import { Button, Text } from "@/ui";
@@ -91,7 +91,7 @@ const LazyRabbitHolePeek = lazy(() =>
   import("./components/RabbitHole.tsx").then((m) => ({ default: m.RabbitHolePeek })),
 );
 import { Toast } from "./components/Toast.tsx";
-import { buildHash, parseHash, type HashLocation } from "./lib/hash.ts";
+import { buildHash, isLegacyPrParam, parseHash, type HashLocation } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
@@ -144,6 +144,7 @@ import {
   setActivePanelPath,
   setInspectorTab,
   setView,
+  adoptPrDetails,
   showLanding,
   toast,
   toggleBlameGutter,
@@ -158,6 +159,7 @@ import {
 } from "./store.ts";
 import { hashPrText, resolvePr } from "./queries/resolve.ts";
 
+import { hasDetails, prLabel, prMention, type PrTab } from "./lib/prRef.ts";
 /**
  * A hash change within the open PR (a link to another of its files, back or
  * forward): its scope and view, then its file or folder when the PR shows it,
@@ -195,8 +197,9 @@ const followWithinPr = (next: ReturnType<typeof parseHash>): void => {
  * there is nothing to record for the newly-opened tab's previous scope, which it
  * never had.
  */
-const openLinkedPr = (ref: PrRefPayload, link: HashLocation): void => {
+const openLinkedPr = (ref: PrTab, link: HashLocation): void => {
   openPr(ref);
+  if (link.view) setView(link.view);
   // A LEGACY `commit=overview` link names the head scope and the Conversation pane: it
   // outranks the tab's saved scope like any other `commit=`.
   const scope = link.commit ?? (link.conversation ? "head" : null);
@@ -207,60 +210,109 @@ const openLinkedPr = (ref: PrRefPayload, link: HashLocation): void => {
 /**
  * Routes to the PR the location hash asks for: the one owner of that question, at boot and on
  * every navigation. Within the open PR it follows the hash's file, folder, scope and view
- * (`followWithinPr`); a PR a tab is opens at once; any other PR is read by the server, and
- * `pendingLink` names the hash being read. Only the answer for the hash still pending, and
- * still the URL's, opens its PR: a later navigation (back to the landing, another link)
- * replaces the pending hash or clears it, and the stale answer is dropped.
+ * (`followWithinPr`); any other PR opens at once, by its tab or else by the link's locator alone
+ * (the tab loads like any whose session builds, and takes the PR's details from it).
+ *
+ * A legacy `owner/repo/number` link is the one thing only the server can name. At boot it is
+ * read behind the splash, as the boot answer is: the route is unsettled until it answers, and
+ * the reader has nothing to act on meanwhile. Later it is read with the screen left as it is,
+ * and its answer applies only while the location still holds the link as asked: a navigation
+ * meanwhile rewrites the location (`useHashSync`), or fires a newer route, and drops it. One that
+ * leaves the location alone (Settings, a commit opened on its own) does not; that window is a
+ * localhost read of milliseconds, right after the reader changed the URL themselves.
+ *
+ * The answer replaces the link's history entry with the PR's locator, in place, so Back leaves
+ * the PR, and routes it as any locator link, its file and view included. A failed read says why
+ * and changes nothing else; at boot the landing replaces the link's entry.
+ *
+ * The returned controller owns a legacy read: aborting it (a newer route, or the route's owner
+ * unmounting) drops the answer, leaving `pendingLink` for the next owner to route. The reading
+ * itself runs on, filling the shared query cache.
  */
-const routeToHash = (): void => {
+const routeToHash = (): AbortController | null => {
   const asked = location.hash;
   const next = parseHash(asked);
-  const { pr, tabs } = useUi.getState();
-  const open = next.pr === null ? undefined : tabs.find((tab) => tab.locator === next.pr);
-  if (next.pr === null || next.pr === (pr?.locator ?? null) || open) {
-    useUi.setState({ pendingLink: null });
-    if (next.pr === (pr?.locator ?? null)) followWithinPr(next);
-    else if (open) openLinkedPr(open, next);
-    else showLanding();
-    return;
+  // A boot link still being read is the route until a newer one replaces it.
+  const bootPending = useUi.getState().pendingLink !== null;
+  if (next.pr === null || !isLegacyPrParam(next.pr)) {
+    if (bootPending) useUi.setState({ pendingLink: null });
+    routeToPr(next.pr === null ? null : { locator: next.pr }, next);
+    return null;
   }
-  useUi.setState({ pendingLink: asked });
-  const current = (): boolean => location.hash === asked && useUi.getState().pendingLink === asked;
+  if (bootPending) useUi.setState({ pendingLink: asked });
+  const reading = new AbortController();
+  const { signal } = reading;
+  const settle = (): void => {
+    reading.abort();
+    if (useUi.getState().pendingLink === asked) useUi.setState({ pendingLink: null });
+  };
+  // A boot link that opens nothing leaves no entry to come Back to: the landing takes its place.
+  const refuse = (reason: string): void => {
+    if (bootPending) history.replaceState(null, "", " ");
+    settle();
+    toast(`Could not open the link: ${reason}`);
+  };
   const text = hashPrText(next.pr);
   // A discarded answer (the account settled while it was asked) is read again, as a query
   // observer would; a few times at most, as the revision settles once.
   const ask = (attempts: number): void => {
     void resolvePr(text).then(
       (result) => {
-        if (!current()) return;
-        useUi.setState({ pendingLink: null });
-        if (result.ref) openLinkedPr(result.ref, next);
-        else toast(`Could not open the link: ${result.reason}`);
+        if (signal.aborted || location.hash !== asked) return;
+        if (!result.ref) {
+          refuse(result.reason);
+          return;
+        }
+        settle();
+        const canonical = new URLSearchParams(asked.slice(1));
+        canonical.set("pr", result.ref.locator);
+        history.replaceState(null, "", `#${canonical.toString()}`);
+        routeToPr(result.ref, next);
       },
       (error: unknown) => {
-        if (!current()) return;
+        if (signal.aborted || location.hash !== asked) return;
         if (error instanceof DiscardedResponseError && attempts > 1) {
           ask(attempts - 1);
           return;
         }
-        useUi.setState({ pendingLink: null });
-        toast(`Could not open the link: ${error instanceof Error ? error.message : String(error)}`);
+        refuse(error instanceof Error ? error.message : String(error));
       },
     );
   };
   ask(3);
+  return reading;
+};
+
+/**
+ * Shows the PR a link names (`ref`, null for the landing): within the open PR, the link's place
+ * in it; any other PR, its tab (by the details already known, if any).
+ */
+const routeToPr = (ref: PrTab | null, link: HashLocation): void => {
+  if (ref !== null && hasDetails(ref)) adoptPrDetails(ref);
+  const { pr, tabs } = useUi.getState();
+  if ((ref?.locator ?? null) === (pr?.locator ?? null)) followWithinPr(link);
+  else if (ref === null) showLanding();
+  else openLinkedPr(tabs.find((tab) => tab.locator === ref.locator) ?? ref, link);
 };
 
 /**
  * Routes on user navigation: browser back/forward and manual `#pr=` edits fire `hashchange`
- * (pushState/replaceState never do). A boot link no restored tab is routes the same way, once,
- * on mount.
+ * (pushState/replaceState never do). A boot link the server must read routes the same way, once,
+ * on mount. Each route replaces the reading before it, and unmounting ends the one in flight.
  */
 const useHashRoute = (): void => {
   useEffect(() => {
-    if (useUi.getState().pendingLink !== null) routeToHash();
-    window.addEventListener("hashchange", routeToHash);
-    return () => window.removeEventListener("hashchange", routeToHash);
+    let reading: AbortController | null = null;
+    const route = (): void => {
+      reading?.abort();
+      reading = routeToHash();
+    };
+    if (useUi.getState().pendingLink !== null) route();
+    window.addEventListener("hashchange", route);
+    return () => {
+      window.removeEventListener("hashchange", route);
+      reading?.abort();
+    };
   }, []);
 };
 
@@ -279,7 +331,12 @@ const useCloneBusyRetry = (): void => {
   const pr = useUi((state) => state.pr);
   const session = useSession();
   const busy = session.data === undefined && isCloneBusyError(session.error);
-  const clone = useClone(pr ? pr.repoPath : null, busy);
+  // A tab known by its locator alone learns its repo from the refusal itself.
+  const busyRepo =
+    session.error instanceof ApiError && typeof session.error.payload.repo === "string"
+      ? session.error.payload.repo
+      : null;
+  const clone = useClone(pr?.repoPath ?? busyRepo, busy);
   const done =
     clone.data !== undefined && !(clone.data.state === "deepening" && clone.data.finishing);
   const retried = useRef(new Set<string>());
@@ -369,7 +426,7 @@ export const useSessionErrorEscape = (): void => {
     if (closedInPass.current) return;
     escaped.current.add(key);
     closedInPass.current = true;
-    toast(`Could not open ${pr.repoPath}#${pr.number}: ${message}`);
+    toast(`Could not open ${prMention(pr)}: ${message}`);
     history.replaceState(null, "", " ");
     closeTab(pr);
   }, [failed, transient, pr, message]);
@@ -388,10 +445,10 @@ export const useSessionErrorEscape = (): void => {
  * beside it. An explicit `#pr=` in the URL is different: that IS the user's
  * destination, and it settles the route outright without a boot query.
  */
-const usePrRoute = (): { settled: boolean; linkPending: boolean } => {
+const usePrRoute = (): boolean => {
   const pr = useUi((state) => state.pr);
-  // A link being read (`routeToHash`) is the route's one owner while it is: nothing here
-  // applies the boot answer, a restored tab or the landing until it is answered.
+  // A boot link the server is reading (`routeToHash`) is the route's one owner while it is:
+  // nothing here applies the boot answer, a restored tab or the landing until it is answered.
   const linkPending = useUi((state) => state.pendingLink !== null);
   // A boot link is an explicit destination, like any `#pr=`: the boot query is never asked.
   const applied = useRef(unresolvedLinkedPr !== null);
@@ -465,7 +522,7 @@ const usePrRoute = (): { settled: boolean; linkPending: boolean } => {
   //
   // Deliberately NOT `|| pr !== null`: that reported a restored tab as settled
   // immediately, which is exactly the premature-session bug above.
-  return { settled, linkPending };
+  return settled;
 };
 
 /**
@@ -720,6 +777,8 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
     const target = event.target instanceof HTMLElement ? event.target : null;
     const typing = isTypingTarget(target);
     const ui = useUi.getState();
+    // Behind the splash (a boot link still being read) the reader has nothing to act on.
+    if (ui.pr === null && !ui.routeSettled) return;
     const gate = buildShortcutGateSnapshot(ui, { prReady: ready, signedOut });
 
     if (
@@ -1328,7 +1387,7 @@ const colResizeHandleClass = css({
   },
 });
 
-export const SessionLoadingView = ({ pr }: { pr: PrRefPayload }): ReactNode => {
+export const SessionLoadingView = ({ pr }: { pr: PrTab }): ReactNode => {
   const [pastDelay, setPastDelay] = useState(false);
   useEffect(() => {
     setPastDelay(false);
@@ -1348,7 +1407,7 @@ export const SessionLoadingView = ({ pr }: { pr: PrRefPayload }): ReactNode => {
   const shallowFirst = policy !== undefined && policy !== "eager";
   return (
     <main data-pr-loading="" className={prLoadingClass} aria-busy="true">
-      <KrakenLoadingLine text={`Opening ${pr.repoPath}#${pr.number}…`} startAt="bubbles" />
+      <KrakenLoadingLine text={`Opening ${prMention(pr)}…`} startAt="bubbles" />
       <p data-pr-loading-hint="" className={prLoadingHintClass}>
         {shallowFirst
           ? "Fetching this PR's commits — the repo's full history downloads afterwards."
@@ -1414,8 +1473,15 @@ const AppView = (): ReactNode => {
   const inspectorOpen = useUi((state) => state.inspector.open);
   const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
-  const { settled, linkPending } = usePrRoute();
+  const settled = usePrRoute();
   const session = useSession();
+  // Every answer a session read adopts names its PR (`sessionQuery`'s `onAdopt`), for any tab.
+  // An answer already cached when the tab opened was adopted before the tab existed: the tab
+  // takes its details from it here.
+  const sessionRef = session.data?.ref;
+  useEffect(() => {
+    if (sessionRef) adoptPrDetails(sessionRef);
+  }, [sessionRef]);
   const authQuery = useAuth();
   // The default account's sign-out replaces the view only when no other identity serves it.
   const signInScreen = useSignInScreen(authQuery.data, session.error);
@@ -1468,8 +1534,7 @@ const AppView = (): ReactNode => {
   useLegacyConversationLink();
   useFileBoot();
   useDroppedScopeExit();
-  // A link being read keeps the URL as it was asked until its PR opens.
-  useHashSync(settled && !linkPending);
+  useHashSync(settled);
   useKeyboard(pr !== null && session.data !== undefined, signInScreen);
   useConversationFocus(inspectorRef);
   usePurrEvents();
@@ -1484,7 +1549,7 @@ const AppView = (): ReactNode => {
   }, []);
   // Navigation focus management: move focus to Browse heading on entry to Browse,
   // or to the selected PR tab when navigating into a review.
-  const prevPrRef = useRef<PrRefPayload | null>(pr);
+  const prevPrRef = useRef<PrTab | null>(pr);
   useEffect(() => {
     if (prevPrRef.current !== pr) {
       if (pr === null && prevPrRef.current !== null) {
@@ -1531,11 +1596,9 @@ const AppView = (): ReactNode => {
       className={prLoadingClass}
       role="alert"
       id={panelId}
-      aria-label={pr ? `${pr.repoPath}#${pr.number}` : undefined}
+      aria-label={pr ? prLabel(pr) : undefined}
     >
-      <p>
-        Could not open {pr.repoPath}#{pr.number}
-      </p>
+      <p>Could not open {prMention(pr)}</p>
       <p data-pr-loading-hint="" className={prLoadingHintClass}>
         {session.error instanceof ApiError && session.error.code === "local-copy-gone" ? (
           "purr's local copy of this PR is gone"
@@ -1600,7 +1663,7 @@ const AppView = (): ReactNode => {
       )}
       <MergeOperationsWithoutSession />
     </main>
-  ) : session.data === undefined ? (
+  ) : session.data === undefined || !hasDetails(pr) ? (
     // A tab whose session is still building (a cold auto-clone can take tens of
     // seconds) shows a lightweight loading view instead of empty PR chrome —
     // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
@@ -1609,7 +1672,7 @@ const AppView = (): ReactNode => {
       data-pr-loading=""
       className={prLoadingClass}
       id={panelId}
-      aria-label={pr ? `${pr.repoPath}#${pr.number}` : undefined}
+      aria-label={pr ? prLabel(pr) : undefined}
     >
       <SessionLoadingView pr={pr} />
       {/* A session that never finishes building must not hide a persisted
@@ -1621,7 +1684,7 @@ const AppView = (): ReactNode => {
       data-layout=""
       className={layoutClass}
       id={panelId}
-      aria-label={pr ? `${pr.repoPath}#${pr.number}` : undefined}
+      aria-label={pr ? prLabel(pr) : undefined}
     >
       {sidebarOpen && (
         <>

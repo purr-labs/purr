@@ -8,13 +8,7 @@ import {
   type NotifyOnChangeProps,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type {
-  PrLocated,
-  PrRefPayload,
-  RangeViewPayload,
-  SessionPayload,
-  WhitespaceMode,
-} from "@purr/api-types";
+import type { PrLocated, RangeViewPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
 import type { PendingReview } from "../lib/pendingReview.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { isFetchedScope, type SessionWithRanges } from "../lib/scope.ts";
@@ -36,7 +30,7 @@ import {
   shareReviewAnswer,
   usePrefetchedRangeScope,
 } from "../lib/reviewDemand.ts";
-import { useUi } from "../store.ts";
+import { adoptPrDetails, useUi } from "../store.ts";
 import { defineQuery, isTerminalError, type QueryDef, type QueryMeta } from "./define.ts";
 import { prKey, rangePrefix, sessionDisabledKey, sessionKey } from "./keys.ts";
 import { rangeViewQuery, getRequestedRangeScopes } from "./range.ts";
@@ -45,7 +39,8 @@ import { previousGithubData } from "./account.ts";
 import { useActivePrRevision, useActivePrRevisionState } from "./acting.ts";
 import { useSessionProjection } from "./sessionMutations.ts";
 
-const emptyProjectionRef: PrRefPayload = {
+import type { PrTab } from "../lib/prRef.ts";
+const emptyProjectionRef: PrTab = {
   locator: "none",
   repoPath: "",
   repoName: "",
@@ -83,6 +78,9 @@ export const sessionQuery = (
       modeGen: modeGen(),
     }),
     onAdopt: ({ prev, next, attempt }) => {
+      // Any answer names its PR: a tab a link opened by its locator alone, active or not,
+      // takes its details from the first one.
+      adoptPrDetails(next.ref);
       adoptMode(next.mode, attempt?.modeGen);
       if (prev !== undefined && prev.summary) {
         const beforeCarry = prev.summary.carryOver;
@@ -367,7 +365,7 @@ const useRangeViewsAt = (
 };
 
 /* oxlint-disable @tanstack/query/no-unstable-deps */
-export const useConsumerSession = (ref?: PrRefPayload | null): SessionWithRanges | undefined => {
+export const useConsumerSession = (ref?: PrTab | null): SessionWithRanges | undefined => {
   const client = useQueryClient();
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
@@ -436,7 +434,7 @@ export const useCachedSession = (ref: PrLocated | null): SessionWithRanges | und
   return useSessionProjection(ref ?? emptyProjectionRef, composed);
 };
 
-export const useRoutedPr = (): PrRefPayload | null => {
+export const useRoutedPr = (): PrTab | null => {
   const surface = useContext(DiffSurfaceContext);
   const pr = useUi((state) => (state.routeSettled ? state.pr : null));
   return surface.kind === "commit" ? null : pr;

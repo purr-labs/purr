@@ -45,6 +45,8 @@ export interface MergeOpClaim {
   };
   /** The identity that started the merge; absent on records from older builds. */
   startedBy?: MergeStarter;
+  /** The PR's page, as GitHub gave it when the merge started; absent on records from older builds. */
+  prUrl?: string;
 }
 /** Who started a merge: its observations read as this identity while it is stored. */
 export interface MergeStarter {
@@ -345,7 +347,8 @@ const isClaim = (v: unknown): v is MergeOpClaim =>
   typeof v.requested.bypass === "boolean" &&
   typeof v.requested.deleteBranch === "boolean" &&
   (v.startedBy === undefined ||
-    (isObject(v.startedBy) && isStr(v.startedBy.host) && isStr(v.startedBy.userId)));
+    (isObject(v.startedBy) && isStr(v.startedBy.host) && isStr(v.startedBy.userId))) &&
+  (v.prUrl === undefined || isStr(v.prUrl));
 const isSubmitted = (v: unknown): v is MergeOpSubmitted =>
   isObject(v) &&
   oneOf(v.outcome, ["accepted", "already", "rejected", "indeterminate"]) &&
@@ -443,6 +446,7 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationR
     state,
     origin: submitted?.origin ?? "ours",
     startedAt: claim.startedAt,
+    ...(claim.prUrl !== undefined && { url: claim.prUrl }),
     ...(submitted?.origin === "adopted" && { detectedAt: submitted.detectedAt }),
     requested: {
       action: claim.requested.action,

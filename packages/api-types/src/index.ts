@@ -1297,6 +1297,8 @@ export const stampSchema: z.ZodType<Stamp> = z.object({
 
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
+  /** The PR this session is: a tab opened by its locator alone takes its details from here. */
+  ref: PrRefPayload;
   /** The poller's current checks answer, included on a successful refresh when available. */
   refreshedChecks?: PrChecksPayload;
   snapshotId?: string;
@@ -3772,6 +3774,11 @@ export interface MergeOperationView {
   locator: string;
   /** The PR's number (`PrRefPayload.number`), for display. */
   number: number;
+  /**
+   * The PR's page, as GitHub gave it when the merge started, so the operation can link to it
+   * with no session to read it from. Absent on operations recorded before it was kept.
+   */
+  url?: string;
   /** Changes whenever the derived view changes, clock-only transitions included. */
   revision: string;
   /** The submitting window's token; identifies "my" merge, never a permission. */

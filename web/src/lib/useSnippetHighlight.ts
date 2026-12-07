@@ -9,7 +9,7 @@ import {
   type HighlightSnippetsTarget,
 } from "../queries/highlightSnippets.ts";
 import { useUi } from "../store.ts";
-import { isPrRepo } from "./prRef.ts";
+import { hasDetails, isPrRepo } from "./prRef.ts";
 
 export interface UseSnippetHighlightOptions {
   delayMs?: number;
@@ -55,6 +55,7 @@ export const useHighlightSnippetsTarget = (repoPath?: string): HighlightSnippets
   return useMemo((): HighlightSnippetsTarget | null => {
     if (
       pr !== null &&
+      hasDetails(pr) &&
       pr.number > 0 &&
       (activeCommit === null || isPrRepo(pr, activeCommit.repoPath)) &&
       (!repoPath || isPrRepo(pr, repoPath))

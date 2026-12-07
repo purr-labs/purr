@@ -3,7 +3,7 @@
 // gates read only the acting answer (`useActing` / `useIdentityChoicesSeen`),
 // so the `"multi-identity"` async chunk (`./multiIdentityUi.tsx`) never loads.
 import { useContext, type ReactNode } from "react";
-import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
+import type { PrActingPayload } from "@purr/api-types";
 
 import { failureToast } from "../actions.ts";
 import { ApiError } from "../api.ts";
@@ -12,12 +12,13 @@ import { prKey } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 
+import type { PrTab } from "../lib/prRef.ts";
 const NoticeView = ({
   pr,
   acting,
   openAsShown,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   acting: PrActingPayload | undefined;
   openAsShown: boolean;
 }): ReactNode => {
@@ -36,18 +37,12 @@ const NoticeView = ({
   );
 };
 
-const NoticeStandalone = ({
-  pr,
-  openAsShown,
-}: {
-  pr: PrRefPayload;
-  openAsShown: boolean;
-}): ReactNode => {
+const NoticeStandalone = ({ pr, openAsShown }: { pr: PrTab; openAsShown: boolean }): ReactNode => {
   const acting = useActing(pr);
   return <NoticeView pr={pr} acting={acting} openAsShown={openAsShown} />;
 };
 
-const Notice = ({ pr, openAsShown }: { pr: PrRefPayload; openAsShown: boolean }): ReactNode => {
+const Notice = ({ pr, openAsShown }: { pr: PrTab; openAsShown: boolean }): ReactNode => {
   const active = useContext(ActivePrActingContext);
   if (active !== null && (active.ref === pr || active.pr === prKey(pr))) {
     return <NoticeView pr={pr} acting={active.acting} openAsShown={openAsShown} />;
@@ -96,7 +91,7 @@ export const OpenAsChoices = ({
   ssoRequired,
   children,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   /** Whether the error is one another identity might not meet (not found, SAML, signed out). */
   offer: boolean;
   /** The error is the tab identity's own SAML refusal (its message links to the authorization). */

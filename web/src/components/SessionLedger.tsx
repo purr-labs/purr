@@ -37,7 +37,6 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
-  PrRefPayload,
 } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
 import { css, cva, cx } from "styled-system/css";
@@ -60,13 +59,12 @@ import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 import {
   commitSessionDisplayMove,
   sessionAriaLabel,
-  sessionLabel,
   sessionRowState,
   sessionSince,
-  sessionTitle,
   type SessionRowState,
   type SessionSince,
 } from "../lib/sessionRow.ts";
+import { prLabel, prShortLabel } from "../lib/prRef.ts";
 import { isTrackedActivity } from "../lib/tabCard.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import {
@@ -107,6 +105,7 @@ import { StatusLineView } from "./statusIcons.tsx";
 import { TabCard } from "./TabCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
+import type { PrTab } from "../lib/prRef.ts";
 const DEFAULT_HOVER_DELAY_MS = 400;
 const WARM_WINDOW_MS = 300;
 
@@ -1520,7 +1519,7 @@ export const GroupEditor = ({
 
 interface SessionLedgerRowProps {
   variant: "band" | "popover";
-  tab: PrRefPayload;
+  tab: PrTab;
   index: number;
   active: boolean;
   selected: boolean;
@@ -1559,8 +1558,8 @@ interface SessionLedgerRowProps {
     event: ReactPointerEvent<HTMLElement>,
     options: { draggedKey: string; isGroup: boolean; group: TabGroup },
   ) => void;
-  onActivate: (tab: PrRefPayload) => void;
-  onClose: (tab: PrRefPayload, keyboard: boolean, index: number) => void;
+  onActivate: (tab: PrTab) => void;
+  onClose: (tab: PrTab, keyboard: boolean, index: number) => void;
 }
 
 /**
@@ -1647,7 +1646,7 @@ const SessionLedgerRow = memo(
     const checks = isTrackedActivity(payload) ? payload?.checksOverall : undefined;
     const tabTitle = (isTrackedActivity(payload) ? payload?.title : undefined) ?? identity?.title;
     const state = sessionRowState(identity, payload, tabChecks);
-    const fullRef = sessionTitle(tab);
+    const fullRef = prLabel(tab);
     const ariaLabel = sessionAriaLabel(tab, tabTitle, act, state, actingLogin, identity);
 
     const mainButton = (
@@ -1678,7 +1677,7 @@ const SessionLedgerRow = memo(
           className={rowRefRecipe({ active })}
           data-session-row-ref={variant === "band" ? "band" : "popover"}
         >
-          {sessionLabel(tab)}
+          {prShortLabel(tab)}
         </span>
         <span className={rowTitleWrapClass}>
           {position !== undefined && (
@@ -1857,7 +1856,7 @@ export interface SessionLedgerActions {
 
 export interface SessionLedgerProps {
   variant: "band" | "popover";
-  activePr: PrRefPayload | null;
+  activePr: PrTab | null;
   commitTabs?: readonly CommitTab[];
   activeCommit?: CommitTab | null;
   selection?: SessionLedgerSelection;
@@ -1867,9 +1866,9 @@ export interface SessionLedgerProps {
   actionsRef?: RefObject<SessionLedgerActions | null>;
   emptyMessage?: ReactNode;
   listClassName?: string;
-  onActivatePr: (tab: PrRefPayload, identity: PrIdentity | undefined) => void;
+  onActivatePr: (tab: PrTab, identity: PrIdentity | undefined) => void;
   onActivateCommit?: (commit: CommitTab) => void;
-  onAnnounceMove?: (tab: PrRefPayload, toDisplayIndex: number, total: number) => void;
+  onAnnounceMove?: (tab: PrTab, toDisplayIndex: number, total: number) => void;
   onAllRowsClosedFocusFallback?: () => void;
 }
 
@@ -1991,7 +1990,7 @@ export const SessionLedger = ({
   });
 
   const handleActivate = useCallback(
-    (tab: PrRefPayload): void => {
+    (tab: PrTab): void => {
       const key = tab.locator;
       if (isClickSuppressed(key)) return;
       onActivatePr(tab, useUi.getState().identities[key]);
@@ -1999,7 +1998,7 @@ export const SessionLedger = ({
     [isClickSuppressed, onActivatePr],
   );
 
-  const handleClose = useCallback((tab: PrRefPayload, keyboard: boolean, index: number): void => {
+  const handleClose = useCallback((tab: PrTab, keyboard: boolean, index: number): void => {
     if (keyboard) {
       focusIndexAfterCloseRef.current = index;
     }
@@ -2406,7 +2405,9 @@ export const SessionLedger = ({
                   </span>
                   <span className={groupTitleClass}>Stack #{group.stack.number}</span>
                   <span className={groupMetaClass}>
-                    {group.collapsed && group.tabs[0] ? `${group.tabs[0].repoPath} · ` : ""}
+                    {group.collapsed && group.tabs[0]?.repoPath
+                      ? `${group.tabs[0].repoPath} · `
+                      : ""}
                     {group.tabs.length} of {group.stack.size} open · lands on{" "}
                     {group.stack.baseRefName}
                   </span>

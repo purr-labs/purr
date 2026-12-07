@@ -102,7 +102,7 @@ import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { STATUS_MARK_ICON, StatusLineView } from "./statusIcons.tsx";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
-import { refOf } from "../lib/prRef.ts";
+import { hasDetails, refOf } from "../lib/prRef.ts";
 import {
   canRunShortcutScope,
   createSequenceTracker,
@@ -3307,7 +3307,7 @@ export const PrBrowser = (): ReactNode => {
   // `scopeMenuChoices` — the two menus' CONTENTS can't drift the way they
   // had before this extraction (this menu had no owner-level entry at all).
   const menuChoices = useMemo(
-    () => scopeMenuChoices(scope, tabs, recents.data?.prs ?? [], chooseScope),
+    () => scopeMenuChoices(scope, tabs.filter(hasDetails), recents.data?.prs ?? [], chooseScope),
     // `chooseScope` is stable enough for this: it closes over setState
     // setters only (mirrors `PrSelector.tsx`'s identical memo).
     // oxlint-disable-next-line react-hooks/exhaustive-deps

@@ -12,7 +12,6 @@ import type {
   DiffFile,
   DiffResponse,
   PrLocated,
-  PrRefPayload,
   RangeViewPayload,
   SessionPayload,
 } from "@purr/api-types";
@@ -370,8 +369,7 @@ export const highlightSides = (
  * synchronously — so starting one for a PR that `purr <pr>` is about to override
  * blocked the server's event loop cloning the wrong repository.
  */
-const useRoutedPr = (): PrRefPayload | null =>
-  useUi((state) => (state.routeSettled ? state.pr : null));
+const useRoutedPr = (): PrTab | null => useUi((state) => (state.routeSettled ? state.pr : null));
 
 /**
  * The repository a comment body's `#123` references resolve against, or
@@ -418,6 +416,7 @@ import {
   useRangeViewFailed,
 } from "./queries/range.ts";
 
+import type { PrTab } from "./lib/prRef.ts";
 export { fetchRangeView, rangeViewQuery, rangeViewFailed, useRangeViewFailed };
 
 /** Every view of `ref` the cache holds data for, by scope string. */
@@ -717,7 +716,7 @@ const dataSignature = (results: readonly { dataUpdatedAt: number }[]): string =>
  * that tab was active. The merge is newest-wins and no-ops by reference, so a
  * tab whose snapshot already says the same thing costs nothing.
  */
-export const useSessionIdentities = (tabs: readonly PrRefPayload[]): void => {
+export const useSessionIdentities = (tabs: readonly PrTab[]): void => {
   const account = usePrRevisions(tabs);
   const sessionQueries = useMemo(
     () => tabs.map((tab) => ({ ...sessionQuery(tab), enabled: false })),
@@ -750,7 +749,7 @@ export const useSessionIdentities = (tabs: readonly PrRefPayload[]): void => {
  * `review-requested` before this layer.
  */
 export const useStripViewerLogin = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   activeKey: string | null,
 ): string | null => {
   const account = usePrRevisions(tabs);
@@ -803,7 +802,7 @@ export const useStripViewerLogin = (
  * initiate no fetches of their own.
  */
 export const useOpenTabCourtVerdicts = (
-  refs: readonly PrRefPayload[],
+  refs: readonly PrTab[],
   /** The logins that count as you (`useYou`): the same stable array across renders. */
   you: readonly string[],
 ): ReadonlyMap<string, CourtVerdict> => {

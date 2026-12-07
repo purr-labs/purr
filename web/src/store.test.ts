@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
+import type { PrTab } from "./lib/prRef.ts";
 import { EMPTY_FILE_FILTER, fileFilter } from "./lib/files.ts";
 import { EMPTY_VISITS } from "./lib/visitList.ts";
 
@@ -302,7 +303,7 @@ const prC: PrRefPayload = {
 };
 
 /** The strip's tabs, as a plain array to compare against. */
-const refs = (): PrRefPayload[] => [...useUi.getState().tabs];
+const refs = (): PrTab[] => [...useUi.getState().tabs];
 
 // The identity each tab is served as (PR 4a): remembered so a restored tab
 // names it on its first acting request.

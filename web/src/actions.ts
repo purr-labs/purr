@@ -30,7 +30,6 @@ import type {
   PrChecksPayload,
   PrIdentity,
   PrLocated,
-  PrRefPayload,
   RangeViewPayload,
   ReactionContent,
   ReviewPayload,
@@ -63,6 +62,7 @@ import type {
   DescriptionPatchResult,
   DescriptionPayload,
   DefinitionCandidate,
+  PrRefPayload,
 } from "@purr/api-types";
 import { commentModes, stampSchema, prApiPath } from "@purr/api-types";
 
@@ -326,7 +326,7 @@ import { COMMIT_MAIN_PANEL_ID, panelModelPath } from "./lib/reviewModels.ts";
 import { pickFocusedHunkSymbolId } from "./lib/symbolExpand.ts";
 import { commitDetailQuery, repoCommitDetailQuery } from "./queries/commits.ts";
 import { cachedActiveFileSymbols } from "./queries/symbols.ts";
-import { isPrRepo } from "./lib/prRef.ts";
+import { hasDetails, isPrRepo, type PrTab } from "./lib/prRef.ts";
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
@@ -337,11 +337,31 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
  * flight, and a continuation must never write the old PR's data under the
  * new PR's key.
  */
-const activePr = (): PrRefPayload => {
+const activeTab = (): PrTab => {
   const pr = useUi.getState().pr;
   if (!pr) throw new Error("no PR open");
   return pr;
 };
+
+/**
+ * The one check every PR write passes, on the PR it is handed or the active
+ * one alike: a PR the server has described. A tab a link opened by its locator
+ * alone is still opening, and nothing is written to a PR the reader has not yet
+ * been shown. The write's parameters ask for a described PR, so a caller holding
+ * a tab narrows it when the gesture begins; this check holds at run time too.
+ */
+const writablePr = (pr: PrTab | null | undefined): PrRefPayload | null =>
+  pr !== null && pr !== undefined && hasDetails(pr) ? pr : null;
+
+/** `writablePr`, for an action that throws at its call site when there is none. */
+const writableTarget = (pr: PrTab | null | undefined): PrRefPayload => {
+  const writable = writablePr(pr);
+  if (writable !== null) return writable;
+  throw new Error(pr === null || pr === undefined ? "no PR open" : "the PR is still opening");
+};
+
+/** The active PR, for a write: `writableTarget` of the tab on screen. */
+const activePr = (): PrRefPayload => writableTarget(useUi.getState().pr);
 
 /**
  * Every state-changing action below is single-flighted through the registry in
@@ -444,8 +464,12 @@ export const uploadAttachment = (
   pr?: PrRefPayload | null,
   schedule: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
 ): Promise<string> => {
-  const target = pr ?? useUi.getState().pr;
-  if (!target) return Promise.reject(new Error("no pull request is open"));
+  let target: PrRefPayload;
+  try {
+    target = writableTarget(pr ?? useUi.getState().pr);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   const revision = prRevisionOf(target);
   return runPrWrite(target, () =>
     schedule(async () => {
@@ -747,11 +771,7 @@ const currentCommit = (): string => useUi.getState().scope;
  * batch. Merged newest-wins, so passing a thin one can never regress a
  * richer snapshot.
  */
-export const openPr = (
-  ref: PrRefPayload,
-  identity?: PrIdentity,
-  via?: readonly string[] | null,
-): void => {
+export const openPr = (ref: PrTab, identity?: PrIdentity, via?: readonly string[] | null): void => {
   openTab(ref, identity, hasActingAnswer(ref) ? undefined : via);
 };
 
@@ -762,7 +782,7 @@ export const openPr = (
  * most for: a background tab has no session and may never get one.
  */
 export const openPrBackground = (
-  ref: PrRefPayload,
+  ref: PrTab,
   identity?: PrIdentity,
   via?: readonly string[] | null,
 ): void => {
@@ -2360,8 +2380,10 @@ const waitForUndoTop = (pr: PrLocated, intent: PendingReview): Promise<boolean> 
  */
 export const undoLastReview = async (
   transactionId?: string,
-  pr: PrLocated = activePr(),
+  // An Undo names the PR its write went to, which the server had described.
+  ref?: PrLocated,
 ): Promise<void> => {
+  const pr = ref === undefined ? activePr() : writableTarget(ref);
   const key = pr.locator;
   const currentServerOffered = getOfferedServerUndo<OfferedUndoInfo>(key, transactionId);
 
@@ -2635,7 +2657,7 @@ const temporaryComment = (
 });
 
 const addCommentTo = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   path: string | null,
   {
     side,
@@ -2990,7 +3012,7 @@ export const addCommentAt = (
 };
 
 const addFileCommentTo = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   path: string,
   body: string,
   mode: CommentMode,
@@ -3151,8 +3173,7 @@ export const adoptOutbox = async (
   entryIds: string[],
   targetPr?: PrRefPayload,
 ): Promise<ReviewPayload | null> => {
-  const pr = targetPr ?? activePr();
-  if (!pr) return null;
+  const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
     const review = await mutateReview(pr, () =>
       post<ReviewPayload>(prUrl(pr, "/outbox/adopt"), { entryIds }),
@@ -3168,8 +3189,7 @@ export const discardOutbox = async (
   entryIds: string[],
   targetPr?: PrRefPayload,
 ): Promise<ReviewPayload | null> => {
-  const pr = targetPr ?? activePr();
-  if (!pr) return null;
+  const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
     const review = await mutateReview(pr, () =>
       post<ReviewPayload>(prUrl(pr, "/outbox/discard"), { entryIds }),
@@ -3353,7 +3373,7 @@ const SKIP_UNRESOLVE = Symbol("skip-unresolve");
  *    cleanly after `/review/resolve` finishes (or skips it if `/review/resolve` failed).
  */
 const resolveThreadWithUndo = (
-  pr: PrRefPayload,
+  pr: PrTab,
   threadId: string,
   options?: { inboxThread?: ReviewThreadPayload; fallbackPath?: string },
 ): Promise<void> =>
@@ -3833,7 +3853,7 @@ export const dequeueFromMergeQueue = (): Promise<DequeueResultPayload> => {
 };
 
 const runBranchWrite = async <T>(input: {
-  pr: PrRefPayload;
+  pr: PrTab;
   url: string;
   body: unknown;
   failurePrefix: string;
@@ -4246,7 +4266,7 @@ export const batchSetMarks = async (
     names?: { path: string }[];
   },
 ): Promise<MarkBatchResponse | undefined> => {
-  const pr = useUi.getState().pr;
+  const pr = writablePr(useUi.getState().pr);
   if (!pr || (changes.length === 0 && (!options?.names || options.names.length === 0))) {
     return undefined;
   }
@@ -5310,7 +5330,7 @@ export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
  * Jumps to the anchor of a failed line comment and reopens its composer with the kept draft.
  */
 export const jumpToFailedLineComment = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   scope: string,
   path: string,
   side: Side,
@@ -5391,7 +5411,7 @@ export const jumpToFailedLineComment = async (
 /**
  * Jumps to the file of a failed file comment and reopens its file composer with the kept draft.
  */
-export const jumpToFailedFileComment = (pr: PrRefPayload, path: string): void => {
+export const jumpToFailedFileComment = (pr: PrTab, path: string): void => {
   const wasActive = isActive(pr);
   if (!wasActive) openTab(pr);
   void jump(
@@ -5654,7 +5674,7 @@ export const jumpToOriginalCommit = (
  * Jumps to the thread of a failed reply and reopens the reply box with the kept draft.
  */
 export const jumpToFailedReply = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   threadId: string,
   fallback?: { path: string; side?: Side; line?: number },
 ): Promise<void> => {
@@ -5698,7 +5718,7 @@ export const jumpToFailedReply = async (
 /**
  * Opens the conversation pane for a failed conversation comment and focuses its composer.
  */
-export const jumpToFailedConversationComment = (pr: PrRefPayload): void => {
+export const jumpToFailedConversationComment = (pr: PrTab): void => {
   if (!isActive(pr)) openTab(pr);
   focusConversationReply();
 };
@@ -5720,7 +5740,7 @@ const advanceInboxPast = (pr: PrLocated, thread: ReviewThreadPayload): void => {
 };
 
 /** A failed inbox gesture's Show: back to the thread in the inbox, on its PR's tab, with a filter that lists it. */
-const showInInbox = (pr: PrRefPayload, threadId: string): void => {
+const showInInbox = (pr: PrTab, threadId: string): void => {
   if (!isActive(pr)) openTab(pr);
   setInspectorTab("inbox");
   // A thread the cache no longer holds can't be checked against the
@@ -5730,7 +5750,7 @@ const showInInbox = (pr: PrRefPayload, threadId: string): void => {
   setInboxCursor(threadId);
 };
 
-const showInInboxAction = (pr: PrRefPayload, threadId: string): ToastAction => ({
+const showInInboxAction = (pr: PrTab, threadId: string): ToastAction => ({
   label: "Show",
   run: () => showInInbox(pr, threadId),
 });
@@ -5744,7 +5764,7 @@ const showInInboxAction = (pr: PrRefPayload, threadId: string): ToastAction => (
  * that key is held (a resolve or unresolve of this thread still in flight)
  * nothing is sent AND the cursor stays, since `runExclusive` skips the body.
  */
-const sendInboxResolve = (pr: PrRefPayload, thread: ReviewThreadPayload): Promise<void> =>
+const sendInboxResolve = (pr: PrTab, thread: ReviewThreadPayload): Promise<void> =>
   resolveThreadWithUndo(pr, thread.id, { inboxThread: thread });
 
 /** Resolves a thread from the inbox, moving the cursor to the next unresolved thread at once. */
@@ -5756,7 +5776,7 @@ export const resolveThreadFromInbox = (thread: ReviewThreadPayload): Promise<voi
  * composer reopened on the kept text. "Done" types nothing, so there is no
  * draft to reopen and only the thread comes back.
  */
-const showFailedReplyInInbox = (pr: PrRefPayload, threadId: string): void => {
+const showFailedReplyInInbox = (pr: PrTab, threadId: string): void => {
   showInInbox(pr, threadId);
   if (useUi.getState().drafts[replyDraftKey(threadId)]) setInboxReplyOpen(threadId, true);
 };
@@ -5775,7 +5795,7 @@ const showFailedReplyInInbox = (pr: PrRefPayload, threadId: string): void => {
  * succeeded.
  */
 const replyFromInboxOn = (
-  pr: PrRefPayload,
+  pr: PrTab,
   thread: ReviewThreadPayload,
   body: string,
   options: { resolve?: boolean },
@@ -5849,7 +5869,7 @@ const waitOutFinisher = async (repo: string): Promise<boolean> => {
 const REFRESHING_TOAST = "Refreshing…";
 
 export const refreshPr = async (
-  pr: PrRefPayload,
+  pr: PrTab,
   retryWhenBusy = true,
   options?: { quiet?: boolean },
 ): Promise<void> => {
@@ -5868,7 +5888,9 @@ export const refreshPr = async (
     // happening, and run it then, once.
     if (isCloneBusyError(error) && retryWhenBusy) {
       if (!options?.quiet) toast(CLONE_BUSY_REFRESH_TOAST);
-      if (await waitOutFinisher(pr.repoPath)) return refreshPr(pr, false, options);
+      if (pr.repoPath !== undefined && (await waitOutFinisher(pr.repoPath))) {
+        return refreshPr(pr, false, options);
+      }
       if (!options?.quiet) toast(CLONE_BUSY_GAVE_UP_TOAST);
       return;
     }
@@ -5978,8 +6000,8 @@ const markRefreshSeen = async (pr: PrLocated): Promise<void> => {
 /** A whole-PR rebuild: one at a time per PR (the header button stays disabled
  * meanwhile), and a second click can't kick off a competing rebuild. Accepts
  * an optional pinned `target` from components that already hold their `pr`. */
-export const refresh = (target?: PrRefPayload): Promise<void> => {
-  const pr = target ?? activePr();
+export const refresh = (target?: PrTab): Promise<void> => {
+  const pr = target ?? activeTab();
   return runExclusive(refreshKey(pr), () => refreshPr(pr, true));
 };
 
@@ -6029,7 +6051,7 @@ export const setReviewBody = (
   ref?: PrRefPayload,
   author?: string | null,
 ): Promise<boolean> => {
-  const pr = ref ?? activePr();
+  const pr = ref === undefined ? activePr() : writableTarget(ref);
   return runExclusive(reviewBodyKey(pr), async () => {
     const actingNow = actingOf(pr)?.identityKey ?? null;
     if (author !== undefined && author !== null && actingNow !== author) {

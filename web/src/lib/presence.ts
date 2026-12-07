@@ -6,22 +6,23 @@
 // names its tabs' identities, so the server reads restored tabs in the
 // background as the identity each remembers.
 
-import type { AuthPayload, PresenceBody, PrRefPayload } from "@purr/api-types";
+import type { AuthPayload, PresenceBody } from "@purr/api-types";
 import { send as sendJson } from "../api.ts";
 import { actingKey, type ActingAnswer } from "../queries/acting.ts";
 import { authKey, keyArea, prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 
+import type { PrTab } from "./prRef.ts";
 /** This window's id, stable for the page's lifetime. */
 export const windowId: string = crypto.randomUUID();
 
 const RESEND_MS = 30_000;
 
-const keysOf = (tabs: readonly PrRefPayload[]): string[] =>
+const keysOf = (tabs: readonly PrTab[]): string[] =>
   [...new Set(tabs.map((t) => t.locator))].toSorted();
 
-const answerOf = (tab: PrRefPayload): ActingAnswer | undefined =>
+const answerOf = (tab: PrTab): ActingAnswer | undefined =>
   queryClient.getQueryData<ActingAnswer>(actingKey(tab));
 
 /**
@@ -38,7 +39,7 @@ const answerOf = (tab: PrRefPayload): ActingAnswer | undefined =>
  * identity it stays shut, on every send, and nothing more is done.
  */
 export const presenceActingOf = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   tabActing: Readonly<Record<string, string>>,
 ): Record<string, string> | undefined => {
   // The gate: two or more stored identities (the server decides which hint can act), or an

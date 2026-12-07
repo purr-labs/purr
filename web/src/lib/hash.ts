@@ -1,8 +1,9 @@
 // Hash-based location: `#pr=<locator>&file=…&commit=…&view=…&dir=…`, so a
 // view can be bookmarked or shared. `pr` is the top-level route key — without
 // it the app shows the landing. It carries the PR's locator, which is only
-// ever compared: a value no open tab has (a shared link, or a legacy
-// `owner/repo/number` one) is the server's to read (`POST /api/prs/resolve`). Defaults ("head" scope, unified view,
+// ever compared and carried: a locator no open tab has opens a tab by it at
+// once. A legacy `owner/repo/number` value is the server's to read
+// (`POST /api/prs/resolve`), which names its locator. Defaults ("head" scope, unified view,
 // single-file view) are omitted. `commit` carries the scope verbatim: a
 // single oid, or a commit range `from..to` (lib/scope.ts) — old single-value
 // links keep working unchanged.
@@ -21,6 +22,7 @@
 // they have no params of their own.
 
 import type { PrLocated } from "@purr/api-types";
+import { parsePrParam } from "@purr/github-refs";
 
 export type ViewMode = "unified" | "split";
 
@@ -38,6 +40,12 @@ export interface HashLocation {
   /** True only for a legacy overview-scope link: open the Conversation pane. */
   conversation: boolean;
 }
+
+/**
+ * Whether a hash's `pr` is a legacy `owner/repo/number`, which only the server can turn into a
+ * locator. Any other value is a locator the server wrote, carried as it is.
+ */
+export const isLegacyPrParam = (value: string): boolean => parsePrParam(value) !== null;
 
 /** Whether two refs name the same PR (or are both the landing). */
 export const samePrRef = (a: PrLocated | null, b: PrLocated | null): boolean =>

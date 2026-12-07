@@ -244,7 +244,9 @@ export const HistoryIndicator = (): ReactNode => {
         predicate: (query) =>
           query.meta?.historyDependent === true &&
           (keyPr(query.queryKey) === prKey(pr) ||
-            (query.queryKey[0] === "repo" && query.queryKey[1] === repoKeyOf(pr.repoPath))),
+            (pr.repoPath !== undefined &&
+              query.queryKey[0] === "repo" &&
+              query.queryKey[1] === repoKeyOf(pr.repoPath))),
       });
     }
   }, [state, pr, client]);

@@ -27,7 +27,6 @@ import type {
   PrGithubState,
   PrIdentity,
   PrLifecyclePayload,
-  PrRefPayload,
   ReviewPayload,
   ReviewStatePayload,
   ReviewSummary,
@@ -51,6 +50,7 @@ import type { StatusLine } from "./statusMark.ts";
 import { mergedIntoLabel } from "./tabIdentity.ts";
 import { relativeTime } from "./time.ts";
 
+import type { PrTab } from "./prRef.ts";
 /** How many unseen lines the card keeps before folding the rest into
  * `more` — down from the dot tooltip's own `MAX_TOOLTIP_EVENTS` (5): the
  * card already carries the state those events led to, so it needs fewer of
@@ -62,7 +62,7 @@ const CARD_MAX_UNSEEN_LINES = 3;
 const STALE_FOOTER_MS = 5 * 60_000;
 
 export interface TabCardInputs {
-  ref: PrRefPayload;
+  ref: PrTab;
   activity?: PrActivityPayload;
   mark?: LastSeenMark;
   /**

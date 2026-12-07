@@ -356,3 +356,11 @@ void test("cleanup deletes only proven merge-op records and never follows symlin
   assert.equal(existsSync(symlinkOp), true, "symlink must not be followed or removed");
   assert.equal(existsSync(join(victimDir, "secret.txt")), true, "victim file must be intact");
 });
+
+void test("an operation links to the PR page its claim recorded, and a claim from before has no link", async (t) => {
+  const page = "https://github.com/o/r/pull/1";
+  const recorded = await fresh(t, { prUrl: page });
+  assert.equal(deriveMergeOp(await recorded.one(), T0 + 1000).url, page);
+  const older = await fresh(t);
+  assert.equal("url" in deriveMergeOp(await older.one(), T0 + 1000), false);
+});

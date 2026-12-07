@@ -1,13 +1,14 @@
 // Title-following tab auto-grouping rules.
 // Pure and tested: automatically groups open PR tabs that share the same title across repos.
 
-import type { PrIdentity, PrRefPayload } from "@purr/api-types";
+import type { PrIdentity } from "@purr/api-types";
 
 import type { TabGroupRecord } from "./tabGroups.ts";
 import { makeContiguous } from "./branchGroups.ts";
 
+import type { PrTab } from "./prRef.ts";
 export interface TitleRulesState {
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
   identities: Readonly<Record<string, PrIdentity>>;
   tabGroups: readonly TabGroupRecord[];
   dismissedTitles?: readonly string[];
@@ -16,7 +17,7 @@ export interface TitleRulesState {
 
 export interface TitleRulesResult {
   tabGroups: readonly TabGroupRecord[];
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
 }
 
 export const normalizeTitle = (title: string): string => title.trim().toLowerCase();

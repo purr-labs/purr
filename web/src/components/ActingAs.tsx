@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import type { PrRefPayload } from "@purr/api-types";
 import { css } from "styled-system/css";
 import { useActingLogin } from "../queries/auth.ts";
 import { Text } from "@/ui";
 
+import type { PrTab } from "../lib/prRef.ts";
 const actingAsClass = css({
   display: "inline-flex",
   flex: "[1 1 0]",
@@ -17,7 +17,7 @@ const actingAsClass = css({
  * The identity a write row posts as, named next to its primary button: its
  * PR's tab identity (spec §7). Nothing while signed out.
  */
-export const ActingAs = ({ pr }: { pr: PrRefPayload | null }): ReactNode => {
+export const ActingAs = ({ pr }: { pr: PrTab | null }): ReactNode => {
   const login = useActingLogin(pr);
   if (login === null) return null;
   return (

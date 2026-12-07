@@ -5,7 +5,6 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import type { PrRefPayload } from "@purr/api-types";
 import type { TabGroup } from "./tabGroups.ts";
 
 import {
@@ -16,10 +15,11 @@ import {
 } from "./tabReorder.ts";
 import { addTabsToGroup, moveGroupTo, moveTabs } from "../store.ts";
 
+import type { PrTab } from "./prRef.ts";
 export interface UseListDragOptions {
   containerRef: RefObject<HTMLElement | null>;
   groups: readonly TabGroup[];
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
   dropBeforeClass: string;
   dropAfterClass: string;
   draggingClass: string;

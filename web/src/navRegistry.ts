@@ -3,7 +3,6 @@ import { queryClient } from "./queryClient.ts";
 // registers its own synchronous capture (and, for Back/Forward, its restore)
 // under its reader-place memory key, `${locator}|${panelId}`.
 
-import type { PrRefPayload } from "@purr/api-types";
 import { parseDraftKey } from "./lib/drafts.ts";
 import type { CapturedContext } from "./lib/panels.ts";
 import { pinPlace, recordJump, restoreAnchor, type Place } from "./lib/visitList.ts";
@@ -11,6 +10,7 @@ import type { NavTx } from "./navTransaction.ts";
 import { diffQuery, sessionQuery } from "./queries.ts";
 import { effectiveContext, useUi, type RestoreIntent } from "./store.ts";
 
+import type { PrTab } from "./lib/prRef.ts";
 export interface PaneApi {
   /** Captures the pane's reader context now, from the DOM, and returns it. */
   capture?: () => CapturedContext | null;
@@ -156,7 +156,7 @@ export const captureDraftPlace = (draftKey?: string): Place | null => {
  * Pins `place` into `pr`'s visit history (the active tab's `visits`, or its
  * stashed snapshot when `pr` has already been stashed by a tab/landing switch).
  */
-export const pinVisitedPlace = (pr: PrRefPayload | null, place: Place | null): void => {
+export const pinVisitedPlace = (pr: PrTab | null, place: Place | null): void => {
   if (!place) return;
   useUi.setState((state) => {
     if (!pr || (state.pr && state.pr.locator === pr.locator)) {

@@ -6,7 +6,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { BlobPayload, PrLocated, PrRefPayload } from "@purr/api-types";
+import type { BlobPayload, PrLocated } from "@purr/api-types";
 import { api } from "../api.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -15,6 +15,7 @@ import { useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 import { repoApiPath, isPrRepo } from "../lib/prRef.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 export const prBlobQuery = (
   pr: PrLocated,
   snapshotId: string,
@@ -56,7 +57,7 @@ export const blobQuery = (
   repoPath: string,
   path: string,
   rev: string,
-  pr?: PrRefPayload | null,
+  pr?: PrTab | null,
   snapshotId?: string,
 ) => {
   if (isPrRepo(pr, repoPath) && snapshotId) {

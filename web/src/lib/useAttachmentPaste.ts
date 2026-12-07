@@ -7,8 +7,6 @@ import {
   type RefObject,
 } from "react";
 
-import type { PrRefPayload } from "@purr/api-types";
-
 import { failureToast, uploadAttachment } from "../actions.ts";
 import { actingOf } from "../queries/acting.ts";
 import { toast, useUi } from "../store.ts";
@@ -23,6 +21,8 @@ import {
   uploadingPlaceholder,
 } from "./attachments.ts";
 
+import type { PrRefPayload } from "@purr/api-types";
+import { hasDetails } from "./prRef.ts";
 /**
  * Paste/drag-drop file attachments for a comment textarea.
  *
@@ -148,7 +148,9 @@ export const useAttachmentPaste = (
     (files: File[]) => {
       const node = textareaRef.current;
       if (!node || files.length === 0) return;
-      const activePr = useUi.getState().pr;
+      // A tab still opening has no PR to attach to: its upload fails with that reason.
+      const tab = useUi.getState().pr;
+      const activePr = tab !== null && hasDetails(tab) ? tab : null;
       const origin: AttachmentOrigin = {
         pr: activePr,
         identityKey: activePr ? (actingOf(activePr)?.identityKey ?? null) : null,

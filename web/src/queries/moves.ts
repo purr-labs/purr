@@ -7,7 +7,6 @@ import type {
   MovedSinceReviewPayload,
   MovesResponse,
   PrLocated,
-  PrRefPayload,
   WhitespaceMode,
 } from "@purr/api-types";
 import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
@@ -34,6 +33,7 @@ import { sessionQuery, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 import { repoApiPath } from "../lib/prRef.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 const movesRetry = (failures: number, error: unknown): boolean =>
   (isOwnerChanged(error) ||
     error instanceof SupersededAnswer ||
@@ -354,7 +354,7 @@ export const useMoveComparison = (
 };
 
 export const useMovedSinceReview = (
-  ref?: PrRefPayload | null,
+  ref?: PrTab | null,
   options: { enabled?: boolean } = {},
 ): UseQueryResult<MovedSinceReviewPayload> => {
   const currentPr = useUi((state) => state.pr);

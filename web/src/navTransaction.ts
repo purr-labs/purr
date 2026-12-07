@@ -190,11 +190,12 @@ export const navMutate = <T>(fn: () => T): T => {
  * the folder, the file, the filter, split/unified, whitespace, context —
  * cancel the running command. One subscription covers every setter (sidebar
  * clicks, `j`/`k`, the toolbar, scope rails); navigation's own changes run
- * inside `navMutate` and are let through.
+ * inside `navMutate` and are let through. A PR tab is watched by its locator:
+ * an opening tab taking its details is still the same tab.
  */
 type Watched = readonly unknown[];
 const watched = (s: ReturnType<typeof useUi.getState>): Watched => [
-  s.pr,
+  s.pr?.locator,
   s.scope,
   s.panels.active,
   s.dir,

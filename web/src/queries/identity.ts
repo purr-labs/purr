@@ -1,7 +1,7 @@
 import { previousGithubData, useAccountRevision } from "./account.ts";
 import { useEffect, useMemo, useRef } from "react";
 import { useQueries, useQuery, useQueryClient, type DefaultError } from "@tanstack/react-query";
-import type { PrIdentitiesPayload, PrRefPayload } from "@purr/api-types";
+import type { PrIdentitiesPayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { upsertTabIdentity } from "../store.ts";
 import { defaultRefetchInterval, defineQuery, type QueryDef } from "./define.ts";
@@ -9,6 +9,7 @@ import { identityQueryKey, prKey } from "./keys.ts";
 import { useSession } from "./session.ts";
 import { useReview } from "./review.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 export const MAX_IDENTITY_KEYS_PER_REQUEST = 64;
 
 export const identityRequestParam = (keys: readonly string[]): string => keys.toSorted().join(",");
@@ -136,7 +137,7 @@ export const useConfirmedPulls = (repo: string | undefined): ReadonlySet<string>
 };
 
 /* oxlint-disable @tanstack/query/no-unstable-deps */
-export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
+export const useTabIdentities = (tabs: readonly PrTab[]): void => {
   const client = useQueryClient();
   const account = useAccountRevision();
   const allKeys = useMemo(() => tabs.map(prKey), [tabs]);

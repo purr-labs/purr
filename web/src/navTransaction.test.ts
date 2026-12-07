@@ -15,7 +15,8 @@ import {
   takeQueued,
 } from "./navTransaction.ts";
 import { fileFilter } from "./lib/files.ts";
-import { useUi } from "./store.ts";
+import { adoptPrDetails, useUi } from "./store.ts";
+import { testRef } from "./test/fixtures.tsx";
 
 const begin = (kind: "step" | "history" | "jump" = "step") =>
   beginNav(kind, { record: true, departure: null });
@@ -188,6 +189,8 @@ describe("the reader's own view changes", () => {
       { view: "split" as const },
       { hideWhitespace: true },
       { context: 12 },
+      { pr: testRef(8) },
+      { pr: { locator: testRef(9).locator } },
     ]) {
       const tx = begin();
       useUi.setState(patch);
@@ -212,6 +215,15 @@ describe("the reader's own view changes", () => {
     expect(useUi.getState().navCursor).toEqual(cursor);
     useUi.setState({ path: "elsewhere.ts" });
     expect(useUi.getState().navCursor).toBeNull();
+  });
+
+  it("ignore an opening tab taking its details: it is still the same tab", () => {
+    const opening = { locator: testRef(10).locator };
+    useUi.setState({ pr: opening, tabs: [opening] });
+    const tx = begin();
+    adoptPrDetails(testRef(10));
+    expect(useUi.getState().pr).toEqual(testRef(10));
+    expect(isCurrent(tx)).toBe(true);
   });
 
   it("ignore changes to anything else", () => {

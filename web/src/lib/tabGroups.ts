@@ -3,10 +3,11 @@
 // `useUi().tabs`, which stays the single source of manual order — grouping
 // is a VIEW over that array, never a second copy of it.
 
-import type { PrIdentity, PrRefPayload } from "@purr/api-types";
+import type { PrIdentity } from "@purr/api-types";
 
 import { groupByStack, type StackGroupKey } from "./stackGrouping.ts";
 
+import type { PrTab } from "./prRef.ts";
 export type TabGroupColor =
   | "blue"
   | "purple"
@@ -63,7 +64,7 @@ export interface TabGroup {
   collapsed?: boolean;
   stack?: { number: number; size: number; baseRefName: string };
   /** In display order: members in tabs[] order for custom, by position for stack, or a singleton's own tab. */
-  tabs: PrRefPayload[];
+  tabs: PrTab[];
 }
 
 /**
@@ -81,13 +82,13 @@ export interface TabGroup {
  * (the first `tabs[]` index of any member).
  */
 export const groupTabs = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   identities: Readonly<Record<string, PrIdentity>>,
   tabGroups: readonly TabGroupRecord[] = [],
   collapsedStackKeys: readonly string[] = [],
 ): TabGroup[] => {
   // Index tabs by their key and find each tab's first occurrence in tabs[]
-  const tabByKey = new Map<string, PrRefPayload>();
+  const tabByKey = new Map<string, PrTab>();
   const tabIndex = new Map<string, number>();
   tabs.forEach((tab, i) => {
     const key = tab.locator;
@@ -138,7 +139,7 @@ export const groupTabs = (
   // For unclaimed tabs: partition into stack groups and singletons
   const unclaimedTabs = tabs.filter((tab) => !claimedTabKeys.has(tab.locator));
 
-  const keyOf = (tab: PrRefPayload): StackGroupKey => {
+  const keyOf = (tab: PrTab): StackGroupKey => {
     const stack = identities[tab.locator]?.stack;
     if (!stack) return { groupKey: tab.locator };
     return {
@@ -174,11 +175,11 @@ export const groupTabs = (
  * current group, rather than throwing, since a group can disappear between
  * a menu render and a click (the last member closed). */
 export const stackMembers = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   identities: Readonly<Record<string, PrIdentity>>,
   groupKey: string,
   tabGroups: readonly TabGroupRecord[] = [],
   collapsedStackKeys: readonly string[] = [],
-): PrRefPayload[] =>
+): PrTab[] =>
   groupTabs(tabs, identities, tabGroups, collapsedStackKeys).find((group) => group.key === groupKey)
     ?.tabs ?? [];

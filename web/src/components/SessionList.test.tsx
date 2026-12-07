@@ -690,6 +690,22 @@ describe("SessionList", () => {
     expect(useUi.getState().tabs).toEqual([prB]);
   });
 
+  it("a tab still opening offers no PR reference to copy and no group to name after it", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    resetUi({ pr: null, tabs: [prA, { locator: "L9" }] });
+    render(<SessionList />);
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Loading…" }));
+    const copy = screen.getByRole("menuitem", { name: "Copy PR reference" });
+    const group = screen.getByRole("menuitem", { name: "New group with this PR" });
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    expect(group.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(copy);
+    fireEvent.click(group);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(useUi.getState().tabGroups).toEqual([]);
+  });
+
   it("⌥⇧↓ / ⌥⇧↑ in SessionList reorders non-contiguous stack members in display space", () => {
     // tabs[] = [prA2 (pos 2), prB (singleton), prA (pos 1)] — non-contiguous in store,
     // rendered in display order as [prA, prA2, prB].

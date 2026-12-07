@@ -1062,6 +1062,61 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
     expect(fullMergeReads).toHaveLength(0);
   });
 
+  const PAGE = "https://ghe.example:8443/octo/purr/pull/7";
+  const unknownOutcome = makeMergeOperation({ state: "outcome_unknown", result: undefined });
+  it.each([
+    ["recorded with the PR's page", [{ ...unknownOutcome, url: PAGE }], PAGE],
+    ["recorded before the page was kept", [unknownOutcome], null],
+    [
+      "after an older, dismissed one recorded without it",
+      [
+        makeMergeOperation({
+          opId: "op-0",
+          state: "outcome_unknown",
+          result: undefined,
+          acked: true,
+          startedAt: "2026-09-01T00:00:00Z",
+        }),
+        { ...unknownOutcome, url: PAGE },
+      ],
+      PAGE,
+    ],
+  ])(
+    "still shows the unknown outcome and Dismiss on a tab a link opened by its locator alone, %s",
+    async (_name, operations, url) => {
+      const fetchMock = vi.fn((path: string, options?: RequestInit) => {
+        if (options?.method === undefined && path.endsWith("/api/pr/L1/merge/operations")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ operations }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+        return Promise.resolve(offlineResponse());
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      resetUi({ pr: { locator: "L1" }, tabs: [{ locator: "L1" }], booted: false });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(authKey(), makeAuth({ webOrigin: "https://ghe.example:8443" }));
+      renderAppNoSessions(client);
+      await waitFor(() =>
+        expect(
+          screen.getByText("Couldn't confirm whether #7 merged — check on GitHub"),
+        ).toBeDefined(),
+      );
+      expect(screen.getByRole("region", { name: "Merge #7" })).toBeDefined();
+      expect(screen.getByRole("button", { name: "Dismiss" })).toBeDefined();
+      // Never built from the locator: the server's page, or no link at all.
+      expect(
+        screen.queryByRole("link", { name: "Open on GitHub" })?.getAttribute("href") ?? null,
+      ).toBe(url);
+    },
+  );
+
   it("Dismiss in the standalone view removes the notice", async () => {
     queryClient.clear();
     resetMergeOperationsForTests();

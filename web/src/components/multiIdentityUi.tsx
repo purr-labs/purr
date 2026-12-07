@@ -67,7 +67,6 @@ import {
   type IdentityTone,
   type NeedsAuthorisingOrgPayload,
   type PrActingPayload,
-  type PrRefPayload,
   type RememberedPayload,
   type RememberScope,
   type TabNoticePayload,
@@ -152,6 +151,7 @@ import {
 } from "./identityNoticeStyles.ts";
 import { ButtonProgress } from "./Spinner.tsx";
 
+import type { PrTab } from "../lib/prRef.ts";
 /**
  * The chip's own button: no chrome of its own, the interactive `<Chip>` inside
  * is the pill. `flex`, not `inline-flex`: a disabled trigger sits in the
@@ -385,7 +385,7 @@ const useStoredIdentities = (): readonly IdentityPayload[] =>
 export type IdentityFailureReporter = (prefix: string, error: unknown) => void;
 
 /** Whether the PR has a write still pending (its switch aside). */
-const usePendingWrites = (pr: PrRefPayload): boolean => useIsMutating(pendingWritesFilter(pr)) > 0;
+const usePendingWrites = (pr: PrTab): boolean => useIsMutating(pendingWritesFilter(pr)) > 0;
 
 /** The chip and its switcher, mounted by `IdentityChip` once the tab has had a choice. */
 export const IdentityChipMenu = ({
@@ -393,7 +393,7 @@ export const IdentityChipMenu = ({
   acting,
   onFailure,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   acting: PrActingPayload | undefined;
   onFailure: IdentityFailureReporter;
 }): ReactNode => {
@@ -452,7 +452,7 @@ export const IdentityChipMenu = ({
     remembered === null
       ? null
       : remembered.scope === "repo"
-        ? `Forget @${remembered.login} for ${pr.repoName}`
+        ? `Forget @${remembered.login} for ${pr.repoName ?? "this repo"}`
         : `Forget @${remembered.login} for everything under ${acting.scopes.owner.label}`;
   const forgetTitle =
     remembered === null
@@ -683,7 +683,7 @@ export const AlwaysUseAction = ({
   disabled,
   onChoose,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   labels: PrActingPayload["scopes"];
   scopes: readonly RememberScope[];
   busy: boolean;
@@ -706,7 +706,7 @@ export const AlwaysUseAction = ({
           {scopes.map((scope) => {
             const text =
               scope === "repo"
-                ? `for ${pr.repoName}`
+                ? `for ${pr.repoName ?? "this repo"}`
                 : `for everything under ${labels.owner.label}`;
             const title = scope === "repo" ? pr.repoPath : text;
             return (
@@ -866,7 +866,7 @@ const NeedsAuthorisingActions = ({
   pr,
   entries,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   entries: readonly ActingNeedsAuthorisingPayload[];
 }): ReactNode => {
   const { refresh, busyIdentityKey, error, clearResult } = useRefreshIdentityReach();
@@ -962,7 +962,7 @@ const KeychainRefusedActions = ({
   size,
   variant,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   size: ButtonSize;
   variant: ButtonVariant;
 }): ReactNode => {
@@ -1245,7 +1245,7 @@ interface Choosing {
 }
 
 /** Runs the PR's switch to `identityKey`, naming the target (and its scope) while it runs. */
-const useChoose = (pr: PrRefPayload, failure: string, onFailure: IdentityFailureReporter) => {
+const useChoose = (pr: PrTab, failure: string, onFailure: IdentityFailureReporter) => {
   const switchActing = useSwitchActing(pr);
   const [choosing, setChoosing] = useState<Choosing | null>(null);
   const choose = (identityKey: string, remember?: RememberScope): void => {
@@ -1265,7 +1265,7 @@ export const NoticeBanner = ({
   openAsShown,
   onFailure,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   acting: PrActingPayload | undefined;
   openAsShown: boolean;
   onFailure: IdentityFailureReporter;
@@ -1419,7 +1419,7 @@ export const OpenAsChoicesInner = ({
   ssoRequired,
   children,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   acting: PrActingPayload | undefined;
   onFailure: IdentityFailureReporter;
   /**

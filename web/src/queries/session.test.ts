@@ -63,6 +63,25 @@ describe("session query definition and lifecycle adoption", () => {
     expect(result.current).toBe("snap-bootstrap");
   });
 
+  it("an answer for a background tab a link opened by its locator alone gives it its details", async () => {
+    const other = testRef(43);
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef, { locator: other.locator }], scope: "head" });
+    const body = makeSession({ ref: other });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      })),
+    );
+    await queryClient.fetchQuery(sessionQuery({ locator: other.locator }));
+    expect(useUi.getState().tabs).toEqual([fixtureRef, other]);
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+  });
+
   it("C2-refetch-sends-pin: session refetch with cached snapshot sends pinned snapshotId", async () => {
     let requestedUrl = "";
     vi.stubGlobal(

@@ -93,7 +93,7 @@ export interface LineHistoryStep {
 export const useArmClonePoll = (shallow: boolean, updatedAt: number): void => {
   const client = useQueryClient();
   const pr = useUi((state) => state.pr);
-  const repo = pr ? pr.repoPath : null;
+  const repo = pr?.repoPath ?? null;
   const armed = useRef(0);
   useEffect(() => {
     if (!shallow || repo === null || updatedAt === 0 || armed.current === updatedAt) return;

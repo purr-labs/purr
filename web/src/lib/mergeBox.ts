@@ -381,10 +381,14 @@ const ACTIVE_STATES: ReadonlySet<MergeOperationView["state"]> = new Set(["submit
 export const operationNotices = (
   operations: MergeOperationView[],
   pr: {
-    number: number;
+    /** Absent while the tab is still opening: the operation shown names its own. */
+    number?: number;
     /** The PR's locator: what an operation names its PR by. */
     locator: string;
-    /** The PR's page (GitHub's own URL, else one built on the host's origin); null while unknown. */
+    /**
+     * The PR's page (GitHub's own URL, else one built on the host's origin); null while unknown.
+     * The operation shown links to the page the server recorded with it first.
+     */
     url?: string | null;
   },
 ): MergeOperationNotice | null => {
@@ -397,7 +401,7 @@ export const operationNotices = (
       text:
         active.origin === "adopted"
           ? adoptedInProgress(
-              pr.number,
+              pr.number ?? active.number,
               active.adopted?.method ?? null,
               active.detectedAt ?? active.startedAt,
             )
@@ -429,10 +433,10 @@ export const operationNotices = (
   return {
     op: unsettled,
     tone: "warning",
-    text: outcomeUnknown(pr.number),
+    text: outcomeUnknown(pr.number ?? unsettled.number),
     lines: [],
     dismissible: true,
-    link: pr.url ?? null,
+    link: unsettled.url ?? pr.url ?? null,
     role: "alert",
   };
 };
