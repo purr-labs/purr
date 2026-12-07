@@ -679,6 +679,21 @@ for (const adapter of [github, local]) {
     );
   });
 
+  void test(`${adapter.name}: a batch with one line outside the diff starts no review, and names the refusal`, async (t) => {
+    const ops = adapter.world(t, repo(t), ALL_ON).change(1);
+    await assert.rejects(
+      ops.startReview({
+        body: "overall",
+        comments: [
+          { path: "a.ts", subjectType: "LINE", line: 1, side: "RIGHT", body: "shown" },
+          { path: "a.ts", subjectType: "LINE", line: 10, side: "RIGHT", body: "not shown" },
+        ],
+      }),
+      LineOutsideDiffError,
+    );
+    assert.equal(await ops.pendingReview(), null);
+  });
+
   void test(`${adapter.name}: a line outside the diff starts no review, with or without a body`, async (t) => {
     const ops = adapter.world(t, repo(t), ALL_ON).change(1);
     const outside = {

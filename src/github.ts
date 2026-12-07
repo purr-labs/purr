@@ -1469,14 +1469,33 @@ export class PendingReviewElsewhereError extends Error {
   }
 }
 
+const lineName = (input: { side: Side; line: number }): string =>
+  `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
+
+const OUTSIDE_DIFF_RULE =
+  "it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.";
+
 /** GitHub's refusal of a comment on `input`'s line, which its diff does not show. */
-const lineOutsideDiff = (input: { side: Side; line: number }): LineOutsideDiffError => {
-  const line = `${input.side === "LEFT" ? "L" : "R"}${input.line}`;
-  return new LineOutsideDiffError(
+const lineOutsideDiff = (input: { side: Side; line: number }): LineOutsideDiffError =>
+  new LineOutsideDiffError(
     input,
-    `GitHub's public API doesn't support comments on ${line}: it only allows them on changed lines and up to 3 lines above or below a change. To comment on it, use github.com — or pick another line here.`,
+    `GitHub's public API doesn't support comments on ${lineName(input)}: ${OUTSIDE_DIFF_RULE}`,
   );
-};
+
+/**
+ * GitHub's refusal of a batch of line comments, one of which is on a line its diff does not
+ * show. GitHub does not say which: the error names every line of the batch and is anchored
+ * at the first.
+ */
+export const lineOutsideDiffAmong = (
+  lines: readonly [{ side: Side; line: number }, ...{ side: Side; line: number }[]],
+): LineOutsideDiffError =>
+  lines.length === 1
+    ? lineOutsideDiff(lines[0])
+    : new LineOutsideDiffError(
+        lines[0],
+        `GitHub's public API doesn't support comments on one of ${lines.map(lineName).join(", ")}: ${OUTSIDE_DIFF_RULE}`,
+      );
 
 export type AddReviewThreadInput =
   | { path: string; subjectType: "FILE"; body: string }

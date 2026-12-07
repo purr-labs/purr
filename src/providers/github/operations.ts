@@ -14,7 +14,9 @@ import { hunkEndsAt } from "../../commitAnchor.ts";
 import { computeChecksRollup } from "../../checks.ts";
 import {
   isEmptyReviewError,
+  isLineUnresolvedError,
   isOnePendingReviewError,
+  lineOutsideDiffAmong,
   type DraftReviewThreadInput,
   type GhUser,
   type GitHub,
@@ -331,7 +333,17 @@ export const githubChangeOperations = (
                   body ?? "",
                   comments.map(draftThread),
                 )
-                .then((review) => review.id);
+                .then(
+                  (review) => review.id,
+                  (error: unknown) => {
+                    const lines = comments.filter((comment) => comment.subjectType === "LINE");
+                    const [first, ...rest] = lines;
+                    // The same translation as one comment's: a refused line is named as such.
+                    throw isLineUnresolvedError(error) && first !== undefined
+                      ? lineOutsideDiffAmong([first, ...rest])
+                      : error;
+                  },
+                );
       return started.catch(pendingElsewhere);
     },
     startReviewAt: async (at, comment) => {
