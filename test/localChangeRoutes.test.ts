@@ -1,6 +1,7 @@
 // A change a local provider serves, registered with the server: every request naming it (its
-// path, a `?prs=` list, a `?pr=`, a presence body) is decided for its provider at the entry,
-// cold or warm, so none reaches GitHub, chooses an identity or leases an account.
+// path, a `?prs=` list, a `?pr=`, a presence body, an open) and every pre-open of it (the launch
+// PR, a deferred launch) is decided for its provider first, cold or warm, so none reaches
+// GitHub, chooses an identity or leases an account.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -8,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { UNSUPPORTED_CODE } from "@purr/api-types";
-import { startServer } from "../src/server.ts";
+import { startServer, type StartServerOptions } from "../src/server.ts";
 import { openSessionFor } from "../src/review.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -74,12 +75,35 @@ const REQUESTS: { path: string; init?: RequestInit; status: number; unsupported?
   },
 ];
 
-/** The server's own JSON answer: an error's code, or the identity batch. */
-const parsed = (text: string): { code?: string; identities?: object } =>
+/** The server's own JSON answer: an error's code, an identity batch, an opened or launch ref. */
+const parsed = (
+  text: string,
+): { code?: string; identities?: object; ref?: unknown; initialPr?: unknown } =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
-  JSON.parse(text) as { code?: string; identities?: object };
+  JSON.parse(text) as { code?: string; identities?: object; ref?: unknown; initialPr?: unknown };
 
-void test("a registered local change reaches no GitHub path, cold or warm: no request, no lease", async (t) => {
+interface World {
+  base: string;
+  head: string;
+  /** The local provider's own capability column. */
+  capabilities: unknown;
+  /** How many times the registration built the change's session. */
+  builds: () => number;
+  /** Asserts nothing after `mark()` reached GitHub or took a lease. */
+  assertUntouched: () => Promise<void>;
+  /** Starts the count again (after what the server does for its own account at startup). */
+  mark: () => Promise<void>;
+}
+
+/**
+ * A server with `local/sandbox#1` registered, started with `options`. The lease count starts
+ * before the server does, so a pre-open at startup is counted too.
+ */
+const world = async (
+  t: TestContext,
+  options: Pick<StartServerOptions, "initial" | "launchTarget"> = {},
+  signedOut = false,
+): Promise<World> => {
   withEnv(t, {
     PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
     PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
@@ -102,8 +126,17 @@ void test("a registered local change reaches no GitHub path, cold or warm: no re
 
   const gh = fakeGitHub(t, { login: VIEWER });
   await gh.account.ready;
+  if (signedOut) await gh.account.signOut();
+  let leases = 0;
+  const lease = gh.account.lease.bind(gh.account);
+  gh.account.lease = (...args) => {
+    leases += 1;
+    return lease(...args);
+  };
+  let builds = 0;
   const server = await startServer({
     initial: null,
+    ...options,
     port: 0,
     open: false,
     github: gh.github,
@@ -113,8 +146,9 @@ void test("a registered local change reaches no GitHub path, cold or warm: no re
       [
         KEY,
         {
-          open: async () =>
-            openSessionFor({
+          open: async () => {
+            builds += 1;
+            return openSessionFor({
               repo: "local/sandbox",
               number: 1,
               dir: clone,
@@ -125,7 +159,8 @@ void test("a registered local change reaches no GitHub path, cold or warm: no re
                 repo: "local/sandbox",
                 opened: { pr: await source.operations.open(), source },
               },
-            }),
+            });
+          },
         },
       ],
     ]),
@@ -133,21 +168,53 @@ void test("a registered local change reaches no GitHub path, cold or warm: no re
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const base = `http://127.0.0.1:${address.port}`;
 
-  // What the server does at startup for its own account is before the count.
-  await gh.idle();
-  const before = gh.requests().length;
-  let leases = 0;
-  const lease = gh.account.lease.bind(gh.account);
-  gh.account.lease = (...args) => {
-    leases += 1;
-    return lease(...args);
+  let before = 0;
+  let leasesBefore = 0;
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    head,
+    capabilities: source.operations.capabilities,
+    builds: () => builds,
+    mark: async () => {
+      await gh.idle();
+      before = gh.requests().length;
+      leasesBefore = leases;
+    },
+    assertUntouched: async () => {
+      await gh.idle();
+      assert.deepEqual(
+        gh
+          .requests()
+          .slice(before)
+          .map((request) => `${request.path} ${JSON.stringify(request.body ?? "").slice(0, 80)}`),
+        [],
+      );
+      assert.equal(leases - leasesBefore, 0);
+    },
   };
+};
+
+/** The served session of the local change: its head and the column it reports. */
+const assertSession = async ({ base, head, capabilities }: World): Promise<void> => {
+  const res = await fetch(`${base}/api/pr/local/sandbox/1/session`);
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
+  const payload = JSON.parse(text) as { head: string; capabilities: unknown };
+  assert.equal(payload.head, head);
+  // The session reports its own provider's column, never its GitHub host's.
+  assert.deepEqual(payload.capabilities, capabilities);
+};
+
+void test("a registered local change reaches no GitHub path, cold or warm: no request, no lease", async (t) => {
+  const w = await world(t);
+  // What the server does at startup for its own account is before the count.
+  await w.mark();
 
   const sendAll = async (when: string): Promise<void> => {
     for (const { path, init, status, unsupported } of REQUESTS) {
-      const res = await fetch(`${base}${path}`, init);
+      const res = await fetch(`${w.base}${path}`, init);
       const text = await res.text();
       assert.equal(res.status, status, `${when} ${path}: ${text}`);
       if (unsupported) {
@@ -161,24 +228,57 @@ void test("a registered local change reaches no GitHub path, cold or warm: no re
 
   // Cold: no session exists yet, and the first request names the review.
   await sendAll("cold");
-  const session = await fetch(`${base}/api/pr/local/sandbox/1/session`);
-  const text = await session.text();
-  assert.equal(session.status, 200, text);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
-  const payload = JSON.parse(text) as { head: string; capabilities: unknown };
-  assert.equal(payload.head, head);
-  // The session reports its own provider's column, never its GitHub host's.
-  assert.deepEqual(payload.capabilities, source.operations.capabilities);
+  await assertSession(w);
   // Warm: the session is built.
   await sendAll("warm");
-
-  await gh.idle();
-  assert.deepEqual(
-    gh
-      .requests()
-      .slice(before)
-      .map((request) => `${request.path} ${JSON.stringify(request.body ?? "").slice(0, 80)}`),
-    [],
-  );
-  assert.equal(leases, 0);
+  await w.assertUntouched();
 });
+
+void test("opening a registered local change by name looks up no repository and no identity", async (t) => {
+  const w = await world(t);
+  await w.mark();
+  const res = await fetch(`${w.base}/api/pr/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: KEY }),
+  });
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  assert.deepEqual(parsed(text).ref, { owner: "local", repo: "sandbox", number: 1 });
+  await assertSession(w);
+  await w.assertUntouched();
+});
+
+void test("a registered local change as the launch PR opens through its provider before listening", async (t) => {
+  const w = await world(t, { initial: { owner: "local", repo: "sandbox", number: 1 } });
+  // The launch built it, once, with no request or lease from the start of the server on.
+  assert.equal(w.builds(), 1);
+  await w.assertUntouched();
+  await assertSession(w);
+  assert.equal(w.builds(), 1);
+  await w.assertUntouched();
+});
+
+for (const signedOut of [false, true]) {
+  void test(`a deferred launch naming a registered local change opens it with no account lookup (${signedOut ? "signed out" : "signed in"})`, async (t) => {
+    const w = await world(t, { launchTarget: KEY }, signedOut);
+    // The server starts its pre-open at startup: wait for the build, then nothing was asked.
+    for (let i = 0; i < 200 && w.builds() === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(w.builds(), 1);
+    await w.assertUntouched();
+    const boot = await fetch(`${w.base}/api/boot`);
+    const text = await boot.text();
+    assert.equal(boot.status, 200, text);
+    assert.deepEqual(parsed(text).initialPr, {
+      owner: "local",
+      repo: "sandbox",
+      number: 1,
+      locator: "github:github.com:local/sandbox#1",
+    });
+    // The boot's own reads (the working directory's repository, the viewer) name no PR.
+    await w.mark();
+    await assertSession(w);
+    assert.equal(w.builds(), 1);
+    await w.assertUntouched();
+  });
+}

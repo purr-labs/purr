@@ -5845,6 +5845,18 @@ export const startServer = async ({
     return built;
   };
   /**
+   * Opens `ref`'s session ahead of any request for it, through its provider: a registered local
+   * change builds from its registration, choosing no identity and taking no lease; any other
+   * change runs `onGitHub`. Every pre-open (the launch PR, a deferred launch) comes through here.
+   */
+  const preOpen = (
+    ref: PrRef,
+    onGitHub: () => Promise<Session | null>,
+  ): Promise<Session | null> => {
+    const change = localChangeOf(ref);
+    return change ? localSessionOf(ref, change) : onGitHub();
+  };
+  /**
    * Serves a request on a local change's path: only the routes its provider serves, from its
    * own session. Nothing here chooses an identity, takes a lease or registers an operation.
    */
@@ -7116,39 +7128,43 @@ export const startServer = async ({
   // do not abort server startup on auth/not-found errors so launching a private
   // PR whose owning identity is pinned still opens the UI cleanly.
   const refused: { message?: string } = {};
-  // The pre-open holds the PR's binding until its session is opening (S4-05).
-  const releaseInitial = initial ? bindings.hold(initial) : null;
-  const initialEntry = initial
-    ? await sessions
-        .open(initial, boundDepsOf(await bindings.resolve(initial)))
-        .finally(() => releaseInitial?.())
-        .catch((error: unknown) => {
-          if (
-            error instanceof OwnedElsewhereError ||
-            error instanceof OwnerBudgetError ||
-            error instanceof LocalCopyGoneError
-          ) {
-            refused.message = error.message;
-            return null;
-          }
-          // With several stored, another identity may open it from the tab: launch goes on.
-          if (
-            census().severalStored &&
-            (error instanceof GitHubApiError ||
-              error instanceof SignedOutError ||
-              error instanceof AccountChangedError ||
-              error instanceof git.GitError ||
-              (error instanceof Error && /not found|inaccessible|SAML/i.test(error.message)))
-          ) {
-            return null;
-          }
-          throw error;
-        })
+  const openInitialOnGitHub = async (ref: PrRef): Promise<Session | null> => {
+    // The pre-open holds the PR's binding until its session is opening (S4-05).
+    const releaseInitial = bindings.hold(ref);
+    const initialEntry = await sessions
+      .open(ref, boundDepsOf(await bindings.resolve(ref)))
+      .finally(() => releaseInitial())
+      .catch((error: unknown) => {
+        if (
+          error instanceof OwnedElsewhereError ||
+          error instanceof OwnerBudgetError ||
+          error instanceof LocalCopyGoneError
+        ) {
+          refused.message = error.message;
+          return null;
+        }
+        // With several stored, another identity may open it from the tab: launch goes on.
+        if (
+          census().severalStored &&
+          (error instanceof GitHubApiError ||
+            error instanceof SignedOutError ||
+            error instanceof AccountChangedError ||
+            error instanceof git.GitError ||
+            (error instanceof Error && /not found|inaccessible|SAML/i.test(error.message)))
+        ) {
+          return null;
+        }
+        throw error;
+      });
+    if (initialEntry) {
+      seedFingerprints(ref, initialEntry.session);
+      startCarryOver(ref, initialEntry.session);
+    }
+    return initialEntry?.session ?? null;
+  };
+  const initialSession = initial
+    ? await preOpen(initial, () => openInitialOnGitHub(initial))
     : null;
-  if (initial && initialEntry) {
-    seedFingerprints(initial, initialEntry.session);
-    startCarryOver(initial, initialEntry.session);
-  }
 
   let currentInitialPr: PrRef | null = initial ?? null;
   let pendingLaunchTarget: string | null = launchTarget ?? null;
@@ -7156,6 +7172,20 @@ export const startServer = async ({
   let pendingResolution: { generation: number; promise: Promise<PrRef | null> } | null = null;
 
   const startPendingResolution = (): Promise<PrRef | null> | null => {
+    // A launch naming a registered local change needs no account: it opens through its provider.
+    const named =
+      pendingLaunchTarget === null
+        ? null
+        : parsePrRef(pendingLaunchTarget.trim(), { origin: account.host().web });
+    if (named && localChangeOf(named)) {
+      currentInitialPr = named;
+      pendingLaunchTarget = null;
+      // `named` is a local change, so the GitHub arm never runs.
+      void preOpen(named, () => Promise.resolve(null)).catch(() => {
+        // best-effort pre-open: the tab's own session open reports a failure
+      });
+      return Promise.resolve(named);
+    }
     const curGen = account.generation();
     if (pendingResolution !== null && pendingResolution.generation === curGen) {
       return pendingResolution.promise;
@@ -7177,7 +7207,7 @@ export const startServer = async ({
         if (resolved) {
           currentInitialPr = resolved;
           pendingLaunchTarget = null;
-          void (async () => {
+          void preOpen(resolved, async () => {
             // The pre-open holds the PR's binding until its session is opening (S4-05).
             const release = bindings.hold(resolved);
             try {
@@ -7189,12 +7219,13 @@ export const startServer = async ({
               const entry = await sessions.open(resolved, boundDepsOf(ctx));
               seedFingerprints(resolved, entry.session);
               startCarryOver(resolved, entry.session);
-            } catch {
-              // best-effort pre-open after sign-in
+              return entry.session;
             } finally {
               release();
             }
-          })();
+          }).catch(() => {
+            // best-effort pre-open after sign-in
+          });
         }
         return resolved;
       } catch (err: unknown) {
@@ -7231,7 +7262,7 @@ export const startServer = async ({
     }
   });
 
-  if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
+  if (pendingLaunchTarget !== null) {
     void startPendingResolution();
   }
 
@@ -10703,6 +10734,9 @@ export const startServer = async ({
      */
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
+      // A registered local change opens through its provider: no repository lookup for it.
+      const named = parsePrRef(text, { origin: account.host().web });
+      if (named && localChangeOf(named)) return { ref: sessionRef(named) };
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
       // A URL opens only when it is on the configured host's web origin. An
       // `/issues/N` link opens as PR N: GitHub serves a PR at its issue URL too,
@@ -12561,8 +12595,8 @@ export const startServer = async ({
   }
   owners.setPort(serverAddress.port);
   const address = `http://127.0.0.1:${serverAddress.port}`;
-  if (initialEntry) {
-    const { session } = initialEntry;
+  if (initialSession) {
+    const session = initialSession;
     console.log(
       `purr — ${terminalSafe(session.repo)}#${session.pr.number}: ${terminalSafe(session.pr.title)}`,
     );
