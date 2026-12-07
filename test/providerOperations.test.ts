@@ -39,6 +39,8 @@ import {
   ReviewAlreadyPendingError,
   ReviewBodyRefusedError,
   ThreadNotOnChangeError,
+  mergeFailureOf,
+  MergeWriteRefusedError,
   type Change,
   type ChangeOperations,
 } from "../src/providers/operations.ts";
@@ -1339,6 +1341,52 @@ void test("local: a push while merging moves nothing: the merge is refused as a 
   const after = await ops.open();
   assert.equal(after.state, "open");
   assert.equal(after.head, pushed);
+});
+
+void test("github: a merge result read for a pull request no id finds is gone, whoever reads", async (t) => {
+  const fixture = repo(t);
+  const gh = fakeGitHub(t, { login: VIEWER });
+  serveGitHubChanges(gh, VIEWER, [githubPr(fixture, 1)]);
+  const ops = githubChangeOperations(
+    gh.github,
+    { repo: "octo/widgets", number: 1, id: "PR_deleted" },
+    PROVIDER_COLUMNS.github,
+  );
+  assert.deepEqual(await ops.mergeResult("u-1", { timeoutMs: 10_000 }), {
+    kind: "not_found",
+    gone: true,
+  });
+});
+
+void test("a failed merge read or write means its named code and words, and nothing else's", () => {
+  assert.deepEqual(
+    mergeFailureOf(
+      new MergeWriteRefusedError("already_up_to_date", "head sha didn't match", {
+        httpStatus: 422,
+      }),
+    ),
+    { code: "already_up_to_date", message: "head sha didn't match" },
+  );
+  // Words a provider's table would name are not read here.
+  assert.deepEqual(mergeFailureOf(new Error("Head branch was modified")), {
+    code: "unknown",
+    message: "Head branch was modified",
+  });
+});
+
+void test("the merge workflow reads no provider's wording: only GitHub's adapter classifies it", () => {
+  const root = join(import.meta.dirname, "..", "src");
+  const readers = readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((path) => path.endsWith(".ts"))
+    .filter((path) =>
+      /from "[./]*(?:providers\/github\/)?mergeErrors\.ts"/.test(
+        readFileSync(join(root, path), "utf8"),
+      ),
+    )
+    .map((path) => path.split(sep).join("/"));
+  assert.deepEqual(readers, ["providers/github/operations.ts"]);
+  const service = readFileSync(join(root, "mergeService.ts"), "utf8");
+  assert.doesNotMatch(service, /githubErrors\.ts|GitHubApiError/);
 });
 
 void test("github: a first page with a next page is not the whole commit list", async (t) => {

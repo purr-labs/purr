@@ -383,3 +383,27 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
   assert.ok(tickCount > beforeReset, "reconciler must continue ticking after reset");
   recon.stop();
 });
+
+void test("a merge read by another identity: not found stays pending, unless the change is gone", async (t) => {
+  for (const gone of [false, true]) {
+    const root = tmpDir(t, "purr-merge-ops-");
+    const writer = createMergeOpStore(root);
+    const { recon } = make(root, {
+      getResult: async () => ({
+        kind: "not_found",
+        notByStarter: true,
+        ...(gone ? { gone: true as const } : {}),
+      }),
+    });
+    const opId = writer.newOpId();
+    await writer.writeClaim("o/r#1", opId, claim());
+    await writer.writeSubmitted("o/r#1", opId, accepted);
+    await recon.observe("o/r#1", opId, 10_000);
+    const [files] = await writer.list("o/r#1");
+    assert.deepEqual(
+      files?.observations.map((o) => (o.kind === "error" ? o.error : o.status)),
+      gone ? ["not_found"] : [],
+      gone ? "a gone change's merge is not found" : "another identity's not-found waits",
+    );
+  }
+});

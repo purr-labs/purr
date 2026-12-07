@@ -663,9 +663,8 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
   const reconciler2 = createMergeOpReconciler({
     store,
     watched: () => [{ owner: "octo", repo: "smoke", number: 1 }],
-    getResult: async () => {
-      throw new RepositoryMovedError("repository moved");
-    },
+    // A moved repository the id no longer finds: the adapter answers "not found, gone".
+    getResult: async () => ({ kind: "not_found", gone: true }),
     refreshLayers: async () => [],
     publish: () => {},
     account: fakeAccount(),
@@ -681,7 +680,7 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
     assert.equal(
       opFiles2.observations[0].error,
       "not_found",
-      "RepositoryMovedError must record not_found, never transport",
+      "a gone pull request records not_found, never transport",
     );
   }
 });

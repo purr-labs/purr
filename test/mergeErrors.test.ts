@@ -1,4 +1,4 @@
-// `classifyMergeError` (src/mergeErrors.ts) — one case per row of §4.3's table,
+// `classifyMergeError` (src/providers/github/mergeErrors.ts) — one case per row of §4.3's table,
 // plus the two properties that matter more than the table itself: an unknown
 // message still surfaces GitHub's text verbatim, and a network-shaped failure is
 // `offline` whatever else it says.
@@ -12,10 +12,9 @@ import {
   classifyAsyncMergeResponse,
   classifyGraphqlMergeError,
   classifyMergeError,
-} from "../src/mergeErrors.ts";
+} from "../src/providers/github/mergeErrors.ts";
 import { GitHubApiError, GitHubNetworkError, GitHubTimeoutError } from "../src/githubErrors.ts";
 import type { MergeErrorCode } from "@purr/api-types";
-import { MergeWriteRefusedError } from "../src/providers/operations.ts";
 
 /** A failed merge mutation or REST call as GitHubApiError reports it. */
 const apiFailure = (message: string, status = 422): GitHubApiError =>
@@ -196,16 +195,5 @@ void test("classifyGraphqlMergeError and classifyMergeError match message distin
     const fromMerge = classifyMergeError(error);
     assert.equal(fromMerge.code, expectedCode, `classifyMergeError for "${message}"`);
     assert.equal(fromMerge.message, message);
-  }
-});
-
-void test("a refusal a provider already named keeps its meaning and its words, whatever they say", () => {
-  // Words that would read as another code: the provider's own code wins.
-  const refusal = new MergeWriteRefusedError("already_up_to_date", "head sha didn't match");
-  for (const classify of [classifyMergeError, classifyGraphqlMergeError]) {
-    assert.deepEqual(classify(refusal), {
-      code: "already_up_to_date",
-      message: "head sha didn't match",
-    });
   }
 });

@@ -94,8 +94,11 @@ export type MergeSubmission = WithoutDetectedAt<MergeOpSubmitted>;
 
 /** A merge's result as the provider answers it, by the id its submission named. */
 export type MergeResultAnswer =
-  /** The provider has no merge by that id (or does not show it to this reader). */
-  | { kind: "not_found" }
+  /**
+   * The provider has no merge by that id (or does not show it to this reader); `gone`: the
+   * change itself is not found, whoever reads.
+   */
+  | { kind: "not_found"; gone?: true }
   /** The provider answered, but not with a merge's state: nothing learned. */
   | { kind: "unrecognized" }
   | {
@@ -103,6 +106,8 @@ export type MergeResultAnswer =
       status: "pending" | "merged" | "enqueued" | "failed";
       message?: string;
       sha?: string;
+      /** A failed merge's reason, as purr names it. */
+      code?: MergeErrorCode;
     };
 
 /** Where a change stands. */
@@ -257,18 +262,35 @@ export class ChangeReplacedError extends Error {
 }
 
 /**
- * The provider refused a merge write (an update, an auto-merge, a dequeue, a branch deletion)
- * for a reason it names: `code` is what the refusal means for purr, `message` the provider's
- * words.
+ * A merge read or write failed (a refusal, a merge gate that could not be read, the provider
+ * out of reach), named by the provider's adapter: `code` is what it means for purr, `message`
+ * the provider's words.
  */
 export class MergeWriteRefusedError extends Error {
   readonly code: MergeErrorCode;
-  constructor(code: MergeErrorCode, message: string) {
-    super(message);
+  /** The provider's HTTP status for it, where it answered one. */
+  readonly httpStatus: number | undefined;
+  /** `cause`: the provider's own error, when there is one, answered over HTTP as it is. */
+  constructor(
+    code: MergeErrorCode,
+    message: string,
+    options?: { cause?: unknown; httpStatus?: number },
+  ) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "MergeWriteRefusedError";
     this.code = code;
+    this.httpStatus = options?.httpStatus;
   }
 }
+
+/** What a failed merge read or write means for the merge workflow: its code and words. */
+export const mergeFailureOf = (error: unknown): { code: MergeErrorCode; message: string } =>
+  error instanceof MergeWriteRefusedError
+    ? { code: error.code, message: error.message }
+    : {
+        code: "unknown",
+        message: (error instanceof Error ? error.message : String(error)) || "the merge failed",
+      };
 
 /**
  * A review could not be started, or a single comment published, because the viewer already
@@ -324,7 +346,9 @@ export class ReviewBodyRefusedError extends Error {
  * HTTP answer stays the provider's (its status and wording); any other error as it is.
  */
 export const answeredError = (error: unknown): unknown =>
-  (error instanceof ReviewAlreadyPendingError || error instanceof ReviewBodyRefusedError) &&
+  (error instanceof ReviewAlreadyPendingError ||
+    error instanceof ReviewBodyRefusedError ||
+    error instanceof MergeWriteRefusedError) &&
   error.cause !== undefined
     ? error.cause
     : error;

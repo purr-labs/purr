@@ -5,6 +5,7 @@
 
 import type {
   DiffLine,
+  MergeErrorCode,
   PrGithubState,
   ProviderCapabilities,
   ReviewStatePayload,
@@ -17,6 +18,7 @@ import {
   isLineUnresolvedError,
   isOnePendingReviewError,
   lineOutsideDiffAmong,
+  RepositoryMovedError,
   type AsyncMergeResponse,
   type DraftReviewThreadInput,
   type MergeBoxWire,
@@ -26,6 +28,7 @@ import {
 } from "../../github.ts";
 import {
   GitHubAbortError,
+  GitHubApiError,
   GitHubNetworkError,
   GitHubTimeoutError,
   isMissingBodyQuirk,
@@ -37,7 +40,12 @@ import {
   stackRebaseCandidate,
   unmergedStackLayers,
 } from "../../mergeBox.ts";
-import { classifyAsyncMergeResponse } from "../../mergeErrors.ts";
+import {
+  classifyAsyncMergeResponse,
+  classifyGraphqlMergeError,
+  classifyMergeError,
+} from "./mergeErrors.ts";
+import { AccountChangedError } from "../../account/account.ts";
 import { mapCheckSuites } from "../../annotations.ts";
 import { deriveLifecycle } from "../../reviewState.ts";
 import { githubReviewState } from "./status.ts";
@@ -61,6 +69,7 @@ import {
   CommentMisplacedError,
   EmptyReviewError,
   LineOutsideDiffError,
+  MergeWriteRefusedError,
   ReviewAlreadyPendingError,
   ReviewBodyRefusedError,
   ThreadNotOnChangeError,
@@ -241,7 +250,31 @@ const mergeResultOf = (response: AsyncMergeResponse): MergeResultAnswer =>
           status: response.status,
           ...(response.message !== undefined && { message: response.message }),
           ...(response.sha !== undefined && { sha: response.sha }),
+          // A failed merge's words, named once here: the merge workflow never reads them.
+          ...(response.status === "failed" && { code: classifyAsyncMergeResponse(response).code }),
         };
+
+/**
+ * Runs a merge read or write, naming GitHub's failure of it for the merge workflow (its code
+ * by `classify`, GitHub's own error behind it); a changed account passes through as it is.
+ */
+const namingRefusals = async <T>(
+  classify: (error: unknown) => { code: MergeErrorCode; message: string },
+  run: () => Promise<T>,
+): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof AccountChangedError || error instanceof MergeWriteRefusedError) {
+      throw error;
+    }
+    const { code, message } = classify(error);
+    throw new MergeWriteRefusedError(code, message, {
+      cause: error,
+      ...(error instanceof GitHubApiError && { httpStatus: error.status }),
+    });
+  }
+};
 
 /**
  * Where a line of the change's diff at an earlier commit sits for GitHub's position-based
@@ -586,22 +619,25 @@ export const githubChangeOperations = (
       requireCapability(capabilities, "reviewedFiles");
       await gh.setViewed((await target()).pullRequestId, path, viewed);
     },
-    mergeGate: async (base) =>
-      mergeGateOf(
-        await gh.mergeBoxFor(bound.repo, bound.number, base, {
-          ...(bound.id ? { expectedPrId: bound.id } : {}),
-          capabilities,
-        }),
-        base,
-        bound.repo,
-        gh,
+    mergeGate: (base) =>
+      namingRefusals(classifyMergeError, async () =>
+        mergeGateOf(
+          await gh.mergeBoxFor(bound.repo, bound.number, base, {
+            ...(bound.id ? { expectedPrId: bound.id } : {}),
+            capabilities,
+          }),
+          base,
+          bound.repo,
+          gh,
+        ),
       ),
-    relocate: async () => {
-      const { pullRequestId } = await target();
-      const location = await gh.resolvePrLocation(await gh.lease(), pullRequestId);
-      bound = { ...location, id: pullRequestId };
-      return location;
-    },
+    relocate: () =>
+      namingRefusals(classifyMergeError, async () => {
+        const { pullRequestId } = await target();
+        const location = await gh.resolvePrLocation(await gh.lease(), pullRequestId);
+        bound = { ...location, id: pullRequestId };
+        return location;
+      }),
     merge: async (request, { timeoutMs }) => {
       if (request.action === "merge_queue") requireCapability(capabilities, "mergeQueue");
       try {
@@ -617,44 +653,56 @@ export const githubChangeOperations = (
         ) {
           return { outcome: "indeterminate", origin: "ours" };
         }
+        return namingRefusals(classifyMergeError, () => Promise.reject(error));
+      }
+    },
+    mergeResult: async (id, { timeoutMs }) => {
+      try {
+        return mergeResultOf(
+          await gh.mergeAsyncResult(
+            bound.id === undefined
+              ? { repo: bound.repo, number: bound.number }
+              : { repo: bound.repo, number: bound.number, pullRequestId: bound.id },
+            id,
+            { timeoutMs },
+          ),
+        );
+      } catch (error) {
+        // The change's id finds no pull request: no merge on it is to be seen, by anyone.
+        if (error instanceof RepositoryMovedError) return { kind: "not_found", gone: true };
         throw error;
       }
     },
-    mergeResult: async (id, { timeoutMs }) =>
-      mergeResultOf(
-        await gh.mergeAsyncResult(
-          bound.id === undefined
-            ? { repo: bound.repo, number: bound.number }
-            : { repo: bound.repo, number: bound.number, pullRequestId: bound.id },
-          id,
-          { timeoutMs },
-        ),
-      ),
     mergeSetLayers: (changeIds, { timeoutMs }) => gh.mergeLayersFor(changeIds, { timeoutMs }),
-    branchHead: (branch) => gh.headRefOidFor(branch),
-    deleteBranch: (branch) => gh.deleteRef(branch),
+    branchHead: (branch) => namingRefusals(classifyMergeError, () => gh.headRefOidFor(branch)),
+    deleteBranch: (branch) => namingRefusals(classifyMergeError, () => gh.deleteRef(branch)),
     enableAutoMerge: async (input) => {
       requireCapability(capabilities, "autoMerge");
-      return gh.enablePullRequestAutoMerge({
-        pullRequestId: (await target()).pullRequestId,
-        ...input,
-      });
+      return namingRefusals(classifyGraphqlMergeError, async () =>
+        gh.enablePullRequestAutoMerge({ pullRequestId: (await target()).pullRequestId, ...input }),
+      );
     },
     disableAutoMerge: async () => {
       requireCapability(capabilities, "autoMerge");
-      await gh.disablePullRequestAutoMerge({ pullRequestId: (await target()).pullRequestId });
+      await namingRefusals(classifyGraphqlMergeError, async () =>
+        gh.disablePullRequestAutoMerge({ pullRequestId: (await target()).pullRequestId }),
+      );
     },
     dequeue: async () => {
       requireCapability(capabilities, "mergeQueue");
-      await gh.dequeuePullRequest({ id: (await target()).pullRequestId });
+      await namingRefusals(classifyGraphqlMergeError, async () =>
+        gh.dequeuePullRequest({ id: (await target()).pullRequestId }),
+      );
     },
     updateBranch: async ({ expectedHeadOid, method }) => {
       requireCapability(capabilities, "updateFromBase");
-      await gh.updatePullRequestBranch({
-        pullRequestId: (await target()).pullRequestId,
-        expectedHeadOid,
-        updateMethod: method,
-      });
+      await namingRefusals(classifyGraphqlMergeError, async () =>
+        gh.updatePullRequestBranch({
+          pullRequestId: (await target()).pullRequestId,
+          expectedHeadOid,
+          updateMethod: method,
+        }),
+      );
     },
     viewer: () => gh.getViewerLogin(),
     commitChecks: () => gh.commitChecksRollups(bound.repo, bound.number),
@@ -672,11 +720,13 @@ export const githubChangeOperations = (
     // GitHub rebases a stack's layer as it updates any branch: by rebase.
     rebaseStackLayer: async ({ expectedHeadOid }) => {
       requireCapability(capabilities, "nativeStacks");
-      await gh.updatePullRequestBranch({
-        pullRequestId: (await target()).pullRequestId,
-        expectedHeadOid,
-        updateMethod: "REBASE",
-      });
+      await namingRefusals(classifyGraphqlMergeError, async () =>
+        gh.updatePullRequestBranch({
+          pullRequestId: (await target()).pullRequestId,
+          expectedHeadOid,
+          updateMethod: "REBASE",
+        }),
+      );
     },
     queueExists: async (branch) => {
       requireCapability(capabilities, "mergeQueue");

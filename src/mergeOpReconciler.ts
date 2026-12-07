@@ -9,7 +9,6 @@
 import type { MergeLayerOutcome } from "@purr/api-types";
 
 import { AccountChangedError } from "./account/account.ts";
-import { RepositoryMovedError } from "./github.ts";
 import type { MergeResultAnswer } from "./providers/operations.ts";
 import { terminalSafe } from "./terminalText.ts";
 import {
@@ -197,7 +196,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     };
     try {
       const response = await deps.getResult(prKey, target, uuid, timeoutMs, files.claim.startedBy);
-      if (response.kind === "not_found" && response.notByStarter === true) {
+      if (response.kind === "not_found" && response.notByStarter === true && !response.gone) {
         // Pending, never lost, until the starter reads it or is removed.
         if (currency.check()) lastPolledAt.set(opId, now());
         return;
@@ -214,6 +213,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
           details: {
             ...(response.message !== undefined && { message: response.message }),
             ...(response.sha !== undefined && { sha: response.sha }),
+            ...(response.code !== undefined && { code: response.code }),
           },
           observedAt,
         };
@@ -222,12 +222,8 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       // The reading identity changed mid-read (its fence): nothing was observed, and the
       // next run asks again. Not a transport failure.
       if (err instanceof AccountChangedError) return;
-      if (err instanceof RepositoryMovedError) {
-        candidate = { kind: "error", error: "not_found", observedAt };
-      } else {
-        // A timeout or a network failure: observation is unavailable, never a failure.
-        candidate = { kind: "error", error: "transport", observedAt };
-      }
+      // A timeout or a network failure: observation is unavailable, never a failure.
+      candidate = { kind: "error", error: "transport", observedAt };
     }
     if (!currency.check()) return;
     lastPolledAt.set(opId, now());

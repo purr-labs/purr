@@ -1,5 +1,6 @@
-// Pure classification of a failed merge into one of purr's own `MergeErrorCode`s
-// — a regex table over GitHub's messages, unit-tested without a fake `gh`.
+// Pure classification of a failed GitHub merge into one of purr's own `MergeErrorCode`s
+// — a regex table over GitHub's messages, unit-tested without a fake `gh`. Only GitHub's
+// adapter reads it: the merge workflow gets its refusals already named.
 //
 // THE TABLE ADDS A CODE; IT NEVER SWALLOWS TEXT. `classifyMergeError` always
 // returns GitHub's own message alongside the code, and an unrecognized message
@@ -10,13 +11,12 @@
 
 import type { MergeErrorCode } from "@purr/api-types";
 
-import type { AsyncMergeResponse } from "./github.ts";
+import type { AsyncMergeResponse } from "../../github.ts";
 
-import { classifyGitHubError } from "./connectivity.ts";
-import { RateLimitedError, RepositoryMovedError } from "./github.ts";
-import { GitHubApiError } from "./githubErrors.ts";
-import { MergeWriteRefusedError } from "./providers/operations.ts";
-import { responseErrorText, stringifyStderr } from "./responseErrors.ts";
+import { classifyGitHubError } from "../../connectivity.ts";
+import { RateLimitedError, RepositoryMovedError } from "../../github.ts";
+import { GitHubApiError } from "../../githubErrors.ts";
+import { responseErrorText, stringifyStderr } from "../../responseErrors.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -84,8 +84,6 @@ const codeFor = (text: string): MergeErrorCode | undefined => {
  * User-facing error text from child failures follows src/responseErrors.ts.
  */
 export const classifyMergeError = (error: unknown): ClassifiedMergeError => {
-  // A refusal the provider's adapter already named.
-  if (error instanceof MergeWriteRefusedError) return { code: error.code, message: error.message };
   if (error instanceof RepositoryMovedError) {
     return {
       code: "repository-moved",

@@ -32,18 +32,19 @@ import type { ProviderCapabilities } from "@purr/api-types";
 import type { GitHub } from "./github.ts";
 import { wireMergeOp } from "./providers/github/wireKeys.ts";
 import { AccountChangedError } from "./account/account.ts";
-import { GitHubApiError } from "./githubErrors.ts";
-import { classifyGraphqlMergeError, classifyMergeError } from "./mergeErrors.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
-import type {
-  ChangeOperations,
-  MergeGateRead,
-  MergeRequest,
-  MergeSubmission,
+import {
+  mergeFailureOf,
+  MergeWriteRefusedError,
+  type ChangeOperations,
+  type MergeGateRead,
+  type MergeRequest,
+  type MergeSubmission,
 } from "./providers/operations.ts";
 import type { MergeHold } from "./appDispatch.ts";
 import type { MergeOpReconciler } from "./mergeOpReconciler.ts";
 import {
+  failureCodeOf,
   isBlockingForAdmission,
   MergeOpStoreError,
   prKeyOf,
@@ -86,9 +87,13 @@ export class MergeRefused extends Error {
   }
 }
 
+/** The provider's HTTP status for a refused merge, where it answered one; else a conflict. */
+const httpStatusOf = (error: unknown): number =>
+  error instanceof MergeWriteRefusedError ? (error.httpStatus ?? 409) : 409;
+
 export const rethrowAsMergeRefusal = (error: unknown): never => {
   if (error instanceof AccountChangedError) throw error;
-  const classified = classifyGraphqlMergeError(error);
+  const classified = mergeFailureOf(error);
   if (classified.code === "offline") throw error;
   throw new MergeRefused(classified.code, classified.message);
 };
@@ -262,7 +267,7 @@ const deleteHeadRef = async (change: ChangeOperations, branch: string): Promise<
     await change.deleteBranch(branch);
     return { deleted: true };
   } catch (error) {
-    return { deleted: false, error: classifyMergeError(error).message };
+    return { deleted: false, error: mergeFailureOf(error).message };
   }
 };
 
@@ -279,7 +284,7 @@ export const deleteMergedHeadRef = async (
   try {
     oid = await change.branchHead(branch);
   } catch (error) {
-    return { deleted: false, error: classifyMergeError(error).message };
+    return { deleted: false, error: mergeFailureOf(error).message };
   }
   if (oid !== input.expectedHeadOid) {
     return { deleted: false, error: "the branch moved after the merge, so it was not deleted" };
@@ -764,10 +769,10 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       if (err instanceof AccountChangedError) {
         return await recordRejectedAccountChanged(err);
       }
-      const classified = classifyMergeError(err);
+      const classified = mergeFailureOf(err);
       await record({
         outcome: "rejected",
-        httpStatus: err instanceof GitHubApiError ? err.status : 409,
+        httpStatus: httpStatusOf(err),
         details: { message: classified.message, code: classified.code },
         origin: "ours",
         detectedAt: new Date(deps.now()).toISOString(),
@@ -782,10 +787,10 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
           submission = await change.merge(request, { timeoutMs: putTimeoutMs });
         } catch (err) {
           if (err instanceof AccountChangedError) throw err;
-          const classified = classifyMergeError(err);
+          const classified = mergeFailureOf(err);
           await record({
             outcome: "rejected",
-            httpStatus: err instanceof GitHubApiError ? err.status : 409,
+            httpStatus: httpStatusOf(err),
             details: { message: classified.message, code: classified.code },
             origin: "ours",
             detectedAt: new Date(deps.now()).toISOString(),
@@ -833,11 +838,13 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       view = await operationView(opsKey, opId);
     }
     if (view.state === "failed") {
-      const refusal =
-        view.result?.code !== undefined
-          ? { code: view.result.code, message: view.result.message ?? "the merge failed" }
-          : classifyMergeError(new Error(view.result?.message ?? "the merge failed"));
-      throw new MergeRefused(refusal.code, refusal.message, undefined, { operation: wired(view) });
+      const files = (await deps.mergeOpStore.list(opsKey)).find((op) => op.opId === opId);
+      throw new MergeRefused(
+        (files && failureCodeOf(files)) ?? "unknown",
+        view.result?.message ?? "the merge failed",
+        undefined,
+        { operation: wired(view) },
+      );
     }
 
     let deletion: BranchDeletion = { deleted: false };
@@ -946,7 +953,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       }
     } catch (error) {
       if (error instanceof AccountChangedError) throw error;
-      const classified = classifyGraphqlMergeError(error);
+      const classified = mergeFailureOf(error);
       if (classified.code === "already_up_to_date") {
         return { outcome: "up_to_date" };
       }
@@ -1016,7 +1023,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
           };
         }
       } catch (error) {
-        const classified = classifyMergeError(error);
+        const classified = mergeFailureOf(error);
         boxError = { error: classified.message, code: classified.code };
       }
       if (!stillServes()) throw new AccountChangedError("binding moved");
