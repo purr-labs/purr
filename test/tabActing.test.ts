@@ -527,7 +527,11 @@ void test("a write admitted before a switch posts as the identity it named", asy
   const gate = s.gh.respondWhenGated(
     "reviews(states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+        },
+      },
     }),
     { as: octocat.login },
   );

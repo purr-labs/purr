@@ -112,7 +112,9 @@ const prJson = (repo: Repo): string =>
 const pendingAnswer = (id: string | null): string =>
   JSON.stringify({
     data: {
-      repository: { pullRequest: { reviews: { nodes: id === null ? [] : [{ id, body: "" }] } } },
+      repository: {
+        pullRequest: { id: "PR_smoke1", reviews: { nodes: id === null ? [] : [{ id, body: "" }] } },
+      },
     },
   });
 

@@ -162,6 +162,24 @@ export const outboxFromDisk = (raw: unknown): Outbox | null => {
   };
 };
 
+/**
+ * One change's place in the outbox: `repo`/`number` only address its file, and `changeId` (the
+ * pull request's node id, fixed when an entry is queued) selects its entries. Every read and
+ * write for a change goes through it, so a later pull request at the same address never sees,
+ * edits, adopts or discards another's entries.
+ */
+export interface OutboxChange {
+  repo: string;
+  number: number;
+  changeId: string;
+}
+
+/** `outbox` with only `changeId`'s entries. */
+const entriesOf = (outbox: Outbox, changeId: string): Outbox => ({
+  ...outbox,
+  entries: outbox.entries.filter((entry) => entry.changeId === changeId),
+});
+
 /** An edit or delete of the entry a replay is posting right now: answered 409 `outbox-sending`. */
 export class OutboxSendingError extends Error {
   readonly code = "outbox-sending";
@@ -209,6 +227,17 @@ export const loadOutbox = (
     // disk for manual inspection but is treated as empty.
     return null;
   }
+};
+
+/**
+ * One change's outbox: its entries alone, from the file at its address. Null when it has none.
+ * What a session overlays, holds and counts.
+ */
+export const outboxOf = (change: OutboxChange, store: string = stateDir()): Outbox | null => {
+  const file = loadOutbox(change.repo, change.number, store);
+  if (!file) return null;
+  const own = entriesOf(file, change.changeId);
+  return own.entries.length === 0 ? null : own;
 };
 
 export const saveOutbox = (outbox: Outbox, store: string = stateDir()): void => {
@@ -327,15 +356,16 @@ export const addEntry = (
  * entry. Throws `OutboxSendingError` while a replay is posting it.
  */
 export const removeEntry = (
-  repo: string,
-  number: number,
+  change: OutboxChange,
   entryId: string,
   store: string = stateDir(),
   currentPrincipal?: Principal | null,
 ): boolean => {
-  const outbox = loadOutbox(repo, number, store);
+  const outbox = loadOutbox(change.repo, change.number, store);
   if (!outbox) return false;
-  const index = outbox.entries.findIndex((entry) => entry.id === entryId);
+  const index = outbox.entries.findIndex(
+    (entry) => entry.id === entryId && entry.changeId === change.changeId,
+  );
   if (index === -1) return false;
   const entry = outbox.entries[index]!;
   if (
@@ -361,15 +391,16 @@ export const removeEntry = (
  * a replay is posting it.
  */
 export const updateEntryBody = (
-  repo: string,
-  number: number,
+  change: OutboxChange,
   entryId: string,
   body: string,
   store: string = stateDir(),
   currentPrincipal?: Principal | null,
 ): boolean => {
-  const outbox = loadOutbox(repo, number, store);
-  const entry = outbox?.entries.find((candidate) => candidate.id === entryId);
+  const outbox = loadOutbox(change.repo, change.number, store);
+  const entry = outbox?.entries.find(
+    (candidate) => candidate.id === entryId && candidate.changeId === change.changeId,
+  );
   if (!outbox || !entry) return false;
   if (
     currentPrincipal !== undefined &&
@@ -384,6 +415,45 @@ export const updateEntryBody = (
   delete entry.syncError;
   saveOutbox(outbox, store);
   return true;
+};
+
+/** What `adoptEntries` did: adopted every named entry of the change, or none (`foreign`). */
+export type AdoptOutcome = "adopted" | "foreign";
+
+/**
+ * Gives `owner` the change's ownerless entries among `entryIds`. Refuses all of them when any
+ * named entry already has an owner. Entries of another change at the same address are never
+ * matched.
+ */
+export const adoptEntries = (
+  change: OutboxChange,
+  entryIds: readonly string[],
+  owner: Principal,
+  store: string = stateDir(),
+): AdoptOutcome => {
+  const outbox = loadOutbox(change.repo, change.number, store);
+  if (!outbox) return "adopted";
+  const named = new Set(entryIds);
+  const matched = outbox.entries.filter(
+    (entry) => named.has(entry.id) && entry.changeId === change.changeId,
+  );
+  if (matched.some((entry) => entry.owner !== undefined)) return "foreign";
+  for (const entry of matched) {
+    entry.owner = { host: owner.host, userId: owner.userId, login: owner.login };
+  }
+  saveOutbox(outbox, store);
+  return "adopted";
+};
+
+/** The signed-in owners with queued entries in the file at `repo`/`number`: who replays it. */
+export const queuedOwnersAt = (
+  repo: string,
+  number: number,
+  store: string,
+  signedIn: SignedInSet,
+): Principal[] => {
+  const outbox = loadOutbox(repo, number, store);
+  return outbox ? queuedOwnersOf(outbox, signedIn) : [];
 };
 
 /**

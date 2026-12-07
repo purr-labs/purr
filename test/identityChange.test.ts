@@ -2219,7 +2219,7 @@ void test("M3: different-user switch through real server subscriber drops browse
     JSON.stringify({
       data: {
         viewer: { login: "octocat" },
-        repository: { pullRequest: { reviews: { nodes: [] } } },
+        repository: { pullRequest: { id: "PR_smoke1", reviews: { nodes: [] } } },
       },
     }),
   );
@@ -2245,6 +2245,7 @@ void test("M3: different-user switch through real server subscriber drops browse
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },
@@ -2574,6 +2575,7 @@ void test("after a different-user change the next payload's review commits come 
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },
@@ -2802,7 +2804,11 @@ void test("after a principal change the review route serves no previous viewer f
   gh.respondAlways(
     "reviews(states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+        },
+      },
     }),
   );
   gh.respondAlways("comments(first:100,after:$endCursor)", reviewPage("comments", []));
@@ -3236,6 +3242,7 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
       data: {
         repository: {
           pullRequest: {
+            id: "PR_smoke1",
             reviews: { nodes: [] },
           },
         },

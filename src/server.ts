@@ -95,6 +95,7 @@ import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.t
 import { resolveSince, parseSinceScope } from "./range.ts";
 import {
   isOnePendingReviewError,
+  PendingReviewElsewhereError,
   isEmptyReviewError,
   type GitHub,
   type PullRequestListItem,
@@ -2192,8 +2193,15 @@ export const outboxStoreFor = (sessionOrHost?: Session | string): string => {
   return storageRoot("state", host);
 };
 
+/** `session`'s change in the outbox: its file's address, and the entries that are its own. */
+const outboxChangeOf = (session: Session): outbox.OutboxChange => ({
+  repo: session.repo,
+  number: session.pr.number,
+  changeId: session.pr.id,
+});
+
 const outboxFor = (session: Session): outbox.Outbox | null =>
-  outbox.loadOutbox(session.repo, session.pr.number, outboxStoreFor(session));
+  outbox.outboxOf(outboxChangeOf(session), outboxStoreFor(session));
 
 /** The PR's last adopted review, only when both its shared and viewer parts are stored. */
 const storedReview = (session: Session, reviews?: ReviewCaches): ReviewPayload | undefined => {
@@ -2310,7 +2318,9 @@ export const reviewPayload = async (
   try {
     const [pending, threads, conversation, timeline] = await Promise.all([
       // A provider without pending reviews has none to read.
-      deps.capabilities.batchedReview ? gh.getPendingReview(session.repo, session.pr.number) : null,
+      deps.capabilities.batchedReview
+        ? gh.getPendingReview(session.repo, session.pr.number, session.pr.id)
+        : null,
       change.threads(),
       change.conversation(),
       // Known cost, deliberately left alone: this is a `--paginate` fetch on
@@ -7250,18 +7260,19 @@ export const startServer = async ({
   const getOrCreatePendingReview = (
     repo: string,
     number: number,
+    changeId: string,
     create: (() => Promise<string>) | null,
     gh: GitHub,
   ): Promise<{ id: string | null; body: string; created: boolean }> =>
     withPendingReviewLock(legacyKeyAsGivenOfSlug(repo, number), gh.account, async () => {
-      const pending = await gh.getPendingReview(repo, number);
+      const pending = await gh.getPendingReview(repo, number, changeId);
       if (pending) return { ...pending, created: false };
       if (!create) return { id: null, body: "", created: false };
       try {
         return { id: await create(), body: "", created: true };
       } catch (error) {
         if (!isOnePendingReviewError(error)) throw error;
-        const raced = await gh.getPendingReview(repo, number);
+        const raced = await gh.getPendingReview(repo, number, changeId);
         if (!raced) throw error;
         return { ...raced, created: false };
       }
@@ -7276,6 +7287,7 @@ export const startServer = async ({
     const { id } = await getOrCreatePendingReview(
       repo,
       number,
+      pullRequestId,
       async () => (await gh.createPendingReview(pullRequestId)).id,
       gh,
     );
@@ -7311,6 +7323,7 @@ export const startServer = async ({
     const pending = await getOrCreatePendingReview(
       repo,
       number,
+      pullRequestId,
       () => gh.createPendingReviewWithThread(pullRequestId, input),
       gh,
     );
@@ -7346,6 +7359,7 @@ export const startServer = async ({
     const pending = await getOrCreatePendingReview(
       session.repo,
       session.pr.number,
+      session.pr.id,
       () =>
         gh.createPendingReviewAtCommit(
           { repo: session.repo, number: session.pr.number, pullRequestId: session.pr.id },
@@ -8723,8 +8737,7 @@ export const startServer = async ({
       if (outbox.isLocalId(id)) {
         requireCurrent(entry, lease!);
         const updated = outbox.updateEntryBody(
-          session.repo,
-          session.pr.number,
+          outboxChangeOf(session),
           outbox.fromLocalId(id),
           text,
           hostStateDir(session),
@@ -8758,8 +8771,7 @@ export const startServer = async ({
         requireCurrent(entry, lease!);
         if (
           !outbox.removeEntry(
-            session.repo,
-            session.pr.number,
+            outboxChangeOf(session),
             outbox.fromLocalId(id),
             hostStateDir(session),
             lease!.principal,
@@ -8878,6 +8890,7 @@ export const startServer = async ({
       const pending = await getOrCreatePendingReview(
         session.repo,
         session.pr.number,
+        session.pr.id,
         text ? async () => (await gh!.createPendingReview(session.pr.id, text)).id : null,
         gh!,
       );
@@ -8963,7 +8976,7 @@ export const startServer = async ({
     "DELETE review": async (entry, ref, _url, _body, _scopes, _op, req, gh, lease) => {
       const session = entry.session;
       requireOnline();
-      const pending = await gh!.getPendingReview(session.repo, session.pr.number);
+      const pending = await gh!.getPendingReview(session.repo, session.pr.number, session.pr.id);
       if (pending) await gh!.deletePendingReview(pending.id);
       // Record OUR OWN discard so the immediate reconcile below (and only
       // it, within PENDING_DISCARD_WINDOW_MS) strips the discarded review's
@@ -9004,8 +9017,7 @@ export const startServer = async ({
       if (outbox.isLocalId(id)) {
         requireCurrent(entry, lease!);
         const updated = outbox.updateEntryBody(
-          session.repo,
-          session.pr.number,
+          outboxChangeOf(session),
           outbox.fromLocalId(id),
           text,
           hostStateDir(session),
@@ -9038,8 +9050,7 @@ export const startServer = async ({
         requireCurrent(entry, lease!);
         if (
           !outbox.removeEntry(
-            session.repo,
-            session.pr.number,
+            outboxChangeOf(session),
             outbox.fromLocalId(id),
             hostStateDir(session),
             lease!.principal,
@@ -9080,27 +9091,15 @@ export const startServer = async ({
       }
       const currentPrincipal = curState.principal;
       const { entryIds } = asEntryIdsBody(body);
-      const stateDir = hostStateDir(entry.session);
-      const outboxData = outbox.loadOutbox(entry.session.repo, entry.session.pr.number, stateDir);
-      if (!outboxData) {
-        return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
-      }
-      const idsSet = new Set(entryIds);
-      const matched = outboxData.entries.filter((e) => idsSet.has(e.id));
-      const hasForeign = matched.some((e) => e.owner !== undefined);
-      if (hasForeign) {
+      const adopted = outbox.adoptEntries(
+        outboxChangeOf(entry.session),
+        entryIds,
+        { ...currentPrincipal, host: ownerAccount.host().host },
+        hostStateDir(entry.session),
+      );
+      if (adopted === "foreign") {
         throw new OutboxConflictError("cannot adopt entries that already have an owner");
       }
-      for (const e of matched) {
-        if (!e.owner) {
-          e.owner = {
-            host: ownerAccount.host().host,
-            userId: currentPrincipal.userId,
-            login: currentPrincipal.login,
-          };
-        }
-      }
-      outbox.saveOutbox(outboxData, stateDir);
       void runReplayFor(ctxOf(entry.session));
       return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
     },
@@ -9110,7 +9109,7 @@ export const startServer = async ({
       const { entryIds } = asEntryIdsBody(body);
       const stateDir = hostStateDir(entry.session);
       for (const id of entryIds) {
-        outbox.removeEntry(entry.session.repo, entry.session.pr.number, id, stateDir);
+        outbox.removeEntry(outboxChangeOf(entry.session), id, stateDir);
       }
       return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
     },
@@ -12147,6 +12146,10 @@ export const startServer = async ({
       if (error instanceof UnsupportedCapabilityError || error instanceof UnservedOperationError) {
         return sendJson(res, 404, { error: error.message, code: error.code });
       }
+      // The pull request at the address is not the change written on: a state conflict.
+      if (error instanceof PendingReviewElsewhereError) {
+        return sendJson(res, 409, { error: message });
+      }
       if (error instanceof NotFound || error instanceof MoveNotFoundError) {
         return sendJson(res, 404, { error: message });
       }
@@ -12376,10 +12379,14 @@ export const startServer = async ({
   // by the next process to take it, even one that stays online.
   replayAcquired = (ledger, host) => {
     if (replayClaims.has(ledger.key) || !connectivity.isOnline()) return;
-    const box = outbox.loadOutbox(ledger.repo, ledger.number, hostStateDir(host));
-    if (!box) return;
-    const only = { repo: box.repo, number: box.number };
-    for (const owner of outbox.queuedOwnersOf(box, identities.signedIn)) {
+    const only = { repo: ledger.repo, number: ledger.number };
+    const replayers = outbox.queuedOwnersAt(
+      ledger.repo,
+      ledger.number,
+      hostStateDir(host),
+      identities.signedIn,
+    );
+    for (const owner of replayers) {
       const ctx = replayContextOf(owner);
       if (!ctx) continue;
       void (async () => {

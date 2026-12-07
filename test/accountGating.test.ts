@@ -185,7 +185,7 @@ void test("a 401 never triggers replay", async (t) => {
   addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "queued offline comment" },
     owner,
     store,

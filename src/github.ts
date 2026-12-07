@@ -81,7 +81,7 @@ import {
   type StackLayerMergeFacts,
 } from "./readyToMerge.ts";
 import { defaultGitRunner } from "./git.ts";
-import { legacyKey, legacyKeyAsGiven } from "./providers/github/prKeys.ts";
+import { legacyKey, legacyKeyAsGiven, legacyKeyAsGivenOfSlug } from "./providers/github/prKeys.ts";
 import { narrowProviderData } from "./providers/narrow.ts";
 import { LineOutsideDiffError } from "./providers/operations.ts";
 import {
@@ -1430,6 +1430,19 @@ export interface DraftReviewThreadInput {
   startLine?: number;
   startSide?: Side;
   body: string;
+}
+
+/**
+ * A pending review at a pull request's address belongs to another pull request now there: the
+ * one written on has moved or was replaced. Nothing is joined to it.
+ */
+export class PendingReviewElsewhereError extends Error {
+  constructor(repo: string, number: number) {
+    super(
+      `${legacyKeyAsGivenOfSlug(repo, number)} is now another pull request, so nothing was added to its pending review.`,
+    );
+    this.name = "PendingReviewElsewhereError";
+  }
 }
 
 /** GitHub's refusal of a comment on `input`'s line, which its diff does not show. */
@@ -4468,6 +4481,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       reviews(states:[PENDING],first:1){nodes{id body}}
+      id
     }
   }
 }`;
@@ -4475,7 +4489,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     interface PendingPage {
       data: {
         repository: {
-          pullRequest: { reviews: { nodes: { id: string; body: string }[] } };
+          pullRequest: { id?: string; reviews: { nodes: { id: string; body: string }[] } };
         };
       };
     }
@@ -4775,9 +4789,16 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * The viewer's PENDING review, or null. Pending reviews are only visible to
      * their author, so `reviews(states:[PENDING])` can only ever return ours.
      */
+    /**
+     * The viewer's pending review on pull request `changeId`, read at its address
+     * `repo`/`number`. A pending review there is answered only when the pull request at that
+     * address is `changeId`: one on another pull request now at the address is never joined
+     * (`PendingReviewElsewhereError`).
+     */
     const getPendingReview = async (
       repo: string,
       number: number,
+      changeId: string,
     ): Promise<PendingReviewPayload | null> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
@@ -4786,7 +4807,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         name,
         number,
       });
-      return page.data.repository.pullRequest.reviews.nodes[0] ?? null;
+      const atAddress = page.data.repository.pullRequest;
+      const pending = atAddress.reviews.nodes[0] ?? null;
+      if (pending && atAddress.id !== changeId) {
+        throw new PendingReviewElsewhereError(repo, number);
+      }
+      return pending;
     };
 
     /**

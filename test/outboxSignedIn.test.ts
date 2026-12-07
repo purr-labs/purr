@@ -198,8 +198,8 @@ void test("entries of an identity whose credential is dead become held after one
 void test("a replay that owned nothing leaves lastSync alone", async (t) => {
   const store = tmpDir(t, "purr-outbox-last-sync-");
   t.after(resetReplayForTests);
-  addEntry("octo/smoke", 1, "PR_1", say("mine"), octocatOwner, store);
-  addEntry("octo/smoke", 1, "PR_1", say("ghost's"), ghostOwner, store);
+  addEntry("octo/smoke", 1, "PR_smoke1", say("mine"), octocatOwner, store);
+  addEntry("octo/smoke", 1, "PR_smoke1", say("ghost's"), ghostOwner, store);
   const deps = {
     addReviewComment: async () => {},
     addSingleComment: async () => {},

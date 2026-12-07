@@ -1247,7 +1247,11 @@ void test("principal change keeps the shared review and drops the viewer review"
   gh.respondAlways(
     "reviews(states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+        },
+      },
     }),
   );
   gh.respondAlways("comments(first:100,after:$endCursor)", reviewWire("comments", []));

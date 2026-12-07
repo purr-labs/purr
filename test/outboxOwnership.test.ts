@@ -197,7 +197,7 @@ void test("adopting a foreign id → 409", async (t) => {
   const foreignEntry = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "foreign comment" },
     foreignOwner,
     server.stateDirectory,
@@ -244,7 +244,7 @@ void test("adopting a mix of legacy and foreign ids → 409, legacy entries rema
   const legacyEntry = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "legacy comment" },
     undefined,
     server.stateDirectory,
@@ -252,7 +252,7 @@ void test("adopting a mix of legacy and foreign ids → 409, legacy entries rema
   const foreignEntry = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "foreign comment" },
     { host: "github.com", userId: "U_user2", login: "user2" },
     server.stateDirectory,
@@ -300,7 +300,7 @@ void test("adopting legacy ids assigns owner and replays", async (t) => {
   const legacyEntry = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "legacy comment to adopt" },
     undefined,
     server.stateDirectory,
@@ -344,7 +344,7 @@ void test("discard removes", async (t) => {
   const entry = addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "to be discarded" },
     { host: "github.com", userId: "U_user2", login: "user2" },
     server.stateDirectory,
@@ -429,7 +429,7 @@ void test("an owned entry is dispatched when the account transitions to signed-i
   addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "user1 comment" },
     user1Owner,
     server.stateDirectory,
@@ -437,7 +437,7 @@ void test("an owned entry is dispatched when the account transitions to signed-i
   addEntry(
     "octo/smoke",
     1,
-    "PR_1",
+    "PR_smoke1",
     { kind: "conversation", body: "user2 comment" },
     user2Owner,
     server.stateDirectory,
@@ -494,7 +494,13 @@ void test("reconnect replay: offline draft owned by A is held when reconnect dis
   const principalA = stateA.principal;
 
   // Add an offline draft owned by A
-  addEntry("octo/smoke", 1, "PR_1", { kind: "conversation", body: "A private draft" }, principalA);
+  addEntry(
+    "octo/smoke",
+    1,
+    "PR_smoke1",
+    { kind: "conversation", body: "A private draft" },
+    principalA,
+  );
 
   gh.respondAlways(
     "addComment(",

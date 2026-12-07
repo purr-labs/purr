@@ -622,7 +622,7 @@ const openOwnPrSession = async (
     JSON.stringify({
       data: {
         viewer: { login: "smoke" },
-        repository: { pullRequest: { reviews: { nodes: [] } } },
+        repository: { pullRequest: { id: "PR_smoke1", reviews: { nodes: [] } } },
       },
     }),
   );
@@ -715,7 +715,11 @@ void test("POST review/submit names GitHub's refusal of a review with nothing in
   gh.respondWhen(
     "states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+        },
+      },
     }),
   );
   // GitHub's wording (verified live) talks about requested changes even when
@@ -750,7 +754,11 @@ void test("POST review/submit does not read GitHub's empty-review wording out of
   gh.respondWhen(
     "states:[PENDING]",
     JSON.stringify({
-      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+      data: {
+        repository: {
+          pullRequest: { id: "PR_smoke1", reviews: { nodes: [{ id: "PRR_1", body: "" }] } },
+        },
+      },
     }),
   );
   gh.respondWhen("submitPullRequestReview", {
@@ -792,7 +800,9 @@ void test("PATCH review/reviews updates a submitted PullRequestReview body via u
   );
   gh.respondWhen(
     "states:[PENDING]",
-    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+    JSON.stringify({
+      data: { repository: { pullRequest: { id: "PR_smoke1", reviews: { nodes: [] } } } },
+    }),
   );
   gh.respondWhen(
     "reviewThreads(first:50",
@@ -928,7 +938,9 @@ void test("GET range?since=<oid> resolves a force-pushed thread originalCommit n
 
   gh.respondWhen(
     "states:[PENDING]",
-    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+    JSON.stringify({
+      data: { repository: { pullRequest: { id: "PR_smoke1", reviews: { nodes: [] } } } },
+    }),
   );
   gh.respondWhen(
     "comments(first:100",

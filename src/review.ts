@@ -3483,7 +3483,11 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
     if (!legacy) return;
     try {
       requireBound();
-      const existing = await pinnedGh.getPendingReview(session.repo, session.pr.number);
+      const existing = await pinnedGh.getPendingReview(
+        session.repo,
+        session.pr.number,
+        session.pr.id,
+      );
       requireBound();
       if (!existing) {
         // No pending review yet: body + every draft go up in ONE atomic
