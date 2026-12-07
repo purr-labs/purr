@@ -634,8 +634,7 @@ export const hasPendingCheckRun = (
 ): boolean => {
   for (const items of commitChecks.values()) {
     for (const item of items ?? []) {
-      // oxlint-disable-next-line no-underscore-dangle -- GitHub's own GraphQL discriminant field name
-      if (item.__typename === "StatusContext") continue;
+      if (item.kind === "status") continue;
       if (normalizeCheck(item).status !== "COMPLETED") return true;
     }
   }

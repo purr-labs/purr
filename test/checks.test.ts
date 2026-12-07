@@ -11,7 +11,7 @@ import { checkKeyOf, computeChecksRollup, normalizeCheck } from "../src/checks.t
 import type { CommitCheck } from "../src/providers/operations.ts";
 
 const checkRun = (overrides: Partial<CommitCheck> = {}): CommitCheck => ({
-  __typename: "CheckRun",
+  kind: "run",
   name: "build",
   status: "COMPLETED",
   conclusion: "SUCCESS",
@@ -53,7 +53,7 @@ void test("normalizeCheck uppercases a lowercase conclusion", () => {
 });
 
 const statusContext = (overrides: Partial<CommitCheck> = {}): CommitCheck => ({
-  __typename: "StatusContext",
+  kind: "status",
   context: "ci/legacy",
   state: "SUCCESS",
   targetUrl: "https://ci.example/build/1",

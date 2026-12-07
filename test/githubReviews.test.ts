@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { PendingReviewElsewhereError, type PrTarget } from "../src/github.ts";
 import { LineOutsideDiffError } from "../src/providers/operations.ts";
 import { computeChecksRollup, normalizeCheck } from "../src/checks.ts";
+import { commitCheckOf } from "../src/providers/github/status.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { PROVIDER_COLUMNS } from "../src/providers/capabilities.ts";
 
@@ -704,15 +705,17 @@ void test("commitChecksRollups gives a check run the same identity as the head's
     }),
   );
   const map = await gh.github.commitChecksRollups("octo/widgets", 7);
-  const fromCommitQuery = normalizeCheck(map.get("h1")![0]!);
-  const fromHeadRollup = normalizeCheck({
-    __typename: "CheckRun",
-    name: "lint",
-    workflowName: "CI",
-    status: "COMPLETED",
-    conclusion: "SUCCESS",
-    completedAt: "2026-09-24T00:00:00Z",
-  });
+  const fromCommitQuery = normalizeCheck(commitCheckOf(map.get("h1")![0]!));
+  const fromHeadRollup = normalizeCheck(
+    commitCheckOf({
+      __typename: "CheckRun",
+      name: "lint",
+      workflowName: "CI",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      completedAt: "2026-09-24T00:00:00Z",
+    }),
+  );
   assert.equal(fromCommitQuery.checkKey, fromHeadRollup.checkKey);
   assert.equal(fromCommitQuery.workflowName, "CI");
   const reqs = gh.requests();
@@ -944,7 +947,7 @@ void test("commitChecksRollups' query asks for the duration-bearing fields, and 
   // forever, even for a check that finished days ago.
   assert.match(queryArg, /CheckRun\{[^}]*startedAt[^}]*completedAt/);
   assert.match(queryArg, /StatusContext\{[^}]*createdAt/);
-  const rollup = computeChecksRollup(map.get("c1")!);
+  const rollup = computeChecksRollup(map.get("c1")!.map(commitCheckOf));
   const lint = rollup.checks.find((c) => c.name === "lint")!;
   assert.equal(lint.startedAt, "2026-09-01T00:00:00Z");
   assert.equal(lint.completedAt, "2026-09-01T00:00:45Z");

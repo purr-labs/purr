@@ -351,7 +351,7 @@ void test("a pinned identity signing in again replays the entries it owns", asyn
 });
 
 const failedRun: CommitCheck = {
-  __typename: "CheckRun",
+  kind: "run",
   name: "ci",
   status: "COMPLETED",
   conclusion: "FAILURE",

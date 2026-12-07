@@ -3,13 +3,36 @@
 
 import type { ProviderCapabilities, ReviewStatePayload } from "@purr/api-types";
 import { computeChecksRollup } from "../../checks.ts";
-import type { PullRequestStatus } from "../../github.ts";
+import type { GhRollupItem, PullRequestStatus } from "../../github.ts";
 import type { PrStatus } from "../../poller/types.ts";
+import type { CommitCheck } from "../operations.ts";
 import {
   deriveLifecycle,
   deriveReviewState,
   type DeriveReviewStateInput,
 } from "../../reviewState.ts";
+
+/**
+ * A GitHub rollup context as a commit check: a `StatusContext` is a status, anything else a run.
+ * GitHub's fields ride along untouched, so the rollup reads exactly as before. A check already
+ * mapped (a stored one, or a first page paged further) passes through.
+ */
+export const commitCheckOf = (item: GhRollupItem | CommitCheck): CommitCheck => ({
+  ...item,
+  kind:
+    item.kind === "status" || item.kind === "run"
+      ? item.kind
+      : // oxlint-disable-next-line no-underscore-dangle -- GitHub's own GraphQL discriminant field name
+        item.__typename === "StatusContext"
+        ? "status"
+        : "run",
+});
+
+/** GitHub's rollups by commit, as commit checks. */
+export const commitChecksOf = (
+  rollups: ReadonlyMap<string, readonly (GhRollupItem | CommitCheck)[] | null>,
+): Map<string, CommitCheck[] | null> =>
+  new Map([...rollups].map(([oid, items]) => [oid, items ? items.map(commitCheckOf) : null]));
 
 /**
  * GitHub's review state under `capabilities`: the one place it is derived, for an opened,
@@ -54,7 +77,7 @@ export const pollObservationFrom = (
   return {
     headOid: status.headRefOid,
     updatedAt: status.updatedAt,
-    checks: computeChecksRollup(status.statusCheckRollup),
+    checks: computeChecksRollup(status.statusCheckRollup.map(commitCheckOf)),
     review: reviewState,
     anonymousReviews: reviewState.anonymousReviews,
     ...(reviewState.hasUnidentifiedAnonymousReviews && {

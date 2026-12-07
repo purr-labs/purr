@@ -65,6 +65,7 @@ import {
   syncViewed,
 } from "../src/review.ts";
 import { prInfo } from "../src/server.ts";
+import { computeChecksRollup } from "../src/checks.ts";
 import {
   createScopeDeps,
   ensureScope,
@@ -1290,6 +1291,51 @@ void test("github: a status read bound to its pull request follows it when the a
   );
   assert.equal((await ops.status()).headOid, fixture.commits[1]);
 });
+
+// A commit status as each provider reports it: a status, read by its context and state alone.
+const statusAt = (fixture: Repo) => ({
+  [fixture.commits[1]]: [{ context: "build", state: "SUCCESS" }],
+});
+for (const [name, checksOf] of [
+  [
+    "github",
+    async (t: TestContext, fixture: Repo) => {
+      const gh = fakeGitHub(t, { login: VIEWER });
+      serveGitHubChanges(gh, VIEWER, [{ ...githubPr(fixture, 1), statuses: statusAt(fixture) }]);
+      return githubChangeOperations(gh.github, { repo: "octo/widgets", number: 1 }, ALL_ON);
+    },
+  ],
+  [
+    "local",
+    async (_t: TestContext, fixture: Repo) =>
+      createLocalProvider({
+        repo: fixture.dir,
+        viewer: VIEWER,
+        now: () => "2026-12-01T00:00:00Z",
+      }).change({
+        number: 1,
+        title: "Change a, add b",
+        body: "Two commits.",
+        author: "hubot",
+        baseBranch: "main",
+        headBranch: "feature",
+        statuses: statusAt(fixture),
+      }),
+  ],
+] as const) {
+  void test(`${name}: a commit status reads as a completed, successful check named by its context`, async (t) => {
+    const fixture = repo(t);
+    const ops = await checksOf(t, fixture);
+    const checks = await ops.commitChecks();
+    assert.equal(checks.get(fixture.commits[0]), null);
+    assert.deepEqual(
+      computeChecksRollup(checks.get(fixture.commits[1]) ?? []).checks.map(
+        ({ name: check, status, conclusion }) => [check, status, conclusion],
+      ),
+      [["build", "COMPLETED", "SUCCESS"]],
+    );
+  });
+}
 
 void test("github: a commit's checks and the lines its completed runs annotate read back", async (t) => {
   const fixture = repo(t);

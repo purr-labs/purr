@@ -67,8 +67,7 @@ export const sanitizeCheckUrl = (url: string | null | undefined): string | null 
  * branches on which API produced a given check.
  */
 export const normalizeCheck = (item: CommitCheck): CheckStatusPayload => {
-  // oxlint-disable-next-line no-underscore-dangle -- GitHub's own GraphQL discriminant field name, not ours to rename
-  if (item.__typename === "StatusContext") {
+  if (item.kind === "status") {
     const state = (asString(item.state) ?? "").toUpperCase();
     const completed = !PENDING_STATUS_STATES.has(state);
     const name = item.context ?? "status";

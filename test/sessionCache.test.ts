@@ -202,7 +202,7 @@ void test("saveSession and loadSession round-trip session data and review payloa
   const fakeChecks = new Map<string, CommitCheck[] | null>([
     [
       "1111111111111111111111111111111111111111",
-      [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }],
+      [{ kind: "run", name: "ci", conclusion: "SUCCESS" }],
     ],
   ]);
 
@@ -269,6 +269,57 @@ void test("saveSession and loadSession round-trip session data and review payloa
   assert.equal(restored.session.commitChecks.size, 1);
   assert.deepEqual(restored.session.state, savedState);
   assert.deepEqual(restored.reviewPayload, fakeReview);
+});
+
+void test("loadSession reads a check stored before checks had a kind as GitHub reported it", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const oid = "1".repeat(40);
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    readdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
+  };
+  const session = makeFakeSession("octo/widget", 7, cloneDir, {
+    commitChecks: new Map([[oid, [{ kind: "status", context: "ci/legacy", state: "SUCCESS" }]]]),
+  });
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
+  // As an older purr wrote it: GitHub's own context, no kind.
+  const stored = readdirSync(cache, { recursive: true, encoding: "utf8" })
+    .map((name) => join(cache, name))
+    .filter(
+      (path) => path.endsWith(".json") && /"kind":\s*"status"/.test(readFileSync(path, "utf8")),
+    );
+  assert.equal(stored.length, 1);
+  writeFileSync(
+    stored[0]!,
+    readFileSync(stored[0]!, "utf8").replace(/"kind":\s*"status"/, '"__typename": "StatusContext"'),
+  );
+
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
+  );
+  if (restored.outcome !== "restored") throw new Error("expected restored");
+  assert.equal(restored.session.commitChecks?.get(oid)?.[0]?.kind, "status");
 });
 
 void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a missing one (a cache written before this field existed) as unknown, may page", async (t) => {
@@ -711,7 +762,7 @@ const viewerFacingReview = (canEdit: boolean): ReviewPayload => ({
 });
 
 const layerChecks: [string, CommitCheck[] | null][] = [
-  [HEAD, [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }]],
+  [HEAD, [{ kind: "run", name: "ci", conclusion: "SUCCESS" }]],
 ];
 
 /** Today's (version 2) single-file format, as an older build wrote it. */

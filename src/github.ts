@@ -26,9 +26,7 @@ import { accountSettingsPath, fileSettingsStore, type SettingsStore } from "./ac
 import { storageRoot, userStateDir } from "./hostStorage.ts";
 import type {
   BaseChange,
-  CommitCheck,
   CommitChecksCursor,
-  CommitChecksFirstPage,
   LastOwnReview,
   OlderReviewCommitsPage,
   ReviewHistory,
@@ -247,7 +245,7 @@ export interface PullRequest {
   totalCommits?: number;
   commitsEndCursor?: string;
   reviewDecision: string | null;
-  statusCheckRollup: CommitCheck[];
+  statusCheckRollup: GhRollupItem[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
   /** Who's assigned (GitHub's Assignees, distinct from reviewers). */
@@ -273,7 +271,7 @@ export interface PullRequest {
 export interface PullRequestStatus {
   headRefOid: string;
   updatedAt: string;
-  statusCheckRollup: CommitCheck[];
+  statusCheckRollup: GhRollupItem[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
   /** OPEN/MERGED/CLOSED — polled so the header's status chip can notice a
@@ -453,7 +451,7 @@ export type WithRawReviews<T> = Omit<
   T,
   "statusCheckRollup" | "reviewDecision" | "mergeStateStatus" | "mergeable"
 > & {
-  statusCheckRollup?: CommitCheck[] | null;
+  statusCheckRollup?: GhRollupItem[] | null;
   reviewDecision?: string | null;
   mergeStateStatus?: MergeStateStatus | "" | null;
   mergeable?: MergeableState | "" | null;
@@ -1470,7 +1468,33 @@ const restLineComment = (input: CreateSingleCommentInput & { subjectType: "LINE"
     : { start_line: input.startLine, start_side: input.startSide ?? input.side }),
 });
 
-export const flattenRollupItem = (item: CommitCheck): CommitCheck => {
+/**
+ * One context of GitHub's `statusCheckRollup`, as `gh pr view` reports it: a `CheckRun` or a
+ * `StatusContext`, told apart by `__typename`. GitHub's own shape: the adapter maps it to a
+ * `CommitCheck`.
+ */
+export interface GhRollupItem {
+  __typename?: string;
+  name?: string;
+  /** A check run's Actions workflow, flat, as `gh pr view` reports it (see `flattenRollupItem`). */
+  workflowName?: string | null;
+  /** The same, nested, as a raw GraphQL rollup context reports it before `flattenRollupItem`. */
+  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
+  context?: string;
+  state?: string;
+  conclusion?: string;
+  status?: string;
+  [key: string]: unknown;
+}
+
+/** A PR's per-commit rollups, first page, in GitHub's shape. */
+export interface GhCommitChecksFirstPage {
+  checks: Map<string, GhRollupItem[] | null>;
+  /** Present when either `commits` or any commit's `contexts` has another page. */
+  cursor: CommitChecksCursor | null;
+}
+
+export const flattenRollupItem = (item: GhRollupItem): GhRollupItem => {
   if (item.checkSuite === undefined) return item;
   const { checkSuite, ...rest } = item;
   return { ...rest, workflowName: checkSuite?.workflowRun?.workflow?.name ?? null };
@@ -5560,7 +5584,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     /**
      * One PR commit's raw check-rollup contexts, exactly the same wire shape
-     * `statusCheckRollup` already uses (see `CommitCheck`) — so
+     * `statusCheckRollup` already uses (see `GhRollupItem`) — so
      * `checks.computeChecksRollup` normalizes a commit's own checks with the
      * IDENTICAL logic already tested for the header's chip, no second
      * "what counts as failing" decision to keep in sync.
@@ -5570,7 +5594,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
                   ... on StatusContext{ context state targetUrl createdAt }`;
 
     interface CommitChecksContextConnection {
-      nodes: CommitCheck[];
+      nodes: GhRollupItem[];
       pageInfo?: WirePageInfo;
     }
 
@@ -5610,7 +5634,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * the commit's node `id` — see `github.commitChecksRollups`'s doc. GitHub's
      * `... on CheckRun`/`... on StatusContext` fragments land on the exact same
      * field names `statusCheckRollup`'s flattened `gh pr view --json` shape
-     * already uses, so `CommitCheck`/`normalizeCheck` need no
+     * already uses, so `GhRollupItem`/`normalizeCheck` need no
      * per-commit variant.
      */
     const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
@@ -5665,11 +5689,11 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const drainCommitChecksRollups = async (
       repo: string,
       number: number,
-      firstPage: ReadonlyMap<string, CommitCheck[] | null>,
+      firstPage: ReadonlyMap<string, readonly GhRollupItem[] | null>,
       cursor: CommitChecksCursor,
-    ): Promise<Map<string, CommitCheck[] | null>> => {
+    ): Promise<Map<string, GhRollupItem[] | null>> => {
       const { owner, name } = splitRepo(repo);
-      const merged = new Map<string, CommitCheck[] | null>();
+      const merged = new Map<string, GhRollupItem[] | null>();
       for (const [oid, items] of firstPage) {
         merged.set(oid, items ? [...items] : null);
       }
@@ -5727,17 +5751,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       options: { firstPageOnly: true },
-    ): Promise<CommitChecksFirstPage>;
+    ): Promise<GhCommitChecksFirstPage>;
     function commitChecksRollups(
       repo: string,
       number: number,
       options?: { firstPageOnly?: false },
-    ): Promise<Map<string, CommitCheck[] | null>>;
+    ): Promise<Map<string, GhRollupItem[] | null>>;
     async function commitChecksRollups(
       repo: string,
       number: number,
       options?: { firstPageOnly?: boolean },
-    ): Promise<CommitChecksFirstPage | Map<string, CommitCheck[] | null>> {
+    ): Promise<GhCommitChecksFirstPage | Map<string, GhRollupItem[] | null>> {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const firstPage = await graphql<CommitChecksPage["data"]>(lease, COMMIT_CHECKS_QUERY, {
@@ -5747,7 +5771,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       });
       const commitsConn = firstPage.data?.repository?.pullRequest?.commits;
       const firstNodes = commitsConn?.nodes ?? [];
-      const map = new Map<string, CommitCheck[] | null>();
+      const map = new Map<string, GhRollupItem[] | null>();
       const pendingContexts: { oid: string; commitId: string; endCursor: string }[] = [];
       for (const node of firstNodes) {
         const rollup = node.commit.statusCheckRollup;

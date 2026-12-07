@@ -589,7 +589,7 @@ const isRollupRead = (request: FakeRecordedRequest): boolean =>
   /commit\{\s*id\s*oid\s*statusCheckRollup/.test(queryOf(request).replaceAll("\\n", " "));
 
 const checkRun = (status: string, conclusion?: string): CommitCheck => ({
-  __typename: "CheckRun",
+  kind: "run",
   name: "ci",
   status,
   ...(conclusion === undefined ? {} : { conclusion }),

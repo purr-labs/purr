@@ -44,6 +44,7 @@ import {
   noReviews,
   type Change,
   type ChangeOperations,
+  type CommitCheck,
   type ChangeReview,
   type LocalSource,
   type MergeGateRead,
@@ -133,6 +134,8 @@ export interface LocalChangeSeed {
    * only where it has `batchedReview`).
    */
   seededThread?: { at: string; path: string; line: number; body: string; pendingReply: string };
+  /** Commit statuses by commit: a commit not named reports no checks. */
+  statuses?: Readonly<Record<string, readonly { context: string; state: string }[]>>;
 }
 
 export interface LocalProviderOptions {
@@ -229,6 +232,18 @@ export const createLocalProvider = ({
   };
 
   const change = (seed: LocalChangeSeed): ChangeOperations => {
+    const checksByCommit = async (): Promise<Map<string, CommitCheck[] | null>> =>
+      new Map(
+        (await commits(await head())).map((oid) => {
+          const statuses = seed.statuses?.[oid];
+          return [
+            oid,
+            statuses === undefined
+              ? null
+              : statuses.map(({ context, state }) => ({ kind: "status" as const, context, state })),
+          ] as const;
+        }),
+      );
     const id = `sandbox-change-${seed.number}`;
     const threads: ReviewThreadPayload[] = [];
     const conversation: ConversationCommentPayload[] = [];
@@ -989,13 +1004,9 @@ export const createLocalProvider = ({
       },
       // The local viewer, with no account behind it.
       viewer: async () => viewer,
-      // No CI runs here: every commit of the change reports no checks.
-      commitChecks: async () =>
-        new Map((await commits(await head())).map((oid) => [oid, null] as const)),
-      commitChecksFirstPage: async () => ({
-        checks: new Map((await commits(await head())).map((oid) => [oid, null] as const)),
-        cursor: null,
-      }),
+      // No CI runs here: a commit reports only the statuses seeded on it, else no checks.
+      commitChecks: async () => checksByCommit(),
+      commitChecksFirstPage: async () => ({ checks: await checksByCommit(), cursor: null }),
       moreCommitChecks: async (firstPage) => new Map(firstPage),
       checkAnnotations: async (commit) => {
         requireCapability(capabilities, "ciAnnotations");

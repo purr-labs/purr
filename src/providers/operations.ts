@@ -36,12 +36,14 @@ import type { PullRequestRange } from "../git.ts";
 
 /** One check reported on a commit: a check run or a commit status, flattened. */
 export interface CommitCheck {
-  __typename?: string;
+  /**
+   * A commit status (named by `context`, with a `state` set once) or a check run (named by
+   * `name`, with a `status` and, once completed, a `conclusion`).
+   */
+  kind: "status" | "run";
   name?: string;
   /** A check run's workflow, flat, as the provider's adapter reports it. */
   workflowName?: string | null;
-  /** The same, nested, as a provider's raw rollup context reports it before flattening. */
-  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
   context?: string;
   state?: string;
   conclusion?: string;

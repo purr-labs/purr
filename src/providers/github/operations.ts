@@ -48,7 +48,7 @@ import {
 import { AccountChangedError } from "../../account/account.ts";
 import { mapCheckSuites } from "../../annotations.ts";
 import { deriveLifecycle } from "../../reviewState.ts";
-import { githubReviewState } from "./status.ts";
+import { commitCheckOf, commitChecksOf, githubReviewState } from "./status.ts";
 import { requireCapability } from "../capabilities.ts";
 import { legacyKeyAsGivenOfSlug } from "./prKeys.ts";
 import { narrowProviderData, narrowReviewThreads } from "../narrow.ts";
@@ -362,7 +362,7 @@ export const changeOf = (pr: PullRequest, capabilities: ProviderCapabilities): C
   ...(capabilities.draftState ? { draft: pr.isDraft } : {}),
   // A saved answer from an older purr may lack a list: read as empty, as the client's own
   // boundary normalizes a live one.
-  checks: computeChecksRollup(pr.statusCheckRollup ?? []),
+  checks: computeChecksRollup((pr.statusCheckRollup ?? []).map(commitCheckOf)),
   review: changeReviewOf(
     githubReviewState(
       {
@@ -705,11 +705,16 @@ export const githubChangeOperations = (
       );
     },
     viewer: () => gh.getViewerLogin(),
-    commitChecks: () => gh.commitChecksRollups(bound.repo, bound.number),
-    commitChecksFirstPage: () =>
-      gh.commitChecksRollups(bound.repo, bound.number, { firstPageOnly: true }),
-    moreCommitChecks: (firstPage, cursor) =>
-      gh.drainCommitChecksRollups(bound.repo, bound.number, firstPage, cursor),
+    commitChecks: async () =>
+      commitChecksOf(await gh.commitChecksRollups(bound.repo, bound.number)),
+    commitChecksFirstPage: async () => {
+      const page = await gh.commitChecksRollups(bound.repo, bound.number, { firstPageOnly: true });
+      return { checks: commitChecksOf(page.checks), cursor: page.cursor };
+    },
+    moreCommitChecks: async (firstPage, cursor) =>
+      commitChecksOf(
+        await gh.drainCommitChecksRollups(bound.repo, bound.number, firstPage, cursor),
+      ),
     checkAnnotations: async (commit) => {
       requireCapability(capabilities, "ciAnnotations");
       const { suites, drain } = await gh.checkAnnotationsFor(bound.repo, commit);

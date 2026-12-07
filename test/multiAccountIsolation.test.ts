@@ -43,7 +43,7 @@ const viewerReviewsOf = (gh: FakeGitHub, github: GitHub) =>
   getOrCreateAppDispatch(github, gh.connectivity, { owns: () => true }).viewerReviews;
 
 const checkRun = (status: string, conclusion?: string): CommitCheck => ({
-  __typename: "CheckRun",
+  kind: "run",
   name: "ci",
   status,
   ...(conclusion === undefined ? {} : { conclusion }),

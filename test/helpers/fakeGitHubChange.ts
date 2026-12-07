@@ -54,7 +54,8 @@ export interface FakeGitHubChange {
   /** Completed check runs by commit, each annotating one line: a commit not named has none. */
   checkRuns?: Readonly<
     Record<string, readonly { name: string; conclusion: string; path: string; line: number }[]>
-  >;
+  > /** Commit statuses by commit, beside its runs in the commit's rollup. */;
+  statuses?: Readonly<Record<string, readonly { context: string; state: string }[]>>;
 }
 
 interface WireComment {
@@ -953,6 +954,7 @@ export const serveGitHubChanges = (
     const found = atVariables(request);
     if (!found) return ok({ repository: { pullRequest: null } });
     const runs = found.pr.checkRuns ?? {};
+    const statuses = found.pr.statuses ?? {};
     return ok({
       repository: {
         pullRequest: {
@@ -963,20 +965,29 @@ export const serveGitHubChanges = (
                 id: `C_${oid}`,
                 oid,
                 statusCheckRollup:
-                  runs[oid] === undefined
+                  runs[oid] === undefined && statuses[oid] === undefined
                     ? null
                     : {
                         contexts: {
-                          nodes: runs[oid].map(({ name, conclusion }) => ({
-                            __typename: "CheckRun",
-                            name,
-                            conclusion,
-                            status: "COMPLETED",
-                            detailsUrl: null,
-                            startedAt: CREATED_AT,
-                            completedAt: CREATED_AT,
-                            checkSuite: null,
-                          })),
+                          nodes: [
+                            ...(runs[oid] ?? []).map(({ name, conclusion }) => ({
+                              __typename: "CheckRun",
+                              name,
+                              conclusion,
+                              status: "COMPLETED",
+                              detailsUrl: null,
+                              startedAt: CREATED_AT,
+                              completedAt: CREATED_AT,
+                              checkSuite: null,
+                            })),
+                            ...(statuses[oid] ?? []).map(({ context, state }) => ({
+                              __typename: "StatusContext",
+                              context,
+                              state,
+                              targetUrl: null,
+                              createdAt: CREATED_AT,
+                            })),
+                          ],
                           pageInfo: { hasNextPage: false, endCursor: null },
                         },
                       },

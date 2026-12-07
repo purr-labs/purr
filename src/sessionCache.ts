@@ -30,7 +30,7 @@ import type { LastReviewPayload, ReviewPayload, SessionClonePayload } from "@pur
 import { isOnOrigin } from "@purr/github-refs";
 
 import * as git from "./git.ts";
-import type { PullRequest } from "./github.ts";
+import type { GhRollupItem, PullRequest } from "./github.ts";
 import type { CommitCheck } from "./providers/operations.ts";
 import type { Session } from "./review.ts";
 import type { SessionOwner } from "./cache.ts";
@@ -39,6 +39,7 @@ import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import type { Ledger } from "./ledger.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubSavedPullRequest, githubSessionChange } from "./providers/github/operations.ts";
+import { commitChecksOf } from "./providers/github/status.ts";
 import { isViewerSessionFileOf, sharedSessionFile, viewerSessionFile } from "./prFiles.ts";
 import {
   composeReviewPayload,
@@ -65,7 +66,8 @@ export interface CachedSharedFile {
   base: string;
   dir: string;
   clone?: SessionClonePayload;
-  commitChecks?: [string, CommitCheck[] | null][];
+  /** Stored as written: a check written before checks had a `kind` is GitHub's raw context. */
+  commitChecks?: [string, (CommitCheck | GhRollupItem)[] | null][];
   review?: SharedReview;
   /** Pairs `review` with the one viewer `review` split from the same payload. */
   reviewId?: string;
@@ -116,7 +118,8 @@ interface CachedV2File {
   lastReview?: LastReviewPayload | null;
   reviewCommits?: string[];
   reviewCommitsBefore?: string | null;
-  commitChecks?: [string, CommitCheck[] | null][];
+  /** Stored as written: a check written before checks had a `kind` is GitHub's raw context. */
+  commitChecks?: [string, (CommitCheck | GhRollupItem)[] | null][];
   reviewPayload?: ReviewPayload;
 }
 
@@ -827,7 +830,7 @@ export const loadSession = async (
   };
 
   const commitChecks: Map<string, CommitCheck[] | null> | undefined = data.commitChecks
-    ? new Map(data.commitChecks)
+    ? commitChecksOf(new Map(data.commitChecks))
     : undefined;
 
   const snapshotId =
@@ -901,9 +904,8 @@ export const saveSession = (
   const normHost = normalizeHost(host);
   const read = readStored(ref, normHost, deps, context.principal);
   const existing = read.kind === "ok" ? read.stored : null;
-  const commitChecks: [string, CommitCheck[] | null][] | undefined = session.commitChecks
-    ? [...session.commitChecks.entries()]
-    : existing?.shared.commitChecks;
+  const commitChecks: [string, (CommitCheck | GhRollupItem)[] | null][] | undefined =
+    session.commitChecks ? [...session.commitChecks.entries()] : existing?.shared.commitChecks;
 
   const layers = reviewPayload ? splitReviewPayload(reviewPayload) : null;
   const sharedReviewFields = layers

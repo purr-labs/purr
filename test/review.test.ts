@@ -541,18 +541,18 @@ void test("commitViews' checks normalizes a mixed-state commit through the SAME 
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
   const mixed: CommitCheck[] = [
     {
-      __typename: "CheckRun",
+      kind: "run",
       name: "lint",
       status: "COMPLETED",
       conclusion: "FAILURE",
       detailsUrl: "https://github.com/o/r/actions/runs/1",
     },
     {
-      __typename: "CheckRun",
+      kind: "run",
       name: "build",
       status: "IN_PROGRESS",
     },
-    { __typename: "StatusContext", context: "ci/legacy", state: "SUCCESS" },
+    { kind: "status", context: "ci/legacy", state: "SUCCESS" },
   ];
   session.commitChecks = new Map([
     [first, mixed],
@@ -582,7 +582,7 @@ void test("commitViews' checks carries every context it's given, honestly — no
   // (`first:100`) — this many distinct contexts must all still show up; the
   // mapping layer must never clip further on its own.
   const many: CommitCheck[] = Array.from({ length: 100 }, (_, i) => ({
-    __typename: "CheckRun",
+    kind: "run",
     name: `check-${i}`,
     status: "COMPLETED",
     conclusion: "SUCCESS",
