@@ -577,6 +577,28 @@ for (const adapter of [github, local]) {
     await assert.rejects(ops.addToReviewAt("any", "any", comment), UnsupportedCapabilityError);
   });
 
+  void test(`${adapter.name}: a reviewer is asked and withdrawn, and an assignee added and removed`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    await ops.requestReview("octocat");
+    await ops.assign("hubot");
+    const asked = await ops.open();
+    assert.deepEqual(asked.review.awaiting, ["octocat"]);
+    assert.deepEqual(asked.assignees, [{ login: "hubot" }]);
+    await ops.withdrawReviewRequest("octocat");
+    await ops.unassign("hubot");
+    const withdrawn = await ops.open();
+    assert.deepEqual(withdrawn.review.awaiting, []);
+    assert.deepEqual(withdrawn.assignees, []);
+  });
+
+  void test(`${adapter.name}: the change's author can be mentioned`, async (t) => {
+    const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
+    assert.deepEqual(
+      (await ops.mentionable("HUB")).map((user) => user.login),
+      ["hubot"],
+    );
+  });
+
   void test(`${adapter.name}: a conversation comment is edited and deleted`, async (t) => {
     const ops = adapter.world(t, repo(t), NO_CAPABILITIES).change(1);
     await ops.postConversationComment("first");
@@ -935,7 +957,7 @@ void test("only GitHub's adapter calls the client's thread and comment operation
   const root = join(import.meta.dirname, "..", "src");
   // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).
   const calls =
-    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview)\(/;
+    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers)\(/;
   const callers = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts") && path !== "github.ts")
     .filter((path) => calls.test(readFileSync(join(root, path), "utf8")))

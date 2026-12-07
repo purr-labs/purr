@@ -11,6 +11,7 @@ import type {
   AssigneePayload,
   ChecksRollupPayload,
   ConversationCommentPayload,
+  MentionableUser,
   PrLifecyclePayload,
   ProviderCapabilities,
   PendingReviewPayload,
@@ -305,6 +306,16 @@ export interface ChangeOperations {
   ): Promise<{ state: string; url?: string }>;
   /** Discards pending review `reviewId` and its comments. Refused without `batchedReview`. */
   discardReview(reviewId: string): Promise<void>;
+  /** Asks `login` to review the change (again, when they have already). */
+  requestReview(login: string): Promise<void>;
+  /** Withdraws the request for `login`'s review; a review they submitted stays. */
+  withdrawReviewRequest(login: string): Promise<void>;
+  /** Assigns `login` to the change. */
+  assign(login: string): Promise<void>;
+  /** Unassigns `login` from the change. */
+  unassign(login: string): Promise<void>;
+  /** People who can be mentioned on the change whose login or name matches `query`. */
+  mentionable(query: string): Promise<MentionableUser[]>;
 }
 
 /**

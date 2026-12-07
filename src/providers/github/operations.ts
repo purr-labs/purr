@@ -85,6 +85,11 @@ export type GitHubOperationsClient = Pick<
   | "createPendingReviewAtCommit"
   | "addReviewThread"
   | "addReviewCommentAtCommit"
+  | "requestReview"
+  | "removeReviewRequest"
+  | "addAssignee"
+  | "removeAssignee"
+  | "listMentionableUsers"
 >;
 
 /**
@@ -402,5 +407,10 @@ export const githubChangeOperations = (
       requireCapability(capabilities, "batchedReview");
       await gh.deletePendingReview(reviewId);
     },
+    requestReview: async (login) => gh.requestReview((await target()).pullRequestId, login),
+    withdrawReviewRequest: async (login) => gh.removeReviewRequest(await target(), login),
+    assign: async (login) => gh.addAssignee((await target()).pullRequestId, login),
+    unassign: async (login) => gh.removeAssignee((await target()).pullRequestId, login),
+    mentionable: (query) => gh.listMentionableUsers(bound.repo, query),
   };
 };

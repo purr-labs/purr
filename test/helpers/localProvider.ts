@@ -188,6 +188,13 @@ export const createLocalProvider = ({
     const conversation: ConversationCommentPayload[] = [];
     let description = seed.body;
     const timeline: TimelineEventPayload[] = [];
+    let requested: string[] = [];
+    let assigned: string[] = [];
+    /** `list` with `login` added once, or taken out. */
+    const toggled = (list: string[], login: string, on: boolean): string[] => [
+      ...list.filter((item) => item !== login),
+      ...(on ? [login] : []),
+    ];
     // The viewer's unsubmitted review: only where reviews batch.
     let pending: PendingReviewPayload | null =
       capabilities.batchedReview && seed.viewerPendingReview === true
@@ -278,10 +285,24 @@ export const createLocalProvider = ({
         // A draft flag only where the column has drafts.
         ...(capabilities.draftState ? { draft: seed.draft ?? false } : {}),
         checks: { overall: "none", checks: [] },
-        // Nobody reviews on this provider.
-        review: noReviews(),
+        // Asked reviewers await; nobody's verdict is recorded on this provider.
+        review:
+          requested.length === 0
+            ? noReviews()
+            : {
+                ...noReviews(),
+                decision: "requested",
+                awaiting: [...requested],
+                reviewers: requested.map((login) => ({
+                  login,
+                  state: "REQUESTED",
+                  reviewedCommitOid: null,
+                  stale: false,
+                  submittedAt: null,
+                })),
+              },
         lifecycle: { merged: null, closedAt: null },
-        assignees: [],
+        assignees: assigned.map((login) => ({ login })),
       };
     };
 
@@ -459,6 +480,23 @@ export const createLocalProvider = ({
         pending = null;
         return { state };
       },
+      requestReview: async (login) => {
+        requested = toggled(requested, login, true);
+      },
+      withdrawReviewRequest: async (login) => {
+        requested = toggled(requested, login, false);
+      },
+      assign: async (login) => {
+        assigned = toggled(assigned, login, true);
+      },
+      unassign: async (login) => {
+        assigned = toggled(assigned, login, false);
+      },
+      // The change's own participants: there is no directory of people beyond them.
+      mentionable: async (query) =>
+        [...new Set([seed.author, viewer, ...requested, ...assigned])]
+          .filter((login) => login.toLowerCase().includes(query.toLowerCase()))
+          .map((login) => ({ login })),
       discardReview: async (reviewId) => {
         pendingNamed(reviewId);
         for (const thread of threads) thread.comments = thread.comments.filter((c) => !c.pending);

@@ -7028,7 +7028,8 @@ export const startServer = async ({
   const mentionable = createMentionableProvider<Session>({
     key: (session) => legacyKeyAsGivenOfSlug(session.repo, session.pr.number),
     participants: (s) => mentionParticipants(s, getReviewPayload),
-    remote: (session, query) => ctxOf(session).github.listMentionableUsers(session.repo, query),
+    remote: (session, query) =>
+      changeOperationsOf(session, ctxOf(session).github, hostCapabilities()).mentionable(query),
     // Well-known GitHub Apps (`@copilot`, `@claude`, `@dependabot`…) — always
     // offered, since neither `mentionParticipants` (only sees bots that have
     // ALREADY acted on this PR) nor `listMentionableUsers` (GitHub's own
@@ -9727,7 +9728,7 @@ export const startServer = async ({
       requireOnline();
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
-        await gh!.requestReview(session.pr.id, login);
+        await changeOperationsOf(session, gh!, hostCapabilities()).requestReview(login);
         ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });
@@ -9759,7 +9760,7 @@ export const startServer = async ({
       requireOnline();
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
-        await gh!.requestReview(session.pr.id, login);
+        await changeOperationsOf(session, gh!, hostCapabilities()).requestReview(login);
         ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });
@@ -9787,10 +9788,7 @@ export const startServer = async ({
       requireOnline();
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
-        await gh!.removeReviewRequest(
-          { repo: session.repo, number: session.pr.number, pullRequestId: session.pr.id },
-          login,
-        );
+        await changeOperationsOf(session, gh!, hostCapabilities()).withdrawReviewRequest(login);
         ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });
@@ -9813,7 +9811,7 @@ export const startServer = async ({
       requireOnline();
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
-        await gh!.addAssignee(session.pr.id, login);
+        await changeOperationsOf(session, gh!, hostCapabilities()).assign(login);
         ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });
@@ -9836,7 +9834,7 @@ export const startServer = async ({
       requireOnline();
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
-        await gh!.removeAssignee(session.pr.id, login);
+        await changeOperationsOf(session, gh!, hostCapabilities()).unassign(login);
         ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
       });

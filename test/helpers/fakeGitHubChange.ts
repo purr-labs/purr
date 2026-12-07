@@ -108,6 +108,9 @@ interface Served {
   /** The viewer's pending review; `bodyless` when it was started without an overall comment. */
   pending: { id: string; body: string; bodyless: boolean } | null;
   reviews: WireReview[];
+  /** Logins asked to review, and logins assigned. */
+  requested: string[];
+  assignees: string[];
 }
 
 const CREATED_AT = "2026-12-01T00:00:00Z";
@@ -144,6 +147,8 @@ export const serveGitHubChanges = (
       ? { id: `PRR_pending_${pr.number}`, body: "", bodyless: true }
       : null,
     reviews: [],
+    requested: [],
+    assignees: [],
   }));
   let ids = 0;
 
@@ -223,8 +228,10 @@ export const serveGitHubChanges = (
     entry.threads.push(seeded);
   }
 
-  const prAnswer = ({ pr }: Served) =>
+  const prAnswer = ({ pr, requested, assignees }: Served) =>
     rawPr({
+      reviewRequests: requested.map((login) => ({ login })),
+      assignees: assignees.map((login) => ({ login })),
       id: pr.id,
       number: pr.number,
       title: pr.title,
@@ -623,6 +630,63 @@ export const serveGitHubChanges = (
     owner.threads = owner.threads.filter((t) => t.comments.nodes.length > 0);
     owner.pending = null;
     return ok({ deletePullRequestReview: { pullRequestReview: { id: reviewId } } });
+  });
+
+  // People by login: a user's id names its login, so a write by id finds them again.
+  gh.respondAlways("user(login: $login)", (request) =>
+    ok({ user: { id: `U_${String(variablesOf(request).login)}` } }),
+  );
+  const loginsOf = (userIds: unknown): string[] =>
+    Array.isArray(userIds) ? userIds.map((id) => String(id).replace(/^U_/, "")) : [];
+  const toggled = (list: string[], logins: string[], on: boolean): string[] => [
+    ...list.filter((login) => !logins.includes(login)),
+    ...(on ? logins : []),
+  ];
+  gh.respondAlways("requestReviews(input", (request) => {
+    const { input } = variablesOf(request);
+    const fields = isRecord(input) ? input : {};
+    const found = served.find(({ pr }) => pr.id === fields.pullRequestId);
+    if (!found) return noNode(fields.pullRequestId);
+    found.requested = toggled(found.requested, loginsOf(fields.userIds), true);
+    return ok({ requestReviews: { pullRequest: { id: found.pr.id } } });
+  });
+  gh.respondAlways("/requested_reviewers", (request) => {
+    const found = request.method === "DELETE" ? atPath(request) : undefined;
+    if (!found) return { status: 404, body: { message: "Not Found" } };
+    const { reviewers } = bodyOf(request);
+    found.requested = toggled(found.requested, loginsOf(reviewers), false);
+    return { status: 200, body: {} };
+  });
+  const assigning = (on: boolean) => (request: FakeRecordedRequest) => {
+    const { input } = variablesOf(request);
+    const fields = isRecord(input) ? input : {};
+    const found = served.find(({ pr }) => pr.id === fields.assignableId);
+    if (!found) return noNode(fields.assignableId);
+    found.assignees = toggled(found.assignees, loginsOf(fields.assigneeIds), on);
+    const name = on ? "addAssigneesToAssignable" : "removeAssigneesFromAssignable";
+    return ok({ [name]: { assignable: { id: found.pr.id } } });
+  };
+  gh.respondAlways("addAssigneesToAssignable(input", assigning(true));
+  gh.respondAlways("removeAssigneesFromAssignable(input", assigning(false));
+  // GitHub's repo-wide set: here, the people the fake knows.
+  gh.respondAlways("mentionableUsers(first:100", (request) => {
+    const v = variablesOf(request);
+    const query = typeof v.q === "string" ? v.q.toLowerCase() : "";
+    const logins = [
+      ...new Set([
+        viewer,
+        ...served.filter(({ pr }) => pr.owner === v.owner).map(({ pr }) => pr.author),
+      ]),
+    ];
+    return ok({
+      repository: {
+        mentionableUsers: {
+          nodes: logins
+            .filter((login) => login.toLowerCase().includes(query))
+            .map((login) => ({ login, name: null, avatarUrl: `https://avatars.example/${login}` })),
+        },
+      },
+    });
   });
 
   gh.respondAlways("addComment(", (request) => {
