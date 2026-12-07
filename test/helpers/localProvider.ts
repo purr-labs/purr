@@ -188,6 +188,8 @@ export const createLocalProvider = ({
     const conversation: ConversationCommentPayload[] = [];
     let description = seed.body;
     const timeline: TimelineEventPayload[] = [];
+    // The viewer's submitted reviews, oldest first, with the head each was submitted at.
+    const submitted: { oid: string; submittedAt: string; state: ReviewEventState }[] = [];
     let requested: string[] = [];
     let assigned: string[] = [];
     /** `list` with `login` added once, or taken out. */
@@ -451,10 +453,10 @@ export const createLocalProvider = ({
         await addThread(at, input, true);
       },
       setReviewBody: async (reviewId, body) => {
-        const submitted = timeline.find(
+        const published = timeline.find(
           (event): event is TimelineReviewEvent => event.type === "review" && event.id === reviewId,
         );
-        if (submitted) submitted.body = body;
+        if (published) published.body = body;
         else pendingNamed(reviewId).body = body;
       },
       submitReview: async (reviewId, event, given) => {
@@ -466,6 +468,7 @@ export const createLocalProvider = ({
         }
         for (const item of published) item.pending = false;
         const state = VERDICTS[event];
+        submitted.push({ oid: await head(), submittedAt: now(), state });
         timeline.push({
           type: "review",
           id: review.id,
@@ -480,6 +483,16 @@ export const createLocalProvider = ({
         pending = null;
         return { state };
       },
+      // Only the viewer reviews here, and every review is on the one page.
+      lastReview: async () => ({
+        login: viewer,
+        review: submitted.at(-1) ?? null,
+        reviewCommits: [...new Set(submitted.map((review) => review.oid))],
+        reviewCommitsBefore: null,
+        baseChanges: [],
+        baseTip: await git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]),
+      }),
+      olderReviewCommits: async () => ({ commits: [], before: null }),
       requestReview: async (login) => {
         requested = toggled(requested, login, true);
       },

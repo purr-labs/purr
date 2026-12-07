@@ -22,6 +22,7 @@ import type {
   ReviewThreadPayload,
   Side,
 } from "@purr/api-types";
+import type { OlderReviewCommitsPage, ViewerReviewLookup } from "../github.ts";
 import type { PullRequestRange } from "../git.ts";
 
 /** Where a change stands. */
@@ -316,6 +317,13 @@ export interface ChangeOperations {
   unassign(login: string): Promise<void>;
   /** People who can be mentioned on the change whose login or name matches `query`. */
   mentionable(query: string): Promise<MentionableUser[]>;
+  /**
+   * The viewer's last submitted review of the change (or the last by one of `others`, the
+   * viewer's other logins), with the commits every review was submitted at, newest page first.
+   */
+  lastReview(others: readonly string[]): Promise<ViewerReviewLookup>;
+  /** The review commits on the page before cursor `before`, and the cursor past them. */
+  olderReviewCommits(before: string): Promise<OlderReviewCommitsPage>;
 }
 
 /**

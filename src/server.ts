@@ -3573,7 +3573,12 @@ const pageOlderReviews = (session: Session, before: string, gh: GitHub): Promise
     const genAtStart = session.account.generation();
     let older: { commits: string[]; before: string | null };
     try {
-      older = await gh.olderReviewCommits(session.repo, session.pr.number, before);
+      // Paging asks for no capability: any column reads it the same.
+      older = await changeOperationsOf(
+        session,
+        gh,
+        session.deps?.capabilities ?? NO_CAPABILITIES,
+      ).olderReviewCommits(before);
     } catch {
       return false;
     }

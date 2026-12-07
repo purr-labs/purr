@@ -90,6 +90,8 @@ export type GitHubOperationsClient = Pick<
   | "addAssignee"
   | "removeAssignee"
   | "listMentionableUsers"
+  | "viewerLastReview"
+  | "olderReviewCommits"
 >;
 
 /**
@@ -412,5 +414,7 @@ export const githubChangeOperations = (
     assign: async (login) => gh.addAssignee((await target()).pullRequestId, login),
     unassign: async (login) => gh.removeAssignee((await target()).pullRequestId, login),
     mentionable: (query) => gh.listMentionableUsers(bound.repo, query),
+    lastReview: (others) => gh.viewerLastReview(bound.repo, bound.number, others),
+    olderReviewCommits: (before) => gh.olderReviewCommits(bound.repo, bound.number, before),
   };
 };

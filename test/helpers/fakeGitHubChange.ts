@@ -108,6 +108,8 @@ interface Served {
   /** The viewer's pending review; `bodyless` when it was started without an overall comment. */
   pending: { id: string; body: string; bodyless: boolean } | null;
   reviews: WireReview[];
+  /** Every submitted review's commit, oldest first: the since-review reads' answer. */
+  reviewedAt: { state: string; submittedAt: string; commit: { oid: string } }[];
   /** Logins asked to review, and logins assigned. */
   requested: string[];
   assignees: string[];
@@ -147,6 +149,7 @@ export const serveGitHubChanges = (
       ? { id: `PRR_pending_${pr.number}`, body: "", bodyless: true }
       : null,
     reviews: [],
+    reviewedAt: [],
     requested: [],
     assignees: [],
   }));
@@ -533,6 +536,37 @@ export const serveGitHubChanges = (
       },
     });
   });
+  // The since-review reads: one page holding every review, the viewer's own.
+  gh.respondAlways("reviews(last:100,states:", (request) => {
+    const found = atVariables(request);
+    if (!found) return ok({ viewer: { login: viewer }, repository: { pullRequest: null } });
+    return ok({
+      viewer: { login: viewer },
+      repository: {
+        pullRequest: {
+          baseRef: { target: { oid: found.pr.mergeBase } },
+          reviews: {
+            pageInfo: { hasPreviousPage: false, startCursor: null },
+            nodes: found.reviewedAt.map((review) => ({
+              ...review,
+              viewerDidAuthor: true,
+              author: { login: viewer },
+            })),
+          },
+          timelineItems: { nodes: [] },
+        },
+      },
+    });
+  });
+  gh.respondAlways("reviews(last:100,before:", () =>
+    ok({
+      repository: {
+        pullRequest: {
+          reviews: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+        },
+      },
+    }),
+  );
   gh.respondAlways("timelineItems(first:100", (request) => {
     const found = atVariables(request);
     if (!found) return ok({ repository: { pullRequest: null } });
@@ -617,6 +651,7 @@ export const serveGitHubChanges = (
       author: { login: viewer, __typename: "User", url: `https://github.com/${viewer}` },
       comments: { totalCount: published.length },
     });
+    owner.reviewedAt.push({ state, submittedAt: CREATED_AT, commit: { oid: owner.pr.headRefOid } });
     owner.pending = null;
     return ok({ submitPullRequestReview: { pullRequestReview: { state, url } } });
   });

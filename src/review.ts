@@ -1840,7 +1840,11 @@ export const prepareRemoteLastReview = async (
 
   let lookup: ViewerReviewLookup | null = null;
   try {
-    lookup = await gh.viewerLastReview(session.repo, session.pr.number, others);
+    lookup = await changeOperationsFor(
+      gh,
+      { repo: session.repo, number: session.pr.number, id: session.pr.id },
+      effectiveReviewDeps!.capabilities,
+    ).lastReview(others);
   } catch (error) {
     if (
       error instanceof AccountChangedError ||

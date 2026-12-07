@@ -591,6 +591,28 @@ for (const adapter of [github, local]) {
     assert.deepEqual(withdrawn.assignees, []);
   });
 
+  void test(`${adapter.name}: the viewer's last review is the one they submitted, at the commit they read`, async (t) => {
+    const fixture = repo(t);
+    const ops = adapter.world(t, fixture, ALL_ON).change(1);
+    assert.deepEqual(await ops.lastReview([]), {
+      login: VIEWER,
+      review: null,
+      reviewCommits: [],
+      reviewCommitsBefore: null,
+      baseChanges: [],
+      baseTip: fixture.base,
+    });
+    await ops.submitReview(await ops.startReview({ body: "first look" }), "APPROVE");
+    const after = await ops.lastReview([]);
+    assert.deepEqual(after.review, {
+      oid: fixture.commits[1],
+      submittedAt: "2026-12-01T00:00:00Z",
+      state: "APPROVED",
+    });
+    assert.deepEqual(after.reviewCommits, [fixture.commits[1]]);
+    assert.deepEqual(await ops.olderReviewCommits("any"), { commits: [], before: null });
+  });
+
   void test(`${adapter.name}: the change's author can be mentioned`, async (t) => {
     const ops = adapter.world(t, repo(t), adapter.ownColumn).change(1);
     assert.deepEqual(
@@ -957,7 +979,7 @@ void test("only GitHub's adapter calls the client's thread and comment operation
   const root = join(import.meta.dirname, "..", "src");
   // A client's call, not the outbox's own callbacks of the same names (`deps.replyToThread`).
   const calls =
-    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers)\(/;
+    /(?<!deps)\.(listReviewThreads|listConversationComments|createSingleComment|replyToThread|addConversationComment|listTimeline|getPendingReview|createPendingReview|createPendingReviewWithThreads?|createPendingReviewAtCommit|addReviewThread|addReviewCommentAtCommit|updatePendingReviewBody|submitPendingReview|deletePendingReview|removeReviewRequest|addAssignee|removeAssignee|listMentionableUsers|viewerLastReview)\(/;
   const callers = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts") && path !== "github.ts")
     .filter((path) => calls.test(readFileSync(join(root, path), "utf8")))
