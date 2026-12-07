@@ -18,6 +18,7 @@ import type {
   ReviewThreadPayload,
   Side,
 } from "@purr/api-types";
+import { PROVIDER_CAPABILITY_NAMES } from "@purr/api-types";
 import {
   NO_CAPABILITIES,
   PROVIDER_COLUMNS,
@@ -235,6 +236,9 @@ const local: Adapter = {
   },
 };
 
+/** Every adapter the operation contract runs over. */
+const ADAPTERS: readonly Adapter[] = [github, local];
+
 /** No checks and no reviews: the merge box with nothing in its way. */
 const NO_CHECKS: PrChecksPayload = {
   checks: { overall: "none", checks: [] },
@@ -314,7 +318,7 @@ const commentsByRoot = (threads: ReviewThreadPayload[]): Record<string, [string,
     ]),
   );
 
-for (const adapter of [github, local]) {
+for (const adapter of ADAPTERS) {
   void test(`${adapter.name}: open answers the change's facts`, async (t) => {
     const fixture = repo(t);
     const opened = await adapter.world(t, fixture, NO_CAPABILITIES).change(1).open();
@@ -1088,7 +1092,7 @@ void test("the contract check finds data for an absent capability (positive cont
 });
 
 // Every slice capability, on and off, on every adapter: data for it only where it is on.
-for (const adapter of [github, local]) {
+for (const adapter of ADAPTERS) {
   for (const capability of ["draftState", "reactions", "batchedReview"] as const) {
     void test(`${adapter.name}: data for ${capability} under a column with only it`, async (t) => {
       const ops = adapter.world(t, repo(t), { ...NO_CAPABILITIES, [capability]: true }).change(2);
@@ -1447,11 +1451,30 @@ void test("github: a first page with a next page is not the whole commit list", 
   assert.equal(opened.commitsCursor, "cursor-1");
 });
 
-void test("the local default column declares every capability explicitly", () => {
-  assert.deepEqual(
-    Object.keys(LOCAL_TEST_COLUMN).toSorted(),
-    Object.keys(NO_CAPABILITIES).toSorted(),
-  );
+void test("every provider's column declares every capability, true or false, and every production provider runs the contract", () => {
+  const columns: (readonly [string, ProviderCapabilities])[] = [
+    ...ADAPTERS.map((adapter) => [`${adapter.name} (contract)`, adapter.ownColumn] as const),
+    ...Object.entries(PROVIDER_COLUMNS),
+    ["none", NO_CAPABILITIES],
+  ];
+  for (const [name, column] of columns) {
+    assert.deepEqual(
+      Object.keys(column).toSorted(),
+      [...PROVIDER_CAPABILITY_NAMES].toSorted(),
+      `${name} names every capability and nothing else`,
+    );
+    for (const capability of PROVIDER_CAPABILITY_NAMES) {
+      assert.equal(typeof column[capability], "boolean", `${name}.${capability}`);
+    }
+  }
+  // A production provider is held to the operation contract, under its own column.
+  for (const [provider, column] of Object.entries(PROVIDER_COLUMNS)) {
+    assert.equal(
+      ADAPTERS.find((adapter) => adapter.name === provider)?.ownColumn,
+      column,
+      provider,
+    );
+  }
 });
 
 void test("local: a comment is anchored only at a commit of the change", async (t) => {
