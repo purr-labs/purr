@@ -25,7 +25,7 @@ import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { storageRoot } from "../src/hostStorage.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { AccountChangedError, type Account, type Principal } from "../src/account/account.ts";
-import type { StatusCheckRollupItem } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import type { PrRef } from "../src/sessions.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
@@ -350,7 +350,7 @@ void test("a pinned identity signing in again replays the entries it owns", asyn
   );
 });
 
-const failedRun: StatusCheckRollupItem = {
+const failedRun: CommitCheck = {
   __typename: "CheckRun",
   name: "ci",
   status: "COMPLETED",

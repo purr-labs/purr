@@ -33,7 +33,7 @@ import { fileReviewedAt } from "../src/coverage.ts";
 import { resetForTests as resetUndo, stackDepth, topTransactionId } from "../src/reviewUndo.ts";
 import type { ReviewDeps, Session } from "../src/review.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
-import type { StatusCheckRollupItem } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import { setWhitespaceMode } from "../src/whitespaceMode.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -539,7 +539,7 @@ void test("commitViews' checks normalizes a mixed-state commit through the SAME 
   isolateState(t);
   const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
-  const mixed: StatusCheckRollupItem[] = [
+  const mixed: CommitCheck[] = [
     {
       __typename: "CheckRun",
       name: "lint",
@@ -581,7 +581,7 @@ void test("commitViews' checks carries every context it's given, honestly — no
   // Simulates the query's own cap already having been applied upstream
   // (`first:100`) — this many distinct contexts must all still show up; the
   // mapping layer must never clip further on its own.
-  const many: StatusCheckRollupItem[] = Array.from({ length: 100 }, (_, i) => ({
+  const many: CommitCheck[] = Array.from({ length: 100 }, (_, i) => ({
     __typename: "CheckRun",
     name: `check-${i}`,
     status: "COMPLETED",

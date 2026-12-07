@@ -31,16 +31,83 @@ import type {
 } from "@purr/api-types";
 import type { MergeOpSubmitted } from "../mergeOps.ts";
 import type { AnnotationsFetchedPage } from "../annotations.ts";
-import type {
-  CommitChecksCursor,
-  CommitChecksFirstPage,
-  OlderReviewCommitsPage,
-  StatusCheckRollupItem,
-  ViewedStatesMap,
-  ViewerReviewLookup,
-} from "../github.ts";
 import type { PrStatus } from "../poller/types.ts";
 import type { PullRequestRange } from "../git.ts";
+
+/** One check reported on a commit: a check run or a commit status, flattened. */
+export interface CommitCheck {
+  __typename?: string;
+  name?: string;
+  /** A check run's workflow, flat, as the provider's adapter reports it. */
+  workflowName?: string | null;
+  /** The same, nested, as a provider's raw rollup context reports it before flattening. */
+  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
+  context?: string;
+  state?: string;
+  conclusion?: string;
+  status?: string;
+  [key: string]: unknown;
+}
+
+/** Where paging a change's per-commit checks resumes. */
+export interface CommitChecksCursor {
+  commitsEndCursor: string | null;
+  pendingContexts: { oid: string; commitId: string; endCursor: string }[];
+}
+
+/** The first page of a change's per-commit checks. */
+export interface CommitChecksFirstPage {
+  checks: Map<string, CommitCheck[] | null>;
+  /** Present when either the commits or any commit's checks have another page. */
+  cursor: CommitChecksCursor | null;
+}
+
+/** The viewer's Viewed flag on each file of a change, by path. */
+export type ViewedFileStates = Record<string, string>;
+
+/** A page of older reviews' commits, paging back from the newest. */
+export interface OlderReviewCommitsPage {
+  /** Every review's commit oid on this page (deduplicated), same filter as `reviewCommits`. */
+  commits: string[];
+  /** The next `before` cursor to page further back, or `null` when this page reached the start. */
+  before: string | null;
+}
+
+/** The viewer's own newest review on a change. */
+export interface LastOwnReview {
+  /** The commit the review was submitted against. */
+  oid: string;
+  submittedAt: string;
+  state: string;
+  /** The author's login, only when another of the user's logins wrote it (not the viewer). */
+  by?: string;
+}
+
+/** A change's base moving under it: its base branch force-pushed, or the change retargeted. */
+export type BaseChange =
+  | { kind: "force-push"; at: string; before: string | null }
+  | { kind: "retarget"; at: string; previousRefName: string };
+
+/**
+ * A change's review history as the viewer reads it: who the viewer is, their own newest
+ * review, every review's commit, and how the base moved.
+ */
+export interface ReviewHistory {
+  login: string;
+  review: LastOwnReview | null;
+  /** Every submitted review's commit, any author: the candidates for a "since" range. */
+  reviewCommits: string[];
+  /**
+   * The cursor to page older reviews with, or `null` when this page already reached the
+   * start, so a "since" oid that still misses is unresolvable. An answer without paging
+   * information reads as `null` too: there is nothing to page with.
+   */
+  reviewCommitsBefore: string | null;
+  /** The change's base-change events, oldest first. */
+  baseChanges: BaseChange[];
+  /** The base branch's current tip, or null when the provider didn't say. */
+  baseTip: string | null;
+}
 
 /** An unmerged layer of the change's stack, as a merge of the stack reads it. */
 export interface MergeStackLayer {
@@ -462,7 +529,7 @@ export interface ChangeOperations {
    * The viewer's last submitted review of the change (or the last by one of `others`, the
    * viewer's other logins), with the commits every review was submitted at, newest page first.
    */
-  lastReview(others: readonly string[]): Promise<ViewerReviewLookup>;
+  lastReview(others: readonly string[]): Promise<ReviewHistory>;
   /** The review commits on the page before cursor `before`, and the cursor past them. */
   olderReviewCommits(before: string): Promise<OlderReviewCommitsPage>;
   /**
@@ -471,7 +538,7 @@ export interface ChangeOperations {
    */
   status(): Promise<PrStatus>;
   /** The viewer's Viewed flag on each of the change's files. Refused without `reviewedFiles`. */
-  viewedFiles(): Promise<ViewedStatesMap>;
+  viewedFiles(): Promise<ViewedFileStates>;
   /** Sets (or clears) the viewer's Viewed flag on `path`. Refused without `reviewedFiles`. */
   markViewed(path: string, viewed: boolean): Promise<void>;
   /**
@@ -518,14 +585,14 @@ export interface ChangeOperations {
   /** The login acting on the change through this provider; null when it cannot tell now. */
   viewer(): Promise<string | null>;
   /** Each of the change's commits' checks, by oid; null for a commit the provider reports none on. */
-  commitChecks(): Promise<Map<string, StatusCheckRollupItem[] | null>>;
+  commitChecks(): Promise<Map<string, CommitCheck[] | null>>;
   /** The first page of `commitChecks`, with the cursor to read the rest from when there is more. */
   commitChecksFirstPage(): Promise<CommitChecksFirstPage>;
   /** `commitChecks`: `firstPage` completed from `cursor`. */
   moreCommitChecks(
-    firstPage: ReadonlyMap<string, StatusCheckRollupItem[] | null>,
+    firstPage: ReadonlyMap<string, CommitCheck[] | null>,
     cursor: CommitChecksCursor,
-  ): Promise<Map<string, StatusCheckRollupItem[] | null>>;
+  ): Promise<Map<string, CommitCheck[] | null>>;
   /**
    * The completed check runs at `commit` and the lines they annotate: the first page, with a
    * `drain` for the rest when there is more. Refused without `ciAnnotations`.

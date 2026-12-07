@@ -20,7 +20,8 @@ import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { refKey } from "../src/processStamps.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
-import type { GitHub, StatusCheckRollupItem } from "../src/github.ts";
+import type { GitHub } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { identitiesOf, pollerOf, sessionIdentitiesOf, sessionsOf } from "../src/server.ts";
@@ -587,7 +588,7 @@ void test("sync-status of a bound session reports its identity's Viewed queue", 
 const isRollupRead = (request: FakeRecordedRequest): boolean =>
   /commit\{\s*id\s*oid\s*statusCheckRollup/.test(queryOf(request).replaceAll("\\n", " "));
 
-const checkRun = (status: string, conclusion?: string): StatusCheckRollupItem => ({
+const checkRun = (status: string, conclusion?: string): CommitCheck => ({
   __typename: "CheckRun",
   name: "ci",
   status,

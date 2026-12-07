@@ -20,7 +20,8 @@ import type {
   ReviewThreadPayload,
 } from "@purr/api-types";
 
-import type { PullRequest, StatusCheckRollupItem } from "../src/github.ts";
+import type { PullRequest } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import type { Session } from "../src/review.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { splitReviewPayload } from "../src/prLayers.ts";
@@ -198,7 +199,7 @@ void test("saveSession and loadSession round-trip session data and review payloa
   const cloneDir = tmpDir(t, "purr-repo-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
 
-  const fakeChecks = new Map<string, StatusCheckRollupItem[] | null>([
+  const fakeChecks = new Map<string, CommitCheck[] | null>([
     [
       "1111111111111111111111111111111111111111",
       [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }],
@@ -709,7 +710,7 @@ const viewerFacingReview = (canEdit: boolean): ReviewPayload => ({
   ],
 });
 
-const layerChecks: [string, StatusCheckRollupItem[] | null][] = [
+const layerChecks: [string, CommitCheck[] | null][] = [
   [HEAD, [{ __typename: "CheckRun", name: "ci", conclusion: "SUCCESS" }]],
 ];
 

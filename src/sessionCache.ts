@@ -30,7 +30,8 @@ import type { LastReviewPayload, ReviewPayload, SessionClonePayload } from "@pur
 import { isOnOrigin } from "@purr/github-refs";
 
 import * as git from "./git.ts";
-import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
+import type { PullRequest } from "./github.ts";
+import type { CommitCheck } from "./providers/operations.ts";
 import type { Session } from "./review.ts";
 import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
@@ -64,7 +65,7 @@ export interface CachedSharedFile {
   base: string;
   dir: string;
   clone?: SessionClonePayload;
-  commitChecks?: [string, StatusCheckRollupItem[] | null][];
+  commitChecks?: [string, CommitCheck[] | null][];
   review?: SharedReview;
   /** Pairs `review` with the one viewer `review` split from the same payload. */
   reviewId?: string;
@@ -115,7 +116,7 @@ interface CachedV2File {
   lastReview?: LastReviewPayload | null;
   reviewCommits?: string[];
   reviewCommitsBefore?: string | null;
-  commitChecks?: [string, StatusCheckRollupItem[] | null][];
+  commitChecks?: [string, CommitCheck[] | null][];
   reviewPayload?: ReviewPayload;
 }
 
@@ -825,7 +826,7 @@ export const loadSession = async (
     history: "full",
   };
 
-  const commitChecks: Map<string, StatusCheckRollupItem[] | null> | undefined = data.commitChecks
+  const commitChecks: Map<string, CommitCheck[] | null> | undefined = data.commitChecks
     ? new Map(data.commitChecks)
     : undefined;
 
@@ -900,7 +901,7 @@ export const saveSession = (
   const normHost = normalizeHost(host);
   const read = readStored(ref, normHost, deps, context.principal);
   const existing = read.kind === "ok" ? read.stored : null;
-  const commitChecks: [string, StatusCheckRollupItem[] | null][] | undefined = session.commitChecks
+  const commitChecks: [string, CommitCheck[] | null][] | undefined = session.commitChecks
     ? [...session.commitChecks.entries()]
     : existing?.shared.commitChecks;
 

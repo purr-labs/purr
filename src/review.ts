@@ -12,8 +12,12 @@ import {
   withoutCursor,
   type Change,
   type ChangeOperations,
+  type CommitCheck,
+  type CommitChecksCursor,
+  type LastOwnReview,
   type LocalSource,
   type NewLineComment,
+  type ReviewHistory,
 } from "./providers/operations.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
@@ -43,14 +47,7 @@ import {
   type Account,
   type Principal,
 } from "./account/account.ts";
-import type {
-  CommitChecksCursor,
-  GitHub,
-  PullRequestCommit,
-  StatusCheckRollupItem,
-  ViewerReview,
-  ViewerReviewLookup,
-} from "./github.ts";
+import type { GitHub, PullRequestCommit } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import { isGeneratedFile } from "./generated.ts";
 import { diffEntryFor, hiddenFilesOf, suppressedOf, type DiffEntry } from "./whitespace.ts";
@@ -399,7 +396,7 @@ export interface Session {
    * nothing in the commit rail (see `CommitView.checks`'s doc), but stay
    * distinguishable here for testing.
    */
-  commitChecks?: Map<string, StatusCheckRollupItem[] | null>;
+  commitChecks?: Map<string, CommitCheck[] | null>;
   commitChecksGeneration?: number;
   commitChecksCursor?: CommitChecksCursor;
   /** Background commit-checks drain state; present while pages remain to load or retry. */
@@ -989,7 +986,7 @@ export const commitChecksFor = (
 export const validCommitChecks = (
   session: Session,
   currentGeneration: number,
-): Map<string, StatusCheckRollupItem[] | null> | undefined => {
+): Map<string, CommitCheck[] | null> | undefined => {
   if (
     session.commitChecks === undefined ||
     session.commitChecksGeneration === undefined ||
@@ -1396,7 +1393,7 @@ export const lastReviewAnchor = (reviewedOid: string, submittedAt: string): stri
 
 export const lastReviewPayloadFor = async (
   session: Session,
-  review: ViewerReview,
+  review: LastOwnReview,
   baseChanged: boolean,
   deps?: ScopeDeps,
   reviewCommits?: readonly string[],
@@ -1426,8 +1423,8 @@ export const lastReviewPayloadFor = async (
   };
 };
 
-/** The one rebuild of a `ViewerReview` from a stored payload, `by` included. */
-export const viewerReviewOf = (payload: LastReviewPayload): ViewerReview => ({
+/** The one rebuild of a `LastOwnReview` from a stored payload, `by` included. */
+export const viewerReviewOf = (payload: LastReviewPayload): LastOwnReview => ({
   oid: payload.reviewedOid,
   submittedAt: payload.submittedAt,
   state: payload.state,
@@ -1783,7 +1780,7 @@ export type ReadLastReviewResult =
 export type RemoteLastReviewPreparation =
   | {
       kind: "found";
-      review: ViewerReview;
+      review: LastOwnReview;
       baseChanged: boolean;
       viewerLogin: string;
       reviewCommits: string[];
@@ -1851,7 +1848,7 @@ export const prepareRemoteLastReview = async (
     });
   const bcDeps = effectiveReviewDeps?.baseChangeDeps;
 
-  let lookup: ViewerReviewLookup | null = null;
+  let lookup: ReviewHistory | null = null;
   try {
     lookup = await githubOperationsOn(session, gh, effectiveReviewDeps!.capabilities).lastReview(
       others,
@@ -2025,7 +2022,7 @@ export const attachLastReview = async (
   // The since entry is one row of the session: a failure resolving it drops
   // the row, never the whole session build (or a review submit's reply).
   const payloadOrNull = async (
-    review: ViewerReview,
+    review: LastOwnReview,
     baseChanged: boolean,
     reviewCommits?: readonly string[],
   ): Promise<LastReviewPayload | null> => {

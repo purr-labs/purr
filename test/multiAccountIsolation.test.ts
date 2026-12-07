@@ -25,7 +25,8 @@ import { emptyReviewState } from "./helpers/ledger.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { refKey } from "../src/processStamps.ts";
 import { historyGeneration } from "../src/historyGeneration.ts";
-import type { GitHub, StatusCheckRollupItem } from "../src/github.ts";
+import type { GitHub } from "../src/github.ts";
+import type { CommitCheck } from "../src/providers/operations.ts";
 import { reconcileScopes } from "../src/server.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
@@ -41,7 +42,7 @@ const isViewedMutation = (request: FakeRecordedRequest): boolean =>
 const viewerReviewsOf = (gh: FakeGitHub, github: GitHub) =>
   getOrCreateAppDispatch(github, gh.connectivity, { owns: () => true }).viewerReviews;
 
-const checkRun = (status: string, conclusion?: string): StatusCheckRollupItem => ({
+const checkRun = (status: string, conclusion?: string): CommitCheck => ({
   __typename: "CheckRun",
   name: "ci",
   status,

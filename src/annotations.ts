@@ -13,7 +13,8 @@ import type {
 } from "@purr/api-types";
 
 import { checkKeyOf, computeChecksRollup, normalizeCheck, sanitizeCheckUrl } from "./checks.ts";
-import type { CheckRunAnnotationsWire, CheckSuiteWire, StatusCheckRollupItem } from "./github.ts";
+import type { CheckRunAnnotationsWire, CheckSuiteWire } from "./github.ts";
+import type { CommitCheck } from "./providers/operations.ts";
 import {
   createCache,
   registerAccountScoped,
@@ -608,7 +609,7 @@ export const annotationRollupFor = (
   sources: {
     polled: Pick<PrChecksPayload, "checks" | "headOid">;
     isHead: boolean;
-    ownRollup: StatusCheckRollupItem[] | null | undefined;
+    ownRollup: CommitCheck[] | null | undefined;
     /** The checks the session was built with, at its head. */
     sessionHeadChecks: CheckStatusPayload[];
   },
@@ -629,7 +630,7 @@ export const annotationRollupFor = (
  * server re-reading every commit's rollup on every poll, forever.
  */
 export const hasPendingCheckRun = (
-  commitChecks: ReadonlyMap<string, readonly StatusCheckRollupItem[] | null>,
+  commitChecks: ReadonlyMap<string, readonly CommitCheck[] | null>,
 ): boolean => {
   for (const items of commitChecks.values()) {
     for (const item of items ?? []) {

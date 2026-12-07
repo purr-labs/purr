@@ -24,6 +24,16 @@ import {
 } from "./account/secrets.ts";
 import { accountSettingsPath, fileSettingsStore, type SettingsStore } from "./account/settings.ts";
 import { storageRoot, userStateDir } from "./hostStorage.ts";
+import type {
+  BaseChange,
+  CommitCheck,
+  CommitChecksCursor,
+  CommitChecksFirstPage,
+  LastOwnReview,
+  OlderReviewCommitsPage,
+  ReviewHistory,
+  ViewedFileStates,
+} from "./providers/operations.ts";
 import { createIdentityContexts, type IdentityContexts } from "./identityContexts.ts";
 import {
   fetchGitHubTransport,
@@ -177,31 +187,6 @@ export interface PullRequestCommit {
   oid: string;
 }
 
-export interface StatusCheckRollupItem {
-  __typename?: string;
-  name?: string;
-  /** A check run's Actions workflow, flat — as `gh pr view` reports it (see `flattenRollupItem`). */
-  workflowName?: string | null;
-  /** The same, nested, as a raw GraphQL rollup context reports it before `flattenRollupItem`. */
-  checkSuite?: { workflowRun?: { workflow?: { name?: string | null } | null } | null } | null;
-  context?: string;
-  state?: string;
-  conclusion?: string;
-  status?: string;
-  [key: string]: unknown;
-}
-
-export interface CommitChecksCursor {
-  commitsEndCursor: string | null;
-  pendingContexts: { oid: string; commitId: string; endCursor: string }[];
-}
-
-export interface CommitChecksFirstPage {
-  checks: Map<string, StatusCheckRollupItem[] | null>;
-  /** Present when either `commits` or any commit's `contexts` has another page. */
-  cursor: CommitChecksCursor | null;
-}
-
 /** One entry of `gh pr view --json reviewRequests` — a user or a team asked to review. */
 export interface GhReviewRequest {
   __typename?: "User" | "Team";
@@ -262,7 +247,7 @@ export interface PullRequest {
   totalCommits?: number;
   commitsEndCursor?: string;
   reviewDecision: string | null;
-  statusCheckRollup: StatusCheckRollupItem[];
+  statusCheckRollup: CommitCheck[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
   /** Who's assigned (GitHub's Assignees, distinct from reviewers). */
@@ -288,7 +273,7 @@ export interface PullRequest {
 export interface PullRequestStatus {
   headRefOid: string;
   updatedAt: string;
-  statusCheckRollup: StatusCheckRollupItem[];
+  statusCheckRollup: CommitCheck[];
   reviewRequests: GhReviewRequest[];
   latestReviews: GhLatestReview[];
   /** OPEN/MERGED/CLOSED — polled so the header's status chip can notice a
@@ -344,8 +329,6 @@ export interface PullRequestListItem {
   changedFiles: number;
 }
 
-export type ViewedStatesMap = Record<string, string>;
-
 /**
  * The viewer's Viewed flags on a PR's files, and the ids of the PRs the address named, one per
  * distinct answer across the read's pages: more than one, or another than expected, means the
@@ -353,7 +336,7 @@ export type ViewedStatesMap = Record<string, string>;
  */
 export interface ViewedStatesRead {
   pullRequestIds: readonly string[];
-  states: ViewedStatesMap;
+  states: ViewedFileStates;
 }
 
 interface ViewedStatesPage {
@@ -470,7 +453,7 @@ export type WithRawReviews<T> = Omit<
   T,
   "statusCheckRollup" | "reviewDecision" | "mergeStateStatus" | "mergeable"
 > & {
-  statusCheckRollup?: StatusCheckRollupItem[] | null;
+  statusCheckRollup?: CommitCheck[] | null;
   reviewDecision?: string | null;
   mergeStateStatus?: MergeStateStatus | "" | null;
   mergeable?: MergeableState | "" | null;
@@ -970,7 +953,7 @@ const viewedStatesPullRequestIds = (
 
 const flattenViewedStates = (
   result: ViewedStatesPage | ViewedStatesPage[] | undefined | null,
-): ViewedStatesMap => {
+): ViewedFileStates => {
   if (!result || typeof result !== "object") return {};
   const pages = Array.isArray(result) ? result : [result];
   return Object.fromEntries(
@@ -1403,50 +1386,6 @@ const clampPushDates = (events: TimelineEventPayload[]): TimelineEventPayload[] 
     return at === event.at ? event : { ...event, at };
   });
 
-export interface OlderReviewCommitsPage {
-  /** Every node's commit oid on this page (deduplicated), same filter as `reviewCommits`. */
-  commits: string[];
-  /** The next `before` cursor to page further back, or `null` when this page reached the start. */
-  before: string | null;
-}
-
-export interface ViewerReview {
-  /** The commit the review was submitted against. */
-  oid: string;
-  submittedAt: string;
-  state: string;
-  /** The author's login, only when another of the user's logins wrote it (not the viewer). */
-  by?: string;
-}
-
-/** `viewerLastReview`'s full answer: the authenticated login (the query's
- * `viewer{login}`, which rides along anyway) plus the review, so the one
- * call that already resolves who the viewer IS can also feed the header's
- * reviewer pill — no second gh call, and nothing memoized (see the query's
- * doc above for why caching the login across `gh auth switch` was wrong). */
-export type BaseChange =
-  | { kind: "force-push"; at: string; before: string | null }
-  | { kind: "retarget"; at: string; previousRefName: string };
-
-export interface ViewerReviewLookup {
-  login: string;
-  review: ViewerReview | null;
-  /** Every submitted review's commit, any author — the since links' candidates (design §7). */
-  reviewCommits: string[];
-  /**
-   * The cursor to page older reviews with (`olderReviewCommits`), or `null`
-   * when this page already reached the start — a `since:` oid that still
-   * misses is unresolvable (design §7). `pageInfo` absent (older fixtures,
-   * or a gh version that omits it) reads as `null` too: there's nothing to
-   * page with, so paging is skipped rather than attempted with a bad cursor.
-   */
-  reviewCommitsBefore: string | null;
-  /** The PR's base-change events, oldest first (design 2026-09-28 §8). */
-  baseChanges: BaseChange[];
-  /** The base branch's current tip, or null when GitHub didn't say. */
-  baseTip: string | null;
-}
-
 export interface DraftReviewThreadInput {
   path: string;
   line: number;
@@ -1531,7 +1470,7 @@ const restLineComment = (input: CreateSingleCommentInput & { subjectType: "LINE"
     : { start_line: input.startLine, start_side: input.startSide ?? input.side }),
 });
 
-export const flattenRollupItem = (item: StatusCheckRollupItem): StatusCheckRollupItem => {
+export const flattenRollupItem = (item: CommitCheck): CommitCheck => {
   if (item.checkSuite === undefined) return item;
   const { checkSuite, ...rest } = item;
   return { ...rest, workflowName: checkSuite?.workflowRun?.workflow?.name ?? null };
@@ -4661,8 +4600,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const newestViewerReview = (
       nodes: readonly ViewerReviewNode[],
       others: readonly string[],
-    ): ViewerReview | null => {
-      let review: ViewerReview | null = null;
+    ): LastOwnReview | null => {
+      let review: LastOwnReview | null = null;
       for (const node of nodes) {
         const author = node.author?.login;
         const by = node.viewerDidAuthor
@@ -4775,7 +4714,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       requested: readonly string[] = [],
-    ): Promise<ViewerReviewLookup> => {
+    ): Promise<ReviewHistory> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const page = await graphql<ViewerReviewsPage["data"]>(lease, VIEWER_REVIEWS_QUERY, {
@@ -5631,7 +5570,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     /**
      * One PR commit's raw check-rollup contexts, exactly the same wire shape
-     * `statusCheckRollup` already uses (see `StatusCheckRollupItem`) — so
+     * `statusCheckRollup` already uses (see `CommitCheck`) — so
      * `checks.computeChecksRollup` normalizes a commit's own checks with the
      * IDENTICAL logic already tested for the header's chip, no second
      * "what counts as failing" decision to keep in sync.
@@ -5641,7 +5580,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
                   ... on StatusContext{ context state targetUrl createdAt }`;
 
     interface CommitChecksContextConnection {
-      nodes: StatusCheckRollupItem[];
+      nodes: CommitCheck[];
       pageInfo?: WirePageInfo;
     }
 
@@ -5681,7 +5620,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * the commit's node `id` — see `github.commitChecksRollups`'s doc. GitHub's
      * `... on CheckRun`/`... on StatusContext` fragments land on the exact same
      * field names `statusCheckRollup`'s flattened `gh pr view --json` shape
-     * already uses, so `StatusCheckRollupItem`/`normalizeCheck` need no
+     * already uses, so `CommitCheck`/`normalizeCheck` need no
      * per-commit variant.
      */
     const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
@@ -5736,11 +5675,11 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const drainCommitChecksRollups = async (
       repo: string,
       number: number,
-      firstPage: ReadonlyMap<string, StatusCheckRollupItem[] | null>,
+      firstPage: ReadonlyMap<string, CommitCheck[] | null>,
       cursor: CommitChecksCursor,
-    ): Promise<Map<string, StatusCheckRollupItem[] | null>> => {
+    ): Promise<Map<string, CommitCheck[] | null>> => {
       const { owner, name } = splitRepo(repo);
-      const merged = new Map<string, StatusCheckRollupItem[] | null>();
+      const merged = new Map<string, CommitCheck[] | null>();
       for (const [oid, items] of firstPage) {
         merged.set(oid, items ? [...items] : null);
       }
@@ -5803,12 +5742,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repo: string,
       number: number,
       options?: { firstPageOnly?: false },
-    ): Promise<Map<string, StatusCheckRollupItem[] | null>>;
+    ): Promise<Map<string, CommitCheck[] | null>>;
     async function commitChecksRollups(
       repo: string,
       number: number,
       options?: { firstPageOnly?: boolean },
-    ): Promise<CommitChecksFirstPage | Map<string, StatusCheckRollupItem[] | null>> {
+    ): Promise<CommitChecksFirstPage | Map<string, CommitCheck[] | null>> {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const firstPage = await graphql<CommitChecksPage["data"]>(lease, COMMIT_CHECKS_QUERY, {
@@ -5818,7 +5757,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       });
       const commitsConn = firstPage.data?.repository?.pullRequest?.commits;
       const firstNodes = commitsConn?.nodes ?? [];
-      const map = new Map<string, StatusCheckRollupItem[] | null>();
+      const map = new Map<string, CommitCheck[] | null>();
       const pendingContexts: { oid: string; commitId: string; endCursor: string }[] = [];
       for (const node of firstNodes) {
         const rollup = node.commit.statusCheckRollup;

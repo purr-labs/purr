@@ -8,7 +8,7 @@
 
 import type { CheckStatusPayload, ChecksOverallState, ChecksRollupPayload } from "@purr/api-types";
 
-import type { StatusCheckRollupItem } from "./github.ts";
+import type { CommitCheck } from "./providers/operations.ts";
 
 /** Conclusions that make the whole rollup read as failing. Anything else
  * settled (SUCCESS, NEUTRAL, SKIPPED, STALE) is not a failure on its own —
@@ -66,7 +66,7 @@ export const sanitizeCheckUrl = (url: string | null | undefined): string | null 
  * `state`/`targetUrl`/`createdAt` onto the same fields so the client never
  * branches on which API produced a given check.
  */
-export const normalizeCheck = (item: StatusCheckRollupItem): CheckStatusPayload => {
+export const normalizeCheck = (item: CommitCheck): CheckStatusPayload => {
   // oxlint-disable-next-line no-underscore-dangle -- GitHub's own GraphQL discriminant field name, not ours to rename
   if (item.__typename === "StatusContext") {
     const state = (asString(item.state) ?? "").toUpperCase();
@@ -118,7 +118,7 @@ export const isPendingCheck = (check: CheckStatusPayload): boolean => check.stat
  * (checked AFTER failure — a build that already failed reads as failed even
  * while a slower, unrelated check is still running), else `success`.
  */
-export const computeChecksRollup = (items: StatusCheckRollupItem[]): ChecksRollupPayload => {
+export const computeChecksRollup = (items: CommitCheck[]): ChecksRollupPayload => {
   const checks = items.map(normalizeCheck);
   if (checks.length === 0) return { overall: "none", checks };
   const hasFailure = checks.some(isFailingCheck);
