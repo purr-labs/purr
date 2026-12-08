@@ -72,8 +72,11 @@ void test("eviction keeps pending and evicts only settled ids past 10 minutes, o
   // Adding op5 triggers eviction: op2 should be evicted (settled and > 10m old).
   // op1 is pending so it MUST NOT be evicted.
   assert.equal(ops.register("op5"), null);
-  // op2 was evicted -> lookup("op2") now sees it as unseen (and marks refused)
-  assert.deepEqual(ops.lookup("op2"), { status: "refused" });
+  // op2 was evicted: its outcome is lost, not "never registered", so it answers unknown and a
+  // duplicate under it is answered unknown, never run as new.
+  assert.deepEqual(ops.lookup("op2"), { status: "unknown" });
+  assert.deepEqual(ops.register("op2"), { status: "unknown" });
+  assert.deepEqual(ops.peek("op2"), { status: "unknown" });
   // op1 (pending) was NOT evicted
   assert.deepEqual(ops.lookup("op1"), { status: "pending" });
   // op3 (settled < 10m old) was NOT evicted
@@ -91,4 +94,23 @@ void test("unknown settles terminally without being overwritten by refuse, and p
   ops.refuse("op-u");
   assert.deepEqual(ops.lookup("op-u"), { status: "unknown" });
   assert.deepEqual(ops.register("op-u"), { status: "unknown" });
+});
+
+void test("evicted ids are remembered as such up to a bound, oldest forgotten first", () => {
+  let currentTime = 0;
+  const ops = createOperationRegistry({
+    limit: 2,
+    maxAgeMs: 10,
+    evictedLimit: 2,
+    now: () => currentTime,
+  });
+  for (const id of ["a", "b", "c", "d", "e"]) {
+    assert.equal(ops.register(id), null);
+    ops.commit(id, 1);
+    currentTime += 20;
+  }
+  // a, b and c were evicted in turn; only the two latest stay remembered.
+  assert.deepEqual(ops.peek("a"), undefined);
+  assert.deepEqual(ops.peek("b"), { status: "unknown" });
+  assert.deepEqual(ops.peek("c"), { status: "unknown" });
 });

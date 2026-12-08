@@ -16,7 +16,10 @@ export interface OperationRegistry {
   unknown(id: string): void;
   /** Reads the recorded outcome without registering or refusing an unseen id. */
   peek(id: string): OperationOutcome | undefined;
-  /** The outcome; an id never registered is recorded refused now (a late request is then refused). */
+  /**
+   * The outcome; an id never registered is recorded refused now (a late request is then
+   * refused). An id whose outcome was evicted answers `unknown`: it may have run.
+   */
   lookup(id: string): OperationOutcome;
 }
 
@@ -24,6 +27,8 @@ export interface OperationRegistryOptions {
   limit?: number;
   maxAgeMs?: number;
   now?: () => number;
+  /** How many evicted ids are remembered as such (default: `limit`). */
+  evictedLimit?: number;
 }
 
 interface OperationEntry {
@@ -45,9 +50,24 @@ export const createOperationRegistry = (
   const limit = options.limit ?? DEFAULT_LIMIT;
   const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
   const now = options.now ?? clock ?? Date.now;
+  const evictedLimit = options.evictedLimit ?? limit;
 
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: mutation operation idempotency registry
   const entries = new Map<string, OperationEntry>();
+  // An evicted id's outcome is gone, not "never registered": it may have run, so it answers
+  // `unknown` and is never run again. Bounded, oldest forgotten first.
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: the ids whose outcomes were evicted
+  const evicted = new Set<string>();
+  const UNKNOWN: OperationOutcome = { status: "unknown" };
+
+  const forget = (id: string): void => {
+    entries.delete(id);
+    evicted.add(id);
+    if (evicted.size > evictedLimit) {
+      const oldest = evicted.values().next();
+      if (!oldest.done) evicted.delete(oldest.value);
+    }
+  };
 
   const evictIfNeeded = (): void => {
     if (entries.size < limit) return;
@@ -63,7 +83,7 @@ export const createOperationRegistry = (
     candidates.sort((a, b) => a.settledAt - b.settledAt);
     for (const cand of candidates) {
       if (entries.size < limit) break;
-      entries.delete(cand.id);
+      forget(cand.id);
     }
   };
 
@@ -73,6 +93,7 @@ export const createOperationRegistry = (
       if (existing) {
         return existing.outcome;
       }
+      if (evicted.has(id)) return UNKNOWN;
       evictIfNeeded();
       entries.set(id, { outcome: { status: "pending" } });
       return null;
@@ -116,13 +137,15 @@ export const createOperationRegistry = (
       }
     },
 
-    peek: (id: string): OperationOutcome | undefined => entries.get(id)?.outcome,
+    peek: (id: string): OperationOutcome | undefined =>
+      entries.get(id)?.outcome ?? (evicted.has(id) ? UNKNOWN : undefined),
 
     lookup: (id: string): OperationOutcome => {
       const existing = entries.get(id);
       if (existing) {
         return existing.outcome;
       }
+      if (evicted.has(id)) return UNKNOWN;
       evictIfNeeded();
       const outcome: OperationOutcome = { status: "refused" };
       entries.set(id, { outcome, settledAt: now() });

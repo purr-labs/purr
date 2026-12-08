@@ -654,6 +654,34 @@ void test("injected fetch rejecting with DNS or ECONNREFUSED after hand-over set
   assert.equal(loadOutbox("octo/smoke", 1, stateDir), null);
 });
 
+void test("a committed id the registry evicted is answered from its receipt at the same epoch, and never run again", async (t) => {
+  const owners = createPrOwners();
+  const { headOid, sendWrite, lookup } = await setupPr(t, { owners });
+  const mark = { path: "a.ts", reviewed: true, expectedHead: headOid, mode: "shown" };
+  const first = await sendWrite("POST", "reviewed", "op-evicted", mark);
+  assert.equal(first.status, 200, await first.clone().text());
+  const { committed } = await parseJson(first);
+  const ledger = owners.get("octo/smoke", 1);
+  assert.ok(ledger);
+
+  // Past the registry's age, a full registry evicts the settled id on the next registration. The
+  // registry reads the system clock, which only Bun's own clock control moves.
+  const runner = "bun:test";
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Bun's test module, untyped here
+  const { setSystemTime } = (await import(runner)) as { setSystemTime: (at?: Date) => void };
+  setSystemTime(new Date(Date.now() + 11 * 60 * 1000));
+  t.after(() => setSystemTime());
+  for (let i = 0; ledger.ops.peek("op-evicted")?.status === "committed"; i++) {
+    ledger.ops.register(`filler-${i}`);
+    ledger.ops.commit(`filler-${i}`, 0);
+  }
+
+  assert.deepEqual(await lookup("op-evicted"), { status: "committed", committed });
+  const again = await sendWrite("POST", "reviewed", "op-evicted", mark);
+  assert.equal(again.status, 409);
+  assert.equal((await parseJson(again)).code, "outcome-unknown");
+});
+
 void test("late POST arriving after lookup is refused with zero GitHub calls", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   let mutationCalls = 0;

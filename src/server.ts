@@ -6674,28 +6674,39 @@ export const startServer = async ({
   ): OperationStatus => {
     const epoch = epochParam !== null ? Number(epochParam) : null;
     if (epoch === null || Number.isNaN(epoch)) return { status: "unknown-owner" };
+    const released = releasedLedgers.get(key);
+    /** What the receipts written with the effects say of `id`, if anything. */
+    const receipt = (): OperationOutcome | undefined => {
+      const recent = (ledger ?? released)?.state.recentOps?.find((op) => op.id === id);
+      if (recent !== undefined) return { status: "committed", committed: recent.committed };
+      const local = localReceipt?.();
+      if (local === "committed") return { status: "committed", committed: ledger?.revision ?? 0 };
+      if (local === "refused") return { status: "refused" };
+      return undefined;
+    };
     if (ledger?.epoch === epoch) {
-      const outcome = ledger.ops.lookup(id);
-      if (outcome.status === "pending" && localSessions.needsRecovery(ledger)) {
+      const recorded = ledger.ops.peek(id);
+      if (recorded?.status === "pending" && localSessions.needsRecovery(ledger)) {
         return { status: "recovery-required" };
       }
-      return outcome;
+      // An outcome this ownership recorded answers, unless it is lost (evicted, `unknown`): a
+      // receipt still says it ran. Only then is an id never seen recorded refused, so a late
+      // request under it is refused.
+      if (recorded !== undefined && recorded.status !== "unknown") return recorded;
+      return receipt() ?? ledger.ops.lookup(id);
     }
-    const released = releasedLedgers.get(key);
     if (released?.epoch === epoch) {
       const outcome = released.ops.peek(id);
-      if (outcome !== undefined && outcome.status !== "pending") return outcome;
+      if (outcome !== undefined && outcome.status !== "pending" && outcome.status !== "unknown") {
+        return outcome;
+      }
       // Still unresolved: nothing has acquired the change since to recover it.
       if (outcome?.status === "pending" && localSessions.needsRecovery(released) && !ledger) {
         return { status: "recovery-required" };
       }
+      if (outcome?.status === "unknown") return receipt() ?? outcome;
     }
-    const receipt = (ledger ?? released)?.state.recentOps?.find((op) => op.id === id);
-    if (receipt !== undefined) return { status: "committed", committed: receipt.committed };
-    const local = localReceipt?.();
-    if (local === "committed") return { status: "committed", committed: ledger?.revision ?? 0 };
-    if (local === "refused") return { status: "refused" };
-    return { status: "unknown-owner" };
+    return receipt() ?? { status: "unknown-owner" };
   };
   /**
    * Registers a write's operation id (`?op=<id>&epoch=<n>`) on `ledger`, the change's ledger this
