@@ -16,6 +16,7 @@ import {
 import { execFileSync } from "node:child_process";
 import { delimiter, join } from "node:path";
 import type { Server } from "node:http";
+import { prApiPath } from "@purr/api-types";
 
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -27,6 +28,7 @@ import { MoveService } from "../src/moveService.ts";
 import { githubChangeRef } from "../src/providers/dispatch.ts";
 import { ensureLocalChangeDir } from "../src/providers/local/namespace.ts";
 import { cloneCachePath } from "../src/sessions.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { makeScratchRemote, prJson, type ScratchRemote } from "./helpers/scratchRemote.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
@@ -84,8 +86,10 @@ const world = async (
       "compare/",
       JSON.stringify({ merge_base_commit: { sha: fixture.mergeBase }, files: [] }),
     );
+    const { owner, repo, number } = fixture;
+    const locator = builtLocator("github.com", { owner, repo, number });
     const response = await fetch(
-      `http://127.0.0.1:${address.port}/api/pr/${fixture.owner}/${fixture.repo}/${fixture.number}/session`,
+      `http://127.0.0.1:${address.port}${prApiPath({ locator })}/session`,
     );
     await response.text();
     return response.status;
@@ -293,7 +297,7 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
     repoDir: slow,
     baseRev: slowRevs.base,
     headRev: slowRevs.head,
-    prRef: { owner: "octo", repo: "widgets", number: 5 },
+    prRef: githubChangeRef({ owner: "octo", repo: "widgets", number: 5 }),
     options: { cpuBurnMs: 5000 },
     timeoutMs: 1500,
   });
@@ -305,7 +309,7 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
     repoDir: retried,
     baseRev: retriedRevs.base,
     headRev: retriedRevs.head,
-    prRef: { owner: "octo", repo: "widgets", number: 4 },
+    prRef: githubChangeRef({ owner: "octo", repo: "widgets", number: 4 }),
     timeoutMs: 15_000,
   });
   const settled: string[] = [];

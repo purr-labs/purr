@@ -16,7 +16,8 @@ import { requireCapability } from "../../src/providers/capabilities.ts";
 import type { LocalChangeId, LocalProviderRegistration } from "../../src/providers/dispatch.ts";
 import { resolve } from "node:path";
 import { execGit, localGitEnv, spawnGit } from "../../src/git.ts";
-import { fetchLocalRepository, initLocalRepository } from "../../src/providers/local/git.ts";
+import { fetchLocalRepository } from "../../src/providers/local/git.ts";
+import { canonicalPath, localOriginDir } from "../../src/providers/local/namespace.ts";
 import type {
   ConversationCommentPayload,
   MergeLayerOutcome,
@@ -151,8 +152,15 @@ export interface LocalChangeSeed {
 }
 
 export interface LocalProviderOptions {
-  /** The provider's own repository: where its changes live, and the only origin it fetches. */
+  /**
+   * The provider's own repository: where its changes live, and the only origin it fetches. A
+   * provider that fetches keeps it at `localOriginDir(provider, name)`.
+   */
   repo: string;
+  /** The provider's name in the local namespace; `local` when not given. */
+  provider?: string;
+  /** The name its changes are stored under; `sandbox` when not given. */
+  name?: string;
   /** Who acts: the local viewer's name, with no account behind it. */
   viewer: string;
   now: () => string;
@@ -187,6 +195,8 @@ const shownIn = (patch: string, anchor: { side: Side; line: number }): boolean =
 
 export const createLocalProvider = ({
   repo,
+  provider = "local",
+  name = "sandbox",
   viewer,
   now,
   capabilities = LOCAL_TEST_COLUMN,
@@ -1035,19 +1045,26 @@ export const createLocalProvider = ({
     };
   };
 
-  // Every branch of the provider's own repository into the change's repository, both in the
-  // local provider namespace: the repository is created on first use.
-  const fetchBranches = async (dir: string): Promise<void> => {
+  // Every branch of the provider's own repository into change `number`'s repository, both
+  // where the local provider namespace puts them: the repository is created on first use.
+  const fetchBranches = async (dir: string, number: number): Promise<void> => {
     if (resolve(dir) === resolve(repo)) return;
-    await initLocalRepository(dir);
-    await fetchLocalRepository(dir, repo, ["+refs/heads/*:refs/local-provider/*"]);
+    if (canonicalPath(repo) !== localOriginDir(provider, name)) {
+      throw new Error(`the provider's repository ${repo} is not its origin in the namespace`);
+    }
+    const fetched = await fetchLocalRepository(provider, name, number, [
+      "+refs/heads/*:refs/local-provider/*",
+    ]);
+    if (canonicalPath(dir) !== fetched) {
+      throw new Error(`${dir} is not change ${String(number)}'s repository (${fetched})`);
+    }
   };
 
   const source = (seed: LocalChangeSeed): LocalSource => ({
     provider: "local",
     operations: change(seed),
     fetch: async (dir, opened) => {
-      await fetchBranches(dir);
+      await fetchBranches(dir, seed.number);
       const base = await git(["merge-base", opened.baseBranch, opened.head]);
       const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
       return {
@@ -1059,7 +1076,7 @@ export const createLocalProvider = ({
       };
     },
     fetchCommit: async (dir, oid) => {
-      await fetchBranches(dir);
+      await fetchBranches(dir, seed.number);
       return localGit(dir)(["cat-file", "-e", `${oid}^{commit}`]).then(
         () => true,
         () => false,

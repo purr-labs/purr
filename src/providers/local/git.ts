@@ -1,43 +1,39 @@
 // A local provider's two repository-making git operations: creating a change's repository and
-// filling it from its provider's origin. Both run inside the local provider namespace, so the
-// git launcher gives them the local policy (allowlisted environment, no transport but the
-// filesystem); each refuses a path outside the namespace rather than running there.
-
-import { mkdirSync } from "node:fs";
+// filling it from its provider's origin. Both take the change's address and derive every path
+// from the namespace (`namespace.ts`), so they run under the launcher's local policy
+// (allowlisted environment, no transport but the filesystem) and the one repository a change
+// can fetch from is its own provider's origin for its name.
 
 import { git } from "../../git.ts";
-import { canonicalPath, isInsideLocalNamespace } from "./namespace.ts";
-
-/** `path` canonical, or a throw when it lies outside every local provider namespace. */
-const inNamespace = (path: string, what: string): string => {
-  const canonical = canonicalPath(path);
-  if (!isInsideLocalNamespace(canonical)) {
-    throw new Error(`${what} ${path} is outside the local provider namespace`);
-  }
-  return canonical;
-};
+import { ensureLocalChangeDir, localOriginDir } from "./namespace.ts";
 
 /**
- * Creates the bare repository at `dir` (a `localChangeDir("repos", …)`): `git -C <dir> init
- * --bare .`. Creates `dir` when missing; an existing repository is left as it is.
+ * Creates change `number`'s bare repository (`localChangeDir("repos", …)`): `git -C <dir> init
+ * --bare .`. An existing repository is left as it is. Answers the directory.
  */
-export const initLocalRepository = async (dir: string): Promise<void> => {
-  const destination = inNamespace(dir, "repository");
-  mkdirSync(destination, { recursive: true });
-  await git("-C", destination, "init", "-q", "--bare", ".");
+export const initLocalRepository = async (
+  provider: string,
+  name: string,
+  number: number,
+): Promise<string> => {
+  const dir = ensureLocalChangeDir("repos", provider, name, number);
+  await git("-C", dir, "init", "-q", "--bare", ".");
+  return dir;
 };
 
 /**
- * Fetches `refspecs` from `origin` into the repository at `dir`, tags left out: `git -C <dir>
- * fetch --no-tags <origin> <refspecs>`. Both are the provider's own namespace paths, so the
- * one repository a local change can fetch from is its provider's.
+ * Fetches `refspecs` into change `number`'s repository from `provider`'s origin for `name`
+ * (`localOriginDir`), tags left out: `git -C <dir> fetch --no-tags <origin> <refspecs>`. The
+ * repository is created first when missing. Answers the change's directory.
  */
 export const fetchLocalRepository = async (
-  dir: string,
-  origin: string,
+  provider: string,
+  name: string,
+  number: number,
   refspecs: readonly string[],
-): Promise<void> => {
-  const destination = inNamespace(dir, "repository");
-  const source = inNamespace(origin, "origin");
-  await git("-C", destination, "fetch", "-q", "--no-tags", "--end-of-options", source, ...refspecs);
+): Promise<string> => {
+  const dir = await initLocalRepository(provider, name, number);
+  const origin = localOriginDir(provider, name);
+  await git("-C", dir, "fetch", "-q", "--no-tags", "--end-of-options", origin, ...refspecs);
+  return dir;
 };

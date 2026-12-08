@@ -95,14 +95,19 @@ export const ensureLocalProvidersRoot = (kind: StorageKind): string => {
   return canonical;
 };
 
-/** Throws unless `provider`, `name` and `number` are a local change's path-safe address. */
-const validateAddress = (provider: string, name: string, number: number): void => {
+/** Throws unless `provider` and `name` are a local provider's path-safe names. */
+const validateNames = (provider: string, name: string): void => {
   if (!PROVIDER_NAME.test(provider) || provider === "github") {
     throw new Error(`invalid local provider name: ${JSON.stringify(provider)}`);
   }
   if (!CHANGE_NAME.test(name)) {
     throw new Error(`invalid local change name: ${JSON.stringify(name)}`);
   }
+};
+
+/** Throws unless `provider`, `name` and `number` are a local change's path-safe address. */
+const validateAddress = (provider: string, name: string, number: number): void => {
+  validateNames(provider, name);
   if (!Number.isSafeInteger(number) || number < 1 || number > MAX_CHANGE_NUMBER) {
     throw new Error(`invalid local change number: ${String(number)}`);
   }
@@ -138,6 +143,16 @@ export const ensureLocalChangeDir = (
   const dir = localChangeDir(kind, provider, name, number);
   mkdirSync(dir, { recursive: true });
   return dir;
+};
+
+/**
+ * `provider`'s source repository for `name`, the one repository its changes of that name
+ * fetch from: `<stateDir>/@providers/<provider>/<name>/origin`, canonical. Never a change's
+ * own directory, whose last component is its number.
+ */
+export const localOriginDir = (provider: string, name: string): string => {
+  validateNames(provider, name);
+  return join(canonicalRoot("state"), provider, name, "origin");
 };
 
 /** Whether `path` is `root` or lies below it, compared at a path-component boundary. */

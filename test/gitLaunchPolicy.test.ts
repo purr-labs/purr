@@ -35,9 +35,10 @@ import { gitAuth, purrGitConfig, verifyUrlUnchanged } from "../src/gitAuth.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import {
   ensureLocalChangeDir,
-  ensureLocalProvidersRoot,
+  localChangeDir,
+  localOriginDir,
 } from "../src/providers/local/namespace.ts";
-import { fetchLocalRepository, initLocalRepository } from "../src/providers/local/git.ts";
+import { fetchLocalRepository } from "../src/providers/local/git.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -342,38 +343,58 @@ void test("local reads get exactly the allowlist plus their operation's own vari
   assert.equal(base.length, 40);
 });
 
-void test("local init and fetch run in the namespace under the local policy, and refuse outside it", async (t) => {
-  const { state } = storage(t);
-  const origin = join(ensureLocalProvidersRoot("state"), "demo", "sandbox", "origin");
-  mkdirSync(origin, { recursive: true });
-  const { head } = repoAt(origin);
-  const dir = ensureLocalChangeDir("repos", "demo", "sandbox", 1);
+void test("local init and fetch run in the change's namespace under the local policy, from its own provider's origin alone", async (t) => {
+  storage(t);
+  /** An origin at `localOriginDir(provider, name)` whose `feature` carries `label`. */
+  const originOf = (provider: string, name: string, label: string): string => {
+    const origin = localOriginDir(provider, name);
+    mkdirSync(origin, { recursive: true });
+    builderGit("init", "-q", "-b", "main", origin);
+    writeFileSync(join(origin, "label.txt"), `${label}\n`);
+    builderGit("-C", origin, "add", "label.txt");
+    builderGit("-C", origin, "commit", "-qm", label);
+    builderGit("-C", origin, "branch", "feature");
+    return builderGit("-C", origin, "rev-parse", "HEAD");
+  };
+  const own = originOf("demo", "sandbox", "own");
+  const otherName = originOf("demo", "other", "other name");
+  const otherProvider = originOf("alt", "sandbox", "other provider");
   withEnv(t, { GH_TOKEN: SENTINEL });
   const launches = recordGitLaunches(t);
 
-  await initLocalRepository(dir);
-  await fetchLocalRepository(dir, origin, ["+refs/heads/*:refs/local-provider/*"]);
+  const dir = await fetchLocalRepository("demo", "sandbox", 1, [
+    "+refs/heads/*:refs/local-provider/*",
+  ]);
+  assert.equal(dir, localChangeDir("repos", "demo", "sandbox", 1));
   assert.equal(launches.length, 2);
   assert.deepEqual(launches[0]?.args.slice(4), ["-C", dir, "init", "-q", "--bare", "."]);
-  assert.deepEqual(launches[1]?.args.slice(4, 9), ["-C", dir, "fetch", "-q", "--no-tags"]);
+  assert.deepEqual(launches[1]?.args.slice(4), [
+    "-C",
+    dir,
+    "fetch",
+    "-q",
+    "--no-tags",
+    "--end-of-options",
+    localOriginDir("demo", "sandbox"),
+    "+refs/heads/*:refs/local-provider/*",
+  ]);
   for (const launch of launches) assertLocal(launch);
-  assert.equal(builderGit("-C", dir, "rev-parse", "refs/local-provider/feature"), head);
+  assert.equal(builderGit("-C", dir, "rev-parse", "refs/local-provider/feature"), own);
+  const objects = builderGit("-C", dir, "rev-list", "--all").split("\n");
+  assert.ok(!objects.includes(otherName), "another name's origin is never fetched");
+  assert.ok(!objects.includes(otherProvider), "another provider's origin is never fetched");
 
-  const outside = tmpDir(t, "purr-policy-outside-");
-  repoAt(outside);
   launches.splice(0);
-  await assert.rejects(
-    () => initLocalRepository(join(outside, "x")),
-    /outside the local provider namespace/,
-  );
-  await assert.rejects(
-    () => fetchLocalRepository(dir, outside, ["+refs/heads/*:refs/x/*"]),
-    /outside the local provider namespace/,
-  );
-  await assert.rejects(
-    () => initLocalRepository(join(state, "@providers-backup", "x")),
-    /outside the local provider namespace/,
-  );
+  for (const [provider, name, number] of [
+    ["github", "sandbox", 1],
+    ["demo", "..", 1],
+    ["demo", "sandbox", 0],
+  ] as const) {
+    await assert.rejects(
+      () => fetchLocalRepository(provider, name, number, ["+refs/heads/*:refs/x/*"]),
+      /invalid local/,
+    );
+  }
   assert.deepEqual(launches, []);
 });
 

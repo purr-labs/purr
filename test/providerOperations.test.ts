@@ -57,7 +57,7 @@ import {
 import { localGitEnv } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { withEnv } from "./helpers/env.ts";
-import { ensureLocalProvidersRoot, localChangeDir } from "../src/providers/local/namespace.ts";
+import { localChangeDir, localOriginDir } from "../src/providers/local/namespace.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import {
   attachCommitChecks,
@@ -1655,7 +1655,7 @@ const localChangeStorage = (t: TestContext): { fixture: Repo; clone: string } =>
     PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
     PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
   });
-  const origin = join(ensureLocalProvidersRoot("state"), "local", "sandbox", "origin");
+  const origin = localOriginDir("local", "sandbox");
   mkdirSync(origin, { recursive: true });
   return { fixture: repo(t, origin), clone: localChangeDir("repos", "local", "sandbox", 1) };
 };
