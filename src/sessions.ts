@@ -12,7 +12,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { currentProcessReview, processEpoch, refKey } from "./processStamps.ts";
 export { refKey } from "./processStamps.ts";
 import { publishCheckAnnotationsUpdated } from "./events.ts";
@@ -133,6 +133,7 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
     : null;
 
 import { storageRoot, cacheDir } from "./hostStorage.ts";
+import { canonicalPath } from "./providers/local/namespace.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubRestoredChange } from "./providers/github/operations.ts";
@@ -667,21 +668,32 @@ export const createOpenFn =
       const runner = git.defaultGitRunner;
       const configPath = await purrGitConfig({ git: runner, scope: ownerScope });
       const auth = gitAuth(lease, canonicalUrl, configPath);
-      const root = cacheDir();
-      if (!existsSync(root)) {
+      if (!existsSync(cacheDir())) {
         try {
-          mkdirSync(root, { recursive: true });
+          mkdirSync(cacheDir(), { recursive: true });
         } catch {
           // ignore
         }
       }
+      // The URL check and the clone both run from the cache root, canonical, and the clone's
+      // destination is absolute: the launch's git policy follows the cache, never the
+      // process's working directory.
+      const root = canonicalPath(cacheDir());
       const unchanged = await verifyUrlUnchanged(canonicalUrl, {
         cwd: root,
         env: auth.env,
         args: auth.args,
       });
       const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl, configPath);
-      const cloneArgs = [...finalAuth.args, "clone", "--bare", canonicalUrl, cloneDir];
+      const cloneArgs = [
+        "-C",
+        root,
+        ...finalAuth.args,
+        "clone",
+        "--bare",
+        canonicalUrl,
+        resolve(cloneDir),
+      ];
       const authRunner = git.createAuthGitRunner({
         account: gh.account,
         lease: unchanged ? lease : null,
@@ -709,14 +721,19 @@ export const createOpenFn =
       // a config file and nothing else.
       ...(eager && onCloneComplete ? { onCloneComplete } : {}),
     });
-    if (isManagedCloneDir(dir)) {
+    // Ownership is decided on the path as selected (a symlinked slot is not purr's). A clone
+    // purr did not create (the cwd, a saved path, a symlinked slot) is then carried canonical,
+    // so the git launcher classifies it by where it really is; purr's own clones keep their
+    // path, which their fetch and deepen lanes are keyed by.
+    const managed = isManagedCloneDir(dir);
+    if (managed) {
       await normalizeCacheClone(dir, host, repo);
     }
     const session = await review.openSessionFor({
       repo,
       number: at.number,
-      dir,
-      managed: isManagedCloneDir(dir),
+      dir: managed ? dir : canonicalPath(dir),
+      managed,
       ledger,
       deps: reviewDeps,
       capabilities,
