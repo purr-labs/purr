@@ -4,6 +4,7 @@
 // signed in through purr's OAuth app, with sign-ins, refreshes and the keychain faked.
 
 import type { CapabilitySource } from "../../src/providers/capabilities.ts";
+import type { StartServerOptions } from "../../src/server.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -346,6 +347,7 @@ export const startWith = async (
     reachRefresh?: boolean;
     owners?: PrOwners;
     capabilities?: CapabilitySource;
+    local?: Pick<StartServerOptions, "providers" | "localChangeDir">;
   } = {},
 ) => {
   const root = initRepo(t, prefix);
@@ -363,6 +365,7 @@ export const startWith = async (
     ...(server.reachRefresh !== undefined ? { reachRefresh: server.reachRefresh } : {}),
     ...(server.owners ? { owners: server.owners } : {}),
     ...(server.capabilities ? { capabilities: server.capabilities } : {}),
+    ...(server.local ? { local: server.local } : {}),
   });
   answerReviews(gh);
   answerRoutingByDefault(gh);

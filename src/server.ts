@@ -5970,6 +5970,16 @@ export const startServer = async ({
   /** GitHub's PRs among dispatched keys, as GitHub's registries key them. */
   const githubKeysOf = (dispatched: readonly { key: string; id: ChangeId }[]): AskedPr[] =>
     dispatched.flatMap(({ key, id }) => (id.kind === "github" ? [{ locator: key, ref: id.ref }] : []));
+  /** Whether `text` names a registered local provider's change (its lookup still to come). */
+  const isRegisteredLocal = (text: string): boolean => {
+    const trimmed = text.trim();
+    const provider = locatorProvider(trimmed);
+    return (
+      provider !== null &&
+      provider !== GITHUB_PROVIDER &&
+      "lookup" in changeDispatch.classifyLocator(trimmed)
+    );
+  };
   /** A local change's tab activity, from its session: no checks and no events of GitHub's. */
   const localActivity = async (id: LocalChangeId): Promise<PrActivityPayload> => {
     const { pr, head } = await localSessions.open(id);
@@ -10538,13 +10548,14 @@ export const startServer = async ({
       // update changes nothing). With one stored identity they are ignored (spec §12) and the
       // window's hints are cleared, as when `acting` is absent (its gate closed). A hint counts
       // only while the identity it names is live and can act; it never builds a context. Only
-      // GitHub's PRs have identities: a local change's hint is dropped, and an update whose
-      // identities all name local changes says nothing of GitHub, so the window's hints stand
-      // and the account is not read.
-      const actingCount = Object.keys(presence.acting ?? {}).length;
-      const localOnly = actingCount > 0 && githubHints.length === 0;
-      if (accepted && !localOnly) {
-        const host = githubHints.length > 0 ? account.host().host : "";
+      // GitHub's PRs have identities: a local change's hint is dropped. An update naming no
+      // identity clears the hints with nothing to weigh, so the account is not read; one whose
+      // identities all name registered local changes says nothing of GitHub, so the window's
+      // hints stand.
+      const actingKeys = Object.keys(presence.acting ?? {});
+      if (accepted && actingKeys.length === 0) bindings.noteRemembered(window, new Map());
+      else if (accepted && !actingKeys.every(isRegisteredLocal)) {
+        const host = account.host().host;
         const hinted = new Map(
           githubHints.flatMap(([id, key]) => {
             const named = userIdOfKey(key, host);
@@ -10956,17 +10967,6 @@ export const startServer = async ({
       storage?.invalidatePayload();
       return result;
     },
-  };
-
-  /** Whether `text` names a registered local provider's change (its lookup still to come). */
-  const isRegisteredLocal = (text: string): boolean => {
-    const trimmed = text.trim();
-    const provider = locatorProvider(trimmed);
-    return (
-      provider !== null &&
-      provider !== GITHUB_PROVIDER &&
-      "lookup" in changeDispatch.classifyLocator(trimmed)
-    );
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
@@ -12483,7 +12483,8 @@ export const startServer = async ({
         isNetworkError(error) ||
         (error instanceof git.GitError && git.isGitNetworkErrorText(error.stderr))
       ) {
-        if (error instanceof git.GitError) {
+        // A failure answering only local changes is their provider's, not GitHub's.
+        if (error instanceof git.GitError && !ACCOUNT_FREE.has(res)) {
           connectivity.reportGitHubFailure(new GitHubNetworkError(error.message, { cause: error }));
         }
         return sendJson(res, 503, { error: OFFLINE_MESSAGE, offline: true });

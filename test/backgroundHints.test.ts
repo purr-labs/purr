@@ -33,6 +33,9 @@ import { withoutIdentity } from "../src/account/settings.ts";
 import { SecretStoreError } from "../src/account/secrets.ts";
 import { createInMemorySecretStore } from "./helpers/accountFakes.ts";
 import { BadRequest } from "../src/scope.ts";
+import { NO_CAPABILITIES } from "../src/providers/capabilities.ts";
+import type { LocalProviders } from "../src/providers/dispatch.ts";
+import { TEST_PROVIDER } from "./helpers/localProvider.ts";
 import type { PrIdentitiesPayload } from "@purr/api-types";
 import type { PrRef } from "../src/sessions.ts";
 
@@ -358,13 +361,21 @@ void test("a presence without acting clears that window's hints; a lapsed window
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "a lapsed window's hint counted");
 });
 
+/** A registered local provider whose changes are never found: its locators classify as local. */
+const providers: LocalProviders = new Map([
+  [TEST_PROVIDER, { needsAccount: false, capabilities: NO_CAPABILITIES, lookup: async () => null }],
+]);
+// Its changes are never found, so no change directory is ever made.
+const withLocal = { local: { providers, localChangeDir: () => "/nonexistent/purr-local-change" } };
+const LOCAL_TAB = `${TEST_PROVIDER}:local:sandbox#1`;
+
 void test("a presence whose acting names only local changes leaves that window's hints standing", async (t) => {
-  const { s } = await startHinting(t, "purr-hints-local-only-");
+  const { s } = await startHinting(t, "purr-hints-local-only-", { others: [hubot] }, withLocal);
   const hubotCtx = await hubotLive(s);
   await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
   // The update carries no GitHub change's identity: it says nothing of the window's hints.
-  const local = "testlocal:local:sandbox#1";
+  const local = LOCAL_TAB;
   await putPresence(s, {
     window: "w1",
     seq: 2,
@@ -783,4 +794,33 @@ void test("prOwners: lease answers whether it was accepted, and windowLive follo
   disconnect();
   clock += 1_000;
   assert.equal(owners.windowLive("w2"), false);
+});
+
+void test("a presence naming no identity, beside a local tab, clears that window's hints", async (t) => {
+  const { s } = await startHinting(t, "purr-hints-local-cleared-", { others: [hubot] }, withLocal);
+  const hubotCtx = await hubotLive(s);
+  let seq = 0;
+  for (const acting of [undefined, {}]) {
+    seq += 1;
+    await putPresence(s, { window: "w1", seq, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+    assert.equal(s.hook.contextOf(ref3), hubotCtx);
+    seq += 1;
+    await putPresence(s, { window: "w1", seq, prs: [KEY3, LOCAL_TAB], acting });
+    assert.equal(s.hook.contextOf(ref3), s.identities.default, "the hints outlived the update");
+  }
+});
+
+void test("an acting key that names no registered change replaces that window's hints", async (t) => {
+  const { s } = await startHinting(t, "purr-hints-unrecognized-", { others: [hubot] }, withLocal);
+  const hubotCtx = await hubotLive(s);
+  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  assert.equal(s.hook.contextOf(ref3), hubotCtx);
+  const unknown = "nowhere:local:sandbox#1";
+  await putPresence(s, {
+    window: "w1",
+    seq: 2,
+    prs: [KEY3, unknown],
+    acting: { [unknown]: hubot.userId },
+  });
+  assert.equal(s.hook.contextOf(ref3), s.identities.default, "an unrecognized key kept the hints");
 });

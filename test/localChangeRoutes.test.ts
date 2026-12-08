@@ -11,7 +11,7 @@ import { UNSUPPORTED_CODE } from "@purr/api-types";
 import type { Server } from "node:http";
 import type { Account } from "../src/account/account.ts";
 import { createDisposerScope } from "../src/cache.ts";
-import { RepoMissingError } from "../src/git.ts";
+import { GitError, RepoMissingError } from "../src/git.ts";
 import { launchWeb } from "../src/launch.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { PROVIDER_COLUMNS, UnservedOperationError } from "../src/providers/capabilities.ts";
@@ -226,13 +226,17 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
       {
         ...registration,
         // `broken` is a change whose lookup fails: the provider's store cannot be read. `gone`'s
-        // fails as a missing repository does.
+        // fails as a missing repository does, `unreachable`'s as a git fetch with no network.
         lookup: (name: string, number: number) =>
           name === "broken"
             ? Promise.reject(new Error("the provider's store is unreadable"))
             : name === "gone"
               ? Promise.reject(new RepoMissingError("the provider's repository is gone"))
-              : registration.lookup(name, number),
+              : name === "unreachable"
+                ? Promise.reject(
+                    new GitError(["fetch"], 128, "fatal: unable to access: Connection refused"),
+                  )
+                : registration.lookup(name, number),
       },
     ],
   ]);
@@ -756,4 +760,34 @@ void test("a presence naming only local changes reads no account", async (t) => 
   assert.equal(res.status, 200, text);
   assert.equal(res.headers.get("x-purr-account"), null);
   await w.assertUntouched();
+});
+
+void test("a local provider's network failure leaves GitHub online", async (t) => {
+  const w = await world(t);
+  await w.mark();
+  const res = await fetch(
+    `${w.base}/api/pr/${encodeURIComponent("testlocal:local:unreachable#1")}/session`,
+  );
+  const answer = parsed(await res.text());
+  assert.equal(res.status, 503);
+  assert.equal(answer.offline, true);
+  assert.equal(res.headers.get("x-purr-account"), null);
+  await w.assertUntouched();
+  assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
+});
+
+void test("a presence naming no identity for a local tab reads no account", async (t) => {
+  const w = await world(t);
+  await assertSession(w);
+  for (const acting of [undefined, {}]) {
+    await w.mark();
+    const res = await fetch(
+      `${w.base}/api/presence`,
+      json("PUT", { window: "w1", seq: acting ? 2 : 1, prs: [LOCATOR], acting }),
+    );
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    assert.equal(res.headers.get("x-purr-account"), null);
+    await w.assertUntouched();
+  }
 });
