@@ -70,7 +70,7 @@ import { changedSinceReview } from "./changedSinceReview.ts";
 import { coverageCounts, scopeCoverage, scopeTally, type FileCoverage } from "./coverage.ts";
 import { scopeDiffFailed, scopeDiffLoad, unplacedReviewCount } from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
-import { baseChangedSince, type BaseChangeDeps } from "./baseChange.ts";
+import { baseChangedSince, baseChangesAfter, type BaseChangeDeps } from "./baseChange.ts";
 
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedSync as ViewedSyncType } from "./viewedSync.ts";
@@ -1803,13 +1803,20 @@ export const rereadLastReview = (session: Session): Promise<boolean> => {
 /**
  * A local change's last own review, read from its provider, installed as the session's "since my
  * review" anchor (with its viewer and review commits). Answers whether the anchor moved. The
- * provider names no other logins of the user's, and no base change.
+ * provider names no other logins of the user's. Its base changes are not replayed (there is no
+ * GitHub to ask which head a retarget merged): any after the review counts as a changed base.
  */
 const rereadLocalLastReview = async (session: LocalSession): Promise<boolean> => {
   const before = reviewAnchor(session.lastReview);
   const history = await session.source.operations.lastReview([]);
   const next = history.review
-    ? await lastReviewPayloadFor(session, history.review, false, undefined, history.reviewCommits)
+    ? await lastReviewPayloadFor(
+        session,
+        history.review,
+        baseChangesAfter(history.baseChanges, history.review.submittedAt).length > 0,
+        undefined,
+        history.reviewCommits,
+      )
     : null;
   await publishOn(session, () => {
     session.viewerLogin = history.login;

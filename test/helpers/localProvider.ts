@@ -45,6 +45,7 @@ import {
   ReviewAlreadyPendingError,
   ThreadNotOnChangeError,
   noReviews,
+  type BaseChange,
   type Change,
   type ChangeOperations,
   type CommitCheck,
@@ -143,6 +144,8 @@ export interface LocalChangeSeed {
   reviewsByOthers?: { login: string; at: string; state: ReviewEventState }[];
   /** Review commits on the page before the first: what paging back finds. */
   olderReviewCommits?: string[];
+  /** How the change's base moved, oldest first: its review history's base changes. */
+  baseChanges?: BaseChange[];
   /**
    * A thread already here, written at commit `at`: a published root with the viewer's reaction
    * (answered only where the column has `reactions`), and the viewer's pending reply (answered
@@ -869,7 +872,7 @@ export const createLocalProvider = ({
                 },
           reviewCommits: [...new Set(submitted.map((review) => review.oid))],
           reviewCommitsBefore: (seed.olderReviewCommits ?? []).length > 0 ? OLDER : null,
-          baseChanges: [],
+          baseChanges: [...(seed.baseChanges ?? [])],
           baseTip: await git(["rev-parse", "--verify", `${seed.baseBranch}^{commit}`]),
         };
       },

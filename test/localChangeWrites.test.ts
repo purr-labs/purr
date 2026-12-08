@@ -138,7 +138,7 @@ interface Answer {
   ackStamp?: { epoch: number; revision: number };
   duplicate?: boolean;
   status?: string;
-  lastReview?: { anchor: string } | null;
+  lastReview?: { anchor: string; baseChanged: boolean } | null;
 }
 
 const answer = async (res: Response, status = 200): Promise<Answer> => {
@@ -553,5 +553,24 @@ for (const name of ["review", "marks"]) {
       }),
       new RegExp(`cannot be named ${name}`),
     );
+  });
+}
+
+for (const [when, changed] of [
+  ["2999-01-01T00:00:00Z", true],
+  ["2000-01-01T00:00:00Z", false],
+] as const) {
+  void test(`a local review's base counts as changed only with a base change after it (${when})`, async (t) => {
+    ownStorage(t);
+    const tip = origin();
+    const seed: LocalChangeSeed = {
+      ...SEED,
+      baseChanges: [{ kind: "force-push", at: when, before: tip }],
+    };
+    const { base } = await serve(t, durableRegistration({}, { sandbox: [seed] }));
+    await answer(
+      await send(base, `${PATH}/review/submit`, "POST", { event: "APPROVE", body: "ok" }),
+    );
+    assert.equal((await sessionOf(base)).lastReview?.baseChanged, changed);
   });
 }
