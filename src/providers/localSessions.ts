@@ -3,9 +3,9 @@
 // never in it, and nothing here chooses an identity, takes a lease or reads an account.
 
 import type { DisposerScope } from "../cache.ts";
-import type { Ledger, Stamp } from "../ledger.ts";
+import { NotOwnerError, type Ledger, type Stamp } from "../ledger.ts";
 import type { PrOwners } from "../prOwners.ts";
-import { buildLocalSession, type LocalSession } from "../review.ts";
+import { buildLocalSession, rereadLastReview, type LocalSession } from "../review.ts";
 import { changeKey, fromProvider, type ChangeDispatch, type LocalChangeId } from "./dispatch.ts";
 import { initLocalRepository } from "./local/git.ts";
 
@@ -19,6 +19,13 @@ export interface LocalSessions {
   open(id: LocalChangeId): Promise<LocalSession>;
   /** `id`'s session when one is built or building. */
   peek(id: LocalChangeId): Promise<LocalSession> | undefined;
+  /**
+   * Rebuilds `id`'s open session from its provider (its head and commits as they are now) and
+   * makes it the one its ledger serves: for after an operation that moved the change's refs.
+   * The caller holds the change's ownership; once it is being released there is nothing to serve,
+   * and the next owner builds from the provider's state.
+   */
+  refresh(id: LocalChangeId): Promise<void>;
 }
 
 export const createLocalSessions = ({
@@ -65,6 +72,8 @@ export const createLocalSessions = ({
     // The change's own repository in its provider's namespace, which its provider fills.
     const dir = await initLocalRepository(id.provider, id.name, id.number);
     const session = await buildLocalSession(id, source, { ledger, dir, scope });
+    // Its "since my review" anchor, before anyone reads it.
+    await rereadLastReview(session);
     // The change is served from it once built, as an open attaches a GitHub session.
     ledger.attach(session);
     if (onPublish) ledger.onPublish((stamp) => onPublish(id, stamp));
@@ -99,5 +108,25 @@ export const createLocalSessions = ({
       return session;
     },
     peek: (id) => built.get(changeKey(id)),
+    refresh: async (id) => {
+      const key = changeKey(id);
+      const building = built.get(key);
+      if (!building) throw new Error(`${id.locator} has no session to refresh`);
+      const current = await building;
+      const { ledger, source, dir } = current;
+      const next = await fromProvider(id.provider, async () => {
+        const rebuilt = await buildLocalSession(id, source, { ledger, dir, scope });
+        await rereadLastReview(rebuilt);
+        return rebuilt;
+      });
+      // Served from here on, as a GitHub rebuild's swap is.
+      try {
+        await ledger.publish({ install: () => ledger.replace(next), interaction: false });
+      } catch (error) {
+        if (error instanceof NotOwnerError) return;
+        throw error;
+      }
+      if (built.get(key) === building) built.set(key, Promise.resolve(next));
+    },
   };
 };

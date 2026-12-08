@@ -6094,9 +6094,11 @@ export const startServer = async ({
   };
   /**
    * A local change's review: its provider's pending review, threads, conversation and timeline,
-   * narrowed to its column.
+   * narrowed to its column, stamped as GitHub's read is (the revision taken before reading), so
+   * it confirms every write acknowledged before it began.
    */
   const localReviewPayload = async (session: LocalSession): Promise<ReviewPayload> => {
+    const stamp = { epoch: processEpoch, revision: nextReviewRevision(session.change) };
     const ops = session.source.operations;
     const [pending, threads, conversation, timeline] = await Promise.all([
       ops.pendingReview(),
@@ -6104,7 +6106,10 @@ export const startServer = async ({
       ops.conversation(),
       ops.timeline(),
     ]);
-    return narrowReviewPayload({ pending, threads, conversation, timeline }, ops.capabilities);
+    return {
+      ...narrowReviewPayload({ pending, threads, conversation, timeline }, ops.capabilities),
+      stamp,
+    };
   };
   /** A local change's review after a write: re-read, stamped with the write's revision. */
   const acknowledgeLocalWrite = async (session: LocalSession): Promise<ReviewPayload> => {
@@ -6212,6 +6217,12 @@ export const startServer = async ({
           throw error;
         });
       });
+      // The review just submitted is the viewer's last one now: the anchor moves with it.
+      if (await fromProvider(session.change.provider, () => review.rereadLastReview(session))) {
+        eventBroker.publishLastReviewChanged(session.change, {
+          anchor: session.lastReview?.anchor ?? null,
+        });
+      }
       const { ackStamp } = await acknowledgeLocalWrite(session);
       return {
         state: result.state,
@@ -6285,7 +6296,14 @@ export const startServer = async ({
       if (declared !== null) {
         const run = session.source.declared?.[declared.name];
         if (!run) throw new UnservedOperationError(routeKey);
-        await fromProvider(id.provider, () => serialized(session, () => run(body)));
+        await fromProvider(id.provider, () =>
+          serialized(session, async () => {
+            await run(body);
+            // What the operation moved (the change's head, its commits) is served before it
+            // answers, so the next read and a mark's head check see it.
+            await localSessions.refresh(id);
+          }),
+        );
         eventBroker.publishReviewChanged(id);
         return sendJson(res, 200, { ok: true });
       }

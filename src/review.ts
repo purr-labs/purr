@@ -1793,11 +1793,31 @@ export const getRereadController = (account: Account, scope: DisposerScope): Rer
  * Answers whether the last review moved (another review, or none).
  */
 export const rereadLastReview = (session: Session): Promise<boolean> => {
-  // Re-reads run per account; a local change posts nothing purr re-reads yet.
-  if (!isGitHubSession(session)) return Promise.resolve(false);
+  // Re-reads run per account; a local change's are its provider's own.
+  if (!isGitHubSession(session)) return rereadLocalLastReview(session);
   const scope = sessionScopeOf(session);
   const controller = getRereadController(session.account, scope);
   return controller.reread(session);
+};
+
+/**
+ * A local change's last own review, read from its provider, installed as the session's "since my
+ * review" anchor (with its viewer and review commits). Answers whether the anchor moved. The
+ * provider names no other logins of the user's, and no base change.
+ */
+const rereadLocalLastReview = async (session: LocalSession): Promise<boolean> => {
+  const before = reviewAnchor(session.lastReview);
+  const history = await session.source.operations.lastReview([]);
+  const next = history.review
+    ? await lastReviewPayloadFor(session, history.review, false, undefined, history.reviewCommits)
+    : null;
+  await publishOn(session, () => {
+    session.viewerLogin = history.login;
+    session.reviewCommits = history.reviewCommits;
+    session.reviewCommitsBefore = history.reviewCommitsBefore;
+    session.lastReview = next;
+  });
+  return reviewAnchor(session.lastReview) !== before;
 };
 
 /** Whether last review `a` was submitted after `b` (none counts as oldest). */

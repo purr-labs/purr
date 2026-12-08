@@ -134,6 +134,9 @@ interface Answer {
   provider?: Record<string, { resets?: number }>;
   state?: string;
   summary?: { reviewed: number };
+  stamp?: { epoch: number; revision: number };
+  ackStamp?: { epoch: number; revision: number };
+  lastReview?: { anchor: string } | null;
 }
 
 const answer = async (res: Response, status = 200): Promise<Answer> => {
@@ -145,6 +148,9 @@ const answer = async (res: Response, status = 200): Promise<Answer> => {
 
 const review = async (base: string, path = PATH): Promise<Answer> =>
   answer(await fetch(`${base}${path}/review`));
+
+const sessionOf = async (base: string): Promise<Answer> =>
+  answer(await fetch(`${base}${PATH}/session`));
 
 /** Settles once `promise` does, or answers "pending" after a while: for "not yet" checks. */
 const settledSoon = async (promise: Promise<unknown>): Promise<"settled" | "pending"> => {
@@ -435,6 +441,56 @@ void test("a local change is owned by one process, and released and reacquired b
   const again = await review(survivor.base);
   assert.equal(again.threads?.length, 1);
   assert.equal((await answer(await fetch(`${survivor.pr}/session`))).snapshotId, github.snapshotId);
+});
+
+void test("a declared operation that moves the change's head is served before it answers", async (t) => {
+  ownStorage(t);
+  const tip = origin();
+  const { base } = await serve(t, durableRegistration({}));
+  assert.equal((await sessionOf(base)).head, tip);
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  const pushed = builderGit("-C", localOriginDir(TEST_PROVIDER, "sandbox"), "rev-parse", HEAD_REF);
+  assert.notEqual(pushed, tip);
+  // The same process, never restarted: its session shows the new head, and a mark checks it.
+  assert.equal((await sessionOf(base)).head, pushed);
+  const mergeBase = builderGit("-C", localOriginDir(TEST_PROVIDER, "sandbox"), "rev-parse", "main");
+  const marked = await answer(
+    await send(base, `${PATH}/marks/batch`, "POST", {
+      mode: "shown",
+      scope: "head",
+      expectedBase: mergeBase,
+      expectedHead: pushed,
+      changes: [],
+      files: [{ path: "a.ts", reviewed: true }],
+    }),
+  );
+  assert.equal(marked.summary?.reviewed, 1);
+});
+
+void test("a local write's acknowledgement is confirmed by the next review read's stamp", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  const written = await answer(
+    await send(base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
+  );
+  assert.ok(written.ackStamp);
+  const read = await review(base);
+  assert.ok(read.stamp);
+  assert.equal(read.stamp.epoch, written.ackStamp.epoch);
+  assert.ok(read.stamp.revision >= written.ackStamp.revision);
+});
+
+void test("submitting a local review moves the change's since-my-review anchor", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  assert.equal((await sessionOf(base)).lastReview, null);
+  await answer(
+    await send(base, `${PATH}/review/submit`, "POST", { event: "APPROVE", body: "looks good" }),
+  );
+  const anchor = (await sessionOf(base)).lastReview?.anchor;
+  assert.equal(typeof anchor, "string");
 });
 
 for (const name of ["review", "marks"]) {
