@@ -593,14 +593,27 @@ const MAY_NOT_BE_POSTED_TEXT =
 /** A review-state write (a mark, a check, an Undo) that may have been saved, and nothing can tell. */
 const MAY_NOT_BE_SAVED_TEXT = "May not have been saved. Check the review, then send it again.";
 
-/** The PR's review read again from the server, past anything cached. */
+/**
+ * The review a write confirmed committed answers, its own answer lost: read again from the
+ * server, past anything cached. The write stands whatever that read does: when it fails, the
+ * answer is the review as cached, marked unconfirmed (as the server marks a write whose
+ * follow-up read failed), and the review query is read again on its own.
+ */
 const rereadReview = async (pr: PrLocated): Promise<ReviewPayload> => {
-  await queryClient.invalidateQueries({
-    queryKey: reviewQuery(pr).queryKey,
-    exact: true,
-    refetchType: "none",
-  });
-  return queryClient.fetchQuery(reviewQuery(pr));
+  const queryKey = reviewQuery(pr).queryKey;
+  await queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+  try {
+    return await queryClient.fetchQuery(reviewQuery(pr));
+  } catch {
+    void queryClient.invalidateQueries({ queryKey, exact: true });
+    const cached = queryClient.getQueryData(queryKey) ?? {
+      pending: null,
+      threads: [],
+      conversation: [],
+      timeline: [],
+    };
+    return { ...cached, writeUnconfirmed: true };
+  }
 };
 
 /**
@@ -623,7 +636,8 @@ const openForWrite = async (pr: PrLocated, again: boolean): Promise<void> => {
 
 /**
  * Sends a review write under its operation id (`sendReviewWrite`) and answers what it settled
- * as: its answer, or, committed with its answer lost, `reread()` (never sent again). A refusal
+ * as: its answer, or, committed with its answer lost, `reread()` (never sent again), which must
+ * not fail: a write confirmed committed succeeds, whatever its refresh does. A refusal
  * throws the server's own error; a write that may have run, or that another owner took over,
  * throws `WriteNotSettledError` and is offered again by its caller, which keeps the draft.
  */

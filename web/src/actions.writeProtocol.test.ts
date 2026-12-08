@@ -145,6 +145,32 @@ describe("review writes carry operation ids", () => {
     expect(useUi.getState().composer).toEqual(composerOnLine3);
   });
 
+  it("a comment its lookup confirms committed is posted even when the review then fails to load, and is never sent again", async () => {
+    const calls: { url: string; method: string }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        calls.push({ url, method });
+        if (method === "POST" && url.includes("/review/conversation")) {
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
+        if (url.includes("/review/ops/")) {
+          return Promise.resolve(ok({ status: "committed", committed: 2 }));
+        }
+        if (method === "GET" && url.split("?")[0]!.endsWith("/review")) {
+          return Promise.resolve(failed(400, { error: "review unreadable" }));
+        }
+        return Promise.resolve(ok(emptyReview));
+      }),
+    );
+
+    await expect(addConversationComment("hello")).resolves.toBe(true);
+
+    expect(writesTo(calls, "/review/conversation")).toHaveLength(1);
+    expect(useUi.getState().toast?.message).toBe("Comment posted");
+  });
+
   it("a comment whose PR was reopened by another owner is offered again, not resent", async () => {
     const calls = stubFetch((url, init) =>
       init?.method === "POST" && url.includes("/review/comments")
