@@ -15,9 +15,10 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 import type { MoveWorkerDetectRequest, MoveWorkerResponse } from "./moveWorker.ts";
-import { MoveCache } from "./moveCache.ts";
+import { MoveCache, type MoveCacheKey } from "./moveCache.ts";
 import { OUTLINE_VERSION } from "./symbols/extract.ts";
-import { moveCacheKeyOf, publishMoveIndexUpdated, type ChangeEventBody } from "./events.ts";
+import { publishMoveIndexUpdated, type ChangeEventBody } from "./events.ts";
+import { localChangeDir } from "./providers/local/namespace.ts";
 import type { ChangeRef } from "./providers/dispatch.ts";
 import { createCache, type Cache, type DisposerScope } from "./cache.ts";
 
@@ -191,7 +192,7 @@ interface ActiveBackgroundTask {
   id: number;
   worker: Worker;
   cacheKey: string;
-  repo: string;
+  repo: MoveCacheKey;
   options: DetectMovesScopeOptions;
   timer?: NodeJS.Timeout;
   cancelOutline?: () => void;
@@ -360,10 +361,12 @@ export class MoveService {
     repoDir: string,
     explicitRepo?: string,
     prRef?: ChangeRef,
-  ): Promise<string> {
-    // A local change's moves are its own, under its provider's namespace in the cache: never a
-    // display name's, which a GitHub PR's may share.
-    if (prRef?.kind === "local") return moveCacheKeyOf(prRef);
+  ): Promise<MoveCacheKey> {
+    // A local change's moves are its own, in its cache directory in its provider's namespace:
+    // never a display name's, which a GitHub PR's may share.
+    if (prRef?.kind === "local") {
+      return { dir: localChangeDir("cache", prRef.provider, prRef.name, prRef.number) };
+    }
     if (explicitRepo) return explicitRepo;
     if (prRef && prRef.ref.owner && prRef.ref.repo) return `${prRef.ref.owner}/${prRef.ref.repo}`;
     const remote = await git.remoteRepoOf(repoDir);
@@ -824,7 +827,7 @@ export class MoveService {
     detectOptions: MoveDetectionOptions & { maxFiles?: number; cpuBurnMs?: number },
     timeoutMs: number,
     cacheKey: string,
-    repo: string,
+    repo: MoveCacheKey,
   ): Promise<{
     moves: CodeMove[];
     curtailed: boolean;
@@ -1135,7 +1138,7 @@ export class MoveService {
 
   private triggerPhaseBIfNeeded(
     options: DetectMovesScopeOptions,
-    repo: string,
+    repo: MoveCacheKey,
     cacheKey: string,
   ): void {
     if (this.isTerminated) return;
@@ -1177,7 +1180,7 @@ export class MoveService {
 
   private async runPhaseB(
     options: DetectMovesScopeOptions,
-    repo: string,
+    repo: MoveCacheKey,
     cacheKey: string,
   ): Promise<void> {
     if (this.isTerminated) return;

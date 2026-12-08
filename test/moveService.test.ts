@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { githubChangeRef, type ChangeRef } from "../src/providers/dispatch.ts";
-import { moveCacheKeyOf } from "../src/events.ts";
+import { localChangeDir } from "../src/providers/local/namespace.ts";
 import { testChangeId } from "./helpers/localProvider.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -38,10 +38,16 @@ import type {
   MarkBatchResponse,
   CodeMove,
 } from "@purr/api-types";
-import type { PurrEventPayloadMap } from "../src/events.ts";
+import { changeDisplay, type ChangeEventBody, type PurrEventPayloadMap } from "../src/events.ts";
 
 /** A move-index event as the service publishes it (the PR's ref; the broker adds the locator). */
 type MoveIndexUpdatedEvent = PurrEventPayloadMap["move-index-updated"];
+
+/** A published move-index body with its change's owner, repo and number beside it. */
+const withDisplay = (
+  body: ChangeEventBody<"move-index-updated">,
+  change: ChangeRef,
+): MoveIndexUpdatedEvent => ({ ...body, ...changeDisplay(change) });
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -893,7 +899,7 @@ void test("two-phase: phase A returns immediately with complete: false; phase B 
   });
 
   const service = new MoveService({
-    publish: (ev) => resolvePublishedEvent(ev),
+    publish: (body, change) => resolvePublishedEvent(withDisplay(body, change)),
   });
   t.after(() => service.terminate());
 
@@ -940,7 +946,7 @@ void test("curtailed phase A reports limited: false; phase B that hits a ceiling
   });
 
   const service = new MoveService({
-    publish: (ev) => resolvePublishedEvent(ev),
+    publish: (body, change) => resolvePublishedEvent(withDisplay(body, change)),
   });
   t.after(() => service.terminate());
 
@@ -1079,7 +1085,13 @@ void test("a local change's moves are cached and announced as its own, apart fro
   await completed.promise;
   assert.deepEqual(new Set(announced), new Set([local]));
   // Its own result lands in its provider's namespace of the cache.
-  const own = getMoveCacheFilePath(moveCacheKeyOf(local), base, c1, DETECTOR_VERSION, deps);
+  const own = getMoveCacheFilePath(
+    { dir: localChangeDir("cache", local.provider, local.name, local.number) },
+    base,
+    c1,
+    DETECTOR_VERSION,
+    deps,
+  );
   for (let i = 0; i < 200 && !existsSync(own); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(existsSync(own), own);
 
@@ -1131,7 +1143,13 @@ void test("a local change's moves stay its own when its display repo is given, a
   });
   assert.notEqual(answer.moves[0]?.id, "github-cached-move-id");
   await completed.promise;
-  const own = getMoveCacheFilePath(moveCacheKeyOf(local), base, c1, DETECTOR_VERSION, deps);
+  const own = getMoveCacheFilePath(
+    { dir: localChangeDir("cache", local.provider, local.name, local.number) },
+    base,
+    c1,
+    DETECTOR_VERSION,
+    deps,
+  );
   for (let i = 0; i < 200 && !existsSync(own); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(existsSync(own), own);
 
@@ -1315,7 +1333,8 @@ void test("at most one phase B per session: coalesces multiple scopes into lates
   });
 
   const service = new MoveService({
-    publish: (ev) => {
+    publish: (body, change) => {
+      const ev = withDisplay(body, change);
       publishedScopes.push(ev.head);
       resolvePublished(ev.head);
     },
@@ -1398,7 +1417,8 @@ void test("scope change terminates the background worker rather than leaving it 
   });
 
   const service = new MoveService({
-    publish: (ev) => {
+    publish: (body, change) => {
+      const ev = withDisplay(body, change);
       publishedEvents.push(ev);
       if (ev.number === 2) {
         resolveRepo2Event(ev);
@@ -1953,7 +1973,8 @@ void test("final completion lands complete: true and publishes", async (t) => {
   const publishedEvents: MoveIndexUpdatedEvent[] = [];
 
   const service = new MoveService({
-    publish: (ev) => {
+    publish: (body, change) => {
+      const ev = withDisplay(body, change);
       publishedEvents.push(ev);
     },
     progressNotificationDelayMs: 0,
@@ -2184,7 +2205,8 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
 
   const publishedEvents: MoveIndexUpdatedEvent[] = [];
   const service = new MoveService({
-    publish: (ev) => {
+    publish: (body, change) => {
+      const ev = withDisplay(body, change);
       publishedEvents.push(ev);
     },
     progressNotificationDelayMs: 0,

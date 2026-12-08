@@ -29,7 +29,7 @@ import type {
 
 import { locator, type PrKeyRef } from "./providers/github/prKeys.ts";
 import { wireMergeOp } from "./providers/github/wireKeys.ts";
-import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
+import type { ChangeRef } from "./providers/dispatch.ts";
 import type { MergeOperationRead } from "./mergeOps.ts";
 
 /** This server process's id, sent as each event stream opens (`hello`). */
@@ -105,13 +105,6 @@ export const changeDisplay = (change: ChangeRef): { owner: string; repo: string;
   change.kind === "github"
     ? { owner: change.ref.owner, repo: change.ref.repo, number: change.ref.number }
     : { owner: change.display.owner, repo: change.display.repo, number: change.number };
-
-/**
- * Where a local change's moves are cached, under the move cache's root: its provider's
- * namespace, which no GitHub `owner/repo` can spell (an owner never starts with `@`).
- */
-export const moveCacheKeyOf = (change: LocalChangeId): string =>
-  `@providers/${change.provider}/${change.name}/${change.number}`;
 
 /**
  * How the wire names `change` in event `name` on `host`: its locator (a local change's own, never

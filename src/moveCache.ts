@@ -36,11 +36,18 @@ export const normalizeRepoKey = (repo: string): string => {
 };
 
 /**
+ * Whose moves an entry holds: GitHub's `owner/repo` (or a clone's name), under the move cache's
+ * root; or a local change's own cache directory, in its provider's namespace.
+ */
+export type MoveCacheKey = string | { readonly dir: string };
+
+/**
  * Resolves the cache file path:
- * PURR_CACHE_DIR/moves/<repo>/<base>-<head>-<detectorVersion>[-<outlineVersion>][-ws-hidden].json
+ * PURR_CACHE_DIR/moves/<repo>/<base>-<head>-<detectorVersion>[-<outlineVersion>][-ws-hidden].json,
+ * or <dir>/moves/<base>-<head>-… for a local change's own directory
  */
 export const getMoveCacheFilePath = (
-  repo: string,
+  repo: MoveCacheKey,
   baseRev: string,
   headRev: string,
   detectorVersion: string = DETECTOR_VERSION,
@@ -48,15 +55,11 @@ export const getMoveCacheFilePath = (
   outlineVersion?: string,
   whitespaceMode: WhitespaceMode = "shown",
 ): string => {
-  const repoSegments = normalizeRepoKey(repo).split(/[/\\]+/);
   const versionKey = outlineVersion ? `${detectorVersion}-${outlineVersion}` : detectorVersion;
   const modeSuffix = whitespaceMode === "hidden" ? "-ws-hidden" : "";
-  return join(
-    deps.cacheDir(),
-    "moves",
-    ...repoSegments,
-    `${baseRev}-${headRev}-${versionKey}${modeSuffix}.json`,
-  );
+  const file = `${baseRev}-${headRev}-${versionKey}${modeSuffix}.json`;
+  if (typeof repo !== "string") return join(repo.dir, "moves", file);
+  return join(deps.cacheDir(), "moves", ...normalizeRepoKey(repo).split(/[/\\]+/), file);
 };
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -105,7 +108,7 @@ export class MoveCache {
    * A corrupt, truncated, or unreadable entry is a MISS (returns null), never a crash.
    */
   read(
-    repo: string,
+    repo: MoveCacheKey,
     baseRev: string,
     headRev: string,
     detectorVersion: string = DETECTOR_VERSION,
@@ -151,7 +154,7 @@ export class MoveCache {
    * Does not crash on disk errors.
    */
   write(
-    repo: string,
+    repo: MoveCacheKey,
     baseRev: string,
     headRev: string,
     detectorVersion: string = DETECTOR_VERSION,
