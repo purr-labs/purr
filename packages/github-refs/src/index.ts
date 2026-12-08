@@ -515,7 +515,7 @@ export const isPlainHttps = (url: URL): boolean =>
  * A GitHub Enterprise Cloud tenant host: exactly one label before ghe.com
  * (acme.ghe.com). Purr's deliberate tightening of gh's suffix check: a
  * multi-label .ghe.com host is never a tenant. The one definition, used by
- * the account's host profiles and the asset proxy.
+ * the account's host profiles and asset reads.
  */
 export const isTenantHost = (host: string): boolean => {
   const parts = host.toLowerCase().split(".");
@@ -523,13 +523,13 @@ export const isTenantHost = (host: string): boolean => {
 };
 
 /**
- * The URLs `/api/asset-proxy` starts from: comment attachments on github.com
+ * The URLs an asset read starts from: comment attachments on github.com
  * or tenant ghe.com (which need the user's token when matching accountHost) and
  * GitHub's user-content hosts. Everything else on github.com or the tenant host,
- * api endpoints included, is refused, so the proxy is never a GitHub API client
+ * api endpoints included, is refused, so an asset read is never a GitHub API client
  * for whatever script runs in purr's page.
  */
-export const assetProxyEntry = (url: URL, accountHost: string): { sendToken: boolean } | null => {
+export const assetEntry = (url: URL, accountHost: string): { sendToken: boolean } | null => {
   if (!isPlainHttps(url)) return null;
   const normalizedAccountHost = accountHost.trim().toLowerCase();
   const host = url.hostname.toLowerCase();

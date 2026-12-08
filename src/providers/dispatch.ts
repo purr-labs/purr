@@ -133,8 +133,8 @@ export interface LocalChangeHandle {
 /**
  * A local provider, registered with the server before any request names its changes.
  *
- * Register one only where the client names changes by locator; the legacy routes (a triple, the
- * global asset proxy) reach GitHub only.
+ * Register one only where the client names changes by locator; a legacy triple route
+ * reaches GitHub only.
  */
 export interface LocalProviderRegistration {
   /** A local provider serves its changes with no GitHub account. */

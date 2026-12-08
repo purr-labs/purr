@@ -206,15 +206,13 @@ describe("markdown — GFM constructs", () => {
       const { html } = markdown(
         '<img src="https://github.com/user-attachments/assets/1" alt="a">',
         undefined,
-        (url) => `/api/asset-proxy?url=${encodeURIComponent(url)}`,
+        (url) => `/api/pr/L1/asset/${encodeURIComponent(url)}`,
       );
       const host = document.createElement("div");
       host.innerHTML = html;
       const src = host.querySelector("img")?.getAttribute("src") ?? "";
-      expect(src).toBe(
-        "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2F1",
-      );
-      expect(src.match(/asset-proxy/g)).toHaveLength(1);
+      expect(src).toBe("/api/pr/L1/asset/https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2F1");
+      expect(src.match(/\/asset\//g)).toHaveLength(1);
     });
 
     it("applies the same rel to a RAW HTML link, not just a markdown one", () => {

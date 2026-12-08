@@ -2915,7 +2915,7 @@ export interface AuthPayload {
   source: "gh" | "app" | "token" | null;
   /**
    * The configured host as spelled (`ghe.example:443` stays as is): what storage, the keychain,
-   * accounts and the asset proxy key on. Never a link's origin: see `webOrigin`.
+   * accounts and asset reads key on. Never a link's origin: see `webOrigin`.
    */
   host: string;
   /**

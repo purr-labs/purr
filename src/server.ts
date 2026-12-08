@@ -48,7 +48,7 @@ import { extname, join, normalize, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  assetProxyEntry,
+  assetEntry,
   canonicalPrRef,
   canonicalWebOrigin,
   isPlainHttps,
@@ -732,8 +732,11 @@ export const isAllowedAssetRedirect = (url: URL): boolean =>
   isPlainHttps(url) &&
   (url.hostname.endsWith(".githubusercontent.com") || GITHUB_ASSET_BUCKETS.has(url.hostname));
 
-/** Redirects the asset proxy follows before giving up. */
+/** Redirects an asset read follows before giving up. */
 const MAX_ASSET_REDIRECTS = 5;
+
+/** The retired global asset proxy's path: every request to it answers 410 `retired`. */
+const RETIRED_ASSET_PROXY = "/api/asset-proxy";
 
 /** Maximum allowed asset size (25 MiB) to avoid exhausting memory. */
 const MAX_ASSET_BYTES = 25 * 1024 * 1024;
@@ -741,11 +744,11 @@ const MAX_ASSET_BYTES = 25 * 1024 * 1024;
 /** Overall timeout (30 seconds) covering the asset fetch and body read. */
 const ASSET_TIMEOUT_MS = 30_000;
 
-let assetProxyTimeoutMs = ASSET_TIMEOUT_MS;
+let assetTimeoutMs = ASSET_TIMEOUT_MS;
 
-/** Test hook to override the asset-proxy timeout. */
-export const setAssetProxyTimeoutForTests = (ms: number = ASSET_TIMEOUT_MS): void => {
-  assetProxyTimeoutMs = ms;
+/** Test hook to override the asset read's timeout. */
+export const setAssetTimeoutForTests = (ms: number = ASSET_TIMEOUT_MS): void => {
+  assetTimeoutMs = ms;
 };
 
 type AssetFailure = { ok: false; status: number; error: string };
@@ -2920,7 +2923,7 @@ export interface StartServerOptions {
   /**
    * The local providers, by name: each serves the changes its locators name
    * (`<provider>:local:<name>#<number>`). Register one only where clients name changes by
-   * locator; a triple or the global asset proxy reaches GitHub only.
+   * locator; a triple reaches GitHub only.
    */
   providers?: LocalProviders;
   /** Dependency insight service; defaults to production service with disk caching. */
@@ -3236,9 +3239,7 @@ const accountFreeAssetUrl = (text: string, hostHeader: string | undefined): Asse
   const judged = classifyAssetUrl(text, hostHeader);
   if (judged.kind !== "direct") return judged;
   const target = new URL(text);
-  return assetProxyEntry(target, target.hostname)?.sendToken === true
-    ? { kind: "blocked" }
-    : judged;
+  return assetEntry(target, target.hostname)?.sendToken === true ? { kind: "blocked" } : judged;
 };
 
 /** `POST /api/asset-urls`' body: at most `MAX_ASSET_URLS` URLs. */
@@ -4512,7 +4513,6 @@ const CHANGE_INPUTS: Readonly<Record<string, ChangeInputs>> = {
       ...splitPrKeys(url.searchParams.get("refs")),
     ],
   },
-  "GET /api/asset-proxy": { texts: (url) => paramOf(url, "pr") },
   "POST /api/pr/open": { body: true, texts: (_url, body) => [asOpenBody(body).ref] },
   "POST /api/prs/resolve": {
     body: true,
@@ -4594,7 +4594,7 @@ const authPayload = (
   const revision = acct.revision();
   const profile = acct.host();
   const host = profile.host;
-  // Navigation only; `host` stays what storage, accounts and the asset proxy key on.
+  // Navigation only; `host` stays what storage, accounts and asset reads key on.
   const webOrigin = canonicalWebOrigin(profile.web);
   const credentialStorage = acct.credentialStorage();
   const device = df ? df.snapshot() : null;
@@ -12526,6 +12526,16 @@ export const startServer = async ({
       answerWithoutAccount(res);
       return sendJson(res, 403, { error: "cross-origin request rejected" });
     }
+    // The global asset proxy is retired. Every form of it (no `pr`, a legacy or a locator
+    // `pr`, an identity header alone) is refused here, before any account, context or lease is
+    // read: images are minted per change (`…/asset-urls`) and redeemed under it (`…/asset/…`).
+    if (url.pathname === RETIRED_ASSET_PROXY) {
+      answerWithoutAccount(res);
+      return sendJson(res, 410, {
+        error: "the asset proxy is retired: images are read through their change",
+        code: "retired",
+      });
+    }
     // `close` fires on every request, successful or not; only a close with
     // no response written is an abandoned request.
     const abandoned = new AbortController();
@@ -12533,12 +12543,12 @@ export const startServer = async ({
       if (!res.writableEnded) abandoned.abort();
     });
     /**
-     * Answers the asset at `target` read as `as`: admitted by `assetProxyEntry` for its host (the
+     * Answers the asset at `target` read as `as`: admitted by `assetEntry` for its host (the
      * token only to the attachment host that matches it), then its bytes, or why the read
      * stopped.
      */
     const answerAsset = async (target: URL, as: Account, cacheControl: string): Promise<void> => {
-      const entry = assetProxyEntry(target, as.host().host);
+      const entry = assetEntry(target, as.host().host);
       if (!entry) throw new BadRequest("disallowed asset url");
       let token: string | null = null;
       if (entry.sendToken) {
@@ -12550,7 +12560,7 @@ export const startServer = async ({
           token = null;
         }
       }
-      const signal = AbortSignal.any([abandoned.signal, AbortSignal.timeout(assetProxyTimeoutMs)]);
+      const signal = AbortSignal.any([abandoned.signal, AbortSignal.timeout(assetTimeoutMs)]);
       let result: AssetResult;
       try {
         result = await fetchAsset(target, token, signal);
@@ -12902,38 +12912,6 @@ export const startServer = async ({
         res.end(req.method === "HEAD" ? undefined : "not found");
         return;
       }
-      if (req.method === "GET" && url.pathname === "/api/asset-proxy") {
-        const targetUrl = url.searchParams.get("url");
-        if (!targetUrl) throw new BadRequest("missing url parameter");
-        let current: URL;
-        try {
-          current = new URL(targetUrl);
-        } catch {
-          throw new BadRequest("invalid url");
-        }
-        // When a PR (or X-Purr-Identity) is named, lease from its live context without
-        // building new contexts or triggering credential reads.
-        // `pr` is the PR's locator; one this purr does not serve names no binding here.
-        const prParam = url.searchParams.get("pr");
-        const named = prParam ? await changeDispatch.resolveText(prParam) : null;
-        // A locator this server does not serve is refused: it never falls back to an account.
-        if (named && "refused" in named) {
-          const { status, code, error } = named.refused;
-          return sendJson(res, status, { error, code });
-        }
-        // A local change's assets are its provider's: no GitHub account is picked or leased.
-        if (named?.id.kind === "local") {
-          const unserved = new UnservedOperationError("asset-proxy");
-          return sendJson(res, 404, { error: unserved.message, code: unserved.code });
-        }
-        const prRef = named?.id.ref ?? null;
-        const namedIdentity = namedIdentityOf(req, account.host().host);
-        const proxyCtx =
-          (prRef ? bindings.heldBy(prRef) : null) ??
-          (namedIdentity ? identities.liveFor(namedIdentity) : null);
-        const proxyAccount = proxyCtx?.account ?? account;
-        return await answerAsset(current, proxyAccount, "private, max-age=86400");
-      }
       const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
       if (userMatch?.[1]) {
         const login = loginOfSegment(userMatch[1]);
@@ -13141,7 +13119,7 @@ export const startServer = async ({
         const host = live.account.host().host;
         const urls = asked.urls.map((text) =>
           classifyAssetUrl(text, req.headers.host, (target) => {
-            if (!assetProxyEntry(target, host)) return null;
+            if (!assetEntry(target, host)) return null;
             const token = assetTokens.mint({
               url: target.toString(),
               change: refKey(scoped.ref),

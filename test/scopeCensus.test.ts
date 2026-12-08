@@ -27,9 +27,14 @@ const declaredGlobalRoutes = (): string[] => {
   return [...new Set([...keys, ...patterns])].toSorted();
 };
 
+/**
+ * A PR's images: read only through its scoped tails. The global asset proxy that read them is
+ * retired, and answers every form 410 `retired`.
+ */
+const PR_IMAGES = ["GET asset/<token>", "POST asset-urls"] as const;
+
 /** A global read derived from a PR, and the scoped tails (under `/api/pr/<change>/`) serving it. */
 const PR_DERIVED: Record<string, readonly string[]> = {
-  "GET /api/asset-proxy": ["GET asset/<token>", "POST asset-urls"],
   USER_PATH: ["GET user/<login>"],
   REPOS_PATH: ["GET repo/<owner>/<repo>/<tail>", "POST repo/<owner>/<repo>/<tail>"],
 };
@@ -112,7 +117,7 @@ void test("each PR-derived read's scoped route refuses a PR with no binding, and
   };
   assert.deepEqual(
     Object.keys(requests).toSorted(),
-    [...Object.values(PR_DERIVED).flat(), "GET raw", "GET line-history"].toSorted(),
+    [...Object.values(PR_DERIVED).flat(), ...PR_IMAGES, "GET raw", "GET line-history"].toSorted(),
   );
   const before = s.gh.requests().length;
   for (const [route, [url, init]] of Object.entries(requests)) {
@@ -167,7 +172,7 @@ void test("an account switch while any scoped route reads never delivers what it
     };
   assert.deepEqual(
     Object.keys(routes).toSorted(),
-    [...Object.values(PR_DERIVED).flat(), "GET raw", "GET line-history"].toSorted(),
+    [...Object.values(PR_DERIVED).flat(), ...PR_IMAGES, "GET raw", "GET line-history"].toSorted(),
   );
   fakeAttachmentHost(t);
   for (const [route, request] of Object.entries(routes)) {

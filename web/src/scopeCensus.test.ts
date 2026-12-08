@@ -50,7 +50,7 @@ const RULES: Readonly<Record<string, Rule>> = {
     allowed: { "queries/userProfile.ts": "userProfileQuery's global branch" },
   },
   "the legacy asset proxy": {
-    pattern: /\/api\/asset-proxy|\bassetProxyEntry\b/,
+    pattern: /\/api\/asset-proxy|\bassetEntry\b/,
     allowed: {},
   },
   "the unscoped repository path builder": {
