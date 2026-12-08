@@ -29,9 +29,10 @@ export interface LocalSessions {
    */
   refresh(id: LocalChangeId): Promise<void>;
   /**
-   * Inside the change's lane, before a write that depends on its head: `id`'s session, rebuilt
-   * first when stale. A rebuild that fails refuses the write (`LocalSessionStaleError`) and
-   * leaves the change stale.
+   * Inside the change's lane, before a write that depends on its head (a mark's turn, which
+   * enters the lane through `applyReviewWrite`, among them): `id`'s session, rebuilt first when
+   * stale. A rebuild that fails refuses the write (`LocalSessionStaleError`) and leaves the change
+   * stale; a change a write left unresolved refuses it as `write` does.
    */
   fresh(id: LocalChangeId): Promise<LocalSession>;
   /**
@@ -174,6 +175,13 @@ export const createLocalSessions = ({
     return served.lastGood;
   };
 
+  /** Throws unless no write of `session`'s ownership left the change's state unresolved. */
+  const requireSettled = (session: LocalSession): void => {
+    if (unresolved.has(session.ledger)) {
+      throw new LocalChangeNeedsRecoveryError(session.change.locator);
+    }
+  };
+
   /** `id`'s served session; throws when it has none (the caller holds its ownership). */
   const servedOf = (id: LocalChangeId): Promise<Served> => {
     const served = built.get(changeKey(id));
@@ -206,11 +214,14 @@ export const createLocalSessions = ({
         if (!(error instanceof NotOwnerError)) throw error;
       }
     },
-    fresh: async (id) => freshIn(id, await servedOf(id)),
+    fresh: async (id) => {
+      const served = await servedOf(id);
+      requireSettled(served.lastGood);
+      return freshIn(id, served);
+    },
     write: (session, run) =>
       serialized(session, async () => {
-        if (unresolved.has(session.ledger))
-          throw new LocalChangeNeedsRecoveryError(session.change.locator);
+        requireSettled(session);
         try {
           return await run();
         } catch (error) {

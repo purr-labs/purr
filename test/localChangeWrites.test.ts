@@ -1112,6 +1112,44 @@ void test("after an unresolved reset, later writes are refused until the change 
   await answer(await send(base, `${PATH}/review/body`, "POST", { body: "after" }));
 });
 
+void test("after an unresolved reset, a mark is refused in its lane turn too", async (t) => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const { base } = await serve(
+    t,
+    durableRegistration({
+      beforeRollback: () =>
+        failing ? Promise.reject(new Error("the rollback write failed")) : Promise.resolve(),
+    }),
+  );
+  const epoch = await epochOf(base);
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  const main = builderGit("-C", dir, "rev-parse", "main");
+  builderGit("-C", dir, "update-ref", HEAD_REF, main);
+  failing = true;
+  const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
+  await answer(await send(base, reset, "POST", {}), 503);
+  failing = false;
+  const before = await sessionOf(base);
+  const marked = await answer(
+    await send(base, `${PATH}/marks/batch?op=op-mark&epoch=${epoch}`, "POST", {
+      mode: "shown",
+      scope: "head",
+      expectedBase: main,
+      expectedHead: before.head,
+      changes: [],
+      files: [{ path: "a.ts", reviewed: true }],
+    }),
+    503,
+  );
+  assert.equal(marked.code, "change_needs_recovery");
+  const ops = await answer(await fetch(`${base}${PATH}/review/ops/op-mark?epoch=${epoch}`));
+  assert.equal(ops.status, "refused");
+  assert.equal((await sessionOf(base)).summary?.reviewed, before.summary?.reviewed);
+});
+
 void test("a comment whose rollback cannot be written is committed, and recovered exactly once", async (t) => {
   ownStorage(t);
   origin();
