@@ -743,3 +743,17 @@ void test("a local lookup's missing repository answers local-copy-gone with no a
   assert.equal(res.headers.get("x-purr-account"), null);
   await w.assertUntouched();
 });
+
+void test("a presence naming only local changes reads no account", async (t) => {
+  const w = await world(t);
+  await assertSession(w);
+  await w.mark();
+  const res = await fetch(
+    `${w.base}/api/presence`,
+    json("PUT", { window: "w1", seq: 1, prs: [LOCATOR], acting: { [LOCATOR]: "1" } }),
+  );
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  assert.equal(res.headers.get("x-purr-account"), null);
+  await w.assertUntouched();
+});

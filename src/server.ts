@@ -10519,7 +10519,6 @@ export const startServer = async ({
       // The wire names changes by locator and identities by key; ownership leases a change under
       // its `changeKey`, and hints keep GitHub's own PR keys and user ids. A locator this purr
       // does not serve, or a key that names no identity here, is none of this purr's.
-      const host = account.host().host;
       const resolved = await Promise.all(
         presence.prs.map(async (value) => {
           const resolution = await changeDispatch.resolveLocator(value);
@@ -10530,28 +10529,28 @@ export const startServer = async ({
       for (const { value, id } of resolved) if (id) idOf.set(value, id);
       const prs = [...new Set([...idOf.values()].map(changeKey))];
       // Only GitHub's PRs have identities: a local change's hint is dropped.
-      const acting =
-        presence.acting &&
-        Object.fromEntries(
-          Object.entries(presence.acting).flatMap(([value, key]) => {
-            const id = idOf.get(value);
-            const named = userIdOfKey(key, host);
-            return id?.kind === "github" && "userId" in named
-              ? [[changeKey(id), named.userId]]
-              : [];
-          }),
-        );
+      const githubHints = Object.entries(presence.acting ?? {}).flatMap(([value, key]) => {
+        const id = idOf.get(value);
+        return id?.kind === "github" ? [[id, key] as const] : [];
+      });
       const accepted = owners.lease(window, seq, prs);
       // Its tab identities replace the window's hints only with a lease accepted (an older
       // update changes nothing). With one stored identity they are ignored (spec §12) and the
       // window's hints are cleared, as when `acting` is absent (its gate closed). A hint counts
       // only while the identity it names is live and can act; it never builds a context. Only
-      // GitHub's PRs have identities: a local change's hint is dropped.
-      if (accepted) {
-        bindings.noteRemembered(
-          window,
-          census().severalStored ? new Map(Object.entries(acting ?? {})) : new Map(),
+      // GitHub's PRs have identities: a local change's hint is dropped, and an update naming no
+      // GitHub change's identity says nothing of GitHub, so the window's hints stand and the
+      // account is not read.
+      if (accepted && presence.acting === undefined) bindings.noteRemembered(window, new Map());
+      else if (accepted && githubHints.length > 0) {
+        const host = account.host().host;
+        const hinted = new Map(
+          githubHints.flatMap(([id, key]) => {
+            const named = userIdOfKey(key, host);
+            return "userId" in named ? [[changeKey(id), named.userId] as const] : [];
+          }),
         );
+        bindings.noteRemembered(window, census().severalStored ? hinted : new Map());
       }
       // Any presence update: bindings no window shows, with no session and no flight, go,
       // memory only (S4-05). A lease that lapsed without an update is caught here too.

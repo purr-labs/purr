@@ -358,6 +358,22 @@ void test("a presence without acting clears that window's hints; a lapsed window
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "a lapsed window's hint counted");
 });
 
+void test("a presence whose acting names only local changes leaves that window's hints standing", async (t) => {
+  const { s } = await startHinting(t, "purr-hints-local-only-");
+  const hubotCtx = await hubotLive(s);
+  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  assert.equal(s.hook.contextOf(ref3), hubotCtx);
+  // The update carries no GitHub change's identity: it says nothing of the window's hints.
+  const local = "testlocal:local:sandbox#1";
+  await putPresence(s, {
+    window: "w1",
+    seq: 2,
+    prs: [KEY3, local],
+    acting: { [local]: hubot.userId },
+  });
+  assert.equal(s.hook.contextOf(ref3), hubotCtx, "a local-only update cleared the hints");
+});
+
 void test("two windows naming different identities: the most recent change wins", async (t) => {
   const { s } = await startHinting(t, "purr-hints-two-windows-");
   const hubotCtx = await hubotLive(s);
