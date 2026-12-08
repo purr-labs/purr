@@ -195,6 +195,16 @@ const main = async () => {
     console.error("purr: the PR URL given is not usable: pass an http(s) link without credentials");
     process.exit(1);
   }
+  // A terminal command naming a local provider's change is decided before anything reads an
+  // account (the sign-in gate, the host): the command line serves no local provider.
+  if (command === "status" || command === "sync") {
+    const refusal = review.terminalLocatorRefusal(target);
+    if (refusal !== null) {
+      console.error(`purr: ${terminalSafe(refusal)}`);
+      process.exit(1);
+    }
+  }
+
   const hostSelection = selectHost({
     env: process.env,
     prUrl: targetLink?.kind === "web" ? target : undefined,

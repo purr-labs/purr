@@ -9,8 +9,9 @@ import {
   type ChangeDispatch,
   type ChangeRef,
   type LocalChangeId,
+  type LocalProviders,
 } from "./providers/dispatch.ts";
-import { legacyKey } from "./providers/github/prKeys.ts";
+import { GITHUB_PROVIDER, legacyKey } from "./providers/github/prKeys.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import type { LocalSessions } from "./providers/localSessions.ts";
 import { changeOperationsFor } from "./providers/changeOperations.ts";
@@ -795,6 +796,31 @@ const cliTarget = async (
   if (id.kind === "github") return { text: legacyKey(id.ref) };
   if (!local) throw new Error(`no local provider serves ${text}`);
   return { local: id, open: () => local.sessions.open(id) };
+};
+
+/**
+ * Why a terminal command cannot act on `target`, decided before any account exists: text naming
+ * a local provider's change that none of `providers` (none, on the command line today) serves.
+ * Null for anything else, which the command resolves as before.
+ */
+export const terminalLocatorRefusal = (
+  target: string | undefined,
+  providers: LocalProviders = new Map(),
+): string | null => {
+  const text = target?.trim();
+  const provider = text === undefined ? null : locatorProvider(text);
+  if (text === undefined || provider === null || provider === GITHUB_PROVIDER) return null;
+  // A local provider's locator names no GitHub host: the host is never read.
+  const classified = createChangeDispatch({
+    providers,
+    host: () => {
+      throw new Error("a local locator read the GitHub host");
+    },
+    origin: () => {
+      throw new Error("a local locator read the GitHub origin");
+    },
+  }).classifyLocator(text);
+  return "refused" in classified ? classified.refused.error : null;
 };
 
 const requireGitHub = (github: GitHub | undefined): GitHub => {
