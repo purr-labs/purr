@@ -159,7 +159,8 @@ const setup = async (
   gh: FakeGitHub;
   repo: Repo;
   prUrl: string;
-  post: (body: object) => Promise<Response>;
+  post: (body: object, op?: string) => Promise<Response>;
+  lookup: (op: string) => Promise<unknown>;
 }> => {
   const root = tmpDir(t, "purr-commit-anchor-");
   const stateDir = join(root, "state");
@@ -192,18 +193,22 @@ const setup = async (
   gh.respondWhen("PurrPullRequest", prJson(repo));
   const opened = await fetch(`${pr}/session`);
   assert.equal(opened.status, 200, await opened.clone().text());
+  const { stamp } = await json<{ stamp: { epoch: number } }>(opened.clone());
   gh.reset();
   gh.respondAlways(
     "node(id:",
     JSON.stringify({ data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } } }),
   );
-  const post = (body: object): Promise<Response> =>
-    fetch(`${pr}/review/comments`, {
+  const post = (body: object, op?: string): Promise<Response> =>
+    fetch(`${pr}/review/comments${op === undefined ? "" : `?op=${op}&epoch=${stamp.epoch}`}`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
       body: JSON.stringify(body),
     });
-  return { gh, repo, prUrl: pr, post };
+  const lookup = async (op: string): Promise<unknown> =>
+    (await json<{ status: string }>(await fetch(`${pr}/review/ops/${op}?epoch=${stamp.epoch}`)))
+      .status;
+  return { gh, repo, prUrl: pr, post, lookup };
 };
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
@@ -459,20 +464,21 @@ void test("the same text on a different line (per the hunk's own numbering) is w
   assert.ok(callMatching(gh, "deletePullRequestReviewComment"));
 });
 
-void test("a withdrawal that itself fails says the misplaced comment is still in the review", async (t) => {
-  const { gh, repo, post } = await setup(t);
+void test("a withdrawal GitHub refuses leaves the write unknown, never refused, and says the comment is still in the review", async (t) => {
+  const { gh, repo, post, lookup } = await setup(t);
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer("PRR_1"));
   gh.respondWhen("addPullRequestReviewComment", commentAnswer("@@ -3,6 +3,7 @@ line 2\n line 3"));
   gh.respondWhen("deletePullRequestReviewComment", "!error:gh: something broke");
-  const response = await post({
-    path: "f.txt",
-    line: 6,
-    side: "RIGHT",
-    body: "x",
-    commit: repo.c1,
-  });
-  assert.equal(response.status, 500);
-  assert.match(await response.text(), /couldn't take it back/);
+  const response = await post(
+    { path: "f.txt", line: 6, side: "RIGHT", body: "x", commit: repo.c1 },
+    "op-misplaced",
+  );
+  assert.equal(response.status, 502);
+  const answer = await json<{ code?: string; error?: string }>(response);
+  assert.equal(answer.code, "outcome-unknown");
+  assert.match(answer.error ?? "", /couldn't take it back/);
+  // The posted comment stands, so the write is not a refusal.
+  assert.equal(await lookup("op-misplaced"), "unknown");
 });
 
 void test("a review started elsewhere in the meantime: the create's 422 falls back to joining it", async (t) => {

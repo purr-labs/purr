@@ -486,6 +486,7 @@ import { narrowReviewPayload, narrowSavedReviewPayload } from "./providers/narro
 import { changeOperationsFor } from "./providers/changeOperations.ts";
 import {
   answeredError,
+  CommentMisplacedError,
   EmptyReviewError,
   LineOutsideDiffError,
   ReviewAlreadyPendingError,
@@ -4173,7 +4174,13 @@ class OutcomeUnknownError extends Error {
   readonly code = "outcome-unknown";
   override readonly cause: unknown;
   constructor(cause?: unknown) {
-    super("Couldn't confirm whether GitHub received this change", { cause });
+    // A misplaced comment purr could not take back says where it stands and what to do.
+    super(
+      cause instanceof CommentMisplacedError
+        ? cause.message
+        : "Couldn't confirm whether GitHub received this change",
+      { cause },
+    );
     this.name = "OutcomeUnknownError";
     this.cause = cause;
   }

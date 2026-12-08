@@ -22,19 +22,33 @@ export class AccountUnconfirmedError extends AccountNotWritableError {
 
 export type MutationPhase = "not-started" | "not-sent" | "maybe-sent" | "accepted" | "refused";
 
+/**
+ * The phase of a write's mutations, as the transport reports each one (`set`). A write can make
+ * more than one: once one was accepted, its effect may stand whatever a later one does (a
+ * compensating delete refused or never sent), so the write's phase stays `maybe-sent` until a
+ * later mutation is accepted too, or the write declares its effect undone (`notApplied`).
+ */
 export interface MutationAttempt {
   readonly phase: MutationPhase;
   readonly set: (phase: MutationPhase) => void;
+  /** Every effect of the write is proven undone (refused, or taken back): it is a refusal. */
+  readonly notApplied: () => void;
 }
 
 export const createMutationAttempt = (): MutationAttempt => {
   let phase: MutationPhase = "not-started";
+  let landed = false;
   return {
     get phase() {
-      return phase;
+      return landed && phase !== "accepted" ? "maybe-sent" : phase;
     },
     set: (next: MutationPhase) => {
+      if (phase === "accepted") landed = true;
       phase = next;
+    },
+    notApplied: () => {
+      landed = false;
+      phase = "refused";
     },
   };
 };
@@ -51,7 +65,7 @@ export const currentMutationAttempt = (): MutationAttempt | undefined =>
  * GitHub accepted the request but its answer says the mutation took no effect (a thread it
  * would not create, a comment taken back): the running attempt is a refusal, not an acceptance.
  */
-export const mutationNotApplied = (): void => currentMutationAttempt()?.set("refused");
+export const mutationNotApplied = (): void => currentMutationAttempt()?.notApplied();
 
 export type GitHubRequest = {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
