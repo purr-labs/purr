@@ -5,7 +5,14 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, sep } from "node:path";
 
 import {
@@ -23,7 +30,11 @@ import {
 } from "../src/git.ts";
 import { gitAuth, purrGitConfig, verifyUrlUnchanged } from "../src/gitAuth.ts";
 import { createDisposerScope } from "../src/cache.ts";
-import { ensureLocalChangeDir } from "../src/providers/local/namespace.ts";
+import {
+  ensureLocalChangeDir,
+  ensureLocalProvidersRoot,
+} from "../src/providers/local/namespace.ts";
+import { fetchLocalRepository, initLocalRepository } from "../src/providers/local/git.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -267,6 +278,41 @@ void test("local reads get exactly the allowlist plus their operation's own vari
     "purr purr@localhost 0 purr purr@localhost 0",
   );
   assert.equal(base.length, 40);
+});
+
+void test("local init and fetch run in the namespace under the local policy, and refuse outside it", async (t) => {
+  const { state } = storage(t);
+  const origin = join(ensureLocalProvidersRoot("state"), "demo", "sandbox", "origin");
+  mkdirSync(origin, { recursive: true });
+  const { head } = repoAt(origin);
+  const dir = ensureLocalChangeDir("repos", "demo", "sandbox", 1);
+  withEnv(t, { GH_TOKEN: SENTINEL });
+  const launches = recordGitLaunches(t);
+
+  await initLocalRepository(dir);
+  await fetchLocalRepository(dir, origin, ["+refs/heads/*:refs/local-provider/*"]);
+  assert.equal(launches.length, 2);
+  assert.deepEqual(launches[0]?.args.slice(4), ["-C", dir, "init", "-q", "--bare", "."]);
+  assert.deepEqual(launches[1]?.args.slice(4, 9), ["-C", dir, "fetch", "-q", "--no-tags"]);
+  for (const launch of launches) assertLocal(launch);
+  assert.equal(builderGit("-C", dir, "rev-parse", "refs/local-provider/feature"), head);
+
+  const outside = tmpDir(t, "purr-policy-outside-");
+  repoAt(outside);
+  launches.splice(0);
+  await assert.rejects(
+    () => initLocalRepository(join(outside, "x")),
+    /outside the local provider namespace/,
+  );
+  await assert.rejects(
+    () => fetchLocalRepository(dir, outside, ["+refs/heads/*:refs/x/*"]),
+    /outside the local provider namespace/,
+  );
+  await assert.rejects(
+    () => initLocalRepository(join(state, "@providers-backup", "x")),
+    /outside the local provider namespace/,
+  );
+  assert.deepEqual(launches, []);
 });
 
 void test("a cache clone's init runs from its destination's parent, local process cwd or not", async (t) => {

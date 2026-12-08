@@ -24,6 +24,7 @@ import { savePolicy } from "../src/storage.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { localGitEnv } from "../src/git.ts";
 import { MoveService } from "../src/moveService.ts";
+import { githubChangeRef } from "../src/providers/dispatch.ts";
 import { ensureLocalChangeDir } from "../src/providers/local/namespace.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { makeScratchRemote, prJson, type ScratchRemote } from "./helpers/scratchRemote.ts";
@@ -223,7 +224,7 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
       repoDir: job.dir,
       baseRev: job.revs.base,
       headRev: job.revs.head,
-      prRef: { owner: "octo", repo: "widgets", number: job.number },
+      prRef: githubChangeRef({ owner: "octo", repo: "widgets", number: job.number }),
       whitespaceMode: "shown",
     });
     assert.ok(Array.isArray(moves.moves));

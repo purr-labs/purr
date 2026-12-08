@@ -12,12 +12,11 @@
 // - it writes refs in a working repository, so updating a checked-out branch leaves that
 //   checkout's index and files behind the ref.
 
-import { execFile, spawn } from "node:child_process";
 import { requireCapability } from "../../src/providers/capabilities.ts";
 import type { LocalChangeId, LocalProviderRegistration } from "../../src/providers/dispatch.ts";
-import { devNull } from "node:os";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
+import { execGit, localGitEnv, spawnGit } from "../../src/git.ts";
+import { fetchLocalRepository, initLocalRepository } from "../../src/providers/local/git.ts";
 import type {
   ConversationCommentPayload,
   MergeLayerOutcome,
@@ -55,8 +54,6 @@ import {
 import { canMergeGate, checkCountsFor, mergeGateFor, offeredActions } from "../../src/mergeBox.ts";
 import { mapCheckSuites } from "../../src/annotations.ts";
 
-const run = promisify(execFile);
-
 /** The name the double registers as: its locators are `testlocal:local:<name>#<number>`. */
 export const TEST_PROVIDER = "testlocal";
 
@@ -91,26 +88,26 @@ export const LOCAL_TEST_COLUMN: ProviderCapabilities = {
   attachments: false,
 };
 
-/** The only variables a local git child gets: none of the parent's credentials or git settings. */
-export const localGitEnv = (): NodeJS.ProcessEnv => ({
-  PATH: process.env.PATH ?? "",
-  LANG: "C",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: devNull,
-  GIT_TERMINAL_PROMPT: "0",
-});
-
-/** Runs git in `dir` with the allowlisted environment. */
+/**
+ * Runs git in `dir` through purr's launcher. Inside the local provider namespace the launcher
+ * gives it the local policy; a repository a test keeps elsewhere still gets the allowlisted
+ * environment, handed over as its own.
+ */
 export type LocalGit = (args: readonly string[]) => Promise<string>;
 
 /** Runs `git update-ref --stdin` in `dir` with `commands`: every update, or none. */
 const refTransaction = (dir: string, commands: readonly string[]): Promise<void> =>
   new Promise((done, reject) => {
-    const child = spawn("git", ["-C", dir, "update-ref", "--stdin"], {
+    const child = spawnGit(["-C", dir, "update-ref", "--stdin"], {
       env: localGitEnv(),
       stdio: ["pipe", "ignore", "pipe"],
     });
     let stderr = "";
+    if (!child.stdin || !child.stderr) {
+      child.kill();
+      reject(new Error("git update-ref: launched without its pipes"));
+      return;
+    }
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
@@ -125,9 +122,7 @@ const refTransaction = (dir: string, commands: readonly string[]): Promise<void>
 export const localGit =
   (dir: string): LocalGit =>
   async (args) =>
-    (
-      await run("git", ["-C", dir, ...args], { env: localGitEnv(), encoding: "utf8" })
-    ).stdout.trim();
+    (await execGit(["-C", dir, ...args], { env: localGitEnv(), encoding: "utf8" })).stdout.trim();
 
 /** The change as the local provider stores it. */
 export interface LocalChangeSeed {
@@ -1040,10 +1035,12 @@ export const createLocalProvider = ({
     };
   };
 
-  // Every branch of the provider's own repository into the clone, with the allowlisted env.
+  // Every branch of the provider's own repository into the change's repository, both in the
+  // local provider namespace: the repository is created on first use.
   const fetchBranches = async (dir: string): Promise<void> => {
     if (resolve(dir) === resolve(repo)) return;
-    await localGit(dir)(["fetch", "--no-tags", repo, "+refs/heads/*:refs/local-provider/*"]);
+    await initLocalRepository(dir);
+    await fetchLocalRepository(dir, repo, ["+refs/heads/*:refs/local-provider/*"]);
   };
 
   const source = (seed: LocalChangeSeed): LocalSource => ({

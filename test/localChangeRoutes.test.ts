@@ -56,8 +56,7 @@ const LOCAL_REF = {
 };
 
 /** A repository with `main` and a `feature` branch one commit ahead. */
-const sandbox = (t: TestContext): { dir: string; head: string } => {
-  const dir = tmpDir(t, "purr-local-routes-");
+const sandbox = (dir: string): { dir: string; head: string } => {
   builderGit("init", "-q", "-b", "main", dir);
   writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
   builderGit("-C", dir, "add", "a.ts");
@@ -193,7 +192,7 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
     PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
     PURR_GC: "0",
   });
-  const { dir, head } = sandbox(t);
+  const { dir, head } = sandbox(tmpDir(t, "purr-local-routes-"));
   const provider = createLocalProvider({
     repo: dir,
     viewer: LOCAL_VIEWER,
@@ -490,7 +489,7 @@ void test("the terminal's status opens a registered local change through its pro
 });
 
 void test("two changes of one provider keep their own sessions, keys and pending reviews", async (t) => {
-  const { dir } = sandbox(t);
+  const { dir } = sandbox(tmpDir(t, "purr-local-routes-"));
   const provider = createLocalProvider({
     repo: dir,
     viewer: VIEWER,
@@ -530,7 +529,7 @@ void test("two changes of one provider keep their own sessions, keys and pending
 });
 
 void test("a change whose operations answer another column than its registration's is not served", async (t) => {
-  const { dir } = sandbox(t);
+  const { dir } = sandbox(tmpDir(t, "purr-local-routes-"));
   const provider = createLocalProvider({
     repo: dir,
     viewer: VIEWER,
