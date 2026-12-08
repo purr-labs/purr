@@ -117,23 +117,7 @@ const bootApp = async (
   } = {},
 ): Promise<Store> => {
   const store = await bootStore(served, options.hash);
-  if (options.discardFirstReading) {
-    vi.doMock("./queries/resolve.ts", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("./queries/resolve.ts")>();
-      const { DiscardedResponseError } = await import("./api.ts");
-      let discarded = false;
-      return {
-        ...actual,
-        resolvePr: (text: string) => {
-          if (discarded) return actual.resolvePr(text);
-          discarded = true;
-          return Promise.reject(new DiscardedResponseError());
-        },
-      };
-    });
-  }
   const { App } = await import("./App.tsx");
-  if (options.discardFirstReading) vi.doUnmock("./queries/resolve.ts");
   if (options.prScoped) {
     const { installPrScope } = await import("./queries/acting.ts");
     uninstallPrScope = installPrScope();
@@ -157,14 +141,25 @@ const bootApp = async (
         ? { ref: null, refusal: "unresolved", reason: "no such PR" }
         : { ref: options.linkedRef },
     );
+    const { setAccountRevision } = await import("./api.ts");
+    let readings = 0;
     const passThrough = globalThis.fetch;
     vi.stubGlobal(
       "fetch",
-      vi.fn((path: string, init?: RequestInit) =>
-        path === "/api/prs/resolve"
-          ? new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(answer)), 50))
-          : passThrough(path, init),
-      ),
+      vi.fn((path: string, init?: RequestInit) => {
+        if (path !== "/api/prs/resolve") return passThrough(path, init);
+        readings++;
+        // The account settles while the first reading is asked: its answer, stamped with the
+        // settled account, was asked under none, so the client discards it.
+        if (options.discardFirstReading && readings === 1) {
+          return setAccountRevision("rev-settled").then(
+            () => new Response(answer, { headers: { "x-purr-account": "rev-settled" } }),
+          );
+        }
+        return new Promise<Response>((resolve) =>
+          setTimeout(() => resolve(new Response(answer)), 50),
+        );
+      }),
     );
   } else if (options.linkedRef && options.hash) {
     const { resolvePrKey } = await import("./queries/keys.ts");

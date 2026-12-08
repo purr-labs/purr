@@ -257,34 +257,24 @@ const routeToHash = (): AbortController | null => {
     settle();
     toast(`Could not open the link: ${reason}`);
   };
-  const text = hashPrText(next.pr);
-  // A discarded answer (the account settled while it was asked) is read again, as a query
-  // observer would; a few times at most, as the revision settles once.
-  const ask = (attempts: number): void => {
-    void resolvePr(text).then(
-      (result) => {
-        if (signal.aborted || location.hash !== asked) return;
-        if (!result.ref) {
-          refuse(result.reason);
-          return;
-        }
-        settle();
-        const canonical = new URLSearchParams(asked.slice(1));
-        canonical.set("pr", result.ref.locator);
-        history.replaceState(null, "", `#${canonical.toString()}`);
-        routeToPr(result.ref, next);
-      },
-      (error: unknown) => {
-        if (signal.aborted || location.hash !== asked) return;
-        if (error instanceof DiscardedResponseError && attempts > 1) {
-          ask(attempts - 1);
-          return;
-        }
-        refuse(error instanceof Error ? error.message : String(error));
-      },
-    );
-  };
-  ask(3);
+  void resolvePr(hashPrText(next.pr)).then(
+    (result) => {
+      if (signal.aborted || location.hash !== asked) return;
+      if (!result.ref) {
+        refuse(result.reason);
+        return;
+      }
+      settle();
+      const canonical = new URLSearchParams(asked.slice(1));
+      canonical.set("pr", result.ref.locator);
+      history.replaceState(null, "", `#${canonical.toString()}`);
+      routeToPr(result.ref, next);
+    },
+    (error: unknown) => {
+      if (signal.aborted || location.hash !== asked) return;
+      refuse(error instanceof Error ? error.message : String(error));
+    },
+  );
   return reading;
 };
 
