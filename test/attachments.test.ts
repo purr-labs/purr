@@ -720,6 +720,56 @@ void test("the asset proxy dispatches nothing once its lease is no longer curren
   assert.deepEqual(calls, [{ url: start.toString(), authorization: "Bearer token_octocat" }]);
 });
 
+// The lease is asked about exactly the URL each hop fetches, in order, and its token
+// goes on the first hop only.
+void test("the asset proxy asks its lease about each hop's own URL before fetching it", async (t) => {
+  const asked: string[] = [];
+  const lease: Lease = {
+    kind: "current",
+    generation: 1,
+    profile: hostProfile("github.com"),
+    principal: null,
+    writable: false,
+    accountKey: "github.com",
+    authorize: (url) => {
+      asked.push(url);
+      return url.startsWith("https://github.com/") ? "token_octocat" : null;
+    },
+  };
+  const authorize = currentLeaseAuthorizer({ isCurrent: () => true }, lease);
+  const hops: { url: string; asked: number; authorization: string | null }[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    hops.push({
+      url,
+      asked: asked.length,
+      authorization: new Headers(init?.headers).get("authorization"),
+    });
+    return hops.length === 1
+      ? new Response(null, {
+          status: 302,
+          headers: { location: "https://private-user-images.githubusercontent.com/x.png" },
+        })
+      : new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
+  });
+
+  const response = await walkAssetRedirects(
+    new URL("https://github.com/user-attachments/assets/x"),
+    authorize,
+    new AbortController().signal,
+  );
+  assert.ok(response instanceof Response);
+  assert.deepEqual(asked, [
+    "https://github.com/user-attachments/assets/x",
+    "https://private-user-images.githubusercontent.com/x.png",
+  ]);
+  assert.deepEqual(hops, [
+    { url: asked[0], asked: 1, authorization: "Bearer token_octocat" },
+    { url: asked[1], asked: 2, authorization: null },
+  ]);
+});
+
 // The account may change while a hop is in flight: the redirect it answers
 // with is not followed, not even without the token.
 void test("the asset proxy follows no redirect once its lease goes stale mid-walk", async (t) => {
