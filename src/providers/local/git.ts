@@ -5,12 +5,8 @@
 // can fetch from is its own provider's origin for its name.
 
 import { git } from "../../git.ts";
-import {
-  canonicalPath,
-  ensureLocalChangeDir,
-  localChangeDir,
-  localOriginDir,
-} from "./namespace.ts";
+import { canonicalPath } from "../../canonicalPath.ts";
+import { ensureLocalChangeDir, localChangeDir, localOriginDir } from "./namespace.ts";
 
 /** Throws unless `path` leads where it says: a link planted on the way would take git elsewhere. */
 const requireCanonical = (path: string): void => {

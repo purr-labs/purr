@@ -15,7 +15,8 @@ import type { Connectivity } from "./connectivity.ts";
 import type { ViewedSync } from "./viewedSync.ts";
 import type { BaseChangeDeps } from "./baseChange.ts";
 import { createScopeDeps, type ScopeDeps } from "./scopeResolver.ts";
-import { canonicalPath, isInsideLocalNamespace } from "./providers/local/namespace.ts";
+import { canonicalPath } from "./canonicalPath.ts";
+import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 import {
   createPartitionedCache,
   createWeakOwnerMemo,

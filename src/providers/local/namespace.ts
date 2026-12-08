@@ -9,8 +9,10 @@
 // local by comparing canonical paths against these roots, so a symlink alias into a namespace
 // is local once its owner canonicalizes it, and `@providers-backup` is not inside `@providers`.
 
-import { mkdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, sep } from "node:path";
+import { mkdirSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
+
+import { canonicalPath } from "../../canonicalPath.ts";
 
 import { cacheDir, stateDir, type StorageKind } from "../../hostStorage.ts";
 
@@ -27,42 +29,6 @@ const MAX_CHANGE_NUMBER = 999_999_999;
  */
 const configuredRoot = (kind: StorageKind): string =>
   `${kind === "state" ? stateDir() : cacheDir()}${sep}${PROVIDERS_DIR}`;
-
-/** A path's components, split on every separator the platform accepts. */
-const componentsOf = (path: string): string[] => path.split(sep === "\\" ? /[\\/]/ : "/");
-
-/**
- * `path` resolved the way the OS resolves it, every symlink followed: each component is taken
- * in turn from a canonical directory, so `link/..` is the parent of `link`'s target, not the
- * directory holding `link`. A relative `path` starts at `base` (the process's working
- * directory by default). Past the first component that does not exist, the rest is kept as
- * written: the canonical path it will have once created (the namespace creates its
- * directories from plain names, never symlinks).
- */
-export const canonicalPath = (path: string, base?: string): string => {
-  const root = isAbsolute(path) ? parse(path).root : "";
-  let current = root === "" ? canonicalPath(base ?? process.cwd()) : root;
-  let exists = true;
-  for (const part of componentsOf(path.slice(root.length))) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") {
-      current = dirname(current);
-      exists = true;
-      continue;
-    }
-    const next = join(current, part);
-    if (exists) {
-      try {
-        current = realpathSync(next);
-        continue;
-      } catch {
-        exists = false;
-      }
-    }
-    current = next;
-  }
-  return current;
-};
 
 /**
  * Each configured root's canonical form, by configured path (a relative one with the working

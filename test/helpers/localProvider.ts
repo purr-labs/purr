@@ -17,7 +17,8 @@ import type { LocalChangeId, LocalProviderRegistration } from "../../src/provide
 import { resolve } from "node:path";
 import { execGit, localGitEnv, spawnGit } from "../../src/git.ts";
 import { fetchLocalRepository } from "../../src/providers/local/git.ts";
-import { canonicalPath, localOriginDir } from "../../src/providers/local/namespace.ts";
+import { canonicalPath } from "../../src/canonicalPath.ts";
+import { localOriginDir } from "../../src/providers/local/namespace.ts";
 import type {
   ConversationCommentPayload,
   MergeLayerOutcome,

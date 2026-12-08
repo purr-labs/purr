@@ -47,7 +47,8 @@ import {
 } from "./gitAuth.ts";
 import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
 import { cacheDir } from "./hostStorage.ts";
-import { canonicalPath, isInsideLocalNamespace } from "./providers/local/namespace.ts";
+import { canonicalPath } from "./canonicalPath.ts";
+import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 
 const execFileAsync = promisify(execFile);
 

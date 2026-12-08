@@ -21,7 +21,7 @@ import { defaultGitRunner } from "./git.ts";
 import { defaultSshHostOf, parseRepoUrl } from "./repoResolve.ts";
 import { outboxFromDisk, saveOutbox } from "./outbox.ts";
 import { isStateFileName, OUTBOX_SUFFIX } from "./prFiles.ts";
-import { canonicalPath } from "./providers/local/namespace.ts";
+import { canonicalPath } from "./canonicalPath.ts";
 
 export type StorageKind = "state" | "cache" | "repos";
 
