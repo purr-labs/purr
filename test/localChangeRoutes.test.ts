@@ -12,7 +12,7 @@ import { UNSUPPORTED_CODE } from "@purr/api-types";
 import type { Server } from "node:http";
 import type { Account } from "../src/account/account.ts";
 import { createDisposerScope } from "../src/cache.ts";
-import { GitError, RepoMissingError } from "../src/git.ts";
+import { GitError, localGitEnv, RepoMissingError } from "../src/git.ts";
 import type { Deepener } from "../src/deepen.ts";
 import { launchWeb } from "../src/launch.ts";
 import { startWith } from "./helpers/multiAccountServer.ts";
@@ -31,6 +31,7 @@ import { reviewKey } from "../src/reviewWrites.ts";
 import { cloneCachePath } from "../src/sessions.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { recordGitLaunches } from "./helpers/gitSpawnLog.ts";
 import { withEnv } from "./helpers/env.ts";
 import {
   createLocalProvider,
@@ -180,6 +181,9 @@ interface Registered {
   /** Asserts nothing after `mark()` reached GitHub or took a lease, nor (unless told) read the account. */
   assertUntouched: (options?: { accountReads?: true }) => Promise<void>;
 }
+
+/** The arguments the launcher puts first on a local-policy git child. */
+const LOCAL_POLICY_ARGS = ["-c", "protocol.allow=never", "-c", "protocol.file.allow=always"];
 
 /** A git failure as a fetch with no network raises it. */
 const unreachable = (): GitError =>
@@ -359,11 +363,28 @@ for (const signedOut of [false, true]) {
 
   void test(`a cold local session read reaches no GitHub path, takes no lease and reads no account (${as})`, async (t) => {
     const w = await world(t, {}, signedOut);
+    // A credential in the server's environment, which no git child of the change may inherit.
+    withEnv(t, { GH_TOKEN: "sentinel-credential-value" });
     // What the server does at startup for its own account is before the count.
     await w.mark();
+    const launches = recordGitLaunches(t);
     await assertSession(w);
     assert.equal(w.builds(), 1);
     await w.assertUntouched();
+    // Every git child of the session's build ran under the local policy: no transport but the
+    // filesystem, and only the allowlisted environment.
+    assert.ok(
+      launches.some(({ args }) => args.includes("init")),
+      "the change's repository was made",
+    );
+    assert.ok(
+      launches.some(({ args }) => args.includes("fetch")),
+      "the change's repository was filled",
+    );
+    for (const { args, env } of launches) {
+      assert.deepEqual(args.slice(0, 4), LOCAL_POLICY_ARGS, args.join(" "));
+      assert.deepEqual(env, localGitEnv(), args.join(" "));
+    }
   });
 
   void test(`every request naming a registered local change answers from its provider, cold and warm (${as})`, async (t) => {
