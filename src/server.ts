@@ -1287,6 +1287,49 @@ const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
   };
 };
 
+/** What every review write's answer reports of the mark write it ran. */
+const markWriteFields = (response: MarkBatchResponse) => ({
+  snapshotId: response.snapshotId,
+  summary: response.summary,
+  views: response.views,
+  transactionId: response.transactionId,
+  blocked: response.blocked,
+  committed: response.committed,
+  at: response.at,
+  epoch: response.epoch,
+  undoTop: response.undoTop,
+  ...(response.before ? { before: response.before } : {}),
+  identities: response.identities,
+  mode: response.mode,
+});
+
+/**
+ * `POST reviewed`'s answer from its mark write's response. A Viewed push to check on is reported
+ * only where the provider has reviewed-file marks (`viewedSync`).
+ */
+const reviewedAnswer = (
+  response: MarkBatchResponse,
+  path: string,
+  viewedSync: boolean,
+): ReviewedResult => {
+  const file = response.files[0];
+  return {
+    ...markWriteFields(response),
+    path: file?.path ?? path,
+    reviewed: file?.reviewed ?? false,
+    headChanged: viewedSync && (file?.headChanged ?? false),
+  };
+};
+
+/** `POST reviewed/bulk`'s answer from its mark write's response, as `reviewedAnswer`. */
+const reviewedBulkAnswer = (
+  response: MarkBatchResponse,
+  viewedSync: boolean,
+): ReviewedBulkResult => ({
+  ...markWriteFields(response),
+  syncPaths: viewedSync ? response.files.filter((f) => f.headChanged).map((f) => f.path) : [],
+});
+
 /** POST .../review/undo — exported for direct unit-testing of the validation. */
 export const asUndoBody = (body: unknown): { transactionId?: string; mode: WhitespaceMode } => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
@@ -6473,6 +6516,47 @@ export const startServer = async ({
           () => localSessions.fresh(session.change),
         ),
       ),
+    "POST reviewed": async (session, body) => {
+      const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
+      const { response, committed } = await prefetchedReviewWrite(
+        session,
+        {
+          scope: commit ?? HEAD_SCOPE,
+          expectedHead,
+          changes: [],
+          files: [{ path, reviewed }],
+          mode,
+        },
+        () => localSessions.fresh(session.change),
+      );
+      return { answer: reviewedAnswer(response, path, false), committed };
+    },
+    "POST reviewed/bulk": async (session, body) => {
+      const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
+      const { response, committed } = await prefetchedReviewWrite(
+        session,
+        {
+          scope: commit ?? HEAD_SCOPE,
+          expectedHead,
+          changes: [],
+          files: paths.map((path) => ({ path, reviewed })),
+          mode,
+        },
+        () => localSessions.fresh(session.change),
+      );
+      return { answer: reviewedBulkAnswer(response, false), committed };
+    },
+    "POST review/undo": async (session, body) => {
+      const { transactionId, mode } = asUndoBody(body);
+      const { headChanges: _headChanges, ...outcome } = await undoReviewWrite(
+        session,
+        transactionId,
+        mode,
+        () => localSessions.fresh(session.change),
+      );
+      const answer: UndoResult = outcome;
+      return { answer, committed: outcome.committed };
+    },
   };
   /** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
   const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
@@ -9816,25 +9900,7 @@ export const startServer = async ({
           files: [{ path, reviewed }],
           mode,
         });
-        const file = response.files[0];
-        return {
-          snapshotId: response.snapshotId,
-          path: file?.path ?? path,
-          reviewed: file?.reviewed ?? false,
-          // Reports a Viewed push to check on only where the provider has reviewed-file marks.
-          headChanged: hostCapabilities().reviewedFiles && (file?.headChanged ?? false),
-          summary: response.summary,
-          views: response.views,
-          transactionId: response.transactionId,
-          blocked: response.blocked,
-          committed: response.committed,
-          at: response.at,
-          epoch: response.epoch,
-          undoTop: response.undoTop,
-          ...(response.before ? { before: response.before } : {}),
-          identities: response.identities,
-          mode: response.mode,
-        };
+        return reviewedAnswer(response, path, hostCapabilities().reviewedFiles);
       });
     },
 
@@ -9855,23 +9921,7 @@ export const startServer = async ({
           files: paths.map((path) => ({ path, reviewed })),
           mode,
         });
-        return {
-          snapshotId: response.snapshotId,
-          summary: response.summary,
-          syncPaths: hostCapabilities().reviewedFiles
-            ? response.files.filter((f) => f.headChanged).map((f) => f.path)
-            : [],
-          views: response.views,
-          transactionId: response.transactionId,
-          blocked: response.blocked,
-          committed: response.committed,
-          at: response.at,
-          epoch: response.epoch,
-          undoTop: response.undoTop,
-          ...(response.before ? { before: response.before } : {}),
-          identities: response.identities,
-          mode: response.mode,
-        };
+        return reviewedBulkAnswer(response, hostCapabilities().reviewedFiles);
       });
     },
 

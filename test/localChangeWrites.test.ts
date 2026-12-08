@@ -177,6 +177,11 @@ interface Answer {
   status?: string;
   lastReview?: { anchor: string; reviewedOid: string; baseChanged: boolean } | null;
   committed?: number;
+  reviewed?: boolean;
+  headChanged?: boolean;
+  transactionId?: string;
+  undone?: boolean;
+  syncPaths?: string[];
 }
 
 const answer = async (res: Response, status = 200): Promise<Answer> => {
@@ -1177,4 +1182,101 @@ void test("a comment whose rollback cannot be written is committed, and recovere
   // The next owner's recovery finishes it once.
   await owners.release(KEY);
   assert.equal((await review(base)).threads?.length, 1);
+});
+
+void test("local changes serve POST reviewed, reviewed/bulk, and review/undo with op ids", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  const initial = await sessionOf(base);
+  const epoch = initial.stamp?.epoch ?? 0;
+  assert.ok(epoch > 0);
+  assert.equal(initial.summary?.reviewed, 0);
+
+  // POST reviewed marks the file reviewed and returns a transaction id.
+  const reviewed = await answer(
+    await send(base, `${PATH}/reviewed?op=op-rev-1&epoch=${epoch}`, "POST", {
+      path: "a.ts",
+      reviewed: true,
+      expectedHead: initial.head,
+      mode: "shown",
+    }),
+  );
+  assert.equal(reviewed.reviewed, true);
+  assert.equal(reviewed.headChanged, false);
+  assert.ok((reviewed.transactionId ?? "").length > 0);
+  assert.equal(reviewed.summary?.reviewed, 1);
+
+  // Duplicate under the same op id returns committed without running again.
+  const dup = await answer(
+    await send(base, `${PATH}/reviewed?op=op-rev-1&epoch=${epoch}`, "POST", {
+      path: "a.ts",
+      reviewed: false,
+      expectedHead: initial.head,
+      mode: "shown",
+    }),
+  );
+  assert.equal(dup.status, "committed");
+  assert.equal((await sessionOf(base)).summary?.reviewed, 1);
+
+  // POST review/undo reverts the reviewed mark.
+  const undone = await answer(
+    await send(base, `${PATH}/review/undo?op=op-undo-1&epoch=${epoch}`, "POST", {
+      transactionId: reviewed.transactionId,
+      mode: "shown",
+    }),
+  );
+  assert.equal(undone.undone, true);
+  assert.equal(undone.summary?.reviewed, 0);
+
+  // POST reviewed/bulk marks files reviewed and returns empty syncPaths.
+  const bulk = await answer(
+    await send(base, `${PATH}/reviewed/bulk?op=op-bulk-1&epoch=${epoch}`, "POST", {
+      paths: ["a.ts"],
+      reviewed: true,
+      expectedHead: initial.head,
+      mode: "shown",
+    }),
+  );
+  assert.deepEqual(bulk.syncPaths, []);
+  assert.equal(bulk.summary?.reviewed, 1);
+  assert.ok((bulk.transactionId ?? "").length > 0);
+});
+
+void test("after an unresolved reset, POST review/undo is refused with change_needs_recovery", async (t) => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const { base } = await serve(
+    t,
+    durableRegistration({
+      beforeRollback: () =>
+        failing ? Promise.reject(new Error("the rollback write failed")) : Promise.resolve(),
+    }),
+  );
+  const initial = await sessionOf(base);
+  const epoch = initial.stamp?.epoch ?? 0;
+  // Seed an undoable mark first.
+  const marked = await send(base, `${PATH}/reviewed?op=op-seed&epoch=${epoch}`, "POST", {
+    path: "a.ts",
+    reviewed: true,
+    expectedHead: initial.head,
+    mode: "shown",
+  });
+  assert.equal(marked.status, 200);
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  const main = builderGit("-C", dir, "rev-parse", "main");
+  builderGit("-C", dir, "update-ref", HEAD_REF, main);
+  failing = true;
+  await answer(
+    await send(base, `${PATH}/${TEST_PROVIDER}/reset?op=op-r&epoch=${epoch}`, "POST", {}),
+    503,
+  );
+  failing = false;
+  const undoBlocked = await answer(
+    await send(base, `${PATH}/review/undo?op=op-u&epoch=${epoch}`, "POST", { mode: "shown" }),
+    503,
+  );
+  assert.equal(undoBlocked.code, "change_needs_recovery");
 });

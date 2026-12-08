@@ -1315,8 +1315,12 @@ export const undoReviewWrite = (
   session: Session,
   transactionId: string | undefined,
   mode: WhitespaceMode,
+  first?: () => Promise<unknown>,
 ): Promise<UndoOutcome> =>
-  serialized(session, () => undoReviewWriteNow(session, transactionId, mode));
+  serialized(session, async () => {
+    await first?.();
+    return undoReviewWriteNow(session, transactionId, mode);
+  });
 
 const undoReviewWriteNow = async (
   requested: Session,
