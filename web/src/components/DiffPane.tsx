@@ -774,6 +774,7 @@ import {
   deleteComment,
   deleteNote,
   discardDraft,
+  discardOutbox,
   jumpToChangesSince,
   jumpToOriginalCommit,
   jumpToAnnotation,
@@ -786,6 +787,7 @@ import {
   renameNote,
   replyAndResolveThread,
   replyToThread,
+  requeueOutbox,
   resumeLineDraft,
   retryThreadPlacement,
   setThreadResolved,
@@ -1766,18 +1768,30 @@ export const CommentEditor = ({
   );
 };
 
+/** What an outbox comment's id (`local:<entry>`) names: its outbox entry. */
+const outboxEntryOf = (id: string): string => id.slice("local:".length);
+
 /**
  * The offline-outbox marker on a comment that only exists locally so far: a
  * cloud-off "pending sync" chip, or — when its replay failed with a real API
  * error — a "sync failed" chip carrying the error (the comment stays
- * editable and deletable, both of which operate on the outbox). An entry
- * another signed-in identity than the tab's owns also names who it posts as
- * (spec §8.3): its owner's replay posts it, not this tab's identity.
+ * editable and deletable, both of which operate on the outbox). A replay that
+ * may have reached GitHub and ended ambiguously reads "may not have been
+ * posted", and only the user sends it again (Post again) or drops it
+ * (Discard): nothing replays it on its own. An entry another signed-in
+ * identity than the tab's owns also names who it posts as: its owner's
+ * replay posts it, not this tab's identity.
  */
 export const LocalCommentChip = ({
   comment,
 }: {
-  comment: { local?: boolean; syncError?: string; ownerLogin?: string };
+  comment: {
+    id: string;
+    local?: boolean;
+    syncError?: string;
+    indeterminate?: boolean;
+    ownerLogin?: string;
+  };
 }): ReactNode => {
   if (!comment.local) return null;
   const owner =
@@ -1792,6 +1806,25 @@ export const LocalCommentChip = ({
         as @{comment.ownerLogin}
       </Text>
     );
+  if (comment.indeterminate) {
+    const entryIds = [outboxEntryOf(comment.id)];
+    return (
+      <>
+        <Tooltip content="Its sync may have reached GitHub — check the conversation, then post it again or discard it">
+          <Chip data-local-chip="" data-indeterminate="" tone="warning">
+            <CloudOffIcon /> may not have been posted
+          </Chip>
+        </Tooltip>
+        <Button size="sm" variant="ghost" onClick={() => void requeueOutbox(entryIds)}>
+          Post again
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => void discardOutbox(entryIds)}>
+          Discard
+        </Button>
+        {owner}
+      </>
+    );
+  }
   if (comment.syncError) {
     return (
       <>
