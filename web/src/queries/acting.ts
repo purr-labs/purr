@@ -591,7 +591,7 @@ export const prRevisionOf = (ref: PrLocated | string): string | null =>
   actingOf(ref)?.revision ?? null;
 
 /** Non-reactive: the PR's current binding incarnation from its acting answer, or null while none. */
-export const prIncarnationOf = (ref: PrLocated | string): string | null =>
+const prIncarnationOf = (ref: PrLocated | string): string | null =>
   actingOf(ref)?.incarnation ?? null;
 
 /**
@@ -708,7 +708,7 @@ export const tabActingIdentityKey = (
  * `needsAccount` for `locator` as the UI state already holds it: on the active PR, an open tab, the
  * last reviewed PR, or the PR a commit tab was opened from. Undefined while no ref of it says.
  */
-export const needsAccountInState = (state: UiState, locator: string): boolean | undefined => {
+const needsAccountInState = (state: UiState, locator: string): boolean | undefined => {
   const refs = [
     state.pr,
     ...state.tabs,

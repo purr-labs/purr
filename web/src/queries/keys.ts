@@ -1584,16 +1584,12 @@ export const userProfileKey = (scope: ReadScope, login: string, revision?: Known
     ? accountKey(["pr", prKey(scope.pr), "user-profile", login.toLowerCase()] as const, revision)
     : accountKey(["global", "user-profile", login.toLowerCase()] as const, revision);
 export const userProfilePrefix = ["global", "user-profile"] as const;
-export const prUserProfilePrefix = (ref: PrLocated | string) =>
-  ["pr", typeof ref === "string" ? ref : prKey(ref), "user-profile"] as const;
 
 export const assetUrlsKey = (
   ref: PrLocated | string,
   incarnation: string,
   urls: readonly string[],
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "asset-urls", incarnation, urls] as const;
-export const assetUrlsPrefix = (ref: PrLocated | string) =>
-  ["pr", typeof ref === "string" ? ref : prKey(ref), "asset-urls"] as const;
 
 /** The PR text names (`POST /api/prs/resolve`), keyed by the text as given. */
 export const resolvePrKey = (text: string) => ["global", "resolve-pr", text] as const;

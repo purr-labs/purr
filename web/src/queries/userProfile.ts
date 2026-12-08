@@ -15,7 +15,7 @@ import { ActivePrRevisionContext, usePrRevision } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { userProfileKey } from "./keys.ts";
 
-export const userProfilePath = (scope: ReadScope, login: string): string =>
+const userProfilePath = (scope: ReadScope, login: string): string =>
   scope.kind === "pr"
     ? `${prApiPath(scope.pr)}/user/${encodeURIComponent(login)}`
     : `/api/user/${encodeURIComponent(login)}`;

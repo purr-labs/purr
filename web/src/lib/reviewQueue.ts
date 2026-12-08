@@ -52,7 +52,7 @@ export const REOPENED_TEXT = "This change was reopened; send again?";
 /** The PR is owned by another purr process: nothing was sent. */
 export const OWNED_ELSEWHERE_TEXT = "This PR is open in another purr window";
 /** A held write whose PR now acts as another identity: offered again, never sent as it. */
-export const REBOUND_TEXT = "This change now acts as another account; send it again";
+const REBOUND_TEXT = "This change now acts as another account; send it again";
 /** What a write dropped by an account reset lands as. */
 const ACCOUNT_CHANGED_TEXT = "Account changed — pending review actions were dropped";
 /** The write indicator while a change is recovered. */
