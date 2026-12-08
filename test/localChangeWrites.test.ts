@@ -918,3 +918,25 @@ void test("a submit the provider refuses leaves no pending review behind", async
   assert.equal(after.pending, null);
   assert.deepEqual(after.threads, []);
 });
+
+void test("a comment queued behind a push while the change is released is refused, never put on the old head", async (t) => {
+  ownStorage(t);
+  origin();
+  const parked = gate();
+  const { base, owners } = await serve(t, durableRegistration(parked.hooks));
+  await sessionOf(base);
+  const push = send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {});
+  while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  const comment = send(base, `${PATH}/review/comments`, "POST", {
+    ...FILE_COMMENT,
+    mode: "single",
+  });
+  assert.equal(await settledSoon(comment), "pending");
+  const released = owners.release(KEY);
+  parked.open();
+  await answer(await push);
+  assert.equal((await answer(await comment, 409)).code, "owner_changed");
+  await released;
+  // Nothing landed: the change, read again, has no thread on any head.
+  assert.deepEqual((await review(base)).threads, []);
+});

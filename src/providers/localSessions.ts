@@ -123,7 +123,8 @@ export const createLocalSessions = ({
 
   /**
    * In the change's lane: `served`'s session rebuilt from its provider and served from now, as a
-   * GitHub rebuild's swap is. The change is stale until it succeeds.
+   * GitHub rebuild's swap is. The change is stale until it succeeds; once its ownership is being
+   * released the rebuilt session cannot be installed (`NotOwnerError`), and it stays stale.
    */
   const rebuild = async (id: LocalChangeId, served: Served): Promise<void> => {
     served.stale = true;
@@ -133,13 +134,7 @@ export const createLocalSessions = ({
       await rereadLastReview(rebuilt);
       return rebuilt;
     });
-    try {
-      await ledger.publish({ install: () => ledger.replace(next), interaction: false });
-    } catch (error) {
-      // Being released: there is nothing left to serve, and the next owner builds afresh.
-      if (error instanceof NotOwnerError) return;
-      throw error;
-    }
+    await ledger.publish({ install: () => ledger.replace(next), interaction: false });
     served.lastGood = next;
     served.stale = false;
   };
@@ -150,6 +145,8 @@ export const createLocalSessions = ({
       try {
         await rebuild(id, served);
       } catch (error) {
+        // Being released: the write is refused as for another owner, never run on `lastGood`.
+        if (error instanceof NotOwnerError) throw error;
         throw new LocalSessionStaleError(id.locator, error);
       }
     }
@@ -180,7 +177,14 @@ export const createLocalSessions = ({
       // Made current in the change's lane, behind its writes, never beside another rebuild.
       return serialized(served.lastGood, () => freshIn(id, served));
     },
-    refresh: async (id) => rebuild(id, await servedOf(id)),
+    refresh: async (id) => {
+      try {
+        await rebuild(id, await servedOf(id));
+      } catch (error) {
+        // Being released: the operation needs nothing served, and the next owner builds afresh.
+        if (!(error instanceof NotOwnerError)) throw error;
+      }
+    },
     fresh: async (id) => freshIn(id, await servedOf(id)),
   };
 };
