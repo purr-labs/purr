@@ -948,6 +948,8 @@ export const sweepOrphanViewedRecords = async (): Promise<number> => {
     root,
     ...readdirSafe(root)
       .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+      // Local providers' changes keep no owed-Viewed records: Viewed sync is GitHub's alone.
+      .filter((entry) => entry.name !== PROVIDERS_DIR)
       .map((entry) => join(root, entry.name)),
   ];
   let removed = 0;

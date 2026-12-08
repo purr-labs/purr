@@ -3,7 +3,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -13,7 +13,7 @@ import {
   localChangeDir,
   localProvidersRoot,
 } from "../src/providers/local/namespace.ts";
-import { scanCache, scanState } from "../src/storage.ts";
+import { scanCache, scanState, sweepOrphanViewedRecords } from "../src/storage.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -163,4 +163,18 @@ void test("a relative configured root follows the working directory it is resolv
   assert.equal(ensureLocalProvidersRoot("cache"), join(second, "cache", "@providers"));
   process.chdir(first);
   assert.equal(localProvidersRoot("cache"), join(first, "cache", "@providers"));
+});
+
+void test("the owed-Viewed sweep leaves the local namespace alone", async (t) => {
+  const { state } = storage(t);
+  // An owed-Viewed record whose PR state file is gone: the sweep's to remove at the top level.
+  const orphan = join(state, "octo__widgets__1.viewed.json");
+  writeFileSync(orphan, "{}");
+  const root = ensureLocalProvidersRoot("state");
+  const shaped = join(root, "octo__widgets__1.viewed.json");
+  writeFileSync(shaped, "{}");
+
+  assert.equal(await sweepOrphanViewedRecords(), 1);
+  assert.equal(existsSync(orphan), false);
+  assert.equal(existsSync(shaped), true);
 });

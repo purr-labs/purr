@@ -10,7 +10,8 @@ import {
   type DiskCacheDeps,
 } from "./diskCache.ts";
 import * as movedCode from "./movedCode.ts";
-import { requireCanonical } from "./providers/local/namespace.ts";
+import { canonicalPath } from "./canonicalPath.ts";
+import { PROVIDERS_DIR, requireCanonical } from "./providers/local/namespace.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 
 const detectorVersionCandidate: unknown =
@@ -83,6 +84,16 @@ export const isMovesResponse = (value: unknown): value is MovesResponse => {
     typeof value.skippedFiles === "number" &&
     Array.isArray(value.skippedPaths)
   );
+};
+
+/** Whether `dir` is where its path says, no link on the way: the only moves a sweep may evict. */
+const leadsWhereNamed = (dir: string): boolean => {
+  try {
+    requireCanonical(dir);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 export type MoveCacheSweepResult = CacheSweepResult;
@@ -214,10 +225,37 @@ export class MoveCache {
   }
 
   /**
-   * Size-capped LRU eviction sweep across PURR_CACHE_DIR/moves.
+   * Size-capped LRU eviction sweep across PURR_CACHE_DIR/moves and every local change's own
+   * moves (`<cacheDir>/@providers/<provider>/<name>/<number>/cache/moves`), one budget for all.
    * Evicts oldest entries by mtime until total size is within maxBytes.
    */
   sweep(maxBytes: number = this.maxBytes): MoveCacheSweepResult {
-    return sweepCacheDir(join(this.deps.cacheDir(), "moves"), maxBytes, this.deps);
+    return sweepCacheDir(
+      [join(this.deps.cacheDir(), "moves"), ...this.localMoveDirs()],
+      maxBytes,
+      this.deps,
+    );
+  }
+
+  /**
+   * Every local change's moves directory: only those, never the rest of a change's cache or its
+   * repository, which the sweep's empty-directory removal must not walk.
+   */
+  private localMoveDirs(): string[] {
+    const subdirs = (dir: string): string[] => {
+      try {
+        return this.deps
+          .readdirSync(dir, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => join(dir, entry.name));
+      } catch {
+        return [];
+      }
+    };
+    return subdirs(canonicalPath(join(this.deps.cacheDir(), PROVIDERS_DIR)))
+      .flatMap(subdirs)
+      .flatMap(subdirs)
+      .map((change) => join(change, "cache", "moves"))
+      .filter((dir) => this.deps.existsSync(dir) && leadsWhereNamed(dir));
   }
 }

@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -352,4 +353,41 @@ void test("a local change's cache directory planted as a link is neither read no
   rmSync(planted);
   assert.equal(cache.write({ dir }, base, head, DETECTOR_VERSION, sampleMovesResponse), false);
   assert.deepEqual(readdirSync(dirname(planted)), []);
+});
+
+void test("the size sweep counts local changes' moves beside GitHub's, and only theirs", (t) => {
+  const cacheRoot = realpathSync(tmpDir(t, "purr-cache-local-sweep-"));
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-cache-local-sweep-state-"),
+    PURR_CACHE_DIR: cacheRoot,
+  });
+  ensureLocalProvidersRoot("cache");
+  const payload = JSON.stringify(sampleMovesResponse);
+  const size = Buffer.byteLength(payload);
+  const now = Date.now() / 1000;
+  const entry = (path: string, age: number): string => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, payload);
+    utimesSync(path, now - age, now - age);
+    return path;
+  };
+  const github = entry(join(cacheRoot, "moves", "octo", "smoke", "a-b-v1.json"), 100);
+  const change = localChangeDir("cache", "testlocal", "sandbox", 1);
+  const local = entry(join(change, "moves", "a-b-v1.json"), 1000);
+  // Another file of the change's cache is not a move entry: never the move sweep's.
+  const session = entry(join(change, "session.json"), 2000);
+  // A change whose cache leads elsewhere through a link is not swept.
+  const elsewhere = realpathSync(tmpDir(t, "purr-cache-local-sweep-elsewhere-"));
+  const linked = localChangeDir("cache", "testlocal", "other", 1);
+  mkdirSync(dirname(linked), { recursive: true });
+  symlinkSync(elsewhere, linked);
+  const outside = entry(join(elsewhere, "moves", "a-b-v1.json"), 3000);
+
+  const cache = new MoveCache({ skipStartupSweep: true });
+  const swept = cache.sweep(size + 10);
+  assert.deepEqual(swept.evictedFiles, [local]);
+  assert.equal(existsSync(local), false);
+  assert.equal(existsSync(github), true);
+  assert.equal(existsSync(session), true);
+  assert.equal(existsSync(outside), true);
 });
