@@ -1,5 +1,7 @@
 // Operation registry for idempotency, deduplication, and lookup (review-revision spec §2.4).
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 export type OperationOutcome =
   | { status: "pending" }
   | { status: "committed"; committed: number }
@@ -128,3 +130,17 @@ export const createOperationRegistry = (
     },
   };
 };
+
+/** The write operation whose request the current async context serves. */
+const runningOperationId = new AsyncLocalStorage<string>();
+
+/**
+ * Runs `fn` as operation `id`'s write: the durable write that applies it (a review state's publish,
+ * a local provider's state transaction) records `id` as its receipt, in the same file write, so a
+ * lookup after its answer was lost (at any epoch) can still tell whether it ran.
+ */
+export const runAsOperation = <T>(id: string | undefined, fn: () => T): T =>
+  id === undefined ? fn() : runningOperationId.run(id, fn);
+
+/** The operation `runAsOperation` runs now, if any: what a durable write records as its receipt. */
+export const runningOperation = (): string | undefined => runningOperationId.getStore();

@@ -56,6 +56,11 @@ export interface Change {
   expectCurrent?: object;
   /** Guard evaluated after gate wait and expect checks; false abandons publication without writing. */
   stillCurrent?: () => boolean;
+  /**
+   * The write operation this change applies: its receipt (`recentOps`) is saved in the same
+   * file write as the change, or alone when the change publishes nothing.
+   */
+  op?: string;
 }
 
 export interface Published {
@@ -224,15 +229,28 @@ export const createLedger = ({
       }
     }
     const changesFields = Object.keys(fields).length > 0;
-    if (!changesFields && !change.install && !change.undo) {
+    const publishes = changesFields || change.install !== undefined || change.undo !== undefined;
+    if (!publishes) {
+      // Nothing changes, and the operation is done: its receipt alone is saved.
+      if (change.op !== undefined) {
+        const recentOps = store.withRecentOp(state.recentOps ?? [], change.op, revision);
+        save(repo, number, { ...state, recentOps });
+        state.recentOps = recentOps;
+      }
       return { revision, published: false, moved: false };
     }
-    if (changesFields) {
+    const receipt =
+      change.op === undefined
+        ? {}
+        : { recentOps: store.withRecentOp(state.recentOps ?? [], change.op, revision + 1) };
+    if (changesFields || change.op !== undefined) {
       const stamped =
-        change.interaction === false ? {} : { lastInteractionAt: new Date().toISOString() };
+        changesFields && change.interaction !== false
+          ? { lastInteractionAt: new Date().toISOString() }
+          : {};
       // The commit point: everything after it cannot throw.
-      save(repo, number, { ...state, ...fields, ...stamped });
-      Object.assign(state, stamped, fields);
+      save(repo, number, { ...state, ...fields, ...stamped, ...receipt });
+      Object.assign(state, stamped, fields, receipt);
     }
     // Past the commit point the revision moves whatever happens, so no cache
     // can serve what was read before it under the old revision.

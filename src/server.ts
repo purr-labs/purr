@@ -87,7 +87,7 @@ import {
   type ReviewWrite,
   type ReviewWriteResult,
 } from "./reviewWrites.ts";
-import type { OperationOutcome, OperationRegistry } from "./operations.ts";
+import { runAsOperation, type OperationOutcome, type OperationRegistry } from "./operations.ts";
 import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
@@ -467,7 +467,12 @@ import {
   LocalChangeNeedsRecoveryError,
   LocalSessionStaleError,
 } from "./providers/localSessions.ts";
-import { committedInLocalState, unresolvedInLocalState } from "./providers/local/state.ts";
+import {
+  committedInLocalState,
+  localStateReceipt,
+  unresolvedInLocalState,
+  type LocalReceiptOutcome,
+} from "./providers/local/state.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import {
   NO_CAPABILITIES,
@@ -4236,7 +4241,7 @@ const runWithOp = async <T extends { committed: number }>(
 ): Promise<T> => {
   if (!op) return await fn();
   try {
-    const result = await fn();
+    const result = await runAsOperation(op.id, fn);
     op.ops.commit(op.id, result.committed);
     return result;
   } catch (error) {
@@ -6633,20 +6638,57 @@ export const startServer = async ({
   };
   /** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
   const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each change's last released ownership, so a lookup under its epoch is answered from what it recorded
+  const releasedLedgers = new Map<string, Ledger>();
+  const stopKeepingReleased = owners.onRelease((ledger) => {
+    releasedLedgers.set(ledger.key, ledger);
+  });
+  serverDisposerScope.add(stopKeepingReleased);
+  /** How a write operation stands, as `GET …/review/ops/<id>?epoch=<n>` answers it. */
+  type OperationStatus =
+    | OperationOutcome
+    | { status: "unknown-owner" }
+    | { status: "recovery-required" };
   /**
-   * A write operation's recorded outcome (`GET …/review/ops/<id>?epoch=<n>`) on `ledger`, the
-   * change's ledger this process holds: `unknown-owner` when it holds none at that epoch.
+   * A write operation's outcome (`GET …/review/ops/<id>?epoch=<n>`) for the change whose ledger key
+   * is `key`. At the epoch of `ledger`, the ownership this process holds, its registry answers; a
+   * pending id of an ownership a write left unresolved is `recovery-required`, since it settles
+   * only once the change is acquired again. At another epoch: what the released ownership under it
+   * recorded, then the receipts written with the effects (the review state's `recentOps`, and
+   * `localReceipt`'s for a local provider's operations). With none, `unknown-owner`: not known,
+   * never "did not run".
    */
   const operationStatus = (
     ledger: Ledger | undefined,
+    key: string,
     id: string,
     epochParam: string | null,
-  ): OperationOutcome | { status: "unknown-owner" } => {
+    localReceipt?: () => LocalReceiptOutcome | undefined,
+  ): OperationStatus => {
     const epoch = epochParam !== null ? Number(epochParam) : null;
-    if (!ledger || epoch === null || Number.isNaN(epoch) || ledger.epoch !== epoch) {
-      return { status: "unknown-owner" };
+    if (epoch === null || Number.isNaN(epoch)) return { status: "unknown-owner" };
+    if (ledger?.epoch === epoch) {
+      const outcome = ledger.ops.lookup(id);
+      if (outcome.status === "pending" && localSessions.needsRecovery(ledger)) {
+        return { status: "recovery-required" };
+      }
+      return outcome;
     }
-    return ledger.ops.lookup(id);
+    const released = releasedLedgers.get(key);
+    if (released?.epoch === epoch) {
+      const outcome = released.ops.peek(id);
+      if (outcome !== undefined && outcome.status !== "pending") return outcome;
+      // Still unresolved: nothing has acquired the change since to recover it.
+      if (outcome?.status === "pending" && localSessions.needsRecovery(released) && !ledger) {
+        return { status: "recovery-required" };
+      }
+    }
+    const receipt = (ledger ?? released)?.state.recentOps?.find((op) => op.id === id);
+    if (receipt !== undefined) return { status: "committed", committed: receipt.committed };
+    const local = localReceipt?.();
+    if (local === "committed") return { status: "committed", committed: ledger?.revision ?? 0 };
+    if (local === "refused") return { status: "refused" };
+    return { status: "unknown-owner" };
   };
   /**
    * Registers a write's operation id (`?op=<id>&epoch=<n>`) on `ledger`, the change's ledger this
@@ -6728,15 +6770,27 @@ export const startServer = async ({
     const routeKey = `${req.method} ${tail}`;
     const opIdMatch = req.method === "GET" ? OP_ID_TAIL.exec(tail) : null;
     if (opIdMatch?.[1]) {
+      const opId = decodeURIComponent(opIdMatch[1]);
       const status = operationStatus(
         owners.getChange(id),
-        decodeURIComponent(opIdMatch[1]),
+        changeKey(id),
+        opId,
         url.searchParams.get("epoch"),
+        () => localStateReceipt(id.provider, id.name, id.number, opId),
       );
       return sendJson(res, 200, status);
     }
     if (routeKey === "GET session") {
       return sendJson(res, 200, await localSessionPayload(id, currentWhitespaceMode()));
+    }
+    // "Recover now": an ownership a write left unresolved is released and the change acquired
+    // again, which recovers it. Outside the change's lane and its ledger's admission: the write
+    // that left it unresolved has answered, so nothing admitted is left for the release to wait on.
+    if (routeKey === "POST recover") {
+      const held = owners.getChange(id);
+      if (held && localSessions.needsRecovery(held)) await owners.release(held.key);
+      const { ledger } = await localSessions.open(id);
+      return sendJson(res, 200, { stamp: { epoch: ledger.epoch, revision: ledger.revision } });
     }
     if (routeKey === "GET review") {
       const session = await localSessions.open(id);
@@ -12575,11 +12629,16 @@ export const startServer = async ({
 
     const opIdMatch = scoped && req.method === "GET" ? OP_ID_TAIL.exec(scoped.tail) : null;
     if (scoped && opIdMatch?.[1]) {
-      const ledger = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
+      const slug = `${scoped.ref.owner}/${scoped.ref.repo}`;
       return sendJson(
         res,
         200,
-        operationStatus(ledger, decodeURIComponent(opIdMatch[1]), url.searchParams.get("epoch")),
+        operationStatus(
+          owners.get(slug, scoped.ref.number),
+          ledgerKey(slug, scoped.ref.number),
+          decodeURIComponent(opIdMatch[1]),
+          url.searchParams.get("epoch"),
+        ),
       );
     }
 

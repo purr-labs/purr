@@ -43,6 +43,11 @@ export interface LocalSessions {
    * change is acquired again, which recovers it and reads the provider's state afresh.
    */
   write<T>(session: LocalSession, run: () => Promise<T>): Promise<T>;
+  /**
+   * Whether a write of `ledger`'s ownership left its change's state unresolved: its writes are
+   * refused, and its unresolved write settles only once the change is acquired again.
+   */
+  needsRecovery(ledger: Ledger): boolean;
 }
 
 /** A change moved and its session could not be rebuilt yet: the request may be retried. */
@@ -219,6 +224,7 @@ export const createLocalSessions = ({
       requireSettled(served.lastGood);
       return freshIn(id, served);
     },
+    needsRecovery: (ledger) => unresolved.has(ledger),
     write: (session, run) =>
       serialized(session, async () => {
         requireSettled(session);

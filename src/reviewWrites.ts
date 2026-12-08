@@ -62,6 +62,7 @@ import {
 import { legacyKeyOfSlug } from "./providers/github/prKeys.ts";
 import { BadRequest } from "./scope.ts";
 import * as store from "./state.ts";
+import { runningOperation } from "./operations.ts";
 import { viewContextOf } from "./viewContext.ts";
 import { modeFlipChanges, verdictChanges, type Verdicts } from "./viewedPolicy.ts";
 import type { ViewedChange } from "./viewedSync.ts";
@@ -546,11 +547,14 @@ export const applyReviewWrite = (
   session: Session,
   write: ReviewWrite,
   first?: () => Promise<unknown>,
-): Promise<ReviewWriteResult> =>
-  serialized(session, async () => {
+): Promise<ReviewWriteResult> => {
+  // The gesture's operation, taken now: its publish records the receipt, and nothing else does.
+  const op = runningOperation();
+  return serialized(session, async () => {
     await first?.();
-    return applyReviewWriteNow(session, write);
+    return applyReviewWriteNow(session, write, op);
   });
+};
 
 /**
  * A write decided once it holds its turn: `decide` sees the records every
@@ -1079,6 +1083,7 @@ const asVerdicts = (m: ReadonlyMap<string, boolean>): Verdicts =>
 const applyReviewWriteNow = async (
   requested: Session,
   write: ReviewWrite,
+  op?: string,
 ): Promise<ReviewWriteResult> => {
   for (let attempt = 0; ; attempt += 1) {
     // #252: a write validates and projects against the PR's current session,
@@ -1096,6 +1101,7 @@ const applyReviewWriteNow = async (
       expectRevision: attemptRevision,
       expectCurrent: session,
       ...(write.stillCurrent !== undefined ? { stillCurrent: write.stillCurrent } : {}),
+      ...(op === undefined ? {} : { op }),
       ...(prepared.transaction && Object.keys(prepared.fields).length > 0
         ? { undo: { kind: "push" as const, entry: prepared.transaction } }
         : {}),
@@ -1316,16 +1322,19 @@ export const undoReviewWrite = (
   transactionId: string | undefined,
   mode: WhitespaceMode,
   first?: () => Promise<unknown>,
-): Promise<UndoOutcome> =>
-  serialized(session, async () => {
+): Promise<UndoOutcome> => {
+  const op = runningOperation();
+  return serialized(session, async () => {
     await first?.();
-    return undoReviewWriteNow(session, transactionId, mode);
+    return undoReviewWriteNow(session, transactionId, mode, op);
   });
+};
 
 const undoReviewWriteNow = async (
   requested: Session,
   transactionId: string | undefined,
   mode: WhitespaceMode,
+  op: string | undefined,
 ): Promise<UndoOutcome> => {
   if (mode !== currentWhitespaceMode()) {
     throw new BadRequest(
@@ -1344,7 +1353,10 @@ const undoReviewWriteNow = async (
   let before: ReadonlyMap<string, { reviewed: boolean }> = new Map();
 
   if (prepared.kind === "unsafe") {
-    const outcome = await session.ledger.publish({ undo: { kind: "clear" } });
+    const outcome = await session.ledger.publish({
+      undo: { kind: "clear" },
+      ...(op === undefined ? {} : { op }),
+    });
     committed = outcome.revision;
     published = true;
   } else if (prepared.kind === "ok") {
@@ -1362,8 +1374,13 @@ const undoReviewWriteNow = async (
         names: prepared.restored.names ?? [],
       },
       undo: { kind: "pop", id: prepared.id },
+      ...(op === undefined ? {} : { op }),
     });
     committed = outcome.revision;
+    published = true;
+  } else if (op !== undefined) {
+    // Nothing to undo: the operation is done all the same, and its receipt says so.
+    committed = (await session.ledger.publish({ op })).revision;
     published = true;
   }
 
