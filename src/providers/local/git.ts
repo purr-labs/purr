@@ -5,7 +5,19 @@
 // can fetch from is its own provider's origin for its name.
 
 import { git } from "../../git.ts";
-import { ensureLocalChangeDir, localOriginDir } from "./namespace.ts";
+import {
+  canonicalPath,
+  ensureLocalChangeDir,
+  localChangeDir,
+  localOriginDir,
+} from "./namespace.ts";
+
+/** Throws unless `path` leads where it says: a link planted on the way would take git elsewhere. */
+const requireCanonical = (path: string): void => {
+  if (canonicalPath(path) !== path) {
+    throw new Error(`${path} does not lead where expected — refusing to run git there`);
+  }
+};
 
 /**
  * Creates change `number`'s bare repository (`localChangeDir("repos", …)`): `git -C <dir> init
@@ -16,6 +28,8 @@ export const initLocalRepository = async (
   name: string,
   number: number,
 ): Promise<string> => {
+  // Checked before the directory is made, so nothing is created where a link would lead.
+  requireCanonical(localChangeDir("repos", provider, name, number));
   const dir = ensureLocalChangeDir("repos", provider, name, number);
   await git("-C", dir, "init", "-q", "--bare", ".");
   return dir;
@@ -32,8 +46,9 @@ export const fetchLocalRepository = async (
   number: number,
   refspecs: readonly string[],
 ): Promise<string> => {
-  const dir = await initLocalRepository(provider, name, number);
   const origin = localOriginDir(provider, name);
+  requireCanonical(origin);
+  const dir = await initLocalRepository(provider, name, number);
   await git("-C", dir, "fetch", "-q", "--no-tags", "--end-of-options", origin, ...refspecs);
   return dir;
 };

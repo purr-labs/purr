@@ -39,7 +39,7 @@ import {
   localChangeDir,
   localOriginDir,
 } from "../src/providers/local/namespace.ts";
-import { fetchLocalRepository } from "../src/providers/local/git.ts";
+import { fetchLocalRepository, initLocalRepository } from "../src/providers/local/git.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -412,6 +412,36 @@ void test("local init and fetch run in the change's namespace under the local po
     );
   }
   assert.deepEqual(launches, []);
+});
+
+void test("local init and fetch refuse a planted link on the change's repository or its origin", async (t) => {
+  storage(t);
+  const outside = realpathSync(tmpDir(t, "purr-policy-planted-"));
+  repoAt(outside);
+  const launches = recordGitLaunches(t);
+  const refspecs = ["+refs/heads/*:refs/x/*"];
+
+  // The origin, a link to a repository outside the namespace.
+  const origin = localOriginDir("demo", "sandbox");
+  mkdirSync(join(origin, ".."), { recursive: true });
+  symlinkSync(outside, origin);
+  await assert.rejects(
+    () => fetchLocalRepository("demo", "sandbox", 1, refspecs),
+    /does not lead where expected/,
+  );
+  assert.deepEqual(launches, [], "linked origin");
+
+  // The change's repository directory, a link to a directory outside the namespace.
+  const target = realpathSync(tmpDir(t, "purr-policy-planted-repos-"));
+  const repos = localChangeDir("repos", "demo", "sandbox", 2);
+  mkdirSync(join(repos, ".."), { recursive: true });
+  symlinkSync(target, repos);
+  await assert.rejects(
+    () => initLocalRepository("demo", "sandbox", 2),
+    /does not lead where expected/,
+  );
+  assert.deepEqual(launches, [], "linked repository directory");
+  assert.deepEqual(readdirSync(target), [], "nothing is made where the link leads");
 });
 
 void test("a legacy import probes a saved path where it really leads", async (t) => {
