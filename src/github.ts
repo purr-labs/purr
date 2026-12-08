@@ -2119,10 +2119,18 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
   /**
    * Whether a GraphQL error may have come after the mutation ran: GitHub's internal errors and
-   * timeouts ("Something went wrong while executing your query…"). Its other errors are the
-   * resolver's own refusals, often with no `type` (verified live), and nothing was applied.
+   * timeouts ("Something went wrong while executing your query…"), and any error resolving a
+   * field of the mutation's result (its `path` goes past the mutation's own field, as
+   * `addComment.commentEdge.node.id` does): the mutation ran before its result was read, and a
+   * null result says nothing more. Its other errors are the resolver's own refusals, often with
+   * no `type` (verified live), and nothing was applied.
    */
-  const mayHaveRun = (err: { type?: string; message: string }): boolean =>
+  const mayHaveRun = (err: {
+    type?: string;
+    message: string;
+    path?: (string | number)[];
+  }): boolean =>
+    (err.path?.length ?? 0) > 1 ||
     err.type === "INTERNAL" ||
     err.type === "SERVICE_UNAVAILABLE" ||
     err.type === "TIMEOUT" ||

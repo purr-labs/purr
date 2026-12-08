@@ -405,6 +405,44 @@ void test("GraphQL 200 carrying errors is never settled committed and never queu
   assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory), null);
 });
 
+void test("GraphQL 200 whose error reads a field of the mutation's result settles unknown, not refused", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  // The mutation ran; resolving a field of its result failed, and null bubbled to its payload.
+  server.gh.respondWhen(
+    "addComment(",
+    JSON.stringify({
+      data: { addComment: null },
+      errors: [
+        {
+          type: "NOT_FOUND",
+          message: "Could not resolve to a node",
+          path: ["addComment", "commentEdge", "node", "id"],
+        },
+      ],
+    }),
+  );
+  // An error on the mutation's own field: GitHub refused the mutation itself.
+  server.gh.respondWhen(
+    "addComment(",
+    JSON.stringify({
+      data: { addComment: null },
+      errors: [{ type: "UNPROCESSABLE", message: "comment body invalid", path: ["addComment"] }],
+    }),
+  );
+
+  const result = await sendWrite("POST", "review/conversation", "op-gql-result-field", {
+    body: "r",
+  });
+  assert.equal(result.status, 502);
+  assert.equal((await parseJson(result)).code, "outcome-unknown");
+  assert.equal((await lookup("op-gql-result-field")).status, "unknown");
+  assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory), null);
+
+  const refused = await sendWrite("POST", "review/conversation", "op-gql-own-field", { body: "s" });
+  assert.notEqual(refused.status, 200);
+  assert.equal((await lookup("op-gql-own-field")).status, "refused");
+});
+
 void test("GraphQL 200 without the mutation's payload is not acceptance: it settles unknown and is never queued", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   server.gh.respondWhen("addComment(", JSON.stringify({ data: { addComment: null } }));
