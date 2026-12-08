@@ -743,6 +743,8 @@ void test("writes the provider's state committed before failing are committed un
   );
   assert.equal((await ops("op-comment")).status, "committed");
   assert.equal((await answer(await send(first.base, comment, "POST", body))).duplicate, true);
+  // Committed with its thread: the review it started and the comment were one write.
+  assert.equal((await review(first.base)).threads?.length, 1);
 
   // A reset: its head back at the first tip, its metadata write failing after.
   const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
@@ -793,3 +795,29 @@ for (const next of ["a read", "a head-checked write"] as const) {
     assert.equal(marked.summary?.reviewed, 1);
   });
 }
+
+void test("a file comment that starts the review, committed before failing, is recovered with exactly one thread", async (t) => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const hooks: LocalStateHooks = {
+    afterRefs: () =>
+      failing ? Promise.reject(new Error("the metadata write failed")) : Promise.resolve(),
+  };
+  const first = await serve(t, durableRegistration(hooks));
+  const epoch = await epochOf(first.base);
+  failing = true;
+  const comment = `${PATH}/review/comments?op=op-comment&epoch=${epoch}`;
+  await answer(await send(first.base, comment, "POST", { ...FILE_COMMENT, mode: "review" }), 500);
+  const ops = await answer(
+    await fetch(`${first.base}${PATH}/review/ops/op-comment?epoch=${epoch}`),
+  );
+  assert.equal(ops.status, "committed");
+  await first.owners.closeAll();
+
+  const second = await serve(t, durableRegistration({}));
+  const recovered = await review(second.base);
+  assert.equal(recovered.threads?.length, 1);
+  assert.equal(recovered.threads?.[0]?.comments[0]?.body, "a note");
+  assert.ok(recovered.pending);
+});

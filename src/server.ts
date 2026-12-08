@@ -6192,7 +6192,6 @@ export const startServer = async ({
       const mode = comment.mode ?? "review";
       const ops = session.source.operations;
       // The change's lane serializes its writes: its pending review needs no lock of its own.
-      const pendingOf: PendingReviewOf = (create) => pendingOrCreate(ops, create);
       await serialized(session, async () => {
         // The head the comment lands on is the change's as it stands once the comment's turn
         // comes, an operation queued ahead of it included.
@@ -6211,10 +6210,20 @@ export const startServer = async ({
             }
             throw error;
           }
-        } else if (anchorCommit !== null && input.subjectType === "LINE") {
-          await addToPendingReviewAt(ops, anchorCommit, input, pendingOf);
         } else {
-          await addToPendingReview(ops, input, pendingOf);
+          const at = anchorCommit !== null && input.subjectType === "LINE" ? anchorCommit : null;
+          // Joining an existing review at an earlier commit takes single lines only (the shared
+          // `commentModes` rule); starting one there takes ranges too.
+          if (at !== null && (await ops.pendingReview()) !== null) {
+            const refusal = commentModes({
+              atCommit: true,
+              range: input.subjectType === "LINE" && input.startLine !== undefined,
+              pendingReview: true,
+            }).review;
+            if (refusal !== null) throw new BadRequest(refusal);
+          }
+          // Starting the review when there is none and adding the comment: one provider write.
+          await session.source.reviewWrites.addComment(input, at);
         }
       });
       return acknowledgeLocalWrite(session);
@@ -6246,16 +6255,9 @@ export const startServer = async ({
     },
     "POST review/body": async (session, body) => {
       const text = asReviewBodyBody(body).body ?? "";
-      const ops = session.source.operations;
       await serialized(session, async () => {
-        // Creating WITH the body keeps it editable; an empty body creates nothing.
-        const pending = await pendingOrCreate(
-          ops,
-          text ? () => ops.startReview({ body: text }) : null,
-        );
-        if (pending.created || pending.id === null || pending.body === text) return;
         try {
-          await ops.setReviewBody(pending.id, text);
+          await session.source.reviewWrites.setPendingBody(text);
         } catch (error) {
           // Persistence here is best-effort: the submit route passes the body along anyway.
           if (!(error instanceof ReviewBodyRefusedError)) throw error;
@@ -6274,12 +6276,14 @@ export const startServer = async ({
           session.pr.author?.isBot,
         );
         if (blocked !== null) throw new BadRequest(blocked);
-        // Submitting with no pending review (a plain Approve) still goes through one.
-        const reviewId = await startedPendingReview(ops, (create) => pendingOrCreate(ops, create));
-        const submitted = await ops.submitReview(reviewId, event, text).catch((error: unknown) => {
-          if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
-          throw error;
-        });
+        // Submitting with no pending review (a plain Approve) still goes through one: one
+        // provider write either way.
+        const submitted = await session.source.reviewWrites
+          .submitPending(event, text)
+          .catch((error: unknown) => {
+            if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
+            throw error;
+          });
         const at = localCommit(session);
         // The review just submitted is the viewer's last one now: the anchor of the session
         // served now (one an operation queued ahead rebuilt included) moves with it.
@@ -6303,11 +6307,7 @@ export const startServer = async ({
       return { answer, committed };
     },
     "DELETE review": async (session) => {
-      const ops = session.source.operations;
-      await serialized(session, async () => {
-        const pending = await ops.pendingReview();
-        if (pending) await ops.discardReview(pending.id);
-      });
+      await serialized(session, () => session.source.reviewWrites.discardPending());
       return acknowledgeLocalWrite(session);
     },
     "POST marks/batch": async (session, body) =>

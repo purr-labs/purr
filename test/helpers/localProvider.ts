@@ -50,6 +50,7 @@ import {
   type ChangeOperations,
   type CommitCheck,
   type ChangeReview,
+  type LocalReviewWrites,
   type LocalSource,
   type MergeGateRead,
   type MergeSubmission,
@@ -206,6 +207,7 @@ interface StoredReview {
 /** One change as the double opens it: its operations, and what its source adds to them. */
 interface OpenedChange {
   operations: ChangeOperations;
+  reviewWrites: LocalReviewWrites;
   declared: Record<string, (input: unknown) => Promise<void>>;
   sessionFields?: () => Promise<unknown>;
   recover?: () => Promise<void>;
@@ -1164,9 +1166,58 @@ export const createLocalProvider = ({
         return false;
       },
     };
-    if (!kept) return { operations, declared: {} };
+    /**
+     * Each pending-review request as one operation: its steps run on the review in memory, then
+     * it is stored once (one transaction of the change's state, when kept).
+     */
+    const reviewWrites: LocalReviewWrites = {
+      addComment: (input, at) =>
+        persisted(
+          (async () => {
+            const existing = await operations.pendingReview();
+            if (at !== null && input.subjectType === "LINE") {
+              if (existing) await operations.addToReviewAt(existing.id, at, input);
+              else await operations.startReviewAt(at, input);
+            } else if (existing) {
+              await operations.addToReview(existing.id, input);
+            } else if (input.subjectType === "LINE") {
+              await operations.startReview({ comments: [input] });
+            } else {
+              await operations.addToReview(await operations.startReview({}), input);
+            }
+          })(),
+        ),
+      setPendingBody: (body) =>
+        persisted(
+          (async () => {
+            const existing = await operations.pendingReview();
+            if (existing === null) {
+              if (body) await operations.startReview({ body });
+            } else if (existing.body !== body) {
+              await operations.setReviewBody(existing.id, body);
+            }
+          })(),
+        ),
+      submitPending: (event, body) =>
+        persisted(
+          (async () => {
+            const existing = await operations.pendingReview();
+            const reviewId = existing?.id ?? (await operations.startReview({}));
+            return operations.submitReview(reviewId, event, body);
+          })(),
+        ),
+      discardPending: () =>
+        persisted(
+          (async () => {
+            const existing = await operations.pendingReview();
+            if (existing) await operations.discardReview(existing.id);
+          })(),
+        ),
+    };
+    if (!kept) return { operations, reviewWrites, declared: {} };
     const durableState = kept;
     return {
+      reviewWrites,
       // Each write that changes the review is stored before it answers.
       operations: {
         ...operations,
@@ -1260,6 +1311,7 @@ export const createLocalProvider = ({
     return {
       provider: "local",
       operations: bound.operations,
+      reviewWrites: bound.reviewWrites,
       declared: bound.declared,
       ...(bound.sessionFields ? { sessionFields: bound.sessionFields } : {}),
       ...(bound.recover ? { recover: bound.recover } : {}),

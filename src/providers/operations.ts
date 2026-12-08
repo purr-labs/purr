@@ -609,6 +609,34 @@ export interface ChangeOperations {
 }
 
 /**
+ * A local change's pending-review writes as a request makes them: each ONE operation of its
+ * provider, kept in one transaction of the provider's state, so what the state reports committed
+ * is the whole request. (GitHub's adapter composes the same requests from `ChangeOperations`.)
+ * Refused without `batchedReview`.
+ */
+export interface LocalReviewWrites {
+  /**
+   * Adds `comment` to the viewer's pending review, starting the review with it when there is
+   * none: anchored at head, or (one line) at `at`, an earlier commit of the change. Refused as
+   * `startReview`, `addToReview` and their `…At` forms are.
+   */
+  addComment(comment: NewComment, at: string | null): Promise<void>;
+  /**
+   * Makes `body` the pending review's overall comment, starting the review with it when there
+   * is none; an empty body starts nothing. Refused with `ReviewBodyRefusedError` as
+   * `setReviewBody` is.
+   */
+  setPendingBody(body: string): Promise<void>;
+  /**
+   * Submits the viewer's pending review (an empty one started for it when there is none) with
+   * `event`'s verdict and overall comment `body`. Refused as `submitReview` is.
+   */
+  submitPending(event: SubmitEvent, body?: string): Promise<{ state: string; url?: string }>;
+  /** Discards the viewer's pending review, when there is one. */
+  discardPending(): Promise<void>;
+}
+
+/**
  * The source of a change whose provider serves it with no identity: its operations, bound to the
  * change when it was opened, and its own fetch. Nothing reachable from it holds an account, a
  * lease, a token or a transport.
@@ -616,6 +644,8 @@ export interface ChangeOperations {
 export interface LocalSource {
   readonly provider: "local";
   readonly operations: ChangeOperations;
+  /** Its pending-review writes, one provider operation per request. */
+  readonly reviewWrites: LocalReviewWrites;
   /** Brings `change`'s commits into the clone at `dir` from the provider's own origin. */
   fetch(dir: string, change: Change): Promise<PullRequestRange>;
   /** Brings commit `oid` into the clone at `dir` from the provider's own origin: whether it is there now. */
