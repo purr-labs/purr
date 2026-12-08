@@ -541,6 +541,8 @@ void test("each global route answering only local changes reads no account", asy
     [`/api/activity?prs=${ENCODED}&active=${ENCODED}`, undefined],
     [`/api/prs/identity?prs=${ENCODED}`, undefined],
     ["/api/prs/resolve", json("POST", { text: LOCATOR })],
+    // Its UI state's bucket is the instance's, never an account's.
+    [`/api/ui-state/pr/${ENCODED}`, json("PUT", { lastSeen: 1_700_000_000_000 })],
   ];
   for (const [path, init] of requests) {
     await w.mark();
@@ -550,6 +552,21 @@ void test("each global route answering only local changes reads no account", asy
     assert.equal(res.headers.get("x-purr-account"), null, path);
     await w.assertUntouched();
   }
+});
+
+void test("resolving a local change's location hash reads no account and answers its ref", async (t) => {
+  const w = await world(t);
+  await assertSession(w);
+  await w.mark();
+  const res = await fetch(
+    `${w.base}/api/prs/resolve`,
+    json("POST", { text: `#pr=${ENCODED}&file=a.ts` }),
+  );
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  assert.deepEqual(parsed(text).ref, LOCAL_REF);
+  assert.equal(res.headers.get("x-purr-account"), null);
+  await w.assertUntouched();
 });
 
 void test("a cross-origin request naming a local change is refused before its provider is asked", async (t) => {
@@ -681,4 +698,31 @@ void test("a failure answering only local changes reads no account", async (t) =
     assert.equal(res.headers.get("x-purr-account"), null, path);
     await w.assertUntouched();
   }
+});
+
+void test("a stray local change on a route that reads none keeps the account revision", async (t) => {
+  const w = await world(t);
+  await assertSession(w);
+  for (const path of [`/api/auth?pr=${ENCODED}`, `/api/ui-state?pr=${ENCODED}`]) {
+    const res = await fetch(`${w.base}${path}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, `${path}: ${text}`);
+    assert.notEqual(res.headers.get("x-purr-account"), null, path);
+  }
+});
+
+void test("a presence body its parser refuses is an account-stamped 400, however large its acting", async (t) => {
+  const w = await world(t);
+  const acting: Record<string, string> = {};
+  for (let index = 1; index <= 300_000; index++) acting[`testlocal:local:sandbox#${index}`] = "1";
+  const started = performance.now();
+  const res = await fetch(
+    `${w.base}/api/presence`,
+    json("PUT", { window: "w1", seq: 1, prs: [LOCATOR], acting }),
+  );
+  const text = await res.text();
+  assert.equal(res.status, 400, text);
+  assert.ok(performance.now() - started < 5_000, "the refusal took too long");
+  // Nothing validated names a change: the refusal is answered as any other, with the account.
+  assert.notEqual(res.headers.get("x-purr-account"), null);
 });

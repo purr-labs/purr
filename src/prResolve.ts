@@ -47,6 +47,16 @@ const hashPrParam = (text: string): string | undefined => {
 };
 
 /**
+ * What `input` names a change by, as `resolvePrText` reads it: a location hash's decoded `pr`
+ * param, or the trimmed text itself. The server classifies a resolve's change from this too, so
+ * a local change named either way is answered without the account.
+ */
+export const prTextSubject = (input: string): string => {
+  const text = input.trim();
+  return hashPrParam(text) ?? text;
+};
+
+/**
  * The PR `input` names, or why none. Reasons never repeat a link (it can carry credentials).
  */
 export const resolvePrText = async (
@@ -64,22 +74,19 @@ export const resolvePrText = async (
   };
 
   // A locator is the dispatcher's, before anything reads it as GitHub's: a local change's
-  // locator never reaches a GitHub argument lookup.
-  const located = async (locator: string): Promise<PrResolveResult> => {
-    const resolution = await deps.resolveLocator(locator);
+  // locator never reaches a GitHub argument lookup. A location hash's `pr` is a locator first,
+  // whichever provider it names; only then the legacy `owner/repo/N`.
+  const fromHash = hashPrParam(text);
+  const subject = fromHash ?? text;
+  if (locatorProvider(subject) !== null) {
+    const resolution = await deps.resolveLocator(subject);
     if ("refused" in resolution) {
       const { code, error } = resolution.refused;
       return refused(code === "unserved-host" ? "not-on-host" : "unresolved", error);
     }
     return { ref: wireRef(resolution.id) };
-  };
-  if (locatorProvider(text) !== null) return located(text);
-
-  // A location hash's `pr` is a locator first, whichever provider it names; only then the legacy
-  // `owner/repo/N`.
-  const fromHash = hashPrParam(text);
+  }
   if (fromHash !== undefined) {
-    if (locatorProvider(fromHash) !== null) return located(fromHash);
     const param = parsePrParam(fromHash);
     const legacy = param && canonicalPrRef(param);
     if (legacy) return found(legacy);

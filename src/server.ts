@@ -242,7 +242,7 @@ import {
 import { createMergedBrowser, extractBrowseTarget, pickAllBrowseIdentity } from "./browseMerged.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
-import { resolvePrText } from "./prResolve.ts";
+import { prTextSubject, resolvePrText } from "./prResolve.ts";
 import {
   actingWithKeys,
   authWithKeys,
@@ -2555,6 +2555,20 @@ export const parseTextRefs = (raw: string | null): AskedPr[] => {
  */
 const UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/([^/]+)$/;
 
+/**
+ * The locator a `PUT /api/ui-state/pr/<locator>` names, decoded; null for any other request, and
+ * a `BadRequest` for a segment that does not decode.
+ */
+const uiStatePrLocator = (method: string | undefined, pathname: string): string | null => {
+  const match = method === "PUT" ? UI_STATE_PR_PATH.exec(pathname) : null;
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    throw new BadRequest("invalid PR locator");
+  }
+};
+
 /** The retired `PUT /api/ui-state/pr/:owner/:repo/:number` an outdated page still sends. */
 const RETIRED_UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/[^/]+\/[^/]+\/[^/]+$/;
 
@@ -4121,38 +4135,48 @@ const answerWithoutAccount = (res: ServerResponse): void => {
   ACCOUNT_FREE.add(res);
 };
 
-/** The routes whose body names changes: read before routing, so those are classified too. */
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: the change-naming body routes
-const BODY_NAMES_CHANGES: ReadonlySet<string> = new Set([
-  "POST /api/pr/open",
-  "POST /api/prs/resolve",
-  "PUT /api/presence",
-]);
+/** A route's own inputs naming changes: what it reads, through its own validation. */
+interface ChangeInputs {
+  /** Whether the inputs are in the body (read before routing, so they are classified too). */
+  body?: true;
+  /** The texts naming changes, from the route's own parsers; throws as the route would. */
+  texts: (url: URL, body: unknown) => string[];
+}
+
+/** `url`'s `param`, when present: one text. */
+const paramOf = (url: URL, param: string): string[] => {
+  const value = url.searchParams.get(param);
+  return value ? [value] : [];
+};
 
 /**
- * The texts naming a change that a request carries beside its path: the `prs`, `refs`, `active`
- * and `pr` params, and a change-naming body's `ref`, `text`, `prs` and `acting` keys.
+ * The global routes that name changes, and the inputs each reads. A PR route names its change
+ * by its path; every other route names none, and is never answered without the account.
  */
-const changeTextsOf = (url: URL, body: unknown): string[] => {
-  const texts = [
-    ...splitPrKeys(url.searchParams.get("prs")),
-    ...splitPrKeys(url.searchParams.get("refs")),
-  ];
-  for (const param of ["active", "pr"]) {
-    const value = url.searchParams.get(param);
-    if (value) texts.push(value);
-  }
-  if (isRecord(body)) {
-    for (const field of ["ref", "text"]) {
-      const value = body[field];
-      if (typeof value === "string" && value.trim() !== "") texts.push(value);
-    }
-    if (Array.isArray(body.prs)) {
-      for (const key of body.prs) if (typeof key === "string") texts.push(key);
-    }
-    if (isRecord(body.acting)) texts.push(...Object.keys(body.acting));
-  }
-  return texts;
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: the change-naming inputs of each route
+const CHANGE_INPUTS: Readonly<Record<string, ChangeInputs>> = {
+  "GET /api/activity": {
+    texts: (url) => [...splitPrKeys(url.searchParams.get("prs")), ...paramOf(url, "active")],
+  },
+  "GET /api/prs/identity": {
+    texts: (url) => [
+      ...splitPrKeys(url.searchParams.get("prs")),
+      ...splitPrKeys(url.searchParams.get("refs")),
+    ],
+  },
+  "GET /api/asset-proxy": { texts: (url) => paramOf(url, "pr") },
+  "POST /api/pr/open": { body: true, texts: (_url, body) => [asOpenBody(body).ref] },
+  "POST /api/prs/resolve": {
+    body: true,
+    texts: (_url, body) => [prTextSubject(asResolveBody(body).text)],
+  },
+  "PUT /api/presence": {
+    body: true,
+    texts: (_url, body) => {
+      const { prs, acting } = asPresenceBody(body);
+      return prs.concat(Object.keys(acting ?? {}));
+    },
+  },
 };
 
 /** An error answered about local changes only: its status and body, with nothing of an account. */
@@ -10993,23 +11017,37 @@ export const startServer = async ({
     // the rest), or for a route whose body can ask for a capability the host's column declares
     // false (so that refusal comes before routing).
     let earlyBody: { body: unknown } | { error: unknown } | null = null;
-    if (BODY_NAMES_CHANGES.has(`${req.method} ${url.pathname}`)) {
+    const inputs = CHANGE_INPUTS[`${req.method} ${url.pathname}`];
+    if (inputs?.body) {
       try {
         earlyBody = { body: await readBody(req) };
       } catch (error) {
         earlyBody = { error };
       }
     }
-    // Every change the request names is classified first, with nothing awaited. A request naming
-    // only local changes is answered without the account: no revision stamp, no account read.
+    // Every change the request names is classified first, with nothing awaited: its path, or the
+    // inputs its route reads, validated by the route's own parsers (an input they refuse is left
+    // to the route, which answers it). A request naming only local changes is answered without
+    // the account: no revision stamp, no account read.
     const pathNamed = parsePrPath(url.pathname, changeDispatch);
-    const namesLocalOnly = [
-      pathNamed === null ? null : "lookup" in pathNamed,
-      ...changeTextsOf(url, earlyBody && "body" in earlyBody ? earlyBody.body : null).map(
-        isRegisteredLocal,
-      ),
-    ].filter((named) => named !== null);
-    if (namesLocalOnly.length > 0 && namesLocalOnly.every(Boolean)) answerWithoutAccount(res);
+    let localOnly: boolean[] = [];
+    if (pathNamed !== null) localOnly = ["lookup" in pathNamed];
+    else if (inputs && !(earlyBody && "error" in earlyBody)) {
+      try {
+        localOnly = inputs.texts(url, earlyBody?.body).map(isRegisteredLocal);
+      } catch {
+        localOnly = [];
+      }
+    } else {
+      // A UI-state bucket write names its change in the path, though no session serves it.
+      try {
+        const named = uiStatePrLocator(req.method, url.pathname);
+        if (named !== null) localOnly = [isRegisteredLocal(named)];
+      } catch {
+        localOnly = [];
+      }
+    }
+    if (localOnly.length > 0 && localOnly.every(Boolean)) answerWithoutAccount(res);
     // Only a registered local provider's lookup is awaited.
     let prPath: PrPathMatch | PrPathRefusal | null;
     if (pathNamed && "lookup" in pathNamed) {
@@ -11410,17 +11448,11 @@ export const startServer = async ({
           code: clientOutdatedRefusal.code,
         });
       }
-      const uiStatePrMatch = req.method === "PUT" ? UI_STATE_PR_PATH.exec(url.pathname) : null;
-      if (uiStatePrMatch?.[1]) {
-        let named: string;
-        try {
-          named = decodeURIComponent(uiStatePrMatch[1]);
-        } catch {
-          throw new BadRequest("invalid PR locator");
-        }
+      const uiStateNamed = uiStatePrLocator(req.method, url.pathname);
+      if (uiStateNamed !== null) {
         // Only a locator purr builds becomes a bucket key: the key is the client's handle on
         // the bucket, and a stray spelling would split one PR's state in two.
-        const key = uiStateStore.prBucketKey(named);
+        const key = uiStateStore.prBucketKey(uiStateNamed);
         if (key === null) throw new BadRequest("invalid PR locator");
         const state = uiStateStore.load(uiStateStore.instanceKey(shell));
         const checked = asUiStatePatch(body);
