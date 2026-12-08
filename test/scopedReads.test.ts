@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { BINDING_INCARNATION_HEADER, SERVED_IDENTITY_HEADER } from "@purr/api-types";
-import { hubot, startWith } from "./helpers/multiAccountServer.ts";
+import { asHubot, hubot, startWith } from "./helpers/multiAccountServer.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
 
@@ -93,4 +93,53 @@ void test("a scoped read naming no change is refused, never read as global", asy
   }
   assert.equal(s.gh.requests().length, before, "GitHub is asked nothing");
   assert.deepEqual(s.hook.retained(), { bound: [], served: [] });
+});
+
+/** GitHub's answer for `login`'s profile, naming who read it in its name. */
+const profileAnswer = (login: string, readAs: string): string =>
+  JSON.stringify({
+    data: {
+      user: {
+        login,
+        name: `read as ${readAs}`,
+        bio: null,
+        company: null,
+        location: null,
+        avatarUrl: "https://x/a.png",
+      },
+    },
+  });
+
+void test("a PR's hovercard is read as its binding's identity, and stamped with it", async (t) => {
+  const s = await startWith(t, "purr-scoped-user-", { others: [hubot] });
+  await s.hook.rebind(s.ref, asHubot);
+  s.gh.respondWhen("user(login:$login)", profileAnswer("octocat", "hubot"), { as: hubot.login });
+  const res = await fetch(`${s.pr}/user/octocat`);
+  assert.equal(res.status, 200, await res.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.equal(((await res.json()) as { name?: string }).name, "read as hubot");
+  assert.equal(res.headers.get(SERVED_IDENTITY_HEADER), hubot.userId);
+  assert.equal(
+    res.headers.get(BINDING_INCARNATION_HEADER),
+    String(s.hook.incarnationOf(s.ref)?.incarnation),
+  );
+  // A malformed login is the global route's 400.
+  assert.equal((await fetch(`${s.pr}/user/%zz`)).status, 400);
+});
+
+void test("a hovercard read whose binding moves before it answers is refused, never shown", async (t) => {
+  const s = await startWith(t, "purr-scoped-user-moved-", { others: [hubot] });
+  await s.hook.rebind(s.ref, asHubot);
+  const read = s.gh.respondWhenGated("user(login:$login)", profileAnswer("octocat", "hubot"), {
+    as: hubot.login,
+  });
+  const reading = fetch(`${s.pr}/user/octocat`);
+  await read.reached();
+  const admitted = s.hook.incarnationOf(s.ref)?.incarnation;
+  await s.hook.rebind(s.ref, { userId: "U_octocat" });
+  assert.notEqual(s.hook.incarnationOf(s.ref)?.incarnation, admitted);
+  read.release();
+  const res = await reading;
+  assert.equal(res.status, 409, await res.clone().text());
+  assert.equal(await codeOf(res), "binding-gone");
 });

@@ -381,6 +381,16 @@ const assertSession = async ({ base, head, capabilities }: World): Promise<void>
   assert.equal(res.headers.get("x-purr-account"), null);
 };
 
+void test("a local change's hovercard is unserved, with no GitHub path, lease or account read", async (t) => {
+  const w = await world(t);
+  await w.mark();
+  const res = await fetch(`${w.base}${PATH}/user/octocat`);
+  assert.equal(res.status, 404, await res.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.equal(((await res.json()) as { code?: string }).code, "unsupported");
+  await w.assertUntouched();
+});
+
 for (const signedOut of [false, true]) {
   const as = signedOut ? "signed out" : "signed in";
 

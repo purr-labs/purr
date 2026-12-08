@@ -2523,6 +2523,33 @@ const isScopedRead = (method: string | undefined, tail: string): boolean =>
 
 /** `/api/user/:login` — the hovercard route shape, not PR-scoped. */
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
+/** `GET /api/pr/<change>/user/:login`: the hovercard read as the PR's identity. */
+const USER_TAIL = /^user\/([^/]+)$/;
+
+/**
+ * The login a profile route names, from its encoded path segment. Malformed percent-encoding
+ * (e.g. `%zz`) throws a URIError, not a validation failure purr defines: mapped to the same 400
+ * an invalid-charset login gets, rather than an uncaught 500.
+ */
+const loginOfSegment = (segment: string): string => {
+  let login: string;
+  try {
+    login = decodeURIComponent(segment);
+  } catch {
+    throw new BadRequest("login must be a valid GitHub username");
+  }
+  if (!isValidLogin(login)) throw new BadRequest("login must be a valid GitHub username");
+  return login;
+};
+
+/** A profile route's answer: the profile, or a 404 naming the login. */
+const profileAnswer = (
+  login: string,
+  profile: UserProfilePayload | null,
+): { status: number; body: UserProfilePayload | { error: string } } =>
+  profile === null
+    ? { status: 404, body: { error: `no such user: ${login}` } }
+    : { status: 200, body: profile };
 
 /** The most distinct keys ONE strip-wide `?prs=` request will serve —
  * `GET /api/activity` and `GET /api/prs/identity` share it, since they share
@@ -7619,6 +7646,27 @@ export const startServer = async ({
     account,
     scope: serverDisposerScope,
   });
+  /**
+   * Each identity context's own profile reads, for a PR's scoped hovercard: read with that
+   * context's account, cached in its scope (the same 10-minute cache per login).
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each identity context's profile provider, built on its first scoped read
+  const contextProfiles = new WeakMap<
+    IdentityContext,
+    ReturnType<typeof createUserProfileProvider>
+  >();
+  const profileReadAs = (ctx: IdentityContext): ReturnType<typeof createUserProfileProvider> => {
+    let read = contextProfiles.get(ctx);
+    if (!read) {
+      read = createUserProfileProvider({
+        fetch: ctx.github.getUserProfile,
+        account: ctx.account,
+        scope: ctx.scope,
+      });
+      contextProfiles.set(ctx, read);
+    }
+    return read;
+  };
 
   // The authenticated login, resolved at most once per process: `courtOf`
   // needs it, `BootPayload.viewer` hands it to the client for free. Cached
@@ -11883,20 +11931,9 @@ export const startServer = async ({
       }
       const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
       if (userMatch?.[1]) {
-        let login: string;
-        try {
-          // Malformed percent-encoding (e.g. `%zz`) throws a URIError, not a
-          // validation failure purr defines — mapped to the same 400 an
-          // invalid-charset login gets, rather than an uncaught 500.
-          login = decodeURIComponent(userMatch[1]);
-        } catch {
-          throw new BadRequest("login must be a valid GitHub username");
-        }
-        if (!isValidLogin(login)) throw new BadRequest("login must be a valid GitHub username");
-        const profile: UserProfilePayload | { error: string } = (await userProfile(login)) ?? {
-          error: `no such user: ${login}`,
-        };
-        return sendJson(res, "error" in profile ? 404 : 200, profile);
+        const login = loginOfSegment(userMatch[1]);
+        const { status, body: profile } = profileAnswer(login, await userProfile(login));
+        return sendJson(res, status, profile);
       }
       const cloneMatch =
         req.method === "GET" || req.method === "POST" ? CLONE_PATH.exec(url.pathname) : null;
@@ -12470,6 +12507,15 @@ export const startServer = async ({
         );
         return entry;
       };
+      // A hovercard read as the PR's identity: never another's, and never once its binding ended.
+      const userTail = scoped && req.method === "GET" ? USER_TAIL.exec(scoped.tail) : null;
+      if (scoped && userTail?.[1]) {
+        const login = loginOfSegment(userTail[1]);
+        const profile = await profileReadAs(servedOrRefused())(login);
+        requireSameBinding();
+        const { status, body: answer } = profileAnswer(login, profile);
+        return sendJson(res, status, answer);
+      }
       const noteIdMatch = scoped && NOTE_ID_TAIL.exec(scoped.tail);
       if (scoped && noteIdMatch?.[1] && (req.method === "PATCH" || req.method === "DELETE")) {
         const entry = await openTracked(scoped.ref);
