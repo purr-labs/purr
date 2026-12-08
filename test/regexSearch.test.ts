@@ -156,6 +156,32 @@ void test("an abandoned regex search stops at once with its signal's reason", as
   assert.ok(Date.now() - started < 5_000, `stopped when abandoned (${Date.now() - started}ms)`);
 });
 
+for (const [kind, q, files] of [
+  ["a plain-text search with matches", "aaa", "the diff"],
+  ["a regex search with no lines to match", "/aaa/", "no files"],
+] as const) {
+  void test(`${kind}, abandoned while its diff loads, stops with the signal's reason`, async (t) => {
+    const { root, base, head } = buildFixture(t, 3);
+    const sources = gitSources(base, head, root);
+    const controller = new AbortController();
+    const reason = new Error("the user typed on");
+    const response = runSearch(
+      {
+        ...sources,
+        changedFiles: async () => {
+          const loaded = files === "the diff" ? await sources.changedFiles() : [];
+          controller.abort(reason); // abandoned while the diff loaded
+          return loaded;
+        },
+      },
+      { q, mode: "diff", ctx: null, path: null },
+      controller.signal,
+      service(t, 60_000),
+    );
+    await assert.rejects(response, (error) => error === reason);
+  });
+}
+
 void test("the service answers the next search after ending a worker past its deadline", async (t) => {
   const regex = service(t, 300);
   const slow = regex.open(SLOW);

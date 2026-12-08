@@ -135,13 +135,20 @@ const collectMatches = async <L extends { text: string }>(
       throw error;
     }
   };
+  // Plain text never looks at the signal, and no lines never reach the matcher, so the
+  // consumer checks it itself: a search abandoned before or between batches stops there.
   try {
+    matching.signal?.throwIfAborted();
     for await (const line of lines) {
       batch.push(line);
       chars += line.text.length;
-      if (batch.length >= BATCH_LINES || chars >= BATCH_CHARS) await flush();
+      if (batch.length >= BATCH_LINES || chars >= BATCH_CHARS) {
+        await flush();
+        matching.signal?.throwIfAborted();
+      }
     }
     if (batch.length > 0) await flush();
+    matching.signal?.throwIfAborted();
   } catch (error) {
     if (error instanceof SearchTimedOutError) return { results, total, timedOut: true };
     throw error;
