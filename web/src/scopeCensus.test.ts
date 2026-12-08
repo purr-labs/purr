@@ -1,7 +1,8 @@
 // The client's scope census, by source: the global entry points (the global repository and
-// profile routes, the global read scope, the legacy asset proxy) appear only on the surfaces
-// that read for no one PR, and image raw URLs are built only by the builders that carry the
-// content's incarnation. What each query definition actually requests, under a PR's scope and
+// profile routes, the global read scope, the legacy asset proxy, the account-free image judge)
+// appear only on the surfaces that read for no one PR, image raw URLs are built only by the
+// builders that carry the content's incarnation, and every surface that renders content
+// Markdown has its images judged by the server. What each query definition actually requests, under a PR's scope and
 // under the global one, is checked against the policy table (queries/policyMatrix.test.tsx).
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -79,6 +80,10 @@ const RULES: Readonly<Record<string, Rule>> = {
       "lib/fuzzy.ts": "the finder's own scope type, not a read scope",
     },
   },
+  "the account-free image judge": {
+    pattern: /\/api\/asset-urls\b/,
+    allowed: { "queries/assetUrls.ts": "globalAssetUrlsQuery, the judge for no change" },
+  },
   "a raw image route": {
     pattern: /\/raw[?"'`]/,
     allowed: { "queries/raw.ts": "rawUrl and repoRawUrl, which carry the content's incarnation" },
@@ -95,5 +100,36 @@ it("global entry points appear only on global surfaces and in the builders' glob
     );
     // A stale allowance would let a later use in that file pass unseen.
     expect(Object.keys(rule.allowed).toSorted(), `${name}: allowed but unused`).toEqual(users);
+  }
+});
+
+/** Where content Markdown is rendered into HTML, and why each may. */
+const MARKDOWN_RENDERERS: Readonly<Record<string, string>> = {
+  "markdown.ts": "the renderer itself",
+  "lib/markdownDiff.ts": "builds the rendered diff from the renderer, for its callers",
+  "navReady.ts": "the rendered diff's rows for navigation, never shown",
+  "components/ChecksIndicator.tsx": "a check run's summary, on a PR and in browse",
+  "components/MarkdownEditor.tsx": "a comment's preview",
+  "components/SuggestionDiff.tsx": "a suggestion's prose",
+  "components/DiffPane.tsx": "a comment's body",
+  "components/MarkdownDiffView.tsx": "a Markdown file's rendered diff",
+};
+
+/** The files that show what they render, so must have its images judged. */
+const SHOWN = /^components\//;
+
+it("every surface that renders content Markdown has its images judged by the server", () => {
+  const files = productionFiles();
+  const users = files.filter((file) =>
+    /\b(?:markdown|buildMarkdownDiff|createMarkdownFileRenderer|markdownFile)\(/.test(code(file)),
+  );
+  expect(users, "a content Markdown renderer outside its allowlist").toEqual(
+    users.filter((file) => file in MARKDOWN_RENDERERS),
+  );
+  expect(Object.keys(MARKDOWN_RENDERERS).toSorted(), "allowed but unused").toEqual(users);
+  for (const file of users.filter((user) => SHOWN.test(user))) {
+    expect(code(file), `${file} renders Markdown without judging its images`).toMatch(
+      /\buseMintedRender\(/,
+    );
   }
 });

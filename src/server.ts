@@ -529,6 +529,7 @@ import {
   type AssetUrlDisposition,
   type AssetUrlsBody,
   type AssetUrlsPayload,
+  type GlobalAssetUrlsBody,
   SERVED_IDENTITY_HEADER,
   SINGLE_WHILE_PENDING_REFUSAL,
   SNAPSHOT_BOUND_ROUTES,
@@ -3215,6 +3216,37 @@ const classifyAssetUrl = (
   const minted = mint?.(target) ?? null;
   if (minted !== null) return { kind: "minted", url: minted };
   return { kind: "direct" };
+};
+
+/** `POST /api/asset-urls`: content images judged for no change, with no account. */
+const GLOBAL_ASSET_URLS_PATH = /^\/api\/asset-urls$/;
+
+/**
+ * An image URL on a surface that reads for no change: `direct` only when any change would load
+ * it as written. An asset a change reads through its account (an attachment, GitHub's user
+ * content, judged for its own host as a change on that host would) is `blocked`: with no change
+ * there is no identity to read it as, and none is chosen.
+ */
+const accountFreeAssetUrl = (text: string, hostHeader: string | undefined): AssetUrlDisposition => {
+  const judged = classifyAssetUrl(text, hostHeader);
+  if (judged.kind !== "direct") return judged;
+  const target = new URL(text);
+  return assetProxyEntry(target, target.hostname) === null ? judged : { kind: "blocked" };
+};
+
+/** `POST /api/asset-urls`' body: at most `MAX_ASSET_URLS` URLs. */
+const asGlobalAssetUrlsBody = (body: unknown): GlobalAssetUrlsBody => {
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body.urls) ||
+    !body.urls.every((url): url is string => typeof url === "string")
+  ) {
+    throw new BadRequest("expected { urls: string[] }", "invalid-body");
+  }
+  if (body.urls.length > MAX_ASSET_URLS) {
+    throw new BadRequest(`at most ${MAX_ASSET_URLS} urls`, "invalid-body");
+  }
+  return { urls: body.urls };
 };
 
 /** `POST …/asset-urls`' body: the binding incarnation and at most `MAX_ASSET_URLS` URLs. */
@@ -12516,6 +12548,22 @@ export const startServer = async ({
     if (isGatedWrite(req.method, url.pathname, pathNamed !== null) && !speaksCurrentProtocol(req)) {
       const { status, code, error } = clientOutdatedRefusal;
       return sendJson(res, status, { error, code });
+    }
+    // Images on a surface that reads for no change are judged here, with no account read and
+    // nothing minted (`accountFreeAssetUrl`).
+    if (req.method === "POST" && GLOBAL_ASSET_URLS_PATH.test(url.pathname)) {
+      answerWithoutAccount(res);
+      let asked: GlobalAssetUrlsBody;
+      try {
+        asked = asGlobalAssetUrlsBody(await readBody(req));
+      } catch (error) {
+        return sendJson(res, 400, {
+          error: error instanceof Error ? error.message : "invalid body",
+          code: "invalid-body",
+        });
+      }
+      const urls = asked.urls.map((text) => accountFreeAssetUrl(text, req.headers.host));
+      return sendJson<AssetUrlsPayload>(res, 200, { urls });
     }
     // The PR's provider is decided first: a local change is served by its own provider, before
     // anything below chooses an identity, takes a lease or registers an operation.

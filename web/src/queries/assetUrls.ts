@@ -2,15 +2,18 @@
 // incarnation the content was read under. Markdown renders twice: a first pass leaves every
 // image the server must judge without a source and collects its URL, and once the server's
 // answer is in, a second pass gives each its disposition. Repo-relative images read the
-// change's own file at its head, under the same incarnation.
+// change's own file at its head, under the same incarnation. On a surface that reads for no
+// change (a commit tab opened with no PR, browse), the server judges them with no account and
+// mints none.
 
 import { useCallback, useMemo, type DependencyList } from "react";
-import { useQuery, useQueryClient, type DefaultError } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import {
   MAX_ASSET_URLS,
   prApiPath,
   type AssetUrlDisposition,
   type AssetUrlsPayload,
+  type GlobalAssetUrlsBody,
   type PrLocated,
 } from "@purr/api-types";
 import { api, ApiError } from "../api.ts";
@@ -18,7 +21,7 @@ import type { ReadScope } from "../lib/prRef.ts";
 import { useReadScope } from "../lib/readScope.tsx";
 import { refreshActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { assetUrlsKey } from "./keys.ts";
+import { assetUrlsKey, globalAssetUrlsKey } from "./keys.ts";
 import { repoRawUrl } from "./raw.ts";
 import { useSessionImageBase } from "./session.ts";
 
@@ -46,8 +49,8 @@ export const assetUrlsQuery = (
   pr: PrLocated,
   incarnation: string,
   urls: readonly string[],
-): QueryDef<AssetUrlDisposition[], DefaultError, ReturnType<typeof assetUrlsKey>> =>
-  defineQuery({
+): QueryDef<AssetUrlDisposition[]> =>
+  defineQuery<AssetUrlDisposition[]>({
     class: "resolution",
     account: "local",
     queryKey: assetUrlsKey(pr, incarnation, urls),
@@ -75,7 +78,35 @@ export const assetUrlsQuery = (
     },
   });
 
-const NO_DISPOSITIONS = {
+/**
+ * The dispositions of `urls` on a surface that reads for no change, in order: judged with no
+ * account, never minted, so an image purr reads only through a change stays unloaded.
+ */
+export const globalAssetUrlsQuery = (urls: readonly string[]): QueryDef<AssetUrlDisposition[]> =>
+  defineQuery<AssetUrlDisposition[]>({
+    class: "resolution",
+    account: "local",
+    queryKey: globalAssetUrlsKey(urls),
+    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: async ({ signal }) => {
+      const dispositions: AssetUrlDisposition[] = [];
+      for (let at = 0; at < urls.length; at += MAX_ASSET_URLS) {
+        const body: GlobalAssetUrlsBody = { urls: urls.slice(at, at + MAX_ASSET_URLS) };
+        const answer = await api<AssetUrlsPayload>("/api/asset-urls", {
+          method: "POST",
+          body: JSON.stringify(body),
+          signal,
+        });
+        dispositions.push(...answer.urls);
+      }
+      return dispositions;
+    },
+  });
+
+/** The dispositions query a render observes: one observer, whichever of them it is. */
+type DispositionsQuery = UseQueryOptions<AssetUrlDisposition[]>;
+
+const NO_DISPOSITIONS: DispositionsQuery = {
   queryKey: assetUrlsKey("none", "", []),
   enabled: false,
   queryFn: (): Promise<AssetUrlDisposition[]> => Promise.reject(new Error("nothing to mint")),
@@ -127,7 +158,9 @@ export interface MintedRender<T> {
  * Renders content whose images the server judges: `render` runs with an image resolver, first
  * leaving every judged image without a source while its URL is collected, then, once the
  * PR's dispositions for them are in, mapping each (`minted` to its token URL, `direct` as
- * written, `blocked` to none). Content with no judged image renders once and asks nothing.
+ * written, `blocked` to none). Under the global scope the URLs are judged for no change
+ * (`globalAssetUrlsQuery`), and none is minted. Content with no judged image renders once and
+ * asks nothing.
  * `incarnation` is the content's (`ContentIncarnation`, or the PR's current one for text
  * not read from the server); undefined while unknown, when judged images wait.
  */
@@ -152,13 +185,20 @@ export const useMintedRender = <T>(
   }, [relative, ...deps]);
   const pr = scope.kind === "pr" ? scope.pr : null;
   const minting = pr !== null && incarnation !== undefined && first.urls.length > 0;
+  // With no change to read as, nothing is minted: the server judges the URLs for none.
+  const judging = minting || (pr === null && first.urls.length > 0);
   const query = useMemo(
-    () => (minting ? assetUrlsQuery(pr, incarnation ?? "", first.urls) : NO_DISPOSITIONS),
-    [minting, pr, incarnation, first.urls],
+    (): DispositionsQuery =>
+      minting
+        ? assetUrlsQuery(pr, incarnation ?? "", first.urls)
+        : judging
+          ? globalAssetUrlsQuery(first.urls)
+          : NO_DISPOSITIONS,
+    [minting, judging, pr, incarnation, first.urls],
   );
   const { data: dispositions } = useQuery(query);
   const rendered = useMemo(() => {
-    if (dispositions === undefined || !minting) return first.rendered;
+    if (dispositions === undefined || !judging) return first.rendered;
     const byUrl = new Map(first.urls.map((url, at) => [url, dispositions[at]] as const));
     return render(
       resolverOf(relative, (url) => {
@@ -169,7 +209,7 @@ export const useMintedRender = <T>(
       }),
     );
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the first pass carries `deps`
-  }, [first, dispositions, minting]);
+  }, [first, dispositions, judging]);
   const retryImage = useCallback(
     (src: string): boolean => {
       if (!minting || !dispositions?.some((d) => d.kind === "minted" && d.url === src)) {

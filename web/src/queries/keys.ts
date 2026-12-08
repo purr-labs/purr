@@ -1585,6 +1585,10 @@ export const userProfileKey = (scope: ReadScope, login: string, revision?: Known
     : accountKey(["global", "user-profile", login.toLowerCase()] as const, revision);
 export const userProfilePrefix = ["global", "user-profile"] as const;
 
+/** The dispositions of images on a surface that reads for no change (`globalAssetUrlsQuery`). */
+export const globalAssetUrlsKey = (urls: readonly string[]) =>
+  ["global", "asset-urls", urls] as const;
+
 export const assetUrlsKey = (
   ref: PrLocated | string,
   incarnation: string,

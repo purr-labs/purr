@@ -6,7 +6,7 @@ import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { GLOBAL_READ_SCOPE, prReadScope, type ReadScope } from "../lib/prRef.ts";
 import { actingQuery } from "./acting.ts";
 import { activityQuery } from "./activity.ts";
-import { assetUrlsQuery } from "./assetUrls.ts";
+import { assetUrlsQuery, globalAssetUrlsQuery } from "./assetUrls.ts";
 import { authQuery, ghAccountsQuery } from "./auth.ts";
 import { fileBlameQuery, repoFileBlameQuery } from "./blame.ts";
 import { prBlobQuery, repoBlobQuery } from "./blob.ts";
@@ -364,6 +364,7 @@ const entries: PolicyEntry[] = [
   { name: "userProfileQuery", scoped: (scope) => userProfileQuery(scope, "user") },
   { name: "mentionableQuery", def: mentionableQuery(fixtureRef, "user") },
   { name: "assetUrlsQuery", def: assetUrlsQuery(fixtureRef, "i1", ["https://x.test/a.png"]) },
+  { name: "globalAssetUrlsQuery", def: globalAssetUrlsQuery(["https://x.test/a.png"]) },
   { name: "mergeBoxQuery", def: mergeBoxQuery(fixtureRef) },
   { name: "mergeOperationsQuery", def: mergeOperationsQuery(fixtureRef) },
   { name: "dependencyInsightQuery", def: dependencyInsightQuery(dependencyItem().lookup!) },
@@ -566,7 +567,7 @@ const firstRequest = async (def: AnyQueryDef): Promise<string | null> => {
 
 const LOCATOR = prKey(fixtureRef);
 const PR_ROUTE = `/api/pr/${encodeURIComponent(LOCATOR)}/`;
-const GLOBAL_ROUTES = ["/api/repos/", "/api/user/", "/api/asset-proxy"];
+const GLOBAL_ROUTES = ["/api/repos/", "/api/user/", "/api/asset-proxy", "/api/asset-urls"];
 /** Whether a key names the PR: its locator, or (a highlight snippet's) the PR's route. */
 const keysLocator = (def: AnyQueryDef): boolean =>
   def.queryKey.some(

@@ -72,6 +72,7 @@ const NOT_PR_DERIVED: Record<string, string> = {
   UI_STATE_PR_PATH: "app state: a PR's UI bucket, written with nothing of the PR read",
   RETIRED_PR_API_PATH: "refused: an outdated page's route shape",
   RETIRED_UI_STATE_PR_PATH: "refused: an outdated page's route shape",
+  GLOBAL_ASSET_URLS_PATH: "images on a surface that reads for no change, judged with no account",
   "GET /api/usage": "usage reporting",
   "PUT /api/usage": "usage reporting",
   "POST /api/usage/notice": "usage reporting",
@@ -216,4 +217,34 @@ void test("an account switch while any scoped route reads never delivers what it
       assert.equal((JSON.parse(text) as { code?: unknown }).code, "binding-gone", route);
     }
   }
+});
+
+void test("images on a surface that reads for no change are judged with no account and never minted", async (t) => {
+  const s = await startWith(t, "purr-scope-census-global-images-", {});
+  const origin = new URL(s.pr).origin;
+  const before = s.gh.requests().length;
+  const res = await fetch(`${origin}/api/asset-urls`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      urls: [
+        "https://images.example.test/purr.png",
+        ATTACHMENT,
+        "https://raw.githubusercontent.com/octo/smoke/main/logo.png",
+        `${origin}/api/asset-proxy?url=${encodeURIComponent(ATTACHMENT)}`,
+        "javascript:alert(1)",
+      ],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(res.headers.get("x-purr-account"), null, "no account is stamped");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.deepEqual(((await res.json()) as AssetUrlsPayload).urls, [
+    { kind: "direct" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+  ]);
+  assert.equal(s.gh.requests().length, before, "GitHub is asked nothing");
 });

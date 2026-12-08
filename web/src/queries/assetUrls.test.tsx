@@ -9,7 +9,7 @@ import type { AssetUrlDisposition } from "@purr/api-types";
 import { CommentBody } from "../components/DiffPane.tsx";
 import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
-import { prReadScope } from "../lib/prRef.ts";
+import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import { markdown, markdownFile } from "../markdown.ts";
 import { fixtureRef, makeAuth, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
@@ -195,6 +195,21 @@ describe("a comment's images", () => {
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe(EXTERNAL));
     expect(images()[1]?.hasAttribute("src")).toBe(false);
     expect(net.mints[0]?.incarnation).toBe("");
+  });
+
+  it("on a surface that reads for no change are judged with no account, never minted", async () => {
+    const net = server((url) => (url === EXTERNAL ? { kind: "direct" } : { kind: "blocked" }));
+    renderWithData(
+      <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
+        <CommentBody text={`![b](${EXTERNAL}) ![a](${ATTACHMENT})`} incarnation={null} />
+      </ReadScopeProvider>,
+      { client: freshClient() },
+    );
+    expect(images().map((img) => img.hasAttribute("src"))).toEqual([false, false]);
+    await waitFor(() => expect(images()[0]?.getAttribute("src")).toBe(EXTERNAL));
+    // An attachment is read only through a change: with none, it stays unloaded.
+    expect(images()[1]?.hasAttribute("src")).toBe(false);
+    expect(net.mints).toEqual([{ path: "/api/asset-urls", urls: [EXTERNAL, ATTACHMENT] }]);
   });
 
   it("are not asked for while the content's incarnation is unknown", () => {

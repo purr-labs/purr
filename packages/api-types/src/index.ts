@@ -1384,6 +1384,16 @@ export interface AssetUrlsPayload {
   urls: AssetUrlDisposition[];
 }
 
+/**
+ * `POST /api/asset-urls`: the image URLs in content on a surface that reads for no change (a
+ * commit tab opened with no PR, browse). Judged with no account and never minted: an asset purr
+ * reads only through a change is `blocked`, so only a URL any change would load as written is
+ * `direct`. Answered as `AssetUrlsPayload`; at most `MAX_ASSET_URLS`.
+ */
+export interface GlobalAssetUrlsBody {
+  urls: string[];
+}
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */
