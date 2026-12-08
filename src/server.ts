@@ -10307,6 +10307,21 @@ export const startServer = async ({
     },
   };
 
+  // A declared operation's route (`…/<provider>/<name>`) is told apart from every PR route by its
+  // first segment, so no provider may be named as a PR route's tail begins: refused at startup,
+  // before the server listens. Read from the route tables themselves (and the UI-state write,
+  // served before them).
+  const routeHeads = new Set(
+    [...Object.keys(prRoutes), ...Object.keys(localWrites), "PUT ui-state", "GET review/ops"].map(
+      (key) => key.slice(key.indexOf(" ") + 1).split("/")[0],
+    ),
+  );
+  for (const name of providers.keys()) {
+    if (routeHeads.has(name)) {
+      throw new Error(`a local provider cannot be named ${name}: PR routes begin with it`);
+    }
+  }
+
   /**
    * `PATCH`/`DELETE .../notes/:id` — the one route shape needing a path
    * param, so it is matched separately from the static `prRoutes` table

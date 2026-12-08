@@ -436,3 +436,22 @@ void test("a local change is owned by one process, and released and reacquired b
   assert.equal(again.threads?.length, 1);
   assert.equal((await answer(await fetch(`${survivor.pr}/session`))).snapshotId, github.snapshotId);
 });
+
+for (const name of ["review", "marks"]) {
+  void test(`a local provider named ${name}, as PR routes begin, is refused at startup`, async (t) => {
+    ownStorage(t);
+    const gh = fakeGitHub(t, { login: "octocat" });
+    await assert.rejects(
+      startServer({
+        initial: null,
+        port: 0,
+        open: false,
+        github: gh.github,
+        connectivity: gh.connectivity,
+        owners: createPrOwners(),
+        providers: new Map([[name, durableRegistration({})]]),
+      }),
+      new RegExp(`cannot be named ${name}`),
+    );
+  });
+}
