@@ -758,3 +758,38 @@ void test("writes the provider's state committed before failing are committed un
   assert.deepEqual(session.provider, { [TEST_PROVIDER]: { resets: 1 } });
   assert.equal(session.head, tip);
 });
+
+for (const next of ["a read", "a head-checked write"] as const) {
+  void test(`after a push whose session rebuild failed, ${next} rebuilds it first`, async (t) => {
+    ownStorage(t);
+    origin();
+    const failing = new Set<string>();
+    const { base } = await serve(t, failingAt(durableRegistration({}), failing));
+    await sessionOf(base);
+    failing.add("fetch");
+    await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}), 500);
+    failing.delete("fetch");
+    const pushed = headTip();
+    if (next === "a read") {
+      assert.equal((await sessionOf(base)).head, pushed);
+      return;
+    }
+    const mergeBase = builderGit(
+      "-C",
+      localOriginDir(TEST_PROVIDER, "sandbox"),
+      "rev-parse",
+      "main",
+    );
+    const marked = await answer(
+      await send(base, `${PATH}/marks/batch`, "POST", {
+        mode: "shown",
+        scope: "head",
+        expectedBase: mergeBase,
+        expectedHead: pushed,
+        changes: [],
+        files: [{ path: "a.ts", reviewed: true }],
+      }),
+    );
+    assert.equal(marked.summary?.reviewed, 1);
+  });
+}

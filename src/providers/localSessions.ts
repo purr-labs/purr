@@ -23,9 +23,19 @@ export interface LocalSessions {
    * Rebuilds `id`'s open session from its provider (its head and commits as they are now) and
    * makes it the one its ledger serves: for after an operation that moved the change's refs.
    * The caller holds the change's ownership; once it is being released there is nothing to serve,
-   * and the next owner builds from the provider's state.
+   * and the next owner builds from the provider's state. A failed rebuild leaves the change
+   * stale: its next `open` rebuilds it again before answering.
    */
   refresh(id: LocalChangeId): Promise<void>;
+}
+
+/**
+ * A change's session as built: `stale` once a rebuild after an operation failed, so its next open
+ * rebuilds it before serving it.
+ */
+interface Built {
+  readonly session: Promise<LocalSession>;
+  readonly stale: boolean;
 }
 
 export const createLocalSessions = ({
@@ -43,7 +53,7 @@ export const createLocalSessions = ({
   onPublish?: (id: LocalChangeId, stamp: Stamp) => void;
 }): LocalSessions => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each local change's one session build per ownership, by change key
-  const built = new Map<string, Promise<LocalSession>>();
+  const built = new Map<string, Built>();
 
   // A released change's session goes with its ownership: the next request acquires it again.
   scope.add(
@@ -93,40 +103,58 @@ export const createLocalSessions = ({
     return made;
   };
 
+  /** `current` rebuilt from its provider and served from now: as a GitHub rebuild's swap is. */
+  const rebuild = async (id: LocalChangeId, current: LocalSession): Promise<LocalSession> => {
+    const { ledger, source, dir } = current;
+    const next = await fromProvider(id.provider, async () => {
+      const rebuilt = await buildLocalSession(id, source, { ledger, dir, scope });
+      await rereadLastReview(rebuilt);
+      return rebuilt;
+    });
+    try {
+      await ledger.publish({ install: () => ledger.replace(next), interaction: false });
+    } catch (error) {
+      // Being released: there is nothing left to serve, and the next owner builds afresh.
+      if (error instanceof NotOwnerError) return current;
+      throw error;
+    }
+    return next;
+  };
+
+  /**
+   * Rebuilds the session `from` answers, served once rebuilt. A failed rebuild leaves the change
+   * stale (`from`'s session kept), so its next open tries again before serving anything.
+   */
+  const rebuildFrom = (id: LocalChangeId, from: Promise<LocalSession>): Promise<LocalSession> => {
+    const key = changeKey(id);
+    const session = from.then((current) => rebuild(id, current));
+    const entry: Built = { session, stale: false };
+    built.set(key, entry);
+    session.catch(() => {
+      if (built.get(key) === entry) built.set(key, { session: from, stale: true });
+    });
+    return session;
+  };
+
   return {
     open: (id) => {
       const key = changeKey(id);
-      let session = built.get(key);
-      if (!session) {
-        const building = acquireAndBuild(id);
-        building.catch(() => {
-          if (built.get(key) === building) built.delete(key);
-        });
-        built.set(key, building);
-        session = building;
-      }
-      return session;
-    },
-    peek: (id) => built.get(changeKey(id)),
-    refresh: async (id) => {
-      const key = changeKey(id);
-      const building = built.get(key);
-      if (!building) throw new Error(`${id.locator} has no session to refresh`);
-      const current = await building;
-      const { ledger, source, dir } = current;
-      const next = await fromProvider(id.provider, async () => {
-        const rebuilt = await buildLocalSession(id, source, { ledger, dir, scope });
-        await rereadLastReview(rebuilt);
-        return rebuilt;
+      const entry = built.get(key);
+      if (entry?.stale) return rebuildFrom(id, entry.session);
+      if (entry) return entry.session;
+      const building = acquireAndBuild(id);
+      const made: Built = { session: building, stale: false };
+      building.catch(() => {
+        if (built.get(key) === made) built.delete(key);
       });
-      // Served from here on, as a GitHub rebuild's swap is.
-      try {
-        await ledger.publish({ install: () => ledger.replace(next), interaction: false });
-      } catch (error) {
-        if (error instanceof NotOwnerError) return;
-        throw error;
-      }
-      if (built.get(key) === building) built.set(key, Promise.resolve(next));
+      built.set(key, made);
+      return building;
+    },
+    peek: (id) => built.get(changeKey(id))?.session,
+    refresh: async (id) => {
+      const entry = built.get(changeKey(id));
+      if (!entry) throw new Error(`${id.locator} has no session to refresh`);
+      await rebuildFrom(id, entry.session);
     },
   };
 };
