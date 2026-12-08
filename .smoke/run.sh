@@ -46,6 +46,18 @@ printf 'the widget sits\nthe widget purrs\nthe widget purrs again\n' > "$CLONE/w
 if [ -n "$TALL_LINES" ]; then
   bun -e 'const fs = require("node:fs"); const n = Number(process.argv[1]); fs.writeFileSync(process.argv[2], Array.from({ length: n }, (_, i) => `line ${i + 1} after`).join("\n") + "\n");' "$TALL_LINES" "$CLONE/z-scroll-target"
 fi
+# A fixture's `headFiles` ({ path: text }) are added by the head commit, so the PR
+# changes them too.
+bun -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const files = JSON.parse(process.argv[2]).headFiles ?? {};
+for (const [file, text] of Object.entries(files)) {
+  fs.mkdirSync(path.dirname(path.join(process.argv[1], file)), { recursive: true });
+  fs.writeFileSync(path.join(process.argv[1], file), text);
+}
+' "$CLONE" "$OVERRIDES"
+git -C "$CLONE" add .
 git -C "$CLONE" commit -aqm 'Make the purr louder'
 HEAD_OID="$(git -C "$CLONE" rev-parse HEAD)"
 git -C "$CLONE" push -q origin "$BASE_OID:refs/heads/main"
