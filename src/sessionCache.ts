@@ -36,7 +36,7 @@ import type { GitHubSession } from "./review.ts";
 import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
 import { cacheDir, type PrRef } from "./sessions.ts";
-import { isManagedCloneDir } from "./hostStorage.ts";
+import { isManagedCloneDir, repoGitDir } from "./hostStorage.ts";
 import type { Ledger } from "./ledger.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubSavedPullRequest, githubSessionChange } from "./providers/github/operations.ts";
@@ -792,9 +792,12 @@ export const loadSession = async (
   if (!deps.existsSync(dir)) {
     return { outcome: "unrestorable", reason: "clone" };
   }
+  // Git runs where the stored directory really leads, from the first probe on; ownership
+  // keeps the stored spelling.
+  const gitDir = repoGitDir(dir);
 
   try {
-    const remote = await deps.remoteRepoOf(dir);
+    const remote = await deps.remoteRepoOf(gitDir);
     if (!sameRepo(remote, repo)) {
       return { outcome: "unrestorable", reason: "origin" };
     }
@@ -805,7 +808,7 @@ export const loadSession = async (
 
   // Validate that local git clone actually has the base and head commits
   try {
-    if (!(await deps.hasCommit(base, dir))) {
+    if (!(await deps.hasCommit(base, gitDir))) {
       return { outcome: "unrestorable", reason: "base" };
     }
   } catch (err) {
@@ -814,7 +817,7 @@ export const loadSession = async (
   }
 
   try {
-    if (!(await deps.hasCommit(head, dir))) {
+    if (!(await deps.hasCommit(head, gitDir))) {
       return { outcome: "unrestorable", reason: "head" };
     }
   } catch (err) {
@@ -855,7 +858,7 @@ export const loadSession = async (
     ...(data.pr.commitsEndCursor ? { commitsPaging: "failed" } : {}),
     state,
     ledger,
-    dir,
+    dir: gitDir,
     clone,
     owner,
     account: owner.account,

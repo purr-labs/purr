@@ -7,10 +7,15 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { ensureLocalChangeDir } from "../src/providers/local/namespace.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
+import { recordGitLaunches } from "./helpers/gitSpawnLog.ts";
 import { join } from "node:path";
 
 import type {
@@ -269,6 +274,37 @@ void test("saveSession and loadSession round-trip session data and review payloa
   assert.equal(restored.session.commitChecks.size, 1);
   assert.deepEqual(restored.session.state, savedState);
   assert.deepEqual(restored.reviewPayload, fakeReview);
+});
+
+void test("loadSession runs git where a stored alias really leads, from its first probe on", async (t) => {
+  const state = realpathSync(tmpDir(t, "purr-ns-state-"));
+  const cache = realpathSync(tmpDir(t, "purr-ns-cache-"));
+  withEnv(t, { PURR_STATE_DIR: state, PURR_CACHE_DIR: cache });
+  const repoDir = ensureLocalChangeDir("repos", "demo", "sandbox", 1);
+  builderGit("init", "-q", "--bare", repoDir);
+  const alias = join(realpathSync(tmpDir(t, "purr-alias-")), "alias");
+  symlinkSync(repoDir, alias);
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const session = makeFakeSession("octo/widget", 7, alias, {
+    clone: { managed: false, history: "full" },
+  });
+  const deps: SessionCacheDeps = {
+    ...sessionCache.defaultSessionCacheOps,
+    cacheDir: () => cache,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
+  };
+  sessionCache.saveSession(
+    ref,
+    session,
+    { pending: null, threads: [], conversation: [], timeline: [] },
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
+  const launches = recordGitLaunches(t);
+  await sessionCache.loadSession(ref, testLedger(emptyReviewState()), session.account, deps);
+  assert.ok(launches.length > 0);
+  assert.ok(launches[0]?.args.includes("protocol.allow=never"), launches[0]?.args.join(" "));
 });
 
 void test("loadSession reads a check stored before checks had a kind as GitHub reported it", async (t) => {
