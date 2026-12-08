@@ -4179,25 +4179,6 @@ const CHANGE_INPUTS: Readonly<Record<string, ChangeInputs>> = {
   },
 };
 
-/** An error answered about local changes only: its status and body, with nothing of an account. */
-const accountFreeErrorOf = (error: unknown): { status: number; body: object } => {
-  if (error instanceof ChangeRefusedError) {
-    const { status, code, error: refusedWith } = error.refusal;
-    return { status, body: { error: refusedWith, code } };
-  }
-  if (error instanceof UnsupportedCapabilityError || error instanceof UnservedOperationError) {
-    return { status: 404, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof BadRequest) {
-    return {
-      status: 400,
-      body: { error: error.message, ...(error.code === undefined ? {} : { code: error.code }) },
-    };
-  }
-  if (error instanceof NotFound) return { status: 404, body: { error: error.message } };
-  return { status: 500, body: { error: error instanceof Error ? error.message : String(error) } };
-};
-
 /** One stored identity as the auth answer and the tabs' choices show it. */
 interface StoredIdentityStatus {
   userId: string;
@@ -11048,15 +11029,15 @@ export const startServer = async ({
       }
     }
     if (localOnly.length > 0 && localOnly.every(Boolean)) answerWithoutAccount(res);
-    // Only a registered local provider's lookup is awaited.
-    let prPath: PrPathMatch | PrPathRefusal | null;
+    // Only a registered local provider's lookup is awaited. A lookup's or a local serve's failure
+    // is answered as every route's error is, below.
+    let earlyError: { error: unknown } | null = null;
+    let prPath: PrPathMatch | PrPathRefusal | null = null;
     if (pathNamed && "lookup" in pathNamed) {
       try {
         prPath = await pathNamed.lookup();
       } catch (error) {
-        return sendJson(res, 500, {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        earlyError = { error };
       }
     } else {
       prPath = pathNamed;
@@ -11076,9 +11057,7 @@ export const startServer = async ({
       try {
         return await serveLocalChange(res, local, `${req.method} ${prPath.tail}`);
       } catch (error) {
-        return sendJson(res, 500, {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        earlyError = { error };
       }
     }
     const scoped =
@@ -11237,6 +11216,7 @@ export const startServer = async ({
       writeOpContext = { ledger, ops: ledger.ops, id: op };
     }
     try {
+      if (earlyError !== null) throw earlyError.error;
       if (refusal !== null) throw refusal;
       if (unservedError !== null) throw unservedError;
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
@@ -12348,22 +12328,18 @@ export const startServer = async ({
           });
         }
       }
-      // A request naming only local changes is answered with nothing of the account.
-      if (ACCOUNT_FREE.has(res)) {
-        const answer = accountFreeErrorOf(error);
-        return sendJson(res, answer.status, answer.body);
-      }
       const isPrRoute = Boolean(scoped);
       const scope = routeScopeOf(req, url);
-      // A PR route's error names its bound identity, the one its response is stamped with.
-      const errorAccount = stampAccount;
-      const curState = errorAccount.state();
+      // A PR route's error names its bound identity, the one its response is stamped with. A
+      // request naming only local changes is answered the same way, with nothing of the account.
+      const errorAccount = ACCOUNT_FREE.has(res) ? null : stampAccount;
+      const curState = errorAccount?.state();
       const login =
-        curState.kind === "signed-in"
+        curState?.kind === "signed-in"
           ? curState.principal.login
-          : (errorAccount.lastKnownPrincipal()?.login ?? undefined);
-      const accountHost = errorAccount.host().host;
-      const accountSource = curState.kind === "signed-in" ? curState.source : undefined;
+          : (errorAccount?.lastKnownPrincipal()?.login ?? undefined);
+      const accountHost = errorAccount?.host().host;
+      const accountSource = curState?.kind === "signed-in" ? curState.source : undefined;
       const samlOwner =
         scoped && servedCtx
           ? samlOwnerOf(error, scoped.ref, servedCtx, servedGeneration)

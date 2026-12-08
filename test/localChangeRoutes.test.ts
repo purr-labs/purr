@@ -11,6 +11,7 @@ import { UNSUPPORTED_CODE } from "@purr/api-types";
 import type { Server } from "node:http";
 import type { Account } from "../src/account/account.ts";
 import { createDisposerScope } from "../src/cache.ts";
+import { RepoMissingError } from "../src/git.ts";
 import { launchWeb } from "../src/launch.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { PROVIDER_COLUMNS, UnservedOperationError } from "../src/providers/capabilities.ts";
@@ -224,11 +225,14 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
       TEST_PROVIDER,
       {
         ...registration,
-        // `broken` is a change whose lookup fails: the provider's store cannot be read.
+        // `broken` is a change whose lookup fails: the provider's store cannot be read. `gone`'s
+        // fails as a missing repository does.
         lookup: (name: string, number: number) =>
           name === "broken"
             ? Promise.reject(new Error("the provider's store is unreadable"))
-            : registration.lookup(name, number),
+            : name === "gone"
+              ? Promise.reject(new RepoMissingError("the provider's repository is gone"))
+              : registration.lookup(name, number),
       },
     ],
   ]);
@@ -725,4 +729,17 @@ void test("a presence body its parser refuses is an account-stamped 400, however
   assert.ok(performance.now() - started < 5_000, "the refusal took too long");
   // Nothing validated names a change: the refusal is answered as any other, with the account.
   assert.notEqual(res.headers.get("x-purr-account"), null);
+});
+
+void test("a local lookup's missing repository answers local-copy-gone with no account", async (t) => {
+  const w = await world(t);
+  await w.mark();
+  const res = await fetch(
+    `${w.base}/api/pr/${encodeURIComponent("testlocal:local:gone#1")}/session`,
+  );
+  const answer = parsed(await res.text());
+  assert.equal(res.status, 503);
+  assert.equal(answer.code, "local-copy-gone");
+  assert.equal(res.headers.get("x-purr-account"), null);
+  await w.assertUntouched();
 });
