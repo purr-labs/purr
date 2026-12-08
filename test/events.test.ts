@@ -5,6 +5,7 @@ import http from "node:http";
 
 import { startServer } from "../src/server.ts";
 import { githubChangeRef } from "../src/providers/dispatch.ts";
+import { testChangeId } from "./helpers/localProvider.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
   BOOT_ID,
@@ -428,4 +429,28 @@ void test("a PR event goes out with its locator on the broker's host in place of
   // Events go out in order, so the later auth-changed proves the unnamed PR's event was dropped.
   assert.ok(!raw.includes("1234567890"), "an event for a PR no locator names is not sent");
   assert.equal(raw.split("event: status-changed").length - 1, 1, "one status-changed event");
+});
+
+void test("a local change's event goes out under its own locator, never re-located as GitHub's", async (t) => {
+  const { url, broker } = await startTestServer(t, { host: "github.com" });
+  const client = await connectSse(url);
+  t.after(() => client.close());
+  await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  // Shown as GitHub's `octo/purr#7`, and still its own change.
+  const local = { ...testChangeId("purr", 7), display: { owner: "octo", repo: "purr" } };
+  broker.publishStatusChanged(local);
+  broker.publishStatusChanged(githubChangeRef({ owner: "octo", repo: "purr", number: 7 }));
+  broker.publishAuthChanged();
+  const raw = await client.waitFor((chunks) => chunks.join("").includes("event: auth-changed"));
+  // Each named by its locator alone: a local change's own, never re-located as GitHub's.
+  for (const ref of [
+    { locator: "testlocal:local:purr#7" },
+    { locator: "github:github.com:octo/purr#7" },
+  ]) {
+    const framing = `event: status-changed\ndata: ${JSON.stringify(ref)}\n\n`;
+    assert.ok(
+      raw.includes(framing),
+      `expected ${JSON.stringify(framing)} in ${JSON.stringify(raw)}`,
+    );
+  }
 });

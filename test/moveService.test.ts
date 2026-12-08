@@ -1,9 +1,11 @@
 import { test } from "node:test";
-import { githubChangeRef } from "../src/providers/dispatch.ts";
+import { githubChangeRef, type ChangeRef } from "../src/providers/dispatch.ts";
+import { moveCacheKeyOf } from "../src/events.ts";
+import { testChangeId } from "./helpers/localProvider.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Server } from "node:http";
 
@@ -1030,6 +1032,67 @@ void test("warm disk cache serves without spawning a worker at all", async (t) =
 
   // Worker was NEVER spawned
   assert.equal(service.isWorkerSpawned, false);
+});
+
+void test("a local change's moves are cached and announced as its own, apart from GitHub's PR of the same name", async (t) => {
+  const { root, base, c1 } = buildRepoFixture(t);
+  const cacheRoot = tmpDir(t, "purr-cache-local-");
+  const deps = { ...defaultMoveCacheDeps, cacheDir: () => cacheRoot };
+  const moveCache = new MoveCache({ skipStartupSweep: true, deps });
+  // GitHub's PR octo/movesmoke#1 has a complete result on disk for these very commits.
+  moveCache.write("octo/movesmoke", base, c1, DETECTOR_VERSION, {
+    base,
+    head: c1,
+    moves: [
+      {
+        id: "github-cached-move-id",
+        source: { path: "old.ts", startLine: 1, endLine: 7 },
+        target: { path: "new.ts", startLine: 3, endLine: 9 },
+        kind: "exact",
+      },
+    ],
+    limited: false,
+    complete: true,
+    skippedFiles: 0,
+    skippedPaths: [],
+  });
+  const local = { ...testChangeId("movesmoke", 1), display: { owner: "octo", repo: "movesmoke" } };
+
+  const announced: ChangeRef[] = [];
+  const completed = Promise.withResolvers<void>();
+  const localService = new MoveService({
+    moveCache,
+    publish: (_event, change) => {
+      announced.push(change);
+      completed.resolve();
+    },
+  });
+  t.after(() => localService.terminate());
+  const first = await localService.getMoves({
+    repoDir: root,
+    baseRev: base,
+    headRev: c1,
+    prRef: local,
+  });
+  // The PR's cached file is not the local change's.
+  assert.notEqual(first.moves[0]?.id, "github-cached-move-id");
+  await completed.promise;
+  assert.deepEqual(new Set(announced), new Set([local]));
+  // Its own result lands in its provider's namespace of the cache.
+  const own = getMoveCacheFilePath(moveCacheKeyOf(local), base, c1, DETECTOR_VERSION, deps);
+  for (let i = 0; i < 200 && !existsSync(own); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(existsSync(own), own);
+
+  // GitHub's PR still reads its own file.
+  const githubService = new MoveService({ moveCache });
+  t.after(() => githubService.terminate());
+  const github = await githubService.getMoves({
+    repoDir: root,
+    baseRev: base,
+    headRev: c1,
+    prRef: githubChangeRef(testPrRef),
+  });
+  assert.equal(github.moves[0]?.id, "github-cached-move-id");
 });
 
 void test("corrupt cache file is treated as a miss and request still succeeds", async (t) => {

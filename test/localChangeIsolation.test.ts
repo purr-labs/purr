@@ -1,0 +1,232 @@
+// A local change shown as `octo/smoke#1` beside GitHub's PR `octo/smoke#1`: the same owner, repo
+// and number, two changes. Each keeps its own session, stamps, Undo, UI state, batch entries and
+// event target, and a local change is never answered with a `github:` locator.
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createDisposerScope } from "../src/cache.ts";
+import {
+  createChangeDispatch,
+  githubChangeRef,
+  type LocalChangeId,
+  type LocalProviders,
+} from "../src/providers/dispatch.ts";
+import { createLocalSessions } from "../src/providers/localSessions.ts";
+import { nextReviewRevision } from "../src/processStamps.ts";
+import { resetForTests as resetUndo, undoTop } from "../src/reviewUndo.ts";
+import { applyReviewWrite, reviewKey } from "../src/reviewWrites.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
+import { createLocalProvider, localRegistration, TEST_PROVIDER } from "./helpers/localProvider.ts";
+import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const LOCATOR = "testlocal:local:smoke#1";
+const ENCODED = encodeURIComponent(LOCATOR);
+const GITHUB_KEY = "octo/smoke#1";
+const LOCAL_REF = {
+  owner: "octo",
+  repo: "smoke",
+  number: 1,
+  locator: LOCATOR,
+  needsAccount: false,
+};
+const GITHUB_REF = {
+  owner: "octo",
+  repo: "smoke",
+  number: 1,
+  locator: "github:github.com:octo/smoke#1",
+  needsAccount: true,
+};
+
+/** A local provider's repository: `main`, and `feature` one commit ahead. */
+const sandbox = (t: TestContext): { dir: string; head: string } => {
+  const dir = tmpDir(t, "purr-local-isolation-");
+  builderGit("init", "-q", "-b", "main", dir);
+  writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
+  builderGit("-C", dir, "add", "a.ts");
+  builderGit("-C", dir, "commit", "-q", "-m", "base");
+  builderGit("-C", dir, "checkout", "-q", "-b", "feature");
+  writeFileSync(join(dir, "a.ts"), "export const a = 2;\n");
+  builderGit("-C", dir, "commit", "-q", "-am", "change a");
+  return { dir, head: builderGit("-C", dir, "rev-parse", "HEAD") };
+};
+
+/** `smoke#1` of the test provider, shown as GitHub's `octo/smoke`. */
+const providersOf = (t: TestContext): { providers: LocalProviders; head: string } => {
+  const { dir, head } = sandbox(t);
+  const provider = createLocalProvider({
+    repo: dir,
+    viewer: "octocat",
+    now: () => "2026-12-01T00:00:00Z",
+  });
+  const seed = {
+    number: 1,
+    title: "Local smoke",
+    body: "",
+    author: "hubot",
+    baseBranch: "main",
+    headBranch: "feature",
+  };
+  return {
+    providers: new Map([
+      [
+        TEST_PROVIDER,
+        localRegistration(
+          provider,
+          { smoke: [seed] },
+          { display: { owner: "octo", repo: "smoke" } },
+        ),
+      ],
+    ]),
+    head,
+  };
+};
+
+interface Entry {
+  title?: string;
+  ref?: unknown;
+  lastSeen?: number;
+}
+interface Answer {
+  ref?: unknown;
+  head?: string;
+  identities?: Record<string, Entry>;
+  prs?: Record<string, Entry>;
+}
+const read = async (res: Response): Promise<Answer & Record<string, Entry>> => {
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
+  return JSON.parse(text) as Answer & Record<string, Entry>;
+};
+
+void test("a local change and GitHub's PR with the same owner, repo and number keep apart over HTTP", async (t) => {
+  const root = initRepo(t, "purr-local-isolation-gh-");
+  const base = commitFile(root, "a.ts", "1\n", "base");
+  const c1 = commitFile(root, "a.ts", "1\n2\n", "c1");
+  const local = providersOf(t);
+  const namespace = tmpDir(t, "purr-local-isolation-ns-");
+  const srv = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: c1.oid,
+    commits: [{ oid: c1.oid, headline: "c1" }],
+    local: {
+      providers: local.providers,
+      localChangeDir: (kind, name, change, number) =>
+        join(namespace, kind, name, change, `${number}`),
+    },
+  });
+  const localPath = `${srv.base}/api/pr/${ENCODED}`;
+
+  // Sessions: each its own, each named by its own locator.
+  const github = await read(await fetch(`${srv.pr}/session`));
+  const own = await read(await fetch(`${localPath}/session`));
+  assert.deepEqual(github.ref, GITHUB_REF);
+  assert.deepEqual(own.ref, LOCAL_REF);
+  assert.equal(github.head, c1.oid);
+  assert.equal(own.head, local.head);
+
+  // Batches, mixed in both orders and all local: each entry answers for its own change.
+  const both = [
+    `${encodeURIComponent(GITHUB_KEY)},${ENCODED}`,
+    `${ENCODED},${encodeURIComponent(GITHUB_KEY)}`,
+  ];
+  for (const prs of both) {
+    for (const active of [ENCODED, encodeURIComponent(GITHUB_KEY)]) {
+      const activity = await read(
+        await fetch(`${srv.base}/api/activity?prs=${prs}&active=${active}`),
+      );
+      assert.deepEqual(activity[LOCATOR]?.ref, LOCAL_REF, prs);
+      assert.equal(activity[LOCATOR]?.title, "Local smoke");
+      assert.deepEqual(activity[GITHUB_KEY]?.ref, GITHUB_REF, prs);
+    }
+    const identity = await read(await fetch(`${srv.base}/api/prs/identity?prs=${prs}`));
+    assert.equal(identity.identities?.[LOCATOR]?.title, "Local smoke", prs);
+    assert.deepEqual(identity.identities?.[LOCATOR]?.ref, LOCAL_REF, prs);
+    const answered = identity.identities?.[GITHUB_KEY];
+    if (answered) assert.deepEqual(answered.ref, GITHUB_REF, prs);
+  }
+  const allLocal = await read(
+    await fetch(`${srv.base}/api/activity?prs=${ENCODED}&active=${ENCODED}`),
+  );
+  assert.deepEqual(Object.keys(allLocal), [LOCATOR]);
+  assert.deepEqual(allLocal[LOCATOR]?.ref, LOCAL_REF);
+
+  // UI state: one bucket each.
+  const put = (path: string, lastSeen: number): Promise<Response> =>
+    fetch(path, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lastSeen }),
+    });
+  await read(await put(`${localPath}/ui-state`, 1));
+  await read(await put(`${srv.pr}/ui-state`, 2));
+  const ui = await read(await fetch(`${srv.base}/api/ui-state`));
+  assert.equal(ui.prs?.[LOCATOR]?.lastSeen, 1);
+  assert.equal(ui.prs?.[GITHUB_KEY]?.lastSeen, 2);
+});
+
+void test("a local change and GitHub's PR with the same owner, repo and number keep their own Undo, stamps and event target", async (t) => {
+  resetUndo();
+  const root = initRepo(t, "purr-local-isolation-undo-");
+  const base = commitFile(root, "a.ts", "1\n", "base");
+  const c1 = commitFile(root, "a.ts", "1\n2\n", "c1");
+  const prev = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = tmpDir(t, "purr-local-isolation-state-");
+  t.after(() => {
+    process.env.PURR_STATE_DIR = prev;
+  });
+  const githubSession = sessionFor(root, [base.oid, c1.oid], {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+  });
+
+  const { providers, head } = providersOf(t);
+  const dispatch = createChangeDispatch({
+    providers,
+    host: () => "github.com",
+    origin: () => "https://github.com",
+  });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const published: LocalChangeId[] = [];
+  const namespace = tmpDir(t, "purr-local-isolation-undo-ns-");
+  const sessions = createLocalSessions({
+    dispatch,
+    changeDir: (kind, name, change, number) => join(namespace, kind, name, change, `${number}`),
+    scope,
+    onPublish: (id) => published.push(id),
+  });
+  const resolution = await dispatch.resolveLocator(LOCATOR);
+  assert.ok("id" in resolution && resolution.id.kind === "local");
+  const id = resolution.id;
+  const localSession = await sessions.open(id);
+  assert.equal(localSession.repo, githubSession.repo);
+  assert.equal(localSession.pr.number, githubSession.pr.number);
+  assert.notEqual(reviewKey(localSession), reviewKey(githubSession));
+
+  // A write on the local change: its Undo, never the PR's.
+  const result = await applyReviewWrite(localSession, {
+    mode: "shown",
+    scope: "head",
+    expectedHead: head,
+    changes: [],
+    files: [{ path: "a.ts", reviewed: true }],
+  });
+  assert.ok(result.response.undoTop);
+  assert.deepEqual(undoTop(reviewKey(localSession)), result.response.undoTop);
+  assert.equal(undoTop(reviewKey(githubSession)), null);
+  // Its publication names the local change: no tab of GitHub's PR takes it for its own.
+  assert.deepEqual(published, [id]);
+
+  // Review stamps count per change.
+  const before = nextReviewRevision(id);
+  nextReviewRevision(githubChangeRef({ owner: "octo", repo: "smoke", number: 1 }));
+  nextReviewRevision(githubChangeRef({ owner: "octo", repo: "smoke", number: 1 }));
+  assert.equal(nextReviewRevision(id), before + 1);
+});
