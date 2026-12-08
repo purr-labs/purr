@@ -15,6 +15,7 @@ import { youOf } from "../lib/you.ts";
 import { useUi } from "../store.ts";
 import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
+import { useResolvedPr } from "./resolve.ts";
 import { authKey, ghAccountsKey, prKey, usageKey } from "./keys.ts";
 
 import { scopePr, type PrTab } from "../lib/prRef.ts";
@@ -147,7 +148,9 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
  * whether any can act (`anyCanAct`): while one can, nothing is replaced (Browse,
  * the tab switcher and shortcuts stay, and the default's sign-in is a notice);
  * when none can, the screen. Observes nothing but the global revision: the
- * active PR's answer comes from `ActivePrActingContext`.
+ * active PR's answer comes from `ActivePrActingContext`. A change on screen
+ * whose ref is not held yet (a tab restored with its locator alone) is opening,
+ * not signed out, until the server says whether it needs an account.
  */
 export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unknown): boolean => {
   const active = useContext(ActivePrActingContext);
@@ -157,10 +160,20 @@ export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unk
       ? state.pr?.needsAccount
       : scopePr(state.activeCommit.scope)?.needsAccount,
   );
+  const locator = useUi(
+    (state) =>
+      (state.activeCommit === null ? state.pr : scopePr(state.activeCommit.scope))?.locator ?? null,
+  );
+  const opening = auth?.state === "signed-out" && needsAccount === undefined ? locator : null;
+  const resolved = useResolvedPr(opening);
   const globalRevision = useAccountRevision();
   if (auth?.state !== "signed-out") return false;
   // A change a local provider serves is opened signed out: no account to sign in for.
   if (needsAccount === false) return false;
+  // Still opening: the loading view, not the screen. A ref the server does not resolve, or a
+  // read that failed, is no change that opens with no account: the screen as for any other.
+  if (opening !== null && resolved.isPending) return false;
+  if (opening !== null && resolved.data?.ref?.needsAccount === false) return false;
   if (auth.anyCanAct !== undefined) return !auth.anyCanAct;
   if (active?.pr == null || !servedByAnotherIdentity(active.acting, globalRevision)) return true;
   return sessionError instanceof ApiError && sessionError.code === "identity-signed-out";

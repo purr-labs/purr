@@ -4,6 +4,7 @@
 // account: no acting answer, no global profile read, no identity or account header, and the
 // server judges its images with no account behind the request.
 
+import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import {
@@ -147,6 +148,10 @@ const boot = async (served: Partial<UiStatePayload>) => {
   const { queryClient } = await import("./queryClient.ts");
   const api = await import("./api.ts");
   const queries = await import("./queries.ts");
+  const { QueryClientProvider } = await import("@tanstack/react-query");
+  /** What the app wraps every hook in: the window's one query client. */
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, children);
   const uninstall = acting.installPrScope();
   return {
     uiState,
@@ -162,6 +167,7 @@ const boot = async (served: Partial<UiStatePayload>) => {
     api,
     queries,
     makeAuth,
+    wrapper,
     uninstall,
   };
 };
@@ -188,7 +194,9 @@ describe("a strip with a GitHub PR and a local change, relaunched", () => {
     // Signed out, the local change is shown, not the sign-in screen; the GitHub PR beside it
     // still gets the screen when it is the one shown.
     const signedOut = w.makeAuth({ state: "signed-out", login: null });
-    const screen = renderHook(() => w.auth.useSignInScreen(signedOut, null));
+    const screen = renderHook(() => w.auth.useSignInScreen(signedOut, null), {
+      wrapper: w.wrapper,
+    });
     expect(screen.result.current).toBe(false);
     w.store.openTab(githubRef);
     screen.rerender();

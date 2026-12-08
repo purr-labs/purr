@@ -19,7 +19,7 @@ import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import { presenceActingOf } from "./lib/presence.ts";
 import { actingKey, ensureActing, installPrScope } from "./queries/acting.ts";
 import { useSignInScreen } from "./queries/auth.ts";
-import { authKey } from "./queries/keys.ts";
+import { authKey, resolvePrKey } from "./queries/keys.ts";
 import { queryClient } from "./queryClient.ts";
 import { awaitIdentityAnswer, settleIdentityAnswer, useUi } from "./store.ts";
 import { makeAuth, resetUi } from "./test/fixtures.tsx";
@@ -301,5 +301,81 @@ describe("a change no held ref names", () => {
     stubNetwork((path) => resolveAs({ ref: localRef })(path) ?? json({}));
     await api(`${prApiPath(bare)}/review`);
     expect(calls.some((call) => call.path.endsWith("/acting"))).toBe(false);
+  });
+});
+
+describe("a change on screen that its ref does not name yet, while signed out", () => {
+  const signedOut = () => {
+    const auth = makeAuth({ state: "signed-out", anyCanAct: undefined });
+    queryClient.setQueryData(authKey(), auth);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    return renderHook(() => useSignInScreen(auth, undefined), { wrapper });
+  };
+
+  /** Answers the resolve read once `answer` is called; everything else as `{}`. */
+  const heldResolve = (): ((result: PrResolveResult | null) => void) => {
+    let answer: (response: Response) => void = () => {};
+    const held = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => (input === "/api/prs/resolve" ? held : Promise.resolve(json({})))),
+    );
+    return (result) => answer(result === null ? json({ error: "boom" }, 500) : json(result));
+  };
+
+  it("is opening, never the sign-in screen, until the server says it needs no account", async () => {
+    const answer = heldResolve();
+    const bare = { locator: localRef.locator };
+    resetUi({ pr: bare, tabs: [bare] });
+    const seen: boolean[] = [];
+    const view = signedOut();
+    seen.push(view.result.current);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    view.rerender();
+    seen.push(view.result.current);
+    answer({ ref: localRef });
+    await waitFor(() =>
+      expect(queryClient.getQueryState(resolvePrKey(localRef.locator))?.status).toBe("success"),
+    );
+    view.rerender();
+    seen.push(view.result.current);
+    expect(seen).toEqual([false, false, false]);
+  });
+
+  it("a GitHub change gets the screen once the server says it needs an account", async () => {
+    const answer = heldResolve();
+    const bare = { locator: githubRef.locator };
+    resetUi({ pr: bare, tabs: [bare] });
+    const view = signedOut();
+    expect(view.result.current).toBe(false);
+    answer({ ref: githubRef });
+    await waitFor(() => {
+      view.rerender();
+      expect(view.result.current).toBe(true);
+    });
+  });
+
+  it("gets the screen when the server does not resolve it, or the read fails", async () => {
+    for (const result of [
+      { ref: null, refusal: "unresolved", reason: "no such change" } as const,
+      null,
+    ]) {
+      queryClient.clear();
+      const answer = heldResolve();
+      const bare = { locator: githubRef.locator };
+      resetUi({ pr: bare, tabs: [bare] });
+      const view = signedOut();
+      expect(view.result.current).toBe(false);
+      answer(result);
+      await waitFor(() => {
+        view.rerender();
+        expect(view.result.current).toBe(true);
+      });
+      view.unmount();
+    }
   });
 });
