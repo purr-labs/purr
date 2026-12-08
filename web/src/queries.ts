@@ -3,11 +3,10 @@ import {
   removeResetMutations,
   rereadActingWhere,
   resetScopedViewerQueries,
-  useActingRevision,
   usePrRevisions,
 } from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
-import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useQueries, type QueryClient } from "@tanstack/react-query";
 import type {
   CommitChecksPayload,
   DiffFile,
@@ -20,9 +19,9 @@ import { prApiPath } from "@purr/api-types";
 
 import { useCallback, useContext, useEffect, useMemo } from "react";
 
-import { assetProxyEntry } from "@purr/github-refs";
+import { isAttachmentUrl, isUserContentUrl } from "@purr/github-refs";
 
-import { api, isPrScoped } from "./api.ts";
+import { api } from "./api.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
@@ -178,13 +177,7 @@ import {
   CLONE_POLL_INTERVAL_MS,
 } from "./queries/clone.ts";
 import { storageQuery, useStorage } from "./queries/storage.ts";
-import {
-  authQuery,
-  CachedAuthContext,
-  useAuth,
-  useWebUrl,
-  WebOriginContext,
-} from "./queries/auth.ts";
+import { authQuery, useAuth, useWebUrl, WebOriginContext } from "./queries/auth.ts";
 import { bootQuery } from "./queries/boot.ts";
 
 export {
@@ -654,28 +647,7 @@ const PENDING_IMAGE_URL =
 
 export const useImageUrlResolver = (): ((url: string) => string) => {
   const pr = useRoutedPr();
-  const boot = useQuery({ ...bootQuery(), enabled: false });
-  // The app root's auth answer (no observer of its own here).
-  const auth = useContext(CachedAuthContext);
-  // The configured host as spelled (`AuthPayload.host`), never the navigation origin: the
-  // proxy's eligibility is decided by host. From the auth answer, else boot (which extends
-  // it); with neither nothing is guessed: user-content images stay eligible, and an
-  // attachment waits for the host.
-  const accountHost = auth?.host ?? boot.data?.host ?? "";
   const snapshotId = useSnapshotId(pr, { enabled: false });
-  // The account revision a token-bearing attachment is fetched as, which its URL names
-  // (`acct`) so the browser's cache never serves it to another account or credential: the
-  // PR's acting answer (its bound account, or the default for an unbound PR), else the auth
-  // answer's with no PR. While the default is signed out, the acting answer counts only
-  // while it stands (a PR bound to a working account still has one); one being re-read, or
-  // refused (401) with the answer before it kept, gives way to the auth answer's.
-  // Undefined while unknown: the image waits rather than guess.
-  const acting = useActingRevision(pr);
-  const acct = !(pr && isPrScoped())
-    ? auth?.revision
-    : auth?.state === "signed-out"
-      ? ((acting.stands ? acting.revision : undefined) ?? auth.revision)
-      : acting.revision;
   return useCallback(
     (url: string) => {
       let parsed: URL | null = null;
@@ -684,23 +656,14 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
       } catch {
         parsed = null;
       }
-      // An attachment may be private: until the account host is known, whether it is proxied
-      // and goes with a token isn't, so it waits rather than load from its host directly.
-      const attachment = parsed?.pathname.startsWith("/user-attachments/") === true;
-      if (attachment && accountHost === "") return PENDING_IMAGE_URL;
-      const entry = parsed ? assetProxyEntry(parsed, accountHost) : null;
-      if (parsed && entry) {
+      // GitHub's images go through the proxy, which is the one to say how each is fetched.
+      // An attachment may be private: the server answers it with a redirect to where to load
+      // it from (its own keyed URL, or the attachment's host), so it asks with `key=`.
+      if (parsed && (isAttachmentUrl(parsed) || isUserContentUrl(parsed))) {
         const proxied = `/api/asset-proxy?url=${encodeURIComponent(url)}${
           pr ? `&pr=${encodeURIComponent(prKey(pr))}` : ""
         }`;
-        // An attachment that goes without a token names no account (`acct=`), which also
-        // keeps it off any URL an older version cached it under.
-        if (entry.sendToken) {
-          return acct === undefined
-            ? PENDING_IMAGE_URL
-            : `${proxied}&acct=${encodeURIComponent(acct)}`;
-        }
-        return attachment ? `${proxied}&acct=` : proxied;
+        return isAttachmentUrl(parsed) ? `${proxied}&key=` : proxied;
       }
       if (/^https?:\/\//i.test(url)) return url;
       if (!pr) return url;
@@ -712,7 +675,7 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
         snapshotId && snapshotId !== "unbound" ? `&snapshot=${encodeURIComponent(snapshotId)}` : "";
       return `${prApiPath(pr)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head${snapshotParam}`;
     },
-    [pr, accountHost, snapshotId, acct],
+    [pr, snapshotId],
   );
 };
 

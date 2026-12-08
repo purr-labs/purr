@@ -511,6 +511,21 @@ export const isTenantHost = (host: string): boolean => {
 };
 
 /**
+ * A comment attachment: on github.com or a ghe.com tenant, whichever account is signed in.
+ * Whether it is proxied, and with whose token, is the server's call (`assetProxyEntry`);
+ * the client sends every one to the proxy and is told where to load it from.
+ */
+export const isAttachmentUrl = (url: URL): boolean => {
+  if (!isPlainHttps(url) || !url.pathname.startsWith("/user-attachments/assets/")) return false;
+  const host = url.hostname.toLowerCase();
+  return host === "github.com" || isTenantHost(host);
+};
+
+/** An image on GitHub's user-content hosts: the same for every account, never sent a token. */
+export const isUserContentUrl = (url: URL): boolean =>
+  isPlainHttps(url) && url.hostname.toLowerCase().endsWith(".githubusercontent.com");
+
+/**
  * The URLs `/api/asset-proxy` starts from: comment attachments on github.com
  * or tenant ghe.com (which need the user's token when matching accountHost) and
  * GitHub's user-content hosts. Everything else on github.com or the tenant host,
@@ -521,17 +536,11 @@ export const assetProxyEntry = (url: URL, accountHost: string): { sendToken: boo
   if (!isPlainHttps(url)) return null;
   const normalizedAccountHost = accountHost.trim().toLowerCase();
   const host = url.hostname.toLowerCase();
-  if (host === "github.com" && url.pathname.startsWith("/user-attachments/assets/")) {
-    return { sendToken: normalizedAccountHost === "github.com" };
+  if (isAttachmentUrl(url)) {
+    if (host === "github.com") return { sendToken: normalizedAccountHost === "github.com" };
+    return host === normalizedAccountHost ? { sendToken: true } : null;
   }
-  if (
-    isTenantHost(host) &&
-    host === normalizedAccountHost &&
-    url.pathname.startsWith("/user-attachments/assets/")
-  ) {
-    return { sendToken: true };
-  }
-  if (host.endsWith(".githubusercontent.com")) return { sendToken: false };
+  if (isUserContentUrl(url)) return { sendToken: false };
   return null;
 };
 

@@ -33,7 +33,7 @@ import {
 import { createReadCollector, withReadCollector } from "./readCollector.ts";
 import { undoTop } from "./reviewUndo.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, posix } from "node:path";
@@ -43,6 +43,7 @@ import {
   assetProxyEntry,
   canonicalPrRef,
   canonicalWebOrigin,
+  isAttachmentUrl,
   isPlainHttps,
   isUrlShaped,
   isValidLogin,
@@ -547,6 +548,28 @@ const sendUntrustedBytes = (
   });
   res.end(buf);
 };
+
+/** The secret `assetCacheKey` is keyed with: this process's own. */
+const assetKeySecret = randomBytes(32);
+
+/** Points an `<img>` elsewhere for this request only: the redirect itself is never cached. */
+const sendAssetRedirect = (res: ServerResponse, location: string): void => {
+  res.writeHead(302, { location, "cache-control": "no-store", "content-length": 0 });
+  res.end();
+};
+
+/**
+ * What a cached attachment is filed under: the account revision it is fetched as (which
+ * moves with the identity and with sign-in, sign-out and verification) and the token its
+ * first hop goes with (which also moves on a same-user rotation), so the browser's cache
+ * never answers for another account or credential. A keyed MAC under a secret that lives
+ * only in this process: the token itself goes nowhere, and a restart starts a fresh cache.
+ */
+export const assetCacheKey = (secret: Buffer, revision: string, token: string | null): string =>
+  createHmac("sha256", secret)
+    .update(`${revision}\0${token ?? ""}`)
+    .digest("base64url")
+    .slice(0, 22);
 
 /** A payload that is not a promise: a promise would serialize as `{}`. */
 type Settled<T> = T extends PromiseLike<unknown> ? never : T;
@@ -10572,23 +10595,33 @@ export const startServer = async ({
           (namedIdentity ? identities.liveFor(namedIdentity) : null);
         const proxyAccount = proxyCtx?.account ?? account;
         const entry = assetProxyEntry(current, proxyAccount.host().host);
+        const attachment = isAttachmentUrl(current);
+        // An attachment this account doesn't proxy (another tenant's) loads from its host.
+        if (!entry && attachment) return sendAssetRedirect(res, current.toString());
         if (!entry) throw new BadRequest("disallowed asset url");
         let authorize = NO_TOKEN;
-        // Only a token-bearing asset differs between accounts, and the browser caches by URL.
-        // So its URL names the account revision it is fetched as (`acct`), which changes with
-        // the identity and with every change of its credential (sign-in, sign-out, a new or
-        // unverified token), and the answer is cached only when that is the revision this
-        // server fetched it as. Otherwise it is still served (the account is the server's
-        // call), but never stored under a URL that names another.
-        let cacheControl = "private, max-age=86400";
         if (entry.sendToken) {
           try {
-            const lease = await proxyAccount.lease();
-            authorize = currentLeaseAuthorizer(proxyAccount, lease);
+            authorize = currentLeaseAuthorizer(proxyAccount, await proxyAccount.lease());
           } catch (error) {
             if (!(error instanceof SignedOutError)) throw error;
           }
-          if (url.searchParams.get("acct") !== proxyAccount.revision()) cacheControl = "no-store";
+        }
+        // An attachment may be private, and the browser caches by URL. So the server names
+        // what it fetches it as, in a `key` of its own, and the answer is cached only under
+        // that key: a request without it, or with another, is redirected (never cached) to
+        // the URL that has it. See `assetCacheKey`.
+        if (attachment) {
+          const key = assetCacheKey(
+            assetKeySecret,
+            proxyAccount.revision(),
+            authorize(current.toString()),
+          );
+          if (url.searchParams.get("key") !== key) {
+            const keyed = new URLSearchParams(url.searchParams);
+            keyed.set("key", key);
+            return sendAssetRedirect(res, `/api/asset-proxy?${keyed.toString()}`);
+          }
         }
 
         const signal = AbortSignal.any([
@@ -10609,7 +10642,7 @@ export const startServer = async ({
           res,
           result.bytes,
           result.contentType,
-          cacheControl,
+          "private, max-age=86400",
           result.filename,
         );
       }

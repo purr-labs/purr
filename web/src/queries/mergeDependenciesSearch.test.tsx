@@ -919,43 +919,13 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       expect(url.searchParams.get("snapshot")).toBe("A");
     });
 
-    it("boot-host image resolver observes updates without bootstrapping", async () => {
+    it("the image resolver fetches nothing, an attachment included", () => {
       const fetchMock = vi.fn(() => new Promise(() => {}));
       vi.stubGlobal("fetch", fetchMock);
-
-      queryClient.setQueryData(bootQuery().queryKey, {
-        host: "github.com",
-        initialPr: null,
-        currentRepo: null,
-        viewer: "octocat",
-        historyPolicy: "eager",
-      });
       const r = renderHook(() => useImageUrlResolver(), { wrapper: createWrapper(queryClient) });
-
-      // On github.com its attachment goes with a token, so it waits for the auth answer's
-      // revision; the tenant's is not proxied.
-      const asset = "https://github.com/user-attachments/assets/id";
-      const tenantAsset = "https://acme.ghe.com/user-attachments/assets/id";
-      expect(r.result.current(asset)).toMatch(/^data:image\/gif/);
-      expect(r.result.current(tenantAsset)).toBe(tenantAsset);
-
-      await act(async () => {
-        queryClient.setQueryData(bootQuery().queryKey, {
-          host: "acme.ghe.com",
-          initialPr: null,
-          currentRepo: null,
-          viewer: "octocat",
-          historyPolicy: "eager",
-        });
-        await new Promise((res) => setTimeout(res, 0));
-      });
-
-      // On the tenant, github.com's attachment goes anonymously, naming no account; the
-      // tenant's own now goes with a token, so it waits for the revision.
-      expect(r.result.current(asset)).toMatch(
-        /^\/api\/asset-proxy\?url=https%3A%2F%2Fgithub\.com%2F.*&acct=$/,
+      expect(r.result.current("https://acme.ghe.com/user-attachments/assets/id")).toContain(
+        "/api/asset-proxy?",
       );
-      expect(r.result.current(tenantAsset)).toMatch(/^data:image\/gif/);
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });
