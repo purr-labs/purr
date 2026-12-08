@@ -1975,6 +1975,11 @@ export interface PrRefPayload {
    * requested, an assignee): its provider's. Set on every ref the server sends.
    */
   subjectsKey?: string;
+  /**
+   * Whether the provider has external web pages on the configured host (true for a GitHub PR, false
+   * for a change a local provider serves). Set on every ref the server sends.
+   */
+  webLinks?: boolean;
 }
 
 /**

@@ -46,7 +46,7 @@ export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & 
 export const githubWireRef = <T extends PrKeyRef>(
   host: string,
   ref: T,
-): (WireOf<T> & { needsAccount: true; subjectsKey: string }) | undefined => {
+): (WireOf<T> & { needsAccount: true; subjectsKey: string; webLinks: true }) | undefined => {
   const located = locator(host, ref);
   if (located === undefined) return undefined;
   const { owner, repo, number, ...rest } = ref;
@@ -58,9 +58,11 @@ export const githubWireRef = <T extends PrKeyRef>(
     repoOwner: owner,
     number,
     ...rest,
-    // A GitHub PR is opened as a GitHub account, and GitHub's subjects say who "you" are on it.
+    // A GitHub PR is opened as a GitHub account, GitHub's subjects say who "you" are on it, and
+    // it has web pages on the configured GitHub host.
     needsAccount: true,
     subjectsKey: GITHUB_PROVIDER,
+    webLinks: true,
   };
 };
 

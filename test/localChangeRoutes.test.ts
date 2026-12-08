@@ -57,6 +57,7 @@ const LOCAL_REF = {
   number: 1,
   needsAccount: false,
   subjectsKey: TEST_PROVIDER,
+  webLinks: false,
 };
 
 /** A repository with `main` and a `feature` branch one commit ahead, setting `a` to `value`. */

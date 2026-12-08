@@ -71,7 +71,11 @@ export const changeKey = (id: ChangeRef): string =>
   id.kind === "github" ? legacyKey(id.ref) : id.locator;
 
 /** A ref as the server sends it: its locator, and whether opening it needs a GitHub account. */
-export type WireRef = PrRefPayload & { needsAccount: boolean; subjectsKey: string };
+export type WireRef = PrRefPayload & {
+  needsAccount: boolean;
+  subjectsKey: string;
+  webLinks: boolean;
+};
 
 /**
  * `id` as a ref payload. Every ref the server sends for a change goes out through here, so a
@@ -100,6 +104,7 @@ export const wireRefOrNull = (id: ChangeId): WireRef | null => {
       number: id.number,
       needsAccount: false,
       subjectsKey: id.provider,
+      webLinks: false,
     };
   }
   return githubWireRef(id.host, id.ref) ?? null;
