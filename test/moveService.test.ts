@@ -1095,6 +1095,62 @@ void test("a local change's moves are cached and announced as its own, apart fro
   assert.equal(github.moves[0]?.id, "github-cached-move-id");
 });
 
+void test("a local change's moves stay its own when its display repo is given, and after a restart", async (t) => {
+  const { root, base, c1 } = buildRepoFixture(t);
+  const cacheRoot = tmpDir(t, "purr-cache-local-restart-");
+  const deps = { ...defaultMoveCacheDeps, cacheDir: () => cacheRoot };
+  const moveCache = new MoveCache({ skipStartupSweep: true, deps });
+  moveCache.write("octo/movesmoke", base, c1, DETECTOR_VERSION, {
+    base,
+    head: c1,
+    moves: [
+      {
+        id: "github-cached-move-id",
+        source: { path: "old.ts", startLine: 1, endLine: 7 },
+        target: { path: "new.ts", startLine: 3, endLine: 9 },
+        kind: "exact",
+      },
+    ],
+    limited: false,
+    complete: true,
+    skippedFiles: 0,
+    skippedPaths: [],
+  });
+  const local = { ...testChangeId("movesmoke", 1), display: { owner: "octo", repo: "movesmoke" } };
+
+  const completed = Promise.withResolvers<void>();
+  const first = new MoveService({ moveCache, publish: () => completed.resolve() });
+  t.after(() => first.terminate());
+  // The display repo, as a reader naming the change by its rows would pass it.
+  const answer = await first.getMoves({
+    repoDir: root,
+    baseRev: base,
+    headRev: c1,
+    repo: "octo/movesmoke",
+    prRef: local,
+  });
+  assert.notEqual(answer.moves[0]?.id, "github-cached-move-id");
+  await completed.promise;
+  const own = getMoveCacheFilePath(moveCacheKeyOf(local), base, c1, DETECTOR_VERSION, deps);
+  for (let i = 0; i < 200 && !existsSync(own); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(existsSync(own), own);
+
+  // After a restart: nothing in memory, each change reads its own file.
+  const restarted = new MoveService({ moveCache });
+  t.after(() => restarted.terminate());
+  const pair = { repoDir: root, baseRev: base, headRev: c1 };
+  const peeked = await restarted.peek({ ...pair, prRef: local });
+  assert.ok(peeked);
+  assert.notEqual(peeked.moves[0]?.id, "github-cached-move-id");
+  assert.equal(await restarted.historicalStatus({ ...pair, prRef: local }), "cached");
+  const again = new MoveService({ moveCache });
+  t.after(() => again.terminate());
+  assert.equal(
+    (await again.peek({ ...pair, prRef: githubChangeRef(testPrRef) }))?.moves[0]?.id,
+    "github-cached-move-id",
+  );
+});
+
 void test("corrupt cache file is treated as a miss and request still succeeds", async (t) => {
   const { root, base, c1 } = buildRepoFixture(t);
   const cacheRoot = tmpDir(t, "purr-cache-corrupt-");

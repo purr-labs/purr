@@ -361,9 +361,10 @@ export class MoveService {
     explicitRepo?: string,
     prRef?: ChangeRef,
   ): Promise<string> {
-    if (explicitRepo) return explicitRepo;
-    // A local change's moves are its own, under its provider's namespace in the cache.
+    // A local change's moves are its own, under its provider's namespace in the cache: never a
+    // display name's, which a GitHub PR's may share.
     if (prRef?.kind === "local") return moveCacheKeyOf(prRef);
+    if (explicitRepo) return explicitRepo;
     if (prRef && prRef.ref.owner && prRef.ref.repo) return `${prRef.ref.owner}/${prRef.ref.repo}`;
     const remote = await git.remoteRepoOf(repoDir);
     if (remote) return remote;
@@ -1493,6 +1494,7 @@ export class MoveService {
 
   /**
    * Peek the cached moves result for a revision pair from memory or disk without starting work.
+   * `prRef` names the change whose disk cache is read (a local change's own namespace).
    */
   async peek(
     pair: {
@@ -1500,6 +1502,7 @@ export class MoveService {
       baseRev: string;
       headRev: string;
       whitespaceMode?: WhitespaceMode;
+      prRef?: ChangeRef;
     },
     options?: { allowIncomplete?: boolean },
   ): Promise<MovesResponse | null> {
@@ -1516,7 +1519,7 @@ export class MoveService {
     if (mem && (allowIncomplete || mem.complete)) {
       return mem;
     }
-    const repo = await this.resolveRepoName(pair.repoDir);
+    const repo = await this.resolveRepoName(pair.repoDir, undefined, pair.prRef);
     const disk = this.moveCache.read(
       repo,
       pair.baseRev,
@@ -1533,7 +1536,7 @@ export class MoveService {
   }
 
   async historicalStatus(
-    pair: { repoDir: string; baseRev: string; headRev: string },
+    pair: { repoDir: string; baseRev: string; headRev: string; prRef?: ChangeRef },
     generation?: number,
   ): Promise<"cached" | "queued" | "running" | "failed"> {
     if ((await this.peek(pair)) !== null) return "cached";
