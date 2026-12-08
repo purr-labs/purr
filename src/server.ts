@@ -7799,32 +7799,6 @@ export const startServer = async ({
   let launchError: { target: string; message: string } | null = null;
   let pendingResolution: { generation: number; promise: Promise<PrRef | null> } | null = null;
 
-  // A launch target naming a locator is the dispatcher's, with no account: a local change opens
-  // through its provider before listening, as a launch PR does; a GitHub locator is resolved as
-  // its `owner/repo#number`; a refused one is the boot's launch error.
-  const launchLocator =
-    pendingLaunchTarget !== null && locatorProvider(pendingLaunchTarget.trim()) !== null
-      ? await changeDispatch.resolveLocator(pendingLaunchTarget.trim())
-      : null;
-  if (launchLocator !== null && pendingLaunchTarget !== null) {
-    if ("refused" in launchLocator) {
-      launchError = { target: pendingLaunchTarget, message: launchLocator.refused.error };
-      pendingLaunchTarget = null;
-    } else if (launchLocator.id.kind === "github") {
-      pendingLaunchTarget = legacyKey(launchLocator.id.ref);
-    } else {
-      currentInitialPr = launchLocator.id;
-      pendingLaunchTarget = null;
-    }
-  }
-  const initialSession = currentInitialPr
-    ? await preOpen(currentInitialPr, openInitialOnGitHub).catch((error: unknown) => {
-        // A local change's failed pre-open is the tab's to report, as a deferred launch's is.
-        if (currentInitialPr?.kind === "local") return null;
-        throw error;
-      })
-    : null;
-
   const startPendingResolution = (): Promise<PrRef | null> | null => {
     const curGen = account.generation();
     if (pendingResolution !== null && pendingResolution.generation === curGen) {
@@ -7895,16 +7869,6 @@ export const startServer = async ({
     pendingResolution = { generation: curGen, promise };
     return promise;
   };
-
-  account.onChange(() => {
-    if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
-      void startPendingResolution();
-    }
-  });
-
-  if (pendingLaunchTarget !== null) {
-    void startPendingResolution();
-  }
 
   /** One pending-review write of the PR at a time; `writer` is the account it posts as. */
   const withPendingReviewLock = <T>(
@@ -10460,6 +10424,44 @@ export const startServer = async ({
     if (routeHeads.has(name)) {
       throw new Error(`a local provider cannot be named ${name}: PR routes begin with it`);
     }
+  }
+
+  // A launch target naming a locator is the dispatcher's, with no account: a local change opens
+  // through its provider before listening, as a launch PR does; a GitHub locator is resolved as
+  // its `owner/repo#number`; a refused one is the boot's launch error. Nothing is opened before
+  // every provider's name is known to be servable (above): a refused registration fails startup
+  // before any change is acquired, recovered or built.
+  const launchLocator =
+    pendingLaunchTarget !== null && locatorProvider(pendingLaunchTarget.trim()) !== null
+      ? await changeDispatch.resolveLocator(pendingLaunchTarget.trim())
+      : null;
+  if (launchLocator !== null && pendingLaunchTarget !== null) {
+    if ("refused" in launchLocator) {
+      launchError = { target: pendingLaunchTarget, message: launchLocator.refused.error };
+      pendingLaunchTarget = null;
+    } else if (launchLocator.id.kind === "github") {
+      pendingLaunchTarget = legacyKey(launchLocator.id.ref);
+    } else {
+      currentInitialPr = launchLocator.id;
+      pendingLaunchTarget = null;
+    }
+  }
+  const initialSession = currentInitialPr
+    ? await preOpen(currentInitialPr, openInitialOnGitHub).catch((error: unknown) => {
+        // A local change's failed pre-open is the tab's to report, as a deferred launch's is.
+        if (currentInitialPr?.kind === "local") return null;
+        throw error;
+      })
+    : null;
+
+  account.onChange(() => {
+    if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
+      void startPendingResolution();
+    }
+  });
+
+  if (pendingLaunchTarget !== null) {
+    void startPendingResolution();
   }
 
   /**

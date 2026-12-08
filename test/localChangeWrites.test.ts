@@ -574,3 +574,36 @@ for (const [when, changed] of [
     assert.equal((await sessionOf(base)).lastReview?.baseChanged, changed);
   });
 }
+
+void test("a provider named as a PR route begins fails startup before its launch change is opened", async (t) => {
+  ownStorage(t);
+  origin();
+  const gh = fakeGitHub(t, { login: "octocat" });
+  let lookups = 0;
+  const registration = durableRegistration({});
+  const counted: LocalProviderRegistration = {
+    ...registration,
+    lookup: (name, number) => {
+      lookups += 1;
+      return registration.lookup(name, number);
+    },
+  };
+  const owners = createPrOwners();
+  t.after(() => owners.closeAll());
+  await assert.rejects(
+    startServer({
+      initial: null,
+      launchTarget: "review:local:sandbox#1",
+      port: 0,
+      open: false,
+      github: gh.github,
+      connectivity: gh.connectivity,
+      owners,
+      providers: new Map([["review", counted]]),
+    }),
+    /cannot be named review/,
+  );
+  assert.equal(lookups, 0);
+  assert.equal(owners.holds("review:local:sandbox#1"), false);
+  assert.equal(existsSync(localChangeFiles("review", "sandbox", 1).lock), false);
+});
