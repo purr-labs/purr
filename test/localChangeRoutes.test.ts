@@ -381,13 +381,30 @@ const assertSession = async ({ base, head, capabilities }: World): Promise<void>
   assert.equal(res.headers.get("x-purr-account"), null);
 };
 
-void test("a local change's hovercard is unserved, with no GitHub path, lease or account read", async (t) => {
+void test("a local change's hovercard and assets are unserved, with no GitHub path, lease or account read", async (t) => {
   const w = await world(t);
   await w.mark();
-  const res = await fetch(`${w.base}${PATH}/user/octocat`);
-  assert.equal(res.status, 404, await res.clone().text());
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-  assert.equal(((await res.json()) as { code?: string }).code, "unsupported");
+  const reads: [string, RequestInit][] = [
+    [`${PATH}/user/octocat`, {}],
+    [`${PATH}/asset/e30.e30`, {}],
+    [
+      `${PATH}/asset-urls`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          incarnation: 1,
+          urls: ["https://github.com/user-attachments/assets/x"],
+        }),
+      },
+    ],
+  ];
+  for (const [tail, init] of reads) {
+    const res = await fetch(`${w.base}${tail}`, init);
+    assert.equal(res.status, 404, `${tail}: ${await res.clone().text()}`);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+    assert.equal(((await res.json()) as { code?: string }).code, "unsupported");
+  }
   await w.assertUntouched();
 });
 

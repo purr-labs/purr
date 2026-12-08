@@ -1353,6 +1353,26 @@ export const UNSUPPORTED_CODE = "unsupported";
 export const SERVED_IDENTITY_HEADER = "X-Purr-Served-Identity";
 export const BINDING_INCARNATION_HEADER = "X-Purr-Incarnation";
 
+/** The most asset URLs one `POST /api/pr/<change>/asset-urls` mints. */
+export const MAX_ASSET_URLS = 100;
+
+/**
+ * `POST /api/pr/<change>/asset-urls`: the asset URLs in content read under the PR's binding
+ * incarnation `incarnation` (its answer's `BINDING_INCARNATION_HEADER`).
+ */
+export interface AssetUrlsBody {
+  incarnation: number;
+  urls: string[];
+}
+
+/**
+ * Its answer: for each asked URL, in order, the PR's URL its asset is read through, or null for
+ * a URL purr does not read assets from.
+ */
+export interface AssetUrlsPayload {
+  urls: (string | null)[];
+}
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */

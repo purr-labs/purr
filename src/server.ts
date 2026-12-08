@@ -181,6 +181,7 @@ import { createReviewPublisher } from "./reviewPublisher.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider } from "./userProfile.ts";
+import { createAssetTokens } from "./assetTokens.ts";
 import {
   asEnableAutoMergeBody,
   asMergeBody,
@@ -506,6 +507,9 @@ import {
   MAX_HIGHLIGHT_SNIPPETS,
   MAX_HIGHLIGHT_SNIPPETS_CHARS,
   BINDING_INCARNATION_HEADER,
+  MAX_ASSET_URLS,
+  type AssetUrlsBody,
+  type AssetUrlsPayload,
   SERVED_IDENTITY_HEADER,
   SINGLE_WHILE_PENDING_REFUSAL,
   SNAPSHOT_BOUND_ROUTES,
@@ -2523,6 +2527,10 @@ const isScopedRead = (method: string | undefined, tail: string): boolean =>
 
 /** `/api/user/:login` — the hovercard route shape, not PR-scoped. */
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
+/** `GET /api/pr/<change>/asset/:token`: an asset read through a URL minted for the PR. */
+const ASSET_TAIL = /^asset\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+/** A minted asset's answer: kept privately, revalidated (its binding checked) on every reuse. */
+const SCOPED_ASSET_CACHE = "private, no-cache";
 /** `GET /api/pr/<change>/user/:login`: the hovercard read as the PR's identity. */
 const USER_TAIL = /^user\/([^/]+)$/;
 
@@ -3081,6 +3089,22 @@ const asResolveBody = (body: unknown): PrResolveBody => {
   if (!isRecord(body) || typeof body.text !== "string") throw new BadRequest("expected { text }");
   if (body.text.length > 4096) throw new BadRequest("text must be at most 4096 characters");
   return { text: body.text };
+};
+
+/** `POST …/asset-urls`' body: the binding incarnation and at most `MAX_ASSET_URLS` URLs. */
+const asAssetUrlsBody = (body: unknown): AssetUrlsBody => {
+  if (
+    !isRecord(body) ||
+    !Number.isSafeInteger(body.incarnation) ||
+    !Array.isArray(body.urls) ||
+    !body.urls.every((url): url is string => typeof url === "string")
+  ) {
+    throw new BadRequest("expected { incarnation: number, urls: string[] }", "invalid-body");
+  }
+  if (body.urls.length > MAX_ASSET_URLS) {
+    throw new BadRequest(`at most ${MAX_ASSET_URLS} urls`, "invalid-body");
+  }
+  return { incarnation: Number(body.incarnation), urls: body.urls };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */
@@ -4053,6 +4077,16 @@ const revisionOf = (req: IncomingMessage): string | undefined => {
   }
   const revision = (Array.isArray(header) ? header[0] : header)?.trim();
   return revision || undefined;
+};
+
+/**
+ * Stamps a PR answer with the binding it was read under: its user's identity key on `host`
+ * (`SERVED_IDENTITY_HEADER`) and its incarnation (`BINDING_INCARNATION_HEADER`).
+ */
+const stampBinding = (res: ServerResponse, host: string, live: BindingIncarnation): void => {
+  const served = identityKey(host, live.identity.userId);
+  if (served !== undefined) res.setHeader(SERVED_IDENTITY_HEADER, served);
+  res.setHeader(BINDING_INCARNATION_HEADER, String(live.incarnation));
 };
 
 /**
@@ -7650,6 +7684,8 @@ export const startServer = async ({
    * Each identity context's own profile reads, for a PR's scoped hovercard: read with that
    * context's account, cached in its scope (the same 10-minute cache per login).
    */
+  /** The tokens of the asset URLs minted for PRs (`POST …/asset-urls`), this process's own. */
+  const assetTokens = createAssetTokens();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each identity context's profile provider, built on its first scoped read
   const contextProfiles = new WeakMap<
     IdentityContext,
@@ -11561,6 +11597,42 @@ export const startServer = async ({
     req.on("close", () => {
       if (!res.writableEnded) abandoned.abort();
     });
+    /**
+     * Answers the asset at `target` read as `as`: admitted by `assetProxyEntry` for its host (the
+     * token only to the attachment host that matches it), then its bytes, or why the read
+     * stopped. `beforeBytes` runs right before the bytes are written, and may refuse them.
+     */
+    const answerAsset = async (
+      target: URL,
+      as: Account,
+      cacheControl: string,
+      beforeBytes: () => void = () => {},
+    ): Promise<void> => {
+      const entry = assetProxyEntry(target, as.host().host);
+      if (!entry) throw new BadRequest("disallowed asset url");
+      let token: string | null = null;
+      if (entry.sendToken) {
+        try {
+          const lease = await as.lease();
+          token = lease.authorize(target.toString());
+        } catch (error) {
+          if (!(error instanceof SignedOutError)) throw error;
+          token = null;
+        }
+      }
+      const signal = AbortSignal.any([abandoned.signal, AbortSignal.timeout(assetProxyTimeoutMs)]);
+      let result: AssetResult;
+      try {
+        result = await fetchAsset(target, token, signal);
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        if (abandoned.signal.aborted) return; // the client hung up: nobody to answer
+        return sendJson(res, 504, { error: "upstream asset timed out" });
+      }
+      if (!result.ok) return sendJson(res, result.status, { error: result.error });
+      beforeBytes();
+      sendUntrustedBytes(res, result.bytes, result.contentType, cacheControl, result.filename);
+    };
     // The body, read first for a route whose body names changes (so they are classified with
     // the rest), or for a route whose body can ask for a capability the host's column declares
     // false (so that refusal comes before routing).
@@ -11693,9 +11765,7 @@ export const startServer = async ({
           }
           scopedRead = live;
           servedCtx = live.ctx;
-          const servedKey = identityKey(account.host().host, live.identity.userId);
-          if (servedKey !== undefined) res.setHeader(SERVED_IDENTITY_HEADER, servedKey);
-          res.setHeader(BINDING_INCARNATION_HEADER, String(live.incarnation));
+          stampBinding(res, account.host().host, live);
         } else {
           const isGetActing = req.method === "GET" && scoped.tail === "acting";
           const isWrite = req.method !== "GET" && req.method !== "HEAD";
@@ -11711,6 +11781,10 @@ export const startServer = async ({
                 : "other",
             ...(isGetActing && !named ? { route: via === undefined ? {} : { via } } : {}),
           });
+          // Its answer is stamped as a scoped read's is: the binding the content was read under,
+          // which minting its asset URLs names.
+          const live = bindings.incarnationOf(scoped.ref);
+          if (live !== null) stampBinding(res, account.host().host, live);
         }
         stampAccount = servedCtx.account;
         servedGeneration = servedCtx.account.generation();
@@ -11894,40 +11968,7 @@ export const startServer = async ({
           (prRef ? bindings.heldBy(prRef) : null) ??
           (namedIdentity ? identities.liveFor(namedIdentity) : null);
         const proxyAccount = proxyCtx?.account ?? account;
-        const entry = assetProxyEntry(current, proxyAccount.host().host);
-        if (!entry) throw new BadRequest("disallowed asset url");
-        let token: string | null = null;
-        if (entry.sendToken) {
-          try {
-            const lease = await proxyAccount.lease();
-            token = lease.authorize(current.toString());
-          } catch (error) {
-            if (!(error instanceof SignedOutError)) throw error;
-            token = null;
-          }
-        }
-
-        const signal = AbortSignal.any([
-          abandoned.signal,
-          AbortSignal.timeout(assetProxyTimeoutMs),
-        ]);
-
-        let result: AssetResult;
-        try {
-          result = await fetchAsset(current, token, signal);
-        } catch (error) {
-          if (!signal.aborted) throw error;
-          if (abandoned.signal.aborted) return; // the client hung up: nobody to answer
-          return sendJson(res, 504, { error: "upstream asset timed out" });
-        }
-        if (!result.ok) return sendJson(res, result.status, { error: result.error });
-        return sendUntrustedBytes(
-          res,
-          result.bytes,
-          result.contentType,
-          "private, max-age=86400",
-          result.filename,
-        );
+        return await answerAsset(current, proxyAccount, "private, max-age=86400");
       }
       const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
       if (userMatch?.[1]) {
@@ -12507,6 +12548,56 @@ export const startServer = async ({
         );
         return entry;
       };
+      // The URLs a PR's assets are read through, minted for the binding the content was read
+      // under: refused once that binding has ended, so content read as one identity is never
+      // read as another's.
+      if (scoped && req.method === "POST" && scoped.tail === "asset-urls") {
+        const asked = asAssetUrlsBody(body);
+        const live = servedOrRefused();
+        if (scopedRead?.incarnation !== asked.incarnation) throw new BindingGoneError();
+        const prefix = url.pathname.slice(0, -"asset-urls".length);
+        const urls = asked.urls.map((text) => {
+          let target: URL;
+          try {
+            target = new URL(text);
+          } catch {
+            return null;
+          }
+          if (!assetProxyEntry(target, live.account.host().host)) return null;
+          const token = assetTokens.mint({
+            url: target.toString(),
+            change: refKey(scoped.ref),
+            incarnation: asked.incarnation,
+          });
+          return `${prefix}asset/${token}`;
+        });
+        requireSameBinding();
+        return sendJson<AssetUrlsPayload>(res, 200, { urls });
+      }
+      // An asset read through a minted URL: only for the PR and binding incarnation it names,
+      // checked at entry and again right before its bytes; every reuse revalidates (`no-cache`).
+      const assetTail = scoped && req.method === "GET" ? ASSET_TAIL.exec(scoped.tail) : null;
+      if (scoped && assetTail?.[1]) {
+        const named = assetTokens.redeem(assetTail[1]);
+        if (named === null || named.change !== refKey(scoped.ref)) {
+          return sendJson(res, 404, { error: "no such asset" });
+        }
+        if (scopedRead?.incarnation !== named.incarnation) throw new BindingGoneError();
+        const etag = `"${assetTokens.tag(assetTail[1])}"`;
+        res.setHeader("etag", etag);
+        if (req.headers["if-none-match"] === etag) {
+          requireSameBinding();
+          res.writeHead(304, { "cache-control": SCOPED_ASSET_CACHE });
+          res.end();
+          return;
+        }
+        return await answerAsset(
+          new URL(named.url),
+          servedOrRefused().account,
+          SCOPED_ASSET_CACHE,
+          requireSameBinding,
+        );
+      }
       // A hovercard read as the PR's identity: never another's, and never once its binding ended.
       const userTail = scoped && req.method === "GET" ? USER_TAIL.exec(scoped.tail) : null;
       if (scoped && userTail?.[1]) {
