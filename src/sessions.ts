@@ -15,6 +15,7 @@ import type { Connectivity } from "./connectivity.ts";
 import type { ViewedSync } from "./viewedSync.ts";
 import type { BaseChangeDeps } from "./baseChange.ts";
 import { createScopeDeps, type ScopeDeps } from "./scopeResolver.ts";
+import { canonicalPath, isInsideLocalNamespace } from "./providers/local/namespace.ts";
 import {
   createPartitionedCache,
   createWeakOwnerMemo,
@@ -277,6 +278,18 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
     // wait for it to finish (ignoring its outcome), then re-check/clone exclusively under our own account/generation.
     return running.promise.catch(() => {}).then(() => cacheCloneAt(dir, repo, deps));
   }
+  // Where the slot really leads: refused before anything is removed or made there when a
+  // link takes it into a local provider's storage. The clone is made at this canonical path.
+  const destination = (): string => {
+    const target = canonicalPath(dir);
+    if (isInsideLocalNamespace(target)) {
+      throw new UnmanagedCloneError(
+        dir,
+        `${dir} leads into a local provider's storage — refusing to remove or clone there`,
+      );
+    }
+    return target;
+  };
   const work = (async () => {
     if (deps.exists(dir)) {
       const checkEmpty = deps.isEmptyDir ?? isEmptyDir;
@@ -286,6 +299,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
           // Non-recursive: if another process started cloning into the slot
           // in between, rmdir fails with ENOTEMPTY instead of deleting its files.
           const doRmdir = deps.rmdir ?? rmdirSync;
+          destination();
           doRmdir(dir);
         } catch (error) {
           if (isRecord(error) && error.code === "ENOENT") {
@@ -315,12 +329,13 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
           );
         }
         // A purr bare clone whose origin is definitely a different GitHub repo; replace it.
+        destination();
         deps.remove(dir);
       }
     }
     const clone = deps.clone;
     if (!clone) throw new Error("resolveRepoDir requires a clone function");
-    await clone(repo, dir);
+    await clone(repo, destination());
     try {
       await deps.onCloneComplete?.(dir);
     } catch (error) {

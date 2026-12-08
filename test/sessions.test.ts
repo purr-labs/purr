@@ -6,7 +6,8 @@ import { githubSessionChange } from "../src/providers/github/operations.ts";
 import { test, beforeEach } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { ensureLocalChangeDir } from "../src/providers/local/namespace.ts";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -367,6 +368,56 @@ void test("cacheCloneAt proceeds to clone when empty-slot removal throws ENOENT"
 
   await cacheCloneAt(slotDir, "o/r", deps);
   assert.deepEqual(deps.cloned, [`o/r -> ${slotDir}`], "clone must be called");
+});
+
+void test("cacheCloneAt clones where a linked slot leads, and refuses one leading into a local provider's storage, removing nothing", async (t) => {
+  const state = realpathSync(tmpDir(t, "purr-ns-state-"));
+  const cache = realpathSync(tmpDir(t, "purr-ns-cache-"));
+  withEnv(t, { PURR_STATE_DIR: state, PURR_CACHE_DIR: cache });
+  const inside = ensureLocalChangeDir("repos", "demo", "sandbox", 1);
+  mkdirSync(join(cache, "repos"), { recursive: true });
+  symlinkSync(inside, join(cache, "repos", "o"));
+  const refused = (err: unknown) => err instanceof UnmanagedCloneError;
+
+  // Cold: nothing at the slot yet, so the clone would create it inside the namespace.
+  const cold = makeDeps({ exists: (dir) => existsSync(dir) });
+  await assert.rejects(() => cacheCloneAt(join(cache, "repos", "o", "r"), "o/r", cold), refused);
+  assert.deepEqual([cold.cloned, cold.removed], [[], []]);
+
+  // An empty slot there, and a purr-shaped clone of another repository there.
+  mkdirSync(join(inside, "empty"));
+  makeBareSlot(join(inside, "other"));
+  for (const [name, remote] of [
+    ["empty", null],
+    ["other", "o/elsewhere"],
+  ] as const) {
+    const deps = makeDeps({
+      exists: (dir) => existsSync(dir),
+      remoteRepoOf: () => remote,
+      rmdir: (dir) => {
+        deps.removed.push(dir);
+        rmSync(dir, { recursive: true });
+      },
+      remove: (dir) => {
+        deps.removed.push(dir);
+        rmSync(dir, { recursive: true });
+      },
+    });
+    await assert.rejects(
+      () => cacheCloneAt(join(cache, "repos", "o", name), `o/${name}`, deps),
+      refused,
+      name,
+    );
+    assert.deepEqual([deps.cloned, deps.removed], [[], []], name);
+    assert.ok(existsSync(join(inside, name)), name);
+  }
+
+  // A link elsewhere is followed: the clone is made where the slot really leads.
+  const owner = realpathSync(tmpDir(t, "purr-owner-"));
+  symlinkSync(owner, join(cache, "repos", "p"));
+  const linked = makeDeps({ exists: (dir) => existsSync(dir) });
+  await cacheCloneAt(join(cache, "repos", "p", "r"), "p/r", linked);
+  assert.deepEqual(linked.cloned, [`p/r -> ${join(owner, "r")}`]);
 });
 
 void test("isPurrBareClone accurately identifies bare clone shape", (t) => {
@@ -1017,7 +1068,10 @@ void test("parsePrPath extracts the ref and the scoped tail", () => {
   assert.equal(bulk.tail, "reviewed/bulk");
   assert.deepEqual(
     parsePrPath(`${prRoute("Faux-Org", "Demo", 1)}/session`, githubDispatch),
-    { id: githubChangeId("github.com", { owner: "faux-org", repo: "demo", number: 1 }), tail: "session" },
+    {
+      id: githubChangeId("github.com", { owner: "faux-org", repo: "demo", number: 1 }),
+      tail: "session",
+    },
     "case-variant refs canonicalize to one locator",
   );
   const invalid = {
