@@ -180,10 +180,10 @@ const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
 /** A local provider holding changes in one repository. */
 export interface LocalProvider {
   readonly capabilities: ProviderCapabilities;
-  /** Opens (creates) change `seed.number` and answers its operations. */
-  change: (seed: LocalChangeSeed) => ChangeOperations;
-  /** Opens (creates) change `seed.number` as a session's source: its operations and its fetch. */
-  source: (seed: LocalChangeSeed) => LocalSource;
+  /** Opens (creates) change `seed.number` of `changeName` (the provider's `name` by default). */
+  change: (seed: LocalChangeSeed, changeName?: string) => ChangeOperations;
+  /** Change `seed.number` of `changeName` as a session's source: its operations and its fetch. */
+  source: (seed: LocalChangeSeed, changeName?: string) => LocalSource;
 }
 
 /** Whether `patch` (a unified diff, context included) shows `anchor`'s line on its side. */
@@ -203,7 +203,9 @@ export const createLocalProvider = ({
   capabilities = LOCAL_TEST_COLUMN,
   beforeMergeWrite,
 }: LocalProviderOptions): LocalProvider => {
-  const git = localGit(repo);
+  /** The repository change name `changeName` lives in: `repo` for `name`, its own origin otherwise. */
+  const repoOf = (changeName: string): string =>
+    changeName === name ? repo : localOriginDir(provider, changeName);
   let ids = 0;
   // Every change opened, by id: where a merge set's layers stand.
   const layers = new Map<string, () => MergeLayerOutcome>();
@@ -254,7 +256,9 @@ export const createLocalProvider = ({
     };
   };
 
-  const change = (seed: LocalChangeSeed): ChangeOperations => {
+  const change = (seed: LocalChangeSeed, changeName: string = name): ChangeOperations => {
+    const changeRepo = repoOf(changeName);
+    const git = localGit(changeRepo);
     const checksByCommit = async (): Promise<Map<string, CommitCheck[] | null>> =>
       new Map(
         (await commits(await head())).map((oid) => {
@@ -879,7 +883,7 @@ export const createLocalProvider = ({
         };
       },
       // A local change never moves.
-      relocate: async () => ({ repo, number: seed.number }),
+      relocate: async () => ({ repo: changeRepo, number: seed.number }),
       merge: async (request) => {
         if (request.action === "merge_queue") {
           requireCapability(capabilities, "mergeQueue");
@@ -923,7 +927,7 @@ export const createLocalProvider = ({
         try {
           // One transaction: the base moves only from the base this merge read, and only while
           // the head is still the one merged. Either moving meanwhile moves nothing.
-          await refTransaction(repo, [
+          await refTransaction(changeRepo, [
             "start",
             `verify refs/heads/${seed.headBranch} ${tip}`,
             `update refs/heads/${seed.baseBranch} ${commitOid} ${onto}`,
@@ -1046,14 +1050,15 @@ export const createLocalProvider = ({
     };
   };
 
-  // Every branch of the provider's own repository into change `number`'s repository, both
-  // where the local provider namespace puts them: the repository is created on first use.
-  const fetchBranches = async (dir: string, number: number): Promise<void> => {
-    if (resolve(dir) === resolve(repo)) return;
-    if (canonicalPath(repo) !== localOriginDir(provider, name)) {
-      throw new Error(`the provider's repository ${repo} is not its origin in the namespace`);
+  // Every branch of change name `changeName`'s repository into change `number`'s repository,
+  // both where the local provider namespace puts them: the repository is created on first use.
+  const fetchBranches = async (dir: string, changeName: string, number: number): Promise<void> => {
+    const origin = repoOf(changeName);
+    if (resolve(dir) === resolve(origin)) return;
+    if (canonicalPath(origin) !== localOriginDir(provider, changeName)) {
+      throw new Error(`the provider's repository ${origin} is not its origin in the namespace`);
     }
-    const fetched = await fetchLocalRepository(provider, name, number, [
+    const fetched = await fetchLocalRepository(provider, changeName, number, [
       "+refs/heads/*:refs/local-provider/*",
     ]);
     if (canonicalPath(dir) !== fetched) {
@@ -1061,11 +1066,12 @@ export const createLocalProvider = ({
     }
   };
 
-  const source = (seed: LocalChangeSeed): LocalSource => ({
+  const source = (seed: LocalChangeSeed, changeName: string = name): LocalSource => ({
     provider: "local",
-    operations: change(seed),
+    operations: change(seed, changeName),
     fetch: async (dir, opened) => {
-      await fetchBranches(dir, seed.number);
+      await fetchBranches(dir, changeName, seed.number);
+      const git = localGit(repoOf(changeName));
       const base = await git(["merge-base", opened.baseBranch, opened.head]);
       const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
       return {
@@ -1077,7 +1083,7 @@ export const createLocalProvider = ({
       };
     },
     fetchCommit: async (dir, oid) => {
-      await fetchBranches(dir, seed.number);
+      await fetchBranches(dir, changeName, seed.number);
       return localGit(dir)(["cat-file", "-e", `${oid}^{commit}`]).then(
         () => true,
         () => false,
@@ -1114,7 +1120,7 @@ export const localRegistration = (
       display: hooks.display ?? { owner: "local", repo: name },
       open: async () => {
         hooks.opened?.(name, number);
-        return provider.source(seed);
+        return provider.source(seed, name);
       },
     };
   },

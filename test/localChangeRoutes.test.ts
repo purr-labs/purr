@@ -57,14 +57,14 @@ const LOCAL_REF = {
   needsAccount: false,
 };
 
-/** A repository with `main` and a `feature` branch one commit ahead. */
-const sandbox = (dir: string): { dir: string; head: string } => {
+/** A repository with `main` and a `feature` branch one commit ahead, setting `a` to `value`. */
+const sandbox = (dir: string, value = 2): { dir: string; head: string } => {
   builderGit("init", "-q", "-b", "main", dir);
   writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
   builderGit("-C", dir, "add", "a.ts");
   builderGit("-C", dir, "commit", "-q", "-m", "base");
   builderGit("-C", dir, "checkout", "-q", "-b", "feature");
-  writeFileSync(join(dir, "a.ts"), "export const a = 2;\n");
+  writeFileSync(join(dir, "a.ts"), `export const a = ${value};\n`);
   builderGit("-C", dir, "commit", "-q", "-am", "change a");
   return { dir, head: builderGit("-C", dir, "rev-parse", "HEAD") };
 };
@@ -514,7 +514,10 @@ void test("the terminal's status opens a registered local change through its pro
 });
 
 void test("two changes of one provider keep their own sessions, keys and pending reviews", async (t) => {
-  const { dir } = sandboxOrigin(t);
+  const { dir, head } = sandboxOrigin(t);
+  // The same number under another name: its own origin, at its own head.
+  const other = sandbox(localOriginDir(TEST_PROVIDER, "other"), 3);
+  assert.notEqual(other.head, head);
   const provider = createLocalProvider({
     repo: dir,
     viewer: VIEWER,
@@ -523,7 +526,7 @@ void test("two changes of one provider keep their own sessions, keys and pending
   });
   const dispatch = createChangeDispatch({
     providers: new Map([
-      [TEST_PROVIDER, localRegistration(provider, { sandbox: [SEED, { ...SEED, number: 2 }] })],
+      [TEST_PROVIDER, localRegistration(provider, { sandbox: [SEED], other: [SEED] })],
     ]),
     host: () => assert.fail("the GitHub host was read"),
     origin: () => assert.fail("the GitHub origin was read"),
@@ -540,9 +543,11 @@ void test("two changes of one provider keep their own sessions, keys and pending
     return resolution.id;
   };
   const one = await sessions.open(await idOf(LOCATOR));
-  const two = await sessions.open(await idOf("testlocal:local:sandbox#2"));
+  const two = await sessions.open(await idOf("testlocal:local:other#1"));
   assert.notEqual(one, two);
   assert.notEqual(one.dir, two.dir);
+  assert.equal(one.head, head);
+  assert.equal(two.head, other.head);
   assert.notEqual(reviewKey(one), reviewKey(two));
 
   // At the operations level: the server serves no review write route for a local change yet.
