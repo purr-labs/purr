@@ -79,6 +79,7 @@ import * as marks from "./marks.ts";
 import {
   applyCarryOver,
   applyReviewWrite,
+  currentSession,
   prefetchWriteDiffs,
   reviewKey,
   serialized,
@@ -6120,17 +6121,47 @@ export const startServer = async ({
     committed,
   });
   /**
-   * A local change's review after a write: re-read, stamped with the write's revision, which is
-   * also what its operation id records as committed.
+   * The revision a local write committed at, taken once its change is made and before anything
+   * acknowledges it: what its operation id records, whatever then fails.
    */
-  const acknowledgeLocalWrite = async (session: LocalSession): Promise<LocalWritten> => {
-    const ackStamp = { epoch: processEpoch, revision: nextReviewRevision(session.change) };
+  const localCommit = (session: LocalSession): number => nextReviewRevision(session.change);
+  /**
+   * `acknowledge` for a local write that committed at `committed`: its failure is the write's
+   * `CommittedError`, so the operation id stays committed and a retry is not run again.
+   */
+  const afterLocalCommit = async <T>(committed: number, acknowledge: () => Promise<T>) => {
+    try {
+      return await acknowledge();
+    } catch (error) {
+      throw new CommittedError(committed, error);
+    }
+  };
+  /**
+   * A local change's review after a write that committed at `committed`: re-read, stamped with
+   * that revision.
+   */
+  const acknowledgeLocalWrite = (
+    session: LocalSession,
+    committed = localCommit(session),
+  ): Promise<LocalWritten> => {
     // Other tabs of the change read it again.
     eventBroker.publishReviewChanged(session.change);
-    return {
-      answer: { ...(await localReviewPayload(session)), ackStamp },
-      committed: ackStamp.revision,
-    };
+    return afterLocalCommit(committed, async () => ({
+      answer: {
+        ...(await localReviewPayload(session)),
+        ackStamp: { epoch: processEpoch, revision: committed },
+      },
+      committed,
+    }));
+  };
+  /**
+   * The session `session`'s change is served from now, read inside its lane: a write queued
+   * behind an operation that rebuilt it (a new head) works against the rebuilt one.
+   */
+  const liveLocal = (session: LocalSession): LocalSession => {
+    const live = currentSession(session);
+    if (review.isGitHubSession(live)) throw new Error(`${changeKey(session.change)} is GitHub's`);
+    return live;
   };
   /**
    * A local change's review writes, by route: each through its change's own operations, in the
@@ -6145,17 +6176,20 @@ export const startServer = async ({
       const comment = asReviewCommentBody(body);
       const mode = comment.mode ?? "review";
       const ops = session.source.operations;
-      const anchorCommit =
-        comment.subjectType === "LINE" && comment.commit !== undefined
-          ? await resolveAnchorCommit(session, comment.commit)
-          : null;
-      const input = commentInputOf(comment, mode, anchorCommit, session.pr.head);
       // The change's lane serializes its writes: its pending review needs no lock of its own.
       const pendingOf: PendingReviewOf = (create) => pendingOrCreate(ops, create);
       await serialized(session, async () => {
+        // The head the comment lands on is the change's as it stands once the comment's turn
+        // comes, an operation queued ahead of it included.
+        const live = liveLocal(session);
+        const anchorCommit =
+          comment.subjectType === "LINE" && comment.commit !== undefined
+            ? await resolveAnchorCommit(live, comment.commit)
+            : null;
+        const input = commentInputOf(comment, mode, anchorCommit, live.pr.head);
         if (mode === "single") {
           try {
-            await ops.postComment(anchorCommit ?? session.pr.head, input);
+            await ops.postComment(anchorCommit ?? live.pr.head, input);
           } catch (error) {
             if (error instanceof ReviewAlreadyPendingError) {
               throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
@@ -6217,7 +6251,7 @@ export const startServer = async ({
     "POST review/submit": async (session, body) => {
       const { event, body: text } = asSubmitBody(body);
       const ops = session.source.operations;
-      const result = await serialized(session, async () => {
+      const { result, committed } = await serialized(session, async () => {
         const blocked = eventBlockedReason(
           await ops.viewer(),
           session.pr.author?.login,
@@ -6227,18 +6261,25 @@ export const startServer = async ({
         if (blocked !== null) throw new BadRequest(blocked);
         // Submitting with no pending review (a plain Approve) still goes through one.
         const reviewId = await startedPendingReview(ops, (create) => pendingOrCreate(ops, create));
-        return ops.submitReview(reviewId, event, text).catch((error: unknown) => {
+        const submitted = await ops.submitReview(reviewId, event, text).catch((error: unknown) => {
           if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
           throw error;
         });
-      });
-      // The review just submitted is the viewer's last one now: the anchor moves with it.
-      if (await fromProvider(session.change.provider, () => review.rereadLastReview(session))) {
-        eventBroker.publishLastReviewChanged(session.change, {
-          anchor: session.lastReview?.anchor ?? null,
+        const at = localCommit(session);
+        // The review just submitted is the viewer's last one now: the anchor of the session
+        // served now (one an operation queued ahead rebuilt included) moves with it.
+        await afterLocalCommit(at, async () => {
+          const live = liveLocal(session);
+          if (await review.rereadLastReview(live)) {
+            eventBroker.publishLastReviewChanged(live.change, {
+              anchor: live.lastReview?.anchor ?? null,
+            });
+          }
         });
-      }
-      const { committed } = await acknowledgeLocalWrite(session);
+        return { result: submitted, committed: at };
+      });
+      // Other tabs of the change read it again.
+      eventBroker.publishReviewChanged(session.change);
       const answer: SubmitResult = {
         state: result.state,
         ...(result.url === undefined ? {} : { url: result.url }),
@@ -6406,8 +6447,10 @@ export const startServer = async ({
     }
     const end = session.ledger.admit();
     try {
-      const { answer } = await runWithOp(op, () =>
-        fromProvider(id.provider, () =>
+      // The operation id settles on the write's own outcome (a `CommittedError` included),
+      // before a provider's failure is attributed to it.
+      const { answer } = await fromProvider(id.provider, () =>
+        runWithOp(op, () =>
           declared === null ? write!(session, body) : runDeclared(session, declared.name, body),
         ),
       );
@@ -6427,12 +6470,17 @@ export const startServer = async ({
   ): Promise<LocalWritten> => {
     const run = session.source.declared?.[name];
     if (!run) throw new UnservedOperationError(`POST ${session.change.provider}/${name}`);
-    await serialized(session, async () => {
+    const committed = await serialized(session, async () => {
       await run(body);
-      await localSessions.refresh(session.change);
+      const at = localCommit(session);
+      try {
+        await afterLocalCommit(at, () => localSessions.refresh(session.change));
+      } finally {
+        eventBroker.publishReviewChanged(session.change);
+      }
+      return at;
     });
-    eventBroker.publishReviewChanged(session.change);
-    return { answer: { ok: true }, committed: nextReviewRevision(session.change) };
+    return { answer: { ok: true }, committed };
   };
   /**
    * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A

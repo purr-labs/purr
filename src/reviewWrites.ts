@@ -1056,7 +1056,11 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
   }
 };
 
-const currentSession = (requested: Session): Session => {
+/**
+ * The session `requested`'s ledger serves now: `requested` itself unless a rebuild queued ahead
+ * of the caller replaced it (attached first when none is yet). Read inside the change's lane.
+ */
+export const currentSession = (requested: Session): Session => {
   const ledger = requested.ledger;
   if (ledger.standing(requested) === "current") return requested;
   try {

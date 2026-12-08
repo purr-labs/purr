@@ -87,6 +87,42 @@ const durableRegistration = (
     display ? { display } : {},
   );
 
+/**
+ * `registration` with each source operation (or the source's `fetch`) named in `failing` failing
+ * while it is named there: for a provider that fails part way through a write.
+ */
+const failingAt = (
+  registration: LocalProviderRegistration,
+  failing: ReadonlySet<string>,
+): LocalProviderRegistration => ({
+  ...registration,
+  lookup: async (name, number) => {
+    const handle = await registration.lookup(name, number);
+    if (handle === null) return null;
+    return {
+      display: handle.display,
+      open: async () => {
+        const source = await handle.open();
+        const refused = (what: string): Promise<never> =>
+          Promise.reject(new Error(`the provider's ${what} failed`));
+        return {
+          ...source,
+          fetch: (dir, change) =>
+            failing.has("fetch") ? refused("fetch") : source.fetch(dir, change),
+          operations: new Proxy(source.operations, {
+            get: (target, property, receiver) => {
+              const value: unknown = Reflect.get(target, property, receiver);
+              return typeof value === "function" && failing.has(String(property))
+                ? () => refused(String(property))
+                : value;
+            },
+          }),
+        };
+      },
+    };
+  },
+});
+
 /** A server serving `registration` (and GitHub, signed in), owning through `owners`. */
 const serve = async (
   t: TestContext,
@@ -129,7 +165,7 @@ interface Answer {
   head?: string;
   snapshotId?: string;
   pending?: { id: string; body: string } | null;
-  threads?: { comments: { body: string; pending?: boolean }[] }[];
+  threads?: { originalCommit?: string; comments: { body: string; pending?: boolean }[] }[];
   timeline?: { type: string; state?: string }[];
   provider?: Record<string, { resets?: number }>;
   state?: string;
@@ -138,7 +174,8 @@ interface Answer {
   ackStamp?: { epoch: number; revision: number };
   duplicate?: boolean;
   status?: string;
-  lastReview?: { anchor: string; baseChanged: boolean } | null;
+  lastReview?: { anchor: string; reviewedOid: string; baseChanged: boolean } | null;
+  committed?: number;
 }
 
 const answer = async (res: Response, status = 200): Promise<Answer> => {
@@ -555,6 +592,79 @@ for (const name of ["review", "marks"]) {
     );
   });
 }
+
+void test("a write whose acknowledgement fails after it committed stays committed under its id", async (t) => {
+  ownStorage(t);
+  origin();
+  const failing = new Set<string>();
+  const { base } = await serve(t, failingAt(durableRegistration({}), failing));
+  const epoch = await epochOf(base);
+  const ops = (id: string): Promise<Answer> =>
+    fetch(`${base}${PATH}/review/ops/${id}?epoch=${epoch}`).then((res) => answer(res));
+
+  // The comment is stored; the review read that acknowledges it fails.
+  const comment = `${PATH}/review/comments?op=op-comment&epoch=${epoch}`;
+  const body = { ...FILE_COMMENT, mode: "review" };
+  failing.add("timeline");
+  const failed = await answer(await send(base, comment, "POST", body), 500);
+  failing.delete("timeline");
+  assert.equal(typeof failed.committed, "number");
+  assert.equal((await ops("op-comment")).status, "committed");
+  assert.equal((await answer(await send(base, comment, "POST", body))).duplicate, true);
+  assert.equal((await review(base)).threads?.length, 1);
+
+  // The push moves the change's head; the session rebuild after it fails.
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  const before = builderGit("-C", dir, "rev-parse", HEAD_REF);
+  const push = `${PATH}/${TEST_PROVIDER}/push?op=op-push&epoch=${epoch}`;
+  failing.add("fetch");
+  await answer(await send(base, push, "POST", {}), 500);
+  failing.delete("fetch");
+  assert.equal((await ops("op-push")).status, "committed");
+  assert.equal((await answer(await send(base, push, "POST", {}))).duplicate, true);
+  assert.equal(builderGit("-C", dir, "rev-parse", `${HEAD_REF}^`), before);
+});
+
+/** Change #1's head in the provider's origin. */
+const headTip = (): string =>
+  builderGit("-C", localOriginDir(TEST_PROVIDER, "sandbox"), "rev-parse", HEAD_REF);
+
+void test("a submit queued behind a push moves the anchor of the session the push rebuilt", async (t) => {
+  ownStorage(t);
+  origin();
+  const parked = gate();
+  const { base } = await serve(t, durableRegistration(parked.hooks));
+  await sessionOf(base);
+  const push = send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {});
+  while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  const submit = send(base, `${PATH}/review/submit`, "POST", { event: "APPROVE", body: "ok" });
+  assert.equal(await settledSoon(submit), "pending");
+  parked.open();
+  await answer(await push);
+  await answer(await submit);
+  const served = await sessionOf(base);
+  assert.equal(served.head, headTip());
+  assert.equal(served.lastReview?.reviewedOid, headTip());
+});
+
+void test("a single comment queued behind a push lands on the head the push moved to", async (t) => {
+  ownStorage(t);
+  origin();
+  const parked = gate();
+  const { base } = await serve(t, durableRegistration(parked.hooks));
+  await sessionOf(base);
+  const push = send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {});
+  while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  const comment = send(base, `${PATH}/review/comments`, "POST", {
+    ...FILE_COMMENT,
+    mode: "single",
+  });
+  assert.equal(await settledSoon(comment), "pending");
+  parked.open();
+  await answer(await push);
+  await answer(await comment);
+  assert.equal((await review(base)).threads?.[0]?.originalCommit, headTip());
+});
 
 for (const [when, changed] of [
   ["2999-01-01T00:00:00Z", true],
