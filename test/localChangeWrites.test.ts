@@ -967,3 +967,26 @@ void test("a submit queued behind a push whose rebuild fails is refused before a
   );
   assert.equal(read.pending, null);
 });
+
+void test("a comment whose store fails before it committed is refused, and never stored by a later write", async (t) => {
+  ownStorage(t);
+  const tip = origin();
+  const { base, owners } = await serve(t, durableRegistration({}));
+  const epoch = await epochOf(base);
+  // Something else made the change's head ref before its first store claims it (at the same
+  // commit, so the head reads the same): that store's ref move conflicts.
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  builderGit("-C", dir, "update-ref", HEAD_REF, tip);
+  const comment = `${PATH}/review/comments?op=op-comment&epoch=${epoch}`;
+  await answer(await send(base, comment, "POST", { ...FILE_COMMENT, mode: "review" }), 500);
+  const ops = await answer(await fetch(`${base}${PATH}/review/ops/op-comment?epoch=${epoch}`));
+  assert.equal(ops.status, "refused");
+  assert.deepEqual((await review(base)).threads, []);
+  // The conflict cleared, an unrelated write is stored: the refused comment is not with it.
+  builderGit("-C", dir, "update-ref", "-d", HEAD_REF);
+  await answer(await send(base, `${PATH}/review/body`, "POST", { body: "later" }));
+  await owners.release(KEY);
+  const reread = await review(base);
+  assert.deepEqual(reread.threads, []);
+  assert.equal(reread.pending?.body, "later");
+});

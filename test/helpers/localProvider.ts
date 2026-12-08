@@ -19,7 +19,11 @@ import { execGit, localGitEnv, spawnGit } from "../../src/git.ts";
 import { fetchLocalRepository } from "../../src/providers/local/git.ts";
 import { canonicalPath } from "../../src/canonicalPath.ts";
 import { localChangeRefPrefix, localOriginDir } from "../../src/providers/local/namespace.ts";
-import { openLocalChangeState, type LocalStateHooks } from "../../src/providers/local/state.ts";
+import {
+  committedInLocalState,
+  openLocalChangeState,
+  type LocalStateHooks,
+} from "../../src/providers/local/state.ts";
 import type {
   ConversationCommentPayload,
   MergeLayerOutcome,
@@ -448,20 +452,20 @@ export const createLocalProvider = ({
       }));
     };
     /**
-     * `work`'s answer, once the change's review is stored. A `work` that fails undoes what it
-     * changed in memory first: a refused write leaves nothing behind, stored or shown.
+     * `work`'s answer, once the change's review is stored. A write that fails before its store
+     * committed (its steps, or the store itself) undoes what it changed in memory: a refused write
+     * leaves nothing behind, stored or shown. One the store reports committed keeps it.
      */
     const persisted = async <R>(work: () => Promise<R>): Promise<R> => {
       const before = snapshot();
-      let answer: R;
       try {
-        answer = await work();
+        const answer = await work();
+        await persist();
+        return answer;
       } catch (error) {
-        load(before);
+        if (!committedInLocalState(error)) load(before);
         throw error;
       }
-      await persist();
-      return answer;
     };
     const seeded = stored ? undefined : seed.seededThread;
     if (seeded) {
