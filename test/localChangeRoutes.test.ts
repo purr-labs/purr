@@ -5,14 +5,17 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { UNSUPPORTED_CODE } from "@purr/api-types";
 import type { Server } from "node:http";
 import type { Account } from "../src/account/account.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { GitError, RepoMissingError } from "../src/git.ts";
+import type { Deepener } from "../src/deepen.ts";
 import { launchWeb } from "../src/launch.ts";
+import { startWith } from "./helpers/multiAccountServer.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { PROVIDER_COLUMNS, UnservedOperationError } from "../src/providers/capabilities.ts";
 import {
@@ -24,6 +27,7 @@ import { createLocalSessions, type LocalChangeDir } from "../src/providers/local
 import { startServer, type StartServerOptions } from "../src/server.ts";
 import { openSession, syncCommand } from "../src/review.ts";
 import { reviewKey } from "../src/reviewWrites.ts";
+import { cloneCachePath } from "../src/sessions.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -179,6 +183,10 @@ interface Registered {
 }
 
 /** `testlocal:local:sandbox#1` registered with a local provider, and a fake GitHub counting use. */
+/** A git failure as a fetch with no network raises it. */
+const unreachable = (): GitError =>
+  new GitError(["fetch"], 128, "fatal: unable to access: Connection refused");
+
 const registered = async (t: TestContext, signedOut = false): Promise<Registered> => {
   withEnv(t, {
     PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
@@ -227,16 +235,20 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
         ...registration,
         // `broken` is a change whose lookup fails: the provider's store cannot be read. `gone`'s
         // fails as a missing repository does, `unreachable`'s as a git fetch with no network.
+        // `cutoff` is found, and its open fails as `unreachable`'s lookup does.
         lookup: (name: string, number: number) =>
           name === "broken"
             ? Promise.reject(new Error("the provider's store is unreadable"))
             : name === "gone"
               ? Promise.reject(new RepoMissingError("the provider's repository is gone"))
               : name === "unreachable"
-                ? Promise.reject(
-                    new GitError(["fetch"], 128, "fatal: unable to access: Connection refused"),
-                  )
-                : registration.lookup(name, number),
+                ? Promise.reject(unreachable())
+                : name === "cutoff"
+                  ? Promise.resolve({
+                      display: { owner: "local", repo: name },
+                      open: () => Promise.reject(unreachable()),
+                    })
+                  : registration.lookup(name, number),
       },
     ],
   ]);
@@ -762,18 +774,20 @@ void test("a presence naming only local changes reads no account", async (t) => 
   await w.assertUntouched();
 });
 
-void test("a local provider's network failure leaves GitHub online", async (t) => {
+void test("a local provider's network failure, in its lookup or its open, leaves GitHub online", async (t) => {
   const w = await world(t);
-  await w.mark();
-  const res = await fetch(
-    `${w.base}/api/pr/${encodeURIComponent("testlocal:local:unreachable#1")}/session`,
-  );
-  const answer = parsed(await res.text());
-  assert.equal(res.status, 503);
-  assert.equal(answer.offline, true);
-  assert.equal(res.headers.get("x-purr-account"), null);
-  await w.assertUntouched();
-  assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
+  for (const name of ["unreachable", "cutoff"]) {
+    await w.mark();
+    const res = await fetch(
+      `${w.base}/api/pr/${encodeURIComponent(`testlocal:local:${name}#1`)}/session`,
+    );
+    const answer = parsed(await res.text());
+    assert.equal(res.status, 503, name);
+    assert.equal(answer.offline, true, name);
+    assert.equal(res.headers.get("x-purr-account"), null, name);
+    await w.assertUntouched();
+    assert.equal(w.gh.connectivity.isOnline(), true, `${name}: GitHub marked offline`);
+  }
 });
 
 void test("a presence naming no identity for a local tab reads no account", async (t) => {
@@ -790,4 +804,39 @@ void test("a presence naming no identity for a local tab reads no account", asyn
     assert.equal(res.headers.get("x-purr-account"), null);
     await w.assertUntouched();
   }
+});
+
+void test("a local provider's network failure in a batch beside GitHub's PR leaves GitHub online", async (t) => {
+  const w = await world(t);
+  const local = encodeURIComponent("testlocal:local:unreachable#1");
+  const github = encodeURIComponent(GITHUB_KEY);
+  const res = await fetch(`${w.base}/api/activity?prs=${github},${local}`);
+  const answer = parsed(await res.text());
+  assert.equal(res.status, 503);
+  assert.equal(answer.offline, true);
+  assert.notEqual(res.headers.get("x-purr-account"), null);
+  assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
+});
+
+void test("GitHub's own network failure from git still marks GitHub offline", async (t) => {
+  const failing: Deepener = {
+    ensure: () => Promise.reject(unreachable()),
+    state: () => Promise.reject(unreachable()),
+    cancel: () => Promise.reject(unreachable()),
+    activeDirs: () => new Set(),
+    finishing: () => false,
+    stopAll: () => {},
+    release: () => {},
+    onComplete: () => () => {},
+  };
+  const s = await startWith(t, "purr-github-git-offline-", {}, { deepen: () => failing });
+  // purr's own bare clone of octo/smoke in the cache, whose download state the route reads.
+  const dir = cloneCachePath({ owner: "octo", repo: "smoke" });
+  mkdirSync(dirname(dir), { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", dir]);
+  const res = await fetch(`${new URL(s.pr).origin}/api/storage/clone/octo/smoke`);
+  const answer = parsed(await res.text());
+  assert.equal(res.status, 503, JSON.stringify(answer));
+  assert.equal(answer.offline, true);
+  assert.equal(s.gh.connectivity.isOnline(), false);
 });

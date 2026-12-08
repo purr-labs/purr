@@ -143,6 +143,30 @@ export interface LocalProviderRegistration {
 /** The registered local providers, by name. */
 export type LocalProviders = ReadonlyMap<string, LocalProviderRegistration>;
 
+/**
+ * A failure raised by a local provider's own code (its lookup, its change's open or fetch), with
+ * the provider's error as `cause`: answered as that error is, and never taken for GitHub's.
+ */
+export class LocalProviderError extends Error {
+  readonly provider: string;
+  override readonly cause: unknown;
+  constructor(provider: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "LocalProviderError";
+    this.provider = provider;
+    this.cause = cause;
+  }
+}
+
+/** `work`, its failure attributed once to `provider`. */
+export const fromProvider = async <T>(provider: string, work: () => Promise<T>): Promise<T> => {
+  try {
+    return await work();
+  } catch (error) {
+    throw error instanceof LocalProviderError ? error : new LocalProviderError(provider, error);
+  }
+};
+
 /** Throws unless every registered name is a local provider's (`isLocalProviderName`). */
 export const assertProviderNames = (providers: LocalProviders): void => {
   for (const name of providers.keys()) {
@@ -248,7 +272,9 @@ export const createChangeDispatch = ({
     }
     return {
       lookup: async () => {
-        const handle = await registration.lookup(parts.name, parts.number);
+        const handle = await fromProvider(parts.provider, () =>
+          registration.lookup(parts.name, parts.number),
+        );
         if (!handle) {
           return refusal(404, "unserved-change", `${parts.provider} serves no change ${locator}`);
         }

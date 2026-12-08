@@ -10,7 +10,7 @@ import * as git from "../git.ts";
 import { createLedger, type Stamp } from "../ledger.ts";
 import { processEpoch } from "../processStamps.ts";
 import { buildLocalSession, type LocalSession } from "../review.ts";
-import { changeKey, type ChangeDispatch, type LocalChangeId } from "./dispatch.ts";
+import { changeKey, fromProvider, type ChangeDispatch, type LocalChangeId } from "./dispatch.ts";
 
 /** What a local change keeps in its own namespace: its state, its caches, its clone. */
 export type LocalChangeDirKind = "state" | "cache" | "repos";
@@ -93,7 +93,8 @@ export const createLocalSessions = ({
       const key = changeKey(id);
       let session = built.get(key);
       if (!session) {
-        session = build(id);
+        // Every failure of the build (the lookup, the open, the fetch) is the provider's.
+        session = fromProvider(id.provider, () => build(id));
         session.catch(() => built.delete(key));
         built.set(key, session);
       }

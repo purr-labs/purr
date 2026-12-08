@@ -435,6 +435,7 @@ import {
   ChangeRefusedError,
   changeKey,
   createChangeDispatch,
+  LocalProviderError,
   githubChangeRef,
   type ChangeDispatch,
   type ChangeRefusal,
@@ -12303,7 +12304,10 @@ export const startServer = async ({
         }
       }
       return await serveStatic(res, url.pathname, shell, shellPlatform);
-    } catch (caught) {
+    } catch (thrown) {
+      // A local provider's failure is answered as the error it raised, and is never GitHub's.
+      const providerFailed = thrown instanceof LocalProviderError;
+      const caught = providerFailed ? thrown.cause : thrown;
       // A PR bound to a stored identity other than the default's, signed out: not the global
       // sign-in screen while the active identity is signed in (the default's stays 401).
       const error =
@@ -12483,8 +12487,7 @@ export const startServer = async ({
         isNetworkError(error) ||
         (error instanceof git.GitError && git.isGitNetworkErrorText(error.stderr))
       ) {
-        // A failure answering only local changes is their provider's, not GitHub's.
-        if (error instanceof git.GitError && !ACCOUNT_FREE.has(res)) {
+        if (error instanceof git.GitError && !providerFailed) {
           connectivity.reportGitHubFailure(new GitHubNetworkError(error.message, { cause: error }));
         }
         return sendJson(res, 503, { error: OFFLINE_MESSAGE, offline: true });
