@@ -20,14 +20,17 @@ import {
 } from "../src/attachments.ts";
 import {
   asAttachmentFileBody,
+  currentLeaseAuthorizer,
   isAllowedAssetRedirect,
   OFFLINE_MESSAGE,
   setAssetProxyTimeoutForTests,
   startServer,
+  walkAssetRedirects,
 } from "../src/server.ts";
 import { isKnownAttachmentRepo } from "../src/sessions.ts";
 import { assetProxyEntry } from "@purr/github-refs";
-import { createAccount } from "../src/account/account.ts";
+import { AccountChangedError, createAccount, type Lease } from "../src/account/account.ts";
+import { hostProfile } from "../src/account/hostProfile.ts";
 import * as store from "../src/state.ts";
 import {
   createConnectivity,
@@ -680,6 +683,128 @@ void test("asset proxy entry and redirect validation", () => {
   ]) {
     assert.equal(isAllowedAssetRedirect(new URL(url)), false, url);
   }
+});
+
+// AGENTS.md section 6: a stale lease never dispatches, not even without its token.
+void test("the asset proxy dispatches nothing once its lease is no longer current", async (t) => {
+  let current = false;
+  const lease: Lease = {
+    kind: "current",
+    generation: 1,
+    profile: hostProfile("github.com"),
+    principal: null,
+    writable: false,
+    accountKey: "github.com",
+    authorize: () => "token_octocat",
+  };
+  const authorize = currentLeaseAuthorizer({ isCurrent: () => current }, lease);
+  const calls: { url: string; authorization: string | null }[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+      authorization: new Headers(init?.headers).get("authorization"),
+    });
+    return new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
+  });
+  const start = new URL("https://github.com/user-attachments/assets/x");
+
+  await assert.rejects(
+    walkAssetRedirects(start, authorize, new AbortController().signal),
+    AccountChangedError,
+  );
+  assert.deepEqual(calls, []);
+
+  current = true;
+  const response = await walkAssetRedirects(start, authorize, new AbortController().signal);
+  assert.ok(response instanceof Response);
+  assert.deepEqual(calls, [{ url: start.toString(), authorization: "Bearer token_octocat" }]);
+});
+
+// The lease is asked about exactly the URL each hop fetches, in order, and its token
+// goes on the first hop only.
+void test("the asset proxy asks its lease about each hop's own URL before fetching it", async (t) => {
+  const asked: string[] = [];
+  const lease: Lease = {
+    kind: "current",
+    generation: 1,
+    profile: hostProfile("github.com"),
+    principal: null,
+    writable: false,
+    accountKey: "github.com",
+    authorize: (url) => {
+      asked.push(url);
+      return url.startsWith("https://github.com/") ? "token_octocat" : null;
+    },
+  };
+  const authorize = currentLeaseAuthorizer({ isCurrent: () => true }, lease);
+  const hops: { url: string; asked: number; authorization: string | null }[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    hops.push({
+      url,
+      asked: asked.length,
+      authorization: new Headers(init?.headers).get("authorization"),
+    });
+    return hops.length === 1
+      ? new Response(null, {
+          status: 302,
+          headers: { location: "https://private-user-images.githubusercontent.com/x.png" },
+        })
+      : new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
+  });
+
+  const response = await walkAssetRedirects(
+    new URL("https://github.com/user-attachments/assets/x"),
+    authorize,
+    new AbortController().signal,
+  );
+  assert.ok(response instanceof Response);
+  assert.deepEqual(asked, [
+    "https://github.com/user-attachments/assets/x",
+    "https://private-user-images.githubusercontent.com/x.png",
+  ]);
+  assert.deepEqual(hops, [
+    { url: asked[0], asked: 1, authorization: "Bearer token_octocat" },
+    { url: asked[1], asked: 2, authorization: null },
+  ]);
+});
+
+// The account may change while a hop is in flight: the redirect it answers
+// with is not followed, not even without the token.
+void test("the asset proxy follows no redirect once its lease goes stale mid-walk", async (t) => {
+  let current = true;
+  const lease: Lease = {
+    kind: "current",
+    generation: 1,
+    profile: hostProfile("github.com"),
+    principal: null,
+    writable: false,
+    accountKey: "github.com",
+    authorize: () => "token_octocat",
+  };
+  const authorize = currentLeaseAuthorizer({ isCurrent: () => current }, lease);
+  const urls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    urls.push(
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+    );
+    current = false; // the account changes while the first hop is answered
+    return new Response(null, {
+      status: 302,
+      headers: { location: "https://private-user-images.githubusercontent.com/x.png" },
+    });
+  });
+
+  await assert.rejects(
+    walkAssetRedirects(
+      new URL("https://github.com/user-attachments/assets/x"),
+      authorize,
+      new AbortController().signal,
+    ),
+    AccountChangedError,
+  );
+  assert.deepEqual(urls, ["https://github.com/user-attachments/assets/x"]);
 });
 
 void test("the asset-proxy route redirects and response policy", async (t) => {
