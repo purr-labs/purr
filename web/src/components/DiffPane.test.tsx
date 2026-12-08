@@ -4527,6 +4527,10 @@ describe("DiffPane composer drafts survive a scope switch", () => {
         if (url.includes("/review/comments")) {
           return postPromise;
         }
+        // The lost post's operation, looked up: the server never ran it.
+        if (url.includes("/review/ops/")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: "refused" }) });
+        }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
       }),
     );

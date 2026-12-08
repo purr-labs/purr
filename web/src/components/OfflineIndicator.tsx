@@ -15,8 +15,13 @@ import { isArea } from "../queries/keys.ts";
 
 import { connectivityKey, useConnectivity } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
-import { useWaitingForServer } from "../lib/reviewQueue.ts";
-import { Tooltip } from "@/ui";
+import {
+  recoverNow,
+  RECOVERING_TEXT,
+  useRecovering,
+  useWaitingForServer,
+} from "../lib/reviewQueue.ts";
+import { Button, Tooltip } from "@/ui";
 
 const cloudOffIconClass = css({
   flex: "none",
@@ -166,6 +171,28 @@ export const OfflineIndicator = ({
 
   const pr = useUi((s) => s.pr);
   const waitingForServer = useWaitingForServer(pr);
+  const recovering = useRecovering(pr);
+  const [recoverBusy, setRecoverBusy] = useState(false);
+
+  // Only a local change's writes are held for recovery, and it is the one to recover now.
+  if (recovering && pr !== null) {
+    const recover = (): void => {
+      setRecoverBusy(true);
+      recoverNow(pr)
+        .catch((error: unknown) => {
+          toast(`Recovering failed: ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => setRecoverBusy(false));
+    };
+    return (
+      <span data-offline-chip="" data-recovering="" className={offlineChipClass} role="status">
+        {RECOVERING_TEXT}
+        <Button variant="ghost" size="sm" disabled={recoverBusy} onClick={recover}>
+          Recover now
+        </Button>
+      </span>
+    );
+  }
 
   if (waitingForServer) {
     return (

@@ -1,9 +1,10 @@
 import { prApiPath } from "@purr/api-types";
 import { create } from "zustand";
 import type { PrLocated } from "@purr/api-types";
-import { ApiError, api } from "../api.ts";
+import type { LedgerStamp } from "@purr/api-types";
+import { ApiError, OfflineError, api, post, revisionOfPr } from "../api.ts";
 import { toast } from "../store.ts";
-import { epochOf, seeEpoch } from "./reviewOwners.ts";
+import { epochOf, onOwnerChange, seeEpoch } from "./reviewOwners.ts";
 import { needAll } from "./reviewDemand.ts";
 
 import type { PendingReview } from "./pendingReview.ts";
@@ -14,27 +15,68 @@ export interface QueuedWrite<R> {
   /** The request: POSTs with `?op=<id>&epoch=<n>` and answers the parsed body. */
   send: (op: string, epoch: number) => Promise<R>;
   /** The write's answer (or a committed error / lookup) as a layer; called in queue order. */
-  landed: (outcome: WriteOutcome<R>) => void | Promise<void>;
+  landed: (outcome: LandedOutcome<R>) => void | Promise<void>;
 }
 
 export type WriteOutcome<R> =
   | { kind: "answered"; answer: R } // has committed, at, epoch
   | { kind: "committed"; committed: number; epoch: number } // committed error or lookup
-  | { kind: "refused"; reason: string; code?: string } // stale, blocked, invalid, refused id
-  | { kind: "owner"; epoch: number | null }; // stale_epoch / unknown-owner / owner_changed
+  // Stale, blocked, invalid, refused id; `error` is the server's own answer, when there was one.
+  | { kind: "refused"; reason: string; code?: string; error?: unknown }
+  | { kind: "owner"; epoch: number | null } // stale_epoch / owner_changed
+  // It may have been applied and nothing can tell: the user decides, nothing resends it.
+  | { kind: "indeterminate" }
+  // The change has a write it could not settle: the PR's writes hold until it is recovered.
+  | { kind: "recovering"; op: string; epoch: number };
+
+/** What a write lands as: a recovering write is held until its recovery settles it. */
+export type LandedOutcome<R> = Exclude<WriteOutcome<R>, { kind: "recovering" }>;
+
+/** A write's operation id and the owner epoch it is sent under. */
+export interface Operation {
+  op: string;
+  epoch: number;
+}
+
+/** `url` naming a write's operation: what the server registers, answers duplicates from and looks up. */
+export const withOperation = (url: string, { op, epoch }: Operation): string =>
+  `${url}${url.includes("?") ? "&" : "?"}op=${encodeURIComponent(op)}&epoch=${epoch}`;
+
+/** What a write that could not be settled says, in place of a failure's "X failed: …". */
+export class WriteNotSettledError extends Error {}
+
+/** The change's state was moved and could not be read again in three tries. */
+export const CHANGE_STALE_TEXT = "Couldn't read the change again; try again";
+/** A write whose PR another owner took over meanwhile: offered again, never resent. */
+export const REOPENED_TEXT = "This change was reopened; send again?";
+/** The PR is owned by another purr process: nothing was sent. */
+export const OWNED_ELSEWHERE_TEXT = "This PR is open in another purr window";
+/** A held write whose PR now acts as another identity: offered again, never sent as it. */
+export const REBOUND_TEXT = "This change now acts as another account; send it again";
+/** What a write dropped by an account reset lands as. */
+const ACCOUNT_CHANGED_TEXT = "Account changed — pending review actions were dropped";
+/** The write indicator while a change is recovered. */
+export const RECOVERING_TEXT =
+  "Not saved yet: purr is recovering this change. Your edits are kept.";
 
 interface QueueItem<R> {
   write: QueuedWrite<R>;
-  resolve: (outcome: WriteOutcome<R>) => void;
+  resolve: (outcome: LandedOutcome<R>) => void;
   reject: (error: unknown) => void;
+  /** The PR's acting revision when it was queued: a held item is sent only under it. */
+  identity: string | null;
+  /** Whether it waited on the PR's hold. */
+  held: boolean;
 }
 
 interface LookupResponse {
-  status: "pending" | "refused" | "committed" | "unknown-owner";
+  status: "pending" | "refused" | "committed" | "unknown" | "unknown-owner" | "recovery-required";
   committed?: number;
 }
 
 const BACKOFF = [1000, 2000, 5000, 10000, 30000];
+/** The waits before each resend of a write the change refused as stale; three resends in all. */
+const STALE_RESENDS = [1000, 2000, 5000];
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -60,9 +102,27 @@ const stampOf = (key: string): string => `${generation}:${prGenerations.get(key)
 /** Thrown inside a lookup that outlived a reset; its drain stops quietly. */
 class QueueReset extends Error {}
 
-const useWaitingStore = create<{ waiting: ReadonlySet<string> }>(() => ({
+const useWaitingStore = create<{
+  waiting: ReadonlySet<string>;
+  recovering: ReadonlySet<string>;
+}>(() => ({
   waiting: new Set(),
+  recovering: new Set(),
 }));
+
+const setRecovering = (key: string, isRecovering: boolean): void => {
+  useWaitingStore.setState((s) => {
+    if (s.recovering.has(key) === isRecovering) return s;
+    const next = new Set(s.recovering);
+    if (isRecovering) next.add(key);
+    else next.delete(key);
+    return { recovering: next };
+  });
+};
+
+/** Whether the PR's writes are held while its change is recovered. */
+export const useRecovering = (pr: PrLocated | null): boolean =>
+  useWaitingStore((s) => (pr ? s.recovering.has(prKeyStr(pr)) : false));
 
 export const setWaitingForServer = (pr: PrLocated, isWaiting: boolean): void => {
   const key = prKeyStr(pr);
@@ -126,9 +186,15 @@ const lookupOperation = async (
       setWaitingForServer(pr, false);
       return { kind: "refused", reason: "refused by server" };
     }
-    if (res?.status === "unknown-owner") {
+    // `unknown-owner`: another owner, and no receipt of the operation. That is not knowing,
+    // never "it did not run", as an expired receipt reads the same.
+    if (res?.status === "unknown" || res?.status === "unknown-owner") {
       setWaitingForServer(pr, false);
-      return { kind: "owner", epoch: null };
+      return { kind: "indeterminate" };
+    }
+    if (res?.status === "recovery-required") {
+      setWaitingForServer(pr, false);
+      return { kind: "recovering", op, epoch };
     }
     // A failed request, or an answer that names no known status, which is
     // no answer: ask again after the backoff. Looping straight back would
@@ -138,6 +204,192 @@ const lookupOperation = async (
     await sleep(BACKOFF[Math.min(failures - 1, BACKOFF.length - 1)]!);
     stillCurrent();
   }
+};
+
+/** What a write's refusal proves, once the refusals it is sent again after are handled. */
+const settleRefusal = (
+  pr: PrLocated,
+  err: ApiError,
+  op: string,
+  epoch: number,
+): WriteOutcome<never> | Promise<WriteOutcome<never>> => {
+  if (err.status === 409 && err.code === "pending") return lookupOperation(pr, op, epoch);
+  if (err.code === "outcome-unknown") return { kind: "indeterminate" };
+  if (err.status === 503 && err.code === "change_needs_recovery") {
+    return { kind: "recovering", op, epoch };
+  }
+  if (
+    err.status === 409 &&
+    (err.code === "stale_epoch" || err.code === "owner_changed" || err.code === "unknown-owner")
+  ) {
+    return { kind: "owner", epoch: err.epoch ?? null };
+  }
+  if (err.status >= 500 && typeof err.committed === "number") {
+    return { kind: "committed", committed: err.committed, epoch };
+  }
+  return {
+    kind: "refused",
+    reason: err.message,
+    ...(err.code === undefined ? {} : { code: err.code }),
+    error: err,
+  };
+};
+
+/**
+ * Sends one write and settles what its answer proves. It is sent again only when the answer
+ * proves nothing ran: a `change_stale` refusal under a fresh operation id, after 1 s, 2 s, then
+ * 5 s; a `stale_epoch` refusal (answered before its id was registered) under the same id, when
+ * `staleEpoch` says so. Any other answer that does not settle it is looked up, never resent.
+ */
+const attemptWrite = async <R>(
+  pr: PrLocated,
+  send: (op: string, epoch: number) => Promise<R>,
+  stillCurrent: () => void,
+  staleEpoch?: (epoch: number | null) => Promise<boolean>,
+): Promise<WriteOutcome<R>> => {
+  let op = crypto.randomUUID();
+  let staleResends = 0;
+  for (;;) {
+    const epoch = epochOf(pr);
+    try {
+      const answer = await send(op, epoch);
+      stillCurrent();
+      if (staleResends > 0) setWaitingForServer(pr, false);
+      if (
+        typeof answer === "object" &&
+        answer !== null &&
+        "duplicate" in answer &&
+        (answer as { duplicate?: unknown }).duplicate === true
+      ) {
+        const committed =
+          "committed" in answer && typeof answer.committed === "number" ? answer.committed : 0;
+        needAll(pr, "fresh");
+        return { kind: "committed", committed, epoch };
+      }
+      return { kind: "answered", answer };
+    } catch (err: unknown) {
+      if (err instanceof QueueReset) throw err;
+      stillCurrent();
+      // The server's offline refusal: nothing was sent.
+      if (err instanceof OfflineError) return { kind: "refused", reason: err.message, error: err };
+      // Network failure, abort, non-JSON body: an unknown outcome.
+      if (!(err instanceof ApiError)) return lookupOperation(pr, op, epoch);
+      if (err.status === 503 && err.code === "change_stale") {
+        const wait = STALE_RESENDS[staleResends];
+        if (wait === undefined) {
+          setWaitingForServer(pr, false);
+          return { kind: "refused", reason: CHANGE_STALE_TEXT, code: "change_stale" };
+        }
+        staleResends++;
+        setWaitingForServer(pr, true);
+        await sleep(wait);
+        stillCurrent();
+        op = crypto.randomUUID();
+        continue;
+      }
+      if (staleResends > 0) setWaitingForServer(pr, false);
+      if (err.status === 409 && err.code === "stale_epoch" && staleEpoch) {
+        const current = typeof err.payload.epoch === "number" ? err.payload.epoch : null;
+        if (await staleEpoch(current)) {
+          stillCurrent();
+          continue;
+        }
+        if (current === null) {
+          return { kind: "refused", reason: OWNED_ELSEWHERE_TEXT, code: "stale_epoch", error: err };
+        }
+      }
+      return settleRefusal(pr, err, op, epoch);
+    }
+  }
+};
+
+/**
+ * The PR's hold while its change is recovered. It is the PR's, next to its queue, never the
+ * write's that met it, so retiring or dropping that write does not end it: only the recovery's
+ * own outcome does. `released` settles once every write it holds was looked up again.
+ */
+interface Hold {
+  count: number;
+  released: Promise<void>;
+  release: () => void;
+  /** The epoch subscriptions its writes wait on. */
+  waits: Set<() => void>;
+}
+
+// oxlint-disable-next-line purr/no-adhoc-state -- per-PR write hold, beside the queues
+const holds = new Map<string, Hold>();
+
+const holdOf = (key: string): Hold => {
+  let hold = holds.get(key);
+  if (!hold) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    hold = { count: 0, released: promise, release: resolve, waits: new Set() };
+    holds.set(key, hold);
+    setRecovering(key, true);
+  }
+  return hold;
+};
+
+const endHold = (key: string, hold: Hold): void => {
+  for (const off of hold.waits) off();
+  hold.waits.clear();
+  if (holds.get(key) === hold) {
+    holds.delete(key);
+    setRecovering(key, false);
+  }
+  hold.release();
+};
+
+/** Resolves once nothing holds the PR's writes. */
+const unheld = async (key: string): Promise<void> => {
+  for (let hold = holds.get(key); hold; hold = holds.get(key)) await hold.released;
+};
+
+/**
+ * A write the change could not settle: held until the PR's epoch moves (its change acquired
+ * again, which recovers it), then looked up once, where its receipt says what became of it.
+ * Nothing polls meanwhile.
+ */
+const settleAfterRecovery = <R>(
+  pr: PrLocated,
+  op: string,
+  epoch: number,
+): Promise<LandedOutcome<R>> => {
+  const key = prKeyStr(pr);
+  const hold = holdOf(key);
+  hold.count++;
+  return new Promise((resolve) => {
+    const settle = (outcome: LandedOutcome<R>): void => {
+      resolve(outcome);
+      hold.count--;
+      if (hold.count === 0) endHold(key, hold);
+    };
+    const wait = (): void => {
+      const off = onOwnerChange((moved) => {
+        if (prKeyStr(moved) !== key) return;
+        off();
+        hold.waits.delete(off);
+        lookupOperation(pr, op, epoch).then(
+          (outcome) => {
+            if (outcome.kind === "recovering") wait();
+            else settle(outcome);
+          },
+          () => settle({ kind: "indeterminate" }),
+        );
+      });
+      hold.waits.add(off);
+    };
+    wait();
+  });
+};
+
+/**
+ * Recovers `pr`'s change now (a local change's): the server releases and acquires it again,
+ * which recovers it, and its new epoch settles the writes the PR holds.
+ */
+export const recoverNow = async (pr: PrLocated): Promise<void> => {
+  const { stamp } = await post<{ stamp: LedgerStamp }>(`${prApiPath(pr)}/recover`);
+  seeEpoch(pr, stamp.epoch, stamp.revision);
 };
 
 const drainQueue = async (pr: PrLocated): Promise<void> => {
@@ -154,49 +406,26 @@ const drainQueue = async (pr: PrLocated): Promise<void> => {
     if (!queue) return;
     while (queue.length > 0) {
       const item = queue[0]!;
-
-      const op = crypto.randomUUID();
-      const epoch = epochOf(pr);
-      let outcome: WriteOutcome<unknown>;
-
-      try {
-        const answer = await item.write.send(op, epoch);
+      // Later writes would meet the same refusal: none is sent while the change is recovered.
+      if (holds.has(key)) {
+        for (const waiting of queue) waiting.held = true;
+        await unheld(key);
         stillCurrent();
-        if (
-          typeof answer === "object" &&
-          answer !== null &&
-          "duplicate" in answer &&
-          (answer as { duplicate?: unknown }).duplicate === true
-        ) {
-          const committed =
-            "committed" in answer && typeof answer.committed === "number" ? answer.committed : 0;
-          needAll(pr, "fresh");
-          outcome = { kind: "committed", committed, epoch };
+      }
+
+      let outcome: LandedOutcome<unknown>;
+      if (item.held && revisionOfPr(pr.locator) !== item.identity) {
+        // Held, it resumes only as the identity it was queued as.
+        outcome = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
+      } else {
+        const sent = await attemptWrite(pr, item.write.send, stillCurrent);
+        if (sent.kind === "recovering") {
+          for (const waiting of queue) waiting.held = true;
+          outcome = await settleAfterRecovery(pr, sent.op, sent.epoch);
         } else {
-          outcome = { kind: "answered", answer };
+          outcome = sent;
         }
-      } catch (err: unknown) {
-        if (err instanceof QueueReset) throw err;
         stillCurrent();
-        if (err instanceof ApiError) {
-          if (err.status === 409 && err.code === "pending") {
-            outcome = await lookupOperation(pr, op, epoch);
-          } else if (
-            err.status === 409 &&
-            (err.code === "stale_epoch" ||
-              err.code === "owner_changed" ||
-              err.code === "unknown-owner")
-          ) {
-            outcome = { kind: "owner", epoch: err.epoch ?? null };
-          } else if (err.status >= 500 && typeof err.committed === "number") {
-            outcome = { kind: "committed", committed: err.committed, epoch };
-          } else {
-            outcome = { kind: "refused", reason: err.message, code: err.code };
-          }
-        } else {
-          // Network failure, abort, non-JSON body -> unknown outcome
-          outcome = await lookupOperation(pr, op, epoch);
-        }
       }
 
       if (outcome.kind === "owner" && outcome.epoch !== null) {
@@ -225,7 +454,7 @@ const drainQueue = async (pr: PrLocated): Promise<void> => {
   }
 };
 
-export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<WriteOutcome<R>> => {
+export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<LandedOutcome<R>> => {
   const key = prKeyStr(pr);
   let queue = queues.get(key);
   if (!queue) {
@@ -234,12 +463,82 @@ export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<WriteO
   }
   queueRefs.set(key, pr);
 
-  return new Promise<WriteOutcome<R>>((resolve, reject) => {
+  return new Promise<LandedOutcome<R>>((resolve, reject) => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-    const item = { write, resolve, reject } as QueueItem<unknown>;
+    const item = {
+      write,
+      resolve,
+      reject,
+      identity: revisionOfPr(pr.locator),
+      held: holds.has(key),
+    } as QueueItem<unknown>;
     queue.push(item);
     void drainQueue(pr);
   });
+};
+
+/**
+ * A review write outside the queue (a comment, a reply, a resolve…), sent under its own
+ * operation id once nothing holds its PR. A PR with no epoch seen yet has its session opened
+ * first (`open`), which acquires it and names its epoch. A `stale_epoch` refusal is sent again
+ * once: at the epoch it names, or, naming none, after the session is opened again (`open(true)`)
+ * when it was not opened for this write already; otherwise the PR is another window's.
+ */
+export const sendReviewWrite = async <R>(
+  pr: PrLocated,
+  send: (op: string, epoch: number) => Promise<R>,
+  open: (again: boolean) => Promise<void>,
+): Promise<LandedOutcome<R>> => {
+  const key = prKeyStr(pr);
+  const identity = revisionOfPr(pr.locator);
+  if (holds.has(key)) {
+    await unheld(key);
+    if (revisionOfPr(pr.locator) !== identity) {
+      return { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
+    }
+  }
+  let opened = false;
+  let openError: unknown;
+  const openSession = async (again: boolean): Promise<boolean> => {
+    try {
+      await open(again);
+      opened = true;
+      return true;
+    } catch (error) {
+      openError = error;
+      return false;
+    }
+  };
+  const openRefused = (): LandedOutcome<R> => ({
+    kind: "refused",
+    reason: openError instanceof Error ? openError.message : String(openError),
+    ...(openError instanceof ApiError && openError.code !== undefined
+      ? { code: openError.code }
+      : {}),
+    error: openError,
+  });
+  // Nothing is sent to a PR whose session cannot be opened.
+  if (epochOf(pr) === 0 && !(await openSession(false))) return openRefused();
+  let resent = false;
+  try {
+    const sent = await attemptWrite(
+      pr,
+      send,
+      () => {},
+      async (epoch) => {
+        if (resent) return false;
+        if (epoch !== null) seeEpoch(pr, epoch);
+        else if (opened || !(await openSession(true))) return false;
+        resent = true;
+        return true;
+      },
+    );
+    if (openError !== undefined) return openRefused();
+    return sent.kind === "recovering" ? await settleAfterRecovery(pr, sent.op, sent.epoch) : sent;
+  } catch (error) {
+    if (!(error instanceof QueueReset)) throw error;
+    return { kind: "refused", reason: ACCOUNT_CHANGED_TEXT, code: "account-changed" };
+  }
 };
 
 export const resetReviewQueue = (): void => {
@@ -248,7 +547,8 @@ export const resetReviewQueue = (): void => {
   queueRefs.clear();
   activeDrains.clear();
   landedRunningPrs.clear();
-  useWaitingStore.setState({ waiting: new Set() });
+  for (const [key, hold] of holds) endHold(key, hold);
+  useWaitingStore.setState({ waiting: new Set(), recovering: new Set() });
 };
 
 /** Forgets one PR's queue: its drain and lookups stop at their next await. */
@@ -280,13 +580,13 @@ export const dropQueuedIntents = (owns: (pr: string) => boolean = () => true): v
       hadItems = true;
       item.resolve({
         kind: "refused",
-        reason: "Account changed — pending review actions were dropped",
+        reason: ACCOUNT_CHANGED_TEXT,
         code: "account-changed",
       });
     }
     resetPrQueue(key);
   }
   if (hadItems) {
-    toast("Account changed — pending review actions were dropped");
+    toast(ACCOUNT_CHANGED_TEXT);
   }
 };

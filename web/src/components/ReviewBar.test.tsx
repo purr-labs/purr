@@ -150,7 +150,7 @@ const bodyServer = (actingNow: () => ReturnType<typeof answer>) => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/review/body") && init?.method === "POST") {
+      if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
         writes.push({
           body: typeof init.body === "string" ? JSON.parse(init.body).body : "",
           revision: new Headers(init.headers).get("x-purr-account"),
@@ -1010,7 +1010,7 @@ describe("ReviewBar", () => {
     fireEvent.blur(bodyComposer());
     await waitFor(() =>
       expect(writesOf(fetchSpy).map(([url]) => url)).toEqual([
-        expect.stringMatching(/\/review\/body$/),
+        expect.stringMatching(/\/review\/body\?op=/),
       ]),
     );
     expect(JSON.parse(String(writesOf(fetchSpy)[0]?.[1]?.body))).toEqual({ body: "" });
@@ -1236,7 +1236,7 @@ describe("ReviewBar", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string, init?: RequestInit) => {
-          if (url.endsWith("/review/body") && init?.method === "POST") {
+          if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
             writes.push({
               ...(typeof init.body === "string" ? JSON.parse(init.body) : {}),
               revision: new Headers(init.headers).get("x-purr-account"),
@@ -1268,7 +1268,7 @@ describe("ReviewBar", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string, init?: RequestInit) => {
-          if (url.endsWith("/review/body") && init?.method === "POST") {
+          if (url.split("?")[0]!.endsWith("/review/body") && init?.method === "POST") {
             writes.push(typeof init.body === "string" ? JSON.parse(init.body) : init.body);
           }
           const payload = url.includes("/acting")

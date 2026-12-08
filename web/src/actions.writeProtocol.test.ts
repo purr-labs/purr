@@ -1,0 +1,248 @@
+// Review writes under operation ids: every write names its operation, and the answers the
+// protocol cannot settle (may have run, reopened, stale) keep the draft and leave the choice
+// to the user, never to a silent resend.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PrRefPayload, ReviewPayload } from "@purr/api-types";
+
+import {
+  addComment,
+  addConversationComment,
+  deleteComment,
+  discardOutbox,
+  replyToThread,
+  requeueOutbox,
+  setReviewed,
+  setThreadResolved,
+  submitReview,
+  updateComment,
+} from "./actions.ts";
+import { queryClient } from "./queryClient.ts";
+import { reviewKey } from "./queries/keys.ts";
+import { CHANGE_STALE_TEXT, REOPENED_TEXT } from "./lib/reviewQueue.ts";
+import {
+  emptyReview,
+  fixtureRef,
+  makeComment,
+  makeFile,
+  makeSession,
+  makeThread,
+  resetUi,
+  seedSession,
+  testRef,
+} from "./test/fixtures.tsx";
+import { useUi } from "./store.ts";
+
+type Answer = { ok: boolean; status?: number; json: () => Promise<unknown> };
+type Route = (url: string, init?: RequestInit) => Answer | undefined;
+
+const ok = (body: unknown): Answer => ({ ok: true, json: () => Promise.resolve(body) });
+const failed = (status: number, body: Record<string, unknown>): Answer => ({
+  ok: false,
+  status,
+  json: () => Promise.resolve(body),
+});
+
+/** A fetch answered by the first route that answers, `emptyReview` otherwise; it records every call. */
+const stubFetch = (...routes: Route[]) => {
+  const calls: { url: string; method: string }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method ?? "GET" });
+      for (const route of routes) {
+        const answer = route(url, init);
+        if (answer) return Promise.resolve(answer);
+      }
+      return Promise.resolve(ok(emptyReview));
+    }),
+  );
+  return calls;
+};
+
+const writesTo = (calls: { url: string; method: string }[], tail: string) =>
+  calls.filter(({ url, method }) => method !== "GET" && url.split("?")[0]!.endsWith(tail));
+
+const composerOnLine3 = { path: "src/widget.ts", side: "RIGHT" as const, line: 3 };
+
+describe("review writes carry operation ids", () => {
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts", composer: composerOnLine3 });
+    seedSession(queryClient, fixtureRef, makeSession({ stamp: { epoch: 3, revision: 1 } }));
+    queryClient.setQueryData(reviewKey(fixtureRef), {
+      ...emptyReview,
+      threads: [makeThread({ id: "PRRT_1" })],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("every review write names its operation and the PR's epoch", async () => {
+    const calls = stubFetch((url) =>
+      url.includes("/review/submit") ? ok({ state: "COMMENTED" }) : undefined,
+    );
+    await addComment({ side: "RIGHT", line: 3, body: "hello" });
+    await replyToThread("PRRT_1", "a reply");
+    await setThreadResolved("PRRT_1", true);
+    await updateComment("PRRC_1", "edited");
+    await deleteComment("PRRC_1");
+    await addConversationComment("hi");
+    await discardOutbox(["e1"]);
+    await requeueOutbox(["e1"]);
+    await submitReview("COMMENT", "done");
+
+    // Review writes: the submit's follow-up refresh is not one.
+    const writes = calls.filter(
+      ({ url, method }) => method !== "GET" && /\/(review|outbox)\//.test(url),
+    );
+    const tails = writes.map(({ url }) => url.split("?")[0]!.replace(/^.*\/api\/pr\/[^/]+/, ""));
+    expect(tails).toEqual(
+      expect.arrayContaining([
+        "/review/comments",
+        "/review/replies",
+        "/review/resolve",
+        "/review/conversation",
+        "/outbox/discard",
+        "/outbox/requeue",
+        "/review/submit",
+      ]),
+    );
+    for (const { url } of writes) {
+      const params = new URLSearchParams(url.split("?")[1] ?? "");
+      expect(params.get("op"), url).toMatch(/^[0-9a-f-]{36}$/);
+      expect(params.get("epoch"), url).toBe("3");
+    }
+    // One id per write.
+    expect(
+      new Set(writes.map(({ url }) => new URLSearchParams(url.split("?")[1]).get("op"))).size,
+    ).toBe(writes.length);
+  });
+
+  it("a comment that may have been posted keeps its draft and is never settled from the re-read, even when an identical comment is there", async () => {
+    queryClient.setQueryData(reviewKey(fixtureRef), {
+      ...emptyReview,
+      threads: [
+        makeThread({
+          id: "PRRT_9",
+          path: "src/widget.ts",
+          line: 3,
+          comments: [makeComment({ id: "PRRC_9", body: "hello" })],
+        }),
+      ],
+    } satisfies ReviewPayload);
+    const calls = stubFetch((url, init) =>
+      init?.method === "POST" && url.includes("/review/comments")
+        ? failed(502, { error: "maybe", code: "outcome-unknown" })
+        : undefined,
+    );
+    await addComment({ side: "RIGHT", line: 3, body: "hello" });
+
+    expect(writesTo(calls, "/review/comments")).toHaveLength(1);
+    expect(calls.some(({ url }) => url.includes("/review/ops/"))).toBe(false);
+    expect(useUi.getState().toast?.message).toMatch(/^May not have been posted/);
+    expect(useUi.getState().composer).toEqual(composerOnLine3);
+  });
+
+  it("a comment whose PR was reopened by another owner is offered again, not resent", async () => {
+    const calls = stubFetch((url, init) =>
+      init?.method === "POST" && url.includes("/review/comments")
+        ? failed(409, { error: "moved", code: "owner_changed" })
+        : undefined,
+    );
+    await addComment({ side: "RIGHT", line: 3, body: "hello" });
+
+    expect(writesTo(calls, "/review/comments")).toHaveLength(1);
+    expect(useUi.getState().toast?.message).toBe(REOPENED_TEXT);
+    expect(useUi.getState().composer).toEqual(composerOnLine3);
+  });
+
+  it("a comment the change refused as stale is sent again three times with fresh ids, then kept with the stale text", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const calls = stubFetch((url, init) =>
+      init?.method === "POST" && url.includes("/review/comments")
+        ? failed(503, { error: "stale", code: "change_stale", retryable: true })
+        : undefined,
+    );
+    const posting = addComment({ side: "RIGHT", line: 3, body: "hello" });
+    await vi.advanceTimersByTimeAsync(9_000);
+    await posting;
+
+    const posts = writesTo(calls, "/review/comments");
+    expect(posts).toHaveLength(4);
+    expect(
+      new Set(posts.map(({ url }) => new URLSearchParams(url.split("?")[1]).get("op"))).size,
+    ).toBe(4);
+    expect(useUi.getState().toast?.message).toBe(CHANGE_STALE_TEXT);
+    expect(useUi.getState().composer).toEqual(composerOnLine3);
+  });
+
+  it("a check the change refused as stale lands refused with Try again, which sends it anew", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    seedSession(
+      queryClient,
+      fixtureRef,
+      makeSession({
+        stamp: { epoch: 3, revision: 1 },
+        headFiles: [makeFile("src/widget.ts", { reviewed: false })],
+      }),
+    );
+    const calls = stubFetch((url, init) =>
+      init?.method === "POST" && url.includes("/reviewed")
+        ? failed(503, { error: "stale", code: "change_stale", retryable: true })
+        : undefined,
+    );
+    const checking = setReviewed("src/widget.ts", true);
+    await vi.advanceTimersByTimeAsync(9_000);
+    await checking;
+
+    expect(writesTo(calls, "/reviewed")).toHaveLength(4);
+    const toast = useUi.getState().toast;
+    expect(toast?.message).toBe(CHANGE_STALE_TEXT);
+    expect(toast?.action?.label).toBe("Try again");
+
+    toast?.action?.run();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(writesTo(calls, "/reviewed")).toHaveLength(5);
+  });
+});
+
+describe("a write to a PR with no epoch yet", () => {
+  const cold: PrRefPayload = testRef(12, { locator: "L12" });
+
+  beforeEach(() => {
+    resetUi();
+    seedSession(queryClient, fixtureRef, makeSession());
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("opens the PR's session first, then sends once at its epoch", async () => {
+    const calls = stubFetch((url) =>
+      url.endsWith("/api/pr/L12/session")
+        ? ok(makeSession({ stamp: { epoch: 6, revision: 2 } }))
+        : undefined,
+    );
+    await discardOutbox(["e1"], cold);
+
+    const opened = calls.findIndex(({ url }) => url.endsWith("/api/pr/L12/session"));
+    const sent = calls.findIndex(({ url }) => url.includes("/api/pr/L12/outbox/discard"));
+    expect(opened).toBeGreaterThanOrEqual(0);
+    expect(sent).toBeGreaterThan(opened);
+    expect(writesTo(calls, "/outbox/discard")).toHaveLength(1);
+    expect(new URLSearchParams(calls[sent]!.url.split("?")[1]).get("epoch")).toBe("6");
+  });
+
+  it("sends nothing when the session cannot be opened", async () => {
+    const calls = stubFetch((url) =>
+      url.endsWith("/api/pr/L12/session")
+        ? failed(409, { error: "open in another purr", code: "owned_elsewhere" })
+        : undefined,
+    );
+    await discardOutbox(["e1"], cold);
+
+    expect(writesTo(calls, "/outbox/discard")).toHaveLength(0);
+    expect(useUi.getState().toast?.message).toMatch(/^Discard failed: open in another purr/);
+  });
+});

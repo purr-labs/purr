@@ -231,8 +231,18 @@ import {
   type PendingReview,
 } from "./lib/pendingReview.ts";
 import { need, needAll } from "./lib/reviewDemand.ts";
-import { busy, enqueue, setWaitingForServer } from "./lib/reviewQueue.ts";
-import { epochOf } from "./lib/reviewOwners.ts";
+import {
+  busy,
+  CHANGE_STALE_TEXT,
+  enqueue,
+  REOPENED_TEXT,
+  sendReviewWrite,
+  setWaitingForServer,
+  withOperation,
+  WriteNotSettledError,
+  type Operation,
+} from "./lib/reviewQueue.ts";
+import { epochOf, seeEpoch } from "./lib/reviewOwners.ts";
 import {
   acknowledgeMergeOperation,
   rememberSubmitted,
@@ -424,7 +434,11 @@ export const SAVED_OFFLINE_TOAST = "Saved locally — will sync when back online
  */
 /** What `failureToast` says for `error` — also shown inline by a composer that keeps its draft. */
 export const failureText = (prefix: string, error: unknown): string =>
-  isOfflineError(error) ? OFFLINE_TOAST : `${prefix}: ${message(error)}`;
+  isOfflineError(error)
+    ? OFFLINE_TOAST
+    : error instanceof WriteNotSettledError
+      ? error.message
+      : `${prefix}: ${message(error)}`;
 
 export const failureToast = (prefix: string, error: unknown, action?: ToastAction): void => {
   toast(failureText(prefix, error), action);
@@ -525,10 +539,16 @@ export const updatePrDescription = async (
     const payload: DescriptionPatchBody = { body, ...(base !== undefined ? { base } : {}) };
     const result = await runDescriptionMutation(queryClient, pr, body, async () => {
       try {
-        return await send<DescriptionPatchResult>(
-          "PATCH",
-          prUrl(pr, "/review/description"),
-          payload,
+        return await settledReviewWrite(
+          pr,
+          (operation) =>
+            send<DescriptionPatchResult>(
+              "PATCH",
+              withOperation(prUrl(pr, "/review/description"), operation),
+              payload,
+            ),
+          // Committed with its answer lost: what it wrote is what GitHub now has.
+          () => Promise.resolve({ ok: true, body }),
         );
       } catch (error) {
         if (error instanceof ApiError && error.code === "description-changed") {
@@ -567,8 +587,91 @@ export const getSessionNow = getSession;
 export const sessionOffers = (capability: ProviderCapability): boolean =>
   getSession()?.capabilities[capability] === true;
 
-/** Runs a review write and projects its pending edit over server data. */
-const mutateReview = async (
+/** A comment-ish write that may have been posted, and nothing can tell: the user decides. */
+const MAY_NOT_BE_POSTED_TEXT =
+  "May not have been posted. Your text is kept: check the review, then post it again or discard it.";
+/** A review-state write (a mark, a check, an Undo) that may have been saved, and nothing can tell. */
+const MAY_NOT_BE_SAVED_TEXT = "May not have been saved. Check the review, then send it again.";
+
+/** The PR's review read again from the server, past anything cached. */
+const rereadReview = async (pr: PrLocated): Promise<ReviewPayload> => {
+  await queryClient.invalidateQueries({
+    queryKey: reviewQuery(pr).queryKey,
+    exact: true,
+    refetchType: "none",
+  });
+  return queryClient.fetchQuery(reviewQuery(pr));
+};
+
+/**
+ * Opens `pr`'s session for a write, which acquires the PR, and sees the epoch it names: from
+ * the cache when it has one, or read again (`again`) when the PR's owner was not this process.
+ */
+const openForWrite = async (pr: PrLocated, again: boolean): Promise<void> => {
+  if (again) {
+    await queryClient.invalidateQueries({
+      queryKey: sessionQuery(pr).queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+  }
+  const session = again
+    ? await queryClient.fetchQuery(sessionQuery(pr))
+    : await queryClient.ensureQueryData(sessionQuery(pr));
+  seeEpoch(pr, session.stamp.epoch, session.stamp.revision);
+};
+
+/**
+ * Sends a review write under its operation id (`sendReviewWrite`) and answers what it settled
+ * as: its answer, or, committed with its answer lost, `reread()` (never sent again). A refusal
+ * throws the server's own error; a write that may have run, or that another owner took over,
+ * throws `WriteNotSettledError` and is offered again by its caller, which keeps the draft.
+ */
+const settledReviewWrite = async <R>(
+  pr: PrLocated,
+  request: (operation: Operation) => Promise<R>,
+  reread: () => Promise<R>,
+): Promise<R> => {
+  const outcome = await sendReviewWrite(
+    pr,
+    (op, epoch) => request({ op, epoch }),
+    (again) => openForWrite(pr, again),
+  );
+  if (outcome.kind === "answered") return outcome.answer;
+  if (outcome.kind === "committed") return reread();
+  if (outcome.kind === "refused") {
+    if (outcome.error !== undefined) throw outcome.error;
+    throw new WriteNotSettledError(outcome.reason);
+  }
+  if (outcome.kind === "owner") {
+    if (outcome.epoch !== null) seeEpoch(pr, outcome.epoch);
+    needAll(pr, "fresh");
+    throw new WriteNotSettledError(REOPENED_TEXT);
+  }
+  throw new WriteNotSettledError(MAY_NOT_BE_POSTED_TEXT);
+};
+
+/**
+ * Runs a review write (`fn`, sent as `operation`) and projects its pending edit over server
+ * data. Its outcome is settled by `settledReviewWrite`.
+ */
+const mutateReview = (
+  pr: PrLocated,
+  fn: (operation: Operation) => Promise<ReviewPayload>,
+  edit?: ReviewEdit,
+  scopeId?: string,
+  temporary?: ReviewEdit,
+): Promise<ReviewPayload> =>
+  projectReviewWrite(
+    pr,
+    () => settledReviewWrite(pr, fn, () => rereadReview(pr)),
+    edit,
+    scopeId,
+    temporary,
+  );
+
+/** Runs `fn`, a review write already settled, and projects its pending edit over server data. */
+const projectReviewWrite = async (
   pr: PrLocated,
   fn: () => Promise<ReviewPayload>,
   edit?: ReviewEdit,
@@ -1885,6 +1988,28 @@ const checkFamilyBSnapshot = (
   return true;
 };
 
+/**
+ * A queued review write whose outcome is the user's to decide: it may have been saved
+ * (`indeterminate`), or its change could not be read again (`change_stale`). Its optimism is
+ * already dropped; the review is read again, and `again` sends it anew, by the user's choice only.
+ */
+const offerAgain = (
+  pr: PrLocated,
+  kind: "indeterminate" | "change_stale",
+  again: () => Promise<unknown>,
+): void => {
+  needAll(pr, "fresh");
+  toast(kind === "indeterminate" ? MAY_NOT_BE_SAVED_TEXT : CHANGE_STALE_TEXT, {
+    label: kind === "indeterminate" ? "Send again" : "Try again",
+    run: () => void again().catch(() => {}),
+  });
+};
+
+/** Whether a queued write's outcome is offered again (`offerAgain`) rather than failed. */
+const offeredAgain = (outcome: { kind: string; code?: string }): boolean =>
+  outcome.kind === "indeterminate" ||
+  (outcome.kind === "refused" && outcome.code === "change_stale");
+
 const queueCheck = <
   R extends {
     views: readonly FileViewUpdate[];
@@ -1974,6 +2099,12 @@ const queueCheck = <
           needAll(pr, outcome.committed);
         }
         toast("Saved");
+      } else if (offeredAgain(outcome)) {
+        settleServerUndoWrite(stackEntry, null);
+        removePending(pr, entry);
+        offerAgain(pr, outcome.kind === "indeterminate" ? "indeterminate" : "change_stale", () =>
+          queueCheck(pr, getSessionFor(pr) ?? cached, scope, verdicts, request, landed),
+        );
       } else if (outcome.kind === "refused") {
         settleServerUndoWrite(stackEntry, null);
         removePending(pr, entry);
@@ -1991,6 +2122,8 @@ const queueCheck = <
       }
     },
   }).then((outcome) => {
+    // Offered again by its toast: not a failure.
+    if (offeredAgain(outcome)) return;
     if (outcome.kind === "refused") {
       throw new Error(outcome.reason);
     }
@@ -2026,16 +2159,13 @@ const setReviewedFor = (
     scope,
     new Map([[path, reviewed]]),
     (expectedHead, op, epoch) =>
-      post<ReviewedResult>(
-        `${prUrl(pr, "/reviewed")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
-        {
-          path,
-          commit: scope,
-          reviewed,
-          expectedHead,
-          mode: modeOf(useUi.getState()),
-        },
-      ),
+      post<ReviewedResult>(withOperation(prUrl(pr, "/reviewed"), { op, epoch }), {
+        path,
+        commit: scope,
+        reviewed,
+        expectedHead,
+        mode: modeOf(useUi.getState()),
+      }),
     (result, writeToken) => {
       landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
       // A check the optimism kept unchecked advances once its answer
@@ -2483,7 +2613,7 @@ export const undoLastReview = async (
         }
       }
       return post<UndoResult>(
-        `${prUrl(pr, "/review/undo")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        withOperation(prUrl(pr, "/review/undo"), { op, epoch }),
         targetId !== undefined
           ? { transactionId: targetId, mode: modeOf(useUi.getState()) }
           : { mode: modeOf(useUi.getState()) },
@@ -2549,6 +2679,19 @@ export const undoLastReview = async (
           needAll(pr, out.committed);
         }
         toast("Saved");
+      } else if (offeredAgain(out)) {
+        removePending(pr, intent);
+        // An Undo with no transaction of its own would undo whatever is on top now: it is
+        // offered again only when it names its transaction.
+        if (targetTransactionId === undefined) {
+          needAll(pr, "fresh");
+          if (!quiet)
+            toast(out.kind === "indeterminate" ? MAY_NOT_BE_SAVED_TEXT : CHANGE_STALE_TEXT);
+        } else {
+          offerAgain(pr, out.kind === "indeterminate" ? "indeterminate" : "change_stale", () =>
+            undoLastReview(targetTransactionId, pr),
+          );
+        }
       } else if (out.kind === "refused") {
         removePending(pr, intent);
         if (out.code === "stale_mode" || out.code === "stale_revisions") {
@@ -2622,16 +2765,13 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
     scope,
     new Map(paths.map((path) => [path, reviewed])),
     (expectedHead, op, epoch) =>
-      post<ReviewedBulkResult>(
-        `${prUrl(pr, "/reviewed/bulk")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
-        {
-          paths,
-          commit: scope,
-          reviewed,
-          expectedHead,
-          mode: modeOf(useUi.getState()),
-        },
-      ),
+      post<ReviewedBulkResult>(withOperation(prUrl(pr, "/reviewed/bulk"), { op, epoch }), {
+        paths,
+        commit: scope,
+        reviewed,
+        expectedHead,
+        mode: modeOf(useUi.getState()),
+      }),
     (result, writeToken) => {
       const undoInfo: OfferedUndoInfo = {
         at: result.at,
@@ -2744,8 +2884,8 @@ const addCommentTo = async (
   try {
     const review = await mutateReview(
       pr,
-      () =>
-        post<ReviewPayload>(prUrl(pr, "/review/comments"), {
+      (operation) =>
+        post<ReviewPayload>(withOperation(prUrl(pr, "/review/comments"), operation), {
           path,
           side,
           line,
@@ -3063,8 +3203,8 @@ const addFileCommentTo = async (
   try {
     const review = await mutateReview(
       pr,
-      () =>
-        post<ReviewPayload>(prUrl(pr, "/review/comments"), {
+      (operation) =>
+        post<ReviewPayload>(withOperation(prUrl(pr, "/review/comments"), operation), {
           path,
           subjectType: "FILE",
           body,
@@ -3176,7 +3316,11 @@ export const updateComment = (id: string, body: string): Promise<boolean> => {
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("PATCH", prUrl(pr, "/review/comments"), { id, body }),
+        (operation) =>
+          send<ReviewPayload>("PATCH", withOperation(prUrl(pr, "/review/comments"), operation), {
+            id,
+            body,
+          }),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id, body },
@@ -3196,7 +3340,10 @@ export const deleteComment = (id: string): Promise<void> => {
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("DELETE", prUrl(pr, "/review/comments"), { id }),
+        (operation) =>
+          send<ReviewPayload>("DELETE", withOperation(prUrl(pr, "/review/comments"), operation), {
+            id,
+          }),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id },
@@ -3216,8 +3363,8 @@ export const adoptOutbox = async (
 ): Promise<ReviewPayload | null> => {
   const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
-    const review = await mutateReview(pr, () =>
-      post<ReviewPayload>(prUrl(pr, "/outbox/adopt"), { entryIds }),
+    const review = await mutateReview(pr, (operation) =>
+      post<ReviewPayload>(withOperation(prUrl(pr, "/outbox/adopt"), operation), { entryIds }),
     );
     return review;
   } catch (error) {
@@ -3232,12 +3379,28 @@ export const discardOutbox = async (
 ): Promise<ReviewPayload | null> => {
   const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
-    const review = await mutateReview(pr, () =>
-      post<ReviewPayload>(prUrl(pr, "/outbox/discard"), { entryIds }),
+    const review = await mutateReview(pr, (operation) =>
+      post<ReviewPayload>(withOperation(prUrl(pr, "/outbox/discard"), operation), { entryIds }),
     );
     return review;
   } catch (error) {
     failureToast("Discard failed", error);
+    return null;
+  }
+};
+
+/**
+ * Post again: outbox entries whose replay may have reached GitHub go back to the queue and are
+ * replayed at once, by the user's choice alone.
+ */
+export const requeueOutbox = async (entryIds: string[]): Promise<ReviewPayload | null> => {
+  const pr = activePr();
+  try {
+    return await mutateReview(pr, (operation) =>
+      post<ReviewPayload>(withOperation(prUrl(pr, "/outbox/requeue"), operation), { entryIds }),
+    );
+  } catch (error) {
+    failureToast("Post again failed", error);
     return null;
   }
 };
@@ -3258,7 +3421,11 @@ const replyToThreadOn = async (
   try {
     const review = await mutateReview(
       pr,
-      () => post<ReviewPayload>(prUrl(pr, "/review/replies"), { threadId, body }),
+      (operation) =>
+        post<ReviewPayload>(withOperation(prUrl(pr, "/review/replies"), operation), {
+          threadId,
+          body,
+        }),
       undefined,
       undefined,
       temporaryComment(body, {
@@ -3385,11 +3552,11 @@ const setThreadResolvedFor = async (
 ): Promise<ReviewPayload | null> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
   try {
-    return await mutateReview(ref, () => post<ReviewPayload>(prUrl(ref, tail), { threadId }), {
-      kind: "resolve",
-      threadId,
-      resolved,
-    });
+    return await mutateReview(
+      ref,
+      (operation) => post<ReviewPayload>(withOperation(prUrl(ref, tail), operation), { threadId }),
+      { kind: "resolve", threadId, resolved },
+    );
   } catch (error) {
     if (!options?.suppressFailureToast?.()) {
       options?.onBeforeFailureToast?.();
@@ -3440,14 +3607,21 @@ const resolveThreadWithUndo = (
       const queuedUnresolve = runQueued(resolveKey(threadId), async () => {
         const didResolveOnServer = await resolveSettled;
         if (!didResolveOnServer) throw SKIP_UNRESOLVE;
-        return post<ReviewPayload>(prUrl(pr, "/review/unresolve"), { threadId });
+        return settledReviewWrite(
+          pr,
+          (operation) =>
+            post<ReviewPayload>(withOperation(prUrl(pr, "/review/unresolve"), operation), {
+              threadId,
+            }),
+          () => rereadReview(pr),
+        );
       });
       queuedUnresolve.catch(() => undefined);
 
       // Start the optimistic `{ resolved: false }` mutation BEFORE restoring
       // Inbox/Diff focus so `getReviewFor(pr)` already reads `isResolved: false`
       // (keeping `inboxFilter: "unresolved"` intact).
-      const mutationPromise = mutateReview(pr, () => queuedUnresolve, {
+      const mutationPromise = projectReviewWrite(pr, () => queuedUnresolve, {
         kind: "resolve",
         threadId,
         resolved: false,
@@ -4063,13 +4237,18 @@ const toggleReactionOn = async (
       queryClient,
       pr,
       { kind: "reaction", subjectId, content, active: !remove },
-      async () => {
-        const ack = await post<{ stamp: NonNullable<ReviewPayload["stamp"]> }>(
-          prUrl(pr, "/review/reactions"),
-          { subjectId, content, remove },
-        );
-        return { ...base, stamp: ack.stamp };
-      },
+      () =>
+        settledReviewWrite(
+          pr,
+          async (operation) => {
+            const ack = await post<{ stamp: NonNullable<ReviewPayload["stamp"]> }>(
+              withOperation(prUrl(pr, "/review/reactions"), operation),
+              { subjectId, content, remove },
+            );
+            return { ...base, stamp: ack.stamp };
+          },
+          () => rereadReview(pr),
+        ),
       `reaction:${subjectId}:${content}`,
     );
   } catch (error) {
@@ -4112,7 +4291,10 @@ export const addConversationComment = (body: string): Promise<boolean> => {
     try {
       const review = await mutateReview(
         pr,
-        () => post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body }),
+        (operation) =>
+          post<ReviewPayload>(withOperation(prUrl(pr, "/review/conversation"), operation), {
+            body,
+          }),
         undefined,
         undefined,
         temporaryComment(body, { type: "conversation" }),
@@ -4141,7 +4323,12 @@ export const updateConversationComment = (id: string, body: string): Promise<boo
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
+        (operation) =>
+          send<ReviewPayload>(
+            "PATCH",
+            withOperation(prUrl(pr, "/review/conversation"), operation),
+            { id, body },
+          ),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id, body },
@@ -4162,7 +4349,11 @@ export const updateSubmittedReview = (id: string, body: string): Promise<boolean
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("PATCH", prUrl(pr, "/review/reviews"), { id, body }),
+        (operation) =>
+          send<ReviewPayload>("PATCH", withOperation(prUrl(pr, "/review/reviews"), operation), {
+            id,
+            body,
+          }),
         undefined,
         `review:${id}`,
         { kind: "comment-change", id, body },
@@ -4182,7 +4373,12 @@ export const deleteConversationComment = (id: string): Promise<void> => {
     try {
       await mutateReview(
         pr,
-        () => send<ReviewPayload>("DELETE", prUrl(pr, "/review/conversation"), { id }),
+        (operation) =>
+          send<ReviewPayload>(
+            "DELETE",
+            withOperation(prUrl(pr, "/review/conversation"), operation),
+            { id },
+          ),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id },
@@ -4361,17 +4557,14 @@ export const batchSetMarks = async (
   const outcome = await enqueue<MarkBatchResponse>(pr, {
     intent: entry,
     send: (op, epoch) =>
-      post<MarkBatchResponse>(
-        `${prUrl(pr, "/marks/batch")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
-        {
-          scope,
-          expectedBase,
-          expectedHead,
-          changes,
-          mode: modeOf(useUi.getState()),
-          ...(options?.names ? { names: options.names } : {}),
-        },
-      ),
+      post<MarkBatchResponse>(withOperation(prUrl(pr, "/marks/batch"), { op, epoch }), {
+        scope,
+        expectedBase,
+        expectedHead,
+        changes,
+        mode: modeOf(useUi.getState()),
+        ...(options?.names ? { names: options.names } : {}),
+      }),
     landed: (out) => {
       reviewWriteLanded(pr, writeToken);
       if (out.kind === "answered") {
@@ -4428,6 +4621,13 @@ export const batchSetMarks = async (
           needAll(pr, out.committed);
         }
         toast("Saved");
+      } else if (offeredAgain(out)) {
+        settleServerUndoWrite(stackEntry, null);
+        removePending(pr, entry);
+        // Sent again only to the PR it was written to, while it is the one on screen.
+        offerAgain(pr, out.kind === "indeterminate" ? "indeterminate" : "change_stale", () =>
+          isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve(),
+        );
       } else if (out.kind === "refused") {
         settleServerUndoWrite(stackEntry, null);
         removePending(pr, entry);
@@ -4446,6 +4646,8 @@ export const batchSetMarks = async (
     },
   });
 
+  // Offered again by its toast: not a failure.
+  if (offeredAgain(outcome)) return undefined;
   if (outcome.kind === "refused") {
     throw new Error(outcome.reason);
   }
@@ -6106,7 +6308,8 @@ export const setReviewBody = (
     try {
       await mutateReview(
         pr,
-        () => post<ReviewPayload>(prUrl(pr, "/review/body"), { body }),
+        (operation) =>
+          post<ReviewPayload>(withOperation(prUrl(pr, "/review/body"), operation), { body }),
         undefined,
         undefined,
         { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
@@ -6142,10 +6345,18 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
       client,
       pr,
       { kind: "finish-review", discard: false },
-      async () => {
-        result = await post<SubmitResult>(prUrl(pr, "/review/submit"), { event, body });
-        return { ...base, stamp: result.stamp };
-      },
+      () =>
+        settledReviewWrite(
+          pr,
+          async (operation) => {
+            result = await post<SubmitResult>(
+              withOperation(prUrl(pr, "/review/submit"), operation),
+              { event, body },
+            );
+            return { ...base, stamp: result.stamp };
+          },
+          () => rereadReview(pr),
+        ),
       "review:submit",
     );
     saveDraftFor(pr, reviewBodyDraftKey(submittedAs), "");
@@ -6164,7 +6375,7 @@ export const discardReview = (): Promise<void> => {
     const sentAs = actingOf(pr)?.identityKey ?? null;
     const review = await mutateReview(
       pr,
-      () => send<ReviewPayload>("DELETE", prUrl(pr, "/review")),
+      (operation) => send<ReviewPayload>("DELETE", withOperation(prUrl(pr, "/review"), operation)),
       undefined,
       undefined,
       { kind: "finish-review", discard: true },

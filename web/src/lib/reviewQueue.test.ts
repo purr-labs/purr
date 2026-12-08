@@ -9,19 +9,24 @@ import {
   addPending,
   applyPendingReview,
   pendingFor,
-  removePending,
   resetPendingReview,
   type PendingReview,
 } from "./pendingReview.ts";
 import * as reviewReads from "./reviewDemand.ts";
 import { makeFile, makeSession } from "../test/fixtures.tsx";
-import { toast, useUi } from "../store.ts";
 import {
   busy,
+  CHANGE_STALE_TEXT,
+  dropQueuedIntents,
   enqueue,
   isWaitingForServer,
+  OWNED_ELSEWHERE_TEXT,
+  recoverNow,
   resetReviewQueue,
+  sendReviewWrite,
+  useRecovering,
   useWaitingForServer,
+  withOperation,
   type QueuedWrite,
   type WriteOutcome,
 } from "./reviewQueue.ts";
@@ -504,9 +509,10 @@ describe("reviewQueue", () => {
       expect(epochsSent).toEqual([1, 2]);
     });
 
-    it("a write sent to the old owner whose lookup answers unknown-owner drops with the toast and is not resent", async () => {
+    it("a write sent to the old owner whose lookup answers unknown-owner lands indeterminate and is not resent", async () => {
       let sendCalls = 0;
       let lookupCalls = 0;
+      const landed = vi.fn();
 
       const write: QueuedWrite<{ ok: boolean }> = {
         intent: fakeIntent,
@@ -514,16 +520,8 @@ describe("reviewQueue", () => {
           sendCalls++;
           return Promise.reject(new Error("network error"));
         },
-        landed: vi.fn((outcome) => {
-          if (outcome.kind === "owner") {
-            removePending(pr, fakeIntent);
-            toast("Your change wasn't saved: purr restarted. Try again.");
-          }
-        }),
+        landed,
       };
-
-      addPending(pr, fakeIntent);
-      expect(pendingFor(pr)).toHaveLength(1);
 
       vi.stubGlobal(
         "fetch",
@@ -543,13 +541,11 @@ describe("reviewQueue", () => {
       await vi.advanceTimersByTimeAsync(10);
       const outcome = await outcomePromise;
 
-      expect(outcome).toEqual({ kind: "owner", epoch: null });
+      // Another owner and no receipt: not known, never "it did not run".
+      expect(outcome).toEqual({ kind: "indeterminate" });
+      expect(landed).toHaveBeenCalledWith({ kind: "indeterminate" });
       expect(sendCalls).toBe(1); // Not resent!
       expect(lookupCalls).toBe(1);
-      expect(pendingFor(pr)).toHaveLength(0); // Dropped!
-      expect(useUi.getState().toast?.message).toBe(
-        "Your change wasn't saved: purr restarted. Try again.",
-      );
     });
 
     it("a landed that throws → send called once, queue moves on, busy false", async () => {
@@ -649,5 +645,339 @@ describe("reviewQueue", () => {
       const acknowledged = pendingFor(pr).find((p) => p.seq === fakeIntent.seq);
       expect(acknowledged?.ack?.rows).toBeUndefined();
     });
+  });
+
+  describe("the write protocol's own answers", () => {
+    /** A fetch that answers every operation lookup with `answers`, in turn, and counts them. */
+    const stubLookups = (...answers: Record<string, unknown>[]) => {
+      const lookups: string[] = [];
+      const fetchSpy = vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/review/ops/")) {
+          lookups.push(url);
+          const answer = answers[Math.min(lookups.length - 1, answers.length - 1)];
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(answer) });
+        }
+        if (url.endsWith("/recover") && init?.method === "POST") {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ stamp: { epoch: 2, revision: 1 } }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+      return { lookups, fetchSpy };
+    };
+
+    const recoveryRefusal = (): ApiError =>
+      new ApiError("needs recovery", 503, "change_needs_recovery");
+
+    it("names a write's operation and epoch on its URL", () => {
+      expect(withOperation("/api/pr/L7/reviewed", { op: "a b", epoch: 3 })).toBe(
+        "/api/pr/L7/reviewed?op=a%20b&epoch=3",
+      );
+      expect(withOperation("/api/pr/L7/x?y=1", { op: "o", epoch: 1 })).toBe(
+        "/api/pr/L7/x?y=1&op=o&epoch=1",
+      );
+    });
+
+    it("change_needs_recovery holds the PR's queue without polling, and one lookup after the epoch moves resumes it", async () => {
+      const { lookups } = stubLookups({ status: "committed", committed: 4 });
+      const landed1 = vi.fn();
+      const sent2: number[] = [];
+      const write1: QueuedWrite<unknown> = {
+        intent: fakeIntent,
+        send: () => Promise.reject(recoveryRefusal()),
+        landed: landed1,
+      };
+      const write2: QueuedWrite<{ id: number }> = {
+        intent: fakeIntent,
+        send: (_op, epoch) => {
+          sent2.push(epoch);
+          return Promise.resolve({ id: 2 });
+        },
+        landed: vi.fn(),
+      };
+      const { result: recovering } = renderHook(() => useRecovering(pr));
+
+      const p1 = enqueue(pr, write1);
+      const p2 = enqueue(pr, write2);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(recovering.current).toBe(true);
+      expect(landed1).not.toHaveBeenCalled();
+      expect(lookups).toHaveLength(0);
+      expect(sent2).toEqual([]);
+
+      seeEpoch(pr, 2);
+      const [out1, out2] = await Promise.all([p1, p2]);
+
+      expect(lookups).toHaveLength(1);
+      // Looked up under the epoch it was sent at.
+      expect(lookups[0]).toContain("epoch=1");
+      expect(out1).toEqual({ kind: "committed", committed: 4, epoch: 1 });
+      expect(landed1).toHaveBeenCalledWith(out1);
+      expect(out2).toEqual({ kind: "answered", answer: { id: 2 } });
+      expect(sent2).toEqual([2]);
+      expect(recovering.current).toBe(false);
+    });
+
+    it("the hold is the PR's: dropping the blocked write does not release later ones", async () => {
+      const { lookups } = stubLookups({ status: "refused" });
+      let sent3 = 0;
+      const p1 = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => Promise.reject(recoveryRefusal()),
+        landed: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      dropQueuedIntents();
+      expect(await p1).toMatchObject({ kind: "refused", code: "account-changed" });
+
+      const p3 = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => {
+          sent3++;
+          return Promise.resolve({ ok: true });
+        },
+        landed: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sent3).toBe(0);
+      expect(lookups).toHaveLength(0);
+
+      seeEpoch(pr, 2);
+      await expect(p3).resolves.toEqual({ kind: "answered", answer: { ok: true } });
+      expect(sent3).toBe(1);
+      expect(lookups).toHaveLength(1);
+    });
+
+    it("a lookup answering recovery-required holds as the 503 does, until the epoch moves", async () => {
+      const { lookups } = stubLookups(
+        { status: "recovery-required" },
+        { status: "committed", committed: 9 },
+      );
+      const landed = vi.fn();
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => Promise.reject(new TypeError("Failed to fetch")),
+        landed,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lookups).toHaveLength(1);
+      expect(landed).not.toHaveBeenCalled();
+      expect(busy(pr)).toBe(true);
+
+      seeEpoch(pr, 2);
+      await expect(p).resolves.toEqual({ kind: "committed", committed: 9, epoch: 1 });
+      expect(lookups).toHaveLength(2);
+    });
+
+    it("Recover now posts the recovery and its new epoch settles the held write", async () => {
+      const { lookups, fetchSpy } = stubLookups({ status: "refused" });
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => Promise.reject(recoveryRefusal()),
+        landed: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      await recoverNow(pr);
+
+      expect(fetchSpy.mock.calls.some(([url]) => url.endsWith("/api/pr/L7/recover"))).toBe(true);
+      await expect(p).resolves.toEqual({ kind: "refused", reason: "refused by server" });
+      expect(lookups).toHaveLength(1);
+    });
+
+    it("a held write whose PR now acts as another identity is offered again, never sent", async () => {
+      stubLookups({ status: "committed", committed: 2 });
+      const { setAccountRevision } = await import("../api.ts");
+      await setAccountRevision("rev-a");
+      const p1 = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => Promise.reject(recoveryRefusal()),
+        landed: vi.fn(),
+      });
+      let sent = 0;
+      const p2 = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => {
+          sent++;
+          return Promise.resolve({ ok: true });
+        },
+        landed: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      await setAccountRevision("rev-b");
+      seeEpoch(pr, 2);
+
+      await p1;
+      await expect(p2).resolves.toMatchObject({ kind: "refused", code: "rebound" });
+      expect(sent).toBe(0);
+      await setAccountRevision(null);
+    });
+
+    it("change_stale is sent again under a fresh id after 1 s, 2 s and 5 s, then lands refused", async () => {
+      const ops: string[] = [];
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: (op) => {
+          ops.push(op);
+          return Promise.reject(
+            new ApiError("stale", 503, "change_stale", undefined, undefined, { retryable: true }),
+          );
+        },
+        landed: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ops).toHaveLength(1);
+      expect(isWaitingForServer(pr)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ops).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(ops).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(ops).toHaveLength(4);
+
+      await expect(p).resolves.toEqual({
+        kind: "refused",
+        reason: CHANGE_STALE_TEXT,
+        code: "change_stale",
+      });
+      expect(new Set(ops).size).toBe(4);
+      expect(isWaitingForServer(pr)).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ops).toHaveLength(4);
+    });
+
+    it("a lookup answering unknown lands indeterminate and nothing is resent", async () => {
+      const { lookups } = stubLookups({ status: "unknown" });
+      let sends = 0;
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => {
+          sends++;
+          return Promise.reject(new TypeError("Failed to fetch"));
+        },
+        landed: vi.fn(),
+      });
+      await expect(p).resolves.toEqual({ kind: "indeterminate" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sends).toBe(1);
+      expect(lookups).toHaveLength(1);
+    });
+
+    it("outcome-unknown lands indeterminate at once: no lookup, no resend", async () => {
+      const { lookups } = stubLookups({ status: "committed", committed: 1 });
+      let sends = 0;
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => {
+          sends++;
+          return Promise.reject(new ApiError("maybe", 502, "outcome-unknown"));
+        },
+        landed: vi.fn(),
+      });
+      await expect(p).resolves.toEqual({ kind: "indeterminate" });
+      expect(sends).toBe(1);
+      expect(lookups).toHaveLength(0);
+    });
+  });
+
+  describe("review writes outside the queue", () => {
+    const cold: PrRefPayload = { ...pr, locator: "L8", number: 8 };
+
+    it("a PR with no epoch has its session opened first, then the write is sent once at its epoch", async () => {
+      const order: string[] = [];
+      const outcome = await sendReviewWrite(
+        cold,
+        (_op, epoch) => {
+          order.push(`send@${epoch}`);
+          return Promise.resolve({ ok: true });
+        },
+        () => {
+          order.push("open");
+          seeEpoch(cold, 4);
+          return Promise.resolve();
+        },
+      );
+      expect(outcome).toEqual({ kind: "answered", answer: { ok: true } });
+      expect(order).toEqual(["open", "send@4"]);
+    });
+
+    it("a failed open sends nothing and lands refused with the open's error", async () => {
+      const send = vi.fn(() => Promise.resolve({ ok: true }));
+      const failure = new ApiError("owned elsewhere", 409, "owned_elsewhere");
+      const outcome = await sendReviewWrite(cold, send, () => Promise.reject(failure));
+      expect(send).not.toHaveBeenCalled();
+      expect(outcome).toEqual({
+        kind: "refused",
+        reason: "owned elsewhere",
+        code: "owned_elsewhere",
+        error: failure,
+      });
+    });
+
+    it("stale_epoch naming no epoch after the open lands refused, with no second send", async () => {
+      const send = vi.fn(() =>
+        Promise.reject(
+          new ApiError("other owner", 409, "stale_epoch", undefined, undefined, { epoch: null }),
+        ),
+      );
+      const open = vi.fn(() => {
+        seeEpoch(cold, 2);
+        return Promise.resolve();
+      });
+      const outcome = await sendReviewWrite(cold, send, open);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({ kind: "refused", reason: OWNED_ELSEWHERE_TEXT });
+    });
+
+    it("stale_epoch naming an epoch is sent once more, under the same id, at that epoch", async () => {
+      const sent: [string, number][] = [];
+      const send = vi.fn((op: string, epoch: number) => {
+        sent.push([op, epoch]);
+        return Promise.reject(
+          new ApiError("other owner", 409, "stale_epoch", undefined, 3, { epoch: 3 }),
+        );
+      });
+      const outcome = await sendReviewWrite(pr, send, () => Promise.resolve());
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toEqual([sent[0]![0], 3]);
+      expect(outcome).toEqual({ kind: "owner", epoch: 3 });
+    });
+
+    it("owner_changed is not sent again: it lands as the owner outcome", async () => {
+      const send = vi.fn(() => Promise.reject(new ApiError("moved", 409, "owner_changed")));
+      const outcome = await sendReviewWrite(pr, send, () => Promise.resolve());
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(outcome).toEqual({ kind: "owner", epoch: null });
+    });
+
+    it("waits on the PR's hold before it is sent", async () => {
+      stubLookups({ status: "committed", committed: 1 });
+      void enqueue(pr, {
+        intent: fakeIntent,
+        send: () => Promise.reject(recoveryRefusalFor()),
+        landed: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      const send = vi.fn(() => Promise.resolve({ ok: true }));
+      const outcome = sendReviewWrite(pr, send, () => Promise.resolve());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(send).not.toHaveBeenCalled();
+      seeEpoch(pr, 2);
+      await expect(outcome).resolves.toEqual({ kind: "answered", answer: { ok: true } });
+    });
+
+    const recoveryRefusalFor = (): ApiError =>
+      new ApiError("needs recovery", 503, "change_needs_recovery");
+    const stubLookups = (answer: Record<string, unknown>) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(answer) })),
+      );
   });
 });

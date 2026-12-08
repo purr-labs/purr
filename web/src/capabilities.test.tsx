@@ -296,7 +296,7 @@ describe("batchedReview off: ⌘↵ in a composer posts a single comment", () =>
         vi.stubGlobal(
           "fetch",
           vi.fn((url: string, init?: RequestInit) => {
-            if (url.endsWith("/review/comments") && init?.method === "POST") {
+            if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
               const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "{}");
               modes.push(typeof body === "object" && body !== null && "mode" in body && body.mode);
             }
