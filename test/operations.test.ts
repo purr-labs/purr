@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createOperationRegistry } from "../src/operations.ts";
+import { createOperationRegistry, createReleasedOperations } from "../src/operations.ts";
 
 void test("register marks new id pending; lookup answers pending", () => {
   const ops = createOperationRegistry();
@@ -113,4 +113,45 @@ void test("evicted ids are remembered as such up to a bound, oldest forgotten fi
   assert.deepEqual(ops.peek("a"), undefined);
   assert.deepEqual(ops.peek("b"), { status: "unknown" });
   assert.deepEqual(ops.peek("c"), { status: "unknown" });
+});
+
+void test("released ownerships keep only their outcomes and receipts, bounded by count, size and age", () => {
+  let currentTime = 0;
+  const history = createReleasedOperations({
+    limit: 2,
+    maxAgeMs: 1000,
+    outcomesLimit: 2,
+    now: () => currentTime,
+  });
+  const ownership = (epoch: number) => {
+    const ops = createOperationRegistry();
+    for (const id of ["x", "y", "z"]) {
+      ops.register(id);
+      ops.commit(id, epoch);
+    }
+    return { epoch, ops, recentOps: [{ id: "m", committed: 7 }], unresolved: false };
+  };
+
+  history.keep("a", ownership(1));
+  const kept = history.get("a");
+  assert.equal(kept?.epoch, 1);
+  // Only the latest outcomes, and the review state's receipts.
+  assert.deepEqual([...(kept?.outcomes.keys() ?? [])], ["y", "z"]);
+  assert.equal(kept?.receipts.get("m"), 7);
+
+  // By count: a third change drops the oldest.
+  history.keep("b", ownership(2));
+  history.keep("c", ownership(3));
+  assert.equal(history.get("a"), undefined);
+  assert.equal(history.get("b")?.epoch, 2);
+
+  // A later release of the same change replaces it.
+  history.keep("b", ownership(4));
+  assert.equal(history.get("b")?.epoch, 4);
+  assert.equal(history.get("c")?.epoch, 3);
+
+  // By age.
+  currentTime = 1000;
+  assert.equal(history.get("b"), undefined);
+  assert.equal(history.get("c"), undefined);
 });

@@ -87,7 +87,12 @@ import {
   type ReviewWrite,
   type ReviewWriteResult,
 } from "./reviewWrites.ts";
-import { runAsOperation, type OperationOutcome, type OperationRegistry } from "./operations.ts";
+import {
+  createReleasedOperations,
+  runAsOperation,
+  type OperationOutcome,
+  type OperationRegistry,
+} from "./operations.ts";
 import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
@@ -6645,10 +6650,16 @@ export const startServer = async ({
   };
   /** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
   const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each change's last released ownership, so a lookup under its epoch is answered from what it recorded
-  const releasedLedgers = new Map<string, Ledger>();
+  // Each change's last released ownership, so a lookup under its epoch is answered from what it
+  // recorded: its outcomes and receipts only, bounded by count and age.
+  const releasedOperations = createReleasedOperations();
   const stopKeepingReleased = owners.onRelease((ledger) => {
-    releasedLedgers.set(ledger.key, ledger);
+    releasedOperations.keep(ledger.key, {
+      epoch: ledger.epoch,
+      ops: ledger.ops,
+      ...(ledger.state.recentOps === undefined ? {} : { recentOps: ledger.state.recentOps }),
+      unresolved: localSessions.needsRecovery(ledger),
+    });
   });
   serverDisposerScope.add(stopKeepingReleased);
   /** How a write operation stands, as `GET …/review/ops/<id>?epoch=<n>` answers it. */
@@ -6674,11 +6685,13 @@ export const startServer = async ({
   ): OperationStatus => {
     const epoch = epochParam !== null ? Number(epochParam) : null;
     if (epoch === null || Number.isNaN(epoch)) return { status: "unknown-owner" };
-    const released = releasedLedgers.get(key);
+    const released = releasedOperations.get(key);
     /** What the receipts written with the effects say of `id`, if anything. */
     const receipt = (): OperationOutcome | undefined => {
-      const recent = (ledger ?? released)?.state.recentOps?.find((op) => op.id === id);
-      if (recent !== undefined) return { status: "committed", committed: recent.committed };
+      const recent = ledger
+        ? ledger.state.recentOps?.find((op) => op.id === id)?.committed
+        : released?.receipts.get(id);
+      if (recent !== undefined) return { status: "committed", committed: recent };
       const local = localReceipt?.();
       if (local === "committed") return { status: "committed", committed: ledger?.revision ?? 0 };
       if (local === "refused") return { status: "refused" };
@@ -6696,12 +6709,12 @@ export const startServer = async ({
       return receipt() ?? ledger.ops.lookup(id);
     }
     if (released?.epoch === epoch) {
-      const outcome = released.ops.peek(id);
+      const outcome = released.outcomes.get(id);
       if (outcome !== undefined && outcome.status !== "pending" && outcome.status !== "unknown") {
         return outcome;
       }
       // Still unresolved: nothing has acquired the change since to recover it.
-      if (outcome?.status === "pending" && localSessions.needsRecovery(released) && !ledger) {
+      if (outcome?.status === "pending" && released.unresolved && !ledger) {
         return { status: "recovery-required" };
       }
       if (outcome?.status === "unknown") return receipt() ?? outcome;

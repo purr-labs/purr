@@ -16,6 +16,8 @@ export interface OperationRegistry {
   unknown(id: string): void;
   /** Reads the recorded outcome without registering or refusing an unseen id. */
   peek(id: string): OperationOutcome | undefined;
+  /** The `count` latest ids registered (or settled unregistered), with their outcomes. */
+  recent(count: number): [string, OperationOutcome][];
   /**
    * The outcome; an id never registered is recorded refused now (a late request is then
    * refused). An id whose outcome was evicted answers `unknown`: it may have run.
@@ -140,6 +142,9 @@ export const createOperationRegistry = (
     peek: (id: string): OperationOutcome | undefined =>
       entries.get(id)?.outcome ?? (evicted.has(id) ? UNKNOWN : undefined),
 
+    recent: (count: number): [string, OperationOutcome][] =>
+      [...entries].slice(-count).map(([id, entry]) => [id, entry.outcome]),
+
     lookup: (id: string): OperationOutcome => {
       const existing = entries.get(id);
       if (existing) {
@@ -167,3 +172,81 @@ export const runAsOperation = <T>(id: string | undefined, fn: () => T): T =>
 
 /** The operation `runAsOperation` runs now, if any: what a durable write records as its receipt. */
 export const runningOperation = (): string | undefined => runningOperationId.getStore();
+
+/**
+ * What a released ownership leaves behind for the lookups that arrive late (`GET …/review/ops/
+ * <id>?epoch=<n>` naming its epoch): its latest operations' outcomes and the receipts in its
+ * review state, never the ownership itself.
+ */
+export interface ReleasedOperations {
+  readonly epoch: number;
+  /** Whether a write of it left its change's state unresolved: its pending ids await recovery. */
+  readonly unresolved: boolean;
+  readonly outcomes: ReadonlyMap<string, OperationOutcome>;
+  /** The review state's receipts (`recentOps`): id → the revision it committed. */
+  readonly receipts: ReadonlyMap<string, number>;
+}
+
+export interface ReleasedOperationsHistory {
+  /** Keeps what `key`'s released ownership leaves, in place of an older one of the same key. */
+  keep(
+    key: string,
+    ownership: {
+      epoch: number;
+      ops: OperationRegistry;
+      recentOps?: readonly { id: string; committed: number }[];
+      unresolved: boolean;
+    },
+  ): void;
+  /** The last released ownership of `key`, while it is young enough to keep. */
+  get(key: string): ReleasedOperations | undefined;
+}
+
+export interface ReleasedOperationsOptions {
+  /** How many changes' released ownerships are kept (default 64), the oldest dropped first. */
+  limit?: number;
+  /** How long one is kept after its release (default 30 minutes). */
+  maxAgeMs?: number;
+  /** How many of an ownership's latest outcomes are kept (default 1,024). */
+  outcomesLimit?: number;
+  now?: () => number;
+}
+
+/**
+ * The released ownerships' outcomes, bounded by count and age: a late lookup is answered from
+ * what its ownership recorded; past the bounds it is not known (`unknown-owner`), never "did not
+ * run".
+ */
+export const createReleasedOperations = (
+  options: ReleasedOperationsOptions = {},
+): ReleasedOperationsHistory => {
+  const limit = options.limit ?? 64;
+  const maxAgeMs = options.maxAgeMs ?? 30 * 60 * 1000;
+  const outcomesLimit = options.outcomesLimit ?? 1024;
+  const now = options.now ?? Date.now;
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: released ownerships' outcomes, bounded
+  const kept = new Map<string, ReleasedOperations & { releasedAt: number }>();
+  const expired = (at: number): boolean => now() - at >= maxAgeMs;
+  return {
+    keep: (key, { epoch, ops, recentOps = [], unresolved }) => {
+      kept.delete(key);
+      kept.set(key, {
+        epoch,
+        unresolved,
+        outcomes: new Map(ops.recent(outcomesLimit)),
+        receipts: new Map(recentOps.map(({ id, committed }) => [id, committed])),
+        releasedAt: now(),
+      });
+      for (const [old, entry] of kept) {
+        if (kept.size <= limit && !expired(entry.releasedAt)) break;
+        kept.delete(old);
+      }
+    },
+    get: (key) => {
+      const entry = kept.get(key);
+      if (entry === undefined || !expired(entry.releasedAt)) return entry;
+      kept.delete(key);
+      return undefined;
+    },
+  };
+};
