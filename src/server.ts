@@ -3011,6 +3011,7 @@ const MUTATION_ROUTES = new Set([
   "PATCH review/reviews",
   "POST outbox/adopt",
   "POST outbox/discard",
+  "POST outbox/requeue",
   "PATCH review/description",
   "POST merge",
   "POST merge/delete-branch",
@@ -6964,7 +6965,7 @@ export const startServer = async ({
     try {
       // A fresh acquisition: no live process is posting this PR's outbox, so a `sending`
       // mark left here is a crashed process's.
-      outbox.clearSendingMarks(ledger.repo, ledger.number, hostStateDir(host));
+      outbox.settleAbandonedSending(ledger.repo, ledger.number, hostStateDir(host));
     } catch (error) {
       console.error(`purr: clearing ${ledger.key}'s outbox marks failed`, error);
     }
@@ -10535,6 +10536,27 @@ export const startServer = async ({
         return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
       }),
 
+    "POST outbox/requeue": async (entry, ref, _url, body, _scopes, op, _req, _gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        requireCurrent(entry, lease!);
+        const { entryIds } = asEntryIdsBody(body);
+        const requeued = outbox.requeueEntries(
+          outboxChangeOf(entry.session),
+          entryIds,
+          hostStateDir(entry.session),
+          lease!.principal,
+        );
+        if (!requeued) throw new BadRequest("no matching outbox entries to requeue");
+        void runReplayFor(ctxOf(entry.session), {
+          repo: entry.session.repo,
+          number: entry.session.pr.number,
+        });
+        const payload = await updateReviewPayload(entry, ref).catch(() => ({
+          ...getOfflineReviewPayload(entry),
+        }));
+        return { ...payload, outboxWrite: true };
+      }),
+
     "GET review/description": async ({ session }, ref): Promise<DescriptionPayload> => {
       requireOnline();
       const ctx = ctxOf(session);
@@ -11364,6 +11386,7 @@ export const startServer = async ({
     "PATCH review/reviews",
     "POST outbox/adopt",
     "POST outbox/discard",
+    "POST outbox/requeue",
     "PATCH review/description",
   ]);
 

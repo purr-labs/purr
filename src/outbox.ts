@@ -33,7 +33,11 @@ import {
   isSamePrincipal,
   type Principal,
 } from "./account/account.ts";
-import { AccountNotWritableError } from "./githubTransport.ts";
+import {
+  AccountNotWritableError,
+  createMutationAttempt,
+  runWithMutationAttempt,
+} from "./githubTransport.ts";
 import type { SignedInSet } from "./identityContexts.ts";
 import type {
   CommentMode,
@@ -82,6 +86,10 @@ export type OutboxCommentInput = (
   anchorCommit?: string;
 };
 
+export const OUTBOX_SCHEMA_VERSION = 2;
+
+export type OutboxDispatchState = "queued" | "maybe-sent" | "indeterminate";
+
 interface OutboxEntryBase {
   /** Outbox-local id; surfaced to the client as `local:<id>` comment/thread ids. */
   id: string;
@@ -99,12 +107,18 @@ interface OutboxEntryBase {
   /** Host this legacy entry was imported into from the unqualified namespace. */
   importedTo?: string;
   /**
-   * Set on disk while a replay dispatches this entry. Edits and deletes are refused meanwhile
-   * (`OutboxSendingError`). Cleared when the attempt settles unsuccessfully; a crash's leftover
-   * is cleared by the next fresh acquisition of the PR's lock (`clearSendingMarks`).
+   * Replay dispatch state:
+   * - `queued`: eligible for automatic replay;
+   * - `maybe-sent`: persisted before handing a replay attempt to the transport (edits/deletes
+   *   refused with `OutboxSendingError`; a crashed process's leftover turns into `indeterminate`
+   *   on the next fresh acquisition);
+   * - `indeterminate`: a live replay ended ambiguously or a stopped process left `maybe-sent`;
+   *   excluded from every automatic replay until the user chooses Post again or Discard.
    */
-  sending?: true;
+  dispatch?: OutboxDispatchState;
 }
+
+const dispatchOf = (entry: OutboxEntry): OutboxDispatchState => entry.dispatch ?? "queued";
 
 /** What each mutation queues — an entry minus the outbox-assigned id/createdAt. */
 export type OutboxEntryInput =
@@ -120,6 +134,7 @@ export type OutboxEntry = OutboxEntryBase & OutboxEntryInput;
  * with lives in this file.
  */
 export interface Outbox {
+  version?: number;
   repo: string;
   number: number;
   entries: OutboxEntry[];
@@ -127,20 +142,29 @@ export interface Outbox {
 }
 
 /**
- * An outbox as written before entries carried their pull request: one node id for the whole
- * file, `pullRequestId`, which every entry then belonged to.
+ * An outbox as written before entries carried their pull request or dispatch state:
+ * v1 files had no `version`, optional `pullRequestId`, and boolean `sending`.
  */
 type StoredOutbox = Omit<Outbox, "entries"> & {
   pullRequestId?: string;
-  entries: (OutboxEntryInput & Omit<OutboxEntryBase, "changeId"> & { changeId?: string })[];
+  entries: (OutboxEntryInput &
+    Omit<OutboxEntryBase, "changeId" | "dispatch"> & {
+      changeId?: string;
+      dispatch?: unknown;
+      sending?: unknown;
+    })[];
 };
 
 const isRecord = (val: unknown): val is Record<string, unknown> =>
   typeof val === "object" && val !== null;
 
+const isDispatchState = (val: unknown): val is OutboxDispatchState =>
+  val === "queued" || val === "maybe-sent" || val === "indeterminate";
+
 /**
  * An outbox file's contents in the current shape, or null when they are not an outbox. The
- * only reader of outbox files: an older file's entries each take the file's pull request id.
+ * only reader of outbox files: migrates older schema versions in place on read (v1 `sending: true`
+ * becomes `dispatch: "indeterminate"`, all other v1 entries become `dispatch: "queued"`).
  */
 export const outboxFromDisk = (raw: unknown): Outbox | null => {
   if (
@@ -152,13 +176,26 @@ export const outboxFromDisk = (raw: unknown): Outbox | null => {
     return null;
   }
   // oxlint-disable-next-line no-unsafe-type-assertion -- purr itself wrote this file via saveOutbox
-  const { pullRequestId, entries, ...rest } = raw as unknown as StoredOutbox;
+  const { pullRequestId, entries, version, ...rest } = raw as unknown as StoredOutbox;
+  const storedVersion = typeof version === "number" ? version : 1;
   return {
     ...rest,
-    entries: entries.map((entry) => ({
-      ...entry,
-      changeId: entry.changeId ?? pullRequestId ?? "",
-    })),
+    version: OUTBOX_SCHEMA_VERSION,
+    entries: entries.map((rawEntry) => {
+      const { sending, dispatch: rawDispatch, ...clean } = rawEntry;
+      // An older entry marked `sending` may have been dispatched: never queued again.
+      const dispatch: OutboxDispatchState =
+        storedVersion >= OUTBOX_SCHEMA_VERSION && isDispatchState(rawDispatch)
+          ? rawDispatch
+          : sending === true
+            ? "indeterminate"
+            : "queued";
+      return {
+        ...clean,
+        changeId: clean.changeId ?? pullRequestId ?? "",
+        dispatch,
+      };
+    }),
   };
 };
 
@@ -248,7 +285,19 @@ export const saveOutbox = (outbox: Outbox, store: string = stateDir()): void => 
   }
   mkdirSync(store, { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(outbox, null, 2), { mode: 0o600 });
+  writeFileSync(
+    tmp,
+    JSON.stringify(
+      {
+        ...outbox,
+        version: OUTBOX_SCHEMA_VERSION,
+        entries: outbox.entries.map((entry) => ({ ...entry, dispatch: dispatchOf(entry) })),
+      },
+      null,
+      2,
+    ),
+    { mode: 0o600 },
+  );
   renameSync(tmp, path);
 };
 
@@ -278,12 +327,19 @@ export const listOutboxes = (store: string = stateDir()): Outbox[] => {
     );
 };
 
-/** An entry its owner can send: owned, not an imported copy, and its owner signed in. */
-const isQueued = (
+/** An entry owned by a signed-in identity (not an imported copy), regardless of dispatch state. */
+const isSignedInEntry = (
   entry: OutboxEntry,
   signedIn: SignedInSet,
 ): entry is OutboxEntry & { owner: NonNullable<OutboxEntry["owner"]> } =>
   entry.importedTo === undefined && entry.owner !== undefined && signedIn.has(entry.owner);
+
+/** An entry its owner can auto-replay: owned, signed in, and queued (never indeterminate or in-flight). */
+const isQueued = (
+  entry: OutboxEntry,
+  signedIn: SignedInSet,
+): entry is OutboxEntry & { owner: NonNullable<OutboxEntry["owner"]> } =>
+  isSignedInEntry(entry, signedIn) && dispatchOf(entry) === "queued";
 
 /** An entry `principal` sends itself: owned by it and not an imported copy. */
 const isOwnedBy = (entry: OutboxEntry, principal: Principal | null): boolean =>
@@ -334,7 +390,12 @@ export const addEntry = (
   owner: Principal | undefined,
   store: string = stateDir(),
 ): OutboxEntry => {
-  const outbox = loadOutbox(repo, number, store) ?? { repo, number, entries: [] };
+  const outbox = loadOutbox(repo, number, store) ?? {
+    version: OUTBOX_SCHEMA_VERSION,
+    repo,
+    number,
+    entries: [],
+  };
   if (owner?.host && !outbox.host) outbox.host = owner.host;
 
   // Strip any owner smuggled via ...entry
@@ -344,6 +405,7 @@ export const addEntry = (
     id: randomUUID(),
     createdAt: new Date().toISOString(),
     changeId: pullRequestId,
+    dispatch: "queued",
     ...(owner ? { owner } : {}),
   };
   outbox.entries.push(stored);
@@ -375,7 +437,7 @@ export const removeEntry = (
   ) {
     return false;
   }
-  if (entry.sending) throw new OutboxSendingError();
+  if (entry.dispatch === "maybe-sent") throw new OutboxSendingError();
   outbox.entries.splice(index, 1);
   saveOutbox(outbox, store);
   return true;
@@ -409,7 +471,7 @@ export const updateEntryBody = (
   ) {
     return false;
   }
-  if (entry.sending) throw new OutboxSendingError();
+  if (entry.dispatch === "maybe-sent") throw new OutboxSendingError();
   if (entry.kind === "comment") entry.comment.body = body;
   else entry.body = body;
   delete entry.syncError;
@@ -457,31 +519,77 @@ export const queuedOwnersAt = (
 };
 
 /**
- * Clears the `sending` marks a crashed process left in the PR's outbox. Called only on a fresh
- * acquisition of the PR's lock: no live process can be posting them then.
+ * Returns matched `indeterminate` (or failed) entries of `change` back to `queued` so the user's
+ * explicit "Post again" replays them. Throws `OutboxSendingError` if an entry is currently in flight.
  */
-export const clearSendingMarks = (
+export const requeueEntries = (
+  change: OutboxChange,
+  entryIds: readonly string[],
+  store: string = stateDir(),
+  currentPrincipal?: Principal | null,
+): boolean => {
+  const outbox = loadOutbox(change.repo, change.number, store);
+  if (!outbox) return false;
+  const named = new Set(entryIds);
+  const matched = outbox.entries.filter(
+    (entry) => named.has(entry.id) && entry.changeId === change.changeId,
+  );
+  if (matched.length === 0) return false;
+  for (const entry of matched) {
+    if (
+      currentPrincipal !== undefined &&
+      entry.owner &&
+      (!currentPrincipal || !isOwnedBy(entry, currentPrincipal))
+    ) {
+      return false;
+    }
+    if (entry.dispatch === "maybe-sent") throw new OutboxSendingError();
+  }
+  for (const entry of matched) {
+    entry.dispatch = "queued";
+    delete entry.syncError;
+  }
+  saveOutbox(outbox, store);
+  return true;
+};
+
+/**
+ * Converts `maybe-sent` marks a stopped process left in the PR's outbox into `indeterminate`,
+ * never back to `queued`. Called only on a fresh acquisition of the PR's lock: no live process
+ * can be posting them then.
+ */
+export const settleAbandonedSending = (
   repo: string,
   number: number,
   store: string = stateDir(),
 ): void => {
   const outbox = loadOutbox(repo, number, store);
-  if (!outbox?.entries.some((entry) => entry.sending)) return;
-  for (const entry of outbox.entries) delete entry.sending;
+  if (!outbox?.entries.some((entry) => entry.dispatch === "maybe-sent")) return;
+  for (const entry of outbox.entries) {
+    if (entry.dispatch === "maybe-sent") entry.dispatch = "indeterminate";
+  }
   saveOutbox(outbox, store);
 };
 
 /**
- * Settles the replay's mark on one entry, on a fresh disk read: `sent` removes it when its body
- * is still `sentBody`; otherwise the mark is cleared, with `syncError` recorded when the body
- * is unchanged.
+ * Settles one entry after a replay attempt finishes, on a fresh disk read:
+ * - `accepted`: removes it when its body is still `sentBody` (otherwise returns to `queued`);
+ * - `not-sent`: returns to `queued` so a later replay sends it;
+ * - `refused`: returns to `queued` with `syncError` recorded when body is unchanged;
+ * - `indeterminate`: marks `indeterminate` immediately so nothing auto-replays it.
  */
+type SettleOutcome =
+  | { kind: "accepted" }
+  | { kind: "not-sent" }
+  | { kind: "refused"; syncError: string }
+  | { kind: "indeterminate" };
+
 const settleSending = (
   repo: string,
   number: number,
   entryId: string,
   sentBody: string,
-  outcome: { sent: true } | { sent: false; syncError?: string },
+  outcome: SettleOutcome,
   store: string,
 ): void => {
   const outbox = loadOutbox(repo, number, store);
@@ -489,11 +597,14 @@ const settleSending = (
   if (!outbox || index === -1) return;
   const entry = outbox.entries[index]!;
   const unchanged = bodyOf(entry) === sentBody;
-  if (outcome.sent && unchanged) {
+  if (outcome.kind === "accepted" && unchanged) {
     outbox.entries.splice(index, 1);
+  } else if (outcome.kind === "indeterminate") {
+    entry.dispatch = "indeterminate";
+    delete entry.syncError;
   } else {
-    delete entry.sending;
-    if (!outcome.sent && outcome.syncError !== undefined && unchanged) {
+    entry.dispatch = "queued";
+    if (outcome.kind === "refused" && unchanged) {
       entry.syncError = outcome.syncError;
     }
   }
@@ -525,6 +636,7 @@ const syntheticComment = (
     reactions: [],
     local: true,
     ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
+    ...(entry.dispatch === "indeterminate" ? { indeterminate: true } : {}),
     ...(ownerLogin === undefined ? {} : { ownerLogin }),
   };
 };
@@ -603,6 +715,7 @@ const syntheticConversation = (
     reactions: [],
     local: true,
     ...(entry.syncError === undefined ? {} : { syncError: entry.syncError }),
+    ...(entry.dispatch === "indeterminate" ? { indeterminate: true } : {}),
     ...(ownerLogin === undefined ? {} : { ownerLogin }),
   };
 };
@@ -624,7 +737,7 @@ export const computeHeldOutbox = (
 
   for (const entry of outbox.entries) {
     if (entry.importedTo !== undefined) continue;
-    if (isOwnedBy(entry, currentPrincipal) || isQueued(entry, signedIn)) continue;
+    if (isOwnedBy(entry, currentPrincipal) || isSignedInEntry(entry, signedIn)) continue;
 
     if (!entry.owner) {
       if (!unknownGroup) {
@@ -676,7 +789,7 @@ export const mergeOutbox = (
   // queued rows naming their owner (spec §8.3). Legacy entries and entries of identities that
   // are not signed in appear ONLY in the held prompt.
   const entriesToMerge = outbox.entries.filter(
-    (entry) => isOwnedBy(entry, currentPrincipal) || isQueued(entry, signedIn),
+    (entry) => isOwnedBy(entry, currentPrincipal) || isSignedInEntry(entry, signedIn),
   );
 
   for (const entry of entriesToMerge) {
@@ -854,15 +967,16 @@ const stopsReplay = (error: unknown): boolean =>
  * Replays one PR's outbox in order. Runs in the PR's owner process (the caller holds its lock
  * and an admission on its ledger), where every write to this outbox also happens.
  *
- * Each entry is re-read from disk just before its dispatch: one removed since is skipped, and
- * the current body is sent. One whose owner can no longer send (signed out, unconfirmed) stops
- * the replay and stays held. The entry in flight is marked `sending` on disk first, so an edit
- * or delete meanwhile is refused rather than lost. A success removes the entry if its body is
- * still the one sent; a real API failure clears the mark and records `syncError` (entries are
- * independent comments); a network failure or account change clears the mark and aborts — the
- * next trigger replays the remainder. A crash mid-dispatch leaves the mark for the next fresh
- * lock acquisition to clear, and at worst re-posts that one comment (the mutations carry no
- * idempotency keys).
+ * Only queued entries are replayed. Each is re-read from disk just before its dispatch: one
+ * removed since is skipped, and the current body is sent. One whose owner can no longer send
+ * (signed out, unconfirmed) stops the replay and stays held. The entry in flight is marked
+ * `maybe-sent` on disk before its mutation is handed to the transport, so an edit or delete
+ * meanwhile is refused rather than lost. The attempt's phase settles it: accepted removes it if
+ * its body is still the one sent; refused by GitHub keeps it queued with `syncError`; never sent
+ * (offline, an account change) keeps it queued and aborts, so the next trigger replays the rest;
+ * maybe sent makes it `indeterminate` at once, left for the user to post again or discard. A
+ * process that stops mid-dispatch leaves `maybe-sent`, which the next fresh acquisition makes
+ * `indeterminate` (`settleAbandonedSending`), never queued.
  */
 export const replayOutbox = async (
   outbox: Outbox,
@@ -871,37 +985,59 @@ export const replayOutbox = async (
   store: string = stateDir(),
 ): Promise<ReplayOutcome> => {
   const outcome: ReplayOutcome = { synced: 0, failed: 0, aborted: false };
+  let indeterminate = 0;
   const { repo, number } = outbox;
-  // Replay runs only for entries owned by the current principal while writable.
-  // Other owners' entries are kept for their own runs; legacy (no owner) entries are never
+  // Replay runs only for queued entries owned by the current principal while writable.
+  // Indeterminate entries, other owners' entries, and legacy (no owner) entries are never
   // auto-replayed.
   const ids = (loadOutbox(repo, number, store) ?? outbox).entries
-    .filter((entry) => isOwnedBy(entry, currentPrincipal))
+    .filter((entry) => isOwnedBy(entry, currentPrincipal) && dispatchOf(entry) === "queued")
     .map((entry) => entry.id);
   try {
     for (const id of ids) {
       const current = loadOutbox(repo, number, store);
       const entry = current?.entries.find((candidate) => candidate.id === id);
-      if (!current || !entry || !isOwnedBy(entry, currentPrincipal)) continue;
+      if (
+        !current ||
+        !entry ||
+        !isOwnedBy(entry, currentPrincipal) ||
+        dispatchOf(entry) !== "queued"
+      ) {
+        continue;
+      }
       if (entry.owner && deps.ownerCanSend && !deps.ownerCanSend(entry.owner)) {
         outcome.aborted = true;
         return outcome;
       }
       const sentBody = bodyOf(entry);
-      entry.sending = true;
+      entry.dispatch = "maybe-sent";
       saveOutbox(current, store);
+      const attempt = createMutationAttempt();
       try {
-        await dispatchEntry(current, entry, deps);
+        await runWithMutationAttempt(attempt, () => dispatchEntry(current, entry, deps));
       } catch (error) {
+        // The attempt's own phase decides, never the error that ended it: a read after an
+        // accepted mutation can fail, and a failure after the hand-over proves nothing was sent.
+        if (attempt.phase === "accepted") {
+          settleSending(repo, number, id, sentBody, { kind: "accepted" }, store);
+          outcome.synced += 1;
+          continue;
+        }
         const stop = stopsReplay(error);
-        settleSending(
-          repo,
-          number,
-          id,
-          sentBody,
-          stop ? { sent: false } : { sent: false, syncError: failureText(error) },
-          store,
-        );
+        if (attempt.phase === "maybe-sent") {
+          // It may have been posted: never sent again unless the user asks (Post again).
+          settleSending(repo, number, id, sentBody, { kind: "indeterminate" }, store);
+          indeterminate += 1;
+        } else {
+          settleSending(
+            repo,
+            number,
+            id,
+            sentBody,
+            stop ? { kind: "not-sent" } : { kind: "refused", syncError: failureText(error) },
+            store,
+          );
+        }
         if (stop) {
           outcome.aborted = true;
           return outcome;
@@ -909,11 +1045,11 @@ export const replayOutbox = async (
         outcome.failed += 1;
         continue;
       }
-      settleSending(repo, number, id, sentBody, { sent: true }, store);
+      settleSending(repo, number, id, sentBody, { kind: "accepted" }, store);
       outcome.synced += 1;
     }
   } finally {
-    if (outcome.synced > 0) {
+    if (outcome.synced > 0 || indeterminate > 0) {
       deps.onPrSynced?.(repo, number, outcome.synced);
     }
   }
@@ -1024,14 +1160,22 @@ const replayStore = async (
   // A run that owns nothing has nothing to report: it must not overwrite the result of the
   // run that did (another identity's, on the same store).
   const owned = outboxes.some((outbox) =>
-    outbox.entries.some((entry) => isOwnedBy(entry, options.currentPrincipal)),
+    outbox.entries.some(
+      (entry) => isOwnedBy(entry, options.currentPrincipal) && dispatchOf(entry) === "queued",
+    ),
   );
   if (!owned) return;
   let synced = 0;
   let failed = 0;
   let aborted = false;
   for (const outbox of outboxes) {
-    if (!outbox.entries.some((entry) => isOwnedBy(entry, options.currentPrincipal))) continue;
+    if (
+      !outbox.entries.some(
+        (entry) => isOwnedBy(entry, options.currentPrincipal) && dispatchOf(entry) === "queued",
+      )
+    ) {
+      continue;
+    }
     const release = options.claim ? await options.claim(outbox) : () => {};
     if (release === null) continue;
     let outcome: ReplayOutcome;

@@ -1487,6 +1487,11 @@ export interface ReviewCommentPayload {
   /** Set when replaying this local comment failed with a real API error (not offline). */
   syncError?: string;
   /**
+   * True when an outbox replay may have reached GitHub and ended ambiguously; never replayed
+   * automatically until the user chooses Post again or Discard.
+   */
+  indeterminate?: boolean;
+  /**
    * On a local comment another signed-in identity than this tab's owns: the login it posts
    * as when its replay lands (spec §8.3). Absent on the tab's own local comments.
    */
@@ -1586,6 +1591,8 @@ export interface ConversationCommentPayload {
   local?: boolean;
   /** Set when replaying this local comment failed with a real API error (not offline). */
   syncError?: string;
+  /** See `ReviewCommentPayload.indeterminate`. */
+  indeterminate?: boolean;
   /** See `ReviewCommentPayload.ownerLogin`. */
   ownerLogin?: string;
 }

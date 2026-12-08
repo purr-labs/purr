@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 
 import {
   addEntry,
-  clearSendingMarks,
+  settleAbandonedSending,
   loadOutbox,
   OutboxSendingError,
   removeEntry,
@@ -157,7 +157,7 @@ void test("the entry in flight is marked sending on disk and refuses edits and d
     OWNER,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(entryOf(only.id)?.sending, true);
+  assert.equal(entryOf(only.id)?.dispatch, "maybe-sent");
   assert.throws(
     () =>
       updateEntryBody(
@@ -197,7 +197,7 @@ void test("after a post, an entry whose body changed since the re-read is kept, 
   gate.resolve();
   await run;
   assert.deepEqual(bodies(), ["changed meanwhile"]);
-  assert.equal(entryOf(only.id)?.sending, undefined);
+  assert.equal(entryOf(only.id)?.dispatch, "queued");
 });
 
 const settles: [string, () => Error, { failed: number; aborted: boolean }][] = [
@@ -224,7 +224,7 @@ for (const [name, error, expected] of settles) {
       OWNER,
     );
     assert.deepEqual(outcome, { synced: 0, ...expected });
-    assert.equal(entryOf(only.id)?.sending, undefined);
+    assert.equal(entryOf(only.id)?.dispatch, "queued");
     assert.equal(
       updateEntryBody(
         { repo: REPO, number: PR, changeId: PR_ID },
@@ -246,22 +246,22 @@ void test("an owner that can no longer send stays held: nothing sent, nothing ma
   const outcome = await replayOutbox(loadOutbox(REPO, PR)!, recorder, OWNER);
   assert.deepEqual(outcome, { synced: 0, failed: 0, aborted: true });
   assert.deepEqual(recorder.sent, []);
-  assert.equal(entryOf(only.id)?.sending, undefined);
+  assert.equal(entryOf(only.id)?.dispatch, "queued");
   assert.deepEqual(entryOf(only.id)?.owner, OWNER, "never reassigned");
 });
 
-void test("clearSendingMarks clears a crashed process's leftover marks", (t) => {
+void test("settleAbandonedSending turns a crashed process's maybe-sent into indeterminate", (t) => {
   useStore(t);
   const only = queue("stuck");
   const outbox = loadOutbox(REPO, PR)!;
-  outbox.entries[0]!.sending = true;
+  outbox.entries[0]!.dispatch = "maybe-sent";
   saveOutbox(outbox);
   assert.throws(
     () => removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, only.id),
     OutboxSendingError,
   );
-  clearSendingMarks(REPO, PR);
-  assert.equal(entryOf(only.id)?.sending, undefined);
+  settleAbandonedSending(REPO, PR);
+  assert.equal(entryOf(only.id)?.dispatch, "indeterminate");
   assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, only.id), true);
 });
 

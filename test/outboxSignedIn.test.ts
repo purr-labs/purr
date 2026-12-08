@@ -324,6 +324,7 @@ void test("a loading identity's entries stay queued until its account has loaded
 
 void test("a stale signed-out context does not hold the entries of the user the default is signed in as", async (t) => {
   const s = await startTwoIdentities(t, "purr-outbox-signed-in-stale-pinned-");
+  s.gh.respondAlways("addComment(", addCommentAnswer);
   // hubot's pinned context is signed out (its token refused) ...
   await moveHubot(s);
   assert.equal(s.hubotCtx.account.state().kind, "signed-out");
