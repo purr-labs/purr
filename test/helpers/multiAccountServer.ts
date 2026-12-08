@@ -347,7 +347,7 @@ export const startWith = async (
     reachRefresh?: boolean;
     owners?: PrOwners;
     capabilities?: CapabilitySource;
-    local?: Pick<StartServerOptions, "providers" | "localChangeDir">;
+    local?: Pick<StartServerOptions, "providers">;
   } = {},
 ) => {
   const root = initRepo(t, prefix);

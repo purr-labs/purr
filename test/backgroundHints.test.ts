@@ -180,22 +180,6 @@ void test("a restored tab hinted as live hubot has its identity batch read as hu
   assert.deepEqual(readersOf(s.gh, 3, before), [hubot.login], "read once, as hubot");
 });
 
-void test("a restored tab named by its locator keeps its hint as live hubot", async (t) => {
-  const { s } = await startHinting(t, "purr-hints-locator-");
-  await hubotLive(s);
-  assert.equal(await stripTitle(s, 3), "PR 3 as octocat");
-  const locator = "github:github.com:octo/smoke#3";
-  await putPresence(s, {
-    window: "w1",
-    seq: 1,
-    prs: [locator],
-    acting: { [locator]: hubot.userId },
-  });
-  assert.equal(s.hook.contextOf(ref3), s.identities.liveFor(asHubot));
-  await eventually(() => recordTitle(s, ref3) === "PR 3 as hubot", "PR 3 re-read as hubot");
-  assert.equal(await stripTitle(s, 3), "PR 3 as hubot");
-});
-
 void test("a restored tab hinted as live hubot is read as hubot while the default is signed out", async (t) => {
   const { s } = await startHinting(t, "purr-hints-only-healthy-");
   const hubotCtx = await hubotLive(s);
@@ -365,22 +349,21 @@ void test("a presence without acting clears that window's hints; a lapsed window
 const providers: LocalProviders = new Map([
   [TEST_PROVIDER, { needsAccount: false, capabilities: NO_CAPABILITIES, lookup: async () => null }],
 ]);
-// Its changes are never found, so no change directory is ever made.
-const withLocal = { local: { providers, localChangeDir: () => "/nonexistent/purr-local-change" } };
+const withLocal = { local: { providers } };
 const LOCAL_TAB = `${TEST_PROVIDER}:local:sandbox#1`;
 
 void test("a presence whose acting names only local changes leaves that window's hints standing", async (t) => {
   const { s } = await startHinting(t, "purr-hints-local-only-", { others: [hubot] }, withLocal);
   const hubotCtx = await hubotLive(s);
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
   // The update carries no GitHub change's identity: it says nothing of the window's hints.
   const local = LOCAL_TAB;
   await putPresence(s, {
     window: "w1",
     seq: 2,
-    prs: [KEY3, local],
-    acting: { [local]: hubot.userId },
+    prs: [LOC3, local],
+    acting: { [local]: HUBOT },
   });
   assert.equal(s.hook.contextOf(ref3), hubotCtx, "a local-only update cleared the hints");
 });
@@ -388,9 +371,9 @@ void test("a presence whose acting names only local changes leaves that window's
 void test("a presence with an empty acting still clears that window's hints", async (t) => {
   const { s } = await startHinting(t, "purr-hints-empty-acting-");
   const hubotCtx = await hubotLive(s);
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
-  await putPresence(s, { window: "w1", seq: 2, prs: [KEY3], acting: {} });
+  await putPresence(s, { window: "w1", seq: 2, prs: [LOC3], acting: {} });
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "an empty acting kept the hints");
 });
 
@@ -802,10 +785,10 @@ void test("a presence naming no identity, beside a local tab, clears that window
   let seq = 0;
   for (const acting of [undefined, {}]) {
     seq += 1;
-    await putPresence(s, { window: "w1", seq, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+    await putPresence(s, { window: "w1", seq, prs: [LOC3], acting: { [LOC3]: HUBOT } });
     assert.equal(s.hook.contextOf(ref3), hubotCtx);
     seq += 1;
-    await putPresence(s, { window: "w1", seq, prs: [KEY3, LOCAL_TAB], acting });
+    await putPresence(s, { window: "w1", seq, prs: [LOC3, LOCAL_TAB], acting });
     assert.equal(s.hook.contextOf(ref3), s.identities.default, "the hints outlived the update");
   }
 });
@@ -813,14 +796,14 @@ void test("a presence naming no identity, beside a local tab, clears that window
 void test("an acting key that names no registered change replaces that window's hints", async (t) => {
   const { s } = await startHinting(t, "purr-hints-unrecognized-", { others: [hubot] }, withLocal);
   const hubotCtx = await hubotLive(s);
-  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  await putPresence(s, { window: "w1", seq: 1, prs: [LOC3], acting: { [LOC3]: HUBOT } });
   assert.equal(s.hook.contextOf(ref3), hubotCtx);
   const unknown = "nowhere:local:sandbox#1";
   await putPresence(s, {
     window: "w1",
     seq: 2,
-    prs: [KEY3, unknown],
-    acting: { [unknown]: hubot.userId },
+    prs: [LOC3, unknown],
+    acting: { [unknown]: HUBOT },
   });
   assert.equal(s.hook.contextOf(ref3), s.identities.default, "an unrecognized key kept the hints");
 });

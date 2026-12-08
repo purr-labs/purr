@@ -453,7 +453,7 @@ import {
   type LocalChangeId,
   type LocalProviders,
 } from "./providers/dispatch.ts";
-import { createLocalSessions, type LocalChangeDir } from "./providers/localSessions.ts";
+import { createLocalSessions } from "./providers/localSessions.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import {
   NO_CAPABILITIES,
@@ -2771,8 +2771,6 @@ export interface StartServerOptions {
    * locator; a triple or the global asset proxy reaches GitHub only.
    */
   providers?: LocalProviders;
-  /** Where a local change keeps its directories; required with `providers`. */
-  localChangeDir?: LocalChangeDir;
   /** Dependency insight service; defaults to production service with disk caching. */
   dependencyInsight?: InsightService;
   /** Test hook: overrides the outline resolver for GET definition (defaults to createHighlightSides.outline). */
@@ -4583,7 +4581,6 @@ export const startServer = async ({
   now = () => Date.now(),
   openFn: explicitOpenFn,
   providers = new Map(),
-  localChangeDir,
   mergeOpStoreOptions,
   mergeAckTimeoutMs = MERGE_ACK_TIMEOUT_MS,
   github: unadmittedRootGithub,
@@ -5890,16 +5887,9 @@ export const startServer = async ({
     host: () => account.host().host,
     origin: () => account.host().web,
   });
-  if (providers.size > 0 && localChangeDir === undefined) {
-    throw new Error("local providers need a directory for their changes (localChangeDir)");
-  }
   /** Local changes' sessions, beside GitHub's session manager and never in it. */
   const localSessions = createLocalSessions({
     dispatch: changeDispatch,
-    changeDir: (...at) => {
-      if (localChangeDir === undefined) throw new Error("no local provider is registered");
-      return localChangeDir(...at);
-    },
     scope: serverDisposerScope,
     // A publication names its own change, so a tab of GitHub's PR with the same display never
     // takes it for its own.

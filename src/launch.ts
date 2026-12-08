@@ -11,7 +11,6 @@ import type { Account } from "./account/account.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { IdentityContexts } from "./identityContexts.ts";
 import type { LocalProviders } from "./providers/dispatch.ts";
-import type { LocalChangeDir } from "./providers/localSessions.ts";
 import { createDeepener } from "./deepen.ts";
 import { HighlightService } from "./highlightService.ts";
 import { startServer } from "./server.ts";
@@ -39,8 +38,6 @@ export interface LaunchWebOptions {
   identities?: IdentityContexts;
   /** The local providers, registered with the server (`StartServerOptions.providers`). */
   providers?: LocalProviders;
-  /** Where a local change keeps its directories (`StartServerOptions.localChangeDir`). */
-  localChangeDir?: LocalChangeDir;
 }
 
 export interface LaunchedWeb {
@@ -107,7 +104,6 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     account: options.account,
     identities: options.identities,
     providers: options.providers,
-    localChangeDir: options.localChangeDir,
   });
   server.on("close", () => {
     serverScope.dispose();

@@ -23,7 +23,8 @@ import {
   type LocalChangeId,
   type LocalProviders,
 } from "../src/providers/dispatch.ts";
-import { createLocalSessions, type LocalChangeDir } from "../src/providers/localSessions.ts";
+import { createLocalSessions } from "../src/providers/localSessions.ts";
+import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { startServer, type StartServerOptions } from "../src/server.ts";
 import { openSession, syncCommand } from "../src/review.ts";
 import { reviewKey } from "../src/reviewWrites.ts";
@@ -168,7 +169,6 @@ interface Registered {
   /** The account the server is given: it records every member read once armed (`mark`). */
   account: Account;
   providers: LocalProviders;
-  localChangeDir: LocalChangeDir;
   head: string;
   capabilities: unknown;
   /** How many times the registration opened a change's source. */
@@ -181,24 +181,31 @@ interface Registered {
   assertUntouched: (options?: { accountReads?: true }) => Promise<void>;
 }
 
-/** `testlocal:local:sandbox#1` registered with a local provider, and a fake GitHub counting use. */
 /** A git failure as a fetch with no network raises it. */
 const unreachable = (): GitError =>
   new GitError(["fetch"], 128, "fatal: unable to access: Connection refused");
 
-const registered = async (t: TestContext, signedOut = false): Promise<Registered> => {
+/**
+ * Fresh state and cache directories for the test, and the provider's own repository where the
+ * local provider namespace keeps it: its origin for `sandbox`.
+ */
+const sandboxOrigin = (t: TestContext): { dir: string; head: string } => {
   withEnv(t, {
     PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
     PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
     PURR_GC: "0",
   });
-  const { dir, head } = sandbox(tmpDir(t, "purr-local-routes-"));
+  return sandbox(localOriginDir(TEST_PROVIDER, "sandbox"));
+};
+
+/** `testlocal:local:sandbox#1` registered with a local provider, and a fake GitHub counting use. */
+const registered = async (t: TestContext, signedOut = false): Promise<Registered> => {
+  const { dir, head } = sandboxOrigin(t);
   const provider = createLocalProvider({
     repo: dir,
     viewer: LOCAL_VIEWER,
     now: () => "2026-12-01T00:00:00Z",
   });
-  const namespace = tmpDir(t, "purr-local-namespace-");
 
   const gh = fakeGitHub(t, { login: VIEWER });
   await gh.account.ready;
@@ -265,8 +272,6 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
     gh,
     account,
     providers,
-    localChangeDir: (kind, name, change, number) =>
-      join(namespace, kind, name, change, `${number}`),
     head,
     capabilities: provider.capabilities,
     builds: () => builds,
@@ -315,7 +320,6 @@ const world = async (
     connectivity: r.gh.connectivity,
     account: r.account,
     providers: r.providers,
-    localChangeDir: r.localChangeDir,
   };
   let server: Server;
   if (via === "launchWeb") {
@@ -477,7 +481,7 @@ void test("the terminal's status opens a registered local change through its pro
   t.after(() => scope.dispose());
   const local = {
     dispatch,
-    sessions: createLocalSessions({ dispatch, changeDir: r.localChangeDir, scope }),
+    sessions: createLocalSessions({ dispatch, scope }),
   };
   await r.mark();
   const session = await openSession(LOCATOR, owners, deps, columns, local);
@@ -489,17 +493,16 @@ void test("the terminal's status opens a registered local change through its pro
 });
 
 void test("two changes of one provider keep their own sessions, keys and pending reviews", async (t) => {
-  const { dir } = sandbox(tmpDir(t, "purr-local-routes-"));
+  const { dir } = sandboxOrigin(t);
   const provider = createLocalProvider({
     repo: dir,
     viewer: VIEWER,
     now: () => "2026-12-01T00:00:00Z",
     capabilities: { ...LOCAL_TEST_COLUMN, batchedReview: true },
   });
-  const namespace = tmpDir(t, "purr-local-two-");
   const dispatch = createChangeDispatch({
     providers: new Map([
-      [TEST_PROVIDER, localRegistration(provider, { sandbox: [SEED], other: [SEED] })],
+      [TEST_PROVIDER, localRegistration(provider, { sandbox: [SEED, { ...SEED, number: 2 }] })],
     ]),
     host: () => assert.fail("the GitHub host was read"),
     origin: () => assert.fail("the GitHub origin was read"),
@@ -508,7 +511,6 @@ void test("two changes of one provider keep their own sessions, keys and pending
   t.after(() => scope.dispose());
   const sessions = createLocalSessions({
     dispatch,
-    changeDir: (kind, name, change, number) => join(namespace, kind, name, change, `${number}`),
     scope,
   });
   const idOf = async (locator: string): Promise<LocalChangeId> => {
@@ -517,7 +519,7 @@ void test("two changes of one provider keep their own sessions, keys and pending
     return resolution.id;
   };
   const one = await sessions.open(await idOf(LOCATOR));
-  const two = await sessions.open(await idOf("testlocal:local:other#1"));
+  const two = await sessions.open(await idOf("testlocal:local:sandbox#2"));
   assert.notEqual(one, two);
   assert.notEqual(one.dir, two.dir);
   assert.notEqual(reviewKey(one), reviewKey(two));
@@ -529,7 +531,7 @@ void test("two changes of one provider keep their own sessions, keys and pending
 });
 
 void test("a change whose operations answer another column than its registration's is not served", async (t) => {
-  const { dir } = sandbox(tmpDir(t, "purr-local-routes-"));
+  const { dir } = sandboxOrigin(t);
   const provider = createLocalProvider({
     repo: dir,
     viewer: VIEWER,
@@ -547,10 +549,8 @@ void test("a change whose operations answer another column than its registration
   });
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
-  const namespace = tmpDir(t, "purr-local-column-");
   const sessions = createLocalSessions({
     dispatch,
-    changeDir: (kind, name, change, number) => join(namespace, kind, name, change, `${number}`),
     scope,
   });
   const resolution = await dispatch.resolveLocator(LOCATOR);
@@ -630,7 +630,6 @@ void test("a provider whose lookup fails answers the request with a 500", async 
         },
       ],
     ]),
-    localChangeDir: () => tmpDir(t, "purr-local-unused-"),
   });
   t.after(() => server.close());
   const address = server.address();

@@ -219,7 +219,7 @@ export const startPrServer = async (
     /** Where the server reads its providers' capabilities from (the providers' own by default). */
     capabilities?: CapabilitySource;
     /** Local providers registered beside GitHub, with where their changes keep directories. */
-    local?: Pick<StartServerOptions, "providers" | "localChangeDir">;
+    local?: Pick<StartServerOptions, "providers">;
   },
 ): Promise<{
   pr: string;

@@ -53,6 +53,7 @@ import {
   LOCAL_TEST_COLUMN,
   localGit,
   testChangeId,
+  TEST_PROVIDER,
 } from "./helpers/localProvider.ts";
 import { localGitEnv } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -1655,9 +1656,9 @@ const localChangeStorage = (t: TestContext): { fixture: Repo; clone: string } =>
     PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
     PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
   });
-  const origin = localOriginDir("local", "sandbox");
+  const origin = localOriginDir(TEST_PROVIDER, "sandbox");
   mkdirSync(origin, { recursive: true });
-  return { fixture: repo(t, origin), clone: localChangeDir("repos", "local", "sandbox", 1) };
+  return { fixture: repo(t, origin), clone: localChangeDir("repos", TEST_PROVIDER, "sandbox", 1) };
 };
 
 /** A change of the local provider over `fixture`, as a session's source, and the change opened. */

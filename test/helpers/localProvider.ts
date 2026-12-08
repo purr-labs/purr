@@ -158,7 +158,7 @@ export interface LocalProviderOptions {
    * provider that fetches keeps it at `localOriginDir(provider, name)`.
    */
   repo: string;
-  /** The provider's name in the local namespace; `local` when not given. */
+  /** The provider's name in the local namespace; `TEST_PROVIDER` when not given. */
   provider?: string;
   /** The name its changes are stored under; `sandbox` when not given. */
   name?: string;
@@ -196,7 +196,7 @@ const shownIn = (patch: string, anchor: { side: Side; line: number }): boolean =
 
 export const createLocalProvider = ({
   repo,
-  provider = "local",
+  provider = TEST_PROVIDER,
   name = "sandbox",
   viewer,
   now,

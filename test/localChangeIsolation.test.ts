@@ -18,7 +18,14 @@ import { nextReviewRevision } from "../src/processStamps.ts";
 import { resetForTests as resetUndo, undoTop } from "../src/reviewUndo.ts";
 import { applyReviewWrite, reviewKey } from "../src/reviewWrites.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
-import { createLocalProvider, localRegistration, TEST_PROVIDER } from "./helpers/localProvider.ts";
+import {
+  createLocalProvider,
+  LOCAL_TEST_COLUMN,
+  localRegistration,
+  TEST_PROVIDER,
+} from "./helpers/localProvider.ts";
+import { withEnv } from "./helpers/env.ts";
+import { localOriginDir } from "../src/providers/local/namespace.ts";
 import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -40,9 +47,18 @@ const GITHUB_REF = {
   needsAccount: true,
 };
 
-/** A local provider's repository: `main`, and `feature` one commit ahead. */
-const sandbox = (t: TestContext): { dir: string; head: string } => {
-  const dir = tmpDir(t, "purr-local-isolation-");
+/**
+ * A local provider's repository, its origin for `smoke` in the local provider namespace (under
+ * the test's own state and cache dirs): `main`, and `feature` one commit ahead.
+ */
+const sandbox = (t: TestContext, ownStorage: boolean): { dir: string; head: string } => {
+  if (ownStorage) {
+    withEnv(t, {
+      PURR_STATE_DIR: tmpDir(t, "purr-local-isolation-state-"),
+      PURR_CACHE_DIR: tmpDir(t, "purr-local-isolation-cache-"),
+    });
+  }
+  const dir = localOriginDir(TEST_PROVIDER, "smoke");
   builderGit("init", "-q", "-b", "main", dir);
   writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
   builderGit("-C", dir, "add", "a.ts");
@@ -54,10 +70,14 @@ const sandbox = (t: TestContext): { dir: string; head: string } => {
 };
 
 /** `smoke#1` of the test provider, shown as GitHub's `octo/smoke`. */
-const providersOf = (t: TestContext): { providers: LocalProviders; head: string } => {
-  const { dir, head } = sandbox(t);
+const providersOf = (
+  t: TestContext,
+  ownStorage = true,
+): { providers: LocalProviders; head: string } => {
+  const { dir, head } = sandbox(t, ownStorage);
   const provider = createLocalProvider({
     repo: dir,
+    name: "smoke",
     viewer: "octocat",
     now: () => "2026-12-01T00:00:00Z",
   });
@@ -106,19 +126,31 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
   const root = initRepo(t, "purr-local-isolation-gh-");
   const base = commitFile(root, "a.ts", "1\n", "base");
   const c1 = commitFile(root, "a.ts", "1\n2\n", "c1");
-  const local = providersOf(t);
-  const namespace = tmpDir(t, "purr-local-isolation-ns-");
+  // The provider is made once the server has its state directory, whose namespace keeps the
+  // provider's origin; the server's registration reaches it from then on.
+  let local: { providers: LocalProviders; head: string } | undefined;
+  const deferred: LocalProviders = new Map([
+    [
+      TEST_PROVIDER,
+      {
+        needsAccount: false,
+        capabilities: LOCAL_TEST_COLUMN,
+        lookup: (name: string, number: number) => {
+          const registration = local?.providers.get(TEST_PROVIDER);
+          assert.ok(registration, "the provider is made before its change is named");
+          return registration.lookup(name, number);
+        },
+      },
+    ],
+  ]);
   const srv = await startPrServer(t, {
     repoDir: root,
     baseOid: base.oid,
     headOid: c1.oid,
     commits: [{ oid: c1.oid, headline: "c1" }],
-    local: {
-      providers: local.providers,
-      localChangeDir: (kind, name, change, number) =>
-        join(namespace, kind, name, change, `${number}`),
-    },
+    local: { providers: deferred },
   });
+  local = providersOf(t, false);
   const localPath = `${srv.base}/api/pr/${ENCODED}`;
   // GitHub's identity batch answers the PR's title.
   srv.gh.respondAlways(
@@ -234,10 +266,8 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
   const published: LocalChangeId[] = [];
-  const namespace = tmpDir(t, "purr-local-isolation-undo-ns-");
   const sessions = createLocalSessions({
     dispatch,
-    changeDir: (kind, name, change, number) => join(namespace, kind, name, change, `${number}`),
     scope,
     onPublish: (id) => published.push(id),
   });
