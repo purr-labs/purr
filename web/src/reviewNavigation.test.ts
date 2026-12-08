@@ -810,7 +810,7 @@ describe("Back / Forward", () => {
     expect(currentNav()).not.toBeNull();
     // The session answers: the opening tab takes its details, under the same locator.
     adoptPrDetails(pr);
-    expect(useUi.getState().pr).toBe(pr);
+    expect(useUi.getState().pr).toEqual(pr);
     expect(currentNav()).not.toBeNull();
 
     await vi.waitFor(() => expect(useUi.getState().revealRequest).not.toBeNull());

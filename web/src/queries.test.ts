@@ -875,6 +875,7 @@ describe("a global account change across identities", () => {
     repoName: "purr",
     repoOwner: "octo",
     number: 7,
+    needsAccount: true,
   };
   const home: PrRefPayload = {
     locator: "test:L8",
@@ -882,6 +883,7 @@ describe("a global account change across identities", () => {
     repoName: "purr",
     repoOwner: "octo",
     number: 8,
+    needsAccount: true,
   };
   let uninstall: (() => void) | undefined;
   beforeEach(async () => {

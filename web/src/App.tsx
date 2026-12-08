@@ -1740,9 +1740,9 @@ const AppView = (): ReactNode => {
     <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
       <Toolbar />
       <IdentityConfirmBanner />
-      {!signInScreen && authQuery.data?.state === "signed-out" && (
-        <DefaultSignInNotice auth={authQuery.data} />
-      )}
+      {!signInScreen &&
+        authQuery.data?.state === "signed-out" &&
+        (pr === null || pr.needsAccount !== false) && <DefaultSignInNotice auth={authQuery.data} />}
       <TabIdentityNotice openAsShown={openAsShown} />
       <SessionTelemetry />
       {content}

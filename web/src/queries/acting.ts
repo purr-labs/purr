@@ -21,7 +21,9 @@ import {
   type ActingNeedsAuthorisingPayload,
   type PrActingBody,
   type PrActingPayload,
+  type PrActivityPayload,
   type PrForgetRememberedBody,
+  type PrIdentitiesPayload,
   type PrLocated,
   type RememberedPayload,
   type RememberScope,
@@ -35,14 +37,16 @@ import {
   send,
   setPrScopeResolver,
 } from "../api.ts";
+import { directNeedsAccount } from "../lib/prRef.ts";
+import { resolvePr } from "./resolve.ts";
 import { advanceReviewDemandOnAccountChange } from "../lib/reviewDemand.ts";
 import { dropQueuedIntents } from "../lib/reviewQueue.ts";
 import { queryClient } from "../queryClient.ts";
-import { clearTabRouteVia, setTabActing, useUi } from "../store.ts";
+import { adoptPrDetails, clearTabRouteVia, setTabActing, useUi, type UiState } from "../store.ts";
 import { useAccountRevision } from "./account.ts";
 import { bumpClientEpoch, getClientEpoch } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { accountOfKey, keyArea, keyPr, prKey } from "./keys.ts";
+import { accountOfKey, activityPrefix, identityPrefix, keyArea, keyPr, prKey } from "./keys.ts";
 import { nextEpochSnapshot } from "./snapshot.ts";
 
 /** The acting answer as cached: the server's, plus the revision the PR was served under before. */
@@ -277,6 +281,10 @@ export const actingQuery = (
       error instanceof DiscardedResponseError && failures < 5,
     retryDelay: (failures: number) => 250 * 2 ** failures,
     queryFn: async ({ signal }) => {
+      // A tab opened by locator alone asks the server whether the change has an account at all.
+      if (needsAccountOfRef(ref) === undefined && !(await ensureRef(ref))) {
+        throw new Error("This change needs no account");
+      }
       const request = initialActingRequest(ref);
       return adoptActing(
         ref,
@@ -341,6 +349,7 @@ export const rereadActingWhere = (
     keyArea(query.queryKey) === "acting" && select(query);
   const cache = queryClient.getQueryCache();
   const background = useUi.getState().tabs.filter((tab) => {
+    if (needsAccountOfRef(tab) === false) return false;
     const query = cache.find({ queryKey: actingKey(tab), exact: true });
     return query !== undefined && query.isFetched() && query.isDisabled() && matches(query);
   });
@@ -617,8 +626,76 @@ export const tabActingIdentityKey = (
  * answer for themselves (a signed-out default answers 401 there, as before).
  * Null too while PR scoping is not installed.
  */
+/**
+ * `needsAccount` for `locator` as the UI state already holds it: on the active PR, an open tab, the
+ * last reviewed PR, or the PR a commit tab was opened from. Undefined while no ref of it says.
+ */
+export const needsAccountInState = (state: UiState, locator: string): boolean | undefined => {
+  const refs = [
+    state.pr,
+    ...state.tabs,
+    state.lastReviewRef,
+    state.activeCommit?.originRef,
+    ...state.commitTabs.map((commit) => commit.originRef),
+  ];
+  for (const ref of refs) {
+    if (ref?.locator === locator && ref.needsAccount !== undefined) return ref.needsAccount;
+  }
+  return undefined;
+};
+
+/** `needsAccount` for `locator` from a ref a cached activity or identity batch returned. */
+const needsAccountInBatches = (locator: string): boolean | undefined => {
+  const activity = queryClient.getQueriesData<Record<string, PrActivityPayload>>({
+    queryKey: activityPrefix,
+  });
+  const identity = queryClient.getQueriesData<PrIdentitiesPayload>({ queryKey: identityPrefix });
+  const refs = [
+    ...activity.map(([, data]) => data?.[locator]?.ref),
+    ...identity.map(([, data]) => data?.identities?.[locator]?.ref),
+  ];
+  return refs.find((ref) => ref?.needsAccount !== undefined)?.needsAccount;
+};
+
+/** `needsAccount` for `locator`, or undefined while no ref the client holds says. */
+export const needsAccountOf = (locator: string): boolean | undefined =>
+  needsAccountInState(useUi.getState(), locator) ?? needsAccountInBatches(locator);
+
+/** `needsAccountOf` for a ref, which may carry the answer itself. */
+export const needsAccountOfRef = (ref: PrLocated): boolean | undefined =>
+  directNeedsAccount(ref) ?? needsAccountOf(ref.locator);
+
+/**
+ * Learns `needsAccount` for a target no ref the client holds names (an inbox target, a detached
+ * commit, a tab restored without it) before anything is asked of its account: the server reads the
+ * locator, which takes no account and no GitHub read, and TanStack caches the answer. A read that
+ * fails rejects as any request would (a transient failure stays one); a locator the server does
+ * not resolve is refused as `change-unavailable`, which closes the tab as a refused PR does.
+ */
+export const ensureRef = async (ref: PrLocated): Promise<boolean> => {
+  const known = needsAccountOfRef(ref);
+  if (known !== undefined) return known;
+  const resolved = await resolvePr(ref.locator);
+  if (resolved.ref === null) {
+    throw new ApiError(resolved.reason, 404, "change-unavailable");
+  }
+  adoptPrDetails(resolved.ref);
+  return resolved.ref.needsAccount ?? true;
+};
+
+/**
+ * Ensures the PR's acting answer is read and current before a request that
+ * depends on it, so the request carries its identity and revision. Never
+ * rejects: an answer that could not be read resolves null, and a refused one
+ * stays the PR's answer until something re-reads it, so the PR's own routes
+ * answer for themselves (a signed-out default answers 401 there, as before).
+ * Null too while PR scoping is not installed or when the PR needs no account.
+ */
 export const ensureActing = async (ref: PrLocated): Promise<ActingAnswer | null> => {
   if (!isPrScoped()) return null;
+  // A lookup that fails leaves it unknown, and an unknown target is asked as a GitHub one is.
+  const needsAccount = needsAccountOfRef(ref) ?? (await ensureRef(ref).catch(() => true));
+  if (!needsAccount) return null;
   // A refused read stands (TanStack marks it invalidated itself, so that says
   // nothing); a re-read is a fetch in flight, which `stale` and the account
   // handler start at once. A read lost to a transient failure is asked again.
@@ -637,7 +714,8 @@ export const ensureActing = async (ref: PrLocated): Promise<ActingAnswer | null>
  * PR scoping is installed and nothing is cached yet. An action that must
  * start in the same tick on an open tab awaits `ensureActing` only then.
  */
-export const needsActing = (ref: PrLocated): boolean => isPrScoped() && actingOf(ref) === undefined;
+export const needsActing = (ref: PrLocated): boolean =>
+  isPrScoped() && needsAccountOfRef(ref) !== false && actingOf(ref) === undefined;
 
 /** Whether `ref` already has a cached acting answer (guess or answered). */
 export const hasActingAnswer = (ref: PrLocated): boolean => actingOf(ref) !== undefined;
@@ -655,6 +733,8 @@ export const staleActing = (pr: string): void => {
 /** Scopes every PR request and key to its PR's acting answer; returns the uninstall. */
 export const installPrScope = (): (() => void) =>
   setPrScopeResolver({
+    needsAccountOf,
+    ensureRef,
     revisionOf: prRevisionOf,
     previousRevisionOf: previousPrRevisionOf,
     identityOf,
@@ -676,15 +756,22 @@ const NO_ACTING_ANSWER = {
   queryFn: (): Promise<ActingAnswer> => Promise.reject(new Error("no PR")),
 };
 
+/** Whether `ref` is known not to need an account; reactive on the UI state's refs. */
+const useNoAccount = (ref: PrLocated | null): boolean => {
+  const stored = useUi((state) => (ref ? needsAccountInState(state, ref.locator) : undefined));
+  return ref !== null && (directNeedsAccount(ref) ?? stored) === false;
+};
+
 /**
  * Reactive: the PR's acting answer once known (fetched when absent, like
- * `usePrRevision`); undefined without PR scoping, or for no PR.
+ * `usePrRevision`); undefined without PR scoping, when the PR needs no account, or for no PR.
  */
 export const useActing = (ref: PrLocated | null): PrActingPayload | undefined => {
   const scoped = isPrScoped();
+  const noAccount = useNoAccount(ref);
   const options = useMemo(
-    () => (scoped && ref ? actingQuery(ref) : NO_ACTING_ANSWER),
-    [scoped, ref?.locator],
+    () => (scoped && ref && !noAccount ? actingQuery(ref) : NO_ACTING_ANSWER),
+    [scoped, ref?.locator, noAccount],
   );
   return useQuery(options).data;
 };
@@ -701,25 +788,27 @@ const NO_ACTING = {
 /** The observer of the PR's revision (all of the answer that PR hooks read), and whether PR scoping is installed. */
 const useRevisionObserver = (
   ref: PrLocated | null,
-): { scoped: boolean; result: UseQueryResult<string> } => {
+): { scoped: boolean; noAccount: boolean; result: UseQueryResult<string> } => {
   const scoped = isPrScoped();
+  const noAccount = useNoAccount(ref);
   const options = useMemo(
-    () => (scoped && ref ? { ...actingQuery(ref), select: selectRevision } : NO_ACTING),
-    [scoped, ref?.locator],
+    () =>
+      scoped && ref && !noAccount ? { ...actingQuery(ref), select: selectRevision } : NO_ACTING,
+    [scoped, ref?.locator, noAccount],
   );
-  return { scoped, result: useQuery(options) };
+  return { scoped, noAccount, result: useQuery(options) };
 };
 
 /**
  * Reactive: the PR's revision once its acting answer is known, undefined
  * until then, so a PR hook gates on `revision !== undefined` and re-keys
  * when it changes. Without PR scoping installed it is the global revision,
- * which a hook reads as known. One observer per call: the active PR's hooks
- * read `useActivePrRevision` instead, which observes nothing.
+ * which a hook reads as known (or null for a PR that needs no account).
  */
 export const usePrRevision = (ref: PrLocated | null): string | null | undefined => {
   const global = useAccountRevision();
-  const { scoped, result } = useRevisionObserver(ref);
+  const { scoped, noAccount, result } = useRevisionObserver(ref);
+  if (noAccount) return null;
   return scoped ? result.data : global;
 };
 
@@ -733,7 +822,9 @@ const waitingFailure = (data: unknown, reason: Error | null): Error | null =>
   reason !== null &&
   (isTransientError(reason) ||
     (reason instanceof ApiError &&
-      (reason.code === "invalid-locator" || reason.code === "unserved-host")))
+      (reason.code === "invalid-locator" ||
+        reason.code === "unserved-host" ||
+        reason.code === "change-unavailable")))
     ? reason
     : null;
 
@@ -748,14 +839,14 @@ export const usePrRevisionState = (
   ref: PrLocated | null,
 ): { revision: string | null | undefined; unreachable: Error | null } => {
   const global = useAccountRevision();
-  const { scoped, result } = useRevisionObserver(ref);
+  const { scoped, noAccount, result } = useRevisionObserver(ref);
   const { data, error, failureReason } = result;
   // A recovery read resets `error` while it runs, and its quick retries keep
   // it running for seconds; `failureReason` holds the last failed attempt
   // through them, so the reason stands until an answer lands.
   const reason = error ?? failureReason;
   return {
-    revision: scoped ? data : global,
+    revision: noAccount ? null : scoped ? data : global,
     unreachable: waitingFailure(data, reason),
   };
 };
@@ -795,12 +886,13 @@ export const useActivePrValues = (
 ): { revision: ActivePrRevision; acting: ActivePrActing } => {
   const global = useAccountRevision();
   const scoped = isPrScoped();
+  const noAccount = useNoAccount(ref);
   const options = useMemo(
-    () => (scoped && ref ? actingQuery(ref) : NO_ACTING_ANSWER),
-    [scoped, ref?.locator],
+    () => (scoped && ref && !noAccount ? actingQuery(ref) : NO_ACTING_ANSWER),
+    [scoped, ref?.locator, noAccount],
   );
   const { data, error, failureReason } = useQuery(options);
-  const revisionValue = scoped ? data?.revision : global;
+  const revisionValue = noAccount ? null : scoped ? data?.revision : global;
   const reason = error ?? failureReason;
   const unreachable = waitingFailure(revisionValue, reason);
   const revision = useMemo(
@@ -817,10 +909,10 @@ export const useActivePrValues = (
     () => ({
       ref,
       pr: ref === null ? null : prKey(ref),
-      acting: scoped ? data : undefined,
+      acting: scoped && !noAccount ? data : undefined,
     }),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the ref's identity is its locator
-    [ref?.locator, scoped, data],
+    [ref?.locator, noAccount, scoped, data],
   );
   return { revision, acting };
 };
@@ -841,6 +933,7 @@ const activeStateOf = (
 ): Pick<ActivePrRevision, "revision" | "unreachable"> => {
   if (active !== null && (active.ref === ref || active.pr === prKey(ref))) return active;
   if (active !== null || !import.meta.env.DEV) {
+    if (needsAccountOfRef(ref) === false) return { revision: null, unreachable: null };
     return { revision: actingOf(ref)?.revision, unreachable: null };
   }
   throw new Error(`${prKey(ref)}: a PR hook rendered outside a PrRevisionProvider for its PR`);
@@ -890,7 +983,14 @@ export const OpenTabRevisionsContext = createContext<OpenTabRevisions | null>(nu
 export const useOpenTabRevisionsValue = (tabs: readonly PrLocated[]): OpenTabRevisions => {
   const scoped = isPrScoped();
   const queries = useMemo(
-    () => (scoped ? tabs.map((ref) => ({ ...actingQuery(ref), enabled: false })) : NO_QUERIES),
+    () =>
+      scoped
+        ? tabs.map((ref) =>
+            needsAccountOfRef(ref) !== false
+              ? { ...actingQuery(ref), enabled: false }
+              : NO_ACTING_ANSWER,
+          )
+        : NO_QUERIES,
     [scoped, tabs],
   );
   const combine = useCallback(

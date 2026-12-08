@@ -1,5 +1,6 @@
 import {
   type ActingAnswer,
+  needsAccountOf,
   removeResetMutations,
   rereadActingWhere,
   resetScopedViewerQueries,
@@ -577,7 +578,7 @@ const servedByDefault = (previousRevision: string | null): ((pr: string) => bool
     )
       elsewhere.add(pr);
   }
-  return (pr) => !elsewhere.has(pr);
+  return (pr) => needsAccountOf(pr) !== false && !elsewhere.has(pr);
 };
 
 export const closeTab = (pr: string): void => {

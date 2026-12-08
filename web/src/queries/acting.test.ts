@@ -5,7 +5,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { prApiPath, type PrActingPayload } from "@purr/api-types";
+import { prApiPath, type PrActingPayload, type PrRefPayload } from "@purr/api-types";
 import {
   api,
   apiBytes,
@@ -40,7 +40,7 @@ import {
 import { handleEventsOpen } from "../lib/events.ts";
 import { getClientEpoch } from "./clientEpoch.ts";
 import { highlightBulkQuery } from "./highlight.ts";
-import { highlightKey, prKey } from "./keys.ts";
+import { highlightKey, prKey, resolvePrKey } from "./keys.ts";
 import { reviewKey, sessionKey, statusKey } from "./keys.ts";
 import { enqueue, type WriteOutcome } from "../lib/reviewQueue.ts";
 import { reviewQuery, useReview } from "./review.ts";
@@ -58,8 +58,14 @@ const testPr = {
   repoName: "purr",
   repoOwner: "octo",
   number: 7,
+  needsAccount: true,
 };
 const PR = prApiPath(testPr);
+
+/** The server has read `ref`'s locator, as it does for a change no tab holds. */
+const resolvedRef = (ref: PrRefPayload): void => {
+  queryClient.setQueryData(resolvePrKey(ref.locator), { ref });
+};
 
 const acting = (over: Partial<PrActingPayload> = {}): PrActingPayload => ({
   identityKey: "u-work",
@@ -187,6 +193,7 @@ describe("the acting query", () => {
 
   it("an imperative review fetch for a PR with no tab is fetched once under the PR's revision", async () => {
     resetUi({ pr: null, tabs: [] });
+    resolvedRef(testPr);
     await setAccountRevision("rev-global");
     const net = server((path) =>
       path === `${PR}/acting` ? json(acting(), "rev-work") : json(makeReview(), "rev-work"),
@@ -353,6 +360,7 @@ describe("the acting query", () => {
 
   it("an outbox action on a PR with no tab waits for its acting answer and keeps the write", async () => {
     resetUi({ pr: null, tabs: [] });
+    resolvedRef(testPr);
     await setAccountRevision("rev-global");
     const net = server((path) =>
       path === `${PR}/acting`
@@ -749,6 +757,7 @@ describe("the active PR's revision", () => {
       repoName: "purr",
       repoOwner: "octo",
       number: 8,
+      needsAccount: true,
     };
     const secondPr = prApiPath(secondRef);
     server((path) => {
@@ -1372,6 +1381,7 @@ describe("a PR's own account reset", () => {
 describe("PR-scoped answers across a global change", () => {
   it("a highlight batch of a PR served by another identity lands across a global change", async () => {
     resetUi({ pr: null, tabs: [] });
+    resolvedRef(otherRef);
     await setAccountRevision("rev-1");
     const batch = Promise.withResolvers<Response>();
     server((path) =>

@@ -334,6 +334,10 @@ export const resetAccountRevisionForTests = (): void => {
  * run that way).
  */
 export interface PrScopeResolver {
+  /** Whether the change is opened as a GitHub account; undefined while no ref the client holds says. */
+  needsAccountOf(pr: string): boolean | undefined;
+  /** `needsAccountOf`, asking the server when no held ref says; rejects as any read would. */
+  ensureRef(pr: PrLocated): Promise<boolean>;
   /** The PR's revision from its acting answer; null while there is none. */
   revisionOf(pr: string): string | null;
   /** The revision the PR was served under before its current one; null until it changed. */
@@ -475,6 +479,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 interface ScopedPr {
   ref: PrLocated;
   key: string;
+  /** Whether it is opened as a GitHub account; undefined until a held ref or the server says. */
+  needsAccount: boolean | undefined;
   resolver: PrScopeResolver;
 }
 
@@ -496,7 +502,13 @@ const scopedPrOf = (path: string): ScopedPr | null => {
   const resolver = prScope;
   if (resolver === null) return null;
   const parsed = parsePrApiPath(pathnameOf(path));
-  return parsed ? { ref: { locator: parsed.locator }, key: parsed.locator, resolver } : null;
+  if (!parsed) return null;
+  return {
+    ref: { locator: parsed.locator },
+    key: parsed.locator,
+    needsAccount: resolver.needsAccountOf(parsed.locator),
+    resolver,
+  };
 };
 
 /**
@@ -520,32 +532,44 @@ const executeFetch = async (
   const pathKind = pathKindOf(path);
   const pr = scopedPrOf(path);
   // The PR revision the caller issued this request under, read before any
-  // wait: its keys and account checks were built with it.
-  const issued = pr !== null ? pr.resolver.revisionOf(pr.key) : null;
+  // wait: its keys and account checks were built with it. A change that needs
+  // no account was issued under none.
+  let issued = pr !== null && pr.needsAccount !== false ? pr.resolver.revisionOf(pr.key) : null;
 
   // If auth resync is running and this is not boot/auth read, wait for it
   if (inFlightAuth !== null && pathKind !== "boot" && pathKind !== "auth") {
     await inFlightAuth;
   }
   if (pr !== null && pathKind !== "acting") {
-    await pr.resolver.ensure(pr.ref);
-    // A request never goes out under a revision it did not start with: the
-    // PR's acting answer moved while it waited (AGENTS.md §6). A read is
-    // discarded (its views re-key and ask again); a write fails visibly, as
-    // the server refuses a write from a revision that is no longer current.
-    if (issued !== null && pr.resolver.revisionOf(pr.key) !== issued) {
-      if (isNonGet)
-        throw new ApiError(
-          "The tab's account changed before this was sent",
-          409,
-          "account-changed",
-        );
-      throw new DiscardedResponseError("Request discarded: the tab's account changed");
+    // A change no held ref names (an inbox target, a detached commit) is
+    // learned before anything of an account is asked for it. Its acting read
+    // learns it for itself (`actingQuery`).
+    if (pr.needsAccount === undefined) {
+      pr.needsAccount = await pr.resolver.ensureRef(pr.ref);
+      if (!pr.needsAccount) issued = null;
+    }
+    if (pr.needsAccount) {
+      await pr.resolver.ensure(pr.ref);
+      // A request never goes out under a revision it did not start with: the
+      // PR's acting answer moved while it waited (AGENTS.md §6). A read is
+      // discarded (its views re-key and ask again); a write fails visibly, as
+      // the server refuses a write from a revision that is no longer current.
+      if (issued !== null && pr.resolver.revisionOf(pr.key) !== issued) {
+        if (isNonGet)
+          throw new ApiError(
+            "The tab's account changed before this was sent",
+            409,
+            "account-changed",
+          );
+        throw new DiscardedResponseError("Request discarded: the tab's account changed");
+      }
     }
   }
 
-  const requestRevision =
-    retryRevision !== undefined
+  const noAccount = pr !== null && pr.needsAccount === false;
+  const requestRevision = noAccount
+    ? null
+    : retryRevision !== undefined
       ? retryRevision
       : pr !== null
         ? pr.resolver.revisionOf(pr.key)
@@ -557,14 +581,16 @@ const executeFetch = async (
   // (an unrouted PR routes first on a write, and `PUT …/acting` checks the
   // tab's identity).
   const identity =
-    pr !== null && (isNonGet || !pr.resolver.isGuess(pr.key))
+    pr !== null && !noAccount && (isNonGet || !pr.resolver.isGuess(pr.key))
       ? pr.resolver.identityOf(pr.key)
       : null;
   // A PR write with no acting answer (it could not be read) still names the
   // global revision, so the server answers as before (401 signed-out, 409
   // account-changed) rather than refusing a header-less write. Only the
   // header: the response is still adopted against the PR's revision.
-  const accountHeader = requestRevision ?? (pr !== null ? currentRevision : null);
+  const accountHeader = noAccount
+    ? null
+    : (requestRevision ?? (pr !== null ? currentRevision : null));
 
   const headers = withClientHeaders(options?.headers);
   if (options?.body && !headers["content-type"] && !headers["Content-Type"]) {
@@ -622,6 +648,7 @@ const adoptResponse = async (
   awaitResync = true,
 ): Promise<void> => {
   const { pr, pathKind, requestRevision, responseRevision } = fetched;
+  if (pr !== null && pr.needsAccount === false) return;
   if (pr !== null && pathKind !== "acting") {
     const decision = prAdoptionOf(
       requestRevision,
@@ -675,6 +702,7 @@ const identityChanged = async (
   const { pr, pathKind, isNonGet, requestRevision, response } = fetched;
   if (
     pr === null ||
+    pr.needsAccount === false ||
     pathKind === "acting" ||
     response.status !== 409 ||
     payload?.code !== "identity-changed"
@@ -738,6 +766,7 @@ const request = async <T>(
       payload.code === "account-unconfirmed" &&
       isNonGet &&
       pathKind === "normal" &&
+      pr?.needsAccount !== false &&
       retryRevision === undefined &&
       unconfirmedWriteHandler !== null
     ) {
@@ -755,6 +784,7 @@ const request = async <T>(
       payload.code === "identity-unanswered" &&
       isNonGet &&
       pr !== null &&
+      pr.needsAccount !== false &&
       retryRevision === undefined &&
       unansweredWriteHandler !== null
     ) {

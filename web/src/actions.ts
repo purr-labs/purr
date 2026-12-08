@@ -900,16 +900,19 @@ export const openCommitSession = (
   extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> = {},
 ): void => {
   flushActiveDrafts();
-  const currentPr = useUi.getState().pr;
-  const targetPath = extra.focus?.path ?? path ?? useUi.getState().path ?? undefined;
-  const currentCommits = useUi.getState().commitTabs ?? [];
+  const prev = useUi.getState();
+  const currentPr = prev.pr;
+  const targetPath = extra.focus?.path ?? path ?? prev.path ?? undefined;
+  const currentCommits = prev.commitTabs ?? [];
   // A tab already showing this view takes it again, in place.
   const existing = currentCommits.find((c) => sameCommitView(c, { repoPath, oid, ...extra }));
+  const originRef = currentPr ?? existing?.originRef ?? prev.lastReviewRef ?? undefined;
   const commitRef: CommitTab = {
     repoPath,
     oid,
     path: targetPath,
     ...extra,
+    ...(originRef ? { originRef } : {}),
     tab: existing ? existing.tab : newTabId(),
   };
   const nextCommits = existing

@@ -73,3 +73,9 @@ export const isPrRepo = <T extends Partial<Pick<PrRefPayload, "repoPath">>>(
   pr: T | null | undefined,
   repoPath: string,
 ): pr is T => pr?.repoPath !== undefined && pr.repoPath.toLowerCase() === repoPath.toLowerCase();
+
+/** Reads optional `needsAccount` from any ref-like value without unsafe assertions. */
+export const directNeedsAccount = (ref: object | null | undefined): boolean | undefined =>
+  ref != null && "needsAccount" in ref && typeof ref.needsAccount === "boolean"
+    ? ref.needsAccount
+    : undefined;

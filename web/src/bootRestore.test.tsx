@@ -22,6 +22,7 @@ const prA: PrRefPayload = {
   repoName: "purr",
   repoOwner: "octo",
   number: 7,
+  needsAccount: true,
 };
 const prB: PrRefPayload = {
   locator: "L3",
@@ -29,6 +30,7 @@ const prB: PrRefPayload = {
   repoName: "widgets",
   repoOwner: "octo",
   number: 3,
+  needsAccount: true,
 };
 const prC: PrRefPayload = {
   locator: "L9",
@@ -36,6 +38,7 @@ const prC: PrRefPayload = {
   repoName: "gadgets",
   repoOwner: "octo",
   number: 9,
+  needsAccount: true,
 };
 
 const key = (ref: PrRefPayload): string => ref.locator;
@@ -1050,16 +1053,11 @@ describe("a locator link opens its PR at once", () => {
   );
 
   it.each([
-    ["a malformed locator", 400, "invalid-locator", "invalid PR locator"],
-    [
-      "another host's locator",
-      404,
-      "unserved-host",
-      "this purr serves github.com, not ghe.example",
-    ],
-  ])(
-    "%s, refused when its acting answer is asked, closes its tab the way any PR that cannot open does",
-    async (_name, status, code, error) => {
+    ["a malformed locator", "unresolved", "invalid PR locator"],
+    ["another host's locator", "not-on-host", "this purr serves github.com, not ghe.example"],
+  ] as const)(
+    "%s, refused when the server reads it, closes its tab the way any PR that cannot open does",
+    async (_name, refusal, reason) => {
       const { useUi } = await bootApp(
         { session: { tabs: [], activeTab: null } },
         {
@@ -1068,8 +1066,10 @@ describe("a locator link opens its PR at once", () => {
           prScoped: true,
           seedSessions: false,
           onFetch: (path) =>
-            path === "/api/pr/bogus/acting"
-              ? Promise.resolve(new Response(JSON.stringify({ error, code }), { status }))
+            path === "/api/prs/resolve"
+              ? Promise.resolve(
+                  new Response(JSON.stringify({ ref: null, refusal, reason }), { status: 200 }),
+                )
               : path.startsWith("/api/pr/bogus/")
                 ? Promise.reject(new Error(`the refused PR was asked for ${path}`))
                 : undefined,
@@ -1078,7 +1078,7 @@ describe("a locator link opens its PR at once", () => {
       expect(useUi.getState().pr).toEqual({ locator: "bogus" });
       const entries = history.length;
       await waitFor(() => expect(useUi.getState().tabs).toEqual([]));
-      expect(useUi.getState().toast?.message).toBe(`Could not open the PR: ${error}`);
+      expect(useUi.getState().toast?.message).toBe(`Could not open the PR: ${reason}`);
       expect(location.hash).toBe("");
       expect(history.length).toBe(entries);
     },

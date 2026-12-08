@@ -51,6 +51,9 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     repoName: "purr",
     repoOwner: "octo",
     number: 7,
+    needsAccount: true,
+    subjectsKey: "github",
+    webLinks: true,
   };
   const prB: PrRefPayload = {
     locator: "L12",
@@ -58,6 +61,9 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     repoName: "widgets",
     repoOwner: "octo",
     number: 12,
+    needsAccount: true,
+    subjectsKey: "github",
+    webLinks: true,
   };
 
   beforeEach(async () => {

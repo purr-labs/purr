@@ -529,6 +529,8 @@ export interface ToastState {
  */
 export type CommitTab = CommitRefPayload & {
   tab: string;
+  /** The PR ref this commit view was opened from, if any (`needsAccount` etc.). */
+  originRef?: PrTab;
   /** Pinned snapshot sidebar open inside this commit tab, isolated from PR panels. */
   blob?: PanelState;
   /** Which surface was active when leaving this commit tab. */
@@ -2275,12 +2277,20 @@ const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
  * Gives a tab opened by its locator alone (or restored without provider metadata) the details and
  * ref metadata the server answered with. No-op when nothing changed.
  */
-export const adoptPrDetails = (ref: PrRefPayload): void =>
+export const adoptPrDetails = (ref: PrRefPayload): void => {
   useUi.setState((state) => {
+    const activeOriginNeedsUpdate =
+      state.activeCommit?.originRef !== undefined &&
+      needsRefUpdate(state.activeCommit.originRef, ref);
+    const commitTabsNeedUpdate = state.commitTabs.some(
+      (c) => c.originRef !== undefined && needsRefUpdate(c.originRef, ref),
+    );
     if (
       !state.tabs.some((tab) => needsRefUpdate(tab, ref)) &&
       !needsRefUpdate(state.pr, ref) &&
-      !needsRefUpdate(state.lastReviewRef, ref)
+      !needsRefUpdate(state.lastReviewRef, ref) &&
+      !activeOriginNeedsUpdate &&
+      !commitTabsNeedUpdate
     ) {
       return state;
     }
@@ -2294,8 +2304,26 @@ export const adoptPrDetails = (ref: PrRefPayload): void =>
         state.lastReviewRef !== null && needsRefUpdate(state.lastReviewRef, ref)
           ? mergeRefFields(state.lastReviewRef, ref)
           : state.lastReviewRef,
+      ...(activeOriginNeedsUpdate && state.activeCommit?.originRef
+        ? {
+            activeCommit: {
+              ...state.activeCommit,
+              originRef: mergeRefFields(state.activeCommit.originRef, ref),
+            },
+          }
+        : {}),
+      ...(commitTabsNeedUpdate
+        ? {
+            commitTabs: state.commitTabs.map((c) =>
+              c.originRef && needsRefUpdate(c.originRef, ref)
+                ? { ...c, originRef: mergeRefFields(c.originRef, ref) }
+                : c,
+            ),
+          }
+        : {}),
     };
   });
+};
 
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
 export const showLanding = (): void => {

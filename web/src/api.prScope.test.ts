@@ -4,6 +4,7 @@
 
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUi } from "./store.ts";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { prApiPath, type PrActingPayload } from "@purr/api-types";
@@ -30,7 +31,13 @@ import {
 
 // A PR route is scoped only when its segment names a provider (holds a `:`), so this
 // locator carries one; the client never reads what it names.
-const ref = { locator: "test:L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const ref = {
+  locator: "test:L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  number: 7,
+  needsAccount: true,
+};
 const PR = prApiPath(ref);
 
 const acting = (over: Partial<PrActingPayload> = {}): PrActingPayload => ({
@@ -97,6 +104,8 @@ const server = (route: (call: Call) => Response | Promise<Response>) => {
 
 let uninstall: () => void = () => {};
 beforeEach(() => {
+  // The tab is open, so its ref says it is opened as an account.
+  useUi.setState({ tabs: [ref] });
   uninstall = installPrScope();
 });
 afterEach(() => {

@@ -783,6 +783,9 @@ export const fixtureRef: PrRefPayload = {
   repoName: "purr",
   repoOwner: "octo",
   number: 7,
+  needsAccount: true,
+  subjectsKey: "github",
+  webLinks: true,
 };
 
 /** A ref for tests: locator `L<number>` unless given, in `octo/purr` unless given. */
@@ -795,6 +798,9 @@ export const testRef = (
   repoName: repoPath.slice(repoPath.indexOf("/") + 1),
   repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
   number,
+  needsAccount: true,
+  subjectsKey: "github",
+  webLinks: true,
 });
 
 const initialUi = (): Partial<UiState> => ({

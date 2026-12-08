@@ -121,6 +121,7 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
   const auth = useContext(CachedAuthContext) ?? undefined;
   const active = useContext(ActivePrActingContext);
   if (auth === undefined) return null;
+  if (pr?.needsAccount === false) return null;
   const acting =
     pr === undefined || pr === null
       ? undefined
@@ -150,8 +151,16 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
  */
 export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unknown): boolean => {
   const active = useContext(ActivePrActingContext);
+  // The change on screen: the PR, or the one a commit view was opened from.
+  const needsAccount = useUi((state) =>
+    state.activeCommit === null
+      ? state.pr?.needsAccount
+      : state.activeCommit.originRef?.needsAccount,
+  );
   const globalRevision = useAccountRevision();
   if (auth?.state !== "signed-out") return false;
+  // A change a local provider serves is opened signed out: no account to sign in for.
+  if (needsAccount === false) return false;
   if (auth.anyCanAct !== undefined) return !auth.anyCanAct;
   if (active?.pr == null || !servedByAnotherIdentity(active.acting, globalRevision)) return true;
   return sessionError instanceof ApiError && sessionError.code === "identity-signed-out";
