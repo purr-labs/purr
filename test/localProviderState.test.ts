@@ -228,6 +228,79 @@ void test("an origin planted as a link is refused before git runs in it", async 
     state.transact(() => ({ data: {}, refs: { [HEAD]: first } })),
     /does not lead where expected/,
   );
+  // Nothing was recorded; a state stored before the link was planted is refused the same way.
+  assert.equal(existsSync(metaFile()), false);
+  mkdirSync(dirname(metaFile()), { recursive: true });
+  writeFileSync(metaFile(), JSON.stringify({ data: {}, refs: { [HEAD]: second } }));
   await assert.rejects(state.recover(), /does not lead where expected/);
   assert.deepEqual(launches, []);
+});
+
+/** A value that would add its own `update-ref` line, were it written into one. */
+const injected = (oid: string, into: string): string => `${oid}\nupdate ${into} ${oid}`;
+
+void test("a ref value that is no complete object id is refused before any intent is recorded", async (t) => {
+  const { first, second } = origin(t);
+  let intents = 0;
+  const state = openLocalChangeState(
+    PROVIDER,
+    "sandbox",
+    1,
+    () => ({ data: {}, refs: { [HEAD]: second } }),
+    {
+      afterIntent: async () => {
+        intents += 1;
+      },
+    },
+  );
+  for (const value of [
+    first.slice(0, 39),
+    first.toUpperCase(),
+    `${first}0`,
+    injected(first, "refs/heads/feature"),
+  ]) {
+    await assert.rejects(
+      state.transact(() => ({ data: {}, refs: { [HEAD]: value } })),
+      /names no complete object id/,
+      JSON.stringify(value),
+    );
+  }
+  assert.equal(intents, 0);
+  assert.equal(existsSync(metaFile()), false);
+  assert.equal(tip(), second);
+  assert.equal(tip("refs/heads/feature"), second);
+});
+
+void test("an intent naming no complete object id is not recovered", async (t) => {
+  const { first, second } = origin(t);
+  mkdirSync(dirname(metaFile()), { recursive: true });
+  writeFileSync(
+    metaFile(),
+    JSON.stringify({
+      data: {},
+      refs: { [HEAD]: second },
+      intent: { data: {}, refs: { [HEAD]: injected(first, "refs/heads/feature") } },
+    }),
+  );
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({ data: {}, refs: {} }));
+  await assert.rejects(state.recover(), /names no complete object id/);
+  assert.equal(tip(), second);
+  assert.equal(tip("refs/heads/feature"), second);
+});
+
+void test("a symbolic ref at the change's own name is refused, and what it leads to is untouched", async (t) => {
+  const { first, second } = origin(t);
+  const dir = localOriginDir(PROVIDER, "sandbox");
+  builderGit("-C", dir, "update-ref", "-d", HEAD);
+  builderGit("-C", dir, "symbolic-ref", HEAD, "refs/heads/feature");
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({
+    data: {},
+    refs: { [HEAD]: second },
+  }));
+  await assert.rejects(
+    state.transact(() => ({ data: {}, refs: { [HEAD]: first } })),
+    /symbolic ref/,
+  );
+  await assert.rejects(state.recover(), /symbolic ref/);
+  assert.equal(tip("refs/heads/feature"), second);
 });

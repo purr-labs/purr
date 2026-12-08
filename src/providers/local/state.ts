@@ -1,13 +1,14 @@
-// A local provider's durable state of one change, in the change's own state directory: one
-// metadata file is the authority, holding the provider's data and the refs it says its origin's
-// refs stand at. A change number holds refs only under its own prefix in the origin its name
-// shares (`localChangeRefPrefix`), and every ref move names where the ref must stand first, so a
+// A local provider's durable state of one change, in the change's own state directory: one metadata
+// file is the authority, holding the provider's data and the refs it says its origin's refs stand
+// at. A change number holds refs only under its own prefix in the origin its name shares
+// (`localChangeRefPrefix`), each holding a complete object id in the origin's format and moved
+// itself, never through a symbolic ref; every ref move names where the ref must stand first, so a
 // ref something else moved fails the move instead of being overwritten. An operation records its
-// intent (the whole state it moves to) first, then moves the refs in one `update-ref`
-// transaction, then writes the data and clears the intent. A process stopped in between leaves
-// the intent behind; `recover`, run on the next acquisition before the change is served, finishes
-// it once every ref stands where the metadata or the intent says, and puts every ref back where
-// the metadata says.
+// intent (the whole state it moves to) first, then moves the refs in one `update-ref` transaction,
+// then writes the data and clears the intent. A process stopped in between leaves the intent
+// behind; `recover`, run on the next acquisition before the change is served, finishes it once
+// every ref stands where the metadata or the intent says, and puts every ref back where the
+// metadata says.
 //
 // Operations run in the change's write lane, under its ownership, so one process at a time
 // writes here and its writes never interleave.
@@ -23,9 +24,6 @@ import {
   localOriginDir,
   requireCanonical,
 } from "./namespace.ts";
-
-/** No object: an update-ref's "must not exist yet". */
-const ZERO_OID = "0".repeat(40);
 
 /** What may follow a change's ref prefix: plain path components. */
 const OWN_REF_TAIL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
@@ -118,23 +116,47 @@ export const openLocalChangeState = <T>(
     }
   };
 
-  /** Throws unless every ref `refs` names is this change number's own (`localChangeRefPrefix`). */
-  const requireOwnRefs = (refs: Readonly<Record<string, string>>): void => {
-    for (const ref of Object.keys(refs)) {
+  /** The origin's object ids: their length (its object format's), read once. */
+  let oidLength: number | undefined;
+  const objectIdLength = async (): Promise<number> => {
+    if (oidLength !== undefined) return oidLength;
+    requireCanonical(origin);
+    const format = (await gitText(["-C", origin, "rev-parse", "--show-object-format"])).trim();
+    if (format !== "sha1" && format !== "sha256") {
+      throw new Error(`${origin} stores objects as ${format}, which purr does not read`);
+    }
+    oidLength = format === "sha1" ? 40 : 64;
+    return oidLength;
+  };
+
+  /**
+   * Throws unless every ref `refs` names is this change number's own (`localChangeRefPrefix`)
+   * and names a complete object id in the origin's format: nothing else reaches an intent or an
+   * `update-ref` line.
+   */
+  const requireOwnRefs = async (refs: Readonly<Record<string, string>>): Promise<void> => {
+    const entries = Object.entries(refs);
+    if (entries.length === 0) return;
+    const oid = new RegExp(`^[0-9a-f]{${String(await objectIdLength())}}$`);
+    for (const [ref, value] of entries) {
       const rest = ref.startsWith(prefix) ? ref.slice(prefix.length) : "";
       if (!OWN_REF_TAIL.test(rest)) {
         throw new Error(`${ref} is not change ${String(number)}'s ref (${prefix}…)`);
       }
+      if (!oid.test(value)) throw new Error(`${ref} names no complete object id`);
     }
   };
 
-  /** Where `ref` stands in the origin now; null when it does not exist. */
+  /**
+   * Where `ref` stands in the origin now, as stored (never peeled or followed); null when it does
+   * not exist. A symbolic ref at the change's own name leads elsewhere, and is refused.
+   */
   const refAt = async (ref: string): Promise<string | null> => {
     requireCanonical(origin);
-    return (
-      (await gitOrNull("-C", origin, "rev-parse", "-q", "--verify", `${ref}^{commit}`))?.trim() ||
-      null
-    );
+    if ((await gitOrNull("-C", origin, "symbolic-ref", "-q", ref)) !== null) {
+      throw new Error(`${ref} is a symbolic ref: it is not the change's own`);
+    }
+    return (await gitOrNull("-C", origin, "rev-parse", "-q", "--verify", ref))?.trim() || null;
   };
 
   /** Where every ref `refs` names stands now (absent refs left out). */
@@ -157,19 +179,22 @@ export const openLocalChangeState = <T>(
     expected: Readonly<Record<string, string>>,
     to: Readonly<Record<string, string>>,
   ): Promise<void> => {
-    requireOwnRefs(expected);
-    requireOwnRefs(to);
+    await requireOwnRefs(expected);
+    await requireOwnRefs(to);
+    // No object: an update's "must not exist yet".
+    const none = "0".repeat(await objectIdLength());
     const commands: string[] = [];
     for (const [ref, oid] of Object.entries(to)) {
-      if (expected[ref] !== oid) commands.push(`update ${ref} ${oid} ${expected[ref] ?? ZERO_OID}`);
+      if (expected[ref] !== oid) commands.push(`update ${ref} ${oid} ${expected[ref] ?? none}`);
     }
     for (const [ref, oid] of Object.entries(expected)) {
       if (!(ref in to)) commands.push(`delete ${ref} ${oid}`);
     }
     if (commands.length === 0) return;
-    requireCanonical(origin);
+    // A ref moved is the ref itself, never one a symbolic ref there leads to.
+    for (const ref of new Set([...Object.keys(expected), ...Object.keys(to)])) await refAt(ref);
     await gitText(
-      ["-C", origin, "update-ref", "--stdin"],
+      ["-C", origin, "update-ref", "--no-deref", "--stdin"],
       `${["start", ...commands, "commit"].join("\n")}\n`,
     );
   };
@@ -181,8 +206,8 @@ export const openLocalChangeState = <T>(
    */
   const finish = async (meta: Meta<T>): Promise<LocalStateSnapshot<T>> => {
     const target = meta.intent ?? { data: meta.data, refs: meta.refs };
-    requireOwnRefs(meta.refs);
-    requireOwnRefs(target.refs);
+    await requireOwnRefs(meta.refs);
+    await requireOwnRefs(target.refs);
     const now = await actualRefs({ ...meta.refs, ...target.refs });
     if (meta.intent) {
       for (const ref of Object.keys({ ...meta.refs, ...target.refs })) {
@@ -207,7 +232,7 @@ export const openLocalChangeState = <T>(
       const meta = readMeta();
       const current = meta.intent ? await finish(meta) : meta;
       const target = next({ data: current.data, refs: current.refs });
-      requireOwnRefs(target.refs);
+      await requireOwnRefs(target.refs);
       writeMeta({ data: current.data, refs: current.refs, intent: target });
       await hooks.afterIntent?.();
       try {
