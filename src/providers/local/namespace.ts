@@ -124,6 +124,16 @@ export const localOriginDir = (provider: string, name: string): string => {
   return join(canonicalRoot("state"), provider, name, "origin");
 };
 
+/**
+ * Throws unless the namespace `path` leads where it says: a link planted on the way would take
+ * whatever uses it (git, a cache read or write) somewhere else.
+ */
+export const requireCanonical = (path: string): void => {
+  if (canonicalPath(path) !== path) {
+    throw new Error(`${path} does not lead where expected — refusing to use it`);
+  }
+};
+
 /** Whether `path` is `root` or lies below it, compared at a path-component boundary. */
 const within = (root: string, path: string): boolean => {
   const rel = relative(root, path);

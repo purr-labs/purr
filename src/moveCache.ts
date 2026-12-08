@@ -10,6 +10,7 @@ import {
   type DiskCacheDeps,
 } from "./diskCache.ts";
 import * as movedCode from "./movedCode.ts";
+import { requireCanonical } from "./providers/local/namespace.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 
 const detectorVersionCandidate: unknown =
@@ -58,7 +59,13 @@ export const getMoveCacheFilePath = (
   const versionKey = outlineVersion ? `${detectorVersion}-${outlineVersion}` : detectorVersion;
   const modeSuffix = whitespaceMode === "hidden" ? "-ws-hidden" : "";
   const file = `${baseRev}-${headRev}-${versionKey}${modeSuffix}.json`;
-  if (typeof repo !== "string") return join(repo.dir, "moves", file);
+  if (typeof repo !== "string") {
+    // A local change's own directory is used only where it really leads: a planted link fails
+    // the read or write as a miss.
+    const path = join(repo.dir, "moves", file);
+    requireCanonical(path);
+    return path;
+  }
   return join(deps.cacheDir(), "moves", ...normalizeRepoKey(repo).split(/[/\\]+/), file);
 };
 

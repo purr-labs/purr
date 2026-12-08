@@ -1,9 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import type { MovesResponse } from "@purr/api-types";
 import { tmpDir } from "./helpers/tmp.ts";
+import { withEnv } from "./helpers/env.ts";
+import { ensureLocalProvidersRoot, localChangeDir } from "../src/providers/local/namespace.ts";
 import {
   defaultMoveCacheDeps,
   DETECTOR_VERSION,
@@ -319,4 +329,27 @@ void test("isMovesResponse validator validates complete schema", () => {
   assert.equal(isMovesResponse({ ...sampleMovesResponse, complete: undefined }), false);
   assert.equal(isMovesResponse({ ...sampleMovesResponse, limited: undefined }), false);
   assert.equal(isMovesResponse({ ...sampleMovesResponse, moves: "not-an-array" }), false);
+});
+
+void test("a local change's cache directory planted as a link is neither read nor written", (t) => {
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-cache-link-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-cache-link-cache-"),
+  });
+  ensureLocalProvidersRoot("cache");
+  const dir = localChangeDir("cache", "testlocal", "sandbox", 1);
+  // The change's cache directory leads elsewhere, where an entry is waiting to be read.
+  const elsewhere = tmpDir(t, "purr-cache-link-elsewhere-");
+  mkdirSync(dirname(dir), { recursive: true });
+  symlinkSync(elsewhere, dir);
+  const { base, head } = sampleMovesResponse;
+  const planted = join(elsewhere, "moves", `${base}-${head}-${DETECTOR_VERSION}.json`);
+  mkdirSync(dirname(planted), { recursive: true });
+  writeFileSync(planted, JSON.stringify(sampleMovesResponse));
+  const cache = new MoveCache({ skipStartupSweep: true });
+
+  assert.equal(cache.read({ dir }, base, head), null);
+  rmSync(planted);
+  assert.equal(cache.write({ dir }, base, head, DETECTOR_VERSION, sampleMovesResponse), false);
+  assert.deepEqual(readdirSync(dirname(planted)), []);
 });

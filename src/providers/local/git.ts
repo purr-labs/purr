@@ -5,15 +5,12 @@
 // can fetch from is its own provider's origin for its name.
 
 import { git } from "../../git.ts";
-import { canonicalPath } from "../../canonicalPath.ts";
-import { ensureLocalChangeDir, localChangeDir, localOriginDir } from "./namespace.ts";
-
-/** Throws unless `path` leads where it says: a link planted on the way would take git elsewhere. */
-const requireCanonical = (path: string): void => {
-  if (canonicalPath(path) !== path) {
-    throw new Error(`${path} does not lead where expected — refusing to run git there`);
-  }
-};
+import {
+  ensureLocalChangeDir,
+  localChangeDir,
+  localOriginDir,
+  requireCanonical,
+} from "./namespace.ts";
 
 /**
  * Creates change `number`'s bare repository (`localChangeDir("repos", …)`): `git -C <dir> init
