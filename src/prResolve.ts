@@ -10,7 +10,7 @@ import type { PrResolveRefusal, PrResolveResult } from "@purr/api-types";
 import { canonicalPrRef, isUrlShaped, parsePrParam, parsePrRef } from "@purr/github-refs";
 
 import { notAPullRequestOn } from "./github.ts";
-import { refOfLocator, wireRef } from "./providers/github/wireKeys.ts";
+import { refOfLocator, githubWireRef } from "./providers/github/wireKeys.ts";
 import type { PrRef } from "./sessions.ts";
 
 export interface PrResolveDeps {
@@ -59,7 +59,7 @@ export const resolvePrText = async (
   if (!text) return refused("empty", "nothing to resolve");
   // Only a PR a locator can name is found: every answered locator routes (`refFromLocator`).
   const found = (ref: PrRef): PrResolveResult => {
-    const wired = wireRef(deps.host, ref);
+    const wired = githubWireRef(deps.host, ref);
     return wired === undefined
       ? refused("unresolved", `no pull request has the number ${ref.number}`)
       : { ref: wired };

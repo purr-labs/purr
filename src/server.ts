@@ -252,8 +252,8 @@ import {
   type PrActingRead,
   wireActivity,
   wireIdentities,
-  wireRef,
-  wireRefs,
+  githubWireRef,
+  githubWireRefs,
   type AskedPr,
 } from "./providers/github/wireKeys.ts";
 import * as diffSearch from "./diffSearch.ts";
@@ -8050,7 +8050,7 @@ export const startServer = async ({
    * it always has one.
    */
   const sessionRef = (ref: PrRef): PrRefPayload => {
-    const wired = wireRef(account.host().host, ref);
+    const wired = githubWireRef(account.host().host, ref);
     if (wired === undefined) {
       throw new Error("no locator names this PR on the served host");
     }
@@ -10057,7 +10057,7 @@ export const startServer = async ({
       launchError = null;
       return {
         initialPr: currentInitialPr
-          ? (wireRef(account.host().host, currentInitialPr) ?? null)
+          ? (githubWireRef(account.host().host, currentInitialPr) ?? null)
           : null,
         launchError: deliveredError,
         currentRepo,
@@ -10490,7 +10490,7 @@ export const startServer = async ({
     // hitting this route AND the search route together, and an uncached call here
     // spent a second `gh repo view` + `gh pr list` for the identical answer.
     "GET /api/prs/recent": async (): Promise<RecentPrsPayload> => ({
-      prs: wireRefs(account.host().host, await cachedRecents()),
+      prs: githubWireRefs(account.host().host, await cachedRecents()),
     }),
 
     // `scope=` is the chip: `repo:owner/name`, `user:owner`, or `all`. An
@@ -10503,7 +10503,7 @@ export const startServer = async ({
         scope: parseScopeParam(url.searchParams.get("scope")),
         signal,
       });
-      return { ...answer, prs: wireRefs(account.host().host, answer.prs) };
+      return { ...answer, prs: githubWireRefs(account.host().host, answer.prs) };
     },
 
     /**
@@ -10713,7 +10713,7 @@ export const startServer = async ({
             : `cannot parse PR reference: ${text}`,
         );
       }
-      const wired = wireRef(account.host().host, ref);
+      const wired = githubWireRef(account.host().host, ref);
       if (!wired) throw new BadRequest(`no pull request has the number ${ref.number}`);
       return { ref: wired };
     },
@@ -12300,7 +12300,7 @@ export const startServer = async ({
         // The PR's repo, for a client that knows the PR by its locator alone: it watches that
         // repo's clone to retry once the download lets go.
         const busyRepo = scoped?.ref
-          ? wireRef(account.host().host, scoped.ref)?.repoPath
+          ? githubWireRef(account.host().host, scoped.ref)?.repoPath
           : undefined;
         return sendJson(res, 503, {
           error:

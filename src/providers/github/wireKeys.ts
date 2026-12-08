@@ -42,7 +42,7 @@ export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & 
  * every other field kept. Undefined when no locator names it (`locator`): an answer leaves such
  * a ref out rather than send a PR the client could not address or compare.
  */
-export const wireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | undefined => {
+export const githubWireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | undefined => {
   const located = locator(host, ref);
   if (located === undefined) return undefined;
   const { owner, repo, number, ...rest } = ref;
@@ -54,13 +54,15 @@ export const wireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | u
     repoOwner: owner,
     number,
     ...rest,
+    // A GitHub PR is opened as a GitHub account.
+    needsAccount: true,
   };
 };
 
-/** Each of `refs` on the wire (`wireRef`), in order, leaving out any no locator names. */
-export const wireRefs = <T extends PrKeyRef>(host: string, refs: readonly T[]): WireOf<T>[] =>
+/** Each of `refs` on the wire (`githubWireRef`), in order, leaving out any no locator names. */
+export const githubWireRefs = <T extends PrKeyRef>(host: string, refs: readonly T[]): WireOf<T>[] =>
   refs.flatMap((ref) => {
-    const wired = wireRef(host, ref);
+    const wired = githubWireRef(host, ref);
     return wired === undefined ? [] : [wired];
   });
 
@@ -221,7 +223,7 @@ export const browseWithKeys = (
 ): BrowsePayload => ({
   ...payload,
   rows: payload.rows.flatMap((row) => {
-    const wired = wireRef(host, row);
+    const wired = githubWireRef(host, row);
     return wired === undefined
       ? []
       : [
