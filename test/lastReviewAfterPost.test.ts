@@ -16,9 +16,14 @@ import { fileURLToPath } from "node:url";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "server.ts");
 
-/** The body of route `key` in the server's route table, up to the next route key. */
+/**
+ * The body of route `key` in the server's GitHub route table (`prRoutes`), up to the next route
+ * key. A local change's writes are its provider's: they have no last GitHub review to re-read.
+ */
 const routeBody = (source: string, key: string): string => {
-  const start = source.indexOf(`    "${key}":`);
+  const table = source.indexOf("const prRoutes: Record<string, PrRouteHandler> = {");
+  assert.notEqual(table, -1, "the GitHub route table");
+  const start = source.indexOf(`    "${key}":`, table);
   assert.notEqual(start, -1, `route ${key} not found`);
   const rest = source.slice(start + key.length + 6);
   const next = rest.search(/\n {4}"(GET|POST|PUT|PATCH|DELETE) [^"]*":/);
