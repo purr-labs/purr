@@ -10,35 +10,58 @@
 // is local once its owner canonicalizes it, and `@providers-backup` is not inside `@providers`.
 
 import { mkdirSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve, isAbsolute, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, sep } from "node:path";
 
 import { cacheDir, stateDir, type StorageKind } from "../../hostStorage.ts";
 
 /** The namespace directory's name, under the state and cache roots. */
-const PROVIDERS_DIR = "@providers";
+export const PROVIDERS_DIR = "@providers";
 
 const PROVIDER_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const CHANGE_NAME = /^[a-z0-9-]{1,64}$/;
 const MAX_CHANGE_NUMBER = 999_999_999;
 
-/** `kind`'s namespace root as configured, before canonicalization. */
+/**
+ * `kind`'s namespace root as configured, before canonicalization: joined as a string, so a
+ * `..` in the configured directory is resolved the way the OS resolves it, never lexically.
+ */
 const configuredRoot = (kind: StorageKind): string =>
-  resolve(kind === "state" ? stateDir() : cacheDir(), PROVIDERS_DIR);
+  `${kind === "state" ? stateDir() : cacheDir()}${sep}${PROVIDERS_DIR}`;
+
+/** A path's components, split on every separator the platform accepts. */
+const componentsOf = (path: string): string[] => path.split(sep === "\\" ? /[\\/]/ : "/");
 
 /**
- * `path` with every symlink resolved. A path that does not exist yet resolves its nearest
- * existing ancestor and keeps the rest as written: the canonical path it will have once
- * created (the namespace creates its directories from plain names, never symlinks).
+ * `path` resolved the way the OS resolves it, every symlink followed: each component is taken
+ * in turn from a canonical directory, so `link/..` is the parent of `link`'s target, not the
+ * directory holding `link`. A relative `path` starts at `base` (the process's working
+ * directory by default). Past the first component that does not exist, the rest is kept as
+ * written: the canonical path it will have once created (the namespace creates its
+ * directories from plain names, never symlinks).
  */
-export const canonicalPath = (path: string): string => {
-  const absolute = resolve(path);
-  try {
-    return realpathSync(absolute);
-  } catch {
-    const parent = dirname(absolute);
-    if (parent === absolute) return absolute;
-    return join(canonicalPath(parent), relative(parent, absolute));
+export const canonicalPath = (path: string, base?: string): string => {
+  const root = isAbsolute(path) ? parse(path).root : "";
+  let current = root === "" ? canonicalPath(base ?? process.cwd()) : root;
+  let exists = true;
+  for (const part of componentsOf(path.slice(root.length))) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      current = dirname(current);
+      exists = true;
+      continue;
+    }
+    const next = join(current, part);
+    if (exists) {
+      try {
+        current = realpathSync(next);
+        continue;
+      } catch {
+        exists = false;
+      }
+    }
+    current = next;
   }
+  return current;
 };
 
 /**

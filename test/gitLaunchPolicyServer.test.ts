@@ -26,6 +26,7 @@ import { localGitEnv } from "../src/git.ts";
 import { MoveService } from "../src/moveService.ts";
 import { githubChangeRef } from "../src/providers/dispatch.ts";
 import { ensureLocalChangeDir } from "../src/providers/local/namespace.ts";
+import { cloneCachePath } from "../src/sessions.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { makeScratchRemote, prJson, type ScratchRemote } from "./helpers/scratchRemote.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
@@ -89,7 +90,8 @@ const world = async (
     await response.text();
     return response.status;
   };
-  return { cache, fixture, open };
+  const base = `http://127.0.0.1:${address.port}`;
+  return { base, cache, fixture, open };
 };
 
 /** Runs the rest of the test with the process's working directory inside the namespace. */
@@ -115,36 +117,87 @@ for (const shallow of [false, true]) {
     assert.ok(made, "the clone was made");
     assert.equal(isLocal(made), false, made.args.join(" "));
     assert.equal(made.env?.GIT_ASKPASS, "", "gitEnv's environment, as the caller built it");
-    if (shallow) {
-      assert.equal(made.args[0], "-C");
-      assert.equal(made.args[1], join(cache, "repos", "octo"));
-    } else {
-      assert.deepEqual(made.args.slice(0, 2), ["-C", cache]);
+    // Both start in GitHub's own directory, their argv as before.
+    assert.equal(made.cwd, cache);
+    assert.notEqual(made.args[0], "-C");
+    if (!shallow) {
       assert.notEqual(made.env?.GIT_CONFIG_GLOBAL, localGitEnv().GIT_CONFIG_GLOBAL);
       const verify = launches.find((launch) => launch.args.includes("ls-remote"));
       assert.deepEqual(verify?.args.slice(0, 2), ["-C", cache], "the URL check ran from there too");
     }
+    // And purr's git config read the user's settings from there, not the namespace.
+    const configRead = launches.find((launch) => launch.args.includes("--show-scope"));
+    if (configRead) assert.equal(isLocal(configRead), false, configRead.args.join(" "));
   });
 }
 
-void test("a saved clone path that is a symlink into a local namespace is carried canonical, so its git is local", async (t) => {
+/**
+ * Asserts no launch ran at `alias` (the path as selected), and every launch at `real` (where
+ * it leads, inside a namespace) ran under the local policy.
+ */
+const assertGitFollowsCanonical = (
+  launches: GitLaunchRecord[],
+  alias: string,
+  real: string,
+): void => {
+  const atAlias = launches.filter((launch) => launch.args.some((arg) => arg.startsWith(alias)));
+  assert.deepEqual(
+    atAlias.map((launch) => launch.args.join(" ")),
+    [],
+    "no git ran at the selected alias",
+  );
+  const atReal = launches.filter((launch) => launch.args.some((arg) => arg.startsWith(real)));
+  assert.ok(atReal.length > 0, "git ran at the canonical path");
+  for (const launch of atReal) assert.ok(isLocal(launch), launch.args.join(" "));
+};
+
+/** A clone of `fixture`'s origin inside the namespace; `bare` for a cache clone's shape. */
+const cloneInNamespace = (fixture: ScratchRemote, bare: boolean): string => {
+  const real = join(ensureLocalChangeDir("repos", "demo", "sandbox", 1), fixture.repo);
+  builderGit("clone", "-q", ...(bare ? ["--bare"] : []), fixture.originDir, real);
+  return real;
+};
+
+void test("a saved clone path that is a symlink into a local namespace runs no git before it is canonical", async (t) => {
   let real = "";
   let alias = "";
   const { open } = await world(t, {
     repoPath: (fixture) => {
-      real = ensureLocalChangeDir("repos", "demo", "sandbox", 1);
-      builderGit("clone", "-q", fixture.originDir, join(real, "clone"));
-      real = join(real, "clone");
+      real = cloneInNamespace(fixture, false);
       alias = join(tmpDir(t, "purr-policy-alias-"), "clone");
       symlinkSync(real, alias);
       return alias;
     },
   });
   const launches = recordGitLaunches(t);
-  await open();
-  const atReal = launches.filter((launch) => launch.args.includes(real));
-  assert.ok(atReal.length > 0, "the session's git runs at the clone's canonical path");
-  for (const launch of atReal) assert.ok(isLocal(launch), launch.args.join(" "));
+  assert.equal(await open(), 200);
+  assertGitFollowsCanonical(launches, alias, real);
+});
+
+void test("a cache slot under a symlink into a local namespace is probed and read canonical", async (t) => {
+  const { cache, fixture, open } = await world(t);
+  const real = cloneInNamespace(fixture, true);
+  // The slot's owner directory is a symlink: the slot itself is a real bare clone.
+  const owner = join(cache, "repos", fixture.owner);
+  symlinkSync(join(real, ".."), owner);
+  const slot = join(owner, fixture.repo);
+  const launches = recordGitLaunches(t);
+  assert.equal(await open(), 200);
+  assertGitFollowsCanonical(launches, slot, real);
+});
+
+void test("a repo read with no session reads a symlinked cache slot at its canonical path", async (t) => {
+  const { base, fixture } = await world(t);
+  const real = cloneInNamespace(fixture, true);
+  const slot = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
+  mkdirSync(join(slot, ".."), { recursive: true });
+  symlinkSync(real, slot);
+  const launches = recordGitLaunches(t);
+  const response = await fetch(
+    `${base}/api/repos/${fixture.owner}/${fixture.repo}/blob?path=f.txt&rev=${fixture.mainTip}`,
+  );
+  assert.equal(response.status, 200, await response.text());
+  assertGitFollowsCanonical(launches, slot, real);
 });
 
 /** A `git` first on PATH that logs each call's argv and environment, then runs the real git. */
@@ -183,7 +236,7 @@ const loggingGit = (t: TestContext): (() => { args: string; env: Record<string, 
   };
 };
 
-void test("the move worker's diff gets the local policy in a namespace and GitHub's env elsewhere, in either order", async (t) => {
+void test("the move worker's diff gets the local policy in a namespace and GitHub's env elsewhere, in either order and on a replacement worker", async (t) => {
   const root = realpathSync(tmpDir(t, "purr-policy-moves-"));
   withEnv(t, { PURR_STATE_DIR: join(root, "state"), PURR_CACHE_DIR: join(root, "cache") });
   const build = (dir: string, salt: string): { base: string; head: string } => {
@@ -207,6 +260,10 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
   const githubRevs = build(github, "second");
   const later = ensureLocalChangeDir("repos", "demo", "sandbox", 2);
   const laterRevs = build(later, "third");
+  const retried = ensureLocalChangeDir("repos", "demo", "sandbox", 4);
+  const retriedRevs = build(retried, "fourth");
+  const slow = join(root, "slow");
+  const slowRevs = build(slow, "fifth");
   const logged = loggingGit(t);
   withEnv(t, { GH_TOKEN: "sentinel-credential-value" });
 
@@ -229,14 +286,51 @@ void test("the move worker's diff gets the local policy in a namespace and GitHu
     });
     assert.ok(Array.isArray(moves.moves));
   }
+  // A GitHub job that outlives its timeout takes its worker down; the local job sent while
+  // that worker is busy (past its diff, in its detector) is retried on the replacement worker,
+  // under the local policy there too.
+  const timedOut = service.getMoves({
+    repoDir: slow,
+    baseRev: slowRevs.base,
+    headRev: slowRevs.head,
+    prRef: { owner: "octo", repo: "widgets", number: 5 },
+    options: { cpuBurnMs: 5000 },
+    timeoutMs: 1500,
+  });
+  const diffedAt = (dir: string): number =>
+    logged().filter((call) => call.args.includes(`-C ${dir} `) && / diff /.test(call.args)).length;
+  while (diffedAt(slow) === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const replaced = service.getMoves({
+    repoDir: retried,
+    baseRev: retriedRevs.base,
+    headRev: retriedRevs.head,
+    prRef: { owner: "octo", repo: "widgets", number: 4 },
+    timeoutMs: 15_000,
+  });
+  const settled: string[] = [];
+  await Promise.allSettled([
+    timedOut.catch((error: unknown) => {
+      settled.push(`timed out: ${String(error)}`);
+    }),
+    replaced.then(() => settled.push("replaced")),
+  ]);
+  assert.equal(settled.length, 2, JSON.stringify(settled));
+  assert.match(settled[0] ?? "", /^timed out: .*timed out/i, "the slow job failed first");
+  assert.equal(settled[1], "replaced", "then the local job finished, on the replacement worker");
+  assert.equal(diffedAt(retried), 1, "it ran once, where the busy worker never reached it");
   const diffs = logged().filter((call) => / diff /.test(` ${call.args} `));
-  const atLocal = diffs.filter((call) => call.args.includes(local) || call.args.includes(later));
-  const atGitHub = diffs.filter((call) => call.args.includes(`-C ${github} `));
+  const atLocal = diffs.filter((call) =>
+    [local, later, retried].some((dir) => call.args.includes(`-C ${dir} `)),
+  );
+  const atGitHub = diffs.filter((call) =>
+    [github, slow].some((dir) => call.args.includes(`-C ${dir} `)),
+  );
   assert.deepEqual(
-    [local, later, github].map(
+    [local, later, retried, github, slow].map(
       (dir) => diffs.filter((call) => call.args.includes(`-C ${dir} `)).length > 0,
     ),
-    [true, true, true],
+    [true, true, true, true, true],
     JSON.stringify(diffs.map((d) => d.args)),
   );
   for (const call of atLocal) {

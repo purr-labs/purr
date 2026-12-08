@@ -5,7 +5,6 @@
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   realpathSync,
   rmdirSync,
@@ -247,6 +246,16 @@ export const isManagedCloneDir = (dir: string): boolean => {
   }
 };
 
+/**
+ * Where git runs for a repository directory purr selected. A clone purr created keeps the
+ * path its fetch and deepen lanes are keyed by; any other (the working directory, a saved
+ * path, a cache slot under a symlinked directory) is carried canonical, so the git launcher
+ * classifies it by where it really is, from its first probe on. Ownership and removal
+ * decisions keep the path as selected (`isManagedCloneDir`'s `lstat`).
+ */
+export const repoGitDir = (selected: string): string =>
+  isManagedCloneDir(selected) ? selected : canonicalPath(selected);
+
 /** Everything `resolveRepoDir` touches, injectable so tests need no git or gh. */
 export interface ResolveDeps {
   cwd: () => string;
@@ -306,10 +315,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const resolveRepoDir = async (ref: PrRef, deps: ResolveDeps): Promise<string> => {
   const repo = `${ref.owner}/${ref.repo}`;
   const cwd = deps.cwd();
-  if (sameRepo(await deps.remoteRepoOf(cwd), repo)) return cwd;
+  if (sameRepo(await deps.remoteRepoOf(repoGitDir(cwd)), repo)) return cwd;
   for (const saved of deps.savedSessions()) {
     if (!sameRepo(saved.repo, repo) || !saved.repoPath) continue;
-    if (deps.exists(saved.repoPath) && sameRepo(await deps.remoteRepoOf(saved.repoPath), repo)) {
+    if (
+      deps.exists(saved.repoPath) &&
+      sameRepo(await deps.remoteRepoOf(repoGitDir(saved.repoPath)), repo)
+    ) {
       return saved.repoPath;
     }
   }
@@ -373,7 +385,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
             `${dir} is not a bare clone purr created — refusing to overwrite`,
           );
         }
-        const remote = await deps.remoteRepoOf(dir);
+        const remote = await deps.remoteRepoOf(repoGitDir(dir));
         if (sameRepo(remote, repo)) return;
         if (remote === null) {
           throw new UnmanagedCloneError(
@@ -668,36 +680,22 @@ export const createOpenFn =
       const runner = git.defaultGitRunner;
       const configPath = await purrGitConfig({ git: runner, scope: ownerScope });
       const auth = gitAuth(lease, canonicalUrl, configPath);
-      if (!existsSync(cacheDir())) {
-        try {
-          mkdirSync(cacheDir(), { recursive: true });
-        } catch {
-          // ignore
-        }
-      }
-      // The URL check and the clone both run from the cache root, canonical, and the clone's
+      // The URL check and the clone both start in GitHub's own directory, and the clone's
       // destination is absolute: the launch's git policy follows the cache, never the
       // process's working directory.
-      const root = canonicalPath(cacheDir());
+      const root = git.githubGitDir();
       const unchanged = await verifyUrlUnchanged(canonicalUrl, {
         cwd: root,
         env: auth.env,
         args: auth.args,
       });
       const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl, configPath);
-      const cloneArgs = [
-        "-C",
-        root,
-        ...finalAuth.args,
-        "clone",
-        "--bare",
-        canonicalUrl,
-        resolve(cloneDir),
-      ];
+      const cloneArgs = [...finalAuth.args, "clone", "--bare", canonicalUrl, resolve(cloneDir)];
       const authRunner = git.createAuthGitRunner({
         account: gh.account,
         lease: unchanged ? lease : null,
         env: finalAuth.env,
+        cwd: root,
       });
       await authRunner.run(cloneArgs);
     };
@@ -721,10 +719,7 @@ export const createOpenFn =
       // a config file and nothing else.
       ...(eager && onCloneComplete ? { onCloneComplete } : {}),
     });
-    // Ownership is decided on the path as selected (a symlinked slot is not purr's). A clone
-    // purr did not create (the cwd, a saved path, a symlinked slot) is then carried canonical,
-    // so the git launcher classifies it by where it really is; purr's own clones keep their
-    // path, which their fetch and deepen lanes are keyed by.
+    // Ownership is decided on the path as selected; git runs at `repoGitDir`'s.
     const managed = isManagedCloneDir(dir);
     if (managed) {
       await normalizeCacheClone(dir, host, repo);
@@ -732,7 +727,7 @@ export const createOpenFn =
     const session = await review.openSessionFor({
       repo,
       number: at.number,
-      dir: managed ? dir : canonicalPath(dir),
+      dir: repoGitDir(dir),
       managed,
       ledger,
       deps: reviewDeps,

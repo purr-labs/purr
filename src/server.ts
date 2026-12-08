@@ -206,6 +206,7 @@ import {
   createSessionManager,
   isKnownAttachmentRepo,
   isManagedCloneDir,
+  repoGitDir,
   isValidRepoSegment,
   LocalCopyGoneError,
   parsePrRef,
@@ -11460,34 +11461,36 @@ export const startServer = async ({
         const owner = ownerRaw.toLowerCase();
         const repo = repoRaw.toLowerCase();
         const ref = { owner, repo, number: 0 };
-        let dir: string | null = null;
+        // The clone as selected: a ready session's, the cache slot, the working directory or a
+        // saved path.
+        let selected: string | null = null;
         const matchingRefs = sessions
           .openRefs()
           .filter((r) => r.owner === owner && r.repo === repo);
         for (const candidate of matchingRefs) {
           const ready = sessions.peek(candidate);
           if (ready) {
-            dir = ready.dir;
+            selected = ready.dir;
             break;
           }
         }
-        if (!dir) {
+        if (!selected) {
           const cacheDir = cloneCachePath(ref, account.host().host);
           if (existsSync(cacheDir)) {
-            dir = cacheDir;
+            selected = cacheDir;
           } else if (matchingRefs[0]) {
             const entry = await sessions.open(
               matchingRefs[0],
               boundDepsOf(await bindings.resolve(matchingRefs[0])),
             );
-            dir = entry.session.dir;
+            selected = entry.session.dir;
           } else {
             const cwd = process.cwd();
             if (
               (await git.insideRepo()) &&
               (await git.remoteRepoOf(cwd))?.toLowerCase() === `${owner}/${repo}`
             ) {
-              dir = cwd;
+              selected = cwd;
             } else {
               for (const saved of store.listSessions(account.host().host)) {
                 if (
@@ -11495,20 +11498,23 @@ export const startServer = async ({
                   saved.repoPath &&
                   existsSync(saved.repoPath)
                 ) {
-                  dir = saved.repoPath;
+                  selected = saved.repoPath;
                   break;
                 }
               }
             }
           }
         }
-        if (!dir) {
+        if (!selected) {
           return sendJson(res, 404, { error: `no clone found for ${owner}/${repo}` });
         }
+        // Ownership and the deepen lane go by the path as selected; every read runs at
+        // `repoGitDir`'s, so the git launcher classifies the clone by where it really is.
+        const dir = repoGitDir(selected);
         if (
           deepen &&
           effectiveHistoryPolicy() === "on-demand" &&
-          isManagedCloneDir(dir) &&
+          isManagedCloneDir(selected) &&
           (tail === "blame" ||
             tail === "history" ||
             tail === "line-history" ||
@@ -11516,7 +11522,7 @@ export const startServer = async ({
           (await git.cloneHistoryOf(dir)) === "shallow"
         ) {
           deepen
-            .ensure(dir, `${owner}/${repo}`, { github: deepenClientOf(owner, repo) })
+            .ensure(selected, `${owner}/${repo}`, { github: deepenClientOf(owner, repo) })
             .catch((error: unknown) => {
               console.error(
                 `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,

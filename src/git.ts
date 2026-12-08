@@ -7,10 +7,10 @@ import {
   type SpawnOptions,
 } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -46,6 +46,7 @@ import {
   canonicalHttpsUrl,
 } from "./gitAuth.ts";
 import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
+import { cacheDir } from "./hostStorage.ts";
 import { canonicalPath, isInsideLocalNamespace } from "./providers/local/namespace.ts";
 
 const execFileAsync = promisify(execFile);
@@ -124,6 +125,21 @@ export class GitLaunchRefusedError extends Error {
   }
 }
 
+/** Whether `path` is absolute with no `.` or `..` component: nothing for the OS to resolve. */
+const isPlainAbsolute = (path: string): boolean =>
+  isAbsolute(path) && !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(path);
+
+/**
+ * `path` from `base`, as git's `chdir` would reach it. A plain absolute path
+ * is taken as written: the directories purr launches git in are carried
+ * canonical from where they were selected or created, so the hot path looks
+ * nothing up. Anything else (relative, or holding `.` or `..`) is resolved
+ * the way the OS does, through the filesystem (`canonicalPath`), so
+ * `link/..` is the parent of `link`'s target.
+ */
+const chdirFrom = (base: string, path: string): string =>
+  isPlainAbsolute(path) ? resolve(path) : canonicalPath(path, base);
+
 /**
  * The directory a launch runs in: its `-C <dir>` options (read past any
  * leading `-c <setting>`, each `-C` relative to the one before, as git
@@ -131,18 +147,37 @@ export class GitLaunchRefusedError extends Error {
  * kernel answers already canonical.
  */
 export const effectiveGitDir = (args: readonly string[], cwd: SpawnOptions["cwd"]): string => {
-  let dir =
-    cwd === undefined ? process.cwd() : resolve(typeof cwd === "string" ? cwd : fileURLToPath(cwd));
+  let dir = process.cwd();
+  if (cwd !== undefined) dir = chdirFrom(dir, typeof cwd === "string" ? cwd : fileURLToPath(cwd));
   for (let i = 0; i + 1 < args.length; i += 2) {
     const option = args[i];
     const value = args[i + 1] ?? "";
     if (option === "-C") {
-      if (value !== "") dir = resolve(dir, value);
+      if (value !== "") dir = chdirFrom(dir, value);
     } else if (option !== "-c") {
       break;
     }
   }
   return dir;
+};
+
+/**
+ * Each repository-selection value seen, by the directory it was read from:
+ * whether it points into a namespace. A set override (a git hook's
+ * `GIT_DIR`, say) is the same on every launch, so it is resolved through the
+ * filesystem once, not per launch.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- memo: whether each repository-variable value seen points into a local namespace, so a stable override costs the launcher no filesystem lookup
+const overrideInside = new Map<string, boolean>();
+
+const pointsIntoNamespace = (dir: string, value: string): boolean => {
+  const key = `${dir}\0${value}`;
+  let inside = overrideInside.get(key);
+  if (inside === undefined) {
+    inside = isInsideLocalNamespace(canonicalPath(value, dir));
+    overrideInside.set(key, inside);
+  }
+  return inside;
 };
 
 /**
@@ -152,13 +187,13 @@ export const effectiveGitDir = (args: readonly string[], cwd: SpawnOptions["cwd"
  * `localExtraEnv`, and git may reach no transport; anywhere else the launch
  * passes through exactly as the caller built it (`gitEnv()`, or `gitAuth`'s
  * completed environment). Directories are compared canonical: a repository
- * directory is canonicalized where it is selected or created, so nothing is
- * looked up on the filesystem here.
+ * directory is canonicalized where it is selected or created.
  *
- * Refused before any child starts: a local launch handed `gitAuth`'s token
- * variables, and any launch whose environment (the one supplied, or the
- * inherited one a GitHub launch keeps) points git's repository variables
- * into a namespace.
+ * Refused before any child starts, reading the environment the caller
+ * supplied or, when it supplied none, the inherited one: a local launch
+ * carrying `gitAuth`'s token variables, and any launch whose environment
+ * points git's repository variables into a namespace. A local launch never
+ * silently drops either: the caller learns its environment was wrong.
  */
 export const gitLaunch = <O extends SpawnOptions>(
   args: string[],
@@ -166,10 +201,10 @@ export const gitLaunch = <O extends SpawnOptions>(
 ): { args: string[]; options: Omit<O, "localExtraEnv"> } => {
   const dir = effectiveGitDir(args, options.cwd);
   const local = isInsideLocalNamespace(dir);
-  const env = local ? (options.env ?? {}) : (options.env ?? process.env);
+  const env = options.env ?? process.env;
   for (const name of REPOSITORY_VARIABLES) {
     const value = env[name];
-    if (value && isInsideLocalNamespace(canonicalPath(resolve(dir, value)))) {
+    if (value && pointsIntoNamespace(dir, value)) {
       throw new GitLaunchRefusedError(
         `git ${args.join(" ")}: ${name} points into a local provider's storage`,
       );
@@ -395,10 +430,13 @@ export const gitRaw = (
     env = gitEnv(),
     localExtraEnv,
     signal,
+    cwd,
   }: {
     input?: string | Uint8Array;
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
+    /** Where git starts, for a command with no `-C` (the process's working directory by default). */
+    cwd?: string;
   } & GitLaunchOptions = {},
 ): Promise<{ status: number | null; stdout: Buffer; stderr: string }> =>
   new Promise((done, reject) => {
@@ -410,6 +448,7 @@ export const gitRaw = (
       env,
       stdio: "pipe",
       ...(localExtraEnv ? { localExtraEnv } : {}),
+      ...(cwd === undefined ? {} : { cwd }),
     });
     const { stdout, stderr } = child;
     // `stdio: "pipe"` always gives both; a launcher that does not would lose
@@ -470,8 +509,13 @@ const runGit = async (
   args: string[],
   input?: string,
   env: NodeJS.ProcessEnv = gitEnv(),
+  cwd?: string,
 ): Promise<{ status: number | null; stdout: string; stderr: string }> => {
-  const result = await gitRaw(args, { input: input ?? "", env });
+  const result = await gitRaw(args, {
+    input: input ?? "",
+    env,
+    ...(cwd === undefined ? {} : { cwd }),
+  });
   return { ...result, stdout: result.stdout.toString("utf8") };
 };
 
@@ -1165,6 +1209,30 @@ export const depthLimited = async (dir?: string): Promise<boolean> => {
   return ((await gitOrNull(...inDir(dir, ["rev-list", "-n1", "--all"]))) ?? "").trim() === "";
 };
 
+/**
+ * Where a GitHub git command with no repository of its own starts (a clone
+ * being made, reading the user's global config): purr's cache root,
+ * canonical, created when missing, or else its nearest existing ancestor.
+ * Never the process's working directory, which may lie inside a local
+ * provider namespace and would give the command the local policy. The
+ * commands that mean the user's working directory (the CLI's repository
+ * detection) keep running there.
+ */
+export const githubGitDir = (): string => {
+  let dir = cacheDir();
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    // The nearest existing ancestor serves: it is no more inside a namespace.
+  }
+  for (;;) {
+    if (existsSync(dir)) return canonicalPath(dir);
+    const parent = dirname(dir);
+    if (parent === dir) return dir;
+    dir = parent;
+  }
+};
+
 /** The https URL purr writes into a cache clone's `remote.origin.url`. */
 export const remoteUrlFor = (repo: string): string => `https://${githubHost()}/${repo}.git`;
 
@@ -1181,12 +1249,12 @@ export const initCacheClone = async (
   dir: string,
   url = remoteUrlFor(repo),
 ): Promise<void> => {
-  // Run from the destination's canonical parent, so the launch's git policy
-  // follows the clone being made, never the process's working directory.
-  const destination = resolve(dir);
-  const parent = dirname(destination);
-  mkdirSync(parent, { recursive: true });
-  await git("-C", realpathSync(parent), "init", "-q", "--bare", destination);
+  // From GitHub's own directory with an absolute destination, so the launch's
+  // git policy follows the clone being made, never the process's working
+  // directory. The argv, and any failure's message, are as before.
+  const args = ["init", "-q", "--bare", resolve(dir)];
+  const { status, stderr } = await runGit(args, undefined, gitEnv(), githubGitDir());
+  if (status !== 0) throw new GitError(args, status, stderr);
   await git("-C", dir, "config", "remote.origin.url", url);
 };
 
@@ -1240,8 +1308,10 @@ export const createAuthGitRunner = (options: {
   env: NodeJS.ProcessEnv;
   prefixArgs?: string[];
   baseRunner?: GitRunner;
+  /** Where its git starts, for commands with no `-C` (`githubGitDir`, say). */
+  cwd?: string;
 }): GitRunner => {
-  const { account, lease, env, prefixArgs = [], baseRunner } = options;
+  const { account, lease, env, prefixArgs = [], baseRunner, cwd } = options;
   const checkCurrency = () => {
     if (lease && !account.isCurrent(lease)) {
       throw new AccountChangedError("account changed before spawn");
@@ -1254,7 +1324,7 @@ export const createAuthGitRunner = (options: {
       if (baseRunner && baseRunner !== defaultGitRunner) {
         return baseRunner.run(fullArgs);
       }
-      const { status, stdout, stderr } = await runGit(fullArgs, undefined, env);
+      const { status, stdout, stderr } = await runGit(fullArgs, undefined, env, cwd);
       if (status === 0) return stdout.trim();
       if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
       throw new GitError(fullArgs, status, stderr);
@@ -1265,7 +1335,7 @@ export const createAuthGitRunner = (options: {
       if (baseRunner && baseRunner !== defaultGitRunner) {
         return baseRunner.tryRun(fullArgs);
       }
-      const { status, stdout } = await runGit(fullArgs, undefined, env);
+      const { status, stdout } = await runGit(fullArgs, undefined, env, cwd);
       return status === 0 ? stdout.trim() : null;
     },
     runWithInput: async (args, input, extraEnv) => {
@@ -1274,7 +1344,7 @@ export const createAuthGitRunner = (options: {
       if (baseRunner && baseRunner !== defaultGitRunner) {
         return baseRunner.runWithInput(fullArgs, input, extraEnv);
       }
-      const { stdout } = await runGit(fullArgs, input, { ...env, ...extraEnv });
+      const { stdout } = await runGit(fullArgs, input, { ...env, ...extraEnv }, cwd);
       return stdout;
     },
   };

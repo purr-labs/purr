@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Lease } from "./account/account.ts";
-import { defaultGitRunner, createGitRunner, type GitRunner, gitEnv } from "./git.ts";
+import { defaultGitRunner, createGitRunner, githubGitDir, type GitRunner, gitEnv } from "./git.ts";
 import { parseRepoUrl, defaultSshHostOf } from "./repoResolve.ts";
 import { createCache, type Cache, type DisposerScope } from "./cache.ts";
 
@@ -83,7 +83,18 @@ export const purrGitConfig = async (
     const configPath = join(configDir, "purr-global.gitconfig");
     writeFileSync(configPath, "");
 
-    const raw = await runner.tryRun(["config", "--includes", "--list", "--show-scope", "-z"]);
+    // From GitHub's own directory: the process's working directory may be inside a local
+    // provider namespace, whose git reads no global or system config.
+    const root = githubGitDir();
+    const raw = await runner.tryRun([
+      "-C",
+      root,
+      "config",
+      "--includes",
+      "--list",
+      "--show-scope",
+      "-z",
+    ]);
     if (raw) {
       const tokens = raw.split("\0");
       for (let i = 0; i < tokens.length - 1; i += 2) {
@@ -94,7 +105,7 @@ export const purrGitConfig = async (
         const key = newlineIdx === -1 ? pair : pair.slice(0, newlineIdx);
         const value = newlineIdx === -1 ? "" : pair.slice(newlineIdx + 1);
         if (isAllowlistedGitConfigKey(key)) {
-          await runner.run(["config", "-f", configPath, "--add", key, value]);
+          await runner.run(["-C", root, "config", "-f", configPath, "--add", key, value]);
         }
       }
     }

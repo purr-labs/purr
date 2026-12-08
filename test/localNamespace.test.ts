@@ -120,3 +120,13 @@ void test("a populated cache namespace leaves GitHub's storage inventory unchang
   const after = scanCache();
   assert.deepEqual(after, before);
 });
+
+void test("a configured state dir holding link/.. resolves the way the OS does", (t) => {
+  const real = realpathSync(tmpDir(t, "purr-ns-dotdot-real-"));
+  mkdirSync(join(real, "sub"));
+  const holder = realpathSync(tmpDir(t, "purr-ns-dotdot-link-"));
+  symlinkSync(join(real, "sub"), join(holder, "link"));
+  // `holder/link/..` is `real` to the OS, though it reads lexically as `holder`.
+  withEnv(t, { PURR_STATE_DIR: `${join(holder, "link")}/..`, PURR_CACHE_DIR: holder });
+  assert.equal(localProvidersRoot("state"), join(real, "@providers"));
+});
