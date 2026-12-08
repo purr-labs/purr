@@ -1345,6 +1345,14 @@ export type ProviderCapabilities = Readonly<Record<ProviderCapability, boolean>>
 /** The `code` a route answers (404) for a feature its PR's provider does not offer. */
 export const UNSUPPORTED_CODE = "unsupported";
 
+/**
+ * The headers a scoped read's answer carries: the identity key of the user its PR's binding
+ * serves, and that binding's incarnation. An answer whose incarnation is not the tab's current
+ * one is from a binding that has ended, and is discarded.
+ */
+export const SERVED_IDENTITY_HEADER = "X-Purr-Served-Identity";
+export const BINDING_INCARNATION_HEADER = "X-Purr-Incarnation";
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */

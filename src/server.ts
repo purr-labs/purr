@@ -106,6 +106,8 @@ import {
   createSessionBindings,
   type IdentityContext,
   type IdentityContexts,
+  BindingGoneError,
+  type BindingIncarnation,
   IdentityChangedError,
   IdentitySignedOutError,
   IdentityUnansweredError,
@@ -503,6 +505,8 @@ import {
   MAX_HIGHLIGHT_BULK_SIDES,
   MAX_HIGHLIGHT_SNIPPETS,
   MAX_HIGHLIGHT_SNIPPETS_CHARS,
+  BINDING_INCARNATION_HEADER,
+  SERVED_IDENTITY_HEADER,
   SINGLE_WHILE_PENDING_REFUSAL,
   SNAPSHOT_BOUND_ROUTES,
   SNAPSHOT_SPECIAL_ROUTES,
@@ -2502,6 +2506,21 @@ export const mentionParticipants = async (
   }
 };
 
+/**
+ * A PR route's scoped reads: a profile, a repo read and an asset, read with the PR's identity,
+ * the URLs its assets are read through, and the detached reads of its clone (line history, a
+ * raw file). For a GitHub PR each is served by its **existing** binding (`incarnationOf`), never
+ * by resolving one: one with none is refused (`BindingGoneError`) and none is created.
+ */
+const isScopedRead = (method: string | undefined, tail: string): boolean =>
+  (method === "GET" &&
+    (tail.startsWith("user/") ||
+      tail.startsWith("asset/") ||
+      tail === "line-history" ||
+      tail === "raw")) ||
+  ((method === "GET" || method === "POST") && tail.startsWith("repo/")) ||
+  (method === "POST" && tail === "asset-urls");
+
 /** `/api/user/:login` — the hovercard route shape, not PR-scoped. */
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
 
@@ -3945,6 +3964,8 @@ export interface SessionIdentitiesHook {
   contextOf(ref: PrRef): IdentityContext;
   /** A window's tab identities, as an accepted presence hands them over. */
   noteRemembered(window: string, acting: ReadonlyMap<string, string>): void;
+  /** The PR's live binding incarnation (`SessionBindings.incarnationOf`): reads only. */
+  incarnationOf(ref: PrRef): BindingIncarnation | null;
   /** The PRs bound, and those with a served record on a live context (S4-05's registries). */
   retained(): { bound: PrRef[]; served: PrRef[] };
   /**
@@ -11575,6 +11596,21 @@ export const startServer = async ({
     // The served account's generation when it was resolved: reach is recorded only in it.
     let servedGeneration = 0;
     let unservedError: unknown = null;
+    /** A scoped read's binding incarnation, as it stood when the read was admitted. */
+    let scopedRead: BindingIncarnation | null = null;
+    /**
+     * Throws unless a scoped read's binding is still the incarnation it was admitted under:
+     * checked again right before its answer goes out, so no answer outlives its binding.
+     */
+    const requireSameBinding = (): void => {
+      if (
+        scoped &&
+        scopedRead &&
+        bindings.incarnationOf(scoped.ref)?.incarnation !== scopedRead.incarnation
+      ) {
+        throw new BindingGoneError();
+      }
+    };
     if (scoped && refusal === null) {
       // The request uses the PR's binding until its response ends: no eviction drops it (or
       // the notice a write must ask about) between the resolve and the route (S4-05).
@@ -11599,16 +11635,35 @@ export const startServer = async ({
         // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
         // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
         const named = namedIdentityOf(req, account.host().host);
-        const isGetActing = req.method === "GET" && scoped.tail === "acting";
-        const isWrite = req.method !== "GET" && req.method !== "HEAD";
-        const via = isGetActing && !named ? routeViaOf(url, account.host().host) : undefined;
-        servedCtx = await bindings.resolve(scoped.ref, named, {
-          exact: !isGetActing,
-          // A GitHub-mutating write (named or not) or any named write on a PR not routed yet routes
-          // it first; see `resolve`.
-          write: !isWrite ? undefined : GITHUB_MUTATION_ROUTES.has(routeKey) ? "content" : "other",
-          ...(isGetActing && !named ? { route: via === undefined ? {} : { via } } : {}),
-        });
+        if (isScopedRead(req.method, scoped.tail)) {
+          // A scoped read is served by the PR's binding as it stands: none is resolved for it.
+          const live = bindings.incarnationOf(scoped.ref);
+          if (live === null) throw new BindingGoneError();
+          // As for every PR request: one naming another identity than its binding's is refused.
+          if (named && named.userId !== live.identity.userId) {
+            throw new IdentityChangedError(live.ctx);
+          }
+          scopedRead = live;
+          servedCtx = live.ctx;
+          const servedKey = identityKey(account.host().host, live.identity.userId);
+          if (servedKey !== undefined) res.setHeader(SERVED_IDENTITY_HEADER, servedKey);
+          res.setHeader(BINDING_INCARNATION_HEADER, String(live.incarnation));
+        } else {
+          const isGetActing = req.method === "GET" && scoped.tail === "acting";
+          const isWrite = req.method !== "GET" && req.method !== "HEAD";
+          const via = isGetActing && !named ? routeViaOf(url, account.host().host) : undefined;
+          servedCtx = await bindings.resolve(scoped.ref, named, {
+            exact: !isGetActing,
+            // A GitHub-mutating write (named or not) or any named write on a PR not routed yet
+            // routes it first; see `resolve`.
+            write: !isWrite
+              ? undefined
+              : GITHUB_MUTATION_ROUTES.has(routeKey)
+                ? "content"
+                : "other",
+            ...(isGetActing && !named ? { route: via === undefined ? {} : { via } } : {}),
+          });
+        }
         stampAccount = servedCtx.account;
         servedGeneration = servedCtx.account.generation();
       } catch (error) {
@@ -12154,6 +12209,7 @@ export const startServer = async ({
           const resolved = await resolveRev(dir, rev);
           if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
           const buf = await git.rawBlob(resolved, path, dir);
+          requireSameBinding();
           if (buf === null) {
             return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
           }
@@ -12441,6 +12497,7 @@ export const startServer = async ({
             throw error;
           }
           ensureHistoryOnDemand(entry.session);
+          requireSameBinding();
           return await serveLineHistory(res, entry.session, params, {
             correspond: correspondenceService(),
           });
@@ -12469,6 +12526,7 @@ export const startServer = async ({
               throw new SnapshotChangedError(currentSnapshotId ?? "");
             }
           }
+          requireSameBinding();
           if (buf === null) {
             return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
           }
@@ -13302,6 +13360,7 @@ export const startServer = async ({
     servedBy: (ref) => bindings.servedBy(ref),
     contextOf: (ref) => bindings.contextOf(ref),
     noteRemembered: (window, acting) => bindings.noteRemembered(window, acting),
+    incarnationOf: (ref) => bindings.incarnationOf(ref),
     retained: () => ({
       bound: bindings.boundRefs(),
       served: identities.live().flatMap((ctx) => bindings.servedRefs(ctx)),

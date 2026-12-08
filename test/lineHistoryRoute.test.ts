@@ -64,9 +64,16 @@ const fixture = async (t: TestContext) => {
       { oid: c2, headline: "c2" },
     ],
   });
+  await bindTab(pr);
   const url = (params: Record<string, string>) =>
     `${pr}/line-history?${new URLSearchParams({ path: "f.ts", rev: c2, line: "2", side: "RIGHT", ...params })}`;
   return { root, base, c1, c2, url };
+};
+
+/** The PR's tab as the client opens it: its session read binds it, before any detached read. */
+const bindTab = async (pr: string): Promise<void> => {
+  const opened = await fetch(`${pr}/session`);
+  assert.equal(opened.status, 200, await opened.text());
 };
 
 void test("a first page: walk, the top, entries, then end", async (t) => {
@@ -161,6 +168,7 @@ void test("whitespace-only changes collapse into one run when hidden, and still 
     headOid: c3,
     commits: [c1, c2, c3].map((oid, i) => ({ oid, headline: `c${i + 1}` })),
   });
+  await bindTab(pr);
   const params = { path: "f.js", rev: c3, line: "2", side: "RIGHT", visible: "10", ws: "hide" };
   const records = await read(await fetch(`${pr}/line-history?${new URLSearchParams(params)}`));
   const collapsed = records.filter((r) => r.kind === "collapsed");
@@ -218,6 +226,7 @@ void test("a huge commit subject is bounded in the top too, and the page still m
     headOid: head,
     commits: [{ oid: head, headline: "x" }],
   });
+  await bindTab(pr);
   const params = new URLSearchParams({ path: "f.ts", rev: head, line: "2", side: "RIGHT" });
   const records = await read(await fetch(`${pr}/line-history?${params}`));
   const top = records.find((r) => r.kind === "blame");
@@ -247,6 +256,7 @@ void test("deep search's finding is the top's own entry, not hidden behind it", 
     headOid: head,
     commits: [{ oid: head, headline: "copy the block" }],
   });
+  await bindTab(pr);
   const params = new URLSearchParams({
     path: "b.ts",
     rev: head,

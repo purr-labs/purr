@@ -118,6 +118,17 @@ export class IdentityChangedError extends Error {
   }
 }
 
+/**
+ * A scoped read found no live binding of its PR, or the binding it started under ended before it
+ * answered: refused, and no binding is created for it. The tab reads its binding again.
+ */
+export class BindingGoneError extends Error {
+  constructor(message = "This tab's identity is no longer bound to the PR") {
+    super(message);
+    this.name = "BindingGoneError";
+  }
+}
+
 /** A switch to an identity that cannot serve now (not stored, or signed out). */
 export class IdentityNotSignedInError extends Error {
   constructor(message = "That identity is not signed in to purr") {
