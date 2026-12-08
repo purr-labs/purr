@@ -949,6 +949,32 @@ describe("reviewQueue", () => {
       expect(outcome).toEqual({ kind: "owner", epoch: 3 });
     });
 
+    it("a PR rebound while its session opens sends nothing: the write lands rebound", async () => {
+      const { setAccountRevision } = await import("../api.ts");
+      await setAccountRevision("rev-a");
+      const send = vi.fn(() => Promise.resolve({ ok: true }));
+      const outcome = await sendReviewWrite(cold, send, async () => {
+        await setAccountRevision("rev-b");
+        seeEpoch(cold, 4);
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(outcome).toMatchObject({ kind: "refused", code: "rebound" });
+      await setAccountRevision(null);
+    });
+
+    it("a stale_epoch refusal is not sent again once the PR was rebound", async () => {
+      const { setAccountRevision } = await import("../api.ts");
+      await setAccountRevision("rev-a");
+      const send = vi.fn(async () => {
+        await setAccountRevision("rev-b");
+        throw new ApiError("other owner", 409, "stale_epoch", undefined, 3, { epoch: 3 });
+      });
+      const outcome = await sendReviewWrite(pr, send, () => Promise.resolve());
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({ kind: "refused", code: "rebound" });
+      await setAccountRevision(null);
+    });
+
     it("owner_changed is not sent again: it lands as the owner outcome", async () => {
       const send = vi.fn(() => Promise.reject(new ApiError("moved", 409, "owner_changed")));
       const outcome = await sendReviewWrite(pr, send, () => Promise.resolve());

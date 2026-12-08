@@ -2,7 +2,7 @@ import { prApiPath } from "@purr/api-types";
 import { create } from "zustand";
 import type { PrLocated } from "@purr/api-types";
 import type { LedgerStamp } from "@purr/api-types";
-import { ApiError, OfflineError, api, post, revisionOfPr } from "../api.ts";
+import { ApiError, OfflineError, api, incarnationOfPr, post, revisionOfPr } from "../api.ts";
 import { toast } from "../store.ts";
 import { epochOf, onOwnerChange, seeEpoch } from "./reviewOwners.ts";
 import { needAll } from "./reviewDemand.ts";
@@ -53,6 +53,9 @@ export const REOPENED_TEXT = "This change was reopened; send again?";
 export const OWNED_ELSEWHERE_TEXT = "This PR is open in another purr window";
 /** A held write whose PR now acts as another identity: offered again, never sent as it. */
 const REBOUND_TEXT = "This change now acts as another account; send it again";
+/** The binding a write is sent under: the PR's revision and its binding incarnation. */
+const bindingOf = (pr: PrLocated): string =>
+  `${revisionOfPr(pr.locator) ?? ""}\n${incarnationOfPr(pr.locator) ?? ""}`;
 /** What a write dropped by an account reset lands as. */
 const ACCOUNT_CHANGED_TEXT = "Account changed — pending review actions were dropped";
 /** The write indicator while a change is recovered. */
@@ -101,6 +104,9 @@ const stampOf = (key: string): string => `${generation}:${prGenerations.get(key)
 
 /** Thrown inside a lookup that outlived a reset; its drain stops quietly. */
 class QueueReset extends Error {}
+
+/** Thrown before a send whose PR no longer acts as the binding the write started under. */
+class Rebound extends Error {}
 
 const useWaitingStore = create<{
   waiting: ReadonlySet<string>;
@@ -240,17 +246,20 @@ const settleRefusal = (
  * proves nothing ran: a `change_stale` refusal under a fresh operation id, after 1 s, 2 s, then
  * 5 s; a `stale_epoch` refusal (answered before its id was registered) under the same id, when
  * `staleEpoch` says so. Any other answer that does not settle it is looked up, never resent.
+ * `beforeSend` runs right before every send, a resend included, and throws to send nothing.
  */
 const attemptWrite = async <R>(
   pr: PrLocated,
   send: (op: string, epoch: number) => Promise<R>,
   stillCurrent: () => void,
   staleEpoch?: (epoch: number | null) => Promise<boolean>,
+  beforeSend: () => void = () => {},
 ): Promise<WriteOutcome<R>> => {
   let op = crypto.randomUUID();
   let staleResends = 0;
   for (;;) {
     const epoch = epochOf(pr);
+    beforeSend();
     try {
       const answer = await send(op, epoch);
       stillCurrent();
@@ -482,7 +491,9 @@ export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<Landed
  * operation id once nothing holds its PR. A PR with no epoch seen yet has its session opened
  * first (`open`), which acquires it and names its epoch. A `stale_epoch` refusal is sent again
  * once: at the epoch it names, or, naming none, after the session is opened again (`open(true)`)
- * when it was not opened for this write already; otherwise the PR is another window's.
+ * when it was not opened for this write already; otherwise the PR is another window's. Every
+ * send is made only while the PR still acts as the binding the write started under: rebound
+ * meanwhile, nothing is sent and the write lands refused (`rebound`), its draft kept.
  */
 export const sendReviewWrite = async <R>(
   pr: PrLocated,
@@ -490,12 +501,11 @@ export const sendReviewWrite = async <R>(
   open: (again: boolean) => Promise<void>,
 ): Promise<LandedOutcome<R>> => {
   const key = prKeyStr(pr);
-  const identity = revisionOfPr(pr.locator);
+  const binding = bindingOf(pr);
+  const rebound: LandedOutcome<R> = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
   if (holds.has(key)) {
     await unheld(key);
-    if (revisionOfPr(pr.locator) !== identity) {
-      return { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
-    }
+    if (bindingOf(pr) !== binding) return rebound;
   }
   let opened = false;
   let openError: unknown;
@@ -532,10 +542,16 @@ export const sendReviewWrite = async <R>(
         resent = true;
         return true;
       },
+      // Sent only as the binding it started under: the PR may have been rebound while its
+      // session was opened, or before a resend.
+      () => {
+        if (bindingOf(pr) !== binding) throw new Rebound();
+      },
     );
     if (openError !== undefined) return openRefused();
     return sent.kind === "recovering" ? await settleAfterRecovery(pr, sent.op, sent.epoch) : sent;
   } catch (error) {
+    if (error instanceof Rebound) return rebound;
     if (!(error instanceof QueueReset)) throw error;
     return { kind: "refused", reason: ACCOUNT_CHANGED_TEXT, code: "account-changed" };
   }
