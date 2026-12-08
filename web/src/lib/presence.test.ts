@@ -23,6 +23,7 @@ const answer = (identityKey: string): ActingAnswer => ({
   notice: null,
   choices: [],
   previousRevision: null,
+  incarnation: null,
   scopes: {
     repo: { key: "octo/smoke", label: "octo/smoke" },
     owner: { key: "octo", label: "octo" },

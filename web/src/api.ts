@@ -1,4 +1,4 @@
-import { parsePrApiPath, type PrLocated } from "@purr/api-types";
+import { BINDING_INCARNATION_HEADER, parsePrApiPath, type PrLocated } from "@purr/api-types";
 
 import { clientFetch, withClientHeaders } from "./lib/clientFetch.ts";
 import { recordRequest } from "./perfInstrumentation.ts";
@@ -161,7 +161,7 @@ export const isRateLimitActive = (error: unknown, nowMs: number = Date.now()): b
 
 /** A failed read worth asking again straight away: transient, but not a rate limit. */
 export const isQuickRetryable = (error: unknown): boolean =>
-  isTransientError(error) && !isRateLimitedError(error);
+  (isTransientError(error) && !isRateLimitedError(error)) || error instanceof IncarnationEndedError;
 
 export class DiscardedResponseError extends Error {
   constructor(message = "Response discarded: account revision mismatch") {
@@ -351,8 +351,15 @@ export interface PrScopeResolver {
    * writes still name it.
    */
   isGuess(pr: string): boolean;
+  /**
+   * The PR's binding incarnation from its acting answer (`X-Purr-Incarnation`); null while
+   * there is none. Only the acting answer moves it, never a content answer.
+   */
+  incarnationOf(pr: string): string | null;
   /** Resolves once the PR's acting answer is current (fetched, or re-read). */
   ensure(pr: PrLocated): Promise<void>;
+  /** Reads the PR's acting answer again, fresh, and resolves once it is current. */
+  refresh(pr: PrLocated): Promise<void>;
   /** Re-reads the PR's acting answer: the per-PR form of `resyncAuth`. */
   stale(pr: string): void;
 }
@@ -380,6 +387,10 @@ export const revisionOfPr = (pr: string): string | null =>
 /** `getPreviousAccountRevision` for a PR: the revision its keys went under before. */
 export const previousRevisionOfPr = (pr: string): string | null =>
   prScope ? prScope.previousRevisionOf(pr) : previousRevision;
+
+/** The PR's binding incarnation from its acting answer; null while none, or unscoped. */
+export const incarnationOfPr = (pr: string): string | null =>
+  prScope ? prScope.incarnationOf(pr) : null;
 
 /**
  * A PR response's adoption: it is compared with the revision its request went
@@ -488,6 +499,7 @@ interface ExecutedFetch {
   response: Response;
   requestRevision: string | null;
   responseRevision: string | null;
+  responseIncarnation: string | null;
   pathKind: AdoptionKind;
   isNonGet: boolean;
   /** The PR this request is scoped to; null for a global request or with no scoping installed. */
@@ -615,7 +627,16 @@ const executeFetch = async (
   }
 
   const responseRevision = response.headers?.get?.("x-purr-account") ?? null;
-  return { response, requestRevision, responseRevision, pathKind, isNonGet, pr };
+  const responseIncarnation = response.headers?.get?.(BINDING_INCARNATION_HEADER) ?? null;
+  return {
+    response,
+    requestRevision,
+    responseRevision,
+    responseIncarnation,
+    pathKind,
+    isNonGet,
+    pr,
+  };
 };
 
 /**
@@ -634,22 +655,69 @@ const resyncIfDefaultServed = async (
 };
 
 /**
+ * Whether a scoped read is asked again after `binding-gone`: every GET, and the two repo
+ * reads sent as POST (highlighting). Minting (`asset-urls`) is not: it names the content's
+ * incarnation, so it is minted again only once that content is read again.
+ */
+const isRetryableScopedRead = (path: string, isNonGet: boolean): boolean => {
+  if (!isNonGet) return true;
+  const parsed = parsePrApiPath(pathnameOf(path));
+  if (!parsed) return false;
+  return (
+    parsed.tail.startsWith("repo/") &&
+    (parsed.tail.endsWith("/highlight/bulk") || parsed.tail.endsWith("/highlight/snippets"))
+  );
+};
+
+/**
+ * A scoped answer read under another binding incarnation than the tab's: dropped, never
+ * adopted. Retried (`isQuickRetryable`), so its query reads again under the current one.
+ */
+export class IncarnationEndedError extends DiscardedResponseError {
+  constructor(message = "Response discarded: its binding has ended") {
+    super(message);
+    this.name = "IncarnationEndedError";
+  }
+}
+
+/** Throws `IncarnationEndedError` when `answered` is not the PR's current incarnation. */
+const assertIncarnationCurrent = (pr: ScopedPr, answered: string | null): void => {
+  const current = pr.resolver.incarnationOf(pr.key);
+  if (answered !== null && current !== null && answered !== current) {
+    throw new IncarnationEndedError();
+  }
+};
+
+/**
+ * Compares a PR answer's binding incarnation with the tab's. On a mismatch the PR's acting
+ * answer is asked again, once (the tab may be the one behind); an answer whose incarnation is
+ * still not the tab's then is dropped.
+ */
+const adoptIncarnation = async (pr: ScopedPr, answered: string | null): Promise<void> => {
+  const current = pr.resolver.incarnationOf(pr.key);
+  if (answered === null || current === null || answered === current) return;
+  await pr.resolver.refresh(pr.ref);
+  assertIncarnationCurrent(pr, answered);
+};
+
+/**
  * Applies the adoption rule to a response, throwing `DiscardedResponseError`
  * when it is discarded. A global response adopts and resyncs globally, as
- * always. A PR response is compared with its PR's revision only: a mismatch
- * re-reads that PR's acting answer, and when the request went under the
- * global revision (the default account serves the PR, as with one identity)
- * the account is resynced too, as before tabs had identities. `awaitResync`
- * is false for a stream, which never held its consumer for the resync.
+ * always. A PR response is compared with its PR's current incarnation and
+ * revision: an incarnation mismatch re-asks the PR's acting answer once and
+ * drops the response if its incarnation is still not current; a revision
+ * mismatch re-reads that PR's acting answer (and resyncs the default account
+ * when default-served).
  */
 const adoptResponse = async (
   fetched: ExecutedFetch,
   payloadRev: string | null,
   awaitResync = true,
 ): Promise<void> => {
-  const { pr, pathKind, requestRevision, responseRevision } = fetched;
+  const { pr, pathKind, requestRevision, responseRevision, responseIncarnation } = fetched;
   if (pr !== null && pr.needsAccount === false) return;
   if (pr !== null && pathKind !== "acting") {
+    await adoptIncarnation(pr, responseIncarnation);
     const decision = prAdoptionOf(
       requestRevision,
       responseRevision,
@@ -717,6 +785,33 @@ const identityChanged = async (
   throw new DiscardedResponseError("Response discarded: the tab's identity changed");
 };
 
+/**
+ * A scoped read refused with 409 `binding-gone`: re-asks the PR's acting answer
+ * (forced fresh, which routes a binding) and retries the read once. A second
+ * `binding-gone` surfaces as the read's error.
+ */
+const bindingGone = async (
+  fetched: ExecutedFetch,
+  payload: Record<string, unknown> | undefined,
+  path: string,
+): Promise<"retry" | "not-gone"> => {
+  const { pr, pathKind, isNonGet, requestRevision, response } = fetched;
+  if (
+    pr === null ||
+    pathKind === "acting" ||
+    response.status !== 409 ||
+    payload?.code !== "binding-gone" ||
+    !isRetryableScopedRead(path, isNonGet)
+  ) {
+    return "not-gone";
+  }
+  await pr.resolver.refresh(pr.ref);
+  if (requestRevision !== null && pr.resolver.revisionOf(pr.key) !== requestRevision) {
+    throw new DiscardedResponseError("Response discarded: the tab's binding changed");
+  }
+  return "retry";
+};
+
 const readFailurePayload = async (
   response: Response,
 ): Promise<Record<string, unknown> | undefined> => {
@@ -729,29 +824,42 @@ const readFailurePayload = async (
   }
 };
 
+export interface ApiResponseWithIncarnation<T> {
+  data: T;
+  incarnation: string | null;
+}
+
 export const api = <T = unknown>(path: string, options?: RequestInit): Promise<T> =>
-  request<T>(path, options);
+  requestWithMeta<T>(path, options).then((res) => res.data);
+
+export const apiWithIncarnation = <T = unknown>(
+  path: string,
+  options?: RequestInit,
+): Promise<ApiResponseWithIncarnation<T>> => requestWithMeta<T>(path, options);
 
 /**
  * `api`, where `retryRevision` marks the one retry after a source confirmation
- * and `retried` the one retry of a read after its PR's identity changed.
+ * and `retried` the one retry of a read after its PR's identity or binding changed.
  */
-const request = async <T>(
+const requestWithMeta = async <T>(
   path: string,
   options: RequestInit | undefined,
   retryRevision?: string | null,
   retried = false,
-): Promise<T> => {
+): Promise<ApiResponseWithIncarnation<T>> => {
   const fetched = await executeFetch(path, options, retryRevision);
-  const { response, requestRevision, pathKind, isNonGet, pr } = fetched;
+  const { response, requestRevision, responseIncarnation, pathKind, isNonGet, pr } = fetched;
 
   // A 204 carries nothing to parse — an acknowledgement, say.
   const rawPayload: unknown = response.status === 204 ? undefined : await response.json();
   const payload = isRecord(rawPayload) ? rawPayload : undefined;
   options?.signal?.throwIfAborted();
 
-  if ((await identityChanged(fetched, payload, path)) === "retry" && !retried) {
-    return request<T>(path, options, retryRevision, true);
+  if (!retried && (await identityChanged(fetched, payload, path)) === "retry") {
+    return requestWithMeta<T>(path, options, retryRevision, true);
+  }
+  if (!retried && (await bindingGone(fetched, payload, path)) === "retry") {
+    return requestWithMeta<T>(path, options, retryRevision, true);
   }
 
   const payloadRev = typeof payload?.revision === "string" ? payload.revision : null;
@@ -801,7 +909,7 @@ const request = async <T>(
   }
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  return rawPayload as T;
+  return { data: rawPayload as T, incarnation: responseIncarnation };
 };
 
 /**
@@ -822,7 +930,7 @@ const retryAfterConfirmation = async <T>(
   options: RequestInit | undefined,
   requestRevision: string | null,
   revisionNow: () => string | null,
-): Promise<T> => {
+): Promise<ApiResponseWithIncarnation<T>> => {
   if (revisionNow() !== requestRevision) {
     throw new DiscardedResponseError("Write discarded: account changed while it was in flight");
   }
@@ -833,7 +941,7 @@ const retryAfterConfirmation = async <T>(
   if (revisionNow() !== requestRevision) {
     throw new DiscardedResponseError("Write discarded: account changed before it was confirmed");
   }
-  return request<T>(path, options, requestRevision);
+  return requestWithMeta<T>(path, options, requestRevision);
 };
 
 export const apiBytes = async (
@@ -846,7 +954,10 @@ export const apiBytes = async (
   const { response } = fetched;
   const payload = await readFailurePayload(response);
 
-  if ((await identityChanged(fetched, payload, path)) === "retry" && !retried) {
+  if (!retried && (await identityChanged(fetched, payload, path)) === "retry") {
+    return apiBytes(path, options, maxBytes, true);
+  }
+  if (!retried && (await bindingGone(fetched, payload, path)) === "retry") {
     return apiBytes(path, options, maxBytes, true);
   }
   await adoptResponse(fetched, null);
@@ -925,7 +1036,11 @@ export async function* apiNdjson<T extends { kind: string }>(
   const fetched = await executeFetch(path, { signal }, undefined, { rethrowAbort: true });
   const { response } = fetched;
   const payload = await readFailurePayload(response);
-  if ((await identityChanged(fetched, payload, path, false)) === "retry" && !retried) {
+  if (!retried && (await identityChanged(fetched, payload, path, false)) === "retry") {
+    yield* apiNdjson<T>(path, signal, true);
+    return;
+  }
+  if (!retried && (await bindingGone(fetched, payload, path)) === "retry") {
     yield* apiNdjson<T>(path, signal, true);
     return;
   }
@@ -952,6 +1067,11 @@ export async function* apiNdjson<T extends { kind: string }>(
         const line = buffered.slice(0, newline);
         buffered = buffered.slice(newline + 1);
         if (line.trim() !== "") {
+          // Each record is the stream's answer as it arrives: one read under a binding that
+          // has since ended is never yielded.
+          if (fetched.pr !== null && fetched.pathKind !== "acting") {
+            assertIncarnationCurrent(fetched.pr, fetched.responseIncarnation);
+          }
           // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own wire format
           const record = JSON.parse(line) as T;
           if (record.kind === "end") ended = true;
@@ -972,6 +1092,13 @@ export async function* apiNdjson<T extends { kind: string }>(
 /** A JSON-bodied request with an explicit method (POST, PATCH, DELETE…). */
 export const send = <T = unknown>(method: string, path: string, body?: unknown): Promise<T> =>
   api<T>(path, { method, body: JSON.stringify(body ?? {}) });
+
+export const sendWithIncarnation = <T = unknown>(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<ApiResponseWithIncarnation<T>> =>
+  apiWithIncarnation<T>(path, { method, body: JSON.stringify(body ?? {}) });
 
 export const post = <T = unknown>(path: string, body?: unknown): Promise<T> =>
   send<T>("POST", path, body);

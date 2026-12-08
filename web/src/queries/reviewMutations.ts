@@ -7,7 +7,7 @@ import {
   type Mutation,
 } from "@tanstack/react-query";
 import type { PrLocated, ReviewPayload } from "@purr/api-types";
-import { DiscardedResponseError, revisionOfPr } from "../api.ts";
+import { DiscardedResponseError, incarnationOfPr, revisionOfPr } from "../api.ts";
 import {
   applyPendingReviewEdits,
   isReviewEditConfirmed,
@@ -15,7 +15,7 @@ import {
   type PendingReviewEdit,
   type ReviewEdit,
 } from "../lib/reviewEdits.ts";
-import { reviewKey, prKey } from "./keys.ts";
+import { reviewKey, reviewPrefix, prKey } from "./keys.ts";
 import { reviewQuery } from "./review.ts";
 
 interface ReviewVariables {
@@ -148,6 +148,11 @@ export function runReviewMutation(
   temporary?: ReviewEdit,
 ): Promise<ReviewPayload> {
   const account = revisionOfPr(prKey(ref));
+  const incarnation = incarnationOfPr(prKey(ref));
+  const matchesBinding = (): boolean =>
+    !variables.closed &&
+    account === revisionOfPr(prKey(ref)) &&
+    incarnation === incarnationOfPr(prKey(ref));
   const before = client.getQueryData<ReviewPayload>(reviewKey(ref));
   const variables: ReviewVariables = { edit, temporary, account, closed: false, dispose: () => {} };
   let close = () => {
@@ -162,12 +167,12 @@ export function runReviewMutation(
       await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
     },
     mutationFn: async () => {
-      if (variables.closed || account !== revisionOfPr(prKey(ref))) {
-        throw new DiscardedResponseError("Review write no longer matches its account");
+      if (!matchesBinding()) {
+        throw new DiscardedResponseError("Review write no longer matches its binding");
       }
       const result = await fn();
-      if (variables.closed || account !== revisionOfPr(prKey(ref))) {
-        throw new DiscardedResponseError("Review response no longer matches its account");
+      if (!matchesBinding()) {
+        throw new DiscardedResponseError("Review response no longer matches its binding");
       }
       if (before && !result.outboxWrite && !result.writeUnconfirmed)
         variables.responseEdit = { kind: "response", patch: reviewResponsePatch(before, result) };
@@ -176,22 +181,17 @@ export function runReviewMutation(
     onSuccess: async (result) => {
       if (!result.outboxWrite) return;
       await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
-      if (!variables.closed && account === revisionOfPr(prKey(ref)) && lifetime.canPublish()) {
+      if (matchesBinding() && lifetime.canPublish()) {
         client.setQueryData(reviewKey(ref), result);
       }
     },
     onSettled: () => {
-      if (variables.closed || account !== revisionOfPr(prKey(ref))) return;
+      if (!matchesBinding()) return;
       const last = client.isMutating({ mutationKey: writeKey(ref), exact: true }) === 1;
       void client
         .invalidateQueries({ queryKey: reviewKey(ref), exact: true, refetchType: "none" })
         .then(async () => {
-          if (
-            last &&
-            !variables.closed &&
-            account === revisionOfPr(prKey(ref)) &&
-            lifetime.canPublish()
-          ) {
+          if (last && matchesBinding() && lifetime.canPublish()) {
             try {
               await client.fetchQuery(reviewQuery(ref));
             } catch {
@@ -226,14 +226,18 @@ export function runReviewMutation(
     .then((result) => {
       if (
         (!edit && !variables.responseEdit && !(result.writeUnconfirmed && temporary)) ||
-        variables.closed ||
-        account !== revisionOfPr(prKey(ref))
+        !matchesBinding()
       )
         remove();
       return result;
     })
     .catch((error: unknown) => {
       remove();
+      if (error instanceof DiscardedResponseError) {
+        // A mutation answer under an ended binding incarnation is never projected
+        // into the cache; re-read the review under the current binding instead.
+        void client.invalidateQueries({ queryKey: reviewPrefix(ref) });
+      }
       throw error;
     });
 }
