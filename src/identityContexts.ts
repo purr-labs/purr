@@ -188,6 +188,12 @@ export interface IdentityContexts {
   /** Whether `ctx` still serves: the default always does; a pinned one until its user is removed. */
   isLive(ctx: IdentityContext): boolean;
   /**
+   * `isLive` as a read: whether `ctx` serves by the identities stored now, retiring nothing and
+   * building nothing (a pinned context whose user was removed, by this process or another, is
+   * not, before any sweep retires it).
+   */
+  stillStored(ctx: IdentityContext): boolean;
+  /**
    * Whether `ctx`'s first load settled: the default always; a pinned one once its account's
    * `ready` settled (until then it reads as signed out). Reads no credential.
    */
@@ -367,6 +373,10 @@ export const createIdentityContexts = (options: {
         }
       }
       return [defaultContext, ...pinned.values()];
+    },
+    stillStored(ctx: IdentityContext): boolean {
+      if (ctx.kind === "default") return ctx === defaultContext;
+      return pinned.get(ctx.kind.pinned) === ctx && isStored(ctx.kind.pinned);
     },
     isLive(ctx: IdentityContext): boolean {
       if (ctx.kind === "default") return ctx === defaultContext;
@@ -570,8 +580,10 @@ export interface SessionBindings {
    * serving context, an eviction or a drop ends an incarnation, and so does any principal
    * transition of its context (a sign-out, a sign-in, a re-authentication, the default moving
    * to another user, a retirement), at that transition; none is ever given again, in this
-   * process or another. A read that checks its incarnation again knows the binding it started
-   * under still stands. A plain read: never resolves, routes, binds or builds anything.
+   * process or another. One whose pinned context's user is no longer stored reads as ended
+   * before the sweep that retires it. A read that checks its incarnation again knows the binding
+   * it started under still stands. A plain read: never resolves, routes, binds, builds or
+   * retires anything.
    */
   incarnationOf(ref: PrRef): BindingIncarnation | null;
   /** The PRs whose recorded context is `ctx`. */
@@ -1507,7 +1519,12 @@ export const createSessionBindings = (
       return [...records.values()].filter((r) => r.ctx === ctx).map((r) => r.ref);
     },
     contextOf,
-    incarnationOf: (ref) => incarnations.get(refKey(ref)) ?? null,
+    incarnationOf(ref) {
+      const live = incarnations.get(refKey(ref));
+      // A pinned context whose user is no longer stored ends at its retirement, which a sweep
+      // may not have run yet: read as ended now, changing nothing.
+      return live !== undefined && contexts.stillStored(live.ctx) ? live : null;
+    },
     heldBy(ref) {
       const recorded = records.get(refKey(ref))?.ctx;
       if (recorded !== undefined) return recorded;

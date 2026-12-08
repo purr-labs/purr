@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSessionBindings, type SessionIdentity } from "../src/identityContexts.ts";
+import { withoutIdentity } from "../src/account/settings.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
@@ -68,9 +69,29 @@ void test("an incarnation ends when its pinned context retires, and none is made
   assert.ok(live);
   assert.notEqual(live.ctx, gh.identities.default);
   await gh.account.removeIdentity(hubot.userId);
-  assert.equal(gh.identities.isLive(live.ctx), false);
+  // Read first: no sweep has retired it before its incarnation is asked for.
   assert.equal(bindings.incarnationOf(ref), null);
+  assert.equal(gh.identities.isLive(live.ctx), false);
   assert.equal(bindings.incarnationOf(ref), null, "reading it again made none");
+});
+
+void test("an incarnation reads as ended once its pinned user is no longer stored, before any sweep", async (t) => {
+  const gh = fakeGitHub(t, { others: [hubot] });
+  await gh.account.ready;
+  const bindings = createSessionBindings(gh.identities, { leave: () => {} });
+  await bindings.rebind(ref, asHubot);
+  const live = bindings.incarnationOf(ref);
+  assert.ok(live);
+  await live.ctx.account.ready;
+  const state = live.ctx.account.state().kind;
+  assert.notEqual(state, "signed-out");
+  // Another purr process removes hubot from the shared settings: nothing here has swept.
+  gh.account.settings.set(withoutIdentity(gh.account.settings.get(), hubot.userId));
+  assert.equal(bindings.incarnationOf(ref), null);
+  // Reading it retired nothing: only a sweep does.
+  assert.equal(live.ctx.account.state().kind, state, "the read retired the context");
+  assert.equal(gh.identities.isLive(live.ctx), false);
+  assert.equal(live.ctx.account.state().kind, "signed-out");
 });
 
 void test("an incarnation on the default ends once the default serves another user", async (t) => {

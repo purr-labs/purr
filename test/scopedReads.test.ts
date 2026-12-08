@@ -10,6 +10,7 @@ import {
   SERVED_IDENTITY_HEADER,
   type AssetUrlsPayload,
 } from "@purr/api-types";
+import { withoutIdentity } from "../src/account/settings.ts";
 import { asHubot, eventually, hubot, ref2, startWith } from "./helpers/multiAccountServer.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
@@ -547,4 +548,20 @@ void test("a hovercard read that races an account switch never delivers the othe
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   switchDuringNextLease(t, s);
   await refusedWithNoBytes(await fetch(`${s.pr}/user/monalisa`));
+});
+
+void test("a hovercard read whose pinned user is removed elsewhere is refused before any sweep", async (t) => {
+  const s = await startWith(t, "purr-scoped-user-removed-", { others: [hubot] });
+  await s.hook.rebind(s.ref, asHubot);
+  const read = s.gh.respondWhenGated("user(login:$login)", profileAnswer("octocat", "hubot"), {
+    as: hubot.login,
+  });
+  const reading = fetch(`${s.pr}/user/octocat`);
+  await read.reached();
+  // Another purr process removes hubot from the shared settings; nothing here has swept.
+  const settings = s.gh.account.settings;
+  settings.set(withoutIdentity(settings.get(), hubot.userId));
+  read.release();
+  await refusedWithNoBytes(await reading);
+  assert.equal(s.hook.incarnationOf(s.ref), null);
 });
