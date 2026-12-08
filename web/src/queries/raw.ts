@@ -3,6 +3,7 @@ import type { DefaultError } from "@tanstack/react-query";
 import type { PrLocated } from "@purr/api-types";
 import { incarnationOfPr } from "../api.ts";
 import { prReadScope, repoReadPath, type PrTab, type ReadScope } from "../lib/prRef.ts";
+import { needsAccountOfRef } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { prKey, rawKey } from "./keys.ts";
 import { snapshotApiBytes } from "./snapshot.ts";
@@ -55,8 +56,9 @@ export const changeRawUrl = (
     : repoRawUrl(prReadScope(pr), pr.repoPath, path, rev, null);
 };
 
+/** A file's bytes at `rev` in the change's own snapshot, by the route that serves the change. */
 export const rawQuery = (
-  pr: PrLocated,
+  pr: PrTab,
   snapshotId: string,
   path: string,
   rev: string,
@@ -69,12 +71,15 @@ export const rawQuery = (
     queryKey: rawKey(pr, snapshotId, path, rev),
     staleTime: 0,
     gcTime: 0,
-    queryFn: () =>
-      snapshotApiBytes(
+    queryFn: () => {
+      const url = changeRawUrl(
         pr,
-        rawUrl(pr, path, rev, incarnationOfPr(prKey(pr))),
-        snapshotId,
-        undefined,
-        MAX_RAW_BYTES,
-      ),
+        needsAccountOfRef(pr) === false,
+        path,
+        rev,
+        incarnationOfPr(prKey(pr)),
+      );
+      if (url === null) throw new Error("the change's repository is not known yet");
+      return snapshotApiBytes(pr, url, snapshotId, undefined, MAX_RAW_BYTES);
+    },
   });
