@@ -957,6 +957,106 @@ void test("the asset-proxy route rejects upstream responses exceeding content-le
   assert.equal(cancelCalled, true, "expected upstream body to be cancelled");
 });
 
+// The browser caches an attachment by its URL. A token-bearing one is fetched
+// as an account, so its URL names that account's revision (`acct`), which moves
+// with the identity and with every change of its credential; only an answer
+// fetched as exactly that revision may be cached under it. After an account
+// switch, sign-out or new token, one account's attachment must not be served
+// to another from cache.
+/** A server on a fake gh-backed github.com account, and the upstream URLs its proxy fetches. */
+const keyedProxy = async (t: import("node:test").TestContext) => {
+  const gh = fakeGitHub(t);
+  const account = gh.fakeAccount({ token: "token_1" });
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: githubFor(gh, account),
+    connectivity: gh.connectivity,
+    account,
+  });
+  t.after(() => void server.close());
+  await account.ready;
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+  const upstream: { url: string; authorization: string | null }[] = [];
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) return originalFetch(input, init);
+    upstream.push({
+      url: urlString,
+      authorization: new Headers(init?.headers).get("authorization"),
+    });
+    return new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
+  });
+  /** One request to the proxy, redirects not followed. */
+  const ask = (path: string) => fetch(`${base}${path}`, { redirect: "manual" });
+  return { account, ask, upstream };
+};
+
+const ATTACHMENT = "https://github.com/user-attachments/assets/x";
+const entryFor = (url: string) => `/api/asset-proxy?url=${encodeURIComponent(url)}&key=`;
+
+void test("the asset-proxy files a private attachment under a key of its own, cached only there", async (t) => {
+  const { ask, upstream } = await keyedProxy(t);
+
+  // Asked without the key: pointed at the URL that has it, and that answer is never cached.
+  const entry = await ask(entryFor(ATTACHMENT));
+  assert.equal(entry.status, 302);
+  assert.equal(entry.headers.get("cache-control"), "no-store");
+  const keyed = entry.headers.get("location") ?? "";
+  assert.match(keyed, /^\/api\/asset-proxy\?url=.*&key=[\w-]{22}$/);
+  assert.equal(upstream.length, 0, "the redirect fetches nothing");
+
+  // At its key: fetched with the token and cached.
+  const served = await ask(keyed);
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get("cache-control"), "private, max-age=86400");
+  assert.deepEqual(upstream, [{ url: ATTACHMENT, authorization: "Bearer token_1" }]);
+
+  // Another key (an older credential, another account): redirected, never served there.
+  const stale = await ask(keyed.replace(/key=[\w-]+$/, "key=AAAAAAAAAAAAAAAAAAAAAA"));
+  assert.equal(stale.status, 302);
+  assert.equal(stale.headers.get("location"), keyed);
+  assert.equal(upstream.length, 1);
+});
+
+void test("the asset-proxy files an attachment under a new key when the same user's token rotates", async (t) => {
+  const { account, ask } = await keyedProxy(t);
+  const before = (await ask(entryFor(ATTACHMENT))).headers.get("location");
+  const revision = account.revision();
+
+  account.switchTo("token_2", { id: "U_octocat", login: "octocat" });
+  account.advance(60_000);
+  await account.lease();
+  assert.equal(account.revision(), revision, "a rotation keeps the account revision");
+
+  const after = (await ask(entryFor(ATTACHMENT))).headers.get("location");
+  assert.ok(before && after);
+  assert.notEqual(after, before);
+  assert.equal((await ask(before)).status, 302, "the old key is not served");
+});
+
+void test("the asset-proxy sends an attachment it doesn't proxy to its own host, and caches avatars as before", async (t) => {
+  const { ask, upstream } = await keyedProxy(t);
+  const elsewhere = "https://acme.ghe.com/user-attachments/assets/x";
+  const other = await ask(entryFor(elsewhere));
+  assert.equal(other.status, 302);
+  assert.equal(other.headers.get("location"), elsewhere);
+  assert.equal(other.headers.get("cache-control"), "no-store");
+
+  const avatar = await ask(
+    `/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/u/1")}`,
+  );
+  assert.equal(avatar.status, 200);
+  assert.equal(avatar.headers.get("cache-control"), "private, max-age=86400");
+  assert.deepEqual(upstream, [
+    { url: "https://avatars.githubusercontent.com/u/1", authorization: null },
+  ]);
+});
+
 void test("the asset-proxy route sends token only on first hop and only for github.com attachments", async (t) => {
   const gh = fakeGitHub(t);
 
@@ -1130,7 +1230,7 @@ void test("the asset-proxy route with signed-out account proxies github.com atta
   assert.equal(recordedCalls[0]?.headers.get("authorization"), null);
 });
 
-void test("the asset-proxy route with tenant account proxies tenant attachments with token and refuses other tenants", async (t) => {
+void test("the asset-proxy route with tenant account proxies tenant attachments with token and points other tenants at their host", async (t) => {
   const gh = fakeGitHub(t);
   const tenantAccount = gh.fakeAccount({ host: "acme.ghe.com", token: "fake-ghe-token" });
 
@@ -1184,11 +1284,15 @@ void test("the asset-proxy route with tenant account proxies tenant attachments 
   assert.equal(recordedCalls[1]?.url, "https://private-user-images.githubusercontent.com/x.png");
   assert.equal(recordedCalls[1]?.headers.get("authorization"), null);
 
-  // Attachment from another tenant is refused
+  // Another tenant's attachment is not proxied: the image is pointed at its own host, and
+  // the proxy fetches nothing for it.
   const res2 = await fetch(
     `${base}/api/asset-proxy?url=${encodeURIComponent("https://other.ghe.com/user-attachments/assets/x")}`,
+    { redirect: "manual" },
   );
-  assert.equal(res2.status, 400);
+  assert.equal(res2.status, 302);
+  assert.equal(res2.headers.get("location"), "https://other.ghe.com/user-attachments/assets/x");
+  assert.equal(recordedCalls.length, 2);
 });
 
 void test("the asset-proxy route enforces redirect cap", async (t) => {

@@ -6,7 +6,7 @@ import {
   usePrRevisions,
 } from "./queries/acting.ts";
 import { projectSession } from "./queries/sessionMutations.ts";
-import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useQueries, type QueryClient } from "@tanstack/react-query";
 import type {
   CommitChecksPayload,
   DiffFile,
@@ -19,7 +19,7 @@ import { prApiPath } from "@purr/api-types";
 
 import { useCallback, useContext, useEffect, useMemo } from "react";
 
-import { assetProxyEntry } from "@purr/github-refs";
+import { isAttachmentUrl, isUserContentUrl } from "@purr/github-refs";
 
 import { api } from "./api.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
@@ -177,13 +177,7 @@ import {
   CLONE_POLL_INTERVAL_MS,
 } from "./queries/clone.ts";
 import { storageQuery, useStorage } from "./queries/storage.ts";
-import {
-  authQuery,
-  CachedAuthContext,
-  useAuth,
-  useWebUrl,
-  WebOriginContext,
-} from "./queries/auth.ts";
+import { authQuery, useAuth, useWebUrl, WebOriginContext } from "./queries/auth.ts";
 import { bootQuery } from "./queries/boot.ts";
 
 export {
@@ -653,27 +647,23 @@ const PENDING_IMAGE_URL =
 
 export const useImageUrlResolver = (): ((url: string) => string) => {
   const pr = useRoutedPr();
-  const boot = useQuery({ ...bootQuery(), enabled: false });
-  // The app root's auth answer (no observer of its own here).
-  const auth = useContext(CachedAuthContext);
-  // The configured host as spelled (`AuthPayload.host`), never the navigation origin: the
-  // proxy's eligibility is decided by host. From the auth answer, else boot (which extends
-  // it); with neither nothing is guessed: github.com and user-content attachments stay
-  // eligible, a tenant's waits for its host.
-  const accountHost = auth?.host ?? boot.data?.host ?? "";
   const snapshotId = useSnapshotId(pr, { enabled: false });
   return useCallback(
     (url: string) => {
-      const proxied = (() => {
-        try {
-          return assetProxyEntry(new URL(url), accountHost) !== null;
-        } catch {
-          return false;
-        }
-      })();
-      if (proxied) {
-        const prParam = pr ? `&pr=${encodeURIComponent(prKey(pr))}` : "";
-        return `/api/asset-proxy?url=${encodeURIComponent(url)}${prParam}`;
+      let parsed: URL | null = null;
+      try {
+        parsed = new URL(url);
+      } catch {
+        parsed = null;
+      }
+      // GitHub's images go through the proxy, which is the one to say how each is fetched.
+      // An attachment may be private: the server answers it with a redirect to where to load
+      // it from (its own keyed URL, or the attachment's host), so it asks with `key=`.
+      if (parsed && (isAttachmentUrl(parsed) || isUserContentUrl(parsed))) {
+        const proxied = `/api/asset-proxy?url=${encodeURIComponent(url)}${
+          pr ? `&pr=${encodeURIComponent(prKey(pr))}` : ""
+        }`;
+        return isAttachmentUrl(parsed) ? `${proxied}&key=` : proxied;
       }
       if (/^https?:\/\//i.test(url)) return url;
       if (!pr) return url;
@@ -685,7 +675,7 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
         snapshotId && snapshotId !== "unbound" ? `&snapshot=${encodeURIComponent(snapshotId)}` : "";
       return `${prApiPath(pr)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head${snapshotParam}`;
     },
-    [pr, accountHost, snapshotId],
+    [pr, snapshotId],
   );
 };
 
