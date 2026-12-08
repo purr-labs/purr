@@ -101,7 +101,6 @@ import {
   jumpToAnnotation,
   refreshPr,
 } from "../actions.ts";
-import { useImageUrlResolver } from "../queries.ts";
 import { useUi } from "../store.ts";
 
 const pr: PrRefPayload = fixtureRef;
@@ -913,44 +912,6 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       });
 
       await waitFor(() => expect(r.result.current.data?.head).toBe("B"));
-    });
-
-    it("relative PR image URLs carry the pinned snapshot on the raw route", () => {
-      queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
-      const r = renderHook(() => useImageUrlResolver(), { wrapper: createWrapper(queryClient) });
-      const url = new URL(r.result.current("./image.png"), "http://localhost");
-      expect(url.searchParams.get("snapshot")).toBe("A");
-    });
-
-    it("boot-host image resolver observes updates without bootstrapping", async () => {
-      const fetchMock = vi.fn(() => new Promise(() => {}));
-      vi.stubGlobal("fetch", fetchMock);
-
-      queryClient.setQueryData(bootQuery().queryKey, {
-        host: "github.com",
-        initialPr: null,
-        currentRepo: null,
-        viewer: "octocat",
-        historyPolicy: "eager",
-      });
-      const r = renderHook(() => useImageUrlResolver(), { wrapper: createWrapper(queryClient) });
-
-      const asset = "https://acme.ghe.com/user-attachments/assets/id";
-      expect(r.result.current(asset)).toBe(asset);
-
-      await act(async () => {
-        queryClient.setQueryData(bootQuery().queryKey, {
-          host: "acme.ghe.com",
-          initialPr: null,
-          currentRepo: null,
-          viewer: "octocat",
-          historyPolicy: "eager",
-        });
-        await new Promise((res) => setTimeout(res, 0));
-      });
-
-      expect(r.result.current(asset)).toContain("/api/asset-proxy?");
-      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 

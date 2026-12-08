@@ -61,8 +61,11 @@ export interface MarkdownFileOptions {
   filePath?: string;
   /** Active app theme for selecting <picture><source media="(prefers-color-scheme: ...)">. */
   theme?: "light" | "dark";
-  /** Resolves a repo-relative image path (already normalized relative to filePath) or raw URL. */
-  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string;
+  /**
+   * Resolves a repo-relative image path (already normalized relative to filePath) or an
+   * absolute URL; null leaves the image with no source.
+   */
+  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string | null;
   /**
    * Resolves a repo-relative file link (path normalized relative to filePath + optional #hash)
    * to its page on the host, or null when there is none yet (no web origin known). Without it,
@@ -634,6 +637,12 @@ const multilineImgBlockquotePlugin = (md: MarkdownItInstance): void => {
 
 const matchedPictureSrc = new WeakMap<Element, string>();
 
+/**
+ * A `srcset` with each candidate resolved. Every candidate is offered to the resolver (one
+ * it answers null for, unresolved or refused, must not hide the ones after it from a
+ * resolver that collects them); the attribute keeps the candidates that resolved, and is
+ * null when none did.
+ */
 const resolveSrcsetValue = (
   srcset: string,
   resolveImageUrl?: (url: string) => string | null,
@@ -643,9 +652,9 @@ const resolveSrcsetValue = (
   for (const candidate of candidates) {
     const parts = candidate.trim().split(/\s+/).filter(Boolean);
     const url = parts[0] ?? "";
-    if (!url || !isAllowedScheme(url)) return null;
+    if (!url || !isAllowedScheme(url)) continue;
     const nextUrl = resolveImageUrl ? resolveImageUrl(url) : url;
-    if (nextUrl === null || !isAllowedScheme(nextUrl)) return null;
+    if (nextUrl === null || !isAllowedScheme(nextUrl)) continue;
     resolved.push([nextUrl, ...parts.slice(1)].join(" "));
   }
   return resolved.length > 0 ? resolved.join(", ") : null;
@@ -884,7 +893,7 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
 export const markdown = (
   text: string,
   resolveUrl?: (login: string) => string | undefined,
-  resolveImageUrl?: (url: string) => string,
+  resolveImageUrl?: (url: string) => string | null,
   repo?: string,
   webUrl?: WebUrlBuilder,
 ): MarkdownRendered => {
@@ -920,11 +929,16 @@ const createFileImageResolver = (
 ): ((rawUrl: string) => string | null) => {
   return (rawUrl: string): string | null => {
     if (!isAllowedScheme(rawUrl)) return null;
-    if (isExternalSchemeUrl(rawUrl)) return rawUrl;
+    // An absolute URL goes to the caller's resolver too, which decides whether it is loaded.
+    if (isExternalSchemeUrl(rawUrl)) {
+      if (!options?.resolveImageUrl) return rawUrl;
+      const resolved = options.resolveImageUrl(rawUrl);
+      return resolved !== null && isAllowedScheme(resolved) ? resolved : null;
+    }
     const repoRel = resolveRepoRelativePath(options?.filePath ?? "", rawUrl);
     if (repoRel === null) return null;
     const resolved = options?.resolveImageUrl ? options.resolveImageUrl(repoRel) : repoRel;
-    return isAllowedScheme(resolved) ? resolved : null;
+    return resolved !== null && isAllowedScheme(resolved) ? resolved : null;
   };
 };
 

@@ -4567,7 +4567,7 @@ describe("CommentBody mention resolution", () => {
   // and wrongly produce `apps/claude` here.
   it("resolves a mention using THIS PR's own participant data, not just the well-known-bots list", () => {
     resetUi();
-    renderWithData(<CommentBody text="cc @claude" />, {
+    renderWithData(<CommentBody incarnation={null} text="cc @claude" />, {
       review: makeReview({
         threads: [
           makeThread({ comments: [makeComment({ author: "claude", authorIsBot: false })] }),
@@ -4589,7 +4589,7 @@ describe("CommentBody mention resolution", () => {
     ] as const) {
       resetUi();
       const { container, unmount } = renderWithData(
-        <CommentBody text="cc @octocat, see cli/cli#9" />,
+        <CommentBody incarnation={null} text="cc @octocat, see cli/cli#9" />,
         { client: clientOnOrigin(origin) },
       );
       expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(
@@ -4617,10 +4617,13 @@ describe("CommentBody mention resolution", () => {
       [{ ...base.pr, author: "copilot", authorIsBot: false }, "https://ghe.example:8443/copilot"],
     ] as const) {
       resetUi();
-      const { container, unmount } = renderWithData(<CommentBody text="cc @copilot" />, {
-        client: clientOnOrigin("https://ghe.example:8443"),
-        session: makeSession({ pr }),
-      });
+      const { container, unmount } = renderWithData(
+        <CommentBody incarnation={null} text="cc @copilot" />,
+        {
+          client: clientOnOrigin("https://ghe.example:8443"),
+          session: makeSession({ pr }),
+        },
+      );
       expect(container.textContent).toContain("cc @copilot");
       const anchor = container.querySelector("a");
       expect(anchor?.getAttribute("href") ?? null).toBe(href);
@@ -4638,7 +4641,7 @@ describe("CommentBody mention resolution", () => {
     try {
       resetUi();
       const client = clientOnOrigin("https://github.com");
-      const { container } = renderWithData(<CommentBody text="cc @ci-bot" />, {
+      const { container } = renderWithData(<CommentBody incarnation={null} text="cc @ci-bot" />, {
         client,
         review: emptyReview,
       });
@@ -4672,7 +4675,7 @@ describe("CommentBody mention resolution", () => {
 
   it("links a bot participant discovered on THIS pr to its own real GraphQL url, not the plain profile default", () => {
     resetUi();
-    renderWithData(<CommentBody text="cc @custom-ci-bot" />, {
+    renderWithData(<CommentBody incarnation={null} text="cc @custom-ci-bot" />, {
       review: makeReview({
         conversation: [
           makeConversationComment({
@@ -5230,7 +5233,7 @@ const blobPermalink = (path: string, repo = "octo/purr"): string =>
 describe("CommentBody in-purr link navigation", () => {
   it("sends a blob permalink in this PR to the file and line, in-app", () => {
     resetUi();
-    renderWithData(<CommentBody text={blobPermalink("src/widget.ts")} />);
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/widget.ts")} />);
     expect(clickCommentLink()).toBe(false);
     // `focusLine` is a line KEY on the RIGHT (new) side — a permalink cites the
     // file's contents at a revision, not the pre-change text.
@@ -5241,7 +5244,7 @@ describe("CommentBody in-purr link navigation", () => {
     resetUi();
     // Same shape, but a file absent from this PR's diff: there is no section to
     // land on, so nothing may be intercepted.
-    renderWithData(<CommentBody text={blobPermalink("src/absent.ts")} />);
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
     expect(clickCommentLink()).toBe(true);
     expect(useUi.getState().focusLine).toBeNull();
   });
@@ -5253,19 +5256,21 @@ describe("CommentBody in-purr link navigation", () => {
     // making `markdown()` depend on that would re-render every comment body
     // whenever commits or files refetch.
     resetUi();
-    renderWithData(<CommentBody text={blobPermalink("src/widget.ts")} />);
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/widget.ts")} />);
     expect(document.querySelector("a")?.classList.contains("in-purr-link")).toBe(true);
   });
 
   it("does not mark a link it will not handle", () => {
     resetUi();
-    renderWithData(<CommentBody text={blobPermalink("src/absent.ts")} />);
+    renderWithData(<CommentBody incarnation={null} text={blobPermalink("src/absent.ts")} />);
     expect(document.querySelector("a")?.classList.contains("in-purr-link")).toBe(false);
   });
 
   it("leaves a link to another repository alone", () => {
     resetUi();
-    renderWithData(<CommentBody text={blobPermalink("src/widget.ts", "other/repo")} />);
+    renderWithData(
+      <CommentBody incarnation={null} text={blobPermalink("src/widget.ts", "other/repo")} />,
+    );
     expect(clickCommentLink()).toBe(true);
     expect(useUi.getState().focusLine).toBeNull();
   });
@@ -5281,7 +5286,7 @@ describe("CommentBody renders long bodies in full", () => {
 
   it("renders markdown immediately, with no collapse to click through", () => {
     resetUi();
-    renderWithData(<CommentBody text={longBody} />);
+    renderWithData(<CommentBody incarnation={null} text={longBody} />);
     expect(document.querySelector("details")).toBeNull();
     expect(document.querySelector(".comment-body h1")?.textContent).toBe("Heading");
     expect(document.querySelector(".comment-body code")?.textContent).toBe("inline");
@@ -5289,7 +5294,7 @@ describe("CommentBody renders long bodies in full", () => {
 
   it("does not show raw markdown source alongside the rendered body", () => {
     resetUi();
-    renderWithData(<CommentBody text={longBody} />);
+    renderWithData(<CommentBody incarnation={null} text={longBody} />);
     expect(document.body.textContent).not.toContain("# Heading");
     expect(document.body.textContent).not.toContain("show all");
   });

@@ -1,11 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import { fireEvent, render as renderInto, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "../queryClient.ts";
 import type { DiffFile } from "@purr/api-types";
 import { isImageFilename, isSvgFilename } from "../lib/diff.ts";
 import { ImageDiffView } from "./ImageDiffView.tsx";
 import { emptyChurn, fixtureRef, makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { NO_PLACE_KEEPING, PlaceKeeperContext, type PlaceKeeper } from "../lib/placeKeeper.ts";
+
+// The view reads the PR's binding incarnation, which its image URLs carry.
+const withQueries = ({ children }: { children: ReactNode }): ReactNode => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+const render = (ui: ReactElement) => renderInto(ui, { wrapper: withQueries });
 
 const makeImageFile = (overrides?: Partial<DiffFile>): DiffFile => ({
   oldPath: "assets/logo.png",

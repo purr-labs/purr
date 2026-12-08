@@ -838,6 +838,32 @@ export const apiWithIncarnation = <T = unknown>(
 ): Promise<ApiResponseWithIncarnation<T>> => requestWithMeta<T>(path, options);
 
 /**
+ * The binding incarnation content was read under, kept on its cached answer (its
+ * `X-Purr-Incarnation`): the images in it are minted under that one. Null when the answer
+ * named none (a change no account serves); absent on an answer that did not record it,
+ * whose images then wait for a re-read.
+ */
+export interface ContentIncarnation {
+  readonly incarnation?: string;
+}
+
+/** The binding incarnation a loaded content answer was read under; null when it was read unbound. */
+export const incarnationOf = (answer: object): string | null =>
+  "incarnation" in answer && typeof answer.incarnation === "string" ? answer.incarnation : null;
+
+/**
+ * `api` for content: the answer, carrying the incarnation it was read under
+ * (`ContentIncarnation`) when the server stamped one.
+ */
+export const apiContent = async <T extends object>(
+  path: string,
+  options?: RequestInit,
+): Promise<T & ContentIncarnation> => {
+  const { data, incarnation } = await requestWithMeta<T>(path, options);
+  return incarnation === null ? data : { ...data, incarnation };
+};
+
+/**
  * `api`, where `retryRevision` marks the one retry after a source confirmation
  * and `retried` the one retry of a read after its PR's identity or binding changed.
  */

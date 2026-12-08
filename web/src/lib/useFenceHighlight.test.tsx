@@ -111,7 +111,7 @@ describe("useFenceHighlight", () => {
 
     const { container } = render(
       <QueryClientProvider client={queryClient}>
-        <CommentBody text={"Before\n\n```ts\nconst x = 1 < 2;\n```\n\nAfter"} />
+        <CommentBody incarnation={null} text={"Before\n\n```ts\nconst x = 1 < 2;\n```\n\nAfter"} />
       </QueryClientProvider>,
     );
 

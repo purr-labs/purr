@@ -16,7 +16,6 @@ import { Circle, Square } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
 import { escapeHtml, escapeHtmlWithSwatches } from "@purr/highlight";
 import {
-  prApiPath,
   type DiffFile,
   type DiffResponse,
   type MarksPayload,
@@ -41,6 +40,7 @@ import {
   resolveRenderedMarkSpan,
   tableRowFindText,
   type MarkdownDiffModel,
+  type MarkdownSideContext,
   type RenderedMarkdownLine,
   type SplitMarkdownRow,
 } from "../lib/markdownDiff.ts";
@@ -116,8 +116,10 @@ import {
   type PlacementFile,
 } from "./DiffPane.tsx";
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
-import { repoReadPath } from "../lib/prRef.ts";
 import { useReadScope } from "../lib/readScope.tsx";
+import { judgedImageUrl, useMintedRender, type ImageResolve } from "../queries/assetUrls.ts";
+import { usePrIncarnation } from "../queries/acting.ts";
+import { rawUrl, repoRawUrl } from "../queries/raw.ts";
 
 export interface MarkdownDiffViewProps {
   file: DiffFile;
@@ -1973,57 +1975,55 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     [hasAfter, afterBlob.data],
   );
 
-  const leftContext = useMemo(() => {
-    if (!file.oldPath) return undefined;
-    const oldPath = file.oldPath;
-    const rev = revs.left;
-    return {
-      filePath: oldPath,
-      rev,
-      resolveImageUrl: (p: string): string => {
-        if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
-        return rawPr
-          ? `${prApiPath(rawPr)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
-          : `${repoReadPath(rawScope, repoPath)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
-      },
-      resolveLinkUrl: (p: string, hash: string): string | null =>
-        repoBaseUrl === null
-          ? null
-          : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
-    };
-  }, [file.oldPath, revs.left, rawScope, repoPath, rawPr, repoBaseUrl]);
+  // A file's text is the same whoever reads it: its images mint under the PR's current
+  // incarnation, and its relative images read the file's own rev under that incarnation.
+  const incarnation = usePrIncarnation(rawScope.kind === "pr" ? rawScope.pr : null);
+  const rawImage = useCallback(
+    (p: string, rev: string): string | null => {
+      if (rawScope.kind === "global") return repoRawUrl(rawScope, repoPath, p, rev, null);
+      if (incarnation === undefined) return null;
+      return rawPr
+        ? rawUrl(rawPr, p, rev, incarnation)
+        : repoRawUrl(rawScope, repoPath, p, rev, incarnation);
+    },
+    [rawPr, rawScope, repoPath, incarnation],
+  );
+  const sideContext = useCallback(
+    (
+      filePath: string | null | undefined,
+      rev: string,
+      resolve: ImageResolve,
+    ): MarkdownSideContext | undefined =>
+      filePath
+        ? {
+            filePath,
+            rev,
+            resolveImageUrl: (p: string): string | null =>
+              judgedImageUrl(p) !== null ? resolve(p) : rawImage(p, rev),
+            resolveLinkUrl: (p: string, hash: string): string | null =>
+              repoBaseUrl === null
+                ? null
+                : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
+          }
+        : undefined,
+    [rawImage, repoBaseUrl],
+  );
 
-  const rightContext = useMemo(() => {
-    if (!file.path) return undefined;
-    const curPath = file.path;
-    const rev = revs.right;
-    return {
-      filePath: curPath,
-      rev,
-      resolveImageUrl: (p: string): string => {
-        if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
-        return rawPr
-          ? `${prApiPath(rawPr)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
-          : `${repoReadPath(rawScope, repoPath)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
-      },
-      resolveLinkUrl: (p: string, hash: string): string | null =>
-        repoBaseUrl === null
-          ? null
-          : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
-    };
-  }, [file.path, revs.right, rawScope, repoPath, rawPr, repoBaseUrl]);
-
-  const model = useMemo((): MarkdownDiffModel | null => {
-    if (isWaitingForBlobs) return null;
-    return buildMarkdownDiff({
-      file,
-      baseText,
-      headText,
-      leftContext,
-      rightContext,
-      theme,
-    });
-  }, [isWaitingForBlobs, file, baseText, headText, leftContext, rightContext, theme]);
+  const { rendered: model } = useMintedRender(
+    (resolve): MarkdownDiffModel | null =>
+      isWaitingForBlobs
+        ? null
+        : buildMarkdownDiff({
+            file,
+            baseText,
+            headText,
+            leftContext: sideContext(file.oldPath, revs.left, resolve),
+            rightContext: sideContext(file.path, revs.right, resolve),
+            theme,
+          }),
+    [isWaitingForBlobs, file, baseText, headText, sideContext, revs.left, revs.right, theme],
+    incarnation,
+  );
 
   const rawSnippetTarget = useHighlightSnippetsTarget();
   const snippetTarget = useMemo(

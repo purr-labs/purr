@@ -1039,7 +1039,6 @@ import {
   useLineMaps,
   useCommentLinkContext,
   useCommentRepo,
-  useImageUrlResolver,
   useMentionUrlResolver,
   useMarks,
   useMoves,
@@ -1056,6 +1055,8 @@ import {
   prKey,
 } from "../queries.ts";
 import { useCapability } from "../queries/session.ts";
+import { useMintedRender } from "../queries/assetUrls.ts";
+import { useReviewIncarnation } from "../queries/review.ts";
 import { paneApi } from "../navRegistry.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
@@ -1300,20 +1301,25 @@ const provenanceTitles = (
  */
 const RenderedMarkdown = ({
   text,
+  incarnation,
   containerRef,
   ...rest
 }: {
   text: string;
+  /** The binding incarnation `text` was read under (`ContentIncarnation`). */
+  incarnation: string | null | undefined;
   containerRef: MentionHovercards["containerRef"];
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
-  const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
-  const rendered = useMemo(
-    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
-    [text, resolveMentionUrl, resolveImageUrl, repo, webUrl],
+  const { rendered, retryImage } = useMintedRender(
+    (resolveImageUrl) => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
+    [text, resolveMentionUrl, repo, webUrl],
+    incarnation,
   );
+  const retryImageRef = useRef(retryImage);
+  retryImageRef.current = retryImage;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const localRef = useRef<HTMLDivElement | null>(null);
   const fenceHighlighters = useFenceHighlight(localRef, rendered.fences, html);
@@ -1324,6 +1330,8 @@ const RenderedMarkdown = ({
     const handleError = (e: Event): void => {
       const target = e.target;
       if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
+        // A minted image is asked for once more before it shows as failed.
+        if (retryImageRef.current(target.getAttribute("src") ?? "")) return;
         if (!target.dataset.hasError) {
           target.dataset.hasError = "true";
           const altText = target.alt ? ` "${target.alt}"` : "";
@@ -1399,9 +1407,12 @@ const RenderedMarkdown = ({
  */
 export const CommentBody = ({
   text,
+  incarnation,
   url = null,
 }: {
   text: string;
+  /** The binding incarnation `text` was read under (`ContentIncarnation`). */
+  incarnation: string | null | undefined;
   url?: string | null;
 }): ReactNode => {
   const { containerRef, hovercard } = useMentionHovercards();
@@ -1415,14 +1426,25 @@ export const CommentBody = ({
   if (suggested && anchor !== null) {
     return (
       <>
-        <SuggestionBody text={text} anchor={anchor} url={url} containerRef={containerRef} />
+        <SuggestionBody
+          text={text}
+          incarnation={incarnation}
+          anchor={anchor}
+          url={url}
+          containerRef={containerRef}
+        />
         {hovercard}
       </>
     );
   }
   return (
     <>
-      <RenderedMarkdown text={text} containerRef={containerRef} className="comment-body" />
+      <RenderedMarkdown
+        text={text}
+        incarnation={incarnation}
+        containerRef={containerRef}
+        className="comment-body"
+      />
       {hovercard}
     </>
   );
@@ -1807,6 +1829,7 @@ export const ThreadComment = ({
   onQuoteReply?: (body: string) => void;
   copyLinkShortcut?: string;
 }): ReactNode => {
+  const incarnation = useReviewIncarnation();
   const [editing, setEditing] = useEditing(comment.id);
   const showEditor = editing && comment.viewerCanUpdate;
   // The SAME pending comment can be mid-edit from this row's own editor AND
@@ -1893,7 +1916,11 @@ export const ThreadComment = ({
           {/* A pending comment's `url` resolves to nothing until the review is
               submitted (see `CommentTime`), so no "Apply on GitHub" link
               for it — and a local (outbox) comment has no URL at all. */}
-          <CommentBody text={comment.body} url={comment.pending ? null : comment.url} />
+          <CommentBody
+            text={comment.body}
+            incarnation={incarnation}
+            url={comment.pending ? null : comment.url}
+          />
           {/* GitHub rejects reactions on pending comments, and a local
               (outbox) comment has no GitHub node id to react to — queued
               REPLIES synthesize pending: false, so both must be checked. */}

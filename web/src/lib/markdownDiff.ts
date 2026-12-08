@@ -16,7 +16,7 @@ import { sanitizeHtml } from "./sanitizeHtml.ts";
 export interface MarkdownSideContext {
   filePath: string;
   rev: string;
-  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string;
+  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string | null;
   resolveLinkUrl?: (repoRelativePath: string, hash: string) => string | null;
 }
 

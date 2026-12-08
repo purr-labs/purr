@@ -6,6 +6,7 @@ import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { actingQuery } from "./acting.ts";
 import { activityQuery } from "./activity.ts";
+import { assetUrlsQuery } from "./assetUrls.ts";
 import { authQuery, ghAccountsQuery } from "./auth.ts";
 import { fileBlameQuery, repoFileBlameQuery } from "./blame.ts";
 import { prBlobQuery, repoBlobQuery } from "./blob.ts";
@@ -348,6 +349,7 @@ const rows: PolicyRow[] = [
   },
   { name: "userProfileQuery", def: userProfileQuery(GLOBAL_READ_SCOPE, "user") },
   { name: "mentionableQuery", def: mentionableQuery(fixtureRef, "user") },
+  { name: "assetUrlsQuery", def: assetUrlsQuery(fixtureRef, "i1", ["https://x.test/a.png"]) },
   { name: "mergeBoxQuery", def: mergeBoxQuery(fixtureRef) },
   { name: "mergeOperationsQuery", def: mergeOperationsQuery(fixtureRef) },
   { name: "dependencyInsightQuery", def: dependencyInsightQuery(dependencyItem().lookup!) },

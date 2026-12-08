@@ -2,7 +2,14 @@
 // session query; transport calls carry that pin and report 409 conflicts.
 import { useCallback, useSyncExternalStore } from "react";
 import type { PrLocated, SessionPayload, SnapshotChangedEvent } from "@purr/api-types";
-import { api, apiBytes, isSnapshotChangedError, SnapshotChangedError } from "../api.ts";
+import {
+  api,
+  apiBytes,
+  apiContent,
+  isSnapshotChangedError,
+  SnapshotChangedError,
+  type ContentIncarnation,
+} from "../api.ts";
 
 import { queryClient } from "../queryClient.ts";
 import { useUi, type SnapshotUiRecord } from "../store.ts";
@@ -194,19 +201,31 @@ export const buildSnapshotUrl = (basePath: string, snapshotId: string | undefine
   if (!snapshotId || snapshotId === "unbound" || basePath.includes("snapshot=")) return basePath;
   return `${basePath}${basePath.includes("?") ? "&" : "?"}snapshot=${encodeURIComponent(snapshotId)}`;
 };
-export const snapshotApi = async <T = unknown>(
-  ref: PrLocated,
-  path: string,
-  snapshotId: string | undefined,
-  options?: RequestInit,
-): Promise<T> => {
+/** A snapshot-bound read: a conflict with the PR's pinned snapshot is reported for it. */
+const snapshotRead = async <T>(ref: PrLocated, read: () => Promise<T>): Promise<T> => {
   try {
-    return await api<T>(buildSnapshotUrl(path, snapshotId), options);
+    return await read();
   } catch (error) {
     if (error instanceof SnapshotChangedError) onSnapshotConflict(error, ref);
     throw error;
   }
 };
+
+export const snapshotApi = <T = unknown>(
+  ref: PrLocated,
+  path: string,
+  snapshotId: string | undefined,
+  options?: RequestInit,
+): Promise<T> => snapshotRead(ref, () => api<T>(buildSnapshotUrl(path, snapshotId), options));
+
+/** `snapshotApi` for content, kept with the incarnation it was read under. */
+export const snapshotApiContent = <T extends object>(
+  ref: PrLocated,
+  path: string,
+  snapshotId: string | undefined,
+  options?: RequestInit,
+): Promise<T & ContentIncarnation> =>
+  snapshotRead(ref, () => apiContent<T>(buildSnapshotUrl(path, snapshotId), options));
 
 export const snapshotApiBytes = async (
   ref: PrLocated,

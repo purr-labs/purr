@@ -152,6 +152,60 @@ describe("InboxPanel cursor and keyboard", () => {
     expect(screen.getByRole("button", { name: "Jump to diff" })).toBeTruthy();
   });
 
+  it("an expanded thread's images are minted as its PR's, never left unloaded as a global read", async () => {
+    const mine = [
+      makeThread({
+        id: "T_i",
+        path: "a.ts",
+        line: 1,
+        originalLine: 1,
+        comments: [
+          makeComment({
+            id: "C_i",
+            author: "alice",
+            body: "see ![shot](https://github.com/user-attachments/assets/abc)",
+          }),
+        ],
+      }),
+    ];
+    const minted: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("/asset-urls")) {
+          minted.push(url);
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the client's own body
+          const { urls } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+            urls: string[];
+          };
+          const text = JSON.stringify({
+            urls: urls.map((_, at) => ({ kind: "minted", url: `/api/pr/L1/asset/t${at}` })),
+          });
+          const response = new Response(text, { headers: { "content-type": "application/json" } });
+          response.json = () => Promise.resolve(JSON.parse(text));
+          return Promise.resolve(response);
+        }
+        if (url.includes("/review")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(makeReview({ threads: mine })),
+          });
+        }
+        return routedFetch(url);
+      }),
+    );
+    openInbox({}, mine);
+    fireEvent.click(screen.getByText(/alice: see/));
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-inbox-panel] img[alt="shot"]')?.getAttribute("src"),
+      ).toBe("/api/pr/L1/asset/t0"),
+    );
+    expect(minted).toEqual(["/api/pr/L1/asset-urls"]);
+  });
+
   it("n/p step the cursor through the filtered queue, wrapping", () => {
     const result = openInbox();
     const panel = panelOf(result);

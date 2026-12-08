@@ -963,16 +963,16 @@ export interface ActivePrRevision {
 export const ActivePrRevisionContext = createContext<ActivePrRevision | null>(null);
 
 /**
- * Reactive: the PR's current binding incarnation from its acting answer (moved only by acting
- * answers, never by content answers); null when none or unscoped.
+ * Reactive: the PR's current binding incarnation from its acting answer, which alone moves it;
+ * null when the answer names none (or without PR scoping), undefined until it is known.
  */
-export const usePrIncarnation = (ref: PrLocated | null): string | null => {
+export const usePrIncarnation = (ref: PrLocated | null): string | null | undefined => {
   const active = useContext(ActivePrActingContext);
   const matchesActive = ref !== null && active !== null && active.pr === prKey(ref);
-  const otherRef = ref !== null && !matchesActive ? ref : null;
-  const otherActing = useActing(otherRef);
-  if (!isPrScoped() || ref === null) return null;
-  return matchesActive ? (active.acting?.incarnation ?? null) : (otherActing?.incarnation ?? null);
+  const otherActing = useActing(ref !== null && !matchesActive ? ref : null);
+  if (!isPrScoped()) return null;
+  if (ref === null) return undefined;
+  return (matchesActive ? active.acting : otherActing)?.incarnation;
 };
 
 /** The active PR's full acting answer, shared by `PrRevisionProvider` so tab identity surfaces avoid duplicate observers. */

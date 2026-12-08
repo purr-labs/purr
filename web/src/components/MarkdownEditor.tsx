@@ -44,7 +44,10 @@ import { markdown, type MarkdownFence } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
-import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
+import { useCommentRepo, useMentionUrlResolver } from "../queries.ts";
+import { useMintedRender } from "../queries/assetUrls.ts";
+import { usePrIncarnation } from "../queries/acting.ts";
+import { useReadScope } from "../lib/readScope.tsx";
 import { openLightbox } from "../store.ts";
 import { SuggestionBody, useSuggestionAnchor } from "./SuggestionDiff.tsx";
 import { matchesShortcut, withShortcut, type ShortcutId } from "../lib/shortcuts.ts";
@@ -307,10 +310,13 @@ export const MarkdownEditor = ({
   editorSize = "default",
 }: MarkdownEditorProps): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
-  const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
   const anchor = useSuggestionAnchor();
+  // A draft was read from no answer: its images mint under the PR's current incarnation,
+  // which only the PR's acting answer moves.
+  const scope = useReadScope();
+  const incarnation = usePrIncarnation(scope.kind === "pr" ? scope.pr : null);
   const [tab, setTab] = useState<Tab>("write");
   const classes = mdEditorRecipe({ editorSize, previewing: tab === "preview" });
   // A plain counter, not a value mirror: bumping it just forces a re-render,
@@ -347,12 +353,13 @@ export const MarkdownEditor = ({
       : toolbarActions;
   const liveText = nodeRef.current?.value ?? defaultValue;
   const isPlainPreview = tab === "preview" && Boolean(liveText.trim()) && !hasSuggestion(liveText);
-  const renderedPreview = useMemo(
-    () =>
+  const { rendered: renderedPreview } = useMintedRender(
+    (resolveImageUrl) =>
       isPlainPreview
         ? markdown(liveText, resolveMentionUrl, resolveImageUrl, repo, webUrl)
         : { html: "", fences: EMPTY_FENCES },
-    [isPlainPreview, liveText, resolveMentionUrl, resolveImageUrl, repo, webUrl],
+    [isPlainPreview, liveText, resolveMentionUrl, repo, webUrl],
+    incarnation,
   );
   const previewHtml = useMemo(() => ({ __html: renderedPreview.html }), [renderedPreview.html]);
   const fenceHighlighters = useFenceHighlight(previewRef, renderedPreview.fences, previewHtml, {
@@ -498,6 +505,7 @@ export const MarkdownEditor = ({
               <div data-md-editor-preview="" className={classes.preview}>
                 <SuggestionBody
                   text={liveText}
+                  incarnation={incarnation}
                   anchor={anchor}
                   className="comment-body"
                   delayMs={PREVIEW_HIGHLIGHT_DELAY_MS}

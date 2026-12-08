@@ -7,7 +7,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { PrLocated, ReviewPayload } from "@purr/api-types";
-import { api } from "../api.ts";
+import { apiContent, incarnationOf, type ContentIncarnation } from "../api.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { reviewDisabledKey, reviewKey } from "./keys.ts";
 import { useRoutedPr } from "./session.ts";
@@ -52,16 +52,37 @@ const reviewSuccessQuery = (review: ReviewPayload): UseQueryResult<ReviewPayload
 export const reviewQuery = (
   ref: PrLocated,
   revision?: string | null,
-): QueryDef<ReviewPayload, DefaultError, ReturnType<typeof reviewKey>> =>
+): QueryDef<ReviewPayload & ContentIncarnation, DefaultError, ReturnType<typeof reviewKey>> =>
   defineQuery({
     class: "on-demand",
     account: "viewer",
     recoverOnReconnect: true,
     route: "GET review",
     queryKey: reviewKey(ref, revision),
-    queryFn: ({ signal }): Promise<ReviewPayload> =>
-      api<ReviewPayload>(`${prApiPath(ref)}/review`, { signal }),
+    queryFn: ({ signal }) => apiContent<ReviewPayload>(`${prApiPath(ref)}/review`, { signal }),
   });
+
+const selectIncarnation = (review: ReviewPayload): string | null | undefined =>
+  incarnationOf(review);
+
+/**
+ * The binding incarnation the routed PR's review (its comments) was read under; undefined
+ * until it is known. A review given through `ReviewContext` carries its own.
+ */
+export const useReviewIncarnation = (): string | null | undefined => {
+  const reviewFromContext = useContext(ReviewContext);
+  const pr = useRoutedPr();
+  const account = useActivePrRevision(pr);
+  const queryOptions = useMemo(
+    () =>
+      pr && account !== undefined && reviewFromContext === undefined
+        ? { ...reviewQuery(pr, account), enabled: false, select: selectIncarnation }
+        : DISABLED_REVIEW_QUERY_OPTIONS,
+    [pr?.locator, account, reviewFromContext],
+  );
+  const { data } = useQuery(queryOptions);
+  return reviewFromContext === undefined ? data : incarnationOf(reviewFromContext);
+};
 
 const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
 export const DISABLED_REVIEW_QUERY_OPTIONS = {

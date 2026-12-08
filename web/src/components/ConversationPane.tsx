@@ -76,6 +76,8 @@ import {
 } from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
+import { useReviewIncarnation } from "../queries/review.ts";
+import { useSessionIncarnation } from "../queries/session.ts";
 import { conversationDraftKey, toggleConversation, useUi } from "../store.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 
@@ -395,6 +397,7 @@ const ConversationComment = ({
   comment: ConversationCommentPayload;
   onQuoteReply: (body: string) => void;
 }): ReactNode => {
+  const incarnation = useReviewIncarnation();
   const [editing, setEditing] = useEditing(comment.id);
   const showEditor = editing && comment.viewerCanUpdate;
   const saving = useInflight(editCommentKey(comment.id));
@@ -459,7 +462,7 @@ const ConversationComment = ({
           />
         ) : (
           <>
-            <CommentBody text={comment.body} url={comment.url} />
+            <CommentBody text={comment.body} incarnation={incarnation} url={comment.url} />
             {/* A local comment has no GitHub node id to react to yet. */}
             {!comment.local && !isTemporaryReviewComment(comment.id) && (
               <Reactions subjectId={comment.id} reactions={comment.reactions} />
@@ -629,6 +632,7 @@ const TimelineReview = ({
   event: TimelineEventPayload & { type: "review" };
   onQuoteReply: (body: string) => void;
 }): ReactNode => {
+  const incarnation = useReviewIncarnation();
   const [editing, setEditing] = useEditing(event.id);
   const saving = useInflight(editCommentKey(event.id));
   const prAuthor = useSession().data?.pr.author;
@@ -695,7 +699,7 @@ const TimelineReview = ({
       ) : (
         event.body && (
           <div className={convoClasses.timelineBodyIndent}>
-            <CommentBody text={event.body} />
+            <CommentBody text={event.body} incarnation={incarnation} />
           </div>
         )
       )}
@@ -1206,6 +1210,7 @@ const ConversationReply = ({
 const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void }): ReactNode => {
   const session = useSession().data;
   const pr = useUi((state) => state.pr);
+  const bodyIncarnation = useSessionIncarnation(pr);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [baseBody, setBaseBody] = useState("");
@@ -1348,7 +1353,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
           </Wrap>
         </div>
       ) : (
-        <CommentBody text={session.pr.body ?? ""} />
+        <CommentBody text={session.pr.body ?? ""} incarnation={bodyIncarnation} />
       )}
     </div>
   );

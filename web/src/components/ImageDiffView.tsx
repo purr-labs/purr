@@ -1,6 +1,6 @@
 import { useContext, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
-import { prApiPath, type DiffFile, type DiffResponse } from "@purr/api-types";
+import type { DiffFile, DiffResponse } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
 import { Button, Segmented, type SegmentedOption } from "@/ui";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
@@ -18,7 +18,9 @@ import {
 import { Spinner } from "./Spinner.tsx";
 
 import { isSvgFilename } from "../lib/diff.ts";
-import { repoReadPath } from "../lib/prRef.ts";
+import { prReadScope } from "../lib/prRef.ts";
+import { usePrIncarnation } from "../queries/acting.ts";
+import { rawUrl, repoRawUrl } from "../queries/raw.ts";
 
 export type { ImageDiffMode, ImageZoomMode };
 
@@ -376,23 +378,22 @@ export const ImageDiffView = ({
   const imagesLoading =
     !beforeLoaded && !afterLoaded && ((hasBefore && !beforeError) || (hasAfter && !afterError));
 
+  // Image bytes are read under the binding the tab holds now; the server refuses a URL whose
+  // binding has ended, so an image asked for after a rebind is never served as another identity.
+  const scopePr = surface.kind === "commit" ? surface.scope : pr ? prReadScope(pr) : null;
+  const incarnation = usePrIncarnation(scopePr?.kind === "pr" ? scopePr.pr : null);
+  const imageUrl = (path: string, rev: string): string | null => {
+    if (surface.kind === "commit") {
+      if (surface.scope.kind === "pr" && incarnation === undefined) return null;
+      return repoRawUrl(surface.scope, surface.repoPath, path, rev, incarnation ?? null);
+    }
+    return pr && incarnation !== undefined ? rawUrl(pr, path, rev, incarnation) : null;
+  };
   const beforeUrl =
-    surface.kind === "commit"
-      ? hasBefore && baseRev !== null && baseRev !== ""
-        ? `${repoReadPath(surface.scope, surface.repoPath)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
-        : null
-      : hasBefore && pr && baseRev !== null
-        ? `${prApiPath(pr)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
-        : null;
-
-  const afterUrl =
-    surface.kind === "commit"
-      ? hasAfter && headRev !== ""
-        ? `${repoReadPath(surface.scope, surface.repoPath)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
-        : null
-      : hasAfter && pr
-        ? `${prApiPath(pr)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
-        : null;
+    hasBefore && baseRev !== null && (surface.kind !== "commit" || baseRev !== "")
+      ? imageUrl(file.oldPath!, baseRev)
+      : null;
+  const afterUrl = hasAfter && headRev !== "" ? imageUrl(file.path!, headRev) : null;
 
   const isFit = zoom === "fit";
 
