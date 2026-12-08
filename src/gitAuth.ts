@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Lease } from "./account/account.ts";
 import { defaultGitRunner, createGitRunner, githubGitDir, type GitRunner, gitEnv } from "./git.ts";
+import { isInsideLocalNamespace } from "./providers/local/namespace.ts";
 import { parseRepoUrl, defaultSshHostOf } from "./repoResolve.ts";
 import { createCache, type Cache, type DisposerScope } from "./cache.ts";
 
@@ -83,12 +84,12 @@ export const purrGitConfig = async (
     const configPath = join(configDir, "purr-global.gitconfig");
     writeFileSync(configPath, "");
 
-    // From GitHub's own directory: the process's working directory may be inside a local
-    // provider namespace, whose git reads no global or system config.
-    const root = githubGitDir();
+    // From the process's working directory, so an `includeIf.gitdir:` matching it applies;
+    // from GitHub's own directory when that is inside a local provider namespace, whose git
+    // reads no global or system config.
+    const at = isInsideLocalNamespace(process.cwd()) ? ["-C", githubGitDir()] : [];
     const raw = await runner.tryRun([
-      "-C",
-      root,
+      ...at,
       "config",
       "--includes",
       "--list",
@@ -105,7 +106,7 @@ export const purrGitConfig = async (
         const key = newlineIdx === -1 ? pair : pair.slice(0, newlineIdx);
         const value = newlineIdx === -1 ? "" : pair.slice(newlineIdx + 1);
         if (isAllowlistedGitConfigKey(key)) {
-          await runner.run(["-C", root, "config", "-f", configPath, "--add", key, value]);
+          await runner.run([...at, "config", "-f", configPath, "--add", key, value]);
         }
       }
     }

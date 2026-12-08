@@ -440,6 +440,25 @@ void test("a cache clone's init starts in GitHub's own directory, local process 
   );
 });
 
+void test("purr's git config keeps a conditional include matching the checkout it starts in", async (t) => {
+  storage(t);
+  const home = tmpDir(t, "purr-policy-home-");
+  const checkout = realpathSync(tmpDir(t, "purr-policy-checkout-"));
+  builderGit("init", "-q", checkout);
+  const included = join(home, "work.gitconfig");
+  writeFileSync(included, "[http]\n\tproxy = http://work-proxy.invalid:3128\n");
+  const global = join(home, "gitconfig");
+  writeFileSync(global, `[includeIf "gitdir:${checkout}/"]\n\tpath = ${included}\n`);
+  withEnv(t, { GIT_CONFIG_GLOBAL: global });
+  const previous = process.cwd();
+  process.chdir(checkout);
+  t.after(() => process.chdir(previous));
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const config = await purrGitConfig({ git: defaultGitRunner, scope });
+  assert.match(readFileSync(config, "utf8"), /proxy = http:\/\/work-proxy\.invalid:3128/);
+});
+
 void test("purr's git config copies the user's global settings when started inside a namespace", async (t) => {
   storage(t);
   const home = tmpDir(t, "purr-policy-home-");
