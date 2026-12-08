@@ -437,10 +437,11 @@ for (const signedOut of [false, true]) {
     });
     // A push the reset undoes, so its refs move.
     const origin = localOriginDir(TEST_PROVIDER, "sandbox");
-    writeFileSync(join(origin, "a.ts"), "export const a = 3;\n");
-    builderGit("-C", origin, "commit", "-q", "-am", "push");
+    await write(`/${TEST_PROVIDER}/push`, "POST", {});
+    const head = "refs/purr/changes/1/head";
+    assert.notEqual(builderGit("-C", origin, "rev-parse", head), w.head);
     await write(`/${TEST_PROVIDER}/reset`, "POST", {});
-    assert.equal(builderGit("-C", origin, "rev-parse", "feature"), w.head);
+    assert.equal(builderGit("-C", origin, "rev-parse", head), w.head);
     await w.assertUntouched();
     assert.ok(
       launches.some(({ args }) => args.includes("update-ref")),

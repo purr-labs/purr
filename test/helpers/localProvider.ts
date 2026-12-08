@@ -18,7 +18,7 @@ import { resolve } from "node:path";
 import { execGit, localGitEnv, spawnGit } from "../../src/git.ts";
 import { fetchLocalRepository } from "../../src/providers/local/git.ts";
 import { canonicalPath } from "../../src/canonicalPath.ts";
-import { localOriginDir } from "../../src/providers/local/namespace.ts";
+import { localChangeRefPrefix, localOriginDir } from "../../src/providers/local/namespace.ts";
 import { openLocalChangeState, type LocalStateHooks } from "../../src/providers/local/state.ts";
 import type {
   ConversationCommentPayload,
@@ -172,19 +172,21 @@ export interface LocalProviderOptions {
   beforeMergeWrite?: () => Promise<void>;
   /**
    * Keeps each change's review state in its durable provider state (`local/state.ts`), with these
-   * hooks, and declares `reset`: the change's review emptied and its head branch back where it
-   * stood when first stored. In memory only when not given.
+   * hooks. The change's head then lives under its number's own ref prefix in the origin
+   * (`localChangeRefPrefix`), starting where its head branch stood when first stored, and the
+   * double declares `reset` (the review emptied, the head back there) and `push` (one new
+   * commit on the head). In memory only when not given.
    */
   durable?: LocalStateHooks;
 }
 
 /** The operations the double declares on a change it keeps durably. */
-export const DURABLE_OPERATIONS = ["reset"] as const;
+export const DURABLE_OPERATIONS = ["reset", "push"] as const;
 
 /** What the double keeps of a change's review in its durable state. */
 interface StoredReview {
   ids: number;
-  /** The head branch's tip when the change was first stored: where `reset` puts it back. */
+  /** The head branch's tip when the change was first stored: where `reset` puts its head back. */
   seedHead: string | null;
   /** How many times the change was reset: the double's one session field. */
   resets: number;
@@ -391,6 +393,8 @@ export const createLocalProvider = ({
           );
     let seedHead: string | null = null;
     let resets = 0;
+    /** The change's own head ref when it is kept durably, under its number's prefix. */
+    const headRef = kept ? `${localChangeRefPrefix(seed.number)}head` : null;
     /** Takes the change's review from `stored`, replacing what is in memory. */
     const load = (stored: StoredReview): void => {
       ids = Math.max(ids, stored.ids);
@@ -411,6 +415,7 @@ export const createLocalProvider = ({
     const persist = async (refs?: Readonly<Record<string, string>>): Promise<void> => {
       if (!kept) return;
       seedHead ??= await branchTip(seed.headBranch);
+      const startedAt = seedHead;
       const data: StoredReview = structuredClone({
         ids,
         seedHead,
@@ -424,7 +429,15 @@ export const createLocalProvider = ({
         requested,
         assigned,
       });
-      await kept.transact((current) => ({ data, refs: refs ?? current.refs }));
+      await kept.transact((current) => ({
+        data,
+        // The change's head is claimed with its first store, where its branch stood.
+        refs:
+          refs ??
+          (headRef === null || headRef in current.refs || startedAt === null
+            ? current.refs
+            : { ...current.refs, [headRef]: startedAt }),
+      }));
     };
     /** `done`'s answer, once the change's review is stored. */
     const persisted = async <R>(done: Promise<R>): Promise<R> => {
@@ -456,7 +469,16 @@ export const createLocalProvider = ({
     const head = async (): Promise<string> =>
       merged?.head ??
       deletedHead ??
+      (headRef === null ? null : await refTip(headRef)) ??
       (await git(["rev-parse", "--verify", `${seed.headBranch}^{commit}`]));
+    /** Where `ref` points, or null when it does not exist. */
+    const refTip = async (ref: string): Promise<string | null> => {
+      try {
+        return await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+      } catch {
+        return null;
+      }
+    };
     /** The base the change's commits and diff are read against: where it merged, once merged. */
     const baseOf = (): string => merged?.base ?? seed.baseBranch;
     const commits = async (tip: string): Promise<string[]> => {
@@ -1179,7 +1201,25 @@ export const createLocalProvider = ({
           requested = [];
           resets += 1;
           touch();
-          await persist(seedHead === null ? {} : { [`refs/heads/${seed.headBranch}`]: seedHead });
+          await persist(seedHead === null || headRef === null ? {} : { [headRef]: seedHead });
+        },
+        push: async () => {
+          const tip = await head();
+          const tree = await git(["rev-parse", `${tip}^{tree}`]);
+          const pushed = await git([
+            "-c",
+            "user.name=purr test",
+            "-c",
+            "user.email=test@purr.invalid",
+            "commit-tree",
+            tree,
+            "-p",
+            tip,
+            "-m",
+            "pushed",
+          ]);
+          touch();
+          await persist(headRef === null ? {} : { [headRef]: pushed });
         },
       },
       sessionFields: async () => ({ resets }),
@@ -1204,6 +1244,8 @@ export const createLocalProvider = ({
     }
     const fetched = await fetchLocalRepository(provider, changeName, number, [
       "+refs/heads/*:refs/local-provider/*",
+      // A durable change's own head, under its number's prefix.
+      `+${localChangeRefPrefix(number)}*:refs/local-change/*`,
     ]);
     if (canonicalPath(dir) !== fetched) {
       throw new Error(`${dir} is not change ${String(number)}'s repository (${fetched})`);

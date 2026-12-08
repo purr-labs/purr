@@ -155,6 +155,17 @@ export const localOriginDir = (provider: string, name: string): string => {
 };
 
 /**
+ * Where change `number` keeps its refs in the origin its provider's name shares:
+ * `refs/purr/changes/<number>/`. A change's provider state moves no ref outside it.
+ */
+export const localChangeRefPrefix = (number: number): string => {
+  if (!isLocalChangeNumber(number)) {
+    throw new Error(`invalid local change number: ${String(number)}`);
+  }
+  return `refs/purr/changes/${String(number)}/`;
+};
+
+/**
  * Throws unless the namespace `path` leads where it says: a link planted on the way would take
  * whatever uses it (git, a cache read or write) somewhere else.
  */

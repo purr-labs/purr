@@ -42,6 +42,8 @@ const pathOf = (name: string): string =>
   `/api/pr/${encodeURIComponent(`${TEST_PROVIDER}:local:${name}#1`)}`;
 const PATH = pathOf("sandbox");
 const KEY = `${TEST_PROVIDER}:local:sandbox#1`;
+/** Where the double keeps change #1's head in its provider's origin. */
+const HEAD_REF = "refs/purr/changes/1/head";
 const FILE_COMMENT = { path: "a.ts", subjectType: "FILE", body: "a note" };
 
 /** The provider's origin for `name`, `main` and `feature` one commit ahead: `feature`'s tip. */
@@ -332,10 +334,10 @@ void test("a change restarted during an operation's intent is recovered before i
   await answer(
     await send(first.base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
   );
-  // A push the reset will undo: the head moves on in the provider's origin.
+  // A push the reset will undo: the change's head moves on in the provider's origin.
   const dir = localOriginDir(TEST_PROVIDER, "sandbox");
-  writeFileSync(join(dir, "a.ts"), "export const a = 3;\n");
-  builderGit("-C", dir, "commit", "-q", "-am", "push");
+  await answer(await send(first.base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  assert.notEqual(builderGit("-C", dir, "rev-parse", HEAD_REF), tip);
   stopped = true;
   await answer(await send(first.base, `${PATH}/${TEST_PROVIDER}/reset`, "POST", {}), 500);
   // The process stops: its ownership goes with it.
@@ -345,7 +347,7 @@ void test("a change restarted during an operation's intent is recovered before i
   const session = await answer(await fetch(`${second.base}${PATH}/session`));
   // The reset was finished before the change was served: its count, and the head it restored.
   assert.deepEqual(session.provider, { [TEST_PROVIDER]: { resets: 1 } });
-  assert.equal(builderGit("-C", dir, "rev-parse", "feature"), tip);
+  assert.equal(builderGit("-C", dir, "rev-parse", HEAD_REF), tip);
   assert.equal(session.head, tip);
   const recovered = await review(second.base);
   assert.equal(recovered.pending, null);

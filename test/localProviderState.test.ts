@@ -3,8 +3,15 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { localChangeFiles, localOriginDir } from "../src/providers/local/namespace.ts";
 import { openLocalChangeState } from "../src/providers/local/state.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
@@ -13,7 +20,9 @@ import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const PROVIDER = "testlocal";
-const HEAD = "refs/heads/feature";
+const HEAD = "refs/purr/changes/1/head";
+/** Change #2's head, in the same origin. */
+const OTHER = "refs/purr/changes/2/head";
 
 /** A provider origin with `feature` at a second commit: its two commits. */
 const origin = (t: TestContext): { first: string; second: string } => {
@@ -31,11 +40,14 @@ const origin = (t: TestContext): { first: string; second: string } => {
   builderGit("-C", dir, "checkout", "-q", "-b", "feature");
   writeFileSync(join(dir, "a.ts"), "2\n");
   builderGit("-C", dir, "commit", "-q", "-am", "two");
-  return { first, second: builderGit("-C", dir, "rev-parse", "HEAD") };
+  const second = builderGit("-C", dir, "rev-parse", "HEAD");
+  // Change #1's head starts at the second commit.
+  builderGit("-C", dir, "update-ref", HEAD, second);
+  return { first, second };
 };
 
-const tip = (): string =>
-  builderGit("-C", localOriginDir(PROVIDER, "sandbox"), "rev-parse", "feature");
+const tip = (ref = HEAD): string =>
+  builderGit("-C", localOriginDir(PROVIDER, "sandbox"), "rev-parse", ref);
 
 const metaFile = (): string => localChangeFiles(PROVIDER, "sandbox", 1).provider;
 
@@ -111,4 +123,111 @@ void test("nothing stored, recovery writes nothing", async (t) => {
   origin(t);
   await openLocalChangeState(PROVIDER, "sandbox", 1, () => ({ data: {}, refs: {} })).recover();
   assert.equal(existsSync(metaFile()), false);
+});
+
+void test("a change number moves only refs under its own prefix", async (t) => {
+  const { first, second } = origin(t);
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({ data: {}, refs: {} }));
+  for (const ref of [
+    OTHER,
+    "refs/heads/feature",
+    "refs/purr/changes/1",
+    "refs/purr/changes/10/x",
+  ]) {
+    await assert.rejects(
+      state.transact(() => ({ data: {}, refs: { [ref]: first } })),
+      /not change 1's ref/,
+    );
+  }
+  assert.equal(tip("feature"), second);
+  assert.equal(existsSync(metaFile()), false);
+});
+
+void test("recovering one change number never moves another's refs in the shared origin", async (t) => {
+  const { first, second } = origin(t);
+  builderGit("-C", localOriginDir(PROVIDER, "sandbox"), "update-ref", OTHER, second);
+  const one = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({
+    data: {},
+    refs: { [HEAD]: second },
+  }));
+  const two = openLocalChangeState(PROVIDER, "sandbox", 2, () => ({
+    data: {},
+    refs: { [OTHER]: second },
+  }));
+  await one.transact(() => ({ data: {}, refs: { [HEAD]: first } }));
+  await two.transact((current) => current);
+  // Change #2's head moved by its own provider after its last store: none of #1's business.
+  builderGit("-C", localOriginDir(PROVIDER, "sandbox"), "update-ref", OTHER, first);
+  await one.recover();
+  assert.equal(tip(OTHER), first);
+  assert.equal(tip(), first);
+});
+
+void test("a ref something else moved fails the operation instead of being overwritten", async (t) => {
+  const { first, second } = origin(t);
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({
+    data: { n: 0 },
+    refs: { [HEAD]: second },
+  }));
+  await state.transact((current) => current);
+  // Moved behind the metadata's back, after the change was stored.
+  const dir = localOriginDir(PROVIDER, "sandbox");
+  writeFileSync(join(dir, "a.ts"), "3\n");
+  builderGit("-C", dir, "commit", "-q", "-am", "three");
+  const third = builderGit("-C", dir, "rev-parse", "HEAD");
+  builderGit("-C", dir, "update-ref", HEAD, third);
+  await assert.rejects(state.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })));
+  assert.equal(tip(), third);
+  // Rolled back: the state as it was, and no intent left for recovery to finish.
+  assert.deepEqual(state.read(), { data: { n: 0 }, refs: { [HEAD]: second } });
+  assert.equal("intent" in JSON.parse(readFileSync(metaFile(), "utf8")), false);
+});
+
+void test("an intent whose ref something else moved is not recovered over it", async (t) => {
+  const { first, second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  const stopped = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    afterIntent: () => Promise.reject(new Error("stopped")),
+  });
+  await assert.rejects(stopped.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })));
+  const dir = localOriginDir(PROVIDER, "sandbox");
+  writeFileSync(join(dir, "a.ts"), "3\n");
+  builderGit("-C", dir, "commit", "-q", "-am", "three");
+  const third = builderGit("-C", dir, "rev-parse", "HEAD");
+  builderGit("-C", dir, "update-ref", HEAD, third);
+  await assert.rejects(
+    openLocalChangeState(PROVIDER, "sandbox", 1, initial).recover(),
+    /moved outside/,
+  );
+  assert.equal(tip(), third);
+});
+
+void test("a provider state file planted as a link is refused before it is read", async (t) => {
+  origin(t);
+  const elsewhere = join(tmpDir(t, "purr-local-state-elsewhere-"), "provider.json");
+  writeFileSync(elsewhere, JSON.stringify({ data: { planted: true }, refs: {} }));
+  mkdirSync(dirname(metaFile()), { recursive: true });
+  symlinkSync(elsewhere, metaFile());
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({ data: {}, refs: {} }));
+  assert.throws(() => state.read(), /does not lead where expected/);
+  await assert.rejects(state.recover(), /does not lead where expected/);
+});
+
+void test("an origin planted as a link is refused before git runs in it", async (t) => {
+  const { first, second } = origin(t);
+  const real = localOriginDir(PROVIDER, "sandbox");
+  const moved = join(tmpDir(t, "purr-local-origin-elsewhere-"), "origin");
+  renameSync(real, moved);
+  symlinkSync(moved, real);
+  const launches = recordGitLaunches(t);
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({
+    data: {},
+    refs: { [HEAD]: second },
+  }));
+  await assert.rejects(
+    state.transact(() => ({ data: {}, refs: { [HEAD]: first } })),
+    /does not lead where expected/,
+  );
+  await assert.rejects(state.recover(), /does not lead where expected/);
+  assert.deepEqual(launches, []);
 });

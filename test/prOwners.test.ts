@@ -1,7 +1,21 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  ensureLocalProvidersRoot,
+  localChangeDir,
+  localChangeFiles,
+} from "../src/providers/local/namespace.ts";
+import { testChangeId } from "./helpers/localProvider.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import * as store from "../src/state.ts";
 import { tryLock } from "../src/prLock.ts";
@@ -289,4 +303,36 @@ void test("a held PR's lock file, owner file, and state file are protected from 
   assert.ok(!existsSync(ownerPath), "owner file must be deleted on release");
   assert.ok(existsSync(lockPath), "lock file must remain on release");
   assert.ok(existsSync(statePath), "state file must remain on release");
+});
+
+void test("a local change whose state directory is planted as a link is refused before its lock is taken", async (t) => {
+  withStateDir(t);
+  ensureLocalProvidersRoot("state");
+  const change = testChangeId();
+  const dir = localChangeDir("state", change.provider, change.name, change.number);
+  const elsewhere = tmpDir(t, "purr-owners-elsewhere-");
+  mkdirSync(dirname(dir), { recursive: true });
+  symlinkSync(elsewhere, dir);
+  const locked: string[] = [];
+  const owners = createPrOwners({
+    tryLock: (path) => {
+      locked.push(path);
+      return fakeLocks().tryLock(path);
+    },
+  });
+  await assert.rejects(owners.acquireChange(change), /does not lead where expected/);
+  assert.deepEqual(locked, []);
+  assert.deepEqual(readdirSync(elsewhere), []);
+});
+
+void test("a local change's lock, owner and state live in its own namespace directory", async (t) => {
+  withStateDir(t);
+  const change = testChangeId();
+  const files = localChangeFiles(change.provider, change.name, change.number);
+  const owners = createPrOwners();
+  t.after(() => owners.closeAll());
+  const ledger = await owners.acquireChange(change);
+  assert.equal(ledger.key, change.locator);
+  assert.equal(existsSync(files.owner), true);
+  assert.equal(JSON.parse(readFileSync(files.state, "utf8")).epoch, 1);
 });

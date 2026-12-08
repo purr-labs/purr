@@ -11,7 +11,11 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { createLedger, ledgerKey, NotOwnerError, type Ledger } from "./ledger.ts";
 import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
 import { changeKey, githubChangeRef, type ChangeRef } from "./providers/dispatch.ts";
-import { ensureLocalChangeDir, localChangeFiles } from "./providers/local/namespace.ts";
+import {
+  ensureLocalChangeDir,
+  localChangeFiles,
+  requireCanonical,
+} from "./providers/local/namespace.ts";
 import { clearTransactions } from "./reviewUndo.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
@@ -146,10 +150,21 @@ const filesOf = (change: ChangeRef, repo: string, host: string): ChangeFiles => 
   return {
     lock: files.lock,
     owner: files.owner,
-    prepare: () => void ensureLocalChangeDir("state", change.provider, change.name, change.number),
-    load: () => store.loadFile(files.state),
+    // Each path is checked to lead where it says before anything is made, locked, read or
+    // written there: a link planted on the way would take the change's ownership elsewhere.
+    prepare: () => {
+      for (const path of [files.dir, files.lock, files.owner, files.state]) requireCanonical(path);
+      ensureLocalChangeDir("state", change.provider, change.name, change.number);
+    },
+    load: () => {
+      requireCanonical(files.state);
+      return store.loadFile(files.state);
+    },
     stampInteraction: () => {},
-    save: (state) => store.saveFile(files.state, state),
+    save: (state) => {
+      requireCanonical(files.state);
+      store.saveFile(files.state, state);
+    },
   };
 };
 
