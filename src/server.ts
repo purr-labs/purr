@@ -5907,8 +5907,10 @@ export const startServer = async ({
     onGitHub: (ref: PrRef) => Promise<Session | null>,
   ): Promise<Session | null> => (id.kind === "local" ? localSessions.open(id) : onGitHub(id.ref));
   /** A local change's session payload: its provider's column, its ledger's stamp, its ref. */
-  const localSessionPayload = async (id: LocalChangeId): Promise<SessionPayload> => {
-    const mode = currentWhitespaceMode();
+  const localSessionPayload = async (
+    id: LocalChangeId,
+    mode: WhitespaceMode,
+  ): Promise<SessionPayload> => {
     const session = await localSessions.open(id);
     const { value, stamp } = await session.ledger.read((s) =>
       sessionPayloadOf(s, (m) => review.commitViews(s, m), mode),
@@ -5933,7 +5935,7 @@ export const startServer = async ({
       const refusal = new UnservedOperationError(routeKey);
       return sendJson(res, 404, { error: refusal.message, code: refusal.code });
     }
-    return sendJson(res, 200, await localSessionPayload(id));
+    return sendJson(res, 200, await localSessionPayload(id, currentWhitespaceMode()));
   };
   /**
    * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A
