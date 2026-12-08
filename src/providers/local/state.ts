@@ -54,20 +54,44 @@ const isMeta = (value: unknown): value is Meta<unknown> =>
   isSnapshot(value) &&
   (!("intent" in value) || value.intent === undefined || isSnapshot(value.intent));
 
+/** Whether two refs maps name the same refs at the same oids. */
+const sameRefs = (
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean =>
+  Object.keys(a).length === Object.keys(b).length &&
+  Object.entries(a).every(([ref, oid]) => b[ref] === oid);
+
+/** Whether two states hold the same data (as the metadata file stores it) and refs. */
+const sameState = (a: LocalStateSnapshot<unknown>, b: LocalStateSnapshot<unknown>): boolean =>
+  JSON.stringify(a.data) === JSON.stringify(b.data) && sameRefs(a.refs, b.refs);
+
 /**
- * An operation failed with its intent left standing: after its refs moved, or before when its
- * rollback could not be written (`rollbackFailure`). It is committed (recovery finishes it),
- * with what failed as `cause`.
+ * An operation failed, and what is on disk shows it committed: the metadata at its state, or its
+ * intent standing with every ref already moved, for recovery to finish. What failed is `cause`.
  */
 export class LocalStateCommittedError extends Error {
   override readonly cause: unknown;
-  /** Why the intent could not be removed, when the operation failed before its refs moved. */
-  readonly rollbackFailure: unknown;
-  constructor(cause: unknown, rollbackFailure?: unknown) {
+  constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = "LocalStateCommittedError";
     this.cause = cause;
-    this.rollbackFailure = rollbackFailure;
+  }
+}
+
+/**
+ * An operation failed, and what is on disk shows it neither committed nor refused: its intent
+ * stands, its refs are not where it moves them, and it could be neither rolled back nor finished.
+ * What first failed is `cause`; what failed resolving it is `failures`.
+ */
+export class LocalStateUnresolvedError extends Error {
+  override readonly cause: unknown;
+  readonly failures: readonly unknown[];
+  constructor(cause: unknown, failures: readonly unknown[]) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "LocalStateUnresolvedError";
+    this.cause = cause;
+    this.failures = failures;
   }
 }
 
@@ -75,6 +99,14 @@ export class LocalStateCommittedError extends Error {
 export const committedInLocalState = (error: unknown): boolean => {
   for (let at: unknown = error; at instanceof Error; at = at.cause) {
     if (at instanceof LocalStateCommittedError) return true;
+  }
+  return false;
+};
+
+/** Whether `error`, or an error it was raised for (its `cause`s), is an unresolved operation's. */
+export const unresolvedInLocalState = (error: unknown): boolean => {
+  for (let at: unknown = error; at instanceof Error; at = at.cause) {
+    if (at instanceof LocalStateUnresolvedError) return true;
   }
   return false;
 };
@@ -97,8 +129,10 @@ export interface LocalChangeState<T> {
   read(): LocalStateSnapshot<T>;
   /**
    * Moves the state to what `next` answers for the current one: intent, refs, data, in that
-   * order. An unfinished intent is finished first. Answers the new state. A failure before the
-   * refs moved rolls the operation back; one after throws `LocalStateCommittedError`.
+   * order. An unfinished intent is finished first. Answers the new state. A failure is resolved
+   * from what is then on disk: refused (rethrown) once the operation is rolled back, intent and
+   * all; `LocalStateCommittedError` once it is finished, or its refs moved; otherwise
+   * `LocalStateUnresolvedError`.
    */
   transact(
     next: (current: LocalStateSnapshot<T>) => LocalStateSnapshot<T>,
@@ -256,6 +290,58 @@ export const openLocalChangeState = <T>(
     return done;
   };
 
+  /**
+   * Settles an operation from `current` to `target` that failed with `error`, from what is on
+   * disk, while the change is still owned. Its intent is rolled back while its refs have not
+   * `moved` (their one move never landed), and the operation is refused once that write
+   * succeeded. An intent still standing is finished, as recovery would. The operation is then
+   * committed when the metadata stands at `target`, or its intent does with every ref there
+   * already; refused when the metadata stands at `current`, intent and all; unresolved otherwise.
+   */
+  const resolve = async (
+    error: unknown,
+    current: LocalStateSnapshot<T>,
+    target: LocalStateSnapshot<T> | undefined,
+    moved: boolean,
+  ): Promise<never> => {
+    const failures: unknown[] = [];
+    try {
+      const names = { ...current.refs, ...target?.refs };
+      const atTarget = async (): Promise<boolean> =>
+        target !== undefined && sameRefs(await actualRefs(names), target.refs);
+      let meta = readMeta();
+      if (meta.intent && !moved) {
+        let rolledBack = false;
+        try {
+          await hooks.beforeRollback?.();
+          writeMeta({ data: current.data, refs: current.refs });
+          rolledBack = true;
+        } catch (rollbackFailure) {
+          failures.push(rollbackFailure);
+        }
+        // Refused only once the intent is known to be gone.
+        if (rolledBack) throw error;
+        meta = readMeta();
+      }
+      if (meta.intent) {
+        try {
+          await finish(meta);
+        } catch (finishFailure) {
+          failures.push(finishFailure);
+        }
+        meta = readMeta();
+      }
+      if (target !== undefined && sameState(meta.intent ?? meta, target) && (await atTarget())) {
+        throw new LocalStateCommittedError(error);
+      }
+      if (meta.intent === undefined && sameState(meta, current)) throw error;
+    } catch (settled) {
+      if (settled === error || settled instanceof LocalStateCommittedError) throw settled;
+      failures.push(settled);
+    }
+    throw new LocalStateUnresolvedError(error, failures);
+  };
+
   return {
     read: () => {
       const { data, refs } = readMeta();
@@ -264,36 +350,22 @@ export const openLocalChangeState = <T>(
     transact: async (next) => {
       const meta = readMeta();
       const current = meta.intent ? await finish(meta) : meta;
-      const target = next({ data: current.data, refs: current.refs });
-      await requireOwnRefs(target.refs);
-      writeMeta({ data: current.data, refs: current.refs, intent: target });
+      let target: LocalStateSnapshot<T> | undefined;
+      let moved = false;
       try {
+        target = next({ data: current.data, refs: current.refs });
+        await requireOwnRefs(target.refs);
+        writeMeta({ data: current.data, refs: current.refs, intent: target });
         await hooks.afterIntent?.();
         // From where the metadata says each ref stands: one moved meanwhile fails the move.
         await moveRefs(current.refs, target.refs);
-      } catch (error) {
-        // Nothing moved: whatever failed before the refs moved, the operation is rolled back
-        // (its intent removed), so recovery never finishes a write that was refused. Only a
-        // process that stops here, answering nothing, leaves the intent for recovery.
-        try {
-          await hooks.beforeRollback?.();
-          writeMeta({ data: current.data, refs: current.refs });
-        } catch (rollbackFailure) {
-          // The intent stands, and recovery will finish it: the operation is reported
-          // committed, resting on that roll-forward as a failure after the refs moved does.
-          throw new LocalStateCommittedError(error, rollbackFailure);
-        }
-        // Refused only once the intent is known to be gone.
-        throw error;
-      }
-      // The refs moved: the operation is committed, and recovery finishes it from here.
-      try {
+        moved = true;
         await hooks.afterRefs?.();
         const done = { data: target.data, refs: target.refs };
         writeMeta(done);
         return done;
       } catch (error) {
-        throw new LocalStateCommittedError(error);
+        return resolve(error, current, target, moved);
       }
     },
     recover: async () => {

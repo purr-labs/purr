@@ -457,7 +457,7 @@ import {
   type LocalProviders,
 } from "./providers/dispatch.ts";
 import { createLocalSessions, LocalSessionStaleError } from "./providers/localSessions.ts";
-import { committedInLocalState } from "./providers/local/state.ts";
+import { committedInLocalState, unresolvedInLocalState } from "./providers/local/state.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import {
   NO_CAPABILITIES,
@@ -3987,7 +3987,9 @@ const runWithOp = async <T extends { committed: number }>(
   } catch (error) {
     if (error instanceof CommittedError) {
       op.ops.commit(op.id, error.committed);
-    } else {
+    } else if (!unresolvedInLocalState(error)) {
+      // A local change's write that is on disk neither committed nor refused stays pending: a
+      // retry under its id is not run again, and is never answered as a success.
       op.ops.refuse(op.id);
     }
     throw error;
@@ -12859,6 +12861,11 @@ export const startServer = async ({
       }
       if (error instanceof CommittedError) {
         return sendJson(res, 500, { error: message, committed: error.committed });
+      }
+      // A local change's write that is on disk neither committed nor refused: its operation id
+      // stays pending, and the change is recovered when it is next owned.
+      if (unresolvedInLocalState(error)) {
+        return sendJson(res, 503, { error: message, code: "change_needs_recovery" });
       }
       if (error instanceof git.RepoMissingError) {
         if (!res.headersSent) {

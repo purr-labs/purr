@@ -16,7 +16,9 @@ import { localChangeFiles, localOriginDir } from "../src/providers/local/namespa
 import {
   committedInLocalState,
   LocalStateCommittedError,
+  LocalStateUnresolvedError,
   openLocalChangeState,
+  unresolvedInLocalState,
 } from "../src/providers/local/state.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { recordGitLaunches } from "./helpers/gitSpawnLog.ts";
@@ -78,15 +80,21 @@ void test("an operation moves its refs and data together, through the local git 
 void test("an operation stopped after its refs moved is finished by recovery", async (t) => {
   const { first, second } = origin(t);
   const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
-  const stopped = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
-    afterRefs: () => Promise.reject(new Error("stopped")),
+  // The process stops once the refs moved: the operation never answers.
+  let stopped!: () => void;
+  const reached = new Promise<void>((done) => {
+    stopped = done;
   });
-  await assert.rejects(
-    stopped.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })),
-    /stopped/,
-  );
+  const stopping = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    afterRefs: () => {
+      stopped();
+      return new Promise<void>(() => {});
+    },
+  });
+  void stopping.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } }));
+  await reached;
   // The metadata still says the old state, with the intent recorded beside it.
-  assert.deepEqual(stopped.read(), { data: { n: 0 }, refs: { [HEAD]: second } });
+  assert.deepEqual(stopping.read(), { data: { n: 0 }, refs: { [HEAD]: second } });
   assert.ok("intent" in JSON.parse(readFileSync(metaFile(), "utf8")));
 
   const next = openLocalChangeState(PROVIDER, "sandbox", 1, initial);
@@ -208,6 +216,35 @@ void test("a ref something else moved fails the operation instead of being overw
   // Rolled back: the state as it was, and no intent left for recovery to finish.
   assert.deepEqual(state.read(), { data: { n: 0 }, refs: { [HEAD]: second } });
   assert.equal("intent" in JSON.parse(readFileSync(metaFile(), "utf8")), false);
+});
+
+void test("a ref something else moved, and a rollback that cannot be written, leave the operation unresolved", async (t) => {
+  const { first, second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  await openLocalChangeState(PROVIDER, "sandbox", 1, initial).transact((current) => current);
+  const dir = localOriginDir(PROVIDER, "sandbox");
+  writeFileSync(join(dir, "a.ts"), "3\n");
+  builderGit("-C", dir, "commit", "-q", "-am", "three");
+  const third = builderGit("-C", dir, "rev-parse", "HEAD");
+  builderGit("-C", dir, "update-ref", HEAD, third);
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    beforeRollback: () => Promise.reject(new Error("the rollback write failed")),
+  });
+  const failure = await state
+    .transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } }))
+    .then(
+      () => null,
+      (error: unknown) => error,
+    );
+  // Neither rolled back nor finished: never reported committed, nor refused.
+  assert.ok(failure instanceof LocalStateUnresolvedError, String(failure));
+  assert.equal(committedInLocalState(failure), false);
+  assert.equal(unresolvedInLocalState(new Error("wrapped", { cause: failure })), true);
+  assert.equal(tip(), third);
+  assert.deepEqual(JSON.parse(readFileSync(metaFile(), "utf8")).intent, {
+    data: { n: 1 },
+    refs: { [HEAD]: first },
+  });
 });
 
 void test("an intent whose ref something else moved is not recovered over it", async (t) => {

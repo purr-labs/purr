@@ -1039,6 +1039,41 @@ void test("a reset refused by a ref conflict keeps the review, and a later write
   assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 0 } });
 });
 
+void test("a reset refused by a ref conflict whose rollback cannot be written stays pending, never saved", async (t) => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const { base } = await serve(
+    t,
+    durableRegistration({
+      beforeRollback: () =>
+        failing ? Promise.reject(new Error("the rollback write failed")) : Promise.resolve(),
+    }),
+  );
+  const epoch = await epochOf(base);
+  await answer(
+    await send(base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
+  );
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  // Something else moves the change's head ref, and the reset's rollback cannot be written:
+  // its intent stands, its ref is where neither it nor the metadata says.
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  builderGit("-C", dir, "update-ref", HEAD_REF, builderGit("-C", dir, "rev-parse", "main"));
+  failing = true;
+  const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
+  const failed = await answer(await send(base, reset, "POST", {}), 503);
+  assert.equal(failed.code, "change_needs_recovery");
+  assert.equal(failed.committed, undefined);
+  const ops = await answer(await fetch(`${base}${PATH}/review/ops/op-reset?epoch=${epoch}`));
+  assert.equal(ops.status, "pending");
+  // A retry under its id is neither run again nor answered as saved.
+  const retried = await send(base, reset, "POST", {});
+  assert.notEqual(retried.status, 200);
+  assert.equal((await answer(retried, 409)).code, "pending");
+  assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 0 } });
+  assert.equal((await review(base)).threads?.length, 1);
+});
+
 void test("a comment whose rollback cannot be written is committed, and recovered exactly once", async (t) => {
   ownStorage(t);
   origin();
