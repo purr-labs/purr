@@ -229,6 +229,21 @@ void test("a launch whose environment points GIT_DIR into the namespace is refus
   assert.equal((await gitRaw(["-C", elsewhere, "status"], { env: undefined })).status, 0);
 });
 
+void test("a repository variable is resolved on every launch, so a link made since is seen", async (t) => {
+  const { dir } = localRepo(t);
+  const outside = realpathSync(tmpDir(t, "purr-policy-later-"));
+  repoAt(outside);
+  const link = join(outside, "later");
+  withEnv(t, { GIT_DIR: link });
+  // Nothing there yet: not the policy's business, git itself fails.
+  await gitRaw(["-C", outside, "status"], { env: undefined });
+  symlinkSync(dir, link);
+  await assert.rejects(
+    () => gitRaw(["-C", outside, "status"], { env: undefined }),
+    GitLaunchRefusedError,
+  );
+});
+
 void test("a local launch handed gitAuth's token variables is refused, not stripped", async (t) => {
   const { dir } = localRepo(t);
   const launches = recordGitLaunches(t);

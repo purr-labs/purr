@@ -162,23 +162,11 @@ export const effectiveGitDir = (args: readonly string[], cwd: SpawnOptions["cwd"
 };
 
 /**
- * Each repository-selection value seen, by the directory it was read from:
- * whether it points into a namespace. A set override (a git hook's
- * `GIT_DIR`, say) is the same on every launch, so it is resolved through the
- * filesystem once, not per launch.
+ * Whether a repository-selection value read at `dir` points into a namespace: resolved
+ * through the filesystem on every launch that carries one, so a target created since is seen.
  */
-// oxlint-disable-next-line purr/no-adhoc-state -- memo: whether each repository-variable value seen points into a local namespace, so a stable override costs the launcher no filesystem lookup
-const overrideInside = new Map<string, boolean>();
-
-const pointsIntoNamespace = (dir: string, value: string): boolean => {
-  const key = `${dir}\0${value}`;
-  let inside = overrideInside.get(key);
-  if (inside === undefined) {
-    inside = isInsideLocalNamespace(canonicalPath(value, dir));
-    overrideInside.set(key, inside);
-  }
-  return inside;
-};
+const pointsIntoNamespace = (dir: string, value: string): boolean =>
+  isInsideLocalNamespace(canonicalPath(value, dir));
 
 /**
  * The git policy, decided by the launch's directory alone: inside a local
