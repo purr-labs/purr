@@ -15,8 +15,8 @@ import {
 } from "./account/account.ts";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { DisposedError } from "./cache.ts";
+import { BindingGoneError } from "./scopedReadGuard.ts";
 import {
-  BindingGoneError,
   IdentityChangedError,
   IdentityNotSignedInError,
   IdentitySignedOutError,

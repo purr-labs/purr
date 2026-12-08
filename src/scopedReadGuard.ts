@@ -1,9 +1,62 @@
-// A scoped read's answer, held to the binding incarnation the read was admitted under: checked as
-// its headers go out (its bytes, a `304`, a stream's start), and again before every later write,
-// so no answer, nor any part of a stream, outlives the binding it was read under.
+// A scoped read is held to the binding incarnation it was admitted under, twice over:
+// - every lease taken while it is served is pinned to that admission (`pinLeases`), so no
+//   request goes out as an identity the binding no longer serves;
+// - its answer is checked as its headers go out and before every later write
+//   (`guardScopedRead`), so no answer, nor any part of a stream, outlives that binding.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
-import { BindingGoneError } from "./identityContexts.ts";
+import type { Lease } from "./account/account.ts";
+
+/**
+ * A scoped read found no live binding of its PR, or the binding it started under ended before it
+ * answered: refused, and no binding is created for it. The tab reads its binding again.
+ */
+export class BindingGoneError extends Error {
+  constructor(message = "This tab's identity is no longer bound to the PR") {
+    super(message);
+    this.name = "BindingGoneError";
+  }
+}
+
+/** What a scoped read's leases are held to, from its admission until it has answered. */
+export interface LeasePin {
+  /** Whether `lease` serves the admitted binding: its account, generation and user. */
+  admits(lease: Lease): boolean;
+  /** Whether the pin still applies: until the read it was taken for has answered. */
+  active(): boolean;
+}
+
+/**
+ * The pin of the scoped read being served, if any. Carried by the request's own async context
+ * (Node's `AsyncLocalStorage`) rather than passed down: a scoped read reaches GitHub through
+ * shared machinery (opening its session, its scopes, profile and asset reads, a history
+ * download), and the pin must hold for every lease any of it takes, with no path left that
+ * reaches an unpinned lease. The account checks it where a lease is issued and where its token
+ * is used (`requirePinnedLease`).
+ */
+const leasePins = new AsyncLocalStorage<LeasePin | null>();
+
+/** Runs `serve` (one request) in its own async context, pinned to nothing until it pins. */
+export const servePinnable = <T>(serve: () => T): T => leasePins.run(null, serve);
+
+/**
+ * Pins every lease taken from here on, in the calling request's async context (opened by
+ * `servePinnable`, so the pin never reaches another request), to `pin`.
+ */
+export const pinLeases = (pin: LeasePin): void => {
+  leasePins.enterWith(pin);
+};
+
+/**
+ * `lease`, unless a scoped read being served is pinned to another account, generation or user:
+ * then `BindingGoneError`, before any request is sent with it.
+ */
+export const requirePinnedLease = (lease: Lease): Lease => {
+  const pin = leasePins.getStore();
+  if (pin && pin.active() && !pin.admits(lease)) throw new BindingGoneError();
+  return lease;
+};
 
 export interface ScopedReadGuard {
   /**

@@ -119,17 +119,6 @@ export class IdentityChangedError extends Error {
   }
 }
 
-/**
- * A scoped read found no live binding of its PR, or the binding it started under ended before it
- * answered: refused, and no binding is created for it. The tab reads its binding again.
- */
-export class BindingGoneError extends Error {
-  constructor(message = "This tab's identity is no longer bound to the PR") {
-    super(message);
-    this.name = "BindingGoneError";
-  }
-}
-
 /** A switch to an identity that cannot serve now (not stored, or signed out). */
 export class IdentityNotSignedInError extends Error {
   constructor(message = "That identity is not signed in to purr") {
@@ -528,12 +517,17 @@ export interface RebindAnswer {
   remember: RememberOutcome;
 }
 
-/** One incarnation of a PR's binding: a user served by one context, from bind to end. */
+/**
+ * One incarnation of a PR's binding: a user served by one context in one principal epoch (its
+ * account's generation), from bind to end.
+ */
 export interface BindingIncarnation {
-  /** Opaque: this process's own nonce and a number it never gives again. */
+  /** Opaque: this process's nonce, a number it never gives again, and the principal epoch. */
   readonly incarnation: string;
   readonly identity: SessionIdentity;
   readonly ctx: IdentityContext;
+  /** The context's account generation it started in: any principal transition moves it. */
+  readonly generation: number;
 }
 
 /** Which identity serves each PR, and which context served it last. In memory per process; spec §5. */
@@ -573,11 +567,11 @@ export interface SessionBindings {
   /**
    * The PR's live binding as a scoped read uses it: its incarnation, its user and the context
    * its last resolution recorded; null when it has no binding or no record. A new user or
-   * serving context, an eviction or a drop ends an incarnation, and so does its context no
-   * longer serving its user (a retired pinned context; the default moved to another stored
-   * user); none is ever given again, in this process or another. A read that checks its
-   * incarnation again knows the binding it started under still stands. Never resolves, routes,
-   * binds or builds anything.
+   * serving context, an eviction or a drop ends an incarnation, and so does any principal
+   * transition of its context (a sign-out, a sign-in, a re-authentication, the default moving
+   * to another user, a retirement), at that transition; none is ever given again, in this
+   * process or another. A read that checks its incarnation again knows the binding it started
+   * under still stands. A plain read: never resolves, routes, binds or builds anything.
    */
   incarnationOf(ref: PrRef): BindingIncarnation | null;
   /** The PRs whose recorded context is `ctx`. */
@@ -729,13 +723,15 @@ interface Binding {
 }
 
 /**
- * The next binding incarnation: one counter for the whole process that only goes up, so no
- * incarnation is ever given again, whichever bindings, eviction or rebind came between; behind
- * this process's own nonce, so none from an earlier process (the counter restarts) matches.
+ * The next binding incarnation, in principal epoch `generation`: one counter for the whole
+ * process that only goes up, so no incarnation is ever given again, whichever bindings,
+ * eviction or rebind came between; behind this process's own nonce, so none from an earlier
+ * process (the counter restarts) matches.
  */
 const incarnationNonce = randomUUID();
 let lastIncarnation = 0;
-const nextIncarnation = (): string => `${incarnationNonce}.${++lastIncarnation}`;
+const nextIncarnation = (generation: number): string =>
+  `${incarnationNonce}.${++lastIncarnation}.${generation}`;
 
 /** The stored user `ctx` serves now: a pinned context's own; the default's stored active one. */
 export const servedUserOf = (ctx: IdentityContext): string | null =>
@@ -787,20 +783,58 @@ export const createSessionBindings = (
   const comparing = new Set<string>();
 
   /**
-   * After the PR's binding or record changed: a binding whose user or serving context is new
-   * starts a new incarnation; one with either gone has none.
+   * After the PR's binding or record changed: a binding whose user, serving context or
+   * principal epoch is new starts a new incarnation; one with either gone, or recorded on a
+   * context that does not serve its user now (retired, or the default serving another), has
+   * none.
    */
   const renew = (key: string): void => {
     const userId = bound.get(key)?.userId;
     const ctx = records.get(key)?.ctx;
-    if (userId === undefined || ctx === undefined) {
+    if (
+      userId === undefined ||
+      ctx === undefined ||
+      !contexts.isLive(ctx) ||
+      servedUserOf(ctx) !== userId
+    ) {
       incarnations.delete(key);
       return;
     }
+    const generation = ctx.account.generation();
     const was = incarnations.get(key);
-    if (was?.identity.userId === userId && was.ctx === ctx) return;
-    incarnations.set(key, { incarnation: nextIncarnation(), identity: { userId }, ctx });
+    if (was?.identity.userId === userId && was.ctx === ctx && was.generation === generation) {
+      return;
+    }
+    incarnations.set(key, {
+      incarnation: nextIncarnation(generation),
+      identity: { userId },
+      ctx,
+      generation,
+    });
   };
+
+  /**
+   * Ends every incarnation on `ctx`, at its principal transition or retirement: whatever was
+   * read under them was read as a principal that no longer stands. Their bindings' next
+   * resolution starts new ones.
+   */
+  const endIncarnationsOn = (ctx: IdentityContext): void => {
+    for (const [key, live] of incarnations) {
+      if (live.ctx === ctx) incarnations.delete(key);
+    }
+  };
+  /** Ends `ctx`'s incarnations at each of its account's transitions, from now on. */
+  const followTransitions = (ctx: IdentityContext): void => {
+    ctx.scope.add(
+      ctx.account.registerScoped({
+        name: "binding incarnations",
+        reset: () => endIncarnationsOn(ctx),
+      }),
+    );
+  };
+  for (const ctx of contexts.live()) followTransitions(ctx);
+  contexts.onCreated(followTransitions);
+  contexts.onRetired(endIncarnationsOn);
 
   const storedIdentities = () => contexts.default.account.identities();
   const loginOf = (userId: string): string | null =>
@@ -1473,16 +1507,7 @@ export const createSessionBindings = (
       return [...records.values()].filter((r) => r.ctx === ctx).map((r) => r.ref);
     },
     contextOf,
-    incarnationOf(ref) {
-      const key = refKey(ref);
-      const live = incarnations.get(key);
-      if (live === undefined) return null;
-      if (contexts.isLive(live.ctx) && servedUserOf(live.ctx) === live.identity.userId) return live;
-      // Its context retired, or serves another user now: this incarnation has ended, and the
-      // binding's next resolution starts a new one.
-      incarnations.delete(key);
-      return null;
-    },
+    incarnationOf: (ref) => incarnations.get(refKey(ref)) ?? null,
     heldBy(ref) {
       const recorded = records.get(refKey(ref))?.ctx;
       if (recorded !== undefined) return recorded;

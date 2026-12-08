@@ -106,7 +106,6 @@ import {
   createSessionBindings,
   type IdentityContext,
   type IdentityContexts,
-  BindingGoneError,
   type BindingIncarnation,
   IdentityChangedError,
   servedUserOf,
@@ -183,7 +182,13 @@ import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider } from "./userProfile.ts";
 import { createAssetTokens } from "./assetTokens.ts";
-import { guardScopedRead, type ScopedReadGuard } from "./scopedReadGuard.ts";
+import {
+  BindingGoneError,
+  guardScopedRead,
+  pinLeases,
+  servePinnable,
+  type ScopedReadGuard,
+} from "./scopedReadGuard.ts";
 import {
   asEnableAutoMergeBody,
   asMergeBody,
@@ -12239,13 +12244,23 @@ export const startServer = async ({
           scopedRead = live;
           servedCtx = live.ctx;
           stampBinding(res, account.host().host, live);
+          const ref = scoped.ref;
+          const stands = (): boolean =>
+            bindings.incarnationOf(ref)?.incarnation === live.incarnation;
+          // Every lease taken to serve it, by whatever it reaches (its session, its scopes, a
+          // profile, an asset, a history download), is held to this admission: none issued in
+          // another principal epoch or to another user, and none once the binding has ended.
+          pinLeases({
+            admits: (lease) =>
+              stands() &&
+              lease.accountKey === live.ctx.account.key() &&
+              lease.generation === live.generation &&
+              (lease.principal === null || lease.principal.userId === live.identity.userId),
+            active: () => !res.writableEnded && !res.destroyed,
+          });
           // Checked again as its answer goes out, whichever route answers it: no answer, nor
           // any part of a stream, outlives the binding it was read under.
-          const ref = scoped.ref;
-          scopedGuard = guardScopedRead(
-            res,
-            () => bindings.incarnationOf(ref)?.incarnation === live.incarnation,
-          );
+          scopedGuard = guardScopedRead(res, stands);
         } else {
           const isGetActing = req.method === "GET" && scoped.tail === "acting";
           const isWrite = req.method !== "GET" && req.method !== "HEAD";
@@ -13327,7 +13342,7 @@ export const startServer = async ({
     }
   };
   const server = createServer((req, res) => {
-    void handleRequest(req, res);
+    void servePinnable(() => handleRequest(req, res));
   });
 
   // The reconnect replay: the moment any gh call flips the tracker back

@@ -105,3 +105,16 @@ void test("an incarnation from an earlier process never matches one this process
   assert.ok(before !== undefined && after !== undefined);
   assert.notEqual(after, before, "a restarted counter gave an earlier process's incarnation");
 });
+
+void test("a binding recorded on a context that does not serve its user has no incarnation", async (t) => {
+  const gh = fakeGitHub(t, { others: [hubot] });
+  await gh.account.ready;
+  // Hubot's PR lands on the default, which serves octocat: as in the turn between a principal
+  // transition and the bindings moving off it.
+  const contexts = { ...gh.identities, contextFor: () => gh.identities.default };
+  const bindings = createSessionBindings(contexts, { leave: () => {} });
+  bindings.bind(ref, asHubot);
+  assert.equal(bindings.servedBy(ref), gh.identities.default);
+  assert.deepEqual(bindings.identityOf(ref), asHubot);
+  assert.equal(bindings.incarnationOf(ref), null);
+});

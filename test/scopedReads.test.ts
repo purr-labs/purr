@@ -461,3 +461,88 @@ void test("a scoped repo read names the repository the PR's session opened at", 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
   assert.equal(((await stale.json()) as { code?: string }).code, "repo-mismatch");
 });
+
+void test("signing out and in again as the same user ends the incarnation, and its minted URLs", async (t) => {
+  const s = await startWith(t, "purr-scoped-sign-in-again-", {});
+  const asked = fakeAttachmentHost(t);
+  const before = incarnationOf(await fetch(`${s.pr}/session`));
+  const url = await minted(s, before);
+  // No read in between: the incarnation ends at the sign-out, not when a read notices.
+  await s.gh.account.signOut();
+  assert.equal(s.hook.incarnationOf(s.ref), null, "the sign-out ended the incarnation");
+  await s.gh.account.switchUser("token_octocat", { id: "U_octocat", login: "octocat" });
+  assert.equal(s.gh.account.storedUserId(), "U_octocat");
+  assert.equal(s.hook.incarnationOf(s.ref), null, "the sign-in revived no incarnation");
+  const refused = await fetch(url);
+  assert.equal(refused.status, 409, await refused.clone().text());
+  assert.equal(await codeOf(refused), "binding-gone");
+  // Read again, the PR has a new incarnation, and the URL minted before still names nothing.
+  const after = incarnationOf(await fetch(`${s.pr}/session`));
+  assert.notEqual(after, before);
+  const stale = await fetch(url);
+  assert.equal(stale.status, 409, await stale.clone().text());
+  assert.equal(await codeOf(stale), "binding-gone");
+  assert.equal(asked.length, 0, "the attachment host is never asked");
+});
+
+/**
+ * The default's next lease is taken across an account switch: by the time it is issued, the
+ * default serves hubot. What a scoped read was admitted as must never be asked as hubot.
+ */
+const switchDuringNextLease = (t: TestContext, s: Started): void => {
+  const account = s.identities.default.account;
+  const lease = account.lease.bind(account);
+  let switched = false;
+  t.mock.method(account, "lease", async () => {
+    if (!switched) {
+      switched = true;
+      await account.activateIdentity(hubot.userId);
+    }
+    return lease();
+  });
+};
+
+void test("an account switch while an asset read takes its lease sends nothing upstream", async (t) => {
+  const s = await startWith(t, "purr-scoped-asset-lease-switch-", { others: [hubot] });
+  const asked = fakeAttachmentHost(t);
+  const url = await minted(s, incarnationOf(await fetch(`${s.pr}/session`)));
+  switchDuringNextLease(t, s);
+  const res = await fetch(url);
+  assert.equal(res.status, 409, await res.clone().text());
+  assert.equal(await codeOf(res), "binding-gone");
+  assert.equal(asked.length, 0, "the attachment host was asked");
+});
+
+void test("an account switch after an asset read's lease was issued sends nothing upstream", async (t) => {
+  const s = await startWith(t, "purr-scoped-asset-issued-switch-", { others: [hubot] });
+  const asked = fakeAttachmentHost(t);
+  const url = await minted(s, incarnationOf(await fetch(`${s.pr}/session`)));
+  const account = s.identities.default.account;
+  const lease = account.lease.bind(account);
+  t.mock.method(account, "lease", async () => {
+    const issued = await lease();
+    // The switch lands after the lease was issued, before its token is used.
+    if (asked.length === 0) await account.activateIdentity(hubot.userId);
+    return issued;
+  });
+  const res = await fetch(url);
+  assert.equal(res.status, 409, await res.clone().text());
+  assert.equal(await codeOf(res), "binding-gone");
+  assert.equal(asked.length, 0, "the attachment host was asked, with a token or without");
+});
+
+void test("an account switch while a hovercard read takes its lease sends nothing upstream", async (t) => {
+  const s = await startWith(t, "purr-scoped-user-lease-switch-", { others: [hubot] });
+  s.gh.respondAlways("user(login:$login)", (request) =>
+    profileAnswer("monalisa", request.login ?? "nobody"),
+  );
+  assert.equal((await fetch(`${s.pr}/session`)).status, 200);
+  const profileReads = () =>
+    s.gh.requests().filter((request) => JSON.stringify(request.body ?? "").includes("user(login:"))
+      .length;
+  switchDuringNextLease(t, s);
+  const res = await fetch(`${s.pr}/user/monalisa`);
+  assert.equal(res.status, 409, await res.clone().text());
+  assert.equal(await codeOf(res), "binding-gone");
+  assert.equal(profileReads(), 0, "GitHub was asked for the profile");
+});

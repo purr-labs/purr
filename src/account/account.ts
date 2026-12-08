@@ -19,6 +19,7 @@ import {
 } from "./settings.ts";
 import type { GhAccountList } from "./ghSource.ts";
 import { isUnauthorized } from "../githubErrors.ts";
+import { requirePinnedLease } from "../scopedReadGuard.ts";
 import {
   createAppCredential,
   CredentialNeedsSignIn,
@@ -741,6 +742,9 @@ export const createAccount = (deps: {
       writable: kind === "current" && principal !== null && confirmedIn(saved),
       accountKey,
       authorize(url: string) {
+        // A scoped read's lease authorizes nothing once its admission no longer stands: no
+        // request goes out for it, with a token or without.
+        requirePinnedLease(lease);
         const activeToken = kind === "current" ? (isCurrent(lease) ? currentToken : null) : token;
         if (!activeToken) return null;
         return authorizeUrl(activeToken, profile, url);
@@ -2870,10 +2874,10 @@ export const createAccount = (deps: {
       }
 
       if (current.kind === "unverified") {
-        return makeLease("current", currentToken!, null);
+        return requirePinnedLease(makeLease("current", currentToken!, null));
       }
 
-      return makeLease("current", currentToken!, current.principal);
+      return requirePinnedLease(makeLease("current", currentToken!, current.principal));
     },
     isCurrent,
     canWrite(): boolean {

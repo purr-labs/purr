@@ -2,13 +2,16 @@
 // files, an image in its text, its detached clone reads) has a route under the PR's path, served
 // by the PR's existing binding. Every global route the server declares is classified here, so a
 // new one cannot land without saying whether it reads for a PR; and each PR-derived read's
-// scoped route, asked for a PR with no binding, is refused and binds nothing.
+// scoped route, asked for a PR with no binding, is refused and binds nothing. Whatever a scoped
+// route reaches GitHub through, every lease it takes is held to the binding it was admitted
+// under: an account switch while it takes one sends nothing.
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { startWith } from "./helpers/multiAccountServer.ts";
+import { BINDING_INCARNATION_HEADER, type AssetUrlsPayload } from "@purr/api-types";
+import { hubot, startWith } from "./helpers/multiAccountServer.ts";
 
 /**
  * Every global route, as the server declares it: a `"<METHOD> /api/…"` route key, or a
@@ -122,4 +125,95 @@ void test("each PR-derived read's scoped route refuses a PR with no binding, and
   assert.equal(s.hook.identityOf(s.ref), undefined);
   assert.deepEqual(s.hook.retained(), { bound: [], served: [] });
   assert.equal(s.gh.requests().length, before, "GitHub is asked nothing");
+});
+
+const ATTACHMENT = "https://github.com/user-attachments/assets/0d1f3c2a-image";
+
+/** GitHub's attachment host, faked: counts every request for `ATTACHMENT`, answering a PNG. */
+const countAttachmentReads = (t: TestContext): { count: number } => {
+  const reads = { count: 0 };
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url !== ATTACHMENT) return original(input, init);
+    reads.count += 1;
+    return new Response(Buffer.from("89504e47", "hex"), {
+      status: 200,
+      headers: { "content-type": "image/png" },
+    });
+  });
+  return reads;
+};
+
+void test("an account switch while any scoped route takes a lease sends nothing to GitHub", async (t) => {
+  /** Each scoped route, asked for the PR at `pr` at `rev`; `asset` is a URL minted for it. */
+  const routes: Record<string, (pr: string, rev: string, asset: string) => [string, RequestInit?]> =
+    {
+      "GET asset/<token>": (_pr, _rev, asset) => [asset],
+      "POST asset-urls": (pr) => [`${pr}/asset-urls`, { method: "POST" }],
+      "GET user/<login>": (pr) => [`${pr}/user/monalisa`],
+      "GET repo/<owner>/<repo>/<tail>": (pr, rev) => [
+        `${pr}/repo/octo/smoke/blob?path=file.txt&rev=${rev}`,
+      ],
+      "POST repo/<owner>/<repo>/<tail>": (pr) => [
+        `${pr}/repo/octo/smoke/highlight/bulk`,
+        { method: "POST", body: JSON.stringify({ files: [] }) },
+      ],
+      "GET raw": (pr, rev) => [`${pr}/raw?path=file.txt&rev=${rev}`],
+      "GET line-history": (pr, rev) => [
+        `${pr}/line-history?path=file.txt&rev=${rev}&line=2&side=RIGHT`,
+      ],
+    };
+  assert.deepEqual(
+    Object.keys(routes).toSorted(),
+    [...Object.values(PR_DERIVED).flat(), "GET raw", "GET line-history"].toSorted(),
+  );
+  const attachments = countAttachmentReads(t);
+  for (const [route, request] of Object.entries(routes)) {
+    const s = await startWith(t, "purr-scope-census-lease-", { others: [hubot] });
+    s.gh.respondAlways("user(login:$login)", JSON.stringify({ data: { user: null } }));
+    // Bound by its tab's acting read, with no session open: a read opens it.
+    const acting = await fetch(`${s.pr}/acting`);
+    assert.equal(acting.status, 200);
+    const incarnation = acting.headers.get(BINDING_INCARNATION_HEADER) ?? "";
+    const minting = await fetch(`${s.pr}/asset-urls`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ incarnation, urls: [ATTACHMENT] }),
+    });
+    assert.equal(minting.status, 200, await minting.clone().text());
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+    const [minted] = ((await minting.json()) as AssetUrlsPayload).urls;
+    const asset = `${new URL(s.pr).origin}${minted}`;
+    // The default's next lease is issued after it switched to hubot.
+    const account = s.identities.default.account;
+    const lease = account.lease.bind(account);
+    let sentBefore: number | null = null;
+    t.mock.method(account, "lease", async () => {
+      if (sentBefore === null) {
+        await account.activateIdentity(hubot.userId);
+        sentBefore = s.gh.requests().length;
+      }
+      return lease();
+    });
+    const [url, init] = request(s.pr, s.head.oid, asset);
+    const body = init?.body ?? JSON.stringify({ incarnation, urls: [] });
+    const res = await fetch(url, {
+      ...init,
+      ...(init?.method === "POST" ? { body } : {}),
+      headers: { "content-type": "application/json" },
+    });
+    const text = await res.text();
+    if (sentBefore === null) {
+      // It took no lease: it reached nothing.
+      assert.equal(res.status, 200, `${route}: ${text}`);
+      assert.equal(route, "POST asset-urls", `${route} took no lease`);
+    } else {
+      assert.equal(res.status, 409, `${route}: ${text}`);
+      assert.match(text, /binding-gone/, route);
+      assert.equal(s.gh.requests().length, sentBefore, `${route} asked GitHub after the switch`);
+    }
+    assert.equal(attachments.count, 0, `${route} asked the attachment host`);
+  }
 });

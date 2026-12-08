@@ -5,8 +5,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
-import { BindingGoneError } from "../src/identityContexts.ts";
-import { guardScopedRead } from "../src/scopedReadGuard.ts";
+import { BindingGoneError, guardScopedRead } from "../src/scopedReadGuard.ts";
 
 /** A server answering every request with `answer`; its URL. */
 const serve = async (
