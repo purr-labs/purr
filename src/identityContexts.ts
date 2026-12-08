@@ -516,6 +516,13 @@ export interface RebindAnswer {
   remember: RememberOutcome;
 }
 
+/** One incarnation of a PR's binding: a user served by one context, from bind to end. */
+export interface BindingIncarnation {
+  readonly incarnation: number;
+  readonly identity: SessionIdentity;
+  readonly ctx: IdentityContext;
+}
+
 /** Which identity serves each PR, and which context served it last. In memory per process; spec §5. */
 export interface SessionBindings {
   identityOf(ref: PrRef): SessionIdentity | undefined;
@@ -550,6 +557,14 @@ export interface SessionBindings {
   ): Promise<IdentityContext>;
   /** The context recorded at the PR's last resolution; null when none. Builds nothing. */
   servedBy(ref: PrRef): IdentityContext | null;
+  /**
+   * The PR's live binding as a scoped read uses it: its incarnation, its user and the context
+   * its last resolution recorded; null when it has no binding or no record. A new user or
+   * serving context, an eviction or a drop ends an incarnation, and numbers are never reused,
+   * so a read that checks its incarnation again knows the binding it started under still
+   * stands. Reads only: never resolves, routes, binds or builds anything.
+   */
+  incarnationOf(ref: PrRef): BindingIncarnation | null;
   /** The PRs whose recorded context is `ctx`. */
   servedRefs(ctx: IdentityContext): PrRef[];
   /**
@@ -698,6 +713,13 @@ interface Binding {
   routedReason?: TabNoticeReason;
 }
 
+/**
+ * The next binding incarnation number: one counter for the whole process that only goes up, so
+ * no incarnation is ever given again, whichever bindings, eviction or rebind came between.
+ */
+let lastIncarnation = 0;
+const nextIncarnation = (): number => ++lastIncarnation;
+
 /** Whether `ctx` can serve a hinted PR: its account is not signed out (nor still loading). */
 const serves = (ctx: IdentityContext): boolean => ctx.account.state().kind !== "signed-out";
 
@@ -719,6 +741,8 @@ export const createSessionBindings = (
   const records = new Map<string, { ref: PrRef; ctx: IdentityContext }>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: unanswered tab identity notices, by ref key
   const notices = new Map<string, TabNotice>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each bound and recorded PR's binding incarnation, by ref key
+  const incarnations = new Map<string, BindingIncarnation>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's resolution chain (single-flight)
   const flights = new Map<string, Promise<unknown>>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's uses held outside its flights (`hold`), counted
@@ -741,6 +765,22 @@ export const createSessionBindings = (
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: PRs whose resolution compares their context at its end
   const comparing = new Set<string>();
 
+  /**
+   * After the PR's binding or record changed: a binding whose user or serving context is new
+   * starts a new incarnation; one with either gone has none.
+   */
+  const renew = (key: string): void => {
+    const userId = bound.get(key)?.userId;
+    const ctx = records.get(key)?.ctx;
+    if (userId === undefined || ctx === undefined) {
+      incarnations.delete(key);
+      return;
+    }
+    const was = incarnations.get(key);
+    if (was?.identity.userId === userId && was.ctx === ctx) return;
+    incarnations.set(key, { incarnation: nextIncarnation(), identity: { userId }, ctx });
+  };
+
   const storedIdentities = () => contexts.default.account.identities();
   const loginOf = (userId: string): string | null =>
     storedIdentities().find((i) => i.userId === userId)?.login ?? null;
@@ -761,6 +801,7 @@ export const createSessionBindings = (
       login,
       ...(reason ? { routedReason: reason } : {}),
     });
+    renew(key);
     if (previous !== undefined && previous.userId !== userId) hooks.changed?.(ref);
   };
 
@@ -885,6 +926,7 @@ export const createSessionBindings = (
     const key = refKey(ref);
     hooks.leave(ref, records.get(key)?.ctx ?? null);
     records.delete(key);
+    renew(key);
     hooks.changed?.(ref);
   };
 
@@ -894,6 +936,7 @@ export const createSessionBindings = (
 
   const record = (ref: PrRef, ctx: IdentityContext): IdentityContext => {
     records.set(refKey(ref), { ref, ctx });
+    renew(refKey(ref));
     return ctx;
   };
 
@@ -1120,6 +1163,7 @@ export const createSessionBindings = (
       const fallback = contexts.defaultIdentity();
       if (fallback === null) {
         bound.delete(key);
+        renew(key);
         clearNotice(ref);
         const recorded = records.get(key)?.ctx;
         if (recorded !== undefined && recorded !== contexts.default) leaveRecord(ref);
@@ -1227,6 +1271,7 @@ export const createSessionBindings = (
       hooks.leave(ref, recorded.ctx);
       records.delete(key);
     }
+    renew(key);
     hooks.changed?.(ref);
   };
 
@@ -1321,6 +1366,7 @@ export const createSessionBindings = (
     bound.delete(key);
     records.delete(key);
     notices.delete(key);
+    renew(key);
     if (tracking) reportMoves([ref], [before]);
     // As after a drop: a client still holding its answer re-reads it.
     hooks.changed?.(ref);
@@ -1406,6 +1452,7 @@ export const createSessionBindings = (
       return [...records.values()].filter((r) => r.ctx === ctx).map((r) => r.ref);
     },
     contextOf,
+    incarnationOf: (ref) => incarnations.get(refKey(ref)) ?? null,
     heldBy(ref) {
       const recorded = records.get(refKey(ref))?.ctx;
       if (recorded !== undefined) return recorded;
