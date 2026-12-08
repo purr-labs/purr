@@ -940,3 +940,30 @@ void test("a comment queued behind a push while the change is released is refuse
   // Nothing landed: the change, read again, has no thread on any head.
   assert.deepEqual((await review(base)).threads, []);
 });
+
+void test("a submit queued behind a push whose rebuild fails is refused before anything is posted", async (t) => {
+  ownStorage(t);
+  origin();
+  const parked = gate();
+  const failing = new Set<string>();
+  const { base } = await serve(t, failingAt(durableRegistration(parked.hooks), failing));
+  await sessionOf(base);
+  failing.add("fetch");
+  const push = send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {});
+  while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  const submit = send(base, `${PATH}/review/submit`, "POST", { event: "APPROVE", body: "ok" });
+  assert.equal(await settledSoon(submit), "pending");
+  parked.open();
+  await answer(await push, 500);
+  const refused = await answer(await submit, 503);
+  assert.equal(refused.code, "change_stale");
+  assert.equal(refused.committed, undefined);
+  // Nothing was posted: no verdict on the timeline, so the retry posts the only review.
+  failing.delete("fetch");
+  const read = await review(base);
+  assert.equal(
+    read.timeline?.some((event) => event.state === "APPROVED"),
+    false,
+  );
+  assert.equal(read.pending, null);
+});

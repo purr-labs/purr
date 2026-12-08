@@ -6263,11 +6263,14 @@ export const startServer = async ({
       const { event, body: text } = asSubmitBody(body);
       const ops = session.source.operations;
       const { result, committed } = await serialized(session, async () => {
+        // The change made current first: a session that cannot be refuses the submit before
+        // anything is posted, and the anchor below moves on the session served now.
+        const live = await localSessions.fresh(session.change);
         const blocked = eventBlockedReason(
           await ops.viewer(),
-          session.pr.author?.login,
+          live.pr.author?.login,
           event,
-          session.pr.author?.isBot,
+          live.pr.author?.isBot,
         );
         if (blocked !== null) throw new BadRequest(blocked);
         // Submitting with no pending review (a plain Approve) still goes through one: one
@@ -6279,10 +6282,8 @@ export const startServer = async ({
             throw error;
           });
         const at = localCommit(session);
-        // The review just submitted is the viewer's last one now: the anchor of the session
-        // served now (one an operation queued ahead rebuilt included) moves with it.
+        // The review just submitted is the viewer's last one now: the anchor moves with it.
         await afterLocalCommit(at, async () => {
-          const live = await localSessions.fresh(session.change);
           if (await review.rereadLastReview(live)) {
             eventBroker.publishLastReviewChanged(live.change, {
               anchor: live.lastReview?.anchor ?? null,
