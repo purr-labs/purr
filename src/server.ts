@@ -6,9 +6,7 @@ import {
   legacyKeyAsGivenOfSlug,
   legacyKeyOfSlug,
   refFromLegacyKey,
-  refFromLocator,
 } from "./providers/github/prKeys.ts";
-import { normalizeHost } from "./account/hostProfile.ts";
 import { identityKey, userIdOfKey } from "./providers/github/identityKeys.ts";
 import { isDeepStrictEqual } from "node:util";
 import { ledgerKey, NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
@@ -51,6 +49,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   assetProxyEntry,
+  canonicalPrRef,
   canonicalWebOrigin,
   isPlainHttps,
   isUrlShaped,
@@ -81,7 +80,6 @@ import {
   applyReviewWrite,
   prefetchWriteDiffs,
   reviewKey,
-  serialized,
   undoReviewWrite,
   pushViewedForModeFlip,
   BusyError,
@@ -254,7 +252,6 @@ import {
   actingWithKeys,
   authWithKeys,
   browseWithKeys,
-  refOfLocator,
   type AuthPayloadRead,
   type ByUserId,
   type PrActingRead,
@@ -397,7 +394,6 @@ import type {
   ReviewedBulkResult,
   ReviewedResult,
   UndoResult,
-  PrRefPayload,
   SearchResponse,
   SessionPayload,
   Side,
@@ -456,7 +452,11 @@ import {
   type LocalChangeId,
   type LocalProviders,
 } from "./providers/dispatch.ts";
-import { createLocalSessions, LocalSessionStaleError } from "./providers/localSessions.ts";
+import {
+  createLocalSessions,
+  LocalChangeNeedsRecoveryError,
+  LocalSessionStaleError,
+} from "./providers/localSessions.ts";
 import { committedInLocalState, unresolvedInLocalState } from "./providers/local/state.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import {
@@ -2549,7 +2549,9 @@ export const parseTextRefs = (raw: string | null): AskedPr[] => {
     if (!value || seen.has(value)) continue;
     seen.add(value);
     if (seen.size > MAX_PR_KEYS) break;
-    const ref = refFromLegacyKey(value);
+    const named = refFromLegacyKey(value);
+    // The PR as GitHub is asked for it: one canonical spelling, whatever case the text used.
+    const ref = named && canonicalPrRef(named);
     if (ref) parsed.push({ locator: value, ref });
   }
   return parsed;
@@ -6176,7 +6178,8 @@ export const startServer = async ({
   };
   /**
    * A local change's review writes, by route: each through its change's own operations, in the
-   * change's write lane (`serialized`, entered once; a mark write through `applyReviewWrite`).
+   * change's write lane (`localSessions.write`, entered once; a mark write through
+   * `applyReviewWrite`).
    * Each answers its response and the revision its operation id records (`runWithOp`). GitHub's
    * write routes are its own, in `prRoutes`.
    */
@@ -6188,7 +6191,7 @@ export const startServer = async ({
       const mode = comment.mode ?? "review";
       const ops = session.source.operations;
       // The change's lane serializes its writes: its pending review needs no lock of its own.
-      await serialized(session, async () => {
+      await localSessions.write(session, async () => {
         // The head the comment lands on is the change's as it stands once the comment's turn
         // comes, an operation queued ahead of it included (`fresh`: rebuilt first when stale).
         const live = await localSessions.fresh(session.change);
@@ -6226,32 +6229,32 @@ export const startServer = async ({
     },
     "PATCH review/comments": async (session, body) => {
       const { id, body: text } = asCommentEditBody(body);
-      await serialized(session, () => session.source.operations.editComment(id, text));
+      await localSessions.write(session, () => session.source.operations.editComment(id, text));
       return acknowledgeLocalWrite(session);
     },
     "DELETE review/comments": async (session, body) => {
       const { id } = asCommentDeleteBody(body);
-      await serialized(session, () => session.source.operations.deleteComment(id));
+      await localSessions.write(session, () => session.source.operations.deleteComment(id));
       return acknowledgeLocalWrite(session);
     },
     "POST review/replies": async (session, body) => {
       const { threadId, body: text } = asThreadReplyBody(body);
-      await serialized(session, () => session.source.operations.reply(threadId, text));
+      await localSessions.write(session, () => session.source.operations.reply(threadId, text));
       return acknowledgeLocalWrite(session);
     },
     "POST review/resolve": async (session, body) => {
       const { threadId } = asThreadBody(body);
-      await serialized(session, () => session.source.operations.resolveThread(threadId));
+      await localSessions.write(session, () => session.source.operations.resolveThread(threadId));
       return acknowledgeLocalWrite(session);
     },
     "POST review/unresolve": async (session, body) => {
       const { threadId } = asThreadBody(body);
-      await serialized(session, () => session.source.operations.unresolveThread(threadId));
+      await localSessions.write(session, () => session.source.operations.unresolveThread(threadId));
       return acknowledgeLocalWrite(session);
     },
     "POST review/body": async (session, body) => {
       const text = asReviewBodyBody(body).body ?? "";
-      await serialized(session, async () => {
+      await localSessions.write(session, async () => {
         try {
           await session.source.reviewWrites.setPendingBody(text);
         } catch (error) {
@@ -6264,7 +6267,7 @@ export const startServer = async ({
     "POST review/submit": async (session, body) => {
       const { event, body: text } = asSubmitBody(body);
       const ops = session.source.operations;
-      const { result, committed } = await serialized(session, async () => {
+      const { result, committed } = await localSessions.write(session, async () => {
         // The change made current first: a session that cannot be refuses the submit before
         // anything is posted, and the anchor below moves on the session served now.
         const live = await localSessions.fresh(session.change);
@@ -6304,7 +6307,7 @@ export const startServer = async ({
       return { answer, committed };
     },
     "DELETE review": async (session) => {
-      await serialized(session, () => session.source.reviewWrites.discardPending());
+      await localSessions.write(session, () => session.source.reviewWrites.discardPending());
       return acknowledgeLocalWrite(session);
     },
     // A mark checks the head it was made at: its turn in the lane starts by making the change's
@@ -6494,7 +6497,7 @@ export const startServer = async ({
   ): Promise<LocalWritten> => {
     const run = session.source.declared?.[name];
     if (!run) throw new UnservedOperationError(`POST ${session.change.provider}/${name}`);
-    const committed = await serialized(session, async () => {
+    const committed = await localSessions.write(session, async () => {
       // An operation its state store reports committed moved the change even though it failed
       // after: what it moved is served first, then it answers as committed.
       const ran = await run(body).then(
@@ -6545,7 +6548,9 @@ export const startServer = async ({
   };
   /** GitHub's PRs among dispatched keys, as GitHub's registries key them. */
   const githubKeysOf = (dispatched: readonly { key: string; id: ChangeId }[]): AskedPr[] =>
-    dispatched.flatMap(({ key, id }) => (id.kind === "github" ? [{ locator: key, ref: id.ref }] : []));
+    dispatched.flatMap(({ key, id }) =>
+      id.kind === "github" ? [{ locator: key, ref: id.ref }] : [],
+    );
   /** Whether `text` names a registered local provider's change (its lookup still to come). */
   const isRegisteredLocal = (text: string): boolean => {
     const trimmed = text.trim();
@@ -8678,8 +8683,6 @@ export const startServer = async ({
       throw error;
     }
   };
-
-
 
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": async (entry, ref): Promise<SessionPayload> => {
@@ -11325,11 +11328,14 @@ export const startServer = async ({
         // Local changes only: nothing of GitHub's is read.
         return { identities: localIdentities, remote: { status: "ok", remaining: null } };
       }
-      poller.noteOpen(asked.map(({ ref }) => ref));
+      // One read per PR, however many spellings name it: each spelling gets its answer.
+      const refs = new Map<string, PrRef>();
+      for (const { ref } of asked) if (!refs.has(legacyKey(ref))) refs.set(legacyKey(ref), ref);
+      poller.noteOpen([...refs.values()]);
       const answered = wireIdentities(
         account.host().host,
         asked,
-        await prIdentities(asked.map(({ ref }) => ref)),
+        await prIdentities([...refs.values()]),
       );
       const byKey: Record<string, PrIdentity> = { ...answered.identities, ...localIdentities };
       for (const { key, id } of prs) {
@@ -12866,6 +12872,10 @@ export const startServer = async ({
       // stays pending, and the change is recovered when it is next owned.
       if (unresolvedInLocalState(error)) {
         return sendJson(res, 503, { error: message, code: "change_needs_recovery" });
+      }
+      // A later write of that change, refused (nothing ran) until the change is recovered.
+      if (error instanceof LocalChangeNeedsRecoveryError) {
+        return sendJson(res, 503, { error: message, code: error.code });
       }
       if (error instanceof git.RepoMissingError) {
         if (!res.headersSent) {

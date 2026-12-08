@@ -9,6 +9,7 @@ import { buildLocalSession, rereadLastReview, type LocalSession } from "../revie
 import { serialized } from "../reviewWrites.ts";
 import { changeKey, fromProvider, type ChangeDispatch, type LocalChangeId } from "./dispatch.ts";
 import { initLocalRepository } from "./local/git.ts";
+import { unresolvedInLocalState } from "./local/state.ts";
 
 export interface LocalSessions {
   /**
@@ -33,6 +34,14 @@ export interface LocalSessions {
    * leaves the change stale.
    */
   fresh(id: LocalChangeId): Promise<LocalSession>;
+  /**
+   * Runs `run`, a provider write of `session`'s change, in the change's lane (`serialized`): the
+   * one way a local change's writes enter it. Once a write of this ownership leaves the change's
+   * state unresolved (`unresolvedInLocalState`), the provider's live state no longer matches what
+   * is on disk, so every later write is refused (`LocalChangeNeedsRecoveryError`) until the
+   * change is acquired again, which recovers it and reads the provider's state afresh.
+   */
+  write<T>(session: LocalSession, run: () => Promise<T>): Promise<T>;
 }
 
 /** A change moved and its session could not be rebuilt yet: the request may be retried. */
@@ -43,6 +52,15 @@ export class LocalSessionStaleError extends Error {
     super(`${locator} changed and could not be read again yet; try again`, { cause });
     this.name = "LocalSessionStaleError";
     this.cause = cause;
+  }
+}
+
+/** An earlier write left the change's state unresolved: no write runs until it is recovered. */
+export class LocalChangeNeedsRecoveryError extends Error {
+  readonly code = "change_needs_recovery";
+  constructor(locator: string) {
+    super(`${locator} has a write that could not be settled; it is recovered when next opened`);
+    this.name = "LocalChangeNeedsRecoveryError";
   }
 }
 
@@ -72,6 +90,9 @@ export const createLocalSessions = ({
 }): LocalSessions => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each local change's one session build per ownership, by change key
   const built = new Map<string, Promise<Served>>();
+
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: the ownerships (ledgers) a write left unresolved, until the change is acquired again
+  const unresolved = new WeakSet<Ledger>();
 
   // A released change's session goes with its ownership: the next request acquires it again.
   scope.add(
@@ -186,5 +207,16 @@ export const createLocalSessions = ({
       }
     },
     fresh: async (id) => freshIn(id, await servedOf(id)),
+    write: (session, run) =>
+      serialized(session, async () => {
+        if (unresolved.has(session.ledger))
+          throw new LocalChangeNeedsRecoveryError(session.change.locator);
+        try {
+          return await run();
+        } catch (error) {
+          if (unresolvedInLocalState(error)) unresolved.add(session.ledger);
+          throw error;
+        }
+      }),
   };
 };

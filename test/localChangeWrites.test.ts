@@ -1074,6 +1074,44 @@ void test("a reset refused by a ref conflict whose rollback cannot be written st
   assert.equal((await review(base)).threads?.length, 1);
 });
 
+void test("after an unresolved reset, later writes are refused until the change is recovered", async (t) => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const { base, owners } = await serve(
+    t,
+    durableRegistration({
+      beforeRollback: () =>
+        failing ? Promise.reject(new Error("the rollback write failed")) : Promise.resolve(),
+    }),
+  );
+  const epoch = await epochOf(base);
+  await answer(
+    await send(base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
+  );
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  const pushed = builderGit("-C", dir, "rev-parse", HEAD_REF);
+  builderGit("-C", dir, "update-ref", HEAD_REF, builderGit("-C", dir, "rev-parse", "main"));
+  failing = true;
+  const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
+  await answer(await send(base, reset, "POST", {}), 503);
+  failing = false;
+  // The ref back where the reset expects it: the reset's intent can be finished now, but this
+  // process's review in memory is the one from before it.
+  builderGit("-C", dir, "update-ref", HEAD_REF, pushed);
+  const later = await answer(
+    await send(base, `${PATH}/review/body`, "POST", { body: "later" }),
+    503,
+  );
+  assert.equal(later.code, "change_needs_recovery");
+  // Acquired again: recovered, the reset finished, from the provider's state on disk.
+  await owners.release(KEY);
+  assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 1 } });
+  assert.deepEqual((await review(base)).threads ?? [], []);
+  await answer(await send(base, `${PATH}/review/body`, "POST", { body: "after" }));
+});
+
 void test("a comment whose rollback cannot be written is committed, and recovered exactly once", async (t) => {
   ownStorage(t);
   origin();
