@@ -408,6 +408,42 @@ void test("a local change's hovercard and assets are unserved, with no GitHub pa
   await w.assertUntouched();
 });
 
+void test("a local change's repo reads run in its own clone, with no GitHub path, lease or account read", async (t) => {
+  const w = await world(t);
+  withEnv(t, { GH_TOKEN: "sentinel-credential-value" });
+  await w.mark();
+  const launches = recordGitLaunches(t);
+  const repo = `${w.base}${PATH}/repo/local/sandbox`;
+  const blob = await fetch(`${repo}/blob?path=a.ts&rev=${w.head}`);
+  assert.equal(blob.status, 200, await blob.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.equal(((await blob.json()) as { content?: string }).content, "export const a = 2;\n");
+  const raw = await fetch(`${repo}/raw?path=a.ts&rev=${w.head}`);
+  assert.equal(raw.status, 200);
+  assert.equal(await raw.text(), "export const a = 2;\n");
+  const commit = await fetch(`${repo}/commits/${w.head}`);
+  assert.equal(commit.status, 200, await commit.clone().text());
+  await commit.arrayBuffer();
+  // Its line history, read by the change's own session.
+  const history = await fetch(`${repo}/line-history?path=a.ts&rev=${w.head}&line=1&side=RIGHT`);
+  assert.equal(history.status, 200, await history.clone().text());
+  assert.match(await history.text(), /"kind":"end"/);
+  // Another repository is never read through the change.
+  const other = await fetch(`${w.base}${PATH}/repo/octo/smoke/blob?path=a.ts&rev=${w.head}`);
+  assert.equal(other.status, 400);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.equal(((await other.json()) as { code?: string }).code, "repo-mismatch");
+  await w.assertUntouched();
+  assert.ok(launches.length > 0);
+  for (const { args, env } of launches) {
+    assert.deepEqual(args.slice(0, 4), LOCAL_POLICY_ARGS, args.join(" "));
+    // The allowlist, plus what a blob or history read adds to never fetch a missing object.
+    const { GIT_NO_LAZY_FETCH, ...rest } = env ?? {};
+    assert.deepEqual(rest, localGitEnv(), args.join(" "));
+    assert.ok(GIT_NO_LAZY_FETCH === undefined || GIT_NO_LAZY_FETCH === "1", args.join(" "));
+  }
+});
+
 for (const signedOut of [false, true]) {
   const as = signedOut ? "signed out" : "signed in";
 

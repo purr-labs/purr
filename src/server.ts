@@ -445,6 +445,7 @@ import {
   LocalProviderError,
   githubChangeRef,
   type ChangeDispatch,
+  type ChangeRef,
   type ChangeRefusal,
   type Resolution,
   resolveClassified,
@@ -2531,6 +2532,25 @@ const USER_PATH = /^\/api\/user\/([^/]+)$/;
 const ASSET_TAIL = /^asset\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 /** A minted asset's answer: kept privately, revalidated (its binding checked) on every reuse. */
 const SCOPED_ASSET_CACHE = "private, no-cache";
+/** `…/repo/:owner/:repo/<tail>`: a repo route's read (`REPOS_PATH`), scoped to a change. */
+const REPO_TAIL = /^repo\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
+
+/**
+ * A scoped repo read's repository and route tail, from its `REPO_TAIL` match: refused unless the
+ * repository is the change's own (`display`), so a change never reads another repository.
+ */
+const scopedRepoRead = (
+  [, ownerRaw = "", repoRaw = "", tail = ""]: RegExpExecArray,
+  display: { owner: string; repo: string },
+): { owner: string; repo: string; tail: string } => {
+  const owner = ownerRaw.toLowerCase();
+  const repo = repoRaw.toLowerCase();
+  if (owner !== display.owner.toLowerCase() || repo !== display.repo.toLowerCase()) {
+    throw new BadRequest(`${ownerRaw}/${repoRaw} is not this change's repository`, "repo-mismatch");
+  }
+  return { owner, repo, tail };
+};
+
 /** `GET /api/pr/<change>/user/:login`: the hovercard read as the PR's identity. */
 const USER_TAIL = /^user\/([^/]+)$/;
 
@@ -6515,6 +6535,20 @@ export const startServer = async ({
       const session = await localSessions.open(id);
       return sendJson(res, 200, await fromProvider(id.provider, () => localReviewPayload(session)));
     }
+    // A repo read of the change's own repository: in its session's clone, read by its local
+    // session's own producers, with no account.
+    const repoTail = req.method === "GET" || req.method === "POST" ? REPO_TAIL.exec(tail) : null;
+    if (repoTail) {
+      const read = scopedRepoRead(repoTail, id.display);
+      const session = await localSessions.open(id);
+      const body = req.method === "POST" ? await readBody(req) : null;
+      return await serveRepoRead(res, url, req.method, body, {
+        ...read,
+        select: async () => session.dir,
+        change: id,
+        producer: () => session,
+      });
+    }
     const declared = req.method === "POST" ? declaredOperation(id, tail) : null;
     const write = declared === null ? localWrites[routeKey] : undefined;
     if (declared?.declared !== true && write === undefined) {
@@ -8306,6 +8340,430 @@ export const startServer = async ({
     }
     return (readers.find((ctx) => ctx.account.canWrite()) ?? readers[0] ?? identities.default)
       .github;
+  };
+
+  /**
+   * A repo read in the clone `read.select` answers, of `owner/repo`: `/api/repos/:owner/:repo/<tail>`,
+   * or a PR's scoped `…/repo/:owner/:repo/<tail>`. `change` keys its move and formatting caches,
+   * and `producer` answers the session its line history is read for.
+   */
+  const serveRepoRead = async (
+    res: ServerResponse,
+    url: URL,
+    method: string | undefined,
+    body: unknown,
+    read: {
+      owner: string;
+      repo: string;
+      tail: string;
+      /** The clone the read runs in; null when there is none. */
+      select: () => Promise<string | null>;
+      change: ChangeRef;
+      producer: (dir: string) => ProducerSession;
+    },
+  ): Promise<void> => {
+    const { owner, repo, tail, select, change, producer } = read;
+    // Highlighting snippets the request carries reads no clone.
+    if (method === "POST" && tail === "highlight/snippets") {
+      const payload = await highlightSnippetsRoute(body, requestSignal(res));
+      if (res.headersSent || res.writableEnded) return;
+      return sendJson(res, 200, payload);
+    }
+    const selected = await select();
+    if (!selected) {
+      return sendJson(res, 404, { error: `no clone found for ${owner}/${repo}` });
+    }
+    // Ownership and the deepen lane go by the path as selected; every read runs at
+    // `repoGitDir`'s, so the git launcher classifies the clone by where it really is.
+    const dir = repoGitDir(selected);
+    if (
+      deepen &&
+      effectiveHistoryPolicy() === "on-demand" &&
+      isManagedCloneDir(selected) &&
+      (tail === "blame" ||
+        tail === "history" ||
+        tail === "line-history" ||
+        tail === "line-before") &&
+      (await git.cloneHistoryOf(dir)) === "shallow"
+    ) {
+      deepen
+        .ensure(selected, `${owner}/${repo}`, { github: deepenClientOf(owner, repo) })
+        .catch((error: unknown) => {
+          console.error(
+            `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+    }
+
+    if (method === "POST") {
+      if (tail === "highlight/bulk") {
+        return sendJson(res, 200, await highlightBulkSides(dir, body));
+      }
+      return sendJson(res, 404, { error: `unknown route: ${tail}` });
+    }
+
+    if (tail === "highlight") {
+      return sendJson(res, 200, await highlightOneSide(dir, url));
+    }
+
+    if (tail === "definition") {
+      const payload = await repoDefinitionRoute(dir, url, requestSignal(res));
+      if (res.headersSent || res.writableEnded) return;
+      return sendJson(res, 200, payload);
+    }
+
+    if (tail === "rabbit-hole") {
+      const payload = await repoRabbitHoleRoute(dir, url, requestSignal(res));
+      if (res.headersSent || res.writableEnded) return;
+      return sendJson(res, 200, payload);
+    }
+
+    if (tail === "search") {
+      // A commit searches what its commit view renders: its diff against
+      // `parent` (as the commit routes take it), and its tree.
+      const signal = requestSignal(res);
+      const rev = requireString(url.searchParams.get("rev"), "rev");
+      const commit = await resolveCommit(dir, rev);
+      if (!commit) throw new BadRequest(`unknown commit: ${rev}`);
+      const response = await diffSearch.runSearch(
+        await diffSearch.commitSearchSourcesFor(dir, commit, {
+          ws: isWhitespaceHidden(url.searchParams.get("ws")),
+          parent: url.searchParams.get("parent"),
+        }),
+        {
+          q: url.searchParams.get("q"),
+          mode: url.searchParams.get("mode"),
+          ctx: url.searchParams.get("ctx"),
+          path: url.searchParams.get("path"),
+        },
+        signal,
+      );
+      rememberSearchBlobs(dir, response);
+      if (res.headersSent || res.writableEnded) return;
+      return sendJson(res, 200, response);
+    }
+
+    if (tail === "blob") {
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const rev = requireString(url.searchParams.get("rev"), "rev");
+      const resolved = await resolveRev(dir, rev);
+      if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+      const blob = await git.fileBlobAt(resolved, path, dir);
+      if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
+      return sendJson(res, 200, {
+        owner,
+        repo,
+        rev,
+        oid: resolved,
+        path,
+        content: blob.content,
+        lines: blob.lines,
+        totalLines: blob.totalLines,
+        binary: blob.binary,
+        size: blob.size,
+      });
+    }
+
+    if (tail === "line-before") {
+      const controller = new AbortController();
+      res.on("close", () => controller.abort(new Error("the request closed")));
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const rev = requireString(url.searchParams.get("rev"), "rev");
+      const line = Number(url.searchParams.get("line"));
+      if (!Number.isSafeInteger(line) || line < 1) throw new BadRequest("line must be ≥ 1");
+      // Only a commit has a parent to look in.
+      const resolved = (
+        await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
+      )?.trim();
+      if (!resolved) throw new BadRequest(`not a commit: ${rev}`);
+      const payload: LineBeforePayload = await lineBefore(
+        {
+          dir,
+          deep: false,
+          prCommits: new Set(),
+          ignored: new Set(),
+          shallowRoots: await git.shallowRoots(dir),
+          signal: controller.signal,
+          deadline: Date.now() + LINE_BEFORE_MS,
+          correspond: correspondenceService(),
+        },
+        resolved,
+        path,
+        line,
+      );
+      return sendJson(res, 200, payload);
+    }
+
+    if (tail === "blame") {
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const rev = requireString(url.searchParams.get("rev"), "rev");
+      const resolved = await resolveRev(dir, rev);
+      if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+      const isAll = url.searchParams.get("all") === "true";
+      let from = 1;
+      let to = 1;
+      if (isAll) {
+        const fileLines = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
+        to = Math.max(1, fileLines.length);
+      } else {
+        const range = requireLineRange(url.searchParams.get("from"), url.searchParams.get("to"));
+        from = range.from;
+        to = range.to;
+      }
+      const ignoreRevs = requireIgnoreRevs(url.searchParams.get("ignoreRevs"));
+      let blame: git.StandardBlame;
+      try {
+        blame = await git.standardBlame(dir, resolved, path, { from, to }, { ignoreRevs });
+      } catch (error) {
+        if (error instanceof git.BlameError) throw new BadRequest(error.message);
+        throw error;
+      }
+      const historyScope = await git.cloneHistoryOf(dir);
+      const payload: BlamePayload = {
+        path,
+        rev: resolved,
+        from,
+        to,
+        ...blame,
+        history: historyScope,
+      };
+      return sendJson(res, 200, payload);
+    }
+
+    if (tail === "lines") {
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const rev = requireString(url.searchParams.get("rev"), "rev");
+      const resolved = await resolveRev(dir, rev);
+      if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+      const { from, to } = requireLineRange(
+        url.searchParams.get("from"),
+        url.searchParams.get("to"),
+      );
+      const all = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
+      return sendJson(res, 200, review.sliceBlobLines(all, { rev, path, from, to }));
+    }
+
+    if (tail === "raw") {
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const rev = requireString(url.searchParams.get("rev"), "rev");
+      const resolved = await resolveRev(dir, rev);
+      if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+      const buf = await git.rawBlob(resolved, path, dir);
+      if (buf === null) {
+        return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
+      }
+      const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
+      sendUntrustedBytes(
+        res,
+        buf,
+        contentType,
+        "private, immutable, max-age=31536000",
+        posix.basename(path),
+      );
+      return;
+    }
+
+    if (tail === "history") {
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const rev = requireString(url.searchParams.get("rev"), "rev");
+      const resolved = await resolveRev(dir, rev);
+      if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+      try {
+        const { commits, truncated, history } = await git.fileHistory(resolved, path, dir);
+        return sendJson(res, 200, {
+          path,
+          commits,
+          truncated,
+          history,
+        } satisfies HistoryPayload);
+      } catch (error) {
+        if (error instanceof git.HistoryError) throw new BadRequest(error.message);
+        throw error;
+      }
+    }
+
+    if (tail === "line-history") {
+      const rawRev = requireString(url.searchParams.get("rev"), "rev");
+      const rev = await resolveRev(dir, rawRev);
+      if (!rev) throw new BadRequest(`unknown revision: ${rawRev}`);
+      const path = requireRepoPath(url.searchParams.get("path"));
+      let params: LineHistoryParams;
+      try {
+        params = parseLineHistoryParams(url, rev, path);
+      } catch (error) {
+        if (error instanceof LineHistoryParamError) throw new BadRequest(error.message);
+        throw error;
+      }
+      try {
+        return await serveLineHistory(res, producer(dir), params, {
+          correspond: correspondenceService(),
+        });
+      } catch (error) {
+        if (error instanceof git.BlameConfigError && !res.headersSent) {
+          throw new BadRequest(error.message);
+        }
+        throw error;
+      }
+    }
+
+    const commitMovesCompareMatch = /^commits\/([0-9a-f]{7,64})\/moves\/compare$/.exec(tail);
+    if (commitMovesCompareMatch?.[1]) {
+      const oid = commitMovesCompareMatch[1];
+      const resolved = (
+        await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+      )?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+      const id = url.searchParams.get("id");
+      const base = url.searchParams.get("base");
+      const head = url.searchParams.get("head");
+      if (!id || !base || !head) {
+        throw new BadRequest("id, base, and head query parameters are required");
+      }
+      const { parent } = await review.commitParentFor(
+        dir,
+        resolved,
+        url.searchParams.get("parent"),
+      );
+      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
+      const baseRev = parent ?? git.EMPTY_TREE_SHA;
+      const payload = await moveService.getMoveComparison({
+        repoDir: dir,
+        baseRev,
+        headRev: resolved,
+        id,
+        expectedBase: base,
+        expectedHead: head,
+        whitespaceMode,
+        prRef: change,
+      });
+      return sendJson(res, 200, payload);
+    }
+
+    const commitMovesMatch = /^commits\/([0-9a-f]{7,64})\/moves$/.exec(tail);
+    if (commitMovesMatch?.[1]) {
+      const oid = commitMovesMatch[1];
+      const resolved = (
+        await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+      )?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+      const { parent } = await review.commitParentFor(
+        dir,
+        resolved,
+        url.searchParams.get("parent"),
+      );
+      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
+      const baseRev = parent ?? git.EMPTY_TREE_SHA;
+      if (baseRev === git.EMPTY_TREE_SHA) {
+        return sendJson(res, 200, {
+          base: baseRev,
+          head: resolved,
+          moves: [],
+          limited: false,
+          complete: true,
+          skippedFiles: 0,
+          skippedPaths: [],
+        } satisfies MovesResponse);
+      }
+      const payload = await moveService.getMoves({
+        repoDir: dir,
+        baseRev,
+        headRev: resolved,
+        whitespaceMode,
+        prRef: change,
+        scopeParam: `commit:${resolved}`,
+      });
+      return sendJson(res, 200, payload);
+    }
+
+    const commitSymbolsMatch = /^commits\/([0-9a-f]{7,64})\/symbols$/.exec(tail);
+    if (commitSymbolsMatch?.[1]) {
+      const oid = commitSymbolsMatch[1];
+      const resolved = (
+        await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+      )?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
+      const diff = await review.commitDiffFor(dir, resolved, {
+        path,
+        ignoreWhitespace,
+        parent: url.searchParams.get("parent"),
+      });
+      rememberDiffResponses(dir, [diff]);
+      const diffFile =
+        diff.files.find((f) => f.path === path || f.oldPath === path || f.displayPath === path) ??
+        diff.files[0];
+      const payload = await buildFileSymbolsPayload(dir, {
+        leftRev: diff.revs.left === git.EMPTY_TREE_SHA ? "" : diff.revs.left,
+        rightRev: diff.revs.right,
+        diffFile,
+        path,
+        whitespaceMode: ignoreWhitespace ? "hidden" : "shown",
+        onFormattingComplete: () => {
+          publishFormattingUpdated(change, {
+            scope: `commit:${resolved}`,
+            path,
+          });
+        },
+      });
+      return sendJson(res, 200, payload);
+    }
+
+    const commitDiffMatch = /^commits\/([0-9a-f]{7,64})\/diff$/.exec(tail);
+    if (commitDiffMatch?.[1]) {
+      const oid = commitDiffMatch[1];
+      const resolved = (
+        await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+      )?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+      const path = url.searchParams.get("path")
+        ? requireRepoPath(url.searchParams.get("path"))
+        : undefined;
+      const context = requireContext(url.searchParams.get("context"));
+      const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
+      const diff = await review.commitDiffFor(dir, resolved, {
+        path,
+        context,
+        ignoreWhitespace,
+        parent: url.searchParams.get("parent"),
+      });
+      rememberDiffResponses(dir, [diff]);
+      return sendJson(res, 200, diff);
+    }
+
+    const nextMatch = /^commits\/([0-9a-f]{7,64})\/next$/.exec(tail);
+    if (nextMatch?.[1]) {
+      const resolved = (
+        await git.gitOrNull(
+          ...git.inDir(dir, ["rev-parse", "--verify", `${nextMatch[1]}^{commit}`]),
+        )
+      )?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${nextMatch[1]}`);
+      const payload: NextCommitPayload = {
+        next: await review.commitAfter(dir, resolved, "HEAD"),
+      };
+      return sendJson(res, 200, payload);
+    }
+
+    const commitMatch = /^commits\/([0-9a-f]{7,64})$/.exec(tail);
+    if (commitMatch?.[1]) {
+      const oid = commitMatch[1];
+      const resolved = (
+        await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+      )?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+      const detail = await review.commitDetailFor(
+        dir,
+        resolved,
+        owner,
+        repo,
+        url.searchParams.get("parent"),
+      );
+      highlightSides.rememberSpan(dir, detail.parent ?? "", detail.oid, detail.files);
+      return sendJson(res, 200, detail);
+    }
+
+    return sendJson(res, 404, { error: `unknown route: ${tail}` });
   };
 
   const readAndAdoptReviewPayload = async (
@@ -11600,14 +12058,9 @@ export const startServer = async ({
     /**
      * Answers the asset at `target` read as `as`: admitted by `assetProxyEntry` for its host (the
      * token only to the attachment host that matches it), then its bytes, or why the read
-     * stopped. `beforeBytes` runs right before the bytes are written, and may refuse them.
+     * stopped.
      */
-    const answerAsset = async (
-      target: URL,
-      as: Account,
-      cacheControl: string,
-      beforeBytes: () => void = () => {},
-    ): Promise<void> => {
+    const answerAsset = async (target: URL, as: Account, cacheControl: string): Promise<void> => {
       const entry = assetProxyEntry(target, as.host().host);
       if (!entry) throw new BadRequest("disallowed asset url");
       let token: string | null = null;
@@ -11630,7 +12083,6 @@ export const startServer = async ({
         return sendJson(res, 504, { error: "upstream asset timed out" });
       }
       if (!result.ok) return sendJson(res, result.status, { error: result.error });
-      beforeBytes();
       sendUntrustedBytes(res, result.bytes, result.contentType, cacheControl, result.filename);
     };
     // The body, read first for a route whose body names changes (so they are classified with
@@ -11718,10 +12170,7 @@ export const startServer = async ({
     let unservedError: unknown = null;
     /** A scoped read's binding incarnation, as it stood when the read was admitted. */
     let scopedRead: BindingIncarnation | null = null;
-    /**
-     * Throws unless a scoped read's binding is still the incarnation it was admitted under:
-     * checked again right before its answer goes out, so no answer outlives its binding.
-     */
+    /** Throws unless a scoped read's binding is still the incarnation it was admitted under. */
     const requireSameBinding = (): void => {
       if (
         scoped &&
@@ -11766,6 +12215,19 @@ export const startServer = async ({
           scopedRead = live;
           servedCtx = live.ctx;
           stampBinding(res, account.host().host, live);
+          // Checked again as its answer's headers go out (its bytes, a `304`, a stream's start),
+          // whichever route answers it: no answer outlives the binding it was read under. The
+          // refusal that answers instead is not checked again.
+          const writeHead = res.writeHead.bind(res);
+          let checked = false;
+          // oxlint-disable-next-line typescript/no-explicit-any
+          res.writeHead = function (this: ServerResponse, ...args: any[]) {
+            if (!checked) {
+              checked = true;
+              requireSameBinding();
+            }
+            return Reflect.apply(writeHead, this, args);
+          } as typeof res.writeHead;
         } else {
           const isGetActing = req.method === "GET" && scoped.tail === "acting";
           const isWrite = req.method !== "GET" && req.method !== "HEAD";
@@ -12053,461 +12515,64 @@ export const startServer = async ({
         if (!isValidRepoSegment(ownerRaw) || !isValidRepoSegment(repoRaw)) {
           throw new BadRequest(`invalid repo: ${ownerRaw}/${repoRaw}`);
         }
-        if (req.method === "POST" && tail === "highlight/snippets") {
-          const payload = await highlightSnippetsRoute(body, requestSignal(res));
-          if (res.headersSent || res.writableEnded) return;
-          return sendJson(res, 200, payload);
-        }
         const owner = ownerRaw.toLowerCase();
         const repo = repoRaw.toLowerCase();
         const ref = { owner, repo, number: 0 };
         // The clone as selected: a ready session's, the cache slot, the working directory or a
         // saved path.
-        let selected: string | null = null;
-        const matchingRefs = sessions
-          .openRefs()
-          .filter((r) => r.owner === owner && r.repo === repo);
-        for (const candidate of matchingRefs) {
-          const ready = sessions.peek(candidate);
-          if (ready) {
-            selected = ready.dir;
-            break;
+        const select = async (): Promise<string | null> => {
+          let selected: string | null = null;
+          const matchingRefs = sessions
+            .openRefs()
+            .filter((r) => r.owner === owner && r.repo === repo);
+          for (const candidate of matchingRefs) {
+            const ready = sessions.peek(candidate);
+            if (ready) {
+              selected = ready.dir;
+              break;
+            }
           }
-        }
-        if (!selected) {
-          const cacheDir = cloneCachePath(ref, account.host().host);
-          if (existsSync(cacheDir)) {
-            selected = cacheDir;
-          } else if (matchingRefs[0]) {
-            const entry = await sessions.open(
-              matchingRefs[0],
-              boundDepsOf(await bindings.resolve(matchingRefs[0])),
-            );
-            selected = entry.session.dir;
-          } else {
-            const cwd = process.cwd();
-            if (
-              (await git.insideRepo()) &&
-              (await git.remoteRepoOf(cwd))?.toLowerCase() === `${owner}/${repo}`
-            ) {
-              selected = cwd;
+          if (!selected) {
+            const cacheDir = cloneCachePath(ref, account.host().host);
+            if (existsSync(cacheDir)) {
+              selected = cacheDir;
+            } else if (matchingRefs[0]) {
+              const entry = await sessions.open(
+                matchingRefs[0],
+                boundDepsOf(await bindings.resolve(matchingRefs[0])),
+              );
+              selected = entry.session.dir;
             } else {
-              for (const saved of store.listSessions(account.host().host)) {
-                if (
-                  saved.repo.toLowerCase() === `${owner}/${repo}` &&
-                  saved.repoPath &&
-                  existsSync(saved.repoPath)
-                ) {
-                  selected = saved.repoPath;
-                  break;
+              const cwd = process.cwd();
+              if (
+                (await git.insideRepo()) &&
+                (await git.remoteRepoOf(cwd))?.toLowerCase() === `${owner}/${repo}`
+              ) {
+                selected = cwd;
+              } else {
+                for (const saved of store.listSessions(account.host().host)) {
+                  if (
+                    saved.repo.toLowerCase() === `${owner}/${repo}` &&
+                    saved.repoPath &&
+                    existsSync(saved.repoPath)
+                  ) {
+                    selected = saved.repoPath;
+                    break;
+                  }
                 }
               }
             }
           }
-        }
-        if (!selected) {
-          return sendJson(res, 404, { error: `no clone found for ${owner}/${repo}` });
-        }
-        // Ownership and the deepen lane go by the path as selected; every read runs at
-        // `repoGitDir`'s, so the git launcher classifies the clone by where it really is.
-        const dir = repoGitDir(selected);
-        if (
-          deepen &&
-          effectiveHistoryPolicy() === "on-demand" &&
-          isManagedCloneDir(selected) &&
-          (tail === "blame" ||
-            tail === "history" ||
-            tail === "line-history" ||
-            tail === "line-before") &&
-          (await git.cloneHistoryOf(dir)) === "shallow"
-        ) {
-          deepen
-            .ensure(selected, `${owner}/${repo}`, { github: deepenClientOf(owner, repo) })
-            .catch((error: unknown) => {
-              console.error(
-                `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            });
-        }
-
-        if (req.method === "POST") {
-          if (tail === "highlight/bulk") {
-            return sendJson(res, 200, await highlightBulkSides(dir, body));
-          }
-          return sendJson(res, 404, { error: `unknown route: ${tail}` });
-        }
-
-        if (tail === "highlight") {
-          return sendJson(res, 200, await highlightOneSide(dir, url));
-        }
-
-        if (tail === "definition") {
-          const payload = await repoDefinitionRoute(dir, url, requestSignal(res));
-          if (res.headersSent || res.writableEnded) return;
-          return sendJson(res, 200, payload);
-        }
-
-        if (tail === "rabbit-hole") {
-          const payload = await repoRabbitHoleRoute(dir, url, requestSignal(res));
-          if (res.headersSent || res.writableEnded) return;
-          return sendJson(res, 200, payload);
-        }
-
-        if (tail === "search") {
-          // A commit searches what its commit view renders: its diff against
-          // `parent` (as the commit routes take it), and its tree.
-          const signal = requestSignal(res);
-          const rev = requireString(url.searchParams.get("rev"), "rev");
-          const commit = await resolveCommit(dir, rev);
-          if (!commit) throw new BadRequest(`unknown commit: ${rev}`);
-          const response = await diffSearch.runSearch(
-            await diffSearch.commitSearchSourcesFor(dir, commit, {
-              ws: isWhitespaceHidden(url.searchParams.get("ws")),
-              parent: url.searchParams.get("parent"),
-            }),
-            {
-              q: url.searchParams.get("q"),
-              mode: url.searchParams.get("mode"),
-              ctx: url.searchParams.get("ctx"),
-              path: url.searchParams.get("path"),
-            },
-            signal,
-          );
-          rememberSearchBlobs(dir, response);
-          if (res.headersSent || res.writableEnded) return;
-          return sendJson(res, 200, response);
-        }
-
-        if (tail === "blob") {
-          const path = requireRepoPath(url.searchParams.get("path"));
-          const rev = requireString(url.searchParams.get("rev"), "rev");
-          const resolved = await resolveRev(dir, rev);
-          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-          const blob = await git.fileBlobAt(resolved, path, dir);
-          if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
-          return sendJson(res, 200, {
-            owner,
-            repo,
-            rev,
-            oid: resolved,
-            path,
-            content: blob.content,
-            lines: blob.lines,
-            totalLines: blob.totalLines,
-            binary: blob.binary,
-            size: blob.size,
-          });
-        }
-
-        if (tail === "line-before") {
-          const controller = new AbortController();
-          res.on("close", () => controller.abort(new Error("the request closed")));
-          const path = requireRepoPath(url.searchParams.get("path"));
-          const rev = requireString(url.searchParams.get("rev"), "rev");
-          const line = Number(url.searchParams.get("line"));
-          if (!Number.isSafeInteger(line) || line < 1) throw new BadRequest("line must be ≥ 1");
-          // Only a commit has a parent to look in.
-          const resolved = (
-            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
-          )?.trim();
-          if (!resolved) throw new BadRequest(`not a commit: ${rev}`);
-          const payload: LineBeforePayload = await lineBefore(
-            {
-              dir,
-              deep: false,
-              prCommits: new Set(),
-              ignored: new Set(),
-              shallowRoots: await git.shallowRoots(dir),
-              signal: controller.signal,
-              deadline: Date.now() + LINE_BEFORE_MS,
-              correspond: correspondenceService(),
-            },
-            resolved,
-            path,
-            line,
-          );
-          return sendJson(res, 200, payload);
-        }
-
-        if (tail === "blame") {
-          const path = requireRepoPath(url.searchParams.get("path"));
-          const rev = requireString(url.searchParams.get("rev"), "rev");
-          const resolved = await resolveRev(dir, rev);
-          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-          const isAll = url.searchParams.get("all") === "true";
-          let from = 1;
-          let to = 1;
-          if (isAll) {
-            const fileLines = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
-            to = Math.max(1, fileLines.length);
-          } else {
-            const range = requireLineRange(
-              url.searchParams.get("from"),
-              url.searchParams.get("to"),
-            );
-            from = range.from;
-            to = range.to;
-          }
-          const ignoreRevs = requireIgnoreRevs(url.searchParams.get("ignoreRevs"));
-          let blame: git.StandardBlame;
-          try {
-            blame = await git.standardBlame(dir, resolved, path, { from, to }, { ignoreRevs });
-          } catch (error) {
-            if (error instanceof git.BlameError) throw new BadRequest(error.message);
-            throw error;
-          }
-          const historyScope = await git.cloneHistoryOf(dir);
-          const payload: BlamePayload = {
-            path,
-            rev: resolved,
-            from,
-            to,
-            ...blame,
-            history: historyScope,
-          };
-          return sendJson(res, 200, payload);
-        }
-
-        if (tail === "lines") {
-          const path = requireRepoPath(url.searchParams.get("path"));
-          const rev = requireString(url.searchParams.get("rev"), "rev");
-          const resolved = await resolveRev(dir, rev);
-          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-          const { from, to } = requireLineRange(
-            url.searchParams.get("from"),
-            url.searchParams.get("to"),
-          );
-          const all = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
-          return sendJson(res, 200, review.sliceBlobLines(all, { rev, path, from, to }));
-        }
-
-        if (tail === "raw") {
-          const path = requireRepoPath(url.searchParams.get("path"));
-          const rev = requireString(url.searchParams.get("rev"), "rev");
-          const resolved = await resolveRev(dir, rev);
-          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-          const buf = await git.rawBlob(resolved, path, dir);
-          requireSameBinding();
-          if (buf === null) {
-            return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
-          }
-          const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
-          sendUntrustedBytes(
-            res,
-            buf,
-            contentType,
-            "private, immutable, max-age=31536000",
-            posix.basename(path),
-          );
-          return;
-        }
-
-        if (tail === "history") {
-          const path = requireRepoPath(url.searchParams.get("path"));
-          const rev = requireString(url.searchParams.get("rev"), "rev");
-          const resolved = await resolveRev(dir, rev);
-          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-          try {
-            const { commits, truncated, history } = await git.fileHistory(resolved, path, dir);
-            return sendJson(res, 200, {
-              path,
-              commits,
-              truncated,
-              history,
-            } satisfies HistoryPayload);
-          } catch (error) {
-            if (error instanceof git.HistoryError) throw new BadRequest(error.message);
-            throw error;
-          }
-        }
-
-        if (tail === "line-history") {
-          const rawRev = requireString(url.searchParams.get("rev"), "rev");
-          const rev = await resolveRev(dir, rawRev);
-          if (!rev) throw new BadRequest(`unknown revision: ${rawRev}`);
-          const path = requireRepoPath(url.searchParams.get("path"));
-          let params: LineHistoryParams;
-          try {
-            params = parseLineHistoryParams(url, rev, path);
-          } catch (error) {
-            if (error instanceof LineHistoryParamError) throw new BadRequest(error.message);
-            throw error;
-          }
-          try {
-            return await serveLineHistory(res, repoProducerSessionFor(dir), params, {
-              correspond: correspondenceService(),
-            });
-          } catch (error) {
-            if (error instanceof git.BlameConfigError && !res.headersSent) {
-              throw new BadRequest(error.message);
-            }
-            throw error;
-          }
-        }
-
-        const commitMovesCompareMatch = /^commits\/([0-9a-f]{7,64})\/moves\/compare$/.exec(tail);
-        if (commitMovesCompareMatch?.[1]) {
-          const oid = commitMovesCompareMatch[1];
-          const resolved = (
-            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-          )?.trim();
-          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          const id = url.searchParams.get("id");
-          const base = url.searchParams.get("base");
-          const head = url.searchParams.get("head");
-          if (!id || !base || !head) {
-            throw new BadRequest("id, base, and head query parameters are required");
-          }
-          const { parent } = await review.commitParentFor(
-            dir,
-            resolved,
-            url.searchParams.get("parent"),
-          );
-          const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws"))
-            ? "hidden"
-            : "shown";
-          const baseRev = parent ?? git.EMPTY_TREE_SHA;
-          const payload = await moveService.getMoveComparison({
-            repoDir: dir,
-            baseRev,
-            headRev: resolved,
-            id,
-            expectedBase: base,
-            expectedHead: head,
-            whitespaceMode,
-            prRef: githubChangeRef({ owner, repo, number: 0 }),
-          });
-          return sendJson(res, 200, payload);
-        }
-
-        const commitMovesMatch = /^commits\/([0-9a-f]{7,64})\/moves$/.exec(tail);
-        if (commitMovesMatch?.[1]) {
-          const oid = commitMovesMatch[1];
-          const resolved = (
-            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-          )?.trim();
-          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          const { parent } = await review.commitParentFor(
-            dir,
-            resolved,
-            url.searchParams.get("parent"),
-          );
-          const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws"))
-            ? "hidden"
-            : "shown";
-          const baseRev = parent ?? git.EMPTY_TREE_SHA;
-          if (baseRev === git.EMPTY_TREE_SHA) {
-            return sendJson(res, 200, {
-              base: baseRev,
-              head: resolved,
-              moves: [],
-              limited: false,
-              complete: true,
-              skippedFiles: 0,
-              skippedPaths: [],
-            } satisfies MovesResponse);
-          }
-          const payload = await moveService.getMoves({
-            repoDir: dir,
-            baseRev,
-            headRev: resolved,
-            whitespaceMode,
-            prRef: githubChangeRef({ owner, repo, number: 0 }),
-            scopeParam: `commit:${resolved}`,
-          });
-          return sendJson(res, 200, payload);
-        }
-
-        const commitSymbolsMatch = /^commits\/([0-9a-f]{7,64})\/symbols$/.exec(tail);
-        if (commitSymbolsMatch?.[1]) {
-          const oid = commitSymbolsMatch[1];
-          const resolved = (
-            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-          )?.trim();
-          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          const path = requireRepoPath(url.searchParams.get("path"));
-          const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
-          const diff = await review.commitDiffFor(dir, resolved, {
-            path,
-            ignoreWhitespace,
-            parent: url.searchParams.get("parent"),
-          });
-          rememberDiffResponses(dir, [diff]);
-          const diffFile =
-            diff.files.find(
-              (f) => f.path === path || f.oldPath === path || f.displayPath === path,
-            ) ?? diff.files[0];
-          const payload = await buildFileSymbolsPayload(dir, {
-            leftRev: diff.revs.left === git.EMPTY_TREE_SHA ? "" : diff.revs.left,
-            rightRev: diff.revs.right,
-            diffFile,
-            path,
-            whitespaceMode: ignoreWhitespace ? "hidden" : "shown",
-            onFormattingComplete: () => {
-              publishFormattingUpdated(githubChangeRef({ owner, repo, number: 0 }), {
-                scope: `commit:${resolved}`,
-                path,
-              });
-            },
-          });
-          return sendJson(res, 200, payload);
-        }
-
-        const commitDiffMatch = /^commits\/([0-9a-f]{7,64})\/diff$/.exec(tail);
-        if (commitDiffMatch?.[1]) {
-          const oid = commitDiffMatch[1];
-          const resolved = (
-            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-          )?.trim();
-          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          const path = url.searchParams.get("path")
-            ? requireRepoPath(url.searchParams.get("path"))
-            : undefined;
-          const context = requireContext(url.searchParams.get("context"));
-          const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
-          const diff = await review.commitDiffFor(dir, resolved, {
-            path,
-            context,
-            ignoreWhitespace,
-            parent: url.searchParams.get("parent"),
-          });
-          rememberDiffResponses(dir, [diff]);
-          return sendJson(res, 200, diff);
-        }
-
-        const nextMatch = /^commits\/([0-9a-f]{7,64})\/next$/.exec(tail);
-        if (nextMatch?.[1]) {
-          const resolved = (
-            await git.gitOrNull(
-              ...git.inDir(dir, ["rev-parse", "--verify", `${nextMatch[1]}^{commit}`]),
-            )
-          )?.trim();
-          if (!resolved) throw new BadRequest(`unknown commit: ${nextMatch[1]}`);
-          const payload: NextCommitPayload = {
-            next: await review.commitAfter(dir, resolved, "HEAD"),
-          };
-          return sendJson(res, 200, payload);
-        }
-
-        const commitMatch = /^commits\/([0-9a-f]{7,64})$/.exec(tail);
-        if (commitMatch?.[1]) {
-          const oid = commitMatch[1];
-          const resolved = (
-            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-          )?.trim();
-          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          const detail = await review.commitDetailFor(
-            dir,
-            resolved,
-            owner,
-            repo,
-            url.searchParams.get("parent"),
-          );
-          highlightSides.rememberSpan(dir, detail.parent ?? "", detail.oid, detail.files);
-          return sendJson(res, 200, detail);
-        }
-
-        return sendJson(res, 404, { error: `unknown route: ${tail}` });
+          return selected;
+        };
+        return await serveRepoRead(res, url, req.method, body, {
+          owner,
+          repo,
+          tail,
+          select,
+          change: githubChangeRef({ owner, repo, number: 0 }),
+          producer: repoProducerSessionFor,
+        });
       }
       /** The identity this PR request resolved; a route with none never gets here (`unservedError`). */
       const servedOrRefused = (): IdentityContext => {
@@ -12571,7 +12636,6 @@ export const startServer = async ({
           });
           return `${prefix}asset/${token}`;
         });
-        requireSameBinding();
         return sendJson<AssetUrlsPayload>(res, 200, { urls });
       }
       // An asset read through a minted URL: only for the PR and binding incarnation it names,
@@ -12586,24 +12650,39 @@ export const startServer = async ({
         const etag = `"${assetTokens.tag(assetTail[1])}"`;
         res.setHeader("etag", etag);
         if (req.headers["if-none-match"] === etag) {
-          requireSameBinding();
           res.writeHead(304, { "cache-control": SCOPED_ASSET_CACHE });
           res.end();
           return;
         }
-        return await answerAsset(
-          new URL(named.url),
-          servedOrRefused().account,
-          SCOPED_ASSET_CACHE,
-          requireSameBinding,
-        );
+        return await answerAsset(new URL(named.url), servedOrRefused().account, SCOPED_ASSET_CACHE);
+      }
+      // A repo read of the PR's own repository, in its session's clone, as its identity.
+      const repoTail =
+        scoped && (req.method === "GET" || req.method === "POST")
+          ? REPO_TAIL.exec(scoped.tail)
+          : null;
+      if (scoped && repoTail) {
+        const read = scopedRepoRead(repoTail, scoped.ref);
+        let opened: Session | null = null;
+        return await serveRepoRead(res, url, req.method, body, {
+          ...read,
+          select: async () => {
+            opened = (await openTracked(scoped.ref)).session;
+            return opened.dir;
+          },
+          change: githubChangeRef({ owner: read.owner, repo: read.repo, number: 0 }),
+          // Its line history is read for the PR's own session, as the PR route's is.
+          producer: () => {
+            if (opened === null) throw new Error("a repo read's session is opened first");
+            return opened;
+          },
+        });
       }
       // A hovercard read as the PR's identity: never another's, and never once its binding ended.
       const userTail = scoped && req.method === "GET" ? USER_TAIL.exec(scoped.tail) : null;
       if (scoped && userTail?.[1]) {
         const login = loginOfSegment(userTail[1]);
         const profile = await profileReadAs(servedOrRefused())(login);
-        requireSameBinding();
         const { status, body: answer } = profileAnswer(login, profile);
         return sendJson(res, status, answer);
       }
@@ -12634,7 +12713,6 @@ export const startServer = async ({
             throw error;
           }
           ensureHistoryOnDemand(entry.session);
-          requireSameBinding();
           return await serveLineHistory(res, entry.session, params, {
             correspond: correspondenceService(),
           });
@@ -12663,7 +12741,6 @@ export const startServer = async ({
               throw new SnapshotChangedError(currentSnapshotId ?? "");
             }
           }
-          requireSameBinding();
           if (buf === null) {
             return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
           }

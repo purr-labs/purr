@@ -319,3 +319,50 @@ void test("minting takes a bounded batch", async (t) => {
   assert.equal(res.status, 400);
   assert.equal((await mint(s, incarnation, [ATTACHMENT])).status, 200);
 });
+
+/** The PR's repo reads, as the scoped route spells them: a blob, a raw file, a commit, a line. */
+const repoReads = (s: Started): string[] => {
+  const repo = `${s.pr}/repo/octo/smoke`;
+  return [
+    `${repo}/blob?path=file.txt&rev=${s.head.oid}`,
+    `${repo}/raw?path=file.txt&rev=${s.head.oid}`,
+    `${repo}/commits/${s.head.oid}`,
+    `${repo}/line-history?path=file.txt&rev=${s.head.oid}&line=2&side=RIGHT`,
+  ];
+};
+
+void test("a PR's repo reads run in its session's clone, as its binding's identity", async (t) => {
+  const s = await startWith(t, "purr-scoped-repo-", {});
+  assert.equal((await fetch(`${s.pr}/session`)).status, 200);
+  const live = s.hook.incarnationOf(s.ref);
+  assert.ok(live);
+  for (const url of repoReads(s)) {
+    const res = await fetch(url);
+    assert.equal(res.status, 200, `${url}: ${await res.clone().text()}`);
+    assert.equal(res.headers.get(BINDING_INCARNATION_HEADER), String(live.incarnation));
+    await res.arrayBuffer();
+  }
+  const [blob] = repoReads(s);
+  assert.ok(blob);
+  const read = await (await fetch(blob)).json();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.equal((read as { content?: string }).content, "line1\nline2\n");
+  // Another repository is never read through the PR, before any clone is opened for it.
+  const other = await fetch(`${s.pr}/repo/octo/other/blob?path=file.txt&rev=${s.head.oid}`);
+  assert.equal(other.status, 400);
+  assert.equal(await codeOf(other), "repo-mismatch");
+});
+
+void test("a PR's repo reads after its binding was evicted are refused, and none is made", async (t) => {
+  const s = await startWith(t, "purr-scoped-repo-evicted-", {});
+  assert.equal((await fetch(`${s.pr}/acting`)).status, 200);
+  await show(s, 1, ["octo/smoke#1"]);
+  await show(s, 2, []);
+  assert.equal(s.hook.incarnationOf(s.ref), null);
+  for (const url of repoReads(s)) {
+    const res = await fetch(url);
+    assert.equal(res.status, 409, url);
+    assert.equal(await codeOf(res), "binding-gone");
+  }
+  assert.deepEqual(s.hook.retained(), { bound: [], served: [] });
+});
