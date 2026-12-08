@@ -84,27 +84,24 @@ const dispatchOn = (host: string) =>
 
 void test("parsePrPath routes a locator and refuses the retired owner-named shape", async () => {
   const github = dispatchOn("github.com");
-  const named = await parsePrPath(
+  const named = parsePrPath(
     `${prApiPath({ locator: builtLocator("github.com", REF) })}/session`,
     github,
   );
   assert.deepEqual(named, { id: githubChangeId("github.com", REF), tail: "session" });
-  const retired = await parsePrPath("/api/pr/Octo/Smoke/1/session", github);
+  const retired = parsePrPath("/api/pr/Octo/Smoke/1/session", github);
   assert.ok(retired && "refused" in retired);
   assert.equal(retired.refused.code, "client-outdated");
   // A port is part of the host: the served host must match it exactly.
   const ghe = `${prApiPath({ locator: builtLocator("ghe.example:8443", REF) })}/session`;
-  assert.deepEqual(await parsePrPath(ghe, dispatchOn("GHE.example:8443")), {
+  assert.deepEqual(parsePrPath(ghe, dispatchOn("GHE.example:8443")), {
     id: githubChangeId("ghe.example:8443", REF),
     tail: "session",
   });
-  const refused = await parsePrPath(ghe, dispatchOn("ghe.example"));
+  const refused = parsePrPath(ghe, dispatchOn("ghe.example"));
   assert.ok(refused && "refused" in refused);
   assert.equal(refused.refused.code, "unserved-host");
-  const invalid = await parsePrPath(
-    "/api/pr/github%3Agithub.com%3AOcto%2Fsmoke%231/session",
-    github,
-  );
+  const invalid = parsePrPath("/api/pr/github%3Agithub.com%3AOcto%2Fsmoke%231/session", github);
   assert.ok(invalid && "refused" in invalid);
   assert.equal(invalid.refused.code, "invalid-locator");
 });
@@ -226,7 +223,7 @@ void test("every key a builder answers is accepted by the route that reads it", 
           const value = locator(host, { owner, repo, number });
           if (value === undefined) continue;
           located += 1;
-          const routed = await parsePrPath(`${prApiPath({ locator: value })}/session`, dispatchOn(host));
+          const routed = parsePrPath(`${prApiPath({ locator: value })}/session`, dispatchOn(host));
           assert.deepEqual(
             routed,
             {

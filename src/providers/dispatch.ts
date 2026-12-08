@@ -170,7 +170,25 @@ export class ChangeRefusedError extends Error {
 /** A dispatched change: its id, or why none is served. */
 export type Resolution = { id: ChangeId } | { refused: ChangeRefusal };
 
+/**
+ * A change named by text, decided without awaiting: GitHub's PR or a refusal at once, or a
+ * registered local provider's change still to be looked up (`lookup`, which only that
+ * provider's `lookup` makes asynchronous).
+ */
+export type Classified = Resolution | { lookup: () => Promise<Resolution> };
+
+/** `classified` resolved: its lookup awaited when it has one. */
+export const resolveClassified = (classified: Classified): Resolution | Promise<Resolution> =>
+  "lookup" in classified ? classified.lookup() : classified;
+
 export interface ChangeDispatch {
+  /**
+   * `locator` as `resolveLocator` decides it, with nothing awaited: GitHub's and refused
+   * locators answer at once; a registered local provider's change is left to its `lookup`.
+   */
+  classifyLocator(locator: string): Classified;
+  /** Text as `resolveText` decides it, with nothing awaited (as `classifyLocator`). */
+  classifyText(text: string, options?: { currentRepo?: string | null }): Classified | null;
   /**
    * The change `locator` names: a GitHub locator on the served host, or a registered local
    * provider's change its `lookup` finds. Anything else is refused: an invalid locator, or one
@@ -211,7 +229,7 @@ export const createChangeDispatch = ({
 }): ChangeDispatch => {
   assertProviderNames(providers);
 
-  const resolveLocator = async (locator: string): Promise<Resolution> => {
+  const classifyLocator = (locator: string): Classified => {
     const provider = locatorProvider(locator);
     if (provider === GITHUB_PROVIDER) {
       const located = refFromLocator(locator);
@@ -224,34 +242,50 @@ export const createChangeDispatch = ({
     }
     const registration = provider === null ? undefined : providers.get(provider);
     const parts = registration ? parseLocalLocator(locator) : null;
-    if (!registration || !parts) return refusal(400, "invalid-locator", "invalid PR locator");
-    const handle = await registration.lookup(parts.name, parts.number);
-    const canonical = localLocator(parts);
-    if (!handle || canonical === undefined) {
-      return refusal(404, "unserved-change", `${parts.provider} serves no change ${locator}`);
+    const canonical = parts ? localLocator(parts) : undefined;
+    if (!registration || !parts || canonical === undefined) {
+      return refusal(400, "invalid-locator", "invalid PR locator");
     }
     return {
-      id: {
-        kind: "local",
-        provider: parts.provider,
-        locator: canonical,
-        name: parts.name,
-        number: parts.number,
-        display: { owner: handle.display.owner, repo: handle.display.repo },
+      lookup: async () => {
+        const handle = await registration.lookup(parts.name, parts.number);
+        if (!handle) {
+          return refusal(404, "unserved-change", `${parts.provider} serves no change ${locator}`);
+        }
+        return {
+          id: {
+            kind: "local",
+            provider: parts.provider,
+            locator: canonical,
+            name: parts.name,
+            number: parts.number,
+            display: { owner: handle.display.owner, repo: handle.display.repo },
+          },
+        };
       },
     };
   };
 
+  const classifyText = (
+    input: string,
+    options: { currentRepo?: string | null } = {},
+  ): Classified | null => {
+    const text = input.trim();
+    if (locatorProvider(text) !== null) return classifyLocator(text);
+    const ref = parsePrRef(text, {
+      origin: origin(),
+      ...(options.currentRepo === undefined ? {} : { currentRepo: options.currentRepo }),
+    });
+    return ref ? { id: githubChangeId(host(), ref) } : null;
+  };
+
   return {
-    resolveLocator,
-    resolveText: async (input, options = {}) => {
-      const text = input.trim();
-      if (locatorProvider(text) !== null) return resolveLocator(text);
-      const ref = parsePrRef(text, {
-        origin: origin(),
-        ...(options.currentRepo === undefined ? {} : { currentRepo: options.currentRepo }),
-      });
-      return ref ? { id: githubChangeId(host(), ref) } : null;
+    classifyLocator,
+    classifyText,
+    resolveLocator: async (locator) => resolveClassified(classifyLocator(locator)),
+    resolveText: async (text, options) => {
+      const classified = classifyText(text, options);
+      return classified === null ? null : resolveClassified(classified);
     },
     github: (ref) => githubChangeId(host(), ref),
     registrationOf: (id) => {

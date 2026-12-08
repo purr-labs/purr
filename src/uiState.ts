@@ -22,6 +22,7 @@
 // src/uiStateImport.ts) and never writes or deletes a v1 file afterwards, so a
 // downgraded purr still finds its own state where it left it.
 
+import { localLocator, parseLocalLocator } from "./providers/localLocator.ts";
 import {
   mkdirSync,
   readdirSync,
@@ -36,7 +37,6 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { refFromLocator } from "./providers/github/prKeys.ts";
-import { localLocator, parseLocalLocator } from "./providers/localLocator.ts";
 import { stateDir } from "./state.ts";
 import {
   fsImportEvidence,

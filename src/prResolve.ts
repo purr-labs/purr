@@ -11,15 +11,15 @@ import { canonicalPrRef, isUrlShaped, parsePrParam, parsePrRef } from "@purr/git
 
 import { notAPullRequestOn } from "./github.ts";
 import { wireRef, type Resolution } from "./providers/dispatch.ts";
-import { githubWireRef, refOfLocator } from "./providers/github/wireKeys.ts";
+import { githubWireRef } from "./providers/github/wireKeys.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import type { PrRef } from "./sessions.ts";
 
 export interface PrResolveDeps {
-  /** The served host, as `HostProfile.host`. */
-  host: string;
-  /** The served host's web origin: the only origin whose PR URLs name a PR. */
-  origin: string;
+  /** The served host, as `HostProfile.host`: read only for text naming a GitHub PR. */
+  host: () => string;
+  /** The served host's web origin, the only origin whose PR URLs name a PR: read as `host` is. */
+  origin: () => string;
   /**
    * The server's repo (`owner/name`), what a bare number scopes to; null outside a clone. Read
    * only for a bare number.
@@ -38,18 +38,12 @@ const refused = (refusal: PrResolveRefusal, reason: string): PrResolveResult => 
 });
 
 /**
- * The `pr` param of a location hash: a locator on the served host (`#pr=<locator>&…`), or the
- * legacy `owner/repo/N`; null when it names neither, undefined for text that is no such hash.
+ * The `pr` param of a location hash (`#pr=<locator>&…`, or the legacy `owner/repo/N`), decoded;
+ * undefined for text that is no such hash.
  */
-const hashPr = (text: string, host: string): PrRef | null | undefined => {
+const hashPrParam = (text: string): string | undefined => {
   if (!text.startsWith("#")) return undefined;
-  const params = new URLSearchParams(text.slice(1));
-  const value = params.get("pr");
-  if (value === null) return undefined;
-  const located = refOfLocator(host, value);
-  if (located !== null) return located;
-  const pr = parsePrParam(value);
-  return pr && canonicalPrRef(pr);
+  return new URLSearchParams(text.slice(1)).get("pr") ?? undefined;
 };
 
 /**
@@ -63,30 +57,39 @@ export const resolvePrText = async (
   if (!text) return refused("empty", "nothing to resolve");
   // Only a PR a locator can name is found: every answered locator routes (`refFromLocator`).
   const found = (ref: PrRef): PrResolveResult => {
-    const wired = githubWireRef(deps.host, ref);
+    const wired = githubWireRef(deps.host(), ref);
     return wired === undefined
       ? refused("unresolved", `no pull request has the number ${ref.number}`)
       : { ref: wired };
   };
 
-  // Locator-shaped text is the dispatcher's, before anything reads it as GitHub's: a local
-  // change's locator never reaches a GitHub argument lookup.
-  if (locatorProvider(text) !== null) {
-    const resolution = await deps.resolveLocator(text);
+  // A locator is the dispatcher's, before anything reads it as GitHub's: a local change's
+  // locator never reaches a GitHub argument lookup.
+  const located = async (locator: string): Promise<PrResolveResult> => {
+    const resolution = await deps.resolveLocator(locator);
     if ("refused" in resolution) {
       const { code, error } = resolution.refused;
       return refused(code === "unserved-host" ? "not-on-host" : "unresolved", error);
     }
     return { ref: wireRef(resolution.id) };
+  };
+  if (locatorProvider(text) !== null) return located(text);
+
+  // A location hash's `pr` is a locator first, whichever provider it names; only then the legacy
+  // `owner/repo/N`.
+  const fromHash = hashPrParam(text);
+  if (fromHash !== undefined) {
+    if (locatorProvider(fromHash) !== null) return located(fromHash);
+    const param = parsePrParam(fromHash);
+    const legacy = param && canonicalPrRef(param);
+    if (legacy) return found(legacy);
+    return refused("unresolved", "the location names no pull request");
   }
 
-  const fromHash = hashPr(text, deps.host);
-  if (fromHash) return found(fromHash);
-  if (fromHash === null) return refused("unresolved", "the location names no pull request");
-
-  const parsed = parsePrRef(text, { origin: deps.origin });
+  const origin = deps.origin();
+  const parsed = parsePrRef(text, { origin });
   if (parsed) return found(parsed);
-  if (isUrlShaped(text)) return refused("not-on-host", notAPullRequestOn(deps.origin));
+  if (isUrlShaped(text)) return refused("not-on-host", notAPullRequestOn(origin));
   if (/^#?\d+$/.test(text)) {
     // Only a bare number needs the server's repo, so only it reads it.
     const scoped = parsePrRef(text, { currentRepo: await deps.currentRepo() });

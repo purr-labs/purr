@@ -221,6 +221,15 @@ void test("GET /api/activity 400s on a malformed key", async (t) => {
   });
 });
 
+void test("GET /api/activity 400s on a PR spelled as text: prs takes locators only", async (t) => {
+  await withServer(t, async (base) => {
+    for (const text of ["octo/smoke#1", "https://github.com/octo/smoke/pull/1"]) {
+      const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent(text)}`);
+      assert.equal(activity.status, 400, text);
+    }
+  });
+});
+
 void test("GET /api/activity with no prs param returns an empty object", async (t) => {
   await withServer(t, async (base) => {
     const activity = await fetch(`${base}/api/activity`);

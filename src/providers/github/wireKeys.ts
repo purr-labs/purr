@@ -122,15 +122,20 @@ export const wireIdentities = (
   asked: readonly AskedPr[],
   payload: PrIdentitiesPayload<PrStackRead>,
 ): PrIdentitiesPayload => {
-  const byKey = new Map(asked.map((pr) => [legacyKey(pr.ref), pr]));
+  // Every spelling asked for one PR (a locator, a text reference, a case variant) gets its answer.
+  const byKey = new Map<string, AskedPr[]>();
+  for (const pr of asked) {
+    const key = legacyKey(pr.ref);
+    byKey.set(key, [...(byKey.get(key) ?? []), pr]);
+  }
   const identities: Record<string, PrIdentity> = {};
   for (const [key, identity] of Object.entries(payload.identities)) {
-    const pr = byKey.get(key);
-    if (pr)
+    for (const pr of byKey.get(key) ?? []) {
       identities[pr.locator] = withWireStack<PrIdentity<PrStackRead>, PrStackRead, PrStack>(
         identity,
         (stack) => wireStack(host, pr.ref, stack),
       );
+    }
   }
   const { inaccessible, ...rest } = payload;
   return {
@@ -139,10 +144,9 @@ export const wireIdentities = (
     ...(inaccessible === undefined
       ? {}
       : {
-          inaccessible: inaccessible.flatMap((key) => {
-            const pr = byKey.get(key);
-            return pr ? [pr.locator] : [];
-          }),
+          inaccessible: inaccessible.flatMap((key) =>
+            (byKey.get(key) ?? []).map((pr) => pr.locator),
+          ),
         }),
   };
 };

@@ -1007,16 +1007,16 @@ const githubDispatch = createChangeDispatch({
 const locatorPath = (locatorText: string, tail: string): string =>
   `/api/pr/${encodeURIComponent(locatorText)}${tail ? `/${tail}` : ""}`;
 
-void test("parsePrPath extracts the ref and the scoped tail", async () => {
-  assert.deepEqual(await parsePrPath(`${prRoute("o", "r", 7)}/session`, githubDispatch), {
+void test("parsePrPath extracts the ref and the scoped tail", () => {
+  assert.deepEqual(parsePrPath(`${prRoute("o", "r", 7)}/session`, githubDispatch), {
     id: githubChangeId("github.com", { owner: "o", repo: "r", number: 7 }),
     tail: "session",
   });
-  const bulk = await parsePrPath(`${prRoute("o", "my-repo.js", 7)}/reviewed/bulk`, githubDispatch);
-  assert.ok(bulk && !("refused" in bulk));
+  const bulk = parsePrPath(`${prRoute("o", "my-repo.js", 7)}/reviewed/bulk`, githubDispatch);
+  assert.ok(bulk && !("refused" in bulk) && !("lookup" in bulk));
   assert.equal(bulk.tail, "reviewed/bulk");
   assert.deepEqual(
-    await parsePrPath(`${prRoute("Faux-Org", "Demo", 1)}/session`, githubDispatch),
+    parsePrPath(`${prRoute("Faux-Org", "Demo", 1)}/session`, githubDispatch),
     { id: githubChangeId("github.com", { owner: "faux-org", repo: "demo", number: 1 }), tail: "session" },
     "case-variant refs canonicalize to one locator",
   );
@@ -1024,32 +1024,32 @@ void test("parsePrPath extracts the ref and the scoped tail", async () => {
     refused: { status: 400, code: "invalid-locator", error: "invalid PR locator" },
   };
   assert.deepEqual(
-    await parsePrPath(locatorPath("github:github.com:Faux-Org/Demo#1", "session"), githubDispatch),
+    parsePrPath(locatorPath("github:github.com:Faux-Org/Demo#1", "session"), githubDispatch),
     invalid,
     "a locator has one spelling: a case variant is refused",
   );
   assert.equal(
-    await parsePrPath(prRoute("o", "r", 7), githubDispatch),
+    parsePrPath(prRoute("o", "r", 7), githubDispatch),
     null,
     "a ref without a tail is not a route",
   );
-  assert.equal(await parsePrPath("/api/session", githubDispatch), null);
+  assert.equal(parsePrPath("/api/session", githubDispatch), null);
   assert.deepEqual(
-    await parsePrPath(locatorPath("github:github.com:../r#1", "session"), githubDispatch),
+    parsePrPath(locatorPath("github:github.com:../r#1", "session"), githubDispatch),
     invalid,
     "traversal segments are rejected",
   );
   assert.deepEqual(
-    await parsePrPath(locatorPath("github:github.com:o/..#1", "session"), githubDispatch),
+    parsePrPath(locatorPath("github:github.com:o/..#1", "session"), githubDispatch),
     invalid,
   );
   assert.deepEqual(
-    await parsePrPath(locatorPath("github:github.com:-x/-y#1", "session"), githubDispatch),
+    parsePrPath(locatorPath("github:github.com:-x/-y#1", "session"), githubDispatch),
     invalid,
     "flag-looking segments are rejected",
   );
   assert.deepEqual(
-    await parsePrPath(locatorPath("github:example.com:o/r#7", "session"), githubDispatch),
+    parsePrPath(locatorPath("github:example.com:o/r#7", "session"), githubDispatch),
     {
       refused: {
         status: 404,
@@ -1060,7 +1060,7 @@ void test("parsePrPath extracts the ref and the scoped tail", async () => {
     "a locator on another host is refused",
   );
   assert.deepEqual(
-    await parsePrPath("/api/pr/o/r/7/session", githubDispatch),
+    parsePrPath("/api/pr/o/r/7/session", githubDispatch),
     {
       refused: {
         status: 409,

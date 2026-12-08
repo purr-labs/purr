@@ -88,6 +88,7 @@ interface Entry {
 /** The server's own JSON answer, read field by field. */
 interface Json {
   code?: string;
+  error?: string;
   ref?: unknown;
   initialPr?: unknown;
   head?: string;
@@ -168,6 +169,8 @@ interface Registered {
   capabilities: unknown;
   /** How many times the registration opened a change's source. */
   builds: () => number;
+  /** How many times the registration looked a change up. */
+  lookups: () => number;
   /** Starts the count again (after what the server does for its own account at startup). */
   mark: () => Promise<void>;
   /** Asserts nothing after `mark()` reached GitHub or took a lease, nor (unless told) read the account. */
@@ -210,8 +213,16 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
     },
   });
   let builds = 0;
+  let lookups = 0;
   const providers: LocalProviders = new Map([
-    [TEST_PROVIDER, localRegistration(provider, { sandbox: [SEED] }, { opened: () => builds++ })],
+    [
+      TEST_PROVIDER,
+      localRegistration(
+        provider,
+        { sandbox: [SEED] },
+        { opened: () => builds++, looked: () => lookups++ },
+      ),
+    ],
   ]);
   let before = 0;
   let leasesBefore = 0;
@@ -224,6 +235,7 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
     head,
     capabilities: provider.capabilities,
     builds: () => builds,
+    lookups: () => lookups,
     mark: async () => {
       await gh.idle();
       before = gh.requests().length;
@@ -340,7 +352,7 @@ for (const signedOut of [false, true]) {
     for (const local of [LOCAL_VIEWER, TEST_PROVIDER, "sandbox"]) {
       assert.ok(!reported.includes(local), `${local} in ${reported}`);
     }
-    // The batch and presence routes read the account for their GitHub entries' bookkeeping.
+    // Presence and the usage report read the account for what they keep of GitHub's.
     await w.assertUntouched({ accountReads: true });
   });
 
@@ -373,7 +385,7 @@ void test("opening and resolving a registered local change by locator makes no G
   assert.equal(resolved.status, 200, resolvedText);
   assert.deepEqual(parsed(resolvedText).ref, LOCAL_REF);
   await assertSession(w);
-  await w.assertUntouched({ accountReads: true });
+  await w.assertUntouched();
 });
 
 void test("the web launcher registers local providers: a local launch target reaches no GitHub path", async (t) => {
@@ -509,4 +521,72 @@ void test("a change whose operations answer another column than its registration
   const resolution = await dispatch.resolveLocator(LOCATOR);
   assert.ok("id" in resolution && resolution.id.kind === "local");
   await assert.rejects(sessions.open(resolution.id), /do not answer testlocal's column/);
+});
+
+void test("each global route answering only local changes reads no account", async (t) => {
+  const w = await world(t);
+  // Built once first, so each request below is measured on its own.
+  await assertSession(w);
+  const requests: [string, RequestInit | undefined][] = [
+    ["/api/pr/open", json("POST", { ref: LOCATOR })],
+    [`/api/activity?prs=${ENCODED}`, undefined],
+    [`/api/activity?prs=${ENCODED}&active=${ENCODED}`, undefined],
+    [`/api/prs/identity?prs=${ENCODED}`, undefined],
+    ["/api/prs/resolve", json("POST", { text: LOCATOR })],
+  ];
+  for (const [path, init] of requests) {
+    await w.mark();
+    const res = await fetch(`${w.base}${path}`, init);
+    const text = await res.text();
+    assert.equal(res.status, 200, `${path}: ${text}`);
+    assert.equal(res.headers.get("x-purr-account"), null, path);
+    await w.assertUntouched();
+  }
+});
+
+void test("a cross-origin request naming a local change is refused before its provider is asked", async (t) => {
+  const w = await world(t);
+  await w.mark();
+  const res = await fetch(`${w.base}${PATH}/session`, {
+    headers: { Origin: "https://elsewhere.example" },
+  });
+  assert.equal(res.status, 403, await res.text());
+  assert.equal(w.lookups(), 0);
+  assert.equal(w.builds(), 0);
+});
+
+void test("a provider whose lookup fails answers the request with a 500", async (t) => {
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
+    PURR_GC: "0",
+  });
+  const gh = fakeGitHub(t, { login: VIEWER });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    providers: new Map([
+      [
+        TEST_PROVIDER,
+        {
+          needsAccount: false,
+          capabilities: LOCAL_TEST_COLUMN,
+          lookup: () => Promise.reject(new Error("the provider's store is unreadable")),
+        },
+      ],
+    ]),
+    localChangeDir: () => tmpDir(t, "purr-local-unused-"),
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const res = await fetch(`http://127.0.0.1:${address.port}${PATH}/session`, {
+    signal: AbortSignal.timeout(5_000),
+  });
+  const text = await res.text();
+  assert.equal(res.status, 500, text);
+  assert.match(parsed(text).error ?? "", /store is unreadable/);
 });

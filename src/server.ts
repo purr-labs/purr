@@ -1,6 +1,7 @@
 import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
 import {
+  GITHUB_PROVIDER,
   legacyKey,
   legacyKeyAsGivenOfSlug,
   legacyKeyOfSlug,
@@ -437,6 +438,8 @@ import {
   githubChangeRef,
   type ChangeDispatch,
   type ChangeRefusal,
+  type Resolution,
+  resolveClassified,
   wireRef,
   wireRefOrNull,
   type ChangeId,
@@ -2568,6 +2571,11 @@ const clientOutdatedRefusal = {
   error: "this page is older than purr: reload it",
 } as const;
 
+/** A PR route naming a registered local provider's change, still to be looked up. */
+export interface PrPathLookup {
+  lookup: () => Promise<PrPathMatch | PrPathRefusal>;
+}
+
 /**
  * Whether a request is a write the protocol gate covers: every ui-state write, a presence update,
  * and every PR-scoped write. A page that does not speak `CLIENT_PROTOCOL` would store the shapes
@@ -2603,20 +2611,25 @@ const RETIRED_PR_API_PATH = /^\/api\/pr\/[\w.-]+\/[\w.-]+\/\d+(?:\/.*)?$/;
 /**
  * The change a PR-scoped route names, and its tail: `/api/pr/<locator>/…` (one encoded segment)
  * names whatever change the locator does (`ChangeDispatch.resolveLocator`), or is refused, with
- * nothing read from, or sent to, any host it names. The retired owner/repo/number shape is
- * refused as an outdated client. Null for any other path.
+ * nothing read from, or sent to, any host it names, decided without awaiting: a registered local
+ * provider's change is answered as a `lookup` the caller awaits. The retired owner/repo/number
+ * shape is refused as an outdated client. Null for any other path.
  */
-export const parsePrPath = async (
+export const parsePrPath = (
   pathname: string,
   changes: ChangeDispatch,
-): Promise<PrPathMatch | PrPathRefusal | null> => {
+): PrPathMatch | PrPathRefusal | PrPathLookup | null => {
   // A locator always holds a `:` (plain or encoded as `%3A`), which the retired shape's
   // segments cannot, so the retired shape is told apart first.
   if (RETIRED_PR_API_PATH.test(pathname)) return { refused: clientOutdatedRefusal };
   const named = parsePrApiPath(pathname);
   if (!named) return null;
-  const resolution = await changes.resolveLocator(named.locator);
-  return "refused" in resolution ? resolution : { id: resolution.id, tail: named.tail };
+  const answer = (resolution: Resolution): PrPathMatch | PrPathRefusal =>
+    "refused" in resolution ? resolution : { id: resolution.id, tail: named.tail };
+  const classified = changes.classifyLocator(named.locator);
+  return "lookup" in classified
+    ? { lookup: async () => answer(await classified.lookup()) }
+    : answer(classified);
 };
 
 export interface StartServerOptions {
@@ -4089,13 +4102,23 @@ export const routeScopeOf = (req: { method?: string }, url: URL): RouteScope => 
  * so they are stamped once at initial writeHead.
  */
 const stampAccountRevision = (res: ServerResponse, accountOf: () => Account): void => {
-  res.setHeader("X-Purr-Account", accountOf().revision());
   const origWriteHead = res.writeHead.bind(res);
   // oxlint-disable-next-line typescript/no-explicit-any
   res.writeHead = function (this: ServerResponse, ...args: any[]) {
-    res.setHeader("X-Purr-Account", accountOf().revision());
+    if (!ACCOUNT_FREE.has(res)) res.setHeader("X-Purr-Account", accountOf().revision());
     return Reflect.apply(origWriteHead, this, args);
   } as typeof res.writeHead;
+};
+
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the answers about local changes only, by response
+const ACCOUNT_FREE = new WeakSet<ServerResponse>();
+
+/**
+ * Marks `res` as an answer about local changes only: it goes out without the account revision,
+ * which it never reads (`stampAccountRevision`).
+ */
+const answerWithoutAccount = (res: ServerResponse): void => {
+  ACCOUNT_FREE.add(res);
 };
 
 /** One stored identity as the auth answer and the tabs' choices show it. */
@@ -5864,9 +5887,20 @@ export const startServer = async ({
    * host, a change its provider does not find) is left out, as an inaccessible PR is.
    */
   const dispatchedPrKeys = async (raw: string | null): Promise<{ key: string; id: ChangeId }[]> => {
+    // Classified key by key at once, as locators only (text spellings are `?refs=`'s); only local
+    // providers' lookups are awaited, together.
+    const classified = splitPrKeys(raw).map((key) => ({
+      key,
+      named: changeDispatch.classifyLocator(key),
+    }));
+    const answered = await Promise.all(
+      classified.map(async ({ key, named }) => ({
+        key,
+        resolution: await resolveClassified(named),
+      })),
+    );
     const dispatched: { key: string; id: ChangeId }[] = [];
-    for (const key of splitPrKeys(raw)) {
-      const resolution = await changeDispatch.resolveLocator(key);
+    for (const { key, resolution } of answered) {
       if ("refused" in resolution) {
         if (resolution.refused.status === 400) throw new BadRequest("invalid PR locator in prs");
         continue;
@@ -8248,6 +8282,7 @@ export const startServer = async ({
         repoDir: session.dir,
         baseRev: witness.reviewedAt,
         headRev: witness.comparison.head,
+        prRef: review.eventChangeOf(session),
       });
       if (!cached) {
         throw new MoveComparisonPendingError();
@@ -10666,7 +10701,13 @@ export const startServer = async ({
      * real tab strip would ever hold — the cap keeps one request bounded, and
      * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
-    "GET /api/activity": async (url): Promise<Record<string, PrActivityPayload>> => {
+    "GET /api/activity": async (
+      url,
+      _body,
+      _signal,
+      _req,
+      res,
+    ): Promise<Record<string, PrActivityPayload>> => {
       // `prs` and `active` are dispatched apart: GitHub's poller watches only GitHub's PRs, and
       // a local change answers from its own session.
       const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
@@ -10684,17 +10725,21 @@ export const startServer = async ({
       } else {
         poller.noteActivity(undefined);
       }
-      const result: Record<string, PrActivityPayload> = {};
-      for (const { key, id } of prs) {
-        result[key] =
-          id.kind === "github"
-            ? {
-                ...wireActivity(account.host().host, id.ref, poller.activity(id.ref)),
-                ref: wireRef(id),
-              }
-            : await localActivity(id);
-      }
-      return result;
+      // Local changes only: nothing of GitHub's account is read for the answer.
+      if (prs.every(({ id }) => id.kind === "local")) answerWithoutAccount(res);
+      const entries = await Promise.all(
+        prs.map(async ({ key, id }) => {
+          const activity: PrActivityPayload =
+            id.kind === "github"
+              ? {
+                  ...wireActivity(account.host().host, id.ref, poller.activity(id.ref)),
+                  ref: wireRef(id),
+                }
+              : await localActivity(id);
+          return [key, activity] as const;
+        }),
+      );
+      return Object.fromEntries(entries);
     },
 
     /**
@@ -10712,23 +10757,38 @@ export const startServer = async ({
      * offline/rate-limited/refused call answers 200 with saved titles and a
      * `remote.status` that says why (`src/prIdentity.ts`).
      */
-    "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
+    "GET /api/prs/identity": async (
+      url,
+      _body,
+      _signal,
+      _req,
+      res,
+    ): Promise<PrIdentitiesPayload> => {
       // GitHub answers GitHub's PRs (and text references) in one batch; a local change answers
       // from its provider.
       const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
       const asked = [...githubKeysOf(prs), ...parseTextRefs(url.searchParams.get("refs"))];
+      const locals = await Promise.all(
+        prs.map(async ({ key, id }) =>
+          id.kind === "local" ? ([key, await localIdentity(id)] as const) : null,
+        ),
+      );
+      const localIdentities: Record<string, PrIdentity> = {};
+      for (const entry of locals) if (entry) localIdentities[entry[0]] = entry[1];
+      if (asked.length === 0) {
+        // Local changes only: nothing of GitHub's, or of its account, is read.
+        answerWithoutAccount(res);
+        return { identities: localIdentities, remote: { status: "ok", remaining: null } };
+      }
       poller.noteOpen(asked.map(({ ref }) => ref));
       const answered = wireIdentities(
         account.host().host,
         asked,
         await prIdentities(asked.map(({ ref }) => ref)),
       );
-      const byKey: Record<string, PrIdentity> = { ...answered.identities };
+      const byKey: Record<string, PrIdentity> = { ...answered.identities, ...localIdentities };
       for (const { key, id } of prs) {
-        if (id.kind === "local") {
-          byKey[key] = await localIdentity(id);
-          continue;
-        }
+        if (id.kind === "local") continue;
         const identity = answered.identities[key];
         if (identity) byKey[key] = { ...identity, ref: wireRef(id) };
       }
@@ -10743,12 +10803,13 @@ export const startServer = async ({
      * its response) hostage for all of it. A build failure surfaces on that
      * GET, which is exactly what the client's session-error escape watches.
      */
-    "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
+    "POST /api/pr/open": async (_url, body, _signal, _req, res): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
       // A locator is the dispatcher's: a local change needs no repository lookup or account.
       if (locatorProvider(text.trim()) !== null) {
         const resolution = await changeDispatch.resolveLocator(text.trim());
         if ("refused" in resolution) throw new ChangeRefusedError(resolution.refused);
+        if (resolution.id.kind === "local") answerWithoutAccount(res);
         return { ref: wireRef(resolution.id) };
       }
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
@@ -10783,11 +10844,14 @@ export const startServer = async ({
      * argument) to a ref with its locator, or why none (`src/prResolve.ts`). Parse only, like
      * `POST /api/pr/open`: no session is built.
      */
-    "POST /api/prs/resolve": async (_url, body): Promise<PrResolveResult> => {
+    "POST /api/prs/resolve": async (_url, body, _signal, _req, res): Promise<PrResolveResult> => {
       const { text } = asResolveBody(body);
+      // A local provider's locator is classified without the served host.
+      const provider = locatorProvider(text.trim());
+      if (provider !== null && provider !== GITHUB_PROVIDER) answerWithoutAccount(res);
       return resolvePrText(text, {
-        host: account.host().host,
-        origin: account.host().web,
+        host: () => account.host().host,
+        origin: () => account.host().web,
         currentRepo: () => unadmittedRootGithub.currentRepoOrNull(),
         resolveArgument: (argument) =>
           resolveLaunchTarget(unadmittedRootGithub, argument, {
@@ -10859,18 +10923,14 @@ export const startServer = async ({
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // A PR route answers as its bound identity (spec §8.3); everything else as the default.
     let stampAccount = account;
+    // Stamped when the headers go out, unless the answer is about local changes only.
+    stampAccountRevision(res, () => stampAccount);
     let url: URL;
     try {
       url = new URL(req.url ?? "/", "http://localhost");
     } catch {
-      stampAccountRevision(res, () => stampAccount);
       return sendJson(res, 400, { error: "bad request url" });
     }
-    // The change a PR route names is decided first, by its provider's dispatch: a local change's
-    // answer reads no account at all, not even the revision every other answer is stamped with.
-    const prPath = await parsePrPath(url.pathname, changeDispatch);
-    const local = prPath && "id" in prPath && prPath.id.kind === "local" ? prPath.id : null;
-    if (local === null) stampAccountRevision(res, () => stampAccount);
     const secFetchSite =
       typeof req.headers["sec-fetch-site"] === "string" ? req.headers["sec-fetch-site"] : undefined;
     if (
@@ -10885,6 +10945,24 @@ export const startServer = async ({
     req.on("close", () => {
       if (!res.writableEnded) abandoned.abort();
     });
+    // The change a PR route names is decided first, by its provider's dispatch: a local change's
+    // answer reads no account at all, not even the revision every other answer is stamped with.
+    // Only a registered local provider's lookup is awaited.
+    let prPath: PrPathMatch | PrPathRefusal | null;
+    const pathNamed = parsePrPath(url.pathname, changeDispatch);
+    if (pathNamed && "lookup" in pathNamed) {
+      answerWithoutAccount(res);
+      try {
+        prPath = await pathNamed.lookup();
+      } catch (error) {
+        return sendJson(res, 500, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    } else {
+      prPath = pathNamed;
+    }
+    const local = prPath && "id" in prPath && prPath.id.kind === "local" ? prPath.id : null;
     if (prPath && "refused" in prPath) {
       const { status, code, error } = prPath.refused;
       return sendJson(res, status, { error, code });
@@ -10909,7 +10987,7 @@ export const startServer = async ({
     const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
     // A route's own capability is refused from the host's column alone: before the PR's
     // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
-    const column = hostCapabilities();
+    const column = scoped ? hostCapabilities() : NO_CAPABILITIES;
     const routeCapability = scoped ? ROUTE_CAPABILITIES[routeKey] : undefined;
     let refusal: UnsupportedCapabilityError | null =
       routeCapability && !column[routeCapability]

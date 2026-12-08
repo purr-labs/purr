@@ -120,6 +120,27 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
     },
   });
   const localPath = `${srv.base}/api/pr/${ENCODED}`;
+  // GitHub's identity batch answers the PR's title.
+  srv.gh.respondAlways(
+    "PrIdentityFields",
+    JSON.stringify({
+      data: {
+        p0: {
+          pullRequest: {
+            title: "Smoke on GitHub",
+            headRefOid: c1.oid,
+            isDraft: false,
+            state: "OPEN",
+            updatedAt: "2026-09-01T00:09:00Z",
+            headRefName: "feature",
+            baseRefName: "main",
+            author: { login: "author", __typename: "User" },
+          },
+        },
+        rateLimit: { cost: 1, remaining: 4996, resetAt: "2099-01-01T01:00:00Z" },
+      },
+    }),
+  );
 
   // Sessions: each its own, each named by its own locator.
   const github = await read(await fetch(`${srv.pr}/session`));
@@ -146,9 +167,27 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
     const identity = await read(await fetch(`${srv.base}/api/prs/identity?prs=${prs}`));
     assert.equal(identity.identities?.[LOCATOR]?.title, "Local smoke", prs);
     assert.deepEqual(identity.identities?.[LOCATOR]?.ref, LOCAL_REF, prs);
-    const answered = identity.identities?.[GITHUB_KEY];
-    if (answered) assert.deepEqual(answered.ref, GITHUB_REF, prs);
+    assert.equal(identity.identities?.[GITHUB_KEY]?.title, "Smoke on GitHub", prs);
+    assert.deepEqual(identity.identities?.[GITHUB_KEY]?.ref, GITHUB_REF, prs);
   }
+  // GitHub's PR named by its locator, a URL or another case: each requested key gets its answer.
+  const spellings = [
+    GITHUB_REF.locator,
+    "Octo/Smoke#1",
+    "https://github.com/octo/smoke/pull/1",
+    LOCATOR,
+  ];
+  const named = await read(
+    await fetch(
+      `${srv.base}/api/prs/identity?prs=${spellings.map((key) => encodeURIComponent(key)).join(",")}`,
+    ),
+  );
+  for (const key of spellings.slice(0, 3)) {
+    assert.equal(named.identities?.[key]?.title, "Smoke on GitHub", key);
+    assert.deepEqual(named.identities?.[key]?.ref, GITHUB_REF, key);
+  }
+  assert.equal(named.identities?.[LOCATOR]?.title, "Local smoke");
+
   const allLocal = await read(
     await fetch(`${srv.base}/api/activity?prs=${ENCODED}&active=${ENCODED}`),
   );

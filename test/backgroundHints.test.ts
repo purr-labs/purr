@@ -177,6 +177,22 @@ void test("a restored tab hinted as live hubot has its identity batch read as hu
   assert.deepEqual(readersOf(s.gh, 3, before), [hubot.login], "read once, as hubot");
 });
 
+void test("a restored tab named by its locator keeps its hint as live hubot", async (t) => {
+  const { s } = await startHinting(t, "purr-hints-locator-");
+  await hubotLive(s);
+  assert.equal(await stripTitle(s, 3), "PR 3 as octocat");
+  const locator = "github:github.com:octo/smoke#3";
+  await putPresence(s, {
+    window: "w1",
+    seq: 1,
+    prs: [locator],
+    acting: { [locator]: hubot.userId },
+  });
+  assert.equal(s.hook.contextOf(ref3), s.identities.liveFor(asHubot));
+  await eventually(() => recordTitle(s, ref3) === "PR 3 as hubot", "PR 3 re-read as hubot");
+  assert.equal(await stripTitle(s, 3), "PR 3 as hubot");
+});
+
 void test("a restored tab hinted as live hubot is read as hubot while the default is signed out", async (t) => {
   const { s } = await startHinting(t, "purr-hints-only-healthy-");
   const hubotCtx = await hubotLive(s);
