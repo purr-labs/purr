@@ -416,3 +416,90 @@ describe("subjects classification per provider", () => {
     expect(useUi.getState().tabs[0]).toEqual(localHubotRef);
   });
 });
+
+describe("external navigation gating via webLinks", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetAccountRevisionForTests();
+    resetUi({ pr: null, tabs: [], identities: {} });
+  });
+
+  it("offers external github.com links only on a GitHub tab, never on a local tab with the same repo and number (loading and loaded)", () => {
+    const auth = makeAuth({ webOrigin: "https://github.com" });
+    const sameRepoLocal: PrRefPayload = {
+      locator: "testlocal:acme/api#10",
+      repoPath: "acme/api",
+      repoName: "api",
+      repoOwner: "acme",
+      number: 10,
+      needsAccount: false,
+      subjectsKey: "testlocal",
+      webLinks: false,
+    };
+
+    // 1. Loading (no session cached yet, title comes from identities snapshot)
+    const loadingIdentities = {
+      [githubRef.locator]: {
+        title: "Shared title",
+        state: "OPEN" as const,
+        asOf: "2026-09-02T00:00:00Z",
+      },
+      [sameRepoLocal.locator]: {
+        title: "Shared title",
+        state: "OPEN" as const,
+        asOf: "2026-09-02T00:00:00Z",
+      },
+    };
+
+    resetUi({ pr: sameRepoLocal, tabs: [sameRepoLocal, githubRef], identities: loadingIdentities });
+    const localLoading = render(<Toolbar />, { wrapper: wrapperFor(makeClient(auth)) });
+    expect(document.querySelectorAll("a[href]")).toHaveLength(0);
+    expect(document.querySelector("[data-pr-title]")?.tagName.toLowerCase()).toBe("span");
+    localLoading.unmount();
+
+    resetUi({ pr: githubRef, tabs: [sameRepoLocal, githubRef], identities: loadingIdentities });
+    const ghLoading = render(<Toolbar />, { wrapper: wrapperFor(makeClient(auth)) });
+    const ghLoadingLink = document.querySelector<HTMLAnchorElement>("a[data-pr-title]");
+    expect(ghLoadingLink?.getAttribute("href")).toBe("https://github.com/acme/api/pull/10");
+    ghLoading.unmount();
+
+    // 2. Loaded
+    resetUi({ pr: sameRepoLocal, tabs: [sameRepoLocal, githubRef], identities: loadingIdentities });
+    const localLoaded = renderWithData(<Toolbar />, {
+      client: makeClient(auth),
+      session: makeSession({
+        repo: sameRepoLocal.repoPath,
+        ref: sameRepoLocal,
+        pr: {
+          ...makeSession().pr,
+          number: sameRepoLocal.number,
+          // Even a URL a payload supplies is not linked: a local change has no web page.
+          url: "https://github.com/acme/api/pull/10",
+          title: "Shared title",
+        },
+      }),
+      review: emptyReview,
+    });
+    expect(document.querySelectorAll("a[href]")).toHaveLength(0);
+    localLoaded.unmount();
+
+    resetUi({ pr: githubRef, tabs: [sameRepoLocal, githubRef], identities: loadingIdentities });
+    renderWithData(<Toolbar />, {
+      client: makeClient(auth),
+      session: makeSession({
+        repo: githubRef.repoPath,
+        ref: githubRef,
+        pr: {
+          ...makeSession().pr,
+          number: githubRef.number,
+          url: "https://github.com/acme/api/pull/10",
+          title: "Shared title",
+        },
+      }),
+      review: emptyReview,
+    });
+    expect(
+      document.querySelector<HTMLAnchorElement>("a[data-pr-title]")?.getAttribute("href"),
+    ).toBe("https://github.com/acme/api/pull/10");
+  });
+});

@@ -12,6 +12,7 @@ import type { AuthPayload, GhAccountsPayload, PrActingPayload } from "@purr/api-
 import { api, ApiError, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { youOf } from "../lib/you.ts";
+import { useUi } from "../store.ts";
 import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { authKey, ghAccountsKey, prKey, usageKey } from "./keys.ts";
@@ -83,9 +84,13 @@ export const WebOriginContext = createContext<string | undefined | null>(null);
  */
 export const useWebUrl = (): WebUrlBuilder | undefined => {
   const origin = useContext(WebOriginContext) ?? undefined;
+  const webLinks = useUi((state) => state.pr?.webLinks);
   return useMemo(
-    () => (origin === undefined ? undefined : (path: string) => webUrl(origin, path)),
-    [origin],
+    () =>
+      origin === undefined || webLinks === false
+        ? undefined
+        : (path: string) => webUrl(origin, path),
+    [origin, webLinks],
   );
 };
 

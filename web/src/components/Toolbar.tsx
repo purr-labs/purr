@@ -784,7 +784,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const repoLabel = session?.repo ?? (activeRef ? (activeRef.repoPath ?? PR_LOADING_LABEL) : "");
   // GitHub's own PR URL first (a non-empty one); built on the host's web origin otherwise;
   // null while unknown.
-  const suppliedPrUrl = pr?.url || undefined;
+  const suppliedPrUrl = activeRef?.webLinks === false ? undefined : pr?.url || undefined;
   const repoUrl =
     suppliedPrUrl?.replace(/\/pull\/\d+.*$/, "") ??
     (describedRef ? webUrl?.(`/${describedRef.repoPath}`) : undefined) ??
