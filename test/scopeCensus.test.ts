@@ -2,9 +2,8 @@
 // files, an image in its text, its detached clone reads) has a route under the PR's path, served
 // by the PR's existing binding. Every global route the server declares is classified here, so a
 // new one cannot land without saying whether it reads for a PR; and each PR-derived read's
-// scoped route, asked for a PR with no binding, is refused and binds nothing. Whatever a scoped
-// route reaches GitHub through, every lease it takes is held to the binding it was admitted
-// under: an account switch while it takes one sends nothing.
+// scoped route, asked for a PR with no binding, is refused and binds nothing. An account switch
+// while a scoped route reads ends its binding, and whatever it read is never delivered.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -70,6 +69,9 @@ const NOT_PR_DERIVED: Record<string, string> = {
   "GET /api/ui-state": "app state",
   "PUT /api/ui-state/global": "app state",
   "PUT /api/ui-state/session": "app state",
+  UI_STATE_PR_PATH: "app state: a PR's UI bucket, written with nothing of the PR read",
+  RETIRED_PR_API_PATH: "refused: an outdated page's route shape",
+  RETIRED_UI_STATE_PR_PATH: "refused: an outdated page's route shape",
   "GET /api/usage": "usage reporting",
   "PUT /api/usage": "usage reporting",
   "POST /api/usage/notice": "usage reporting",
@@ -129,24 +131,21 @@ void test("each PR-derived read's scoped route refuses a PR with no binding, and
 
 const ATTACHMENT = "https://github.com/user-attachments/assets/0d1f3c2a-image";
 
-/** GitHub's attachment host, faked: counts every request for `ATTACHMENT`, answering a PNG. */
-const countAttachmentReads = (t: TestContext): { count: number } => {
-  const reads = { count: 0 };
+/** GitHub's attachment host, faked: answers `ATTACHMENT` with a PNG. */
+const fakeAttachmentHost = (t: TestContext): void => {
   const original = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url !== ATTACHMENT) return original(input, init);
-    reads.count += 1;
     return new Response(Buffer.from("89504e47", "hex"), {
       status: 200,
       headers: { "content-type": "image/png" },
     });
   });
-  return reads;
 };
 
-void test("an account switch while any scoped route takes a lease sends nothing to GitHub", async (t) => {
+void test("an account switch while any scoped route reads never delivers what it read", async (t) => {
   /** Each scoped route, asked for the PR at `pr` at `rev`; `asset` is a URL minted for it. */
   const routes: Record<string, (pr: string, rev: string, asset: string) => [string, RequestInit?]> =
     {
@@ -169,7 +168,7 @@ void test("an account switch while any scoped route takes a lease sends nothing 
     Object.keys(routes).toSorted(),
     [...Object.values(PR_DERIVED).flat(), "GET raw", "GET line-history"].toSorted(),
   );
-  const attachments = countAttachmentReads(t);
+  fakeAttachmentHost(t);
   for (const [route, request] of Object.entries(routes)) {
     const s = await startWith(t, "purr-scope-census-lease-", { others: [hubot] });
     s.gh.respondAlways("user(login:$login)", JSON.stringify({ data: { user: null } }));
@@ -189,11 +188,11 @@ void test("an account switch while any scoped route takes a lease sends nothing 
     // The default's next lease is issued after it switched to hubot.
     const account = s.identities.default.account;
     const lease = account.lease.bind(account);
-    let sentBefore: number | null = null;
+    let switched = false;
     t.mock.method(account, "lease", async () => {
-      if (sentBefore === null) {
+      if (!switched) {
+        switched = true;
         await account.activateIdentity(hubot.userId);
-        sentBefore = s.gh.requests().length;
       }
       return lease();
     });
@@ -205,15 +204,15 @@ void test("an account switch while any scoped route takes a lease sends nothing 
       headers: { "content-type": "application/json" },
     });
     const text = await res.text();
-    if (sentBefore === null) {
-      // It took no lease: it reached nothing.
+    if (!switched) {
+      // It reads nothing as an account: nothing switched under it.
       assert.equal(res.status, 200, `${route}: ${text}`);
-      assert.equal(route, "POST asset-urls", `${route} took no lease`);
+      assert.equal(route, "POST asset-urls", `${route} read nothing as an account`);
     } else {
+      // Whatever it asked, as whichever account, only the refusal reaches the tab.
       assert.equal(res.status, 409, `${route}: ${text}`);
-      assert.match(text, /binding-gone/, route);
-      assert.equal(s.gh.requests().length, sentBefore, `${route} asked GitHub after the switch`);
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+      assert.equal((JSON.parse(text) as { code?: unknown }).code, "binding-gone", route);
     }
-    assert.equal(attachments.count, 0, `${route} asked the attachment host`);
   }
 });

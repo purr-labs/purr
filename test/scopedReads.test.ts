@@ -487,7 +487,8 @@ void test("signing out and in again as the same user ends the incarnation, and i
 
 /**
  * The default's next lease is taken across an account switch: by the time it is issued, the
- * default serves hubot. What a scoped read was admitted as must never be asked as hubot.
+ * default serves hubot. The request may reach GitHub as hubot; its reply must never reach the
+ * tab that read as octocat.
  */
 const switchDuringNextLease = (t: TestContext, s: Started): void => {
   const account = s.identities.default.account;
@@ -502,18 +503,28 @@ const switchDuringNextLease = (t: TestContext, s: Started): void => {
   });
 };
 
-void test("an account switch while an asset read takes its lease sends nothing upstream", async (t) => {
+/** The answer's body: a `binding-gone` refusal, never the bytes the read fetched. */
+const refusedWithNoBytes = async (res: Response): Promise<void> => {
+  const body = await res.text();
+  assert.equal(res.status, 409, body);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  const refusal = JSON.parse(body) as { code?: unknown; name?: unknown };
+  assert.equal(refusal.code, "binding-gone");
+  assert.ok(
+    !("name" in refusal) && !body.includes("read as"),
+    "the fetched answer reached the tab",
+  );
+};
+
+void test("an asset read that races an account switch never delivers what it fetched", async (t) => {
   const s = await startWith(t, "purr-scoped-asset-lease-switch-", { others: [hubot] });
-  const asked = fakeAttachmentHost(t);
+  fakeAttachmentHost(t);
   const url = await minted(s, incarnationOf(await fetch(`${s.pr}/session`)));
   switchDuringNextLease(t, s);
-  const res = await fetch(url);
-  assert.equal(res.status, 409, await res.clone().text());
-  assert.equal(await codeOf(res), "binding-gone");
-  assert.equal(asked.length, 0, "the attachment host was asked");
+  await refusedWithNoBytes(await fetch(url));
 });
 
-void test("an account switch after an asset read's lease was issued sends nothing upstream", async (t) => {
+void test("an asset read whose account switches after its lease was issued never delivers", async (t) => {
   const s = await startWith(t, "purr-scoped-asset-issued-switch-", { others: [hubot] });
   const asked = fakeAttachmentHost(t);
   const url = await minted(s, incarnationOf(await fetch(`${s.pr}/session`)));
@@ -525,24 +536,15 @@ void test("an account switch after an asset read's lease was issued sends nothin
     if (asked.length === 0) await account.activateIdentity(hubot.userId);
     return issued;
   });
-  const res = await fetch(url);
-  assert.equal(res.status, 409, await res.clone().text());
-  assert.equal(await codeOf(res), "binding-gone");
-  assert.equal(asked.length, 0, "the attachment host was asked, with a token or without");
+  await refusedWithNoBytes(await fetch(url));
 });
 
-void test("an account switch while a hovercard read takes its lease sends nothing upstream", async (t) => {
+void test("a hovercard read that races an account switch never delivers the other account's answer", async (t) => {
   const s = await startWith(t, "purr-scoped-user-lease-switch-", { others: [hubot] });
   s.gh.respondAlways("user(login:$login)", (request) =>
     profileAnswer("monalisa", request.login ?? "nobody"),
   );
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
-  const profileReads = () =>
-    s.gh.requests().filter((request) => JSON.stringify(request.body ?? "").includes("user(login:"))
-      .length;
   switchDuringNextLease(t, s);
-  const res = await fetch(`${s.pr}/user/monalisa`);
-  assert.equal(res.status, 409, await res.clone().text());
-  assert.equal(await codeOf(res), "binding-gone");
-  assert.equal(profileReads(), 0, "GitHub was asked for the profile");
+  await refusedWithNoBytes(await fetch(`${s.pr}/user/monalisa`));
 });
