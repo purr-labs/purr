@@ -4121,6 +4121,59 @@ const answerWithoutAccount = (res: ServerResponse): void => {
   ACCOUNT_FREE.add(res);
 };
 
+/** The routes whose body names changes: read before routing, so those are classified too. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: the change-naming body routes
+const BODY_NAMES_CHANGES: ReadonlySet<string> = new Set([
+  "POST /api/pr/open",
+  "POST /api/prs/resolve",
+  "PUT /api/presence",
+]);
+
+/**
+ * The texts naming a change that a request carries beside its path: the `prs`, `refs`, `active`
+ * and `pr` params, and a change-naming body's `ref`, `text`, `prs` and `acting` keys.
+ */
+const changeTextsOf = (url: URL, body: unknown): string[] => {
+  const texts = [
+    ...splitPrKeys(url.searchParams.get("prs")),
+    ...splitPrKeys(url.searchParams.get("refs")),
+  ];
+  for (const param of ["active", "pr"]) {
+    const value = url.searchParams.get(param);
+    if (value) texts.push(value);
+  }
+  if (isRecord(body)) {
+    for (const field of ["ref", "text"]) {
+      const value = body[field];
+      if (typeof value === "string" && value.trim() !== "") texts.push(value);
+    }
+    if (Array.isArray(body.prs)) {
+      for (const key of body.prs) if (typeof key === "string") texts.push(key);
+    }
+    if (isRecord(body.acting)) texts.push(...Object.keys(body.acting));
+  }
+  return texts;
+};
+
+/** An error answered about local changes only: its status and body, with nothing of an account. */
+const accountFreeErrorOf = (error: unknown): { status: number; body: object } => {
+  if (error instanceof ChangeRefusedError) {
+    const { status, code, error: refusedWith } = error.refusal;
+    return { status, body: { error: refusedWith, code } };
+  }
+  if (error instanceof UnsupportedCapabilityError || error instanceof UnservedOperationError) {
+    return { status: 404, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof BadRequest) {
+    return {
+      status: 400,
+      body: { error: error.message, ...(error.code === undefined ? {} : { code: error.code }) },
+    };
+  }
+  if (error instanceof NotFound) return { status: 404, body: { error: error.message } };
+  return { status: 500, body: { error: error instanceof Error ? error.message : String(error) } };
+};
+
 /** One stored identity as the auth answer and the tabs' choices show it. */
 interface StoredIdentityStatus {
   userId: string;
@@ -10701,13 +10754,7 @@ export const startServer = async ({
      * real tab strip would ever hold — the cap keeps one request bounded, and
      * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
-    "GET /api/activity": async (
-      url,
-      _body,
-      _signal,
-      _req,
-      res,
-    ): Promise<Record<string, PrActivityPayload>> => {
+    "GET /api/activity": async (url): Promise<Record<string, PrActivityPayload>> => {
       // `prs` and `active` are dispatched apart: GitHub's poller watches only GitHub's PRs, and
       // a local change answers from its own session.
       const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
@@ -10725,8 +10772,6 @@ export const startServer = async ({
       } else {
         poller.noteActivity(undefined);
       }
-      // Local changes only: nothing of GitHub's account is read for the answer.
-      if (prs.every(({ id }) => id.kind === "local")) answerWithoutAccount(res);
       const entries = await Promise.all(
         prs.map(async ({ key, id }) => {
           const activity: PrActivityPayload =
@@ -10757,15 +10802,8 @@ export const startServer = async ({
      * offline/rate-limited/refused call answers 200 with saved titles and a
      * `remote.status` that says why (`src/prIdentity.ts`).
      */
-    "GET /api/prs/identity": async (
-      url,
-      _body,
-      _signal,
-      _req,
-      res,
-    ): Promise<PrIdentitiesPayload> => {
-      // GitHub answers GitHub's PRs (and text references) in one batch; a local change answers
-      // from its provider.
+    "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
+      // GitHub answers GitHub's PRs (and text references) in one batch; a local change answers from its provider.
       const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
       const asked = [...githubKeysOf(prs), ...parseTextRefs(url.searchParams.get("refs"))];
       const locals = await Promise.all(
@@ -10776,8 +10814,7 @@ export const startServer = async ({
       const localIdentities: Record<string, PrIdentity> = {};
       for (const entry of locals) if (entry) localIdentities[entry[0]] = entry[1];
       if (asked.length === 0) {
-        // Local changes only: nothing of GitHub's, or of its account, is read.
-        answerWithoutAccount(res);
+        // Local changes only: nothing of GitHub's is read.
         return { identities: localIdentities, remote: { status: "ok", remaining: null } };
       }
       poller.noteOpen(asked.map(({ ref }) => ref));
@@ -10803,13 +10840,12 @@ export const startServer = async ({
      * its response) hostage for all of it. A build failure surfaces on that
      * GET, which is exactly what the client's session-error escape watches.
      */
-    "POST /api/pr/open": async (_url, body, _signal, _req, res): Promise<OpenPrResult> => {
+    "POST /api/pr/open": async (_url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
       // A locator is the dispatcher's: a local change needs no repository lookup or account.
       if (locatorProvider(text.trim()) !== null) {
         const resolution = await changeDispatch.resolveLocator(text.trim());
         if ("refused" in resolution) throw new ChangeRefusedError(resolution.refused);
-        if (resolution.id.kind === "local") answerWithoutAccount(res);
         return { ref: wireRef(resolution.id) };
       }
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
@@ -10844,11 +10880,8 @@ export const startServer = async ({
      * argument) to a ref with its locator, or why none (`src/prResolve.ts`). Parse only, like
      * `POST /api/pr/open`: no session is built.
      */
-    "POST /api/prs/resolve": async (_url, body, _signal, _req, res): Promise<PrResolveResult> => {
+    "POST /api/prs/resolve": async (_url, body): Promise<PrResolveResult> => {
       const { text } = asResolveBody(body);
-      // A local provider's locator is classified without the served host.
-      const provider = locatorProvider(text.trim());
-      if (provider !== null && provider !== GITHUB_PROVIDER) answerWithoutAccount(res);
       return resolvePrText(text, {
         host: () => account.host().host,
         origin: () => account.host().web,
@@ -10920,6 +10953,17 @@ export const startServer = async ({
     },
   };
 
+  /** Whether `text` names a registered local provider's change (its lookup still to come). */
+  const isRegisteredLocal = (text: string): boolean => {
+    const trimmed = text.trim();
+    const provider = locatorProvider(trimmed);
+    return (
+      provider !== null &&
+      provider !== GITHUB_PROVIDER &&
+      "lookup" in changeDispatch.classifyLocator(trimmed)
+    );
+  };
+
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // A PR route answers as its bound identity (spec §8.3); everything else as the default.
     let stampAccount = account;
@@ -10945,13 +10989,30 @@ export const startServer = async ({
     req.on("close", () => {
       if (!res.writableEnded) abandoned.abort();
     });
-    // The change a PR route names is decided first, by its provider's dispatch: a local change's
-    // answer reads no account at all, not even the revision every other answer is stamped with.
+    // The body, read first for a route whose body names changes (so they are classified with
+    // the rest), or for a route whose body can ask for a capability the host's column declares
+    // false (so that refusal comes before routing).
+    let earlyBody: { body: unknown } | { error: unknown } | null = null;
+    if (BODY_NAMES_CHANGES.has(`${req.method} ${url.pathname}`)) {
+      try {
+        earlyBody = { body: await readBody(req) };
+      } catch (error) {
+        earlyBody = { error };
+      }
+    }
+    // Every change the request names is classified first, with nothing awaited. A request naming
+    // only local changes is answered without the account: no revision stamp, no account read.
+    const pathNamed = parsePrPath(url.pathname, changeDispatch);
+    const namesLocalOnly = [
+      pathNamed === null ? null : "lookup" in pathNamed,
+      ...changeTextsOf(url, earlyBody && "body" in earlyBody ? earlyBody.body : null).map(
+        isRegisteredLocal,
+      ),
+    ].filter((named) => named !== null);
+    if (namesLocalOnly.length > 0 && namesLocalOnly.every(Boolean)) answerWithoutAccount(res);
     // Only a registered local provider's lookup is awaited.
     let prPath: PrPathMatch | PrPathRefusal | null;
-    const pathNamed = parsePrPath(url.pathname, changeDispatch);
     if (pathNamed && "lookup" in pathNamed) {
-      answerWithoutAccount(res);
       try {
         prPath = await pathNamed.lookup();
       } catch (error) {
@@ -10993,9 +11054,6 @@ export const startServer = async ({
       routeCapability && !column[routeCapability]
         ? new UnsupportedCapabilityError(routeCapability)
         : null;
-    // The body, when it was read before the resolve: only for a route whose body can ask for a
-    // capability the host's column declares false, so that refusal comes before routing too.
-    let earlyBody: { body: unknown } | { error: unknown } | null = null;
     // The identity a PR route is served as, resolved once, and recorded as serving the PR.
     // A resolution that fails leaves none: the route answers its error, stamped as the default.
     let servedCtx: IdentityContext | undefined;
@@ -12257,6 +12315,11 @@ export const startServer = async ({
             epoch: current?.epoch ?? null,
           });
         }
+      }
+      // A request naming only local changes is answered with nothing of the account.
+      if (ACCOUNT_FREE.has(res)) {
+        const answer = accountFreeErrorOf(error);
+        return sendJson(res, answer.status, answer.body);
       }
       const isPrRoute = Boolean(scoped);
       const scope = routeScopeOf(req, url);

@@ -214,14 +214,22 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
   });
   let builds = 0;
   let lookups = 0;
+  const registration = localRegistration(
+    provider,
+    { sandbox: [SEED] },
+    { opened: () => builds++, looked: () => lookups++ },
+  );
   const providers: LocalProviders = new Map([
     [
       TEST_PROVIDER,
-      localRegistration(
-        provider,
-        { sandbox: [SEED] },
-        { opened: () => builds++, looked: () => lookups++ },
-      ),
+      {
+        ...registration,
+        // `broken` is a change whose lookup fails: the provider's store cannot be read.
+        lookup: (name: string, number: number) =>
+          name === "broken"
+            ? Promise.reject(new Error("the provider's store is unreadable"))
+            : registration.lookup(name, number),
+      },
     ],
   ]);
   let before = 0;
@@ -629,4 +637,48 @@ void test("the terminal's commands as the CLI calls them, with no local provider
   await assert.rejects(syncCommand(LOCATOR, owners, deps, columns), /invalid PR locator/);
   assert.equal(asked.length, 2);
   await r.assertUntouched();
+});
+
+/** A GitHub PR the fake GitHub serves no data for: its answers still read the account. */
+const GITHUB_KEY = "octo/smoke#1";
+
+void test("an answer naming GitHub's PR, or no change at all, carries the account revision", async (t) => {
+  const w = await world(t);
+  await assertSession(w);
+  const github = encodeURIComponent(GITHUB_KEY);
+  for (const path of [
+    `/api/activity?active=${github}`,
+    "/api/activity",
+    "/api/prs/identity",
+    `/api/activity?prs=${ENCODED},${github}&active=${ENCODED}`,
+    `/api/prs/identity?prs=${github},${ENCODED}`,
+  ]) {
+    const res = await fetch(`${w.base}${path}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, `${path}: ${text}`);
+    assert.notEqual(res.headers.get("x-purr-account"), null, path);
+  }
+});
+
+void test("a failure answering only local changes reads no account", async (t) => {
+  const w = await world(t);
+  const BROKEN = encodeURIComponent("testlocal:local:broken#1");
+  const requests: [string, RequestInit | undefined, number][] = [
+    ["/api/pr/open", json("POST", { ref: "testlocal:local:broken#1" }), 500],
+    [`/api/prs/identity?prs=${BROKEN}`, undefined, 500],
+    [`/api/prs/identity?prs=${ENCODED},${BROKEN}`, undefined, 500],
+    [
+      `/api/asset-proxy?url=${encodeURIComponent("https://github.com/user-attachments/assets/a")}&pr=${ENCODED}`,
+      undefined,
+      404,
+    ],
+  ];
+  for (const [path, init, status] of requests) {
+    await w.mark();
+    const res = await fetch(`${w.base}${path}`, init);
+    const text = await res.text();
+    assert.equal(res.status, status, `${path}: ${text}`);
+    assert.equal(res.headers.get("x-purr-account"), null, path);
+    await w.assertUntouched();
+  }
 });

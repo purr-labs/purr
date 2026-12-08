@@ -1474,3 +1474,34 @@ void test("identityTier.invalidate arriving during an in-flight fetch is not swa
   const final = await provider([probeRefA]);
   assert.deepEqual(final.identities["o/r#1"]?.stack, freshStack);
 });
+
+void test("each requested spelling of a PR gets its identity and its inaccessible entry", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: {
+        p0: identityNode("Available PR"),
+        p1: { pullRequest: null },
+        rateLimit: { cost: 1, remaining: 4990, resetAt: "2026-09-03T01:00:00Z" },
+      },
+      errors: [{ type: "NOT_FOUND", path: ["p1", "pullRequest"], message: "Could not resolve" }],
+    })}`,
+  );
+  const base = await startTestServer(t, gh);
+  const locator = loc("octo/purr#1");
+  const missing = loc("octo/purr#2");
+  // PR #2 by its locator and by a text reference in another case: both are inaccessible.
+  const payload = await json<PrIdentitiesPayload>(
+    await fetch(
+      `${url(base, ["octo/purr#1", "octo/purr#2"])}&refs=${encodeURIComponent("Octo/Purr#2")}`,
+    ),
+  );
+  assert.equal(payload.identities[locator]?.title, "Available PR");
+  assert.deepEqual(payload.inaccessible, [missing, "Octo/Purr#2"]);
+});
