@@ -3,7 +3,7 @@
 // read under, signed with a key this process holds alone. A token is only ever redeemed by the
 // process that minted it, so a restart retires every one.
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 /** What a minted asset URL names. */
 export interface AssetToken {
@@ -12,15 +12,13 @@ export interface AssetToken {
   /** The PR's key (`refKey`). */
   readonly change: string;
   /** The PR's binding incarnation the content was read under. */
-  readonly incarnation: number;
+  readonly incarnation: string;
 }
 
 export interface AssetTokens {
   mint(token: AssetToken): string;
   /** What `text` names, or null unless this process minted it, unaltered. */
   redeem(text: string): AssetToken | null;
-  /** A stable tag of `text` (its answer's ETag): it changes with the token, and only then. */
-  tag(text: string): string;
 }
 
 const isToken = (value: unknown): value is AssetToken =>
@@ -31,7 +29,7 @@ const isToken = (value: unknown): value is AssetToken =>
   "change" in value &&
   typeof value.change === "string" &&
   "incarnation" in value &&
-  typeof value.incarnation === "number";
+  typeof value.incarnation === "string";
 
 /** A process's asset tokens, signed with `key` (a fresh random key by default). */
 export const createAssetTokens = (key: Buffer = randomBytes(32)): AssetTokens => {
@@ -59,6 +57,5 @@ export const createAssetTokens = (key: Buffer = randomBytes(32)): AssetTokens =>
         ? { url: parsed.url, change: parsed.change, incarnation: parsed.incarnation }
         : null;
     },
-    tag: (text) => createHash("sha256").update(text).digest("base64url").slice(0, 32),
   };
 };

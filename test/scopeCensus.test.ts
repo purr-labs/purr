@@ -90,7 +90,10 @@ void test("each PR-derived read's scoped route refuses a PR with no binding, and
     "GET asset/<token>": [`${s.pr}/asset/e30.e30`],
     "POST asset-urls": [
       `${s.pr}/asset-urls`,
-      { method: "POST", body: JSON.stringify({ incarnation: 1, urls: ["https://x/a.png"] }) },
+      {
+        method: "POST",
+        body: JSON.stringify({ incarnation: "unbound", urls: ["https://x/a.png"] }),
+      },
     ],
     "GET user/<login>": [`${s.pr}/user/octocat`],
     "GET repo/<owner>/<repo>/<tail>": [`${s.pr}/repo/octo/smoke/blob?path=file.txt&rev=${rev}`],

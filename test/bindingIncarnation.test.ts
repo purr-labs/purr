@@ -1,6 +1,7 @@
 // A PR binding's incarnation: what a scoped read checks so it knows the binding it started under
-// still stands. Reading it binds nothing; a new user or serving context, an eviction or a drop
-// ends one, and no number is ever given again.
+// still stands. Reading it binds nothing; a new user or serving context, an eviction, a drop, or
+// its context no longer serving its user ends one, and none is ever given again, even by a
+// later process.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -44,7 +45,7 @@ void test("an incarnation lasts while its user and context do, and is never give
   const second = bindings.incarnationOf(ref);
   assert.ok(second);
   assert.deepEqual(second.identity, asHubot);
-  assert.ok(second.incarnation > first.incarnation);
+  assert.notEqual(second.incarnation, first.incarnation);
 
   // Evicted: none; bound again as the same user, a number never given before.
   shown = false;
@@ -55,5 +56,52 @@ void test("an incarnation lasts while its user and context do, and is never give
   const third = bindings.incarnationOf(ref);
   assert.ok(third);
   assert.deepEqual(third.identity, asHubot);
-  assert.ok(third.incarnation > second.incarnation);
+  assert.ok(![first.incarnation, second.incarnation].includes(third.incarnation));
+});
+
+void test("an incarnation ends when its pinned context retires, and none is made", async (t) => {
+  const gh = fakeGitHub(t, { others: [hubot] });
+  await gh.account.ready;
+  const bindings = createSessionBindings(gh.identities, { leave: () => {} });
+  await bindings.rebind(ref, asHubot);
+  const live = bindings.incarnationOf(ref);
+  assert.ok(live);
+  assert.notEqual(live.ctx, gh.identities.default);
+  await gh.account.removeIdentity(hubot.userId);
+  assert.equal(gh.identities.isLive(live.ctx), false);
+  assert.equal(bindings.incarnationOf(ref), null);
+  assert.equal(bindings.incarnationOf(ref), null, "reading it again made none");
+});
+
+void test("an incarnation on the default ends once the default serves another user", async (t) => {
+  const gh = fakeGitHub(t, { others: [hubot] });
+  await gh.account.ready;
+  const bindings = createSessionBindings(gh.identities, { leave: () => {} });
+  await bindings.resolve(ref);
+  const live = bindings.incarnationOf(ref);
+  assert.ok(live);
+  assert.equal(live.ctx, gh.identities.default);
+  assert.deepEqual(live.identity, { userId: "U_octocat" });
+  // The default's account now serves hubot, before any binding has moved.
+  await gh.account.activateIdentity(hubot.userId);
+  assert.equal(gh.identities.default.account.storedUserId(), hubot.userId);
+  assert.equal(bindings.incarnationOf(ref), null);
+});
+
+void test("an incarnation from an earlier process never matches one this process gives", async (t) => {
+  const gh = fakeGitHub(t, { others: [hubot] });
+  await gh.account.ready;
+  /** The first incarnation a freshly started process gives: its module evaluated anew. */
+  const firstOfProcess = async (run: string): Promise<string | undefined> => {
+    const specifier = `../src/identityContexts.ts?process=${run}`;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the same module, evaluated anew
+    const fresh = (await import(specifier)) as typeof import("../src/identityContexts.ts");
+    const bindings = fresh.createSessionBindings(gh.identities, { leave: () => {} });
+    await bindings.resolve(ref);
+    return bindings.incarnationOf(ref)?.incarnation;
+  };
+  const before = await firstOfProcess("before");
+  const after = await firstOfProcess("after");
+  assert.ok(before !== undefined && after !== undefined);
+  assert.notEqual(after, before, "a restarted counter gave an earlier process's incarnation");
 });

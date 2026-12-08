@@ -74,7 +74,7 @@ void test("a detached read is served by the PR's binding, stamped with its ident
     const res = await fetch(url);
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(res.headers.get(SERVED_IDENTITY_HEADER), live.identity.userId);
-    assert.equal(res.headers.get(BINDING_INCARNATION_HEADER), String(live.incarnation));
+    assert.equal(res.headers.get(BINDING_INCARNATION_HEADER), live.incarnation);
     await res.arrayBuffer();
   }
   // Naming another identity than the binding's: refused, and the binding stays.
@@ -126,7 +126,7 @@ void test("a PR's hovercard is read as its binding's identity, and stamped with 
   assert.equal(res.headers.get(SERVED_IDENTITY_HEADER), hubot.userId);
   assert.equal(
     res.headers.get(BINDING_INCARNATION_HEADER),
-    String(s.hook.incarnationOf(s.ref)?.incarnation),
+    s.hook.incarnationOf(s.ref)?.incarnation,
   );
   // A malformed login is the global route's 400.
   assert.equal((await fetch(`${s.pr}/user/%zz`)).status, 400);
@@ -171,13 +171,13 @@ const fakeAttachmentHost = (t: TestContext, gate: Promise<void> = Promise.resolv
 };
 
 /** The binding incarnation `response` was read under. */
-const incarnationOf = (response: Response): number => {
+const incarnationOf = (response: Response): string => {
   const header = response.headers.get(BINDING_INCARNATION_HEADER);
   assert.ok(header, "the answer names its binding incarnation");
-  return Number(header);
+  return header;
 };
 
-const mint = (s: Started, incarnation: number, urls: string[]): Promise<Response> =>
+const mint = (s: Started, incarnation: string, urls: string[]): Promise<Response> =>
   fetch(`${s.pr}/asset-urls`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -185,7 +185,7 @@ const mint = (s: Started, incarnation: number, urls: string[]): Promise<Response
   });
 
 /** The URL `ATTACHMENT` is read through, minted under `incarnation`. */
-const minted = async (s: Started, incarnation: number): Promise<string> => {
+const minted = async (s: Started, incarnation: string): Promise<string> => {
   const res = await mint(s, incarnation, [ATTACHMENT]);
   assert.equal(res.status, 200, await res.clone().text());
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
@@ -194,7 +194,7 @@ const minted = async (s: Started, incarnation: number): Promise<string> => {
   return `${new URL(s.pr).origin}${url}`;
 };
 
-void test("a PR's asset is read through a URL minted for its binding, and revalidated on reuse", async (t) => {
+void test("a PR's asset is read through a URL minted for its binding, and asked for again on reuse", async (t) => {
   const s = await startWith(t, "purr-scoped-asset-", {});
   const asked = fakeAttachmentHost(t);
   const session = await fetch(`${s.pr}/session`);
@@ -219,17 +219,18 @@ void test("a PR's asset is read through a URL minted for its binding, and revali
   const read = await fetch(url);
   assert.equal(read.status, 200, await read.clone().text());
   assert.deepEqual(Buffer.from(await read.arrayBuffer()), PNG);
-  assert.equal(read.headers.get("cache-control"), "private, no-cache");
-  assert.equal(read.headers.get(BINDING_INCARNATION_HEADER), String(incarnation));
-  const etag = read.headers.get("etag");
-  assert.ok(etag);
+  assert.equal(read.headers.get("cache-control"), "private, no-store");
+  assert.equal(read.headers.get(BINDING_INCARNATION_HEADER), incarnation);
+  // Nothing stands in for whether the bytes behind the URL changed: no validator, no `304`.
+  assert.equal(read.headers.get("etag"), null);
   // The attachment host is asked with the binding's token.
   assert.equal(asked.length, 1);
   assert.equal(asked[0]?.authorization, "Bearer token_octocat");
-  // Reused: revalidated through the binding check, unchanged, and not read again.
-  const again = await fetch(url, { headers: { "if-none-match": etag } });
-  assert.equal(again.status, 304);
-  assert.equal(asked.length, 1);
+  // Reused, even naming a tag: read again from the attachment host, never answered `304`.
+  const again = await fetch(url, { headers: { "if-none-match": '"any"' } });
+  assert.equal(again.status, 200);
+  assert.deepEqual(Buffer.from(await again.arrayBuffer()), PNG);
+  assert.equal(asked.length, 2);
   // A token altered, or minted for another PR, names nothing.
   assert.equal((await fetch(`${url}x`)).status, 404);
   const other = url.replace("/octo/smoke/1/", "/octo/smoke/2/");
@@ -244,8 +245,7 @@ void test("content read as one identity is not minted, nor its asset read, once 
   const session = await fetch(`${s.pr}/session`);
   const asOctocat = incarnationOf(session);
   const url = await minted(s, asOctocat);
-  const etag = (await fetch(url)).headers.get("etag");
-  assert.ok(etag);
+  assert.equal((await fetch(url)).status, 200);
   assert.equal(asked.length, 1);
 
   await s.hook.rebind(s.ref, asHubot);
@@ -253,12 +253,10 @@ void test("content read as one identity is not minted, nor its asset read, once 
   const late = await mint(s, asOctocat, [ATTACHMENT]);
   assert.equal(late.status, 409, await late.clone().text());
   assert.equal(await codeOf(late), "binding-gone");
-  // The old URL: refused at entry, and on revalidation.
-  for (const init of [{}, { headers: { "if-none-match": etag } }]) {
-    const res = await fetch(url, init);
-    assert.equal(res.status, 409);
-    assert.equal(await codeOf(res), "binding-gone");
-  }
+  // The old URL: refused at entry.
+  const res = await fetch(url);
+  assert.equal(res.status, 409);
+  assert.equal(await codeOf(res), "binding-gone");
   assert.equal(asked.length, 1, "the attachment host is not asked again");
   // Hubot's own content mints and reads as hubot.
   const live = s.hook.incarnationOf(s.ref);
@@ -339,7 +337,7 @@ void test("a PR's repo reads run in its session's clone, as its binding's identi
   for (const url of repoReads(s)) {
     const res = await fetch(url);
     assert.equal(res.status, 200, `${url}: ${await res.clone().text()}`);
-    assert.equal(res.headers.get(BINDING_INCARNATION_HEADER), String(live.incarnation));
+    assert.equal(res.headers.get(BINDING_INCARNATION_HEADER), live.incarnation);
     await res.arrayBuffer();
   }
   const [blob] = repoReads(s);
@@ -365,4 +363,101 @@ void test("a PR's repo reads after its binding was evicted are refused, and none
     assert.equal(await codeOf(res), "binding-gone");
   }
   assert.deepEqual(s.hook.retained(), { bound: [], served: [] });
+});
+
+void test("a scoped read is refused once its binding's context serves another user", async (t) => {
+  const s = await startWith(t, "purr-scoped-default-moved-", { others: [hubot] });
+  s.gh.respondAlways("user(login:$login)", (request) =>
+    profileAnswer("monalisa", request.login ?? "nobody"),
+  );
+  assert.equal((await fetch(`${s.pr}/session`)).status, 200);
+  const live = s.hook.incarnationOf(s.ref);
+  assert.ok(live);
+  assert.equal(live.ctx, s.identities.default);
+  const before = await fetch(`${s.pr}/user/monalisa`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.equal(((await before.json()) as { name?: string }).name, "read as octocat");
+  // octocat signs out: the default's account serves hubot now, and the binding read as
+  // octocat has ended.
+  await s.identities.default.account.signOut();
+  assert.equal(s.identities.default.account.storedUserId(), hubot.userId);
+  for (const url of [...detached(s), `${s.pr}/user/monalisa`]) {
+    const res = await fetch(url);
+    assert.equal(res.status, 409, `${url}: ${await res.clone().text()}`);
+    assert.equal(await codeOf(res), "binding-gone");
+  }
+  // A PR bound to hubot is served by the default now: its hovercard is read as hubot, never
+  // answered from what the default read as octocat.
+  await s.hook.rebind(ref2, asHubot);
+  assert.equal(s.hook.incarnationOf(ref2)?.ctx, s.identities.default);
+  const after = await fetch(`${s.pr2}/user/monalisa`);
+  assert.equal(after.status, 200, await after.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.equal(((await after.json()) as { name?: string }).name, "read as hubot");
+});
+
+void test("a hovercard read that fails while its binding moves answers the moved binding", async (t) => {
+  const s = await startWith(t, "purr-scoped-user-failed-", { others: [hubot] });
+  await s.hook.rebind(s.ref, asHubot);
+  const read = s.gh.respondWhenGated(
+    "user(login:$login)",
+    { status: 500, body: "boom" },
+    {
+      as: hubot.login,
+    },
+  );
+  const reading = fetch(`${s.pr}/user/octocat`);
+  await read.reached();
+  await s.hook.rebind(s.ref, { userId: "U_octocat" });
+  read.release();
+  const res = await reading;
+  assert.equal(res.status, 409, await res.clone().text());
+  assert.equal(await codeOf(res), "binding-gone");
+});
+
+void test("a PR's raw bytes are never stored, so a reuse after its binding ended is refused", async (t) => {
+  const s = await startWith(t, "purr-scoped-raw-cache-", { others: [hubot] });
+  assert.equal((await fetch(`${s.pr}/session`)).status, 200);
+  const [raw = ""] = detached(s);
+  const scopedRaw = `${s.pr}/repo/octo/smoke/raw?path=file.txt&rev=${s.head.oid}`;
+  for (const url of [raw, scopedRaw]) {
+    const res = await fetch(url);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get("cache-control"), "private, no-store", url);
+    assert.equal(res.headers.get("etag"), null, url);
+    await res.arrayBuffer();
+  }
+  // The global route's bytes, read for no PR, keep their long-lived cache.
+  const global = await fetch(
+    `${new URL(s.pr).origin}/api/repos/octo/smoke/raw?path=file.txt&rev=${s.head.oid}`,
+  );
+  assert.equal(global.status, 200, await global.clone().text());
+  assert.equal(global.headers.get("cache-control"), "private, immutable, max-age=31536000");
+  await global.arrayBuffer();
+  // The binding's context serves another user now: it has ended, and the same URLs, asked
+  // again (never answered from a cache), are refused.
+  await s.identities.default.account.signOut();
+  assert.equal(s.hook.incarnationOf(s.ref), null);
+  for (const url of [raw, scopedRaw]) {
+    const res = await fetch(url);
+    assert.equal(res.status, 409, url);
+    assert.equal(await codeOf(res), "binding-gone");
+  }
+});
+
+void test("a scoped repo read names the repository the PR's session opened at", async (t) => {
+  const s = await startWith(t, "purr-scoped-repo-moved-", {});
+  assert.equal((await fetch(`${s.pr}/session`)).status, 200);
+  // The repository was renamed: its session opened where GitHub located the PR.
+  const session = s.sessions.peek(s.ref);
+  assert.ok(session);
+  session.repo = "octo/smoke-renamed";
+  const read = (repo: string) =>
+    fetch(`${s.pr}/repo/octo/${repo}/blob?path=file.txt&rev=${s.head.oid}`);
+  const renamed = await read("smoke-renamed");
+  assert.equal(renamed.status, 200, await renamed.clone().text());
+  const stale = await read("smoke");
+  assert.equal(stale.status, 400, await stale.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  assert.equal(((await stale.json()) as { code?: string }).code, "repo-mismatch");
 });

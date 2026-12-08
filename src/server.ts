@@ -109,6 +109,7 @@ import {
   BindingGoneError,
   type BindingIncarnation,
   IdentityChangedError,
+  servedUserOf,
   IdentitySignedOutError,
   IdentityUnansweredError,
   keychainRefused,
@@ -182,6 +183,7 @@ import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider } from "./userProfile.ts";
 import { createAssetTokens } from "./assetTokens.ts";
+import { guardScopedRead, type ScopedReadGuard } from "./scopedReadGuard.ts";
 import {
   asEnableAutoMergeBody,
   asMergeBody,
@@ -2530,8 +2532,14 @@ const isScopedRead = (method: string | undefined, tail: string): boolean =>
 const USER_PATH = /^\/api\/user\/([^/]+)$/;
 /** `GET /api/pr/<change>/asset/:token`: an asset read through a URL minted for the PR. */
 const ASSET_TAIL = /^asset\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
-/** A minted asset's answer: kept privately, revalidated (its binding checked) on every reuse. */
-const SCOPED_ASSET_CACHE = "private, no-cache";
+/**
+ * A scoped read's bytes (a minted asset, a raw file): never stored, so every reuse asks again and
+ * its binding is checked again. Nothing here can tell whether the bytes behind a mutable asset
+ * URL changed, so no validator stands in for that.
+ */
+const SCOPED_BYTES_CACHE = "private, no-store";
+/** A raw file's bytes at a commit, read for no binding: they never change. */
+const IMMUTABLE_BYTES_CACHE = "private, immutable, max-age=31536000";
 /** `…/repo/:owner/:repo/<tail>`: a repo route's read (`REPOS_PATH`), scoped to a change. */
 const REPO_TAIL = /^repo\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
 
@@ -3115,16 +3123,16 @@ const asResolveBody = (body: unknown): PrResolveBody => {
 const asAssetUrlsBody = (body: unknown): AssetUrlsBody => {
   if (
     !isRecord(body) ||
-    !Number.isSafeInteger(body.incarnation) ||
+    typeof body.incarnation !== "string" ||
     !Array.isArray(body.urls) ||
     !body.urls.every((url): url is string => typeof url === "string")
   ) {
-    throw new BadRequest("expected { incarnation: number, urls: string[] }", "invalid-body");
+    throw new BadRequest("expected { incarnation: string, urls: string[] }", "invalid-body");
   }
   if (body.urls.length > MAX_ASSET_URLS) {
     throw new BadRequest(`at most ${MAX_ASSET_URLS} urls`, "invalid-body");
   }
-  return { incarnation: Number(body.incarnation), urls: body.urls };
+  return { incarnation: body.incarnation, urls: body.urls };
 };
 
 /** `{ ghAccount?: string }`; an absent body is `{}`. */
@@ -4106,7 +4114,7 @@ const revisionOf = (req: IncomingMessage): string | undefined => {
 const stampBinding = (res: ServerResponse, host: string, live: BindingIncarnation): void => {
   const served = identityKey(host, live.identity.userId);
   if (served !== undefined) res.setHeader(SERVED_IDENTITY_HEADER, served);
-  res.setHeader(BINDING_INCARNATION_HEADER, String(live.incarnation));
+  res.setHeader(BINDING_INCARNATION_HEADER, live.incarnation);
 };
 
 /**
@@ -6547,6 +6555,8 @@ export const startServer = async ({
         select: async () => session.dir,
         change: id,
         producer: () => session,
+        deepenWith: null,
+        rawCache: IMMUTABLE_BYTES_CACHE,
       });
     }
     const declared = req.method === "POST" ? declaredOperation(id, tail) : null;
@@ -7714,27 +7724,28 @@ export const startServer = async ({
     account,
     scope: serverDisposerScope,
   });
-  /**
-   * Each identity context's own profile reads, for a PR's scoped hovercard: read with that
-   * context's account, cached in its scope (the same 10-minute cache per login).
-   */
   /** The tokens of the asset URLs minted for PRs (`POST …/asset-urls`), this process's own. */
   const assetTokens = createAssetTokens();
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each identity context's profile provider, built on its first scoped read
+  /**
+   * Each identity context's own profile reads, for a PR's scoped hovercard: read with that
+   * context's account, cached in its scope (the same 10-minute cache per login), for the user
+   * it serves: once the default serves another user, its reads start a new cache.
+   */
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each identity context's profile provider and the user it reads as, built on its first scoped read
   const contextProfiles = new WeakMap<
     IdentityContext,
-    ReturnType<typeof createUserProfileProvider>
+    { user: string | null; read: ReturnType<typeof createUserProfileProvider> }
   >();
   const profileReadAs = (ctx: IdentityContext): ReturnType<typeof createUserProfileProvider> => {
-    let read = contextProfiles.get(ctx);
-    if (!read) {
-      read = createUserProfileProvider({
-        fetch: ctx.github.getUserProfile,
-        account: ctx.account,
-        scope: ctx.scope,
-      });
-      contextProfiles.set(ctx, read);
-    }
+    const user = servedUserOf(ctx);
+    const kept = contextProfiles.get(ctx);
+    if (kept?.user === user) return kept.read;
+    const read = createUserProfileProvider({
+      fetch: ctx.github.getUserProfile,
+      account: ctx.account,
+      scope: ctx.scope,
+    });
+    contextProfiles.set(ctx, { user, read });
     return read;
   };
 
@@ -8360,9 +8371,16 @@ export const startServer = async ({
       select: () => Promise<string | null>;
       change: ChangeRef;
       producer: (dir: string) => ProducerSession;
+      /**
+       * The client a shallow clone's history is downloaded with, on demand; null: never
+       * downloaded here (a local change's clone).
+       */
+      deepenWith: (() => GitHub) | null;
+      /** A raw file's `Cache-Control`. */
+      rawCache: string;
     },
   ): Promise<void> => {
-    const { owner, repo, tail, select, change, producer } = read;
+    const { owner, repo, tail, select, change, producer, deepenWith, rawCache } = read;
     // Highlighting snippets the request carries reads no clone.
     if (method === "POST" && tail === "highlight/snippets") {
       const payload = await highlightSnippetsRoute(body, requestSignal(res));
@@ -8378,6 +8396,7 @@ export const startServer = async ({
     const dir = repoGitDir(selected);
     if (
       deepen &&
+      deepenWith !== null &&
       effectiveHistoryPolicy() === "on-demand" &&
       isManagedCloneDir(selected) &&
       (tail === "blame" ||
@@ -8387,7 +8406,7 @@ export const startServer = async ({
       (await git.cloneHistoryOf(dir)) === "shallow"
     ) {
       deepen
-        .ensure(selected, `${owner}/${repo}`, { github: deepenClientOf(owner, repo) })
+        .ensure(selected, `${owner}/${repo}`, { github: deepenWith() })
         .catch((error: unknown) => {
           console.error(
             `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -8553,13 +8572,7 @@ export const startServer = async ({
         return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
       }
       const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
-      sendUntrustedBytes(
-        res,
-        buf,
-        contentType,
-        "private, immutable, max-age=31536000",
-        posix.basename(path),
-      );
+      sendUntrustedBytes(res, buf, contentType, rawCache, posix.basename(path));
       return;
     }
 
@@ -12189,16 +12202,8 @@ export const startServer = async ({
     let unservedError: unknown = null;
     /** A scoped read's binding incarnation, as it stood when the read was admitted. */
     let scopedRead: BindingIncarnation | null = null;
-    /** Throws unless a scoped read's binding is still the incarnation it was admitted under. */
-    const requireSameBinding = (): void => {
-      if (
-        scoped &&
-        scopedRead &&
-        bindings.incarnationOf(scoped.ref)?.incarnation !== scopedRead.incarnation
-      ) {
-        throw new BindingGoneError();
-      }
-    };
+    /** A scoped read's answer, held to that incarnation (`guardScopedRead`). */
+    let scopedGuard: ScopedReadGuard | null = null;
     if (scoped && refusal === null) {
       // The request uses the PR's binding until its response ends: no eviction drops it (or
       // the notice a write must ask about) between the resolve and the route (S4-05).
@@ -12234,19 +12239,13 @@ export const startServer = async ({
           scopedRead = live;
           servedCtx = live.ctx;
           stampBinding(res, account.host().host, live);
-          // Checked again as its answer's headers go out (its bytes, a `304`, a stream's start),
-          // whichever route answers it: no answer outlives the binding it was read under. The
-          // refusal that answers instead is not checked again.
-          const writeHead = res.writeHead.bind(res);
-          let checked = false;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          res.writeHead = function (this: ServerResponse, ...args: any[]) {
-            if (!checked) {
-              checked = true;
-              requireSameBinding();
-            }
-            return Reflect.apply(writeHead, this, args);
-          } as typeof res.writeHead;
+          // Checked again as its answer goes out, whichever route answers it: no answer, nor
+          // any part of a stream, outlives the binding it was read under.
+          const ref = scoped.ref;
+          scopedGuard = guardScopedRead(
+            res,
+            () => bindings.incarnationOf(ref)?.incarnation === live.incarnation,
+          );
         } else {
           const isGetActing = req.method === "GET" && scoped.tail === "acting";
           const isWrite = req.method !== "GET" && req.method !== "HEAD";
@@ -12591,6 +12590,9 @@ export const startServer = async ({
           select,
           change: githubChangeRef({ owner, repo, number: 0 }),
           producer: repoProducerSessionFor,
+          // A global read downloads with a reader of the repository's open PRs.
+          deepenWith: () => deepenClientOf(owner, repo),
+          rawCache: IMMUTABLE_BYTES_CACHE,
         });
       }
       /** The identity this PR request resolved; a route with none never gets here (`unservedError`). */
@@ -12658,7 +12660,8 @@ export const startServer = async ({
         return sendJson<AssetUrlsPayload>(res, 200, { urls });
       }
       // An asset read through a minted URL: only for the PR and binding incarnation it names,
-      // checked at entry and again right before its bytes; every reuse revalidates (`no-cache`).
+      // checked at entry and again right before its bytes; never stored (`no-store`), so every
+      // reuse asks again.
       const assetTail = scoped && req.method === "GET" ? ASSET_TAIL.exec(scoped.tail) : null;
       if (scoped && assetTail?.[1]) {
         const named = assetTokens.redeem(assetTail[1]);
@@ -12666,14 +12669,7 @@ export const startServer = async ({
           return sendJson(res, 404, { error: "no such asset" });
         }
         if (scopedRead?.incarnation !== named.incarnation) throw new BindingGoneError();
-        const etag = `"${assetTokens.tag(assetTail[1])}"`;
-        res.setHeader("etag", etag);
-        if (req.headers["if-none-match"] === etag) {
-          res.writeHead(304, { "cache-control": SCOPED_ASSET_CACHE });
-          res.end();
-          return;
-        }
-        return await answerAsset(new URL(named.url), servedOrRefused().account, SCOPED_ASSET_CACHE);
+        return await answerAsset(new URL(named.url), servedOrRefused().account, SCOPED_BYTES_CACHE);
       }
       // A repo read of the PR's own repository, in its session's clone, as its identity.
       const repoTail =
@@ -12681,20 +12677,21 @@ export const startServer = async ({
           ? REPO_TAIL.exec(scoped.tail)
           : null;
       if (scoped && repoTail) {
-        const read = scopedRepoRead(repoTail, scoped.ref);
-        let opened: Session | null = null;
+        // The repository is the one its session opened at: where the PR is now, which a
+        // renamed or transferred repository moved it to, never the slug the locator still names.
+        const { session } = await openTracked(scoped.ref);
+        const [owner = "", name = ""] = session.repo.split("/");
+        const read = scopedRepoRead(repoTail, { owner, repo: name });
+        const served = servedOrRefused();
         return await serveRepoRead(res, url, req.method, body, {
           ...read,
-          select: async () => {
-            opened = (await openTracked(scoped.ref)).session;
-            return opened.dir;
-          },
+          select: async () => session.dir,
           change: githubChangeRef({ owner: read.owner, repo: read.repo, number: 0 }),
           // Its line history is read for the PR's own session, as the PR route's is.
-          producer: () => {
-            if (opened === null) throw new Error("a repo read's session is opened first");
-            return opened;
-          },
+          producer: () => session,
+          // Its history is downloaded as the PR's binding, never another PR's identity.
+          deepenWith: () => served.github,
+          rawCache: SCOPED_BYTES_CACHE,
         });
       }
       // A hovercard read as the PR's identity: never another's, and never once its binding ended.
@@ -12764,13 +12761,7 @@ export const startServer = async ({
             return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
           }
           const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
-          sendUntrustedBytes(
-            res,
-            buf,
-            contentType,
-            "private, immutable, max-age=31536000",
-            posix.basename(path),
-          );
+          sendUntrustedBytes(res, buf, contentType, SCOPED_BYTES_CACHE, posix.basename(path));
           return;
         } catch (error) {
           if (reqSnapshotId !== null) {
@@ -13068,7 +13059,9 @@ export const startServer = async ({
         }
       }
       return await serveStatic(res, url.pathname, shell, shellPlatform);
-    } catch (thrown) {
+    } catch (failed) {
+      // A scoped read whose binding ended meanwhile answers that, whatever its route failed with.
+      const thrown = scopedGuard === null ? failed : scopedGuard.settle(failed);
       // A local provider's failure is answered as the error it raised, and is never GitHub's.
       const providerFailed = thrown instanceof LocalProviderError;
       const caught = providerFailed ? thrown.cause : thrown;

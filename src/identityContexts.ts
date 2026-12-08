@@ -14,6 +14,7 @@ import type {
 } from "@purr/api-types";
 import type { Account, IdentityStatus } from "./account/account.ts";
 import type { StoredIdentity } from "./account/settings.ts";
+import { randomUUID } from "node:crypto";
 import { DisposedError, type DisposerScope } from "./cache.ts";
 import type { GitHub } from "./github.ts";
 import { ssoAuthoriseUrl } from "./githubErrors.ts";
@@ -529,7 +530,8 @@ export interface RebindAnswer {
 
 /** One incarnation of a PR's binding: a user served by one context, from bind to end. */
 export interface BindingIncarnation {
-  readonly incarnation: number;
+  /** Opaque: this process's own nonce and a number it never gives again. */
+  readonly incarnation: string;
   readonly identity: SessionIdentity;
   readonly ctx: IdentityContext;
 }
@@ -571,9 +573,11 @@ export interface SessionBindings {
   /**
    * The PR's live binding as a scoped read uses it: its incarnation, its user and the context
    * its last resolution recorded; null when it has no binding or no record. A new user or
-   * serving context, an eviction or a drop ends an incarnation, and numbers are never reused,
-   * so a read that checks its incarnation again knows the binding it started under still
-   * stands. Reads only: never resolves, routes, binds or builds anything.
+   * serving context, an eviction or a drop ends an incarnation, and so does its context no
+   * longer serving its user (a retired pinned context; the default moved to another stored
+   * user); none is ever given again, in this process or another. A read that checks its
+   * incarnation again knows the binding it started under still stands. Never resolves, routes,
+   * binds or builds anything.
    */
   incarnationOf(ref: PrRef): BindingIncarnation | null;
   /** The PRs whose recorded context is `ctx`. */
@@ -725,11 +729,17 @@ interface Binding {
 }
 
 /**
- * The next binding incarnation number: one counter for the whole process that only goes up, so
- * no incarnation is ever given again, whichever bindings, eviction or rebind came between.
+ * The next binding incarnation: one counter for the whole process that only goes up, so no
+ * incarnation is ever given again, whichever bindings, eviction or rebind came between; behind
+ * this process's own nonce, so none from an earlier process (the counter restarts) matches.
  */
+const incarnationNonce = randomUUID();
 let lastIncarnation = 0;
-const nextIncarnation = (): number => ++lastIncarnation;
+const nextIncarnation = (): string => `${incarnationNonce}.${++lastIncarnation}`;
+
+/** The stored user `ctx` serves now: a pinned context's own; the default's stored active one. */
+export const servedUserOf = (ctx: IdentityContext): string | null =>
+  ctx.kind === "default" ? ctx.account.storedUserId() : ctx.kind.pinned;
 
 /** Whether `ctx` can serve a hinted PR: its account is not signed out (nor still loading). */
 const serves = (ctx: IdentityContext): boolean => ctx.account.state().kind !== "signed-out";
@@ -1463,7 +1473,16 @@ export const createSessionBindings = (
       return [...records.values()].filter((r) => r.ctx === ctx).map((r) => r.ref);
     },
     contextOf,
-    incarnationOf: (ref) => incarnations.get(refKey(ref)) ?? null,
+    incarnationOf(ref) {
+      const key = refKey(ref);
+      const live = incarnations.get(key);
+      if (live === undefined) return null;
+      if (contexts.isLive(live.ctx) && servedUserOf(live.ctx) === live.identity.userId) return live;
+      // Its context retired, or serves another user now: this incarnation has ended, and the
+      // binding's next resolution starts a new one.
+      incarnations.delete(key);
+      return null;
+    },
     heldBy(ref) {
       const recorded = records.get(refKey(ref))?.ctx;
       if (recorded !== undefined) return recorded;

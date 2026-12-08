@@ -1361,7 +1361,8 @@ export const MAX_ASSET_URLS = 100;
  * incarnation `incarnation` (its answer's `BINDING_INCARNATION_HEADER`).
  */
 export interface AssetUrlsBody {
-  incarnation: number;
+  /** Opaque: compared whole, never parsed. */
+  incarnation: string;
   urls: string[];
 }
 
