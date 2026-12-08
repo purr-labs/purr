@@ -35,11 +35,11 @@ import type {
   StorageRepoStatus,
 } from "@purr/api-types";
 
-import { cacheDir, protectedCacheDirs, isPurrBareClone, isEmptyDir } from "./sessions.ts";
+import { cacheDir, protectedCacheDirs, isEmptyDir } from "./sessions.ts";
 import type { SessionManager } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
-import { hasLegacyData } from "./hostStorage.ts";
+import { hasLegacyData, isPurrBareClone } from "./hostStorage.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 import { tryLock } from "./prLock.ts";
 import { isStateFileName, OUTBOX_SUFFIX, siblingsOfViewedFile } from "./prFiles.ts";

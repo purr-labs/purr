@@ -15,7 +15,6 @@ import {
   cacheDir,
   cloneCachePath,
   createSessionManager as createManager,
-  isPurrBareClone,
   mergeRecentPrs,
   parsePrRef,
   protectedCacheDirs,
@@ -27,6 +26,7 @@ import {
   type PrRef,
   type ResolveDeps,
 } from "../src/sessions.ts";
+import { isPurrBareClone } from "../src/hostStorage.ts";
 import { offlineReviewPayload, parsePrPath, startServer } from "../src/server.ts";
 import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
 import { defaultConnectivity, type Connectivity } from "../src/connectivity.ts";

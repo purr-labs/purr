@@ -194,7 +194,13 @@ export { asMergeBody, asEnableAutoMergeBody, MergeDisabledError, MergeRefused };
 
 import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
-import { storageRoot, importLegacy, isDefaultHost } from "./hostStorage.ts";
+import {
+  storageRoot,
+  importLegacy,
+  isDefaultHost,
+  isManagedCloneDir,
+  repoGitDir,
+} from "./hostStorage.ts";
 import type { ViewedChange, ViewedTarget } from "./viewedSync.ts";
 import { getOrCreateAppDispatch, type MergeHold, type ReviewCaches } from "./appDispatch.ts";
 import { composeReviewPayload, splitReviewPayload } from "./prLayers.ts";
@@ -205,8 +211,6 @@ import {
   createOpenFn,
   createSessionManager,
   isKnownAttachmentRepo,
-  isManagedCloneDir,
-  repoGitDir,
   isValidRepoSegment,
   LocalCopyGoneError,
   parsePrRef,

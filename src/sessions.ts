@@ -2,16 +2,8 @@
 // review from (cwd → saved session path → bare auto-clone cache), and caching
 // one open Session per `owner/repo#number`.
 
-import {
-  existsSync,
-  lstatSync,
-  readdirSync,
-  realpathSync,
-  rmdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { currentProcessReview, processEpoch, refKey } from "./processStamps.ts";
 export { refKey } from "./processStamps.ts";
 import { publishCheckAnnotationsUpdated } from "./events.ts";
@@ -131,8 +123,7 @@ const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
     ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }
     : null;
 
-import { storageRoot, cacheDir } from "./hostStorage.ts";
-import { canonicalPath } from "./providers/local/namespace.ts";
+import { storageRoot, isManagedCloneDir, isPurrBareClone, repoGitDir } from "./hostStorage.ts";
 import { refuseDuringCooldown } from "./githubBudget.ts";
 import { NO_CAPABILITIES } from "./providers/capabilities.ts";
 import { githubRestoredChange } from "./providers/github/operations.ts";
@@ -175,46 +166,6 @@ export const isEmptyDir = (dir: string): boolean => {
 };
 
 /**
- * Whether `dir` is a real directory (lstat, not a symlink) with the bare-repo
- * shape purr creates: NO `.git` entry of any kind, AND a `HEAD` file and
- * an `objects` directory.
- */
-export const isPurrBareClone = (dir: string): boolean => {
-  try {
-    const dirStat = lstatSync(dir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
-
-    // NO `.git` entry of any kind (neither file, directory, nor symlink).
-    try {
-      lstatSync(join(dir, ".git"));
-      return false;
-    } catch {
-      // Expected: `.git` does not exist.
-    }
-
-    // Must have a `HEAD` regular file.
-    try {
-      const headStat = statSync(join(dir, "HEAD"));
-      if (!headStat.isFile()) return false;
-    } catch {
-      return false;
-    }
-
-    // Must have an `objects` directory.
-    try {
-      const objectsStat = statSync(join(dir, "objects"));
-      if (!objectsStat.isDirectory()) return false;
-    } catch {
-      return false;
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-/**
  * Thrown when a cache slot exists but is not a bare clone purr owns, or its
  * remote origin is unknown. Mapped to HTTP 409 clone_unmanaged.
  */
@@ -225,36 +176,6 @@ export class UnmanagedCloneError extends Error {
     this.name = "UnmanagedCloneError";
   }
 }
-
-/**
- * Whether `dir` is a clone purr itself created — i.e. it resolves to
- * something under `cacheDir()/repos` and matches purr's bare clone shape.
- * A cwd clone, a saved `repoPath`, and a cache slot the user symlinked to their
- * own clone all answer false.
- */
-export const isManagedCloneDir = (dir: string): boolean => {
-  try {
-    if (lstatSync(dir).isSymbolicLink()) return false;
-    const real = realpathSync(dir);
-    const root = realpathSync(join(cacheDir(), "repos"));
-    const rel = relative(root, real);
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
-    return isPurrBareClone(real);
-  } catch {
-    // Either doesn't exist yet — in which case nothing purr owns is there.
-    return false;
-  }
-};
-
-/**
- * Where git runs for a repository directory purr selected. A clone purr created keeps the
- * path its fetch and deepen lanes are keyed by; any other (the working directory, a saved
- * path, a cache slot under a symlinked directory) is carried canonical, so the git launcher
- * classifies it by where it really is, from its first probe on. Ownership and removal
- * decisions keep the path as selected (`isManagedCloneDir`'s `lstat`).
- */
-export const repoGitDir = (selected: string): string =>
-  isManagedCloneDir(selected) ? selected : canonicalPath(selected);
 
 /** Everything `resolveRepoDir` touches, injectable so tests need no git or gh. */
 export interface ResolveDeps {
