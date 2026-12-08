@@ -23,6 +23,16 @@ const RESERVED = "github";
 export const isLocalProviderName = (name: string): boolean =>
   PROVIDER_NAME.test(name) && name !== RESERVED;
 
+/** Whether `name` can be a change's name within a local provider. */
+export const isLocalChangeName = (name: string): boolean => CHANGE_NAME.test(name);
+
+/** The largest change number a locator spells: nine digits. */
+const MAX_CHANGE_NUMBER = 999_999_999;
+
+/** Whether `number` can be a local change's number, as a locator spells it. */
+export const isLocalChangeNumber = (number: number): boolean =>
+  Number.isSafeInteger(number) && number >= 1 && number <= MAX_CHANGE_NUMBER;
+
 /** The parts a local locator names. */
 export interface LocalLocatorParts {
   provider: string;
@@ -41,7 +51,7 @@ export const parseLocalLocator = (value: string): LocalLocatorParts | null => {
   const match = LOCAL_LOCATOR.exec(value);
   if (!match) return null;
   const [, provider = "", name = "", digits = ""] = match;
-  if (!isLocalProviderName(provider) || !CHANGE_NAME.test(name)) return null;
+  if (!isLocalProviderName(provider) || !isLocalChangeName(name)) return null;
   return { provider, name, number: Number(digits) };
 };
 

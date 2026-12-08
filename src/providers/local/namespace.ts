@@ -15,13 +15,10 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { canonicalPath } from "../../canonicalPath.ts";
 
 import { cacheDir, stateDir, type StorageKind } from "../../hostStorage.ts";
+import { isLocalChangeName, isLocalChangeNumber, isLocalProviderName } from "../localLocator.ts";
 
 /** The namespace directory's name, under the state and cache roots. */
 export const PROVIDERS_DIR = "@providers";
-
-const PROVIDER_NAME = /^[a-z][a-z0-9-]{0,31}$/;
-const CHANGE_NAME = /^[a-z0-9-]{1,64}$/;
-const MAX_CHANGE_NUMBER = 999_999_999;
 
 /**
  * `kind`'s namespace root as configured, before canonicalization: joined as a string, so a
@@ -67,12 +64,12 @@ export const ensureLocalProvidersRoot = (kind: StorageKind): string => {
   return canonical;
 };
 
-/** Throws unless `provider` and `name` are a local provider's path-safe names. */
+/** Throws unless `provider` and `name` are a local provider's path-safe names, as locators spell them. */
 const validateNames = (provider: string, name: string): void => {
-  if (!PROVIDER_NAME.test(provider) || provider === "github") {
+  if (!isLocalProviderName(provider)) {
     throw new Error(`invalid local provider name: ${JSON.stringify(provider)}`);
   }
-  if (!CHANGE_NAME.test(name)) {
+  if (!isLocalChangeName(name)) {
     throw new Error(`invalid local change name: ${JSON.stringify(name)}`);
   }
 };
@@ -80,7 +77,7 @@ const validateNames = (provider: string, name: string): void => {
 /** Throws unless `provider`, `name` and `number` are a local change's path-safe address. */
 const validateAddress = (provider: string, name: string, number: number): void => {
   validateNames(provider, name);
-  if (!Number.isSafeInteger(number) || number < 1 || number > MAX_CHANGE_NUMBER) {
+  if (!isLocalChangeNumber(number)) {
     throw new Error(`invalid local change number: ${String(number)}`);
   }
 };

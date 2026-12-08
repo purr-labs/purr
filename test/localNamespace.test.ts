@@ -57,6 +57,7 @@ void test("a provider, name or number outside its grammar is refused", (t) => {
     ["demo", "..", 1],
     ["demo", "a/b", 1],
     ["demo", "Sandbox", 1],
+    ["demo", "-sandbox", 1],
     ["demo", "", 1],
     ["demo", "s".repeat(65), 1],
     ["demo", "sandbox", 0],

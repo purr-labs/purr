@@ -551,6 +551,36 @@ void test("two changes of one provider keep their own sessions, keys and pending
   assert.equal(await two.source.operations.pendingReview(), null);
 });
 
+void test("a change whose name has an underscore is served end to end", async (t) => {
+  sandboxOrigin(t);
+  const { dir, head } = sandbox(localOriginDir(TEST_PROVIDER, "my_change"));
+  const provider = createLocalProvider({
+    repo: dir,
+    name: "my_change",
+    viewer: LOCAL_VIEWER,
+    now: () => "2026-12-01T00:00:00Z",
+  });
+  const gh = fakeGitHub(t, { login: VIEWER });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    providers: new Map([[TEST_PROVIDER, localRegistration(provider, { my_change: [SEED] })]]),
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const locator = "testlocal:local:my_change#1";
+  const res = await fetch(
+    `http://127.0.0.1:${address.port}/api/pr/${encodeURIComponent(locator)}/session`,
+  );
+  const answer = parsed(await res.text());
+  assert.equal(res.status, 200, JSON.stringify(answer));
+  assert.equal(answer.head, head);
+});
+
 void test("a change whose operations answer another column than its registration's is not served", async (t) => {
   const { dir } = sandboxOrigin(t);
   const provider = createLocalProvider({
