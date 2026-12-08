@@ -26,6 +26,7 @@ import type {
 import { identityKey } from "./identityKeys.ts";
 import { normalizeHost } from "../../account/hostProfile.ts";
 import {
+  GITHUB_PROVIDER,
   legacyKey,
   locator,
   refFromLegacyKey,
@@ -42,7 +43,10 @@ export type WireOf<T extends PrKeyRef> = Omit<T, "owner" | "repo" | "number"> & 
  * every other field kept. Undefined when no locator names it (`locator`): an answer leaves such
  * a ref out rather than send a PR the client could not address or compare.
  */
-export const githubWireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<T> | undefined => {
+export const githubWireRef = <T extends PrKeyRef>(
+  host: string,
+  ref: T,
+): (WireOf<T> & { needsAccount: true; subjectsKey: string }) | undefined => {
   const located = locator(host, ref);
   if (located === undefined) return undefined;
   const { owner, repo, number, ...rest } = ref;
@@ -54,8 +58,9 @@ export const githubWireRef = <T extends PrKeyRef>(host: string, ref: T): WireOf<
     repoOwner: owner,
     number,
     ...rest,
-    // A GitHub PR is opened as a GitHub account.
+    // A GitHub PR is opened as a GitHub account, and GitHub's subjects say who "you" are on it.
     needsAccount: true,
+    subjectsKey: GITHUB_PROVIDER,
   };
 };
 

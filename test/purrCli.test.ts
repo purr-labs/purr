@@ -846,6 +846,7 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
     number: 1,
     locator: "github:ghe.example:8443:o/r#1",
     needsAccount: true,
+    subjectsKey: "github",
   });
   assert.equal(boot.launchError ?? null, null);
 });
@@ -868,6 +869,7 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
       number: 1,
       locator: "github:ghe.example:8443:o/r#1",
       needsAccount: true,
+      subjectsKey: "github",
     },
   });
   for (const foreign of ["https://github.com/o/r/pull/1", "https://ghe.example/o/r/pull/1"]) {

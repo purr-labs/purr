@@ -11241,9 +11241,28 @@ export const startServer = async ({
     return { ...payload, you };
   };
 
+  /**
+   * `payload` with who counts as "you" per provider (`AuthPayload.subjects`): GitHub's is its
+   * `you` (with one identity stored, its login), each local provider's its declared viewer. With
+   * one identity and no local provider it says nothing `login` does not: left out, so that
+   * payload is unchanged.
+   */
+  const withSubjects = (payload: AuthPayloadRead): AuthPayloadRead => {
+    if (payload.you === undefined && providers.size === 0) return payload;
+    const github = payload.you ?? (payload.login === null ? [] : [payload.login]);
+    const subjects: Record<string, string[]> = { [GITHUB_PROVIDER]: github };
+    for (const [name, registration] of providers) {
+      subjects[name] = registration.viewer === undefined ? [] : [registration.viewer];
+    }
+    return { ...payload, subjects };
+  };
+
   /** What every auth route answers: the accounts' payload, with reach's SAML warnings and you. */
   const authAnswer = (): AuthPayload =>
-    authWithKeys(account.host().host, withYou(withNeedsAuthorising(authAnswerOfAccounts())));
+    authWithKeys(
+      account.host().host,
+      withSubjects(withYou(withNeedsAuthorising(authAnswerOfAccounts()))),
+    );
 
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": async (): Promise<BootPayload> => {

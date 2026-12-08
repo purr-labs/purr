@@ -301,7 +301,8 @@
         "repoName": "smoke",
         "repoOwner": "octo",
         "number": 1,
-        "needsAccount": true
+        "needsAccount": true,
+        "subjectsKey": "github"
       },
       "stamp": {
         "epoch": 2,
