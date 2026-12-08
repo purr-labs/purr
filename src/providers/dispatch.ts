@@ -138,6 +138,8 @@ export interface LocalProviderRegistration {
   readonly capabilities: ProviderCapabilities;
   /** Change `number` of `name`, or null when there is none. Reads only; changes nothing. */
   lookup(name: string, number: number): Promise<LocalChangeHandle | null>;
+  /** The names of the operations the provider declares on its changes (`LocalSource.declared`). */
+  readonly declares?: readonly string[];
 }
 
 /** The registered local providers, by name. */

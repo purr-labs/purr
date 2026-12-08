@@ -5890,6 +5890,7 @@ export const startServer = async ({
   /** Local changes' sessions, beside GitHub's session manager and never in it. */
   const localSessions = createLocalSessions({
     dispatch: changeDispatch,
+    owners,
     scope: serverDisposerScope,
     // A publication names its own change, so a tab of GitHub's PR with the same display never
     // takes it for its own.
@@ -6027,10 +6028,11 @@ export const startServer = async ({
   /** Replays a freshly acquired PR's outbox (set with the replay machinery below). */
   let replayAcquired: ((ledger: Ledger, host: string) => void) | undefined;
   // A released PR drops its session here (spec §2.5 step 3): the next
-  // request acquires it again.
-  const stopOwnerReleases = owners.onRelease((ledger) => {
-    const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
-    const ref: PrRef = { owner, repo, number: ledger.number };
+  // request acquires it again. A local change's release is its own sessions'
+  // (`createLocalSessions`): nothing of GitHub's.
+  const stopOwnerReleases = owners.onRelease((_ledger, change) => {
+    if (change.kind !== "github") return;
+    const { ref } = change;
     sessions.drop(ref);
     forgetViewerReviews(ref);
     // Another process may own the PR next: owed-Viewed records are read again on reacquiring.
@@ -6038,11 +6040,13 @@ export const startServer = async ({
     // Its session gone, a binding no window shows goes too, memory only (S4-05).
     bindings.evictIdle([ref]);
   });
-  const stopOwnerAcquires = owners.onAcquire((ledger, host) => {
-    const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
-    const ref: PrRef = { owner, repo, number: ledger.number };
+  // A local change's acquisition consults no GitHub session, outbox, replay or identity: its
+  // provider recovered it, and its publications are named by its own sessions.
+  const stopOwnerAcquires = owners.onAcquire((ledger, host, change) => {
+    if (change.kind !== "github") return;
+    const { ref } = change;
     ledger.onPublish((stamp) => {
-      eventBroker.publishReviewPublished(githubChangeRef(ref), { stamp });
+      eventBroker.publishReviewPublished(change, { stamp });
       const current = sessions.peek(ref);
       if (current) startCarryOver(ref, current);
     });

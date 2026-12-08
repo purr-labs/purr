@@ -502,7 +502,7 @@ void test("the terminal's status opens a registered local change through its pro
   t.after(() => scope.dispose());
   const local = {
     dispatch,
-    sessions: createLocalSessions({ dispatch, scope }),
+    sessions: createLocalSessions({ dispatch, owners, scope }),
   };
   await r.mark();
   const session = await openSession(LOCATOR, owners, deps, columns, local);
@@ -533,8 +533,11 @@ void test("two changes of one provider keep their own sessions, keys and pending
   });
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
+  const owners = createPrOwners();
+  t.after(() => owners.closeAll());
   const sessions = createLocalSessions({
     dispatch,
+    owners,
     scope,
   });
   const idOf = async (locator: string): Promise<LocalChangeId> => {
@@ -605,8 +608,11 @@ void test("a change whose operations answer another column than its registration
   });
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
+  const owners = createPrOwners();
+  t.after(() => owners.closeAll());
   const sessions = createLocalSessions({
     dispatch,
+    owners,
     scope,
   });
   const resolution = await dispatch.resolveLocator(LOCATOR);

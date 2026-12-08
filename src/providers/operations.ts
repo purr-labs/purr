@@ -620,4 +620,16 @@ export interface LocalSource {
   fetch(dir: string, change: Change): Promise<PullRequestRange>;
   /** Brings commit `oid` into the clone at `dir` from the provider's own origin: whether it is there now. */
   fetchCommit(dir: string, oid: string): Promise<boolean>;
+  /**
+   * Finishes or rolls back what a stopped process left half done in the provider's own state.
+   * Runs on each acquisition of the change, before it is served or anyone is told of it.
+   */
+  recover?(): Promise<void>;
+  /**
+   * The operations the provider declares on the change, by name: each runs in the change's write
+   * lane, with the request's JSON body. Their names are the registration's `declares`.
+   */
+  readonly declared?: Readonly<Record<string, (input: unknown) => Promise<void>>>;
+  /** What the change's session payload carries for its provider, under `provider[<name>]`. */
+  sessionFields?(): Promise<unknown>;
 }

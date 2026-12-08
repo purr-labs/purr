@@ -114,6 +114,36 @@ export const ensureLocalChangeDir = (
   return dir;
 };
 
+/** Change `number`'s own files in its state directory, beside its provider's state. */
+export interface LocalChangeFiles {
+  /** The change's state directory (`localChangeDir("state", …)`). */
+  readonly dir: string;
+  /** purr's review state for the change. */
+  readonly state: string;
+  /** The ownership lock (`prLock.ts`). */
+  readonly lock: string;
+  /** Who owns the change now (`prOwners.ts`). */
+  readonly owner: string;
+  /** The provider's durable state (`local/state.ts`). */
+  readonly provider: string;
+}
+
+/** Change `number` of `provider`'s `name`: its files, in its state directory. */
+export const localChangeFiles = (
+  provider: string,
+  name: string,
+  number: number,
+): LocalChangeFiles => {
+  const dir = localChangeDir("state", provider, name, number);
+  return {
+    dir,
+    state: join(dir, "review.json"),
+    lock: join(dir, "lock"),
+    owner: join(dir, "owner.json"),
+    provider: join(dir, "provider.json"),
+  };
+};
+
 /**
  * `provider`'s source repository for `name`, the one repository its changes of that name
  * fetch from: `<stateDir>/@providers/<provider>/<name>/origin`, canonical. Never a change's

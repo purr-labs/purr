@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createDisposerScope } from "../src/cache.ts";
+import { createPrOwners } from "../src/prOwners.ts";
 import {
   createChangeDispatch,
   githubChangeRef,
@@ -31,19 +32,21 @@ import { tmpDir } from "./helpers/tmp.ts";
 
 const LOCATOR = "testlocal:local:smoke#1";
 const ENCODED = encodeURIComponent(LOCATOR);
-const GITHUB_KEY = "octo/smoke#1";
+const GITHUB_KEY = "github:github.com:octo/smoke#1";
 const LOCAL_REF = {
-  owner: "octo",
-  repo: "smoke",
-  number: 1,
   locator: LOCATOR,
+  repoPath: "octo/smoke",
+  repoName: "smoke",
+  repoOwner: "octo",
+  number: 1,
   needsAccount: false,
 };
 const GITHUB_REF = {
-  owner: "octo",
-  repo: "smoke",
+  locator: GITHUB_KEY,
+  repoPath: "octo/smoke",
+  repoName: "smoke",
+  repoOwner: "octo",
   number: 1,
-  locator: "github:github.com:octo/smoke#1",
   needsAccount: true,
 };
 
@@ -202,21 +205,17 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
     assert.equal(identity.identities?.[GITHUB_KEY]?.title, "Smoke on GitHub", prs);
     assert.deepEqual(identity.identities?.[GITHUB_KEY]?.ref, GITHUB_REF, prs);
   }
-  // GitHub's PR named by its locator, a URL or another case: each requested key gets its answer.
-  const spellings = [
-    GITHUB_REF.locator,
-    "Octo/Smoke#1",
-    "https://github.com/octo/smoke/pull/1",
-    LOCATOR,
-  ];
+  // GitHub's PR named by its locator and by text references in another case: each requested key
+  // gets its answer.
+  const refs = ["Octo/Smoke#1", "octo/smoke#1"];
   const named = await read(
     await fetch(
-      `${srv.base}/api/prs/identity?prs=${spellings.map((key) => encodeURIComponent(key)).join(",")}`,
+      `${srv.base}/api/prs/identity?prs=${[GITHUB_REF.locator, LOCATOR].map((key) => encodeURIComponent(key)).join(",")}&refs=${refs.map((key) => encodeURIComponent(key)).join(",")}`,
     ),
   );
-  for (const key of spellings.slice(0, 3)) {
+  assert.deepEqual(named.identities?.[GITHUB_REF.locator]?.ref, GITHUB_REF);
+  for (const key of [GITHUB_REF.locator, ...refs]) {
     assert.equal(named.identities?.[key]?.title, "Smoke on GitHub", key);
-    assert.deepEqual(named.identities?.[key]?.ref, GITHUB_REF, key);
   }
   assert.equal(named.identities?.[LOCATOR]?.title, "Local smoke");
 
@@ -233,8 +232,8 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ lastSeen }),
     });
-  await read(await put(`${localPath}/ui-state`, 1));
-  await read(await put(`${srv.pr}/ui-state`, 2));
+  await read(await put(`${srv.base}/api/ui-state/pr/${ENCODED}`, 1));
+  await read(await put(`${srv.base}/api/ui-state/pr/${encodeURIComponent(GITHUB_KEY)}`, 2));
   const ui = await read(await fetch(`${srv.base}/api/ui-state`));
   assert.equal(ui.prs?.[LOCATOR]?.lastSeen, 1);
   assert.equal(ui.prs?.[GITHUB_KEY]?.lastSeen, 2);
@@ -266,8 +265,11 @@ void test("a local change and GitHub's PR with the same owner, repo and number k
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
   const published: LocalChangeId[] = [];
+  const owners = createPrOwners();
+  t.after(() => owners.closeAll());
   const sessions = createLocalSessions({
     dispatch,
+    owners,
     scope,
     onPublish: (id) => published.push(id),
   });
