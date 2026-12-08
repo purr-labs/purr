@@ -435,38 +435,43 @@ export const createLocalProvider = ({
         requested,
         assigned,
       });
-    /** Stores the change's review (and moves `refs`, when given) as one operation. */
-    const persist = async (refs?: Readonly<Record<string, string>>): Promise<void> => {
-      if (!kept) return;
-      seedHead ??= await branchTip(seed.headBranch);
-      const startedAt = seedHead;
-      const data = snapshot();
-      await kept.transact((current) => ({
-        data,
-        // The change's head is claimed with its first store, where its branch stood.
-        refs:
-          refs ??
-          (headRef === null || headRef in current.refs || startedAt === null
-            ? current.refs
-            : { ...current.refs, [headRef]: startedAt }),
-      }));
-    };
     /**
-     * `work`'s answer, once the change's review is stored. A write that fails before its store
-     * committed (its steps, or the store itself) undoes what it changed in memory: a refused write
-     * leaves nothing behind, stored or shown. One the store reports committed keeps it.
+     * The one way the change's review is stored: `work` runs its steps on the review in memory
+     * and answers its answer and the refs it moves (none given: where they stand), then the
+     * review is stored with those refs as one transaction of the change's state. A write that
+     * fails before its store committed (its steps, or the store itself) undoes what it changed in
+     * memory: a refused write leaves nothing behind, stored or shown. One the store reports
+     * committed (its refs moved) keeps it.
      */
-    const persisted = async <R>(work: () => Promise<R>): Promise<R> => {
+    const store = async <R>(
+      work: () => Promise<{ answer: R; refs?: Readonly<Record<string, string>> }>,
+    ): Promise<R> => {
       const before = snapshot();
       try {
-        const answer = await work();
-        await persist();
+        const { answer, refs } = await work();
+        if (kept) {
+          seedHead ??= await branchTip(seed.headBranch);
+          const startedAt = seedHead;
+          const data = snapshot();
+          await kept.transact((current) => ({
+            data,
+            // The change's head is claimed with its first store, where its branch stood.
+            refs:
+              refs ??
+              (headRef === null || headRef in current.refs || startedAt === null
+                ? current.refs
+                : { ...current.refs, [headRef]: startedAt }),
+          }));
+        }
         return answer;
       } catch (error) {
         if (!committedInLocalState(error)) load(before);
         throw error;
       }
     };
+    /** `work`'s answer, once the change's review is stored (`store`), its refs where they stand. */
+    const persisted = <R>(work: () => Promise<R>): Promise<R> =>
+      store(async () => ({ answer: await work() }));
     const seeded = stored ? undefined : seed.seededThread;
     if (seeded) {
       threads.push({
@@ -1257,36 +1262,41 @@ export const createLocalProvider = ({
         unassign: (...a) => persisted(() => operations.unassign(...a)),
       },
       declared: {
-        reset: async () => {
-          seedHead ??= await branchTip(seed.headBranch);
-          threads.length = 0;
-          conversation.length = 0;
-          timeline.length = 0;
-          pending = null;
-          submitted.length = 0;
-          requested = [];
-          resets += 1;
-          touch();
-          await persist(seedHead === null || headRef === null ? {} : { [headRef]: seedHead });
-        },
-        push: async () => {
-          const tip = await head();
-          const tree = await git(["rev-parse", `${tip}^{tree}`]);
-          const pushed = await git([
-            "-c",
-            "user.name=purr test",
-            "-c",
-            "user.email=test@purr.invalid",
-            "commit-tree",
-            tree,
-            "-p",
-            tip,
-            "-m",
-            "pushed",
-          ]);
-          touch();
-          await persist(headRef === null ? {} : { [headRef]: pushed });
-        },
+        reset: () =>
+          store(async () => {
+            seedHead ??= await branchTip(seed.headBranch);
+            threads.length = 0;
+            conversation.length = 0;
+            timeline.length = 0;
+            pending = null;
+            submitted.length = 0;
+            requested = [];
+            resets += 1;
+            touch();
+            return {
+              answer: undefined,
+              refs: seedHead === null || headRef === null ? {} : { [headRef]: seedHead },
+            };
+          }),
+        push: () =>
+          store(async () => {
+            const tip = await head();
+            const tree = await git(["rev-parse", `${tip}^{tree}`]);
+            const pushed = await git([
+              "-c",
+              "user.name=purr test",
+              "-c",
+              "user.email=test@purr.invalid",
+              "commit-tree",
+              tree,
+              "-p",
+              tip,
+              "-m",
+              "pushed",
+            ]);
+            touch();
+            return { answer: undefined, refs: headRef === null ? {} : { [headRef]: pushed } };
+          }),
       },
       sessionFields: async () => ({ resets }),
       recover: async () => {

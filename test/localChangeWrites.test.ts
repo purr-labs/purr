@@ -1010,3 +1010,30 @@ void test("a comment refused before its refs moved is not recovered by the next 
   await owners.release(KEY);
   assert.deepEqual((await review(base)).threads, []);
 });
+
+void test("a reset refused by a ref conflict keeps the review, and a later write keeps it too", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base, owners } = await serve(t, durableRegistration({}));
+  const epoch = await epochOf(base);
+  await answer(
+    await send(base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
+  );
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  // Something else moves the change's head ref: the reset's ref move conflicts.
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  const pushed = builderGit("-C", dir, "rev-parse", HEAD_REF);
+  builderGit("-C", dir, "update-ref", HEAD_REF, builderGit("-C", dir, "rev-parse", "main"));
+  const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
+  await answer(await send(base, reset, "POST", {}), 500);
+  const ops = await answer(await fetch(`${base}${PATH}/review/ops/op-reset?epoch=${epoch}`));
+  assert.equal(ops.status, "refused");
+  assert.equal((await review(base)).threads?.length, 1);
+  assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 0 } });
+  // The conflict cleared, an unrelated write is stored: the review it keeps is the one shown.
+  builderGit("-C", dir, "update-ref", HEAD_REF, pushed);
+  await answer(await send(base, `${PATH}/review/body`, "POST", { body: "later" }));
+  await owners.release(KEY);
+  assert.equal((await review(base)).threads?.length, 1);
+  assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 0 } });
+});
