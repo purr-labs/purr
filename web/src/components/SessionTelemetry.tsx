@@ -12,7 +12,7 @@ import {
   useStripViewerLogin,
   useTabIdentities,
 } from "../queries.ts";
-import { markSeen, toast, upsertTabIdentity, useUi } from "../store.ts";
+import { adoptPrDetails, markSeen, toast, upsertTabIdentity, useUi } from "../store.ts";
 
 /** How long the window must stay focused before an active tab's poll-driven
  * advance resumes — design §4.3's "coming back to the window" guard. */
@@ -114,7 +114,9 @@ export const SessionTelemetry = (): ReactNode => {
     if (!activity) return;
     for (const tab of tabs) {
       const key = tab.locator;
-      const next = identityFromActivity(activity[key], activityFetchedAt);
+      const payload = activity[key];
+      if (payload?.ref) adoptPrDetails(payload.ref);
+      const next = identityFromActivity(payload, activityFetchedAt);
       if (!next) continue;
       if (identityAddsNothing(useUi.getState().identities[key], next)) continue;
       upsertTabIdentity(tab, next);

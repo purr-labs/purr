@@ -29,7 +29,19 @@ export const refOf = ({
   repoName,
   repoOwner,
   number,
-}: PrRefPayload): PrRefPayload => ({ locator, repoPath, repoName, repoOwner, number });
+  needsAccount,
+  subjectsKey,
+  webLinks,
+}: PrRefPayload): PrRefPayload => ({
+  locator,
+  repoPath,
+  repoName,
+  repoOwner,
+  number,
+  ...(needsAccount === undefined ? {} : { needsAccount }),
+  ...(subjectsKey === undefined ? {} : { subjectsKey }),
+  ...(webLinks === undefined ? {} : { webLinks }),
+});
 
 /** A PR's page path on its host, for `useWebUrl`'s builder: `/<owner>/<repo>/pull/<n>`. */
 export const prPagePath = ({ repoPath, number }: PrRefPayload): string =>

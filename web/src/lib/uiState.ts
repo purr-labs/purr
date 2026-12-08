@@ -403,7 +403,8 @@ const asInspector = (value: unknown): InspectorState | undefined => {
  */
 const asPrRef = (value: unknown): PrTab | undefined => {
   if (!isRecord(value)) return undefined;
-  const { locator, repoPath, repoName, repoOwner, number } = value;
+  const { locator, repoPath, repoName, repoOwner, number, needsAccount, subjectsKey, webLinks } =
+    value;
   if (typeof locator !== "string" || locator === "") return undefined;
   const described =
     typeof repoPath === "string" &&
@@ -412,7 +413,13 @@ const asPrRef = (value: unknown): PrTab | undefined => {
     typeof number === "number" &&
     Number.isInteger(number) &&
     number > 0;
-  return described ? { locator, repoPath, repoName, repoOwner, number } : { locator };
+  return {
+    locator,
+    ...(described ? { repoPath, repoName, repoOwner, number } : {}),
+    ...(typeof needsAccount === "boolean" ? { needsAccount } : {}),
+    ...(typeof subjectsKey === "string" && subjectsKey !== "" ? { subjectsKey } : {}),
+    ...(typeof webLinks === "boolean" ? { webLinks } : {}),
+  };
 };
 
 const asTabs = (value: unknown): readonly PrTab[] | undefined => {
