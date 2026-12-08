@@ -151,6 +151,15 @@ describe("summaryText", () => {
       "1234 matches — showing the first 50 · changed lines · All changes · narrow it with a folder or a /regex/",
     );
   });
+
+  it("says a search that ran out of time counts only what it found", () => {
+    expect(summaryText(50, 1234, axes, true)).toBe(
+      "1234 matches before the regex took too long, so the search stopped — showing the first 50 · changed lines · All changes · a simpler regex or a folder may let it finish",
+    );
+    expect(summaryText(1, 1, axes, true)).toBe(
+      "1 match before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex or a folder may let it finish",
+    );
+  });
 });
 
 describe("queryProblemText", () => {

@@ -19,6 +19,7 @@ import {
   fileContentAt,
   commitMeta,
   grepAtRev,
+  grepRecordsAtRev,
   gitOrNull,
   GrepError,
   RepoMissingError,
@@ -794,6 +795,98 @@ void test("grepAtRev streams each fixed-string match at a rev", async (t) => {
   assert.ok(lines.some(([path]) => path === "src/churn.ts"));
 });
 
+/** A repo whose one file holds 50 lines, each with `line` in it. */
+const manyLinesRepo = (t: TestContext) => {
+  const root = tmpDir(t, "purr-grep-");
+  shell(root, "git init -q -b main");
+  writeFileSync(
+    join(root, "lines.txt"),
+    Array.from({ length: 50 }, (_, i) => `line ${String(i)}\n`).join(""),
+  );
+  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm lines");
+  return { root, head: shell(root, "git rev-parse HEAD").trim() };
+};
+
+/** Whether process `pid` is still running. */
+const alive = (pid: number | undefined): boolean => {
+  if (pid === undefined) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+void test("grepRecordsAtRev yields every line in order, at the reader's pace", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  const all = await grepLines(head, ["-e", "line"], { dir: root });
+  assert.equal(all.length, 50);
+  const seen: [string, number, string][] = [];
+  for await (const { path, line, text } of grepRecordsAtRev(head, ["-e", "line"], { dir: root })) {
+    seen.push([path, line, text]);
+    await new Promise((resolve) => setTimeout(resolve, 1)); // a slow reader
+  }
+  assert.deepEqual(seen, all);
+});
+
+void test("grepRecordsAtRev kills git when the reader stops early", async (t) => {
+  // A git that prints one record and then works on without writing: nothing it
+  // prints would ever fail, so only a kill ends it.
+  const children: ChildProcess[] = [];
+  const restore = setGitLauncherForTests((launcher) => ({
+    ...launcher,
+    spawn: (_args, options) => {
+      const child = spawn(
+        "/bin/sh",
+        ["-c", "printf 'HEAD:f\\0001\\000a\\n'; exec sleep 30"],
+        options,
+      );
+      children.push(child);
+      return child;
+    },
+  }));
+  t.after(restore);
+  for await (const record of grepRecordsAtRev("HEAD", ["-e", "a"])) {
+    assert.deepEqual(record, { path: "f", line: 1, text: "a" });
+    break;
+  }
+  assert.equal(children.length, 1);
+  assert.equal(alive(children[0]?.pid), false, "git is gone once the loop has ended");
+});
+
+void test("grepRecordsAtRev aborted while the reader holds a line throws the abort's reason", async (t) => {
+  const { root, head } = manyLinesRepo(t);
+  const controller = new AbortController();
+  const reason = new Error("abandoned");
+  const lines: number[] = [];
+  await assert.rejects(
+    (async () => {
+      for await (const { line } of grepRecordsAtRev(head, ["-e", "line"], {
+        dir: root,
+        signal: controller.signal,
+      })) {
+        lines.push(line);
+        controller.abort(reason);
+      }
+    })(),
+    (error) => error === reason,
+  );
+  assert.deepEqual(lines, [1]);
+});
+
+void test("grepRecordsAtRev reads a last record that has no newline", async (t) => {
+  const restore = setGitLauncherForTests((launcher) => ({
+    ...launcher,
+    spawn: (_args, options) =>
+      spawn("/bin/sh", ["-c", "printf 'HEAD:f\\000'; printf '1\\000text'"], options),
+  }));
+  t.after(restore);
+  const records = [];
+  for await (const record of grepRecordsAtRev("HEAD", ["-e", "text"])) records.push(record);
+  assert.deepEqual(records, [{ path: "f", line: 1, text: "text" }]);
+});
+
 void test("grepAtRev resolves with no lines when nothing matches — not an error", async (t) => {
   const { root, head } = buildFixture(t);
   assert.deepEqual(await grepLines(head, ["-e", "zzz_definitely_absent_zzz"], { dir: root }), []);
@@ -864,7 +957,8 @@ void test(
     const restore = setGitLauncherForTests((base) => ({
       ...base,
       spawn: () => {
-        const stdout = new PassThrough();
+        // Object mode keeps every byte its own chunk on the way out.
+        const stdout = new PassThrough({ readableObjectMode: true });
         const child = Object.assign(new EventEmitter(), {
           stdout,
           stderr: new PassThrough(),
@@ -873,9 +967,12 @@ void test(
         // Batches with a yield between them, so a slow reader hits the timeout.
         const send = (from: number): void => {
           const to = Math.min(from + 10_000, output.length);
-          for (let i = from; i < to; i++) stdout.emit("data", output.subarray(i, i + 1));
+          for (let i = from; i < to; i++) stdout.write(output.subarray(i, i + 1));
           if (to < output.length) setImmediate(() => send(to));
-          else child.emit("close", 0);
+          else {
+            stdout.end();
+            child.emit("close", 0);
+          }
         };
         setImmediate(() => send(0));
         // oxlint-disable-next-line no-unsafe-type-assertion

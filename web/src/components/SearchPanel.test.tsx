@@ -431,6 +431,43 @@ describe("SearchPanel", () => {
     ).toBeTruthy();
   });
 
+  it("says a search that ran out of time shows only what it found, results or none", () => {
+    const key = (q: string) =>
+      searchKey(fixtureRef, "unbound", {
+        q,
+        mode: "diff",
+        ctx: 3,
+        scope: "head",
+        path: null,
+        hideWhitespace: false,
+      });
+    resetUi({ searchPanelOpen: true, scope: "head", path: null, searchMode: "diff" });
+    const client = renderPanel(makeSession({ headFiles: [makeFile("src/app/x.ts")] }));
+    client.setQueryData(
+      key("/(a+)+$/"),
+      makeSearchResponse([makeSearchResult()], { timedOut: true }),
+    );
+    type("/(a+)+$/");
+    settle();
+    expect(
+      screen.getByText(
+        "1 match before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex or a folder may let it finish",
+      ),
+    ).toBeTruthy();
+
+    cleanup();
+    resetUi({ searchPanelOpen: true, scope: "head", path: null, searchMode: "diff" });
+    const empty = renderPanel(makeSession({ headFiles: [makeFile("src/app/x.ts")] }));
+    empty.setQueryData(key("/(b+)+$/"), makeSearchResponse([], { timedOut: true }));
+    type("/(b+)+$/");
+    settle();
+    expect(
+      screen.getByText(
+        "No matches before the regex took too long, so the search stopped · changed lines · All changes · a simpler regex or a folder may let it finish",
+      ),
+    ).toBeTruthy();
+  });
+
   it("empty state restates axes and offers widen buttons when scope ≠ head or path is set (test 9)", () => {
     resetUi({ searchPanelOpen: true, scope: "c1oid", dir: "src/app", path: null });
     const session = makeSession({

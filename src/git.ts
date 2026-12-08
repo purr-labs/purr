@@ -2819,136 +2819,154 @@ export class GrepError extends Error {}
 /** Most of git grep's stderr kept for an error message. */
 const GREP_STDERR_CAP = 64 * 1024;
 
+/** One line `git grep` printed: the file it is in, its 1-based number, and its text. */
+export interface GrepRecord {
+  path: string;
+  line: number;
+  text: string;
+}
+
+export interface GrepOptions {
+  ignoreCase?: boolean;
+  dir?: string;
+  paths?: readonly string[];
+  signal?: AbortSignal;
+}
+
 /**
- * `git grep -F` at a rev, streamed: `onLine(path, line, text)` runs for each
- * matching line as git prints it, so memory stays flat however many lines
- * match — the caller keeps what it needs. Works against a bare clone (a
- * rev-scoped grep reads tree objects, not the working tree). Binary files are
- * skipped (`-I`). `-z --null` makes every record `<rev>:<path>\0<line>\0<text>`,
- * so a colon inside a path can't confuse the split. `patternArgs` are git
- * grep's pattern arguments (`-e`, `--and`, `--or`, parentheses).
+ * `git grep -F` at a rev, as the lines it prints: memory stays flat however many lines
+ * match, and git's output waits while the caller isn't reading, so the caller sets the
+ * pace. Works against a bare clone (a rev-scoped grep reads tree objects, not the working
+ * tree). Binary files are skipped (`-I`). `-z --null` makes every record
+ * `<rev>:<path>\0<line>\0<text>`, so a colon inside a path can't confuse the split.
+ * `patternArgs` are git grep's pattern arguments (`-e`, `--and`, `--or`, parentheses).
  *
- * Exit 1 means no matches and resolves like 0. Any other end rejects with a
- * `GrepError` (or the signal's reason when `signal` aborted, which kills git).
+ * Exit 1 means no matches and ends like 0. Any other end throws a `GrepError`, or the
+ * signal's reason once `signal` aborts. However the caller stops reading (it returns early,
+ * throws, or the signal aborts), git is killed.
  */
-export const grepAtRev = (
+export async function* grepRecordsAtRev(
   rev: string,
   patternArgs: readonly string[],
-  onLine: (path: string, line: number, text: string) => void,
-  {
-    ignoreCase = true,
-    dir,
-    paths,
-    signal,
-  }: {
-    ignoreCase?: boolean;
-    dir?: string;
-    paths?: readonly string[];
-    signal?: AbortSignal;
-  } = {},
-): Promise<void> =>
-  new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason);
-      return;
-    }
-    // git grep rejects --end-of-options in 2.43; rev is validated by callers.
-    // Pathspecs follow `--` and are literal, so a path is never read as a rev
-    // or a glob.
-    const args = inDir(dir, [
-      "grep",
-      "-n",
-      "-I",
-      ...(ignoreCase ? ["-i"] : []),
-      "-z",
-      "--null",
-      "-F",
-      ...patternArgs,
-      rev,
-      ...(paths && paths.length > 0 ? ["--", ...paths.map(literalPathspec)] : []),
-    ]);
-    // `gitEnv`'s C locale pins what `-i` folds to ASCII A–Z alone; the
-    // prefilter's strings are built for that rule.
-    const child = spawnGit(args, { env: gitEnv(), stdio: "pipe" });
-    const { stdout, stderr } = child;
-    if (!stdout || !stderr) {
-      child.kill();
-      reject(new GrepError("git grep: launched without stdout and stderr pipes"));
-      return;
-    }
+  { ignoreCase = true, dir, paths, signal }: GrepOptions = {},
+): AsyncGenerator<GrepRecord, void, undefined> {
+  signal?.throwIfAborted();
+  // git grep rejects --end-of-options in 2.43; rev is validated by callers.
+  // Pathspecs follow `--` and are literal, so a path is never read as a rev
+  // or a glob.
+  const args = inDir(dir, [
+    "grep",
+    "-n",
+    "-I",
+    ...(ignoreCase ? ["-i"] : []),
+    "-z",
+    "--null",
+    "-F",
+    ...patternArgs,
+    rev,
+    ...(paths && paths.length > 0 ? ["--", ...paths.map(literalPathspec)] : []),
+  ]);
+  // `gitEnv`'s C locale pins what `-i` folds to ASCII A–Z alone; the
+  // prefilter's strings are built for that rule.
+  const child = spawnGit(args, { env: gitEnv(), stdio: "pipe" });
+  const { stdout, stderr } = child;
+  if (!stdout || !stderr) {
+    child.kill();
+    throw new GrepError("git grep: launched without stdout and stderr pipes");
+  }
+  // A child that never started may not emit `close`; it settles on `error` then.
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("error", (error) =>
+      reject(new GrepError(`git grep failed to run: ${error.message}`)),
+    );
+    child.once("close", resolve);
+  });
+  exited.catch(() => {});
+  let errText = "";
+  stderr.on("data", (chunk: Buffer) => {
+    if (errText.length < GREP_STDERR_CAP) errText += chunk.toString("utf8");
+  });
+  const kill = (): void => {
+    child.kill();
+  };
+  signal?.addEventListener("abort", kill, { once: true });
+  let done = false;
+  try {
     const prefix = `${rev}:`;
-    let failed: { reason: unknown } | null = null;
-    const stop = (reason: unknown): void => {
-      if (failed) return;
-      failed = { reason };
-      child.kill();
+    const toRecord = ([name, line, text]: Buffer[]): GrepRecord | null => {
+      const head = name!.toString("utf8");
+      const number = Number(line!.toString("utf8"));
+      if (!head.startsWith(prefix) || !Number.isInteger(number)) return null;
+      return { path: head.slice(prefix.length), line: number, text: text!.toString("utf8") };
     };
-    // A record is `<rev>:<path>\0<line>\0<text>\n`. A path may hold a
-    // newline but never a NUL, and text never holds a newline, so each field
-    // ends at its own delimiter. Fields are read as bytes arrive, each byte
-    // scanned once, however long a line is.
+    // A record is `<rev>:<path>\0<line>\0<text>\n`. A path may hold a newline but never a
+    // NUL, and text never holds a newline, so each field ends at its own delimiter. Fields
+    // are read as bytes arrive, each byte scanned once, however long a line is.
     const delimiters = [0x00, 0x00, 0x0a] as const;
     let fields: Buffer[] = [];
     let parts: Buffer[] = [];
-    const emit = ([name, line, text]: Buffer[]): void => {
-      const head = name!.toString("utf8");
-      const number = Number(line!.toString("utf8"));
-      if (!head.startsWith(prefix) || !Number.isInteger(number)) return;
-      try {
-        onLine(head.slice(prefix.length), number, text!.toString("utf8"));
-      } catch (error) {
-        stop(error);
-      }
-    };
-    const endField = (): void => {
-      fields.push(parts.length === 1 ? parts[0]! : Buffer.concat(parts));
-      parts = [];
-      if (fields.length < delimiters.length) return;
-      const record = fields;
-      fields = [];
-      emit(record);
-    };
-    stdout.on("data", (chunk: Buffer) => {
-      let from = 0;
-      while (from < chunk.length) {
-        if (failed) return;
-        const at = chunk.indexOf(delimiters[fields.length]!, from);
-        if (at === -1) {
-          parts.push(chunk.subarray(from));
-          return;
+    try {
+      for await (const chunk of stdout as AsyncIterable<Buffer>) {
+        let from = 0;
+        while (from < chunk.length) {
+          const at = chunk.indexOf(delimiters[fields.length]!, from);
+          if (at === -1) {
+            parts.push(chunk.subarray(from));
+            break;
+          }
+          parts.push(chunk.subarray(from, at));
+          from = at + 1;
+          fields.push(parts.length === 1 ? parts[0]! : Buffer.concat(parts));
+          parts = [];
+          if (fields.length < delimiters.length) continue;
+          const record = toRecord(fields);
+          fields = [];
+          if (!record) continue;
+          yield record;
+          // Records already read would otherwise keep coming after an abort.
+          signal?.throwIfAborted();
         }
-        parts.push(chunk.subarray(from, at));
-        from = at + 1;
-        endField();
       }
-    });
-    let errText = "";
-    stderr.on("data", (chunk: Buffer) => {
-      if (errText.length < GREP_STDERR_CAP) errText += chunk.toString("utf8");
-    });
-    const onAbort = (): void => stop(signal?.reason);
-    signal?.addEventListener("abort", onAbort, { once: true });
-    // A child that never started may not emit `close`; settle here too.
-    child.on("error", (error) => {
-      signal?.removeEventListener("abort", onAbort);
-      reject(new GrepError(`git grep failed to run: ${error.message}`));
-    });
-    child.on("close", (status) => {
-      signal?.removeEventListener("abort", onAbort);
-      if (failed) {
-        reject(failed.reason);
-        return;
-      }
-      // A last record without its newline is still whole.
-      if (fields.length === delimiters.length - 1) endField();
-      if (failed) {
-        reject((failed as { reason: unknown }).reason);
-        return;
-      }
-      if (status === 0 || status === 1) resolve();
-      else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
-    });
-  });
+    } catch (error) {
+      // A git that never started fails its stdout too; say why it didn't start.
+      child.kill();
+      await exited;
+      throw error;
+    }
+    // A last record without its newline is still whole.
+    if (fields.length === delimiters.length - 1) {
+      const record = toRecord([...fields, Buffer.concat(parts)]);
+      if (record) yield record;
+    }
+    const status = await exited;
+    signal?.throwIfAborted();
+    if (status !== 0 && status !== 1) {
+      throw new GrepError(errText.trim() || `git grep exited with ${String(status)}`);
+    }
+    done = true;
+  } finally {
+    signal?.removeEventListener("abort", kill);
+    if (!done) {
+      child.kill();
+      await exited.catch(() => {});
+    }
+  }
+}
+
+/**
+ * `grepRecordsAtRev`, a line at a time: `onLine(path, line, text)` runs for each as git
+ * prints it. A throw from `onLine` stops the grep with its reason.
+ */
+export const grepAtRev = async (
+  rev: string,
+  patternArgs: readonly string[],
+  onLine: (path: string, line: number, text: string) => void,
+  options: GrepOptions = {},
+): Promise<void> => {
+  for await (const { path, line, text } of grepRecordsAtRev(rev, patternArgs, options)) {
+    onLine(path, line, text);
+  }
+};
 
 /**
  * `git grep -l -w -F` at a rev: returns the repo-relative paths of non-binary

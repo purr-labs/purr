@@ -20,6 +20,7 @@ import {
   pathMatches,
   runSearch,
   scopePathsOf,
+  openMatching,
   searchDiff,
   searchRepo,
   type SearchSources,
@@ -27,35 +28,62 @@ import {
 import { grepAtRev, parseDiff, rawDiffOrNull } from "../src/git.ts";
 import { withEnv } from "./helpers/env.ts";
 import type { DiffFile } from "@purr/api-types";
+import { matchSpans } from "@purr/search-query";
+
+/** The first match of query `raw` in `text`, as the shared query language reads it. */
+const firstMatch = (raw: string, text: string) =>
+  matchSpans(parseQuery(raw).query, text, 1)[0] ?? null;
+
+/** `searchDiff`'s results for query `raw`, matched the way a search matches them. */
+const diffResults = async (
+  files: DiffFile[],
+  raw: string,
+  mode: "diff" | "context",
+  ctx: number,
+) => {
+  const matching = openMatching(parseQuery(raw));
+  try {
+    return (await searchDiff(files, matching, mode, ctx)).results;
+  } finally {
+    matching.close();
+  }
+};
+
+/** `searchRepo` for query `raw`, matched the way a search matches it. */
+const repoSearch = async (raw: string, scope: { rev: string; dir: string }) => {
+  const parsed = parseQuery(raw);
+  const matching = openMatching(parsed);
+  try {
+    return await searchRepo(parsed, matching, scope);
+  } finally {
+    matching.close();
+  }
+};
 
 /* ------------------------------------------------------------- q/mode/ctx */
 
 void test("parseQuery is case-insensitive substring by default", () => {
-  const query = parseQuery("Foo");
-  assert.equal(query.query.kind, "substring");
-  assert.deepEqual(query.match("a FOO b"), { start: 2, end: 5 });
-  assert.equal(query.match("no match here"), null);
+  assert.equal(parseQuery("Foo").query.kind, "substring");
+  assert.deepEqual(firstMatch("Foo", "a FOO b"), { start: 2, end: 5 });
+  assert.equal(firstMatch("Foo", "no match here"), null);
 });
 
 void test("parseQuery treats a /wrapped/ query as a validated regex", () => {
   const query = parseQuery("/f.o/");
   assert.equal(query.query.kind, "regex");
   assert.equal(query.query.kind === "regex" && query.query.pattern, "f.o");
-  assert.deepEqual(query.match("a foo b"), { start: 2, end: 5 });
+  assert.deepEqual(firstMatch("/f.o/", "a foo b"), { start: 2, end: 5 });
 });
 
 void test("parseQuery case sensitivity: /Foo/ is case-sensitive, /Foo/i and plain Foo are case-insensitive", () => {
-  const sensitive = parseQuery("/Foo/");
-  assert.deepEqual(sensitive.match("Foo"), { start: 0, end: 3 });
-  assert.equal(sensitive.match("foo"), null);
+  assert.deepEqual(firstMatch("/Foo/", "Foo"), { start: 0, end: 3 });
+  assert.equal(firstMatch("/Foo/", "foo"), null);
 
-  const insensitive = parseQuery("/Foo/i");
-  assert.deepEqual(insensitive.match("Foo"), { start: 0, end: 3 });
-  assert.deepEqual(insensitive.match("foo"), { start: 0, end: 3 });
+  assert.deepEqual(firstMatch("/Foo/i", "Foo"), { start: 0, end: 3 });
+  assert.deepEqual(firstMatch("/Foo/i", "foo"), { start: 0, end: 3 });
 
-  const plain = parseQuery("Foo");
-  assert.deepEqual(plain.match("Foo"), { start: 0, end: 3 });
-  assert.deepEqual(plain.match("foo"), { start: 0, end: 3 });
+  assert.deepEqual(firstMatch("Foo", "Foo"), { start: 0, end: 3 });
+  assert.deepEqual(firstMatch("Foo", "foo"), { start: 0, end: 3 });
 });
 
 void test("parseQuery rejects an unconstructible regex", () => {
@@ -149,8 +177,8 @@ const buildHunkFile = (): DiffFile[] => [
   },
 ];
 
-void test("mode=diff only matches changed (add/del) lines, never context", () => {
-  const results = searchDiff(buildHunkFile(), parseQuery("needle"), "diff", 3);
+void test("mode=diff only matches changed (add/del) lines, never context", async () => {
+  const results = await diffResults(buildHunkFile(), "needle", "diff", 3);
   assert.deepEqual(
     results.map((r) => [r.kind, r.line, r.side]),
     [
@@ -160,29 +188,28 @@ void test("mode=diff only matches changed (add/del) lines, never context", () =>
   );
 });
 
-void test("mode=context includes context lines within ctx positions of a change", () => {
+void test("mode=context includes context lines within ctx positions of a change", async () => {
   // ctx=1: "beta near" (index 3, distance 1 from the add/del at index 1/2) is
   // in range; "needle far" (index 4, distance 2) is not.
-  const results = searchDiff(buildHunkFile(), parseQuery("near"), "context", 1);
+  const results = await diffResults(buildHunkFile(), "near", "context", 1);
   assert.deepEqual(
     results.map((r) => r.text),
     ["alpha near", "beta near"],
   );
 });
 
-void test("mode=context boundary: ctx=2 reaches the far line, ctx=1 does not", () => {
-  const query = parseQuery("needle far");
-  assert.deepEqual(searchDiff(buildHunkFile(), query, "context", 1), []);
-  const wide = searchDiff(buildHunkFile(), query, "context", 2);
+void test("mode=context boundary: ctx=2 reaches the far line, ctx=1 does not", async () => {
+  assert.deepEqual(await diffResults(buildHunkFile(), "needle far", "context", 1), []);
+  const wide = await diffResults(buildHunkFile(), "needle far", "context", 2);
   assert.equal(wide.length, 1);
   assert.equal(wide[0]?.kind, "context");
   assert.equal(wide[0]?.line, 13);
 });
 
-void test("searchDiff reports matchStart/matchEnd for the first occurrence", () => {
-  const [result] = searchDiff(buildHunkFile(), parseQuery("near"), "diff", 3);
+void test("searchDiff reports matchStart/matchEnd for the first occurrence", async () => {
+  const [result] = await diffResults(buildHunkFile(), "near", "diff", 3);
   // The del/add lines don't contain "near" — re-run against context to check spans.
-  const [contextResult] = searchDiff(buildHunkFile(), parseQuery("near"), "context", 3);
+  const [contextResult] = await diffResults(buildHunkFile(), "near", "context", 3);
   assert.equal(result, undefined);
   assert.deepEqual(
     { text: contextResult?.text, start: contextResult?.matchStart, end: contextResult?.matchEnd },
@@ -190,7 +217,7 @@ void test("searchDiff reports matchStart/matchEnd for the first occurrence", () 
   );
 });
 
-void test("searchDiff records oldPath on del results of renamed files while keeping path as displayPath", () => {
+void test("searchDiff records oldPath on del results of renamed files while keeping path as displayPath", async () => {
   const renamedFile: DiffFile[] = [
     {
       oldPath: "src/old.ts",
@@ -216,7 +243,7 @@ void test("searchDiff records oldPath on del results of renamed files while keep
       ],
     },
   ];
-  const results = searchDiff(renamedFile, parseQuery("target"), "context", 3);
+  const results = await diffResults(renamedFile, "target", "context", 3);
   assert.deepEqual(
     results.map((r) => ({
       kind: r.kind,
@@ -325,7 +352,7 @@ void test("searchRepo keeps only the lines the JS regex matches", async (t) => {
   shell(root, "git init -q -b main");
   writeFileSync(join(root, "file.txt"), "foo bar\nfoobar\nxfoo\n");
   const rev = commitAll(root);
-  const { results, total } = await searchRepo(parseQuery("/\\bfoo\\b/"), { rev, dir: root });
+  const { results, total } = await repoSearch("/\\bfoo\\b/", { rev, dir: root });
   assert.deepEqual(
     results.map((r) => [r.line, r.matchStart, r.matchEnd]),
     [[1, 0, 3]],
@@ -340,7 +367,7 @@ void test("searchRepo keeps the first MAX_RESULTS matches and counts them all", 
   writeFileSync(join(root, "many.txt"), `${lines.join("\n")}\n`);
   const rev = commitAll(root);
   // `.` has no required string, so git grep streams every line of the tree.
-  const { results, total } = await searchRepo(parseQuery("/h.t/"), { rev, dir: root });
+  const { results, total } = await repoSearch("/h.t/", { rev, dir: root });
   assert.equal(results.length, MAX_RESULTS);
   assert.equal(total, MAX_RESULTS + 70);
   assert.deepEqual(results[0], {
@@ -409,12 +436,11 @@ const TRICKY_QUERIES = [
 
 /** Every line of `root`'s files a query matches, by a plain JS scan: the answer searchRepo must give. */
 const jsScan = (files: Record<string, string>, raw: string): string[] => {
-  const { match } = parseQuery(raw);
   return Object.entries(files).flatMap(([path, content]) =>
     content
       .split("\n")
       .slice(0, -1)
-      .flatMap((text, i) => (match(text) ? [`${path}:${i + 1}`] : [])),
+      .flatMap((text, i) => (firstMatch(raw, text) ? [`${path}:${i + 1}`] : [])),
   );
 };
 
@@ -474,7 +500,7 @@ void test("searchRepo finds exactly what a JS scan finds, for every query", asyn
   for (const locale of ["C", "C.UTF-8"]) {
     withEnv(t, { LC_ALL: locale });
     for (const raw of queries) {
-      const { results } = await searchRepo(parseQuery(raw), { rev, dir: root });
+      const { results } = await repoSearch(raw, { rev, dir: root });
       assert.deepEqual(
         results.map((r) => `${r.path}:${r.line}`).toSorted(),
         jsScan(files, raw).toSorted(),

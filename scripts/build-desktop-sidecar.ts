@@ -224,6 +224,7 @@ export const SERVER_ENTRYPOINTS = [
   "src/moveWorker.ts",
   "src/highlightWorker.ts",
   "src/lineCorrespondenceWorker.ts",
+  "src/regexSearchWorker.ts",
 ];
 
 const WORKER_ENTRY = /(\w+Worker)\.ts$/;

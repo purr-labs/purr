@@ -8,12 +8,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { bundle } from "../scripts/build-desktop-sidecar.ts";
+import { bundle, SERVER_ENTRYPOINTS } from "../scripts/build-desktop-sidecar.ts";
 import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -66,6 +74,33 @@ void test("the bundled move service runs its bundled worker and detects a move",
   assert.equal(result.moves.length, 1);
   assert.equal(result.moves[0]?.source.path, "fileA.ts");
   assert.equal(result.moves[0]?.target.path, "fileB.ts");
+});
+
+void test("every worker a service loads by URL is a server entrypoint of the packaged app", () => {
+  const src = fileURLToPath(new URL("../src/", import.meta.url));
+  const loaded = readdirSync(src)
+    .filter((name) => name.endsWith("Service.ts"))
+    .flatMap((name) =>
+      [...readFileSync(join(src, name), "utf8").matchAll(/new URL\("\.\/(\w+Worker)\.ts"/g)].map(
+        (match) => `src/${match[1]}.ts`,
+      ),
+    );
+  assert.ok(loaded.includes("src/regexSearchWorker.ts"));
+  for (const worker of loaded) assert.ok(SERVER_ENTRYPOINTS.includes(worker), worker);
+});
+
+void test("the bundled regex search service matches in its bundled worker", async (t) => {
+  const out = tmpDir(t, "purr-desktop-bundle-");
+  await bundle(["src/regexSearchService.ts", "src/regexSearchWorker.ts"], out);
+  assert.ok(existsSync(join(out, "regexSearchWorker.mjs")));
+  const bundled: typeof import("../src/regexSearchService.ts") = await import(
+    pathToFileURL(join(out, "regexSearchService.mjs")).href
+  );
+  const service = bundled.createRegexSearchService();
+  t.after(() => service.terminate());
+  const matcher = service.open("/c[a-z]t/i");
+  assert.deepEqual(await matcher.match(["a Cat", "dog"]), [{ start: 2, end: 5 }, null]);
+  matcher.close();
 });
 
 void test("the bundle step fails when a worker URL is not rewritten", async (t) => {
