@@ -8,7 +8,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { FileSymbolsPayload, PrLocated, WhitespaceMode } from "@purr/api-types";
-import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
+import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { SupersededAnswer } from "../lib/adoption.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { queryClient } from "../queryClient.ts";
@@ -17,7 +17,9 @@ import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
 import { prKey, repoSymbolsKey, symbolsDisabledKey, symbolsKey } from "./keys.ts";
 import { extractSessionContext, SessionContext, sessionQuery } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { repoApiPath } from "../lib/prRef.ts";
+import { scopedRepoApi } from "./repoRead.ts";
+import { repoReadPath, type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope } from "../lib/readScope.tsx";
 
 const SYMBOLS_NOTIFY_PROPS: NotifyOnChangeProps = ["data"];
 const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
@@ -74,6 +76,7 @@ export const symbolsQuery = (
   });
 
 export const repoSymbolsUrl = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   path: string,
@@ -83,10 +86,11 @@ export const repoSymbolsUrl = (
   const params = new URLSearchParams({ path });
   if (ws === "hidden") params.set("ws", "hide");
   if (parent && parent !== "first") params.set("parent", parent);
-  return `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}/symbols?${params}`;
+  return `${repoReadPath(scope, repoPath)}/commits/${encodeURIComponent(oid)}/symbols?${params}`;
 };
 
 export const repoSymbolsQuery = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   path: string,
@@ -96,12 +100,21 @@ export const repoSymbolsQuery = (
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoSymbolsKey(repoPath, oid, path, ws, parent),
+    queryKey: repoSymbolsKey(scope, repoPath, oid, path, ws, parent),
     staleTime: 5 * 60_000,
     retry: symbolsRetry,
     terminal: (error: unknown) => !isOwnerChanged(error) && isTerminalError(error),
-    queryFn: ({ signal }): Promise<FileSymbolsPayload> =>
-      api<FileSymbolsPayload>(repoSymbolsUrl(repoPath, oid, path, ws, parent), { signal }),
+    queryFn: ({ signal }): Promise<FileSymbolsPayload> => {
+      const params = new URLSearchParams({ path });
+      if (ws === "hidden") params.set("ws", "hide");
+      if (parent && parent !== "first") params.set("parent", parent);
+      return scopedRepoApi<FileSymbolsPayload>(
+        scope,
+        repoPath,
+        `/commits/${encodeURIComponent(oid)}/symbols?${params}`,
+        { signal },
+      );
+    },
   });
 
 export const cachedActiveFileSymbols = (
@@ -112,7 +125,8 @@ export const cachedActiveFileSymbols = (
   if (state.activeCommit) {
     const c = state.activeCommit;
     return queryClient.getQueryData(
-      repoSymbolsQuery(c.repoPath, c.oid, path, ws, c.parent ?? "first").queryKey,
+      repoSymbolsQuery(commitTabScope(c), c.repoPath, c.oid, path, ws, c.parent ?? "first")
+        .queryKey,
     );
   }
   if (!state.pr) return undefined;
@@ -175,11 +189,12 @@ export const useFileSymbols = (
   const commitRepoPath = commitTarget?.repoPath ?? "";
   const commitOid = commitTarget?.oid ?? "";
   const commitParent = commitTarget?.parent ?? "first";
+  const commitScope = commitTabScope(commitTarget);
 
   const queryOptions = useMemo(() => {
     if (isCommitEnabled && path !== null) {
       return {
-        ...repoSymbolsQuery(commitRepoPath, commitOid, path, ws, commitParent),
+        ...repoSymbolsQuery(commitScope, commitRepoPath, commitOid, path, ws, commitParent),
         enabled: true,
         notifyOnChangeProps: SYMBOLS_NOTIFY_PROPS,
       };
@@ -194,6 +209,7 @@ export const useFileSymbols = (
     return DISABLED_SYMBOLS_OPTIONS;
   }, [
     isCommitEnabled,
+    commitScope,
     commitRepoPath,
     commitOid,
     commitParent,

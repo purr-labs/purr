@@ -37,6 +37,7 @@ import {
 } from "./keys.ts";
 import { sessionQuery } from "./session.ts";
 import { historyQuery, useHistory } from "./history.ts";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { fileBlameQuery, repoFileBlameQuery, useFileBlame } from "./blame.ts";
 import { repoBlobQuery, useBlob } from "./blob.ts";
 import { blobLinesQuery, useBlobLines } from "./lines.ts";
@@ -519,34 +520,56 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
   });
 
   it("repository-only variants keep ['repo', repoPath, ...] identity space without snapshotId", () => {
-    const repoBlameDef = repoFileBlameQuery("ownerX/repoY", "f.ts", "rev1", true);
-    expect(repoBlameDef.queryKey).toEqual(repoFileBlameKey("ownerX/repoY", "f.ts", "rev1", true));
+    const repoBlameDef = repoFileBlameQuery(
+      GLOBAL_READ_SCOPE,
+      "ownerX/repoY",
+      "f.ts",
+      "rev1",
+      true,
+    );
+    expect(repoBlameDef.queryKey).toEqual(
+      repoFileBlameKey(GLOBAL_READ_SCOPE, "ownerX/repoY", "f.ts", "rev1", true),
+    );
     expect(repoBlameDef.queryKey[0]).toBe("repo");
     expect(repoBlameDef.meta.snapshotId).toBeUndefined();
 
-    const repoBlobDef = repoBlobQuery("ownerX/repoY", "f.ts", "rev1");
-    expect(repoBlobDef.queryKey).toEqual(repoBlobKey("ownerX/repoY", "f.ts", "rev1"));
+    const repoBlobDef = repoBlobQuery(GLOBAL_READ_SCOPE, "ownerX/repoY", "f.ts", "rev1");
+    expect(repoBlobDef.queryKey).toEqual(
+      repoBlobKey(GLOBAL_READ_SCOPE, "ownerX/repoY", "f.ts", "rev1"),
+    );
     expect(repoBlobDef.queryKey[0]).toBe("repo");
     expect(repoBlobDef.meta.snapshotId).toBeUndefined();
 
-    const repoCommitDef = repoCommitDetailQuery("ownerX/repoY", "oid1", "first");
-    expect(repoCommitDef.queryKey).toEqual(repoCommitDetailKey("ownerX/repoY", "oid1", "first"));
+    const repoCommitDef = repoCommitDetailQuery(GLOBAL_READ_SCOPE, "ownerX/repoY", "oid1", "first");
+    expect(repoCommitDef.queryKey).toEqual(
+      repoCommitDetailKey(GLOBAL_READ_SCOPE, "ownerX/repoY", "oid1", "first"),
+    );
     expect(repoCommitDef.queryKey[0]).toBe("repo");
     expect(repoCommitDef.meta.snapshotId).toBeUndefined();
 
-    const repoDiffDef = repoCommitDiffQuery("ownerX/repoY", "oid1", "f.ts", false, "first");
+    const repoDiffDef = repoCommitDiffQuery(
+      GLOBAL_READ_SCOPE,
+      "ownerX/repoY",
+      "oid1",
+      "f.ts",
+      false,
+      "first",
+    );
     expect(repoDiffDef.queryKey).toEqual(
-      repoCommitDiffKey("ownerX/repoY", "oid1", "f.ts", false, "first"),
+      repoCommitDiffKey(GLOBAL_READ_SCOPE, "ownerX/repoY", "oid1", "f.ts", false, "first"),
     );
     expect(repoDiffDef.queryKey[0]).toBe("repo");
     expect(repoDiffDef.meta.snapshotId).toBeUndefined();
 
-    const repoNextDef = repoNextCommitQuery("ownerX/repoY", "oid1");
-    expect(repoNextDef.queryKey).toEqual(repoNextCommitKey("ownerX/repoY", "oid1"));
+    const repoNextDef = repoNextCommitQuery(GLOBAL_READ_SCOPE, "ownerX/repoY", "oid1");
+    expect(repoNextDef.queryKey).toEqual(
+      repoNextCommitKey(GLOBAL_READ_SCOPE, "ownerX/repoY", "oid1"),
+    );
     expect(repoNextDef.queryKey[0]).toBe("repo");
     expect(repoNextDef.meta.snapshotId).toBeUndefined();
 
     const lineBeforeDef = lineBeforeQuery({
+      scope: GLOBAL_READ_SCOPE,
       repoPath: "ownerX/repoY",
       rev: "rev1",
       path: "f.ts",
@@ -555,6 +578,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     });
     expect(lineBeforeDef.queryKey).toEqual(
       lineBeforeKey({
+        scope: GLOBAL_READ_SCOPE,
         repoPath: "ownerX/repoY",
         rev: "rev1",
         path: "f.ts",
@@ -568,6 +592,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
 
   it("lineBefore: fetchLineBefore evicts a retry answer", async () => {
     const ask = {
+      scope: GLOBAL_READ_SCOPE,
       repoPath: "ownerX/repoY",
       rev: "rev1",
       path: "f.ts",
@@ -591,6 +616,7 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
 
   it("lineBefore: useCachedLineBefore observer receives updates when cache entry arrives", async () => {
     const ask = {
+      scope: GLOBAL_READ_SCOPE,
       repoPath: "ownerX/repoY",
       rev: "rev1",
       path: "f.ts",

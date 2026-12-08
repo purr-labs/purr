@@ -12,7 +12,6 @@ import type {
   NextCommitPayload,
   PrLocated,
 } from "@purr/api-types";
-import { api } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -26,9 +25,11 @@ import {
   repoCommitDiffKey,
   repoNextCommitKey,
 } from "./keys.ts";
+import { scopedRepoApi } from "./repoRead.ts";
 import { sessionQuery, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { repoApiPath, isPrRepo } from "../lib/prRef.ts";
+import { isPrRepo, type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 
 export const nextCommitQuery = (
   pr: PrLocated,
@@ -53,30 +54,37 @@ export const nextCommitQuery = (
   });
 
 export const repoNextCommitQuery = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
 ): QueryDef<string | null, DefaultError, ReturnType<typeof repoNextCommitKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoNextCommitKey(repoPath, oid),
+    queryKey: repoNextCommitKey(scope, repoPath, oid),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: async () => {
-      const res = await api<NextCommitPayload>(
-        `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}/next`,
+      const res = await scopedRepoApi<NextCommitPayload>(
+        scope,
+        repoPath,
+        `/commits/${encodeURIComponent(oid)}/next`,
       );
       return res.next;
     },
   });
 
-export const fetchNextCommit = async (repoPath: string, oid: string): Promise<string | null> => {
-  const pr = useUi.getState().pr;
-  if (isPrRepo(pr, repoPath)) {
+export const fetchNextCommit = async (
+  scope: ReadScope,
+  repoPath: string,
+  oid: string,
+): Promise<string | null> => {
+  const { pr, activeCommit } = useUi.getState();
+  if (activeCommit === null && isPrRepo(pr, repoPath)) {
     const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
     const snapshotId = session?.snapshotId ?? "unbound";
     return queryClient.fetchQuery({ ...nextCommitQuery(pr, snapshotId, oid), staleTime: 0 });
   }
-  return queryClient.fetchQuery({ ...repoNextCommitQuery(repoPath, oid), staleTime: 0 });
+  return queryClient.fetchQuery({ ...repoNextCommitQuery(scope, repoPath, oid), staleTime: 0 });
 };
 
 export const commitDetailQuery = (
@@ -100,6 +108,7 @@ export const commitDetailQuery = (
   });
 
 export const repoCommitDetailQuery = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   parent: string = "first",
@@ -107,14 +116,16 @@ export const repoCommitDetailQuery = (
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoCommitDetailKey(repoPath, oid, parent),
+    queryKey: repoCommitDetailKey(scope, repoPath, oid, parent),
     staleTime: 5 * 60_000,
     queryFn: () => {
       const params = new URLSearchParams();
       if (parent && parent !== "first") params.set("parent", parent);
       const qs = params.toString() ? `?${params.toString()}` : "";
-      return api<CommitDetailPayload>(
-        `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}${qs}`,
+      return scopedRepoApi<CommitDetailPayload>(
+        scope,
+        repoPath,
+        `/commits/${encodeURIComponent(oid)}${qs}`,
       );
     },
   });
@@ -131,9 +142,13 @@ export const useCommitDetail = (
   oid: string | null,
   enabled: boolean = true,
   parent: string = "first",
+  scopeOverride?: ReadScope,
 ): UseQueryResult<CommitDetailPayload> => {
+  const ctxScope = useReadScope();
   const pr = useUi((state) => state.pr);
-  const isPrBound = isPrRepo(pr, repoPath);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const scope = scopeOverride ?? (activeCommit !== null ? commitTabScope(activeCommit) : ctxScope);
+  const isPrBound = activeCommit === null && scopeOverride === undefined && isPrRepo(pr, repoPath);
   const snapshotId = useSnapshotId(pr, { enabled: false });
   const hasInputs = oid !== null && repoPath !== "";
   const hasIdentity = hasInputs && (!isPrBound || snapshotId !== undefined);
@@ -142,12 +157,12 @@ export const useCommitDetail = (
     if (!hasIdentity) return commitDetailDisabledQueryOptions;
     const query = isPrBound
       ? commitDetailQuery(pr, snapshotId!, oid, parent)
-      : repoCommitDetailQuery(repoPath, oid, parent);
+      : repoCommitDetailQuery(scope, repoPath, oid, parent);
     return {
       ...query,
       enabled: enabled && hasIdentity,
     };
-  }, [hasIdentity, isPrBound, pr, snapshotId, repoPath, oid, parent, enabled]);
+  }, [hasIdentity, isPrBound, pr, snapshotId, scope, repoPath, oid, parent, enabled]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<CommitDetailPayload>);
@@ -180,6 +195,7 @@ export const commitDiffQuery = (
   });
 
 export const repoCommitDiffQuery = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   path: string | undefined,
@@ -190,7 +206,7 @@ export const repoCommitDiffQuery = (
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoCommitDiffKey(repoPath, oid, path, hideWhitespace, parent, context),
+    queryKey: repoCommitDiffKey(scope, repoPath, oid, path, hideWhitespace, parent, context),
     staleTime: 5 * 60_000,
     queryFn: () => {
       const params = new URLSearchParams();
@@ -199,8 +215,10 @@ export const repoCommitDiffQuery = (
       if (hideWhitespace) params.set("ws", "hide");
       if (parent && parent !== "first") params.set("parent", parent);
       const qs = params.toString() ? `?${params.toString()}` : "";
-      return api<DiffResponse>(
-        `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}/diff${qs}`,
+      return scopedRepoApi<DiffResponse>(
+        scope,
+        repoPath,
+        `/commits/${encodeURIComponent(oid)}/diff${qs}`,
       );
     },
   });
@@ -221,10 +239,14 @@ export const useCommitDiff = (
     ws?: boolean;
     enabled?: boolean;
     parent?: string;
+    scope?: ReadScope;
   } = {},
 ): UseQueryResult<DiffResponse> => {
+  const ctxScope = useReadScope();
   const pr = useUi((state) => state.pr);
-  const isPrBound = isPrRepo(pr, repoPath);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const scope = options.scope ?? (activeCommit !== null ? commitTabScope(activeCommit) : ctxScope);
+  const isPrBound = activeCommit === null && options.scope === undefined && isPrRepo(pr, repoPath);
   const enabled = options.enabled ?? true;
   const snapshotId = useSnapshotId(pr, { enabled: false });
   const hasInputs = oid !== null && repoPath !== "";
@@ -243,6 +265,7 @@ export const useCommitDiff = (
           options.context,
         )
       : repoCommitDiffQuery(
+          scope,
           repoPath,
           oid,
           options.path,
@@ -259,6 +282,7 @@ export const useCommitDiff = (
     isPrBound,
     pr,
     snapshotId,
+    scope,
     repoPath,
     oid,
     options.path,

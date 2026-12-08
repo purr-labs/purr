@@ -801,6 +801,8 @@ import { DEFAULT_DIFF_SURFACE, DiffSurfaceContext } from "../lib/diffSurface.ts"
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
+import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
+import type { ReadScope } from "../lib/prRef.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -5305,11 +5307,15 @@ const BlameGutterHoverActions = ({
   line: number;
   history: CloneHistoryScope;
 }): ReactNode => {
+  const readScope = useReadScope();
   const atPath = blameLine.pathAtCommit ?? path;
   const atLine = blameLine.originalLine ?? line;
   const ask = useMemo(
-    () => (repoPath ? { repoPath, rev: blameLine.oid, path: atPath, line: atLine, history } : null),
-    [repoPath, blameLine.oid, atPath, atLine, history],
+    () =>
+      repoPath
+        ? { scope: readScope, repoPath, rev: blameLine.oid, path: atPath, line: atLine, history }
+        : null,
+    [readScope, repoPath, blameLine.oid, atPath, atLine, history],
   );
   const kept = useCachedLineBefore(ask);
   const why =
@@ -10328,7 +10334,7 @@ export const useCommitDiffSource = ({
   fullContext = false,
   panelId,
 }: {
-  commit: CommitRefPayload;
+  commit: CommitRefPayload & { scope?: ReadScope };
   path: string | null;
   detailFiles?: readonly FileView[];
   fullContext?: boolean;
@@ -10358,6 +10364,7 @@ export const useCommitDiffSource = ({
     context: activeContext === 3 ? undefined : activeContext,
     ws: hideWhitespace,
     enabled: Boolean(path && !gate.collapsed),
+    scope: commitTabScope(commit),
     ...(commit.parent ? { parent: commit.parent } : {}),
   });
 

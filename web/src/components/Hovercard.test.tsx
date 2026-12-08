@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { UserProfilePayload } from "@purr/api-types";
 
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileKey } from "../queries.ts";
 import { authKey } from "../queries/keys.ts";
 import { WebOriginContext } from "../queries/auth.ts";
@@ -31,7 +32,8 @@ const clientWith = (profiles: UserProfilePayload[] = [OCTOCAT]): QueryClient => 
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  for (const profile of profiles) client.setQueryData(userProfileKey(profile.login), profile);
+  for (const profile of profiles)
+    client.setQueryData(userProfileKey(GLOBAL_READ_SCOPE, profile.login), profile);
   // The signed-in account's host, which the avatar loads from.
   client.setQueryData(authKey(), makeAuth());
   return client;

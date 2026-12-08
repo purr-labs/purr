@@ -45,6 +45,8 @@ import {
   type RefObject,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
+import { ReadScopeProvider } from "../lib/readScope.tsx";
 import {
   DEGRADED_REMOTE_STATUSES,
   isRemoteSearchable,
@@ -2436,7 +2438,13 @@ const rowStackKeyOf = (pr: BrowsePrRow): StackGroupKey | null =>
       }
     : null;
 
-export const PrBrowser = (): ReactNode => {
+export const PrBrowser = (): ReactNode => (
+  <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
+    <PrBrowserInner />
+  </ReadScopeProvider>
+);
+
+const PrBrowserInner = (): ReactNode => {
   const boot = useBoot(true).data;
   const currentRepo = boot?.currentRepo ?? null;
   const viewer = boot?.viewer ?? null;

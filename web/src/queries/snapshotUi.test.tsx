@@ -5,11 +5,12 @@ import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { SnapshotChangedError } from "../api.ts";
+import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import {
   authKey,
   blobKey,
   bootKey,
-  commitDetailKey,
+  repoCommitDetailKey,
   connectivityKey,
   diffKey,
   historyKey,
@@ -1248,7 +1249,12 @@ describe("snapshot changes across windows (UI)", () => {
         size: 7,
       };
       client.setQueryData(bKey, dummyBlob);
-      const blameQueryKey = repoFileBlameKey("octo/purr", "head-sha", "src/widget.ts");
+      const blameQueryKey = repoFileBlameKey(
+        GLOBAL_READ_SCOPE,
+        "octo/purr",
+        "head-sha",
+        "src/widget.ts",
+      );
 
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
         Promise.resolve(
@@ -1362,8 +1368,10 @@ describe("snapshot changes across windows (UI)", () => {
 
     it("4. CommitViewer: detail and diff empty snapshot error shows notice text-only; retained stays; generic shows error", async () => {
       setupPrData("A");
-      const commit = { repoPath: fixtureRef.repoPath, oid: "c1", parent: "first" };
-      const detailKey = commitDetailKey(fixtureRef, "A", commit.oid, "first");
+      // Opened from the PR: the commit reads through the PR's repository route.
+      const scope = prReadScope(fixtureRef);
+      const commit = { repoPath: fixtureRef.repoPath, oid: "c1", parent: "first", scope };
+      const detailKey = repoCommitDetailKey(scope, commit.repoPath, commit.oid, "first");
 
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
         Promise.resolve(

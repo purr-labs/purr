@@ -116,7 +116,8 @@ import {
   type PlacementFile,
 } from "./DiffPane.tsx";
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
-import { repoApiPath } from "../lib/prRef.ts";
+import { repoReadPath } from "../lib/prRef.ts";
+import { useReadScope } from "../lib/readScope.tsx";
 
 export interface MarkdownDiffViewProps {
   file: DiffFile;
@@ -1915,6 +1916,8 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   fileThreads,
 }: MarkdownDiffViewProps): ReactNode {
   const surface = useContext(DiffSurfaceContext);
+  const readScope = useReadScope();
+  const rawScope = surface.kind === "commit" ? surface.scope : readScope;
   const panelId = useContext(PanelIdContext);
   const pr = useUi((state) => state.pr);
   const view = useUi((state) => state.view);
@@ -1981,14 +1984,14 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
         if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
         return rawPr
           ? `${prApiPath(rawPr)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
-          : `${repoApiPath(repoPath)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
+          : `${repoReadPath(rawScope, repoPath)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
       resolveLinkUrl: (p: string, hash: string): string | null =>
         repoBaseUrl === null
           ? null
           : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
     };
-  }, [file.oldPath, revs.left, repoPath, rawPr, repoBaseUrl]);
+  }, [file.oldPath, revs.left, rawScope, repoPath, rawPr, repoBaseUrl]);
 
   const rightContext = useMemo(() => {
     if (!file.path) return undefined;
@@ -2001,14 +2004,14 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
         if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
         return rawPr
           ? `${prApiPath(rawPr)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
-          : `${repoApiPath(repoPath)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
+          : `${repoReadPath(rawScope, repoPath)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
       resolveLinkUrl: (p: string, hash: string): string | null =>
         repoBaseUrl === null
           ? null
           : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
     };
-  }, [file.path, revs.right, repoPath, rawPr, repoBaseUrl]);
+  }, [file.path, revs.right, rawScope, repoPath, rawPr, repoBaseUrl]);
 
   const model = useMemo((): MarkdownDiffModel | null => {
     if (isWaitingForBlobs) return null;
@@ -2024,8 +2027,8 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
 
   const rawSnippetTarget = useHighlightSnippetsTarget();
   const snippetTarget = useMemo(
-    () => rawSnippetTarget ?? { kind: "repo" as const, repoPath },
-    [rawSnippetTarget, repoPath],
+    () => rawSnippetTarget ?? { kind: "repo" as const, scope: rawScope, repoPath },
+    [rawSnippetTarget, rawScope, repoPath],
   );
   const fenceQueries = useMemo(
     () =>

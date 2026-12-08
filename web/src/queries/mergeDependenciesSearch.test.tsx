@@ -63,6 +63,7 @@ import {
 import { checkAnnotationsQuery, useCheckAnnotations } from "./checkAnnotations.ts";
 import { searchQuery, useSearch } from "./search.ts";
 import { mentionableQuery } from "./mentions.ts";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileQuery } from "./userProfile.ts";
 import { bootQuery } from "./boot.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
@@ -706,7 +707,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       await waitFor(() => expect(urls.some((u) => u.startsWith("/api/pr/L1/search"))).toBe(true));
     });
 
-    it("definition lookups take the PR route in the PR's repository and the repository route elsewhere", async () => {
+    it("definition lookups take the PR route in the PR's repository, the PR's repo read for another, and the repository route in a global commit tab", async () => {
       queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
       const urls: string[] = [];
       vi.stubGlobal(
@@ -729,9 +730,12 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
       expect(urls.at(-1)).toMatch(/^\/api\/pr\/L1\/definition\?/);
 
-      // A file of another repository, opened beside the PR.
+      // A file of another repository, opened beside the PR: still read as the PR (the server
+      // answers repo-mismatch), never globally.
       r.rerender({ p: { ...base, repoPath: "octo/lib" } as typeof base });
-      await waitFor(() => expect(urls.at(-1)).toMatch(/^\/api\/repos\/octo\/lib\/definition\?/));
+      await waitFor(() =>
+        expect(urls.at(-1)).toMatch(/^\/api\/pr\/L1\/repo\/octo\/lib\/definition\?/),
+      );
 
       // A commit tab: its repository, with the diff's commit and parent.
       await act(async () => {
@@ -1170,8 +1174,10 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       expect(browsePrsQuery(bParams).queryKey).toEqual(browseKey(bParams));
       expect(browsePrsQuery(bParams).meta.class).toBe("on-demand");
 
-      expect(userProfileQuery("Octocat").queryKey).toEqual(userProfileKey("Octocat"));
-      expect(userProfileQuery("Octocat").meta.class).toBe("on-demand");
+      expect(userProfileQuery(GLOBAL_READ_SCOPE, "Octocat").queryKey).toEqual(
+        userProfileKey(GLOBAL_READ_SCOPE, "Octocat"),
+      );
+      expect(userProfileQuery(GLOBAL_READ_SCOPE, "Octocat").meta.class).toBe("on-demand");
 
       expect(mentionableQuery(pr, "dev").queryKey).toEqual(mentionableKey(pr, "dev"));
       expect(mentionableQuery(pr, "dev").meta.class).toBe("on-demand");

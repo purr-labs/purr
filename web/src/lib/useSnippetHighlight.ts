@@ -10,6 +10,7 @@ import {
 } from "../queries/highlightSnippets.ts";
 import { useUi } from "../store.ts";
 import { hasDetails, isPrRepo } from "./prRef.ts";
+import { commitTabScope, useReadScope } from "./readScope.tsx";
 
 export interface UseSnippetHighlightOptions {
   delayMs?: number;
@@ -48,23 +49,25 @@ export const useSnippetSettled = (value: unknown, delayMs = 0): boolean => {
 };
 
 export const useHighlightSnippetsTarget = (repoPath?: string): HighlightSnippetsTarget | null => {
+  const ctxScope = useReadScope();
   const pr = useUi((state) => (state.routeSettled ? state.pr : null));
   const activeCommit = useUi((state) => state.activeCommit);
   const commentRepo = useCommentRepo();
 
   return useMemo((): HighlightSnippetsTarget | null => {
     if (
+      activeCommit === null &&
       pr !== null &&
       hasDetails(pr) &&
       pr.number > 0 &&
-      (activeCommit === null || isPrRepo(pr, activeCommit.repoPath)) &&
       (!repoPath || isPrRepo(pr, repoPath))
     ) {
       return { kind: "pr", pr };
     }
+    const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
     const repo = repoPath ?? activeCommit?.repoPath ?? commentRepo ?? pr?.repoPath;
-    return repo ? { kind: "repo", repoPath: repo } : null;
-  }, [pr, activeCommit, repoPath, commentRepo]);
+    return repo ? { kind: "repo", scope, repoPath: repo } : null;
+  }, [ctxScope, pr, activeCommit, repoPath, commentRepo]);
 };
 
 export const useSnippetHighlight = (

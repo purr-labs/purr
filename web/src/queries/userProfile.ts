@@ -1,5 +1,4 @@
-import { previousGithubData, useAccountRevision } from "./account.ts";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import {
   useQuery,
   useQueryClient,
@@ -7,45 +6,81 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { UserProfilePayload } from "@purr/api-types";
-import { api } from "../api.ts";
+import { prApiPath, type UserProfilePayload } from "@purr/api-types";
+import { api, ApiError } from "../api.ts";
+import { GLOBAL_READ_SCOPE, type ReadScope } from "../lib/prRef.ts";
+import { useReadScope } from "../lib/readScope.tsx";
+import { previousGithubData, useAccountRevision } from "./account.ts";
+import { ActivePrRevisionContext, usePrRevision } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { userProfileKey } from "./keys.ts";
 
+export const userProfilePath = (scope: ReadScope, login: string): string =>
+  scope.kind === "pr"
+    ? `${prApiPath(scope.pr)}/user/${encodeURIComponent(login)}`
+    : `/api/user/${encodeURIComponent(login)}`;
+
 export const userProfileQuery = (
+  scope: ReadScope,
   login: string,
-): QueryDef<UserProfilePayload, DefaultError, ReturnType<typeof userProfileKey>> =>
+  revision?: string | null,
+): QueryDef<UserProfilePayload | null, DefaultError, ReturnType<typeof userProfileKey>> =>
   defineQuery({
     class: "on-demand",
     account: "github",
-    queryKey: userProfileKey(login),
+    queryKey: userProfileKey(scope, login, revision),
     staleTime: 10 * 60_000,
-    queryFn: () => api<UserProfilePayload>(`/api/user/${encodeURIComponent(login)}`),
+    queryFn: async () => {
+      try {
+        return await api<UserProfilePayload>(userProfilePath(scope, login));
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404 && error.code === "unsupported") {
+          return null;
+        }
+        throw error;
+      }
+    },
   });
 
-const userProfileDisabledQueryOptions = (login: string) => ({
-  queryKey: userProfileKey(login),
+const userProfileDisabledQueryOptions = (scope: ReadScope, login: string) => ({
+  queryKey: userProfileKey(scope, login),
   enabled: false,
   staleTime: 10 * 60_000,
-  queryFn: (): Promise<UserProfilePayload> => Promise.reject(new Error("no user login")),
+  queryFn: (): Promise<UserProfilePayload | null> => Promise.reject(new Error("no user login")),
 });
 
-export const useUserProfile = (login: string | null): UseQueryResult<UserProfilePayload> => {
+export const useUserProfile = (
+  login: string | null,
+  scopeOverride?: ReadScope,
+): UseQueryResult<UserProfilePayload | null> => {
+  const ctxScope = useReadScope();
+  const scope = scopeOverride ?? ctxScope;
   const cleanLogin = login ?? "";
   const isEnabled = login !== null && login.length > 0;
 
   const client = useQueryClient();
-  const account = useAccountRevision();
+  const globalAccount = useAccountRevision();
+  const activePr = useContext(ActivePrRevisionContext);
+  const otherPrRef = scope.kind === "pr" && activePr?.pr !== scope.pr.locator ? scope.pr : null;
+  const otherPrRevision = usePrRevision(otherPrRef);
+  const revision =
+    scope.kind === "global"
+      ? globalAccount
+      : activePr?.pr === scope.pr.locator
+        ? activePr.revision
+        : otherPrRevision;
+  const ready = isEnabled && (scope.kind === "global" || revision !== undefined);
+
   const options = useMemo(() => {
-    if (!isEnabled) return userProfileDisabledQueryOptions(cleanLogin);
-    const q = userProfileQuery(cleanLogin);
+    if (!ready) return userProfileDisabledQueryOptions(scope ?? GLOBAL_READ_SCOPE, cleanLogin);
+    const q = userProfileQuery(scope, cleanLogin, revision);
     return {
       ...q,
-      placeholderData: () => previousGithubData<UserProfilePayload>(client, q.queryKey),
-      enabled: isEnabled,
+      placeholderData: () => previousGithubData<UserProfilePayload | null>(client, q.queryKey),
+      enabled: ready,
     };
-  }, [cleanLogin, isEnabled, client, account]);
+  }, [scope, cleanLogin, ready, client, revision]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  return useQuery(options as UseQueryOptions<UserProfilePayload>);
+  return useQuery(options as UseQueryOptions<UserProfilePayload | null>);
 };

@@ -327,7 +327,16 @@ import { COMMIT_MAIN_PANEL_ID, panelModelPath } from "./lib/reviewModels.ts";
 import { pickFocusedHunkSymbolId } from "./lib/symbolExpand.ts";
 import { commitDetailQuery, repoCommitDetailQuery } from "./queries/commits.ts";
 import { cachedActiveFileSymbols } from "./queries/symbols.ts";
-import { hasDetails, isPrRepo, type PrTab } from "./lib/prRef.ts";
+import {
+  GLOBAL_READ_SCOPE,
+  hasDetails,
+  isPrRepo,
+  prReadScope,
+  sameReadScope,
+  type PrTab,
+  type ReadScope,
+} from "./lib/prRef.ts";
+import { commitTabScope } from "./lib/readScope.tsx";
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
@@ -853,35 +862,45 @@ export const viewFileAtCommit = (path: string, rev: string, line?: number | null
 };
 
 const cachedCommitDetail = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   parent: string = "first",
 ): CommitDetailPayload | undefined => {
-  const pr = useUi.getState().pr;
-  if (isPrRepo(pr, repoPath)) {
-    const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+  const fromScope = queryClient.getQueryData(
+    repoCommitDetailQuery(scope, repoPath, oid, parent).queryKey,
+  );
+  if (fromScope) return fromScope;
+  if (scope.kind === "pr") {
+    const session = queryClient.getQueryData(sessionQuery(scope.pr).queryKey);
     if (session?.snapshotId) {
-      const prData = queryClient.getQueryData(
-        commitDetailQuery(pr, session.snapshotId, oid, parent).queryKey,
+      return queryClient.getQueryData(
+        commitDetailQuery(scope.pr, session.snapshotId, oid, parent).queryKey,
       );
-      if (prData) return prData;
     }
   }
-  return queryClient.getQueryData(repoCommitDetailQuery(repoPath, oid, parent).queryKey);
+  return undefined;
 };
 
 /** Canonicalizes explicit first-parent OIDs to `undefined` so omitted `"first"` and `parents[0]` match. */
-const normalizedCommitParent = (c: CommitRefPayload): string | undefined => {
+const normalizedCommitParent = (
+  c: CommitRefPayload & { scope?: ReadScope },
+): string | undefined => {
   if (!c.parent) return undefined;
+  const scope = commitTabScope(c);
   const detail =
-    cachedCommitDetail(c.repoPath, c.oid, c.parent) ??
-    cachedCommitDetail(c.repoPath, c.oid, "first");
+    cachedCommitDetail(scope, c.repoPath, c.oid, c.parent) ??
+    cachedCommitDetail(scope, c.repoPath, c.oid, "first");
   if (detail && detail.parents[0] && c.parent === detail.parents[0]) return undefined;
   return c.parent;
 };
 
-/** The same view: one commit compared with one parent. */
-const sameCommitView = (a: CommitRefPayload, b: CommitRefPayload): boolean =>
+/** The same view: one commit compared with one parent under one read scope. */
+const sameCommitView = (
+  a: CommitRefPayload & { scope?: ReadScope },
+  b: CommitRefPayload & { scope?: ReadScope },
+): boolean =>
+  sameReadScope(commitTabScope(a), commitTabScope(b)) &&
   isPrRepo(a, b.repoPath) &&
   a.oid === b.oid &&
   normalizedCommitParent(a) === normalizedCommitParent(b);
@@ -897,22 +916,30 @@ export const openCommitSession = (
   repoPath: string,
   oid: string,
   path?: string,
-  extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> = {},
+  extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> & { scope?: ReadScope } = {},
 ): void => {
   flushActiveDrafts();
-  const prev = useUi.getState();
-  const currentPr = prev.pr;
-  const targetPath = extra.focus?.path ?? path ?? prev.path ?? undefined;
-  const currentCommits = prev.commitTabs ?? [];
-  // A tab already showing this view takes it again, in place.
-  const existing = currentCommits.find((c) => sameCommitView(c, { repoPath, oid, ...extra }));
-  const originRef = currentPr ?? existing?.originRef ?? prev.lastReviewRef ?? undefined;
+  const current = useUi.getState();
+  const currentPr = current.pr;
+  const scope: ReadScope =
+    extra.scope ??
+    (current.activeCommit !== null
+      ? commitTabScope(current.activeCommit)
+      : currentPr !== null
+        ? prReadScope(currentPr)
+        : GLOBAL_READ_SCOPE);
+  const targetPath = extra.focus?.path ?? path ?? current.path ?? undefined;
+  const currentCommits = current.commitTabs ?? [];
+  // A tab already showing this view (under the same scope) takes it again, in place.
+  const existing = currentCommits.find((c) =>
+    sameCommitView(c, { repoPath, oid, ...extra, scope }),
+  );
   const commitRef: CommitTab = {
     repoPath,
     oid,
     path: targetPath,
     ...extra,
-    ...(originRef ? { originRef } : {}),
+    scope,
     tab: existing ? existing.tab : newTabId(),
   };
   const nextCommits = existing
@@ -995,11 +1022,17 @@ export const openOrFocusCommit = (
     sameCommitView(current, {
       repoPath,
       oid,
+      scope: commitTabScope(current),
       ...(extra.parent ? { parent: extra.parent } : {}),
     })
   ) {
     const targetPath = extra.focus?.path ?? path;
-    const detail = cachedCommitDetail(repoPath, current.oid, current.parent ?? "first");
+    const detail = cachedCommitDetail(
+      commitTabScope(current),
+      repoPath,
+      current.oid,
+      current.parent ?? "first",
+    );
     if (extra.focus) {
       const inCommit = detail
         ? detail.files.find((f) => f.path === extra.focus!.path || f.oldPath === extra.focus!.path)
@@ -1066,12 +1099,13 @@ export const openLineBeforeSnapshot = (ask: LineBeforeAsk): void => {
  * Shows `next` in the active commit tab, in place (a step through a line's
  * history). Only that tab changes, whatever the other tabs show.
  */
-const replaceActiveCommit = (next: CommitRefPayload): void => {
+const replaceActiveCommit = (next: CommitRefPayload & { scope?: ReadScope }): void => {
   useUi.setState((state) => {
     const current = state.activeCommit;
     const tabs = state.commitTabs ?? [];
     const tab = current ? current.tab : newTabId();
-    const shown: CommitTab = { ...next, tab };
+    const scope = next.scope ?? current?.scope;
+    const shown: CommitTab = { ...next, ...(scope !== undefined ? { scope } : {}), tab };
     return {
       activeCommit: shown,
       commitBlobPanelId: null,
@@ -1145,7 +1179,12 @@ export const selectCommitFile = (path: string): void => {
 export const selectCommitParent = (parent: string): void => {
   const current = useUi.getState().activeCommit;
   if (!current) return;
-  const detail = cachedCommitDetail(current.repoPath, current.oid, current.parent ?? "first");
+  const detail = cachedCommitDetail(
+    commitTabScope(current),
+    current.repoPath,
+    current.oid,
+    current.parent ?? "first",
+  );
   const canonicalParent = detail?.parents[0] && parent === detail.parents[0] ? undefined : parent;
   if (normalizedCommitParent(current) === canonicalParent) return;
   const {
@@ -1611,16 +1650,7 @@ export const moveFile = (delta: number): void => {
   if (state.activeCommit) {
     const c = state.activeCommit;
     const parent = c.parent ?? "first";
-    const session = isPrRepo(state.pr, c.repoPath)
-      ? queryClient.getQueryData(sessionQuery(state.pr).queryKey)
-      : undefined;
-    const detail =
-      (isPrRepo(state.pr, c.repoPath) && session
-        ? queryClient.getQueryData(
-            commitDetailQuery(state.pr, session.snapshotId ?? "unbound", c.oid, parent).queryKey,
-          )
-        : undefined) ??
-      queryClient.getQueryData(repoCommitDetailQuery(c.repoPath, c.oid, parent).queryKey);
+    const detail = cachedCommitDetail(commitTabScope(c), c.repoPath, c.oid, parent);
     if (!detail || detail.files.length === 0) return;
     const sorted = detail.files.toSorted((a, b) => a.path.localeCompare(b.path));
     const currentPath = panelModelPath(COMMIT_MAIN_PANEL_ID) ?? c.path ?? sorted[0]!.path;
@@ -5527,6 +5557,7 @@ export const jumpToDefinition = (
     if (activeCommit !== null) {
       const at = rev ?? activeCommit.oid;
       const detail = cachedCommitDetail(
+        commitTabScope(activeCommit),
         activeCommit.repoPath,
         activeCommit.oid,
         activeCommit.parent ?? "first",

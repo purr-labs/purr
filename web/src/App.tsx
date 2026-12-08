@@ -1590,7 +1590,7 @@ const AppView = (): ReactNode => {
     <SignIn />
   ) : activeCommit !== null ? (
     <CommitViewer
-      key={`${activeCommit.repoPath}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
+      key={`${activeCommit.tab}:${activeCommit.repoPath}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
       commit={activeCommit}
     />
   ) : pr === null ? (

@@ -8,7 +8,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { PrLocated, SearchResponse } from "@purr/api-types";
-import { api } from "../api.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -20,7 +19,9 @@ import {
 } from "./keys.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { repoApiPath } from "../lib/prRef.ts";
+import { scopedRepoApi } from "./repoRead.ts";
+import { type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope } from "../lib/readScope.tsx";
 
 /** The query, mode, context, path and whitespace parameters both routes share. */
 const searchParamsOf = (p: SearchParams, head: Record<string, string> = {}): URLSearchParams => {
@@ -63,6 +64,7 @@ export const searchQuery = (
  * the commit is the scope.
  */
 export const repoSearchQuery = (
+  scope: ReadScope,
   repoPath: string,
   rev: string,
   parent: string,
@@ -71,12 +73,12 @@ export const repoSearchQuery = (
   defineQuery({
     class: "on-demand",
     account: "local",
-    queryKey: repoSearchKey(repoPath, rev, parent, p),
+    queryKey: repoSearchKey(scope, repoPath, rev, parent, p),
     staleTime: 0,
     queryFn: ({ signal }) => {
       const parentParam = repoParentParam(parent);
       const params = searchParamsOf(p, parentParam ? { rev, parent: parentParam } : { rev });
-      return api<SearchResponse>(`${repoApiPath(repoPath)}/search?${params.toString()}`, {
+      return scopedRepoApi<SearchResponse>(scope, repoPath, `/search?${params.toString()}`, {
         signal,
       });
     },
@@ -104,12 +106,13 @@ export const useSearch = (
   const commitRepoPath = activeCommit?.repoPath ?? null;
   const commitOid = activeCommit?.oid ?? null;
   const commitParent = activeCommit?.parent ?? "first";
+  const commitScope = commitTabScope(activeCommit);
 
   const queryOptions = useMemo(() => {
     // A commit tab searches its commit; otherwise the PR's pinned snapshot.
     const query =
       commitRepoPath !== null && commitOid !== null
-        ? repoSearchQuery(commitRepoPath, commitOid, commitParent, p)
+        ? repoSearchQuery(commitScope, commitRepoPath, commitOid, commitParent, p)
         : pr !== null && snapshotId !== undefined
           ? searchQuery(pr, snapshotId, p)
           : null;
@@ -119,7 +122,7 @@ export const useSearch = (
       enabled: enabled && p.q.length > 0,
       placeholderData: keepPreviousData,
     };
-  }, [commitRepoPath, commitOid, commitParent, pr, snapshotId, p, enabled]);
+  }, [commitScope, commitRepoPath, commitOid, commitParent, pr, snapshotId, p, enabled]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(queryOptions as UseQueryOptions<SearchResponse>);

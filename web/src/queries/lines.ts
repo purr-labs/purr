@@ -7,14 +7,15 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { BlobLinesPayload, PrLocated } from "@purr/api-types";
-import { api } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { blobLinesDisabledKey, blobLinesKey, repoBlobLinesKey } from "./keys.ts";
+import { scopedRepoApi } from "./repoRead.ts";
 import { useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { repoApiPath } from "../lib/prRef.ts";
+import { type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope } from "../lib/readScope.tsx";
 
 export interface BlobLinesRequest {
   rev: string;
@@ -53,6 +54,7 @@ export const blobLinesQuery = (
   });
 
 export const repoBlobLinesQuery = (
+  scope: ReadScope,
   repoPath: string,
   rev: string,
   path: string,
@@ -63,11 +65,11 @@ export const repoBlobLinesQuery = (
     class: "snapshot",
     account: "local",
     placement: true,
-    queryKey: repoBlobLinesKey(repoPath, rev, path, from, to),
+    queryKey: repoBlobLinesKey(scope, repoPath, rev, path, from, to),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: () => {
       const params = new URLSearchParams({ rev, path, from: String(from), to: String(to) });
-      return api<BlobLinesPayload>(`${repoApiPath(repoPath)}/lines?${params}`);
+      return scopedRepoApi<BlobLinesPayload>(scope, repoPath, `/lines?${params}`);
     },
   });
 
@@ -97,12 +99,13 @@ export const useBlobLines = (
   const hasIdentity = hasCommitIdentity || hasPrIdentity;
 
   const commitRepoPath = commitTarget?.repoPath ?? "";
+  const commitScope = commitTabScope(commitTarget);
 
   const queries = useMemo(
     () =>
       requests.map(({ rev, path, from, to }) => {
         if (hasCommitIdentity) {
-          const query = repoBlobLinesQuery(commitRepoPath, rev, path, from, to);
+          const query = repoBlobLinesQuery(commitScope, commitRepoPath, rev, path, from, to);
           return {
             ...query,
             enabled: enabled && hasCommitIdentity,

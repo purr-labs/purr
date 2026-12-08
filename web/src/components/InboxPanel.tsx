@@ -90,6 +90,8 @@ import {
 } from "./DiffPane.tsx";
 import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
+import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
+import { ReadScopeProvider } from "../lib/readScope.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useThreadsWithActiveReply } from "../lib/useThreadsWithActiveReply.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -605,24 +607,26 @@ const InboxReplyBox = ({
           </HStack>
         </header>
       )}
-      <MarkdownEditor
-        placeholder="Reply…"
-        editorSize="compact"
-        autoFocus
-        readOnly={busy}
-        defaultValue={draft.initial}
-        onBlur={draft.onBlur}
-        mentionRef={setTextareaNode}
-        after={mention.popup}
-        {...attach.handlers}
-        attachFiles={attach.attachFiles}
-        onSubmit={() => {
-          if (!busy && !deleted) void send(false);
-        }}
-        onCancel={() => {
-          if (!busy) cancel();
-        }}
-      />
+      <ReadScopeProvider scope={pr ? prReadScope(pr) : GLOBAL_READ_SCOPE}>
+        <MarkdownEditor
+          placeholder="Reply…"
+          editorSize="compact"
+          autoFocus
+          readOnly={busy}
+          defaultValue={draft.initial}
+          onBlur={draft.onBlur}
+          mentionRef={setTextareaNode}
+          after={mention.popup}
+          {...attach.handlers}
+          attachFiles={attach.attachFiles}
+          onSubmit={() => {
+            if (!busy && !deleted) void send(false);
+          }}
+          onCancel={() => {
+            if (!busy) cancel();
+          }}
+        />
+      </ReadScopeProvider>
       <Wrap gap="4" justify="end" align="center">
         <ActingAs pr={pr} />
         {deleted && <Button onClick={copyLiveDraft}>Copy reply</Button>}

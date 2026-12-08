@@ -37,7 +37,7 @@ import {
   send,
   setPrScopeResolver,
 } from "../api.ts";
-import { directNeedsAccount } from "../lib/prRef.ts";
+import { directNeedsAccount, scopePr } from "../lib/prRef.ts";
 import { resolvePr } from "./resolve.ts";
 import { advanceReviewDemandOnAccountChange } from "../lib/reviewDemand.ts";
 import { dropQueuedIntents } from "../lib/reviewQueue.ts";
@@ -635,8 +635,8 @@ export const needsAccountInState = (state: UiState, locator: string): boolean | 
     state.pr,
     ...state.tabs,
     state.lastReviewRef,
-    state.activeCommit?.originRef,
-    ...state.commitTabs.map((commit) => commit.originRef),
+    scopePr(state.activeCommit?.scope),
+    ...state.commitTabs.map((commit) => scopePr(commit.scope)),
   ];
   for (const ref of refs) {
     if (ref?.locator === locator && ref.needsAccount !== undefined) return ref.needsAccount;

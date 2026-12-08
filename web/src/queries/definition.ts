@@ -7,7 +7,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { DefinitionPayload, PrLocated } from "@purr/api-types";
-import { api } from "../api.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
@@ -17,9 +16,11 @@ import {
   repoParentParam,
   type DefinitionParams,
 } from "./keys.ts";
+import { scopedRepoApi } from "./repoRead.ts";
 import { useRoutedPr, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { isPrRepo, repoApiPath } from "../lib/prRef.ts";
+import { isPrRepo, type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
 
 export type DefinitionQueryKey =
   | ReturnType<typeof definitionKey>
@@ -76,13 +77,14 @@ export const definitionQuery = (
  * `prStatus` for the commit diff named by `diffOid` (and `parent`).
  */
 export const repoDefinitionQuery = (
+  scope: ReadScope,
   repoPath: string,
   p: DefinitionParams,
 ): QueryDef<DefinitionPayload, DefaultError, DefinitionQueryKey> =>
   defineQuery<DefinitionPayload, DefinitionQueryKey>({
     class: "snapshot",
     account: "local",
-    queryKey: repoDefinitionKey(repoPath, p),
+    queryKey: repoDefinitionKey(scope, repoPath, p),
     retry: false,
     staleTime: (query) => (query.state.data?.transient ? 0 : Infinity),
     refetchOnMount: (query) => Boolean(query.state.data?.transient),
@@ -91,7 +93,7 @@ export const repoDefinitionQuery = (
       if (p.diffOid) params.set("diffOid", p.diffOid);
       const parent = repoParentParam(p.parent);
       if (parent) params.set("parent", parent);
-      return api<DefinitionPayload>(`${repoApiPath(repoPath)}/definition?${params.toString()}`, {
+      return scopedRepoApi<DefinitionPayload>(scope, repoPath, `/definition?${params.toString()}`, {
         signal,
       });
     },
@@ -115,8 +117,10 @@ export const useDefinition = (
   p: DefinitionParams | null,
   options?: { snapshotId?: string },
 ): UseQueryResult<DefinitionPayload> => {
+  const ctxScope = useReadScope();
   const pr = useRoutedPr();
   const activeCommit = useUi((state) => state.activeCommit);
+  const scope = activeCommit !== null ? commitTabScope(activeCommit) : ctxScope;
   const snapshotIdFromHook = useSnapshotId(options?.snapshotId !== undefined ? null : pr, {
     enabled: false,
   });
@@ -139,9 +143,9 @@ export const useDefinition = (
     if (p === null) return definitionDisabledQuery();
     const enabled = p.path.length > 0 && p.line >= 1 && p.column >= 0;
     if (prRoute) return { ...definitionQuery(pr, snapshotId, p), enabled };
-    if (repoPath) return { ...repoDefinitionQuery(repoPath, p), enabled };
+    if (repoPath) return { ...repoDefinitionQuery(scope, repoPath, p), enabled };
     return definitionDisabledQuery();
-  }, [p, prRoute, pr, snapshotId, repoPath]);
+  }, [p, prRoute, pr, snapshotId, scope, repoPath]);
 
   return useQuery(queryOptions);
 };

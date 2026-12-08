@@ -37,7 +37,7 @@ import type {
 import { findUsesQuery } from "@purr/symbols";
 
 import type { LastSeenMark } from "./lib/activity.ts";
-import { hasDetails, type PrTab } from "./lib/prRef.ts";
+import { hasDetails, prReadScope, scopePr, type PrTab, type ReadScope } from "./lib/prRef.ts";
 import { FOCUSABLE } from "./lib/focusTrap.ts";
 import { mergeIdentity } from "./lib/tabIdentity.ts";
 import {
@@ -529,8 +529,11 @@ export interface ToastState {
  */
 export type CommitTab = CommitRefPayload & {
   tab: string;
-  /** The PR ref this commit view was opened from, if any (`needsAccount` etc.). */
-  originRef?: PrTab;
+  /**
+   * Read scope the commit tab was opened from: the origin PR, carrying the ref fields the client
+   * holds for it (`needsAccount` etc.), or explicit global.
+   */
+  scope?: ReadScope;
   /** Pinned snapshot sidebar open inside this commit tab, isolated from PR panels. */
   blob?: PanelState;
   /** Which surface was active when leaving this commit tab. */
@@ -2279,12 +2282,16 @@ const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
  */
 export const adoptPrDetails = (ref: PrRefPayload): void => {
   useUi.setState((state) => {
-    const activeOriginNeedsUpdate =
-      state.activeCommit?.originRef !== undefined &&
-      needsRefUpdate(state.activeCommit.originRef, ref);
-    const commitTabsNeedUpdate = state.commitTabs.some(
-      (c) => c.originRef !== undefined && needsRefUpdate(c.originRef, ref),
-    );
+    const originNeedsUpdate = (commit: CommitTab | null): commit is CommitTab => {
+      const origin = scopePr(commit?.scope);
+      return origin !== undefined && needsRefUpdate(origin, ref);
+    };
+    const withOrigin = (commit: CommitTab): CommitTab => {
+      const origin = scopePr(commit.scope);
+      return origin ? { ...commit, scope: prReadScope(mergeRefFields(origin, ref)) } : commit;
+    };
+    const activeOriginNeedsUpdate = originNeedsUpdate(state.activeCommit);
+    const commitTabsNeedUpdate = state.commitTabs.some(originNeedsUpdate);
     if (
       !state.tabs.some((tab) => needsRefUpdate(tab, ref)) &&
       !needsRefUpdate(state.pr, ref) &&
@@ -2304,21 +2311,12 @@ export const adoptPrDetails = (ref: PrRefPayload): void => {
         state.lastReviewRef !== null && needsRefUpdate(state.lastReviewRef, ref)
           ? mergeRefFields(state.lastReviewRef, ref)
           : state.lastReviewRef,
-      ...(activeOriginNeedsUpdate && state.activeCommit?.originRef
-        ? {
-            activeCommit: {
-              ...state.activeCommit,
-              originRef: mergeRefFields(state.activeCommit.originRef, ref),
-            },
-          }
+      ...(activeOriginNeedsUpdate && state.activeCommit !== null
+        ? { activeCommit: withOrigin(state.activeCommit) }
         : {}),
       ...(commitTabsNeedUpdate
         ? {
-            commitTabs: state.commitTabs.map((c) =>
-              c.originRef && needsRefUpdate(c.originRef, ref)
-                ? { ...c, originRef: mergeRefFields(c.originRef, ref) }
-                : c,
-            ),
+            commitTabs: state.commitTabs.map((c) => (originNeedsUpdate(c) ? withOrigin(c) : c)),
           }
         : {}),
     };

@@ -390,7 +390,7 @@ describe("CommitViewer previous and next commit", () => {
         status: 200,
         ok: true,
         json: async () =>
-          url.includes("/commit/next")
+          url.includes("/commit/next") || url.endsWith("/next")
             ? { next }
             : url.includes("/diff")
               ? commitDiff
@@ -410,7 +410,7 @@ describe("CommitViewer previous and next commit", () => {
     renderWithData(<CommitViewer commit={tab} />, { session });
     const previous = await screen.findByRole("button", { name: /Previous commit/ });
     expect(
-      requests.some((url) => url.includes("/commit/next")),
+      requests.some((url) => url.includes("/commit/next") || url.endsWith("/next")),
       "nothing asked yet",
     ).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: /Next commit/ }));
@@ -2263,7 +2263,8 @@ describe("CommitViewer historical exploration cohesiveness", () => {
     const tab = { repoPath: "octo/purr", oid, path: "src/a.ts", tab: "tab-d" };
     resetUi({ pr: null, activeCommit: tab, commitTabs: [tab] });
     const { repoCommitDetailQuery } = await import("../queries/commits.ts");
-    queryClient.setQueryData(repoCommitDetailQuery("octo/purr", oid).queryKey, {
+    const { GLOBAL_READ_SCOPE } = await import("../lib/prRef.ts");
+    queryClient.setQueryData(repoCommitDetailQuery(GLOBAL_READ_SCOPE, "octo/purr", oid).queryKey, {
       ...commitDetail,
       oid,
       files: [

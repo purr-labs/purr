@@ -17,7 +17,7 @@ import { ActivePrActingContext, actingOf, rereadActing } from "./acting.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { authKey, ghAccountsKey, prKey, usageKey } from "./keys.ts";
 
-import type { PrTab } from "../lib/prRef.ts";
+import { scopePr, type PrTab } from "../lib/prRef.ts";
 export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<typeof authKey>> =>
   defineQuery({
     class: "live",
@@ -155,7 +155,7 @@ export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unk
   const needsAccount = useUi((state) =>
     state.activeCommit === null
       ? state.pr?.needsAccount
-      : state.activeCommit.originRef?.needsAccount,
+      : scopePr(state.activeCommit.scope)?.needsAccount,
   );
   const globalRevision = useAccountRevision();
   if (auth?.state !== "signed-out") return false;
