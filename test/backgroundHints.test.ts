@@ -374,6 +374,15 @@ void test("a presence whose acting names only local changes leaves that window's
   assert.equal(s.hook.contextOf(ref3), hubotCtx, "a local-only update cleared the hints");
 });
 
+void test("a presence with an empty acting still clears that window's hints", async (t) => {
+  const { s } = await startHinting(t, "purr-hints-empty-acting-");
+  const hubotCtx = await hubotLive(s);
+  await putPresence(s, { window: "w1", seq: 1, prs: [KEY3], acting: { [KEY3]: hubot.userId } });
+  assert.equal(s.hook.contextOf(ref3), hubotCtx);
+  await putPresence(s, { window: "w1", seq: 2, prs: [KEY3], acting: {} });
+  assert.equal(s.hook.contextOf(ref3), s.identities.default, "an empty acting kept the hints");
+});
+
 void test("two windows naming different identities: the most recent change wins", async (t) => {
   const { s } = await startHinting(t, "purr-hints-two-windows-");
   const hubotCtx = await hubotLive(s);

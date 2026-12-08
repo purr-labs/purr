@@ -10538,12 +10538,13 @@ export const startServer = async ({
       // update changes nothing). With one stored identity they are ignored (spec §12) and the
       // window's hints are cleared, as when `acting` is absent (its gate closed). A hint counts
       // only while the identity it names is live and can act; it never builds a context. Only
-      // GitHub's PRs have identities: a local change's hint is dropped, and an update naming no
-      // GitHub change's identity says nothing of GitHub, so the window's hints stand and the
-      // account is not read.
-      if (accepted && presence.acting === undefined) bindings.noteRemembered(window, new Map());
-      else if (accepted && githubHints.length > 0) {
-        const host = account.host().host;
+      // GitHub's PRs have identities: a local change's hint is dropped, and an update whose
+      // identities all name local changes says nothing of GitHub, so the window's hints stand
+      // and the account is not read.
+      const actingCount = Object.keys(presence.acting ?? {}).length;
+      const localOnly = actingCount > 0 && githubHints.length === 0;
+      if (accepted && !localOnly) {
+        const host = githubHints.length > 0 ? account.host().host : "";
         const hinted = new Map(
           githubHints.flatMap(([id, key]) => {
             const named = userIdOfKey(key, host);
