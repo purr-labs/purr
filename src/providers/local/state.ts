@@ -131,8 +131,8 @@ export const openLocalChangeState = <T>(
 
   /**
    * Throws unless every ref `refs` names is this change number's own (`localChangeRefPrefix`)
-   * and names a complete object id in the origin's format: nothing else reaches an intent or an
-   * `update-ref` line.
+   * and names a complete object id in the origin's format, never the all-zero one (a ref is
+   * deleted by leaving it out): nothing else reaches an intent or an `update-ref` line.
    */
   const requireOwnRefs = async (refs: Readonly<Record<string, string>>): Promise<void> => {
     const entries = Object.entries(refs);
@@ -143,7 +143,9 @@ export const openLocalChangeState = <T>(
       if (!OWN_REF_TAIL.test(rest)) {
         throw new Error(`${ref} is not change ${String(number)}'s ref (${prefix}…)`);
       }
-      if (!oid.test(value)) throw new Error(`${ref} names no complete object id`);
+      if (!oid.test(value) || /^0+$/.test(value)) {
+        throw new Error(`${ref} names no complete object id`);
+      }
     }
   };
 

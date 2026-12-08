@@ -304,3 +304,39 @@ void test("a symbolic ref at the change's own name is refused, and what it leads
   await assert.rejects(state.recover(), /symbolic ref/);
   assert.equal(tip("refs/heads/feature"), second);
 });
+
+void test("the all-zero object id is refused as a ref's target before any intent is recorded", async (t) => {
+  const { second } = origin(t);
+  let intents = 0;
+  const state = openLocalChangeState(
+    PROVIDER,
+    "sandbox",
+    1,
+    () => ({ data: {}, refs: { [HEAD]: second } }),
+    {
+      afterIntent: async () => {
+        intents += 1;
+      },
+    },
+  );
+  for (const zero of ["0".repeat(40), "0".repeat(64)]) {
+    await assert.rejects(
+      state.transact(() => ({ data: {}, refs: { [HEAD]: zero } })),
+      /names no complete object id/,
+    );
+  }
+  assert.equal(intents, 0);
+  assert.equal(existsSync(metaFile()), false);
+  assert.equal(tip(), second);
+});
+
+void test("a ref left out of an operation's state is deleted", async (t) => {
+  const { second } = origin(t);
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, () => ({
+    data: {},
+    refs: { [HEAD]: second },
+  }));
+  await state.transact(() => ({ data: {}, refs: {} }));
+  assert.throws(() => tip());
+  assert.deepEqual(state.read().refs, {});
+});
