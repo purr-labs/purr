@@ -14,7 +14,7 @@
 // writes here and its writes never interleave.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { gitOrNull, gitText } from "../../git.ts";
 import {
   ensureLocalChangeDir,
@@ -157,10 +157,24 @@ export const openLocalChangeState = <T>(
   const origin = localOriginDir(provider, name);
   const prefix = localChangeRefPrefix(number);
 
-  const readMeta = (): Meta<T> => {
+  /**
+   * The metadata file's text; null only when it does not exist (`ENOENT`). Any other failure to
+   * read it (an inaccessible directory among them) is thrown, never taken for "nothing stored".
+   */
+  const readStored = (): string | null => {
     requireCanonical(file);
-    if (!existsSync(file)) return initial();
-    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    try {
+      return readFileSync(file, "utf8");
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+      throw error;
+    }
+  };
+
+  const readMeta = (): Meta<T> => {
+    const stored = readStored();
+    if (stored === null) return initial();
+    const parsed: unknown = JSON.parse(stored);
     if (!isMeta(parsed)) throw new Error(`${file} does not hold a local change's state`);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- shape checked; its data is written by this provider's own `writeMeta` alone
     return parsed as Meta<T>;
@@ -369,8 +383,7 @@ export const openLocalChangeState = <T>(
       }
     },
     recover: async () => {
-      requireCanonical(file);
-      if (!existsSync(file)) return;
+      if (readStored() === null) return;
       await finish(readMeta());
     },
   };

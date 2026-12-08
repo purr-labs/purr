@@ -4,6 +4,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -245,6 +246,52 @@ void test("a ref something else moved, and a rollback that cannot be written, le
     data: { n: 1 },
     refs: { [HEAD]: first },
   });
+});
+
+/** Makes the change's state directory inaccessible: answers what makes it accessible again. */
+const lockStateDir = (): (() => void) => {
+  const dir = dirname(metaFile());
+  chmodSync(dir, 0o000);
+  return () => chmodSync(dir, 0o700);
+};
+
+void test("a metadata file that cannot be read leaves a failed operation unresolved, never refused", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs permissions");
+  const { first, second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  let unlock = (): void => {};
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    // The state directory turns inaccessible once the intent is recorded.
+    afterIntent: () => {
+      unlock = lockStateDir();
+      return Promise.resolve();
+    },
+  });
+  const failure = await state
+    .transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } }))
+    .then(
+      () => null,
+      (error: unknown) => error,
+    )
+    .finally(() => unlock());
+  assert.ok(failure instanceof LocalStateUnresolvedError, String(failure));
+  // Its refs moved: readable again, recovery finishes it.
+  const next = openLocalChangeState(PROVIDER, "sandbox", 1, initial);
+  await next.recover();
+  assert.deepEqual(next.read(), { data: { n: 1 }, refs: { [HEAD]: first } });
+});
+
+void test("recovery refuses a metadata file it cannot read, instead of taking it for none", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs permissions");
+  const { second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  await openLocalChangeState(PROVIDER, "sandbox", 1, initial).transact((current) => current);
+  const unlock = lockStateDir();
+  try {
+    await assert.rejects(openLocalChangeState(PROVIDER, "sandbox", 1, initial).recover());
+  } finally {
+    unlock();
+  }
 });
 
 void test("an intent whose ref something else moved is not recovered over it", async (t) => {
