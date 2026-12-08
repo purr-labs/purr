@@ -13,7 +13,7 @@ import {
   localChangeDir,
   localProvidersRoot,
 } from "../src/providers/local/namespace.ts";
-import { scanCache } from "../src/storage.ts";
+import { scanCache, scanState } from "../src/storage.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { withEnv } from "./helpers/env.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -119,6 +119,19 @@ void test("a populated cache namespace leaves GitHub's storage inventory unchang
 
   const after = scanCache();
   assert.deepEqual(after, before);
+});
+
+void test("a populated state namespace leaves Settings → Storage's review-state count unchanged", (t) => {
+  const { state } = storage(t);
+  writeFileSync(join(state, "octo__widgets__1.json"), JSON.stringify({ repo: "octo/widgets" }));
+  const before = scanState();
+  assert.equal(before.files, 1);
+
+  const change = ensureLocalChangeDir("state", "demo", "sandbox", 1);
+  writeFileSync(join(change, "octo__widgets__1.json"), JSON.stringify({ repo: "octo/widgets" }));
+  writeFileSync(join(change, "octo__widgets__1.outbox.json"), "[]");
+
+  assert.deepEqual(scanState(), before);
 });
 
 void test("a configured state dir holding link/.. resolves the way the OS does", (t) => {

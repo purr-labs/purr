@@ -43,6 +43,7 @@ import { hasLegacyData } from "./hostStorage.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 import { tryLock } from "./prLock.ts";
 import { isStateFileName, OUTBOX_SUFFIX, siblingsOfViewedFile } from "./prFiles.ts";
+import { PROVIDERS_DIR } from "./providers/local/namespace.ts";
 
 /** The wire shape (see `@purr/api-types`) IS the policy shape — no server-only fields to add. */
 export type { StoragePolicy };
@@ -905,15 +906,19 @@ const defaultScanStateDeps: ScanStateDeps = {
  * Byte/file counts under the state dir, for Settings → Storage's "Review
  * state: N PRs · X KB — kept forever" line (design §5). Read-only, and
  * NEVER a decision input for a deletion — the janitor's one state-dir
- * deletion is `sweepOrphanViewedRecords`'s; this is display only.
+ * deletion is `sweepOrphanViewedRecords`'s; this is display only. Local providers'
+ * changes (`<stateDir>/@providers`) are not counted.
  */
 export const scanState = (deps: ScanStateDeps = defaultScanStateDeps): StateStats => {
   let files = 0;
   let bytes = 0;
   let outboxFiles = 0;
+  const root = deps.stateDir();
   const walk = (dir: string): void => {
     for (const entry of deps.readdir(dir)) {
       const path = join(dir, entry.name);
+      // Local providers' changes are no GitHub PR's review state.
+      if (dir === root && entry.name === PROVIDERS_DIR) continue;
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         walk(path);
         continue;
@@ -924,7 +929,7 @@ export const scanState = (deps: ScanStateDeps = defaultScanStateDeps): StateStat
       else if (isStateFileName(entry.name)) files += 1;
     }
   };
-  walk(deps.stateDir());
+  walk(root);
   return { files, bytes, outboxFiles };
 };
 
