@@ -1,5 +1,5 @@
 import { createHeadPrefetch } from "./headPrefetch.ts";
-import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
+import { currentProcessReview, nextReviewRevision, processEpoch } from "./processStamps.ts";
 import {
   GITHUB_PROVIDER,
   legacyKey,
@@ -73,7 +73,7 @@ import {
   type LineHistoryParams,
 } from "./lineHistoryRoute.ts";
 import type { ProducerSession } from "./lineHistoryProducer.ts";
-import type { GitHubSession, Session } from "./review.ts";
+import type { GitHubSession, LocalSession, Session } from "./review.ts";
 import { ensureSignalScopes } from "./changedSinceReview.ts";
 import * as marks from "./marks.ts";
 import {
@@ -81,6 +81,7 @@ import {
   applyReviewWrite,
   prefetchWriteDiffs,
   reviewKey,
+  serialized,
   undoReviewWrite,
   pushViewedForModeFlip,
   BusyError,
@@ -440,6 +441,7 @@ import {
   ChangeRefusedError,
   changeKey,
   createChangeDispatch,
+  fromProvider,
   LocalProviderError,
   githubChangeRef,
   type ChangeDispatch,
@@ -1198,7 +1200,7 @@ export const requireKnownRev = async (
  * base is not a PR commit: GitHub anchors comments at the PR's own commits.
  */
 export const resolveAnchorCommit = async (
-  session: GitHubSession,
+  session: Session,
   raw: string,
 ): Promise<string | null> => {
   const oid = prCommitOf(await review.commitShapes(session), raw);
@@ -4330,6 +4332,165 @@ const signInPayload = (auth: AuthPayload, replaced: StoredIdentity | null): Sign
   replaced: replaced === null ? null : { source: replaced.source },
 });
 
+/** The viewer's pending review, and whether the lookup created it. */
+type PendingOrCreated = { id: string | null; body: string; created: boolean };
+
+/** The pending review `create` would start, got where it already exists, inside its writer's lock. */
+type PendingReviewOf = (create: (() => Promise<string>) | null) => Promise<PendingOrCreated>;
+
+/**
+ * The viewer's pending review on a change: the existing one, or the one `create` makes (its id) —
+ * `create` null means "don't create" (`id` null then). A create that loses to a review started
+ * since the lookup (`ReviewAlreadyPendingError`) answers that review instead of failing. `created`
+ * says which happened: a create may carry content (a comment at an earlier commit, a body) that
+ * an existing review still needs added. The caller holds the change's lock: THE one place purr
+ * creates a pending review.
+ */
+const pendingOrCreate = async (
+  change: ChangeOperations,
+  create: (() => Promise<string>) | null,
+): Promise<PendingOrCreated> => {
+  const pending = await change.pendingReview();
+  if (pending) return { ...pending, created: false };
+  if (!create) return { id: null, body: "", created: false };
+  try {
+    return { id: await create(), body: "", created: true };
+  } catch (error) {
+    if (!(error instanceof ReviewAlreadyPendingError)) throw error;
+    const raced = await change.pendingReview();
+    if (!raced) throw error;
+    return { ...raced, created: false };
+  }
+};
+
+/** The viewer's pending review, started empty when there is none; answers its id. */
+const startedPendingReview = async (
+  change: ChangeOperations,
+  pendingOf: PendingReviewOf,
+): Promise<string> => {
+  const { id } = await pendingOf(() => change.startReview({}));
+  if (id === null) throw new Error("no pending review was created");
+  return id;
+};
+
+/**
+ * Adds one comment to the viewer's pending review. With no pending review yet, a LINE comment
+ * starts the review AND its thread in one write, so a line the provider refuses
+ * (`LineOutsideDiffError`) leaves no empty pending review behind. A FILE comment gets-or-creates
+ * the review first.
+ */
+const addToPendingReview = async (
+  change: ChangeOperations,
+  input: AddReviewThreadInput,
+  pendingOf: PendingReviewOf,
+): Promise<void> => {
+  if (input.subjectType === "FILE") {
+    await change.addToReview(await startedPendingReview(change, pendingOf), input);
+    return;
+  }
+  const pending = await pendingOf(() => change.startReview({ comments: [input] }));
+  if (pending.created) return;
+  if (pending.id === null) throw new Error("no pending review was created");
+  await change.addToReview(pending.id, input);
+};
+
+/**
+ * A review (not single) comment at an earlier commit of the change — see src/commitAnchor.ts.
+ * With no pending review yet, the review starts AT the commit, ranges included. Joining an
+ * existing one takes single lines only (the shared `commentModes` rule).
+ */
+const addToPendingReviewAt = async (
+  change: ChangeOperations,
+  commit: string,
+  input: outbox.OutboxCommentInput & { subjectType: "LINE" },
+  pendingOf: PendingReviewOf,
+): Promise<void> => {
+  const { path, line, side, startLine, startSide, body } = input;
+  const lineInput = {
+    path,
+    subjectType: "LINE" as const,
+    line,
+    side,
+    ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
+    body,
+  };
+  const pending = await pendingOf(() => change.startReviewAt(commit, lineInput));
+  if (pending.created || pending.id === null) return;
+  const refusal = commentModes({
+    atCommit: true,
+    range: startLine !== undefined,
+    pendingReview: true,
+  }).review;
+  if (refusal !== null) throw new BadRequest(refusal);
+  await change.addToReviewAt(pending.id, commit, lineInput);
+};
+
+/**
+ * A review comment request as its provider writes it and an outbox keeps it: its anchor (a
+ * multi-line thread's start side defaulting to its end side), its body and its mode. A single
+ * comment carries the commit it is made at (`anchorCommit`, else `head`); a LINE comment its
+ * anchor commit when it has one.
+ */
+const commentInputOf = (
+  comment: ReturnType<typeof asReviewCommentBody>,
+  mode: "single" | "review",
+  anchorCommit: string | null,
+  head: string,
+): outbox.OutboxCommentInput => {
+  const commitId = mode === "single" ? { commitId: anchorCommit ?? head } : {};
+  return comment.subjectType === "FILE"
+    ? { path: comment.path, subjectType: "FILE", body: comment.body, mode, ...commitId }
+    : {
+        path: comment.path,
+        subjectType: "LINE",
+        line: comment.line,
+        side: comment.side ?? "RIGHT",
+        ...(comment.startLine === undefined
+          ? {}
+          : {
+              startLine: comment.startLine,
+              startSide: comment.startSide ?? comment.side ?? "RIGHT",
+            }),
+        body: comment.body,
+        mode,
+        ...commitId,
+        ...(anchorCommit === null ? {} : { anchorCommit }),
+      };
+};
+
+/**
+ * One review write through the single write path. The prefetch warms what the write reads;
+ * applyReviewWrite runs one write of the change at a time and does its own staleness check once
+ * it holds its turn. The state is the one every session of the change shares, so a write a
+ * Refresh overtook is in the session it swapped in.
+ */
+const prefetchedReviewWrite = async (session: Session, write: ReviewWrite) => {
+  await marks.prepareUntilStable(session, () => prefetchWriteDiffs(session, write));
+  return applyReviewWrite(session, write);
+};
+
+/** A mark-batch request as the review write it asks for. */
+const reviewWriteOfBatch = (batch: MarkBatchRequest): ReviewWrite => ({
+  scope: batch.scope ?? HEAD_SCOPE,
+  expectedBase: batch.expectedBase,
+  expectedHead: batch.expectedHead,
+  changes: batch.changes ?? [],
+  ...(batch.files ? { files: batch.files } : {}),
+  ...(batch.names ? { names: batch.names } : {}),
+  mode: batch.mode,
+});
+
+/** A single-mark request as the batch it is. */
+const batchOfMark = (single: MarkSingleRequest): MarkBatchRequest => ({
+  expectedBase: single.expectedBase,
+  expectedHead: single.expectedHead,
+  scope: single.scope,
+  changes: [
+    { path: single.path, side: single.side, start: single.start, end: single.end, on: single.on },
+  ],
+  mode: single.mode,
+});
+
 const acknowledgeReviewWrite = (entry: SessionEntry, ref: PrRef) => {
   const stamp = { epoch: entry.reviewEpoch, revision: nextReviewRevision(githubChangeRef(ref)) };
   entry.reviewPayloadStale = true;
@@ -5907,7 +6068,10 @@ export const startServer = async ({
     id: ChangeId,
     onGitHub: (ref: PrRef) => Promise<Session | null>,
   ): Promise<Session | null> => (id.kind === "local" ? localSessions.open(id) : onGitHub(id.ref));
-  /** A local change's session payload: its provider's column, its ledger's stamp, its ref. */
+  /**
+   * A local change's session payload: its provider's column, its ledger's stamp, its ref, and
+   * what its provider adds under its own name.
+   */
   const localSessionPayload = async (
     id: LocalChangeId,
     mode: WhitespaceMode,
@@ -5916,27 +6080,219 @@ export const startServer = async ({
     const { value, stamp } = await session.ledger.read((s) =>
       sessionPayloadOf(s, (m) => review.commitViews(s, m), mode),
     );
+    const { source } = session;
+    const fields = source.sessionFields
+      ? await fromProvider(id.provider, async () => source.sessionFields?.())
+      : undefined;
     return {
       ...value,
       stamp,
       capabilities: changeDispatch.registrationOf(id).capabilities,
       ref: wireRef(id),
+      ...(fields === undefined ? {} : { provider: { [id.provider]: fields } }),
     };
+  };
+  /**
+   * A local change's review: its provider's pending review, threads, conversation and timeline,
+   * narrowed to its column.
+   */
+  const localReviewPayload = async (session: LocalSession): Promise<ReviewPayload> => {
+    const ops = session.source.operations;
+    const [pending, threads, conversation, timeline] = await Promise.all([
+      ops.pendingReview(),
+      ops.threads(),
+      ops.conversation(),
+      ops.timeline(),
+    ]);
+    return narrowReviewPayload({ pending, threads, conversation, timeline }, ops.capabilities);
+  };
+  /** A local change's review after a write: re-read, stamped with the write's revision. */
+  const acknowledgeLocalWrite = async (session: LocalSession): Promise<ReviewPayload> => {
+    const ackStamp = { epoch: processEpoch, revision: nextReviewRevision(session.change) };
+    // Other tabs of the change read it again.
+    eventBroker.publishReviewChanged(session.change);
+    return { ...(await localReviewPayload(session)), ackStamp };
+  };
+  /**
+   * A local change's review writes, by route: each through its change's own operations, in the
+   * change's write lane (`serialized`, entered once; a mark write through `applyReviewWrite`).
+   * GitHub's write routes are its own, in `prRoutes`.
+   */
+  const localWrites: Readonly<
+    Record<string, (session: LocalSession, body: unknown) => Promise<unknown>>
+  > = {
+    "POST review/comments": async (session, body) => {
+      const comment = asReviewCommentBody(body);
+      const mode = comment.mode ?? "review";
+      const ops = session.source.operations;
+      const anchorCommit =
+        comment.subjectType === "LINE" && comment.commit !== undefined
+          ? await resolveAnchorCommit(session, comment.commit)
+          : null;
+      const input = commentInputOf(comment, mode, anchorCommit, session.pr.head);
+      // The change's lane serializes its writes: its pending review needs no lock of its own.
+      const pendingOf: PendingReviewOf = (create) => pendingOrCreate(ops, create);
+      await serialized(session, async () => {
+        if (mode === "single") {
+          try {
+            await ops.postComment(anchorCommit ?? session.pr.head, input);
+          } catch (error) {
+            if (error instanceof ReviewAlreadyPendingError) {
+              throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
+            }
+            throw error;
+          }
+        } else if (anchorCommit !== null && input.subjectType === "LINE") {
+          await addToPendingReviewAt(ops, anchorCommit, input, pendingOf);
+        } else {
+          await addToPendingReview(ops, input, pendingOf);
+        }
+      });
+      return acknowledgeLocalWrite(session);
+    },
+    "PATCH review/comments": async (session, body) => {
+      const { id, body: text } = asCommentEditBody(body);
+      await serialized(session, () => session.source.operations.editComment(id, text));
+      return acknowledgeLocalWrite(session);
+    },
+    "DELETE review/comments": async (session, body) => {
+      const { id } = asCommentDeleteBody(body);
+      await serialized(session, () => session.source.operations.deleteComment(id));
+      return acknowledgeLocalWrite(session);
+    },
+    "POST review/replies": async (session, body) => {
+      const { threadId, body: text } = asThreadReplyBody(body);
+      await serialized(session, () => session.source.operations.reply(threadId, text));
+      return acknowledgeLocalWrite(session);
+    },
+    "POST review/resolve": async (session, body) => {
+      const { threadId } = asThreadBody(body);
+      await serialized(session, () => session.source.operations.resolveThread(threadId));
+      return acknowledgeLocalWrite(session);
+    },
+    "POST review/unresolve": async (session, body) => {
+      const { threadId } = asThreadBody(body);
+      await serialized(session, () => session.source.operations.unresolveThread(threadId));
+      return acknowledgeLocalWrite(session);
+    },
+    "POST review/body": async (session, body) => {
+      const text = asReviewBodyBody(body).body ?? "";
+      const ops = session.source.operations;
+      await serialized(session, async () => {
+        // Creating WITH the body keeps it editable; an empty body creates nothing.
+        const pending = await pendingOrCreate(
+          ops,
+          text ? () => ops.startReview({ body: text }) : null,
+        );
+        if (pending.created || pending.id === null || pending.body === text) return;
+        try {
+          await ops.setReviewBody(pending.id, text);
+        } catch (error) {
+          // Persistence here is best-effort: the submit route passes the body along anyway.
+          if (!(error instanceof ReviewBodyRefusedError)) throw error;
+        }
+      });
+      return acknowledgeLocalWrite(session);
+    },
+    "POST review/submit": async (session, body): Promise<SubmitResult> => {
+      const { event, body: text } = asSubmitBody(body);
+      const ops = session.source.operations;
+      const result = await serialized(session, async () => {
+        const blocked = eventBlockedReason(
+          await ops.viewer(),
+          session.pr.author?.login,
+          event,
+          session.pr.author?.isBot,
+        );
+        if (blocked !== null) throw new BadRequest(blocked);
+        // Submitting with no pending review (a plain Approve) still goes through one.
+        const reviewId = await startedPendingReview(ops, (create) => pendingOrCreate(ops, create));
+        return ops.submitReview(reviewId, event, text).catch((error: unknown) => {
+          if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
+          throw error;
+        });
+      });
+      const { ackStamp } = await acknowledgeLocalWrite(session);
+      return {
+        state: result.state,
+        ...(result.url === undefined ? {} : { url: result.url }),
+        ...(ackStamp === undefined ? {} : { stamp: ackStamp }),
+      };
+    },
+    "DELETE review": async (session) => {
+      const ops = session.source.operations;
+      await serialized(session, async () => {
+        const pending = await ops.pendingReview();
+        if (pending) await ops.discardReview(pending.id);
+      });
+      return acknowledgeLocalWrite(session);
+    },
+    "POST marks/batch": async (session, body) =>
+      (await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)))).response,
+    "POST marks": async (session, body) =>
+      (await prefetchedReviewWrite(session, reviewWriteOfBatch(batchOfMark(asMarkBody(body)))))
+        .response,
+  };
+  /** The operation `tail` names when it is `<provider>/<name>`, a declared operation's route. */
+  const declaredOperation = (
+    id: LocalChangeId,
+    tail: string,
+  ): { name: string; declared: boolean } | null => {
+    const [provider, name, ...rest] = tail.split("/");
+    if (provider !== id.provider || name === undefined || rest.length > 0) return null;
+    const declares = changeDispatch.registrationOf(id).declares ?? [];
+    return { name, declared: declares.includes(name) };
   };
   /**
    * Serves a request on a local change's path: only the routes its provider serves, from its
    * own session. Nothing here chooses an identity, takes a lease or registers an operation.
+   *
+   * A write is admitted in order: the change is resolved and the client's protocol checked by the
+   * caller (`CLIENT_PROTOCOL_HEADER`) before anything is opened, acquired or recovered, the
+   * change's ownership is acquired here (another process's answers 409 `owned_elsewhere`, as a
+   * GitHub PR's does), and the write runs in the change's lane. The ownership admits the request until
+   * its handler settles, a client that went away included, so a release waits for it.
    */
   const serveLocalChange = async (
+    req: IncomingMessage,
     res: ServerResponse,
     id: LocalChangeId,
-    routeKey: string,
+    tail: string,
   ): Promise<void> => {
-    if (routeKey !== "GET session") {
+    const routeKey = `${req.method} ${tail}`;
+    if (routeKey === "GET session") {
+      return sendJson(res, 200, await localSessionPayload(id, currentWhitespaceMode()));
+    }
+    if (routeKey === "GET review") {
+      const session = await localSessions.open(id);
+      return sendJson(res, 200, await fromProvider(id.provider, () => localReviewPayload(session)));
+    }
+    const declared = req.method === "POST" ? declaredOperation(id, tail) : null;
+    const write = declared === null ? localWrites[routeKey] : undefined;
+    if (declared?.declared !== true && write === undefined) {
       const refusal = new UnservedOperationError(routeKey);
       return sendJson(res, 404, { error: refusal.message, code: refusal.code });
     }
-    return sendJson(res, 200, await localSessionPayload(id, currentWhitespaceMode()));
+    const column = changeDispatch.registrationOf(id).capabilities;
+    const body = await readBody(req);
+    const needs = ROUTE_CAPABILITIES[routeKey] ?? bodyCapability(routeKey, body);
+    if (write !== undefined && needs !== undefined && !column[needs]) {
+      throw new UnsupportedCapabilityError(needs);
+    }
+    const session = await localSessions.open(id);
+    const end = session.ledger.admit();
+    try {
+      if (declared !== null) {
+        const run = session.source.declared?.[declared.name];
+        if (!run) throw new UnservedOperationError(routeKey);
+        await fromProvider(id.provider, () => serialized(session, () => run(body)));
+        eventBroker.publishReviewChanged(id);
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendJson(res, 200, await fromProvider(id.provider, () => write!(session, body)));
+    } finally {
+      end();
+    }
   };
   /**
    * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A
@@ -7465,14 +7821,8 @@ export const startServer = async ({
   };
 
   /**
-   * The viewer's pending review on a PR: the existing one, or the one
-   * `create` makes (returning its id) — `create` null means "don't create"
-   * (`id` null then). THE one place purr creates a pending review: under the
-   * per-PR lock, and a create that still loses to a review another client
-   * started since the lookup (`ReviewAlreadyPendingError`) returns that review
-   * instead of failing. `created` says which happened: a create may carry
-   * content (a comment at an earlier commit, a body) that an existing review
-   * still needs added. `writer` is the account the review is written as.
+   * A GitHub PR's pending review (`pendingOrCreate`), under the PR's pending-review lock:
+   * `writer` is the account the review is written as.
    */
   const getOrCreatePendingReview = (
     repo: string,
@@ -7480,68 +7830,38 @@ export const startServer = async ({
     change: ChangeOperations,
     create: (() => Promise<string>) | null,
     writer: Account,
-  ): Promise<{ id: string | null; body: string; created: boolean }> =>
-    withPendingReviewLock(legacyKeyAsGivenOfSlug(repo, number), writer, async () => {
-      const pending = await change.pendingReview();
-      if (pending) return { ...pending, created: false };
-      if (!create) return { id: null, body: "", created: false };
-      try {
-        return { id: await create(), body: "", created: true };
-      } catch (error) {
-        if (!(error instanceof ReviewAlreadyPendingError)) throw error;
-        const raced = await change.pendingReview();
-        if (!raced) throw error;
-        return { ...raced, created: false };
-      }
-    });
+  ): Promise<PendingOrCreated> =>
+    withPendingReviewLock(legacyKeyAsGivenOfSlug(repo, number), writer, () =>
+      pendingOrCreate(change, create),
+    );
+
+  /** A GitHub PR's pending review, got or created under its lock as `writer`. */
+  const lockedPendingReview =
+    (repo: string, number: number, change: ChangeOperations, writer: Account): PendingReviewOf =>
+    (create) =>
+      getOrCreatePendingReview(repo, number, change, create, writer);
 
   /** The viewer's pending review on a PR, started empty when there is none; answers its id. */
-  const ensurePendingReview = async (
+  const ensurePendingReview = (
     repo: string,
     number: number,
     change: ChangeOperations,
     writer: Account,
-  ): Promise<string> => {
-    const { id } = await getOrCreatePendingReview(
-      repo,
-      number,
-      change,
-      () => change.startReview({}),
-      writer,
-    );
-    if (id === null) throw new Error("no pending review was created");
-    return id;
-  };
+  ): Promise<string> =>
+    startedPendingReview(change, lockedPendingReview(repo, number, change, writer));
 
   /**
-   * Adds one comment to the viewer's pending review — the one path both the
-   * online route and the outbox replay take. With no pending review yet, a
-   * LINE comment starts the review AND its thread in one write, so a line
-   * the provider refuses (`LineOutsideDiffError`) leaves no empty pending
-   * review behind. A FILE comment gets-or-creates the review first.
+   * Adds one comment to the viewer's pending review: the one path both the online route and the
+   * outbox replay take (`addToPendingReview`), under the PR's pending-review lock.
    */
-  const addPendingReviewComment = async (
+  const addPendingReviewComment = (
     repo: string,
     number: number,
     change: ChangeOperations,
     input: AddReviewThreadInput,
     writer: Account,
-  ): Promise<void> => {
-    if (input.subjectType === "FILE") {
-      await change.addToReview(await ensurePendingReview(repo, number, change, writer), input);
-      return;
-    }
-    const pending = await getOrCreatePendingReview(
-      repo,
-      number,
-      change,
-      () => change.startReview({ comments: [input] }),
-      writer,
-    );
-    if (pending.created) return;
-    if (pending.id === null) throw new Error("no pending review was created");
-    await change.addToReview(pending.id, input);
-  };
+  ): Promise<void> =>
+    addToPendingReview(change, input, lockedPendingReview(repo, number, change, writer));
 
   /**
    * A review (not single) comment at an earlier PR commit — see
@@ -7555,31 +7875,13 @@ export const startServer = async ({
     input: outbox.OutboxCommentInput & { subjectType: "LINE" },
     gh: GitHub,
   ): Promise<void> => {
-    const { path, line, side, startLine, startSide, body } = input;
-    const lineInput = {
-      path,
-      subjectType: "LINE" as const,
-      line,
-      side,
-      ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
-      body,
-    };
     const change = changeOperationsOf(session, gh, hostCapabilities());
-    const pending = await getOrCreatePendingReview(
-      session.repo,
-      session.pr.number,
+    await addToPendingReviewAt(
       change,
-      () => change.startReviewAt(commit, lineInput),
-      gh.account,
+      commit,
+      input,
+      lockedPendingReview(session.repo, session.pr.number, change, gh.account),
     );
-    if (pending.created || pending.id === null) return;
-    const refusal = commentModes({
-      atCommit: true,
-      range: startLine !== undefined,
-      pendingReview: true,
-    }).review;
-    if (refusal !== null) throw new BadRequest(refusal);
-    await change.addToReviewAt(pending.id, commit, lineInput);
   };
 
   const makeReplayDeps = (gh: GitHub, ctx: IdentityContext): outbox.ReplayDeps => {
@@ -8166,12 +8468,7 @@ export const startServer = async ({
     ref: PrRef,
     write: ReviewWrite,
   ): Promise<MarkBatchResponse> => {
-    // The prefetch warms what the write reads; applyReviewWrite runs one write
-    // of the PR at a time and does its own staleness check once it holds its
-    // turn. The state is the one every session of the PR shares, so a write a
-    // Refresh overtook is in the session it swapped in.
-    await marks.prepareUntilStable(entry.session, () => prefetchWriteDiffs(entry.session, write));
-    const { response, headChanges } = await applyReviewWrite(entry.session, write);
+    const { response, headChanges } = await prefetchedReviewWrite(entry.session, write);
     if (headChanges.length > 0) pushImplicitViewed(entry.session, ref, headChanges);
     return response;
   };
@@ -8180,16 +8477,7 @@ export const startServer = async ({
     entry: SessionEntry,
     ref: PrRef,
     batch: MarkBatchRequest,
-  ): Promise<MarkBatchResponse> =>
-    await runReviewWrite(entry, ref, {
-      scope: batch.scope ?? HEAD_SCOPE,
-      expectedBase: batch.expectedBase,
-      expectedHead: batch.expectedHead,
-      changes: batch.changes ?? [],
-      ...(batch.files ? { files: batch.files } : {}),
-      ...(batch.names ? { names: batch.names } : {}),
-      mode: batch.mode,
-    });
+  ): Promise<MarkBatchResponse> => await runReviewWrite(entry, ref, reviewWriteOfBatch(batch));
 
   /** Rebuilds `ref`'s session as `ctx`, the identity its request resolved. */
   const rebuildForRefresh = async (ref: PrRef, ctx: IdentityContext): Promise<SessionEntry> => {
@@ -8825,27 +9113,7 @@ export const startServer = async ({
       // line-anchored addReviewThread never did — captured now, at the
       // same head the diff was shown against when the comment was drafted
       // (or at the anchor commit).
-      const commitId = mode === "single" ? { commitId: anchorCommit ?? session.pr.head } : {};
-      const input: outbox.OutboxCommentInput =
-        comment.subjectType === "FILE"
-          ? { path: comment.path, subjectType: "FILE", body: comment.body, mode, ...commitId }
-          : {
-              path: comment.path,
-              subjectType: "LINE",
-              line: comment.line,
-              side: comment.side ?? "RIGHT",
-              // A multi-line thread defaults its start side to the end side.
-              ...(comment.startLine === undefined
-                ? {}
-                : {
-                    startLine: comment.startLine,
-                    startSide: comment.startSide ?? comment.side ?? "RIGHT",
-                  }),
-              body: comment.body,
-              mode,
-              ...commitId,
-              ...(anchorCommit === null ? {} : { anchorCommit }),
-            };
+      const input = commentInputOf(comment, mode, anchorCommit, session.pr.head);
       if (anchorCommit !== null && mode === "review" && input.subjectType === "LINE") {
         // No outbox for this one: joining a pending review at an earlier
         // commit depends on the viewer's pending review at post time.
@@ -10034,22 +10302,7 @@ export const startServer = async ({
 
     "POST marks": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
       return runWithOp(op, async () => {
-        const single = asMarkBody(body);
-        return await handleMarksBatch(entry, ref, {
-          expectedBase: single.expectedBase,
-          expectedHead: single.expectedHead,
-          scope: single.scope,
-          changes: [
-            {
-              path: single.path,
-              side: single.side,
-              start: single.start,
-              end: single.end,
-              on: single.on,
-            },
-          ],
-          mode: single.mode,
-        });
+        return await handleMarksBatch(entry, ref, batchOfMark(asMarkBody(body)));
       });
     },
   };
@@ -11049,7 +11302,7 @@ export const startServer = async ({
       const { status, code, error } = prPath.refused;
       return sendJson(res, status, { error, code });
     }
-    if (isGatedWrite(req.method, url.pathname, prPath !== null) && !speaksCurrentProtocol(req)) {
+    if (isGatedWrite(req.method, url.pathname, pathNamed !== null) && !speaksCurrentProtocol(req)) {
       const { status, code, error } = clientOutdatedRefusal;
       return sendJson(res, status, { error, code });
     }
@@ -11057,7 +11310,7 @@ export const startServer = async ({
     // anything below chooses an identity, takes a lease or registers an operation.
     if (prPath && local) {
       try {
-        return await serveLocalChange(res, local, `${req.method} ${prPath.tail}`);
+        return await serveLocalChange(req, res, local, prPath.tail);
       } catch (error) {
         earlyError = { error };
       }

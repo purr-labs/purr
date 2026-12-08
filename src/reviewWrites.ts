@@ -507,7 +507,13 @@ const writeChains = new Map<string, Promise<unknown>>();
 /** Writers waiting or running, per PR. */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: review write chain depth counters
 const writeDepth = new Map<string, number>();
-const serialized = <T>(session: Session, run: () => Promise<T>): Promise<T> => {
+/**
+ * Runs `run` in the change's write lane: once every writer queued ahead of it settled. A review
+ * write enters it through `applyReviewWrite`; a local change's provider writes (its threads, its
+ * pending review, its declared operations) enter it here, exactly once each, never around
+ * `applyReviewWrite` (which would wait on itself).
+ */
+export const serialized = <T>(session: Session, run: () => Promise<T>): Promise<T> => {
   const key = reviewKey(session);
   writeDepth.set(key, (writeDepth.get(key) ?? 0) + 1);
   const next = (writeChains.get(key) ?? Promise.resolve()).then(run, run);

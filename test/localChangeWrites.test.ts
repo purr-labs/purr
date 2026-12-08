@@ -1,0 +1,436 @@
+// Writes to a local provider's change: admitted in order (the client's generation before anything
+// is opened or acquired, then the change's ownership), run one at a time in the change's write
+// lane, kept by its provider's durable state, and owned per change across processes.
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CLIENT_OUTDATED, CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER } from "@purr/api-types";
+import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
+import type { LocalProviderRegistration, LocalProviders } from "../src/providers/dispatch.ts";
+import { localChangeFiles, localOriginDir } from "../src/providers/local/namespace.ts";
+import type { LocalStateHooks } from "../src/providers/local/state.ts";
+import { startServer } from "../src/server.ts";
+import { builderGit } from "./helpers/fixtureGit.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import {
+  createLocalProvider,
+  DURABLE_OPERATIONS,
+  LOCAL_TEST_COLUMN,
+  localRegistration,
+  TEST_PROVIDER,
+  type LocalChangeSeed,
+} from "./helpers/localProvider.ts";
+import { fetchWithoutClient } from "./helpers/currentClient.ts";
+import { withEnv } from "./helpers/env.ts";
+import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const COLUMN = { ...LOCAL_TEST_COLUMN, batchedReview: true };
+
+const SEED: LocalChangeSeed = {
+  number: 1,
+  title: "Change a",
+  body: "",
+  author: "hubot",
+  baseBranch: "main",
+  headBranch: "feature",
+};
+
+const pathOf = (name: string): string =>
+  `/api/pr/${encodeURIComponent(`${TEST_PROVIDER}:local:${name}#1`)}`;
+const PATH = pathOf("sandbox");
+const KEY = `${TEST_PROVIDER}:local:sandbox#1`;
+const FILE_COMMENT = { path: "a.ts", subjectType: "FILE", body: "a note" };
+
+/** The provider's origin for `name`, `main` and `feature` one commit ahead: `feature`'s tip. */
+const origin = (name = "sandbox", value = 2): string => {
+  const dir = localOriginDir(TEST_PROVIDER, name);
+  builderGit("init", "-q", "-b", "main", dir);
+  writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
+  builderGit("-C", dir, "add", "a.ts");
+  builderGit("-C", dir, "commit", "-q", "-m", "base");
+  builderGit("-C", dir, "checkout", "-q", "-b", "feature");
+  writeFileSync(join(dir, "a.ts"), `export const a = ${value};\n`);
+  builderGit("-C", dir, "commit", "-q", "-am", "change a");
+  return builderGit("-C", dir, "rev-parse", "HEAD");
+};
+
+const ownStorage = (t: TestContext): void =>
+  withEnv(t, {
+    PURR_STATE_DIR: tmpDir(t, "purr-local-writes-state-"),
+    PURR_CACHE_DIR: tmpDir(t, "purr-local-writes-cache-"),
+    PURR_GC: "0",
+  });
+
+/** The durable double registered for `changes`, its hooks read at each operation. */
+const durableRegistration = (
+  hooks: LocalStateHooks,
+  changes: Readonly<Record<string, readonly LocalChangeSeed[]>> = { sandbox: [SEED] },
+  display?: { owner: string; repo: string },
+): LocalProviderRegistration =>
+  localRegistration(
+    createLocalProvider({
+      repo: localOriginDir(TEST_PROVIDER, "sandbox"),
+      viewer: "octocat",
+      now: () => "2026-12-01T00:00:00Z",
+      capabilities: COLUMN,
+      durable: {
+        afterIntent: () => hooks.afterIntent?.() ?? Promise.resolve(),
+        afterRefs: () => hooks.afterRefs?.() ?? Promise.resolve(),
+      },
+    }),
+    changes,
+    display ? { display } : {},
+  );
+
+/** A server serving `registration` (and GitHub, signed in), owning through `owners`. */
+const serve = async (
+  t: TestContext,
+  registration: LocalProviderRegistration,
+  owners: PrOwners = createPrOwners(),
+): Promise<{ base: string; owners: PrOwners }> => {
+  const gh = fakeGitHub(t, { login: "octocat" });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    owners,
+    providers: new Map([[TEST_PROVIDER, registration]]),
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return { base: `http://127.0.0.1:${address.port}`, owners };
+};
+
+const send = (
+  base: string,
+  tail: string,
+  method: string,
+  body: unknown,
+  headers: Record<string, string> = { [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL },
+): Promise<Response> =>
+  // Sent as given: a test of an outdated page sends no protocol header at all.
+  fetchWithoutClient(`${base}${tail}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+
+interface Answer {
+  code?: string;
+  error?: string;
+  head?: string;
+  snapshotId?: string;
+  pending?: { id: string; body: string } | null;
+  threads?: { comments: { body: string; pending?: boolean }[] }[];
+  timeline?: { type: string; state?: string }[];
+  provider?: Record<string, { resets?: number }>;
+  state?: string;
+  summary?: { reviewed: number };
+}
+
+const answer = async (res: Response, status = 200): Promise<Answer> => {
+  const text = await res.text();
+  assert.equal(res.status, status, text);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
+  return JSON.parse(text) as Answer;
+};
+
+const review = async (base: string, path = PATH): Promise<Answer> =>
+  answer(await fetch(`${base}${path}/review`));
+
+/** Settles once `promise` does, or answers "pending" after a while: for "not yet" checks. */
+const settledSoon = async (promise: Promise<unknown>): Promise<"settled" | "pending"> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const result = await Promise.race([
+    promise.then(
+      () => "settled" as const,
+      () => "settled" as const,
+    ),
+    new Promise<"pending">((done) => {
+      timer = setTimeout(() => done("pending"), 300);
+    }),
+  ]);
+  clearTimeout(timer);
+  return result;
+};
+
+/** A gate an operation parks at: `entered` counts arrivals, `open` lets every one through. */
+const gate = (): { hooks: LocalStateHooks; entered: () => number; open: () => void } => {
+  let arrivals = 0;
+  let release!: () => void;
+  const opened = new Promise<void>((done) => {
+    release = done;
+  });
+  return {
+    hooks: {
+      afterIntent: async () => {
+        arrivals += 1;
+        await opened;
+      },
+    },
+    entered: () => arrivals,
+    open: () => release(),
+  };
+};
+
+for (const [what, tail, body] of [
+  ["an ordinary review write", "/review/comments", { ...FILE_COMMENT, mode: "review" }],
+  ["a declared operation", `/${TEST_PROVIDER}/reset`, {}],
+] as const) {
+  void test(`${what} from a client without the generation header is refused before anything is acquired`, async (t) => {
+    ownStorage(t);
+    origin();
+    const { base } = await serve(t, durableRegistration({}));
+    const files = localChangeFiles(TEST_PROVIDER, "sandbox", 1);
+    const refused = await answer(await send(base, `${PATH}${tail}`, "POST", body, {}), 409);
+    assert.equal(refused.code, CLIENT_OUTDATED);
+    // No lock, owner file, raised epoch or provider state: nothing was opened or acquired.
+    for (const file of [files.lock, files.owner, files.state, files.provider]) {
+      assert.equal(existsSync(file), false, file);
+    }
+    // An old client's header is refused the same way.
+    const stale = await send(base, `${PATH}${tail}`, "POST", body, {
+      [CLIENT_PROTOCOL_HEADER]: "1",
+    });
+    assert.equal((await answer(stale, 409)).code, CLIENT_OUTDATED);
+    assert.equal(existsSync(files.lock), false);
+  });
+}
+
+void test("a declared operation is served only on its own provider's path, and only when declared", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  for (const tail of [`/${TEST_PROVIDER}/simulate-push`, "/other/reset", `/${TEST_PROVIDER}`]) {
+    const res = await send(base, `${PATH}${tail}`, "POST", {});
+    assert.equal(res.status, 404, tail);
+  }
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/reset`, "POST", {}));
+  const session = await answer(await fetch(`${base}${PATH}/session`));
+  assert.deepEqual(session.provider, { [TEST_PROVIDER]: { resets: 1 } });
+});
+
+void test("two writes, one parked inside its intent, run one after the other", async (t) => {
+  ownStorage(t);
+  origin();
+  const parked = gate();
+  const { base } = await serve(t, durableRegistration(parked.hooks));
+  await answer(await fetch(`${base}${PATH}/session`));
+  const reset = send(
+    base,
+    `${PATH}/${TEST_PROVIDER}/reset`,
+    "POST",
+    {},
+    {
+      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
+      "X-Purr-Op": "op-reset",
+    },
+  );
+  while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  const comment = send(
+    base,
+    `${PATH}/review/comments`,
+    "POST",
+    { ...FILE_COMMENT, mode: "review" },
+    {
+      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
+      "X-Purr-Op": "op-comment",
+    },
+  );
+  // The comment waits in the change's lane: it never reaches its own intent meanwhile.
+  assert.equal(await settledSoon(comment), "pending");
+  assert.equal(parked.entered(), 1);
+  parked.open();
+  await answer(await reset);
+  const written = await answer(await comment);
+  // In lane order: the reset first, then the comment it did not clear.
+  assert.equal(written.pending !== null && written.pending !== undefined, true);
+  assert.equal(written.threads?.length, 1);
+});
+
+void test("releasing a change waits for its running write", async (t) => {
+  ownStorage(t);
+  origin();
+  const parked = gate();
+  const { base, owners } = await serve(t, durableRegistration(parked.hooks));
+  await answer(await fetch(`${base}${PATH}/session`));
+  const reset = send(base, `${PATH}/${TEST_PROVIDER}/reset`, "POST", {});
+  while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  const released = owners.release(KEY);
+  assert.equal(await settledSoon(released), "pending");
+  parked.open();
+  await answer(await reset);
+  await released;
+  assert.equal(owners.holds(KEY), false);
+});
+
+void test("a local pending review is created, edited, discarded and submitted", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  const tail = `${PATH}/review`;
+  // Created with its body.
+  const created = await answer(await send(base, `${tail}/body`, "POST", { body: "first" }));
+  assert.equal(created.pending?.body, "first");
+  // Edited.
+  const edited = await answer(await send(base, `${tail}/body`, "POST", { body: "second" }));
+  assert.equal(edited.pending?.id, created.pending?.id);
+  assert.equal(edited.pending?.body, "second");
+  // A comment joins it.
+  const joined = await answer(
+    await send(base, `${tail}/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
+  );
+  assert.equal(joined.pending?.id, created.pending?.id);
+  assert.equal(joined.threads?.[0]?.comments[0]?.pending, true);
+  // Discarded.
+  const discarded = await answer(await send(base, tail, "DELETE", {}));
+  assert.equal(discarded.pending, null);
+  // Submitted: a plain approval goes through a pending review of its own.
+  await answer(await send(base, `${tail}/body`, "POST", { body: "looks good" }));
+  const submitted = await answer(
+    await send(base, `${tail}/submit`, "POST", { event: "APPROVE", body: "looks good" }),
+  );
+  assert.equal(submitted.state, "APPROVED");
+  const after = await review(base);
+  assert.equal(after.pending, null);
+  assert.equal(after.timeline?.at(-1)?.state, "APPROVED");
+});
+
+void test("two changes of one provider keep their written reviews apart", async (t) => {
+  ownStorage(t);
+  origin();
+  origin("other", 3);
+  const { base } = await serve(t, durableRegistration({}, { sandbox: [SEED], other: [SEED] }));
+  await answer(
+    await send(base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
+  );
+  const own = await review(base);
+  assert.ok(own.pending);
+  assert.equal(own.threads?.length, 1);
+  const other = await review(base, pathOf("other"));
+  assert.equal(other.pending, null);
+  assert.deepEqual(other.threads, []);
+});
+
+void test("a change restarted during an operation's intent is recovered before it is served", async (t) => {
+  ownStorage(t);
+  const tip = origin();
+  // The process stops once the reset's refs moved, before its data is written.
+  let stopped = false;
+  const stopping: LocalStateHooks = {
+    afterRefs: () =>
+      stopped ? Promise.reject(new Error("the process stopped")) : Promise.resolve(),
+  };
+  const first = await serve(t, durableRegistration(stopping));
+  // A first write stores the change, and the head it stood at then.
+  await answer(
+    await send(first.base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
+  );
+  // A push the reset will undo: the head moves on in the provider's origin.
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  writeFileSync(join(dir, "a.ts"), "export const a = 3;\n");
+  builderGit("-C", dir, "commit", "-q", "-am", "push");
+  stopped = true;
+  await answer(await send(first.base, `${PATH}/${TEST_PROVIDER}/reset`, "POST", {}), 500);
+  // The process stops: its ownership goes with it.
+  await first.owners.closeAll();
+
+  const second = await serve(t, durableRegistration({}));
+  const session = await answer(await fetch(`${second.base}${PATH}/session`));
+  // The reset was finished before the change was served: its count, and the head it restored.
+  assert.deepEqual(session.provider, { [TEST_PROVIDER]: { resets: 1 } });
+  assert.equal(builderGit("-C", dir, "rev-parse", "feature"), tip);
+  assert.equal(session.head, tip);
+  const recovered = await review(second.base);
+  assert.equal(recovered.pending, null);
+  assert.deepEqual(recovered.threads, []);
+});
+
+void test("a local change is owned by one process, and released and reacquired beside GitHub's PR of the same name", async (t) => {
+  const root = initRepo(t, "purr-local-writes-gh-");
+  const base = commitFile(root, "a.ts", "1\n", "base");
+  const c1 = commitFile(root, "a.ts", "1\n2\n", "c1");
+  // Made once the survivor has its state directory, whose namespace keeps the origin.
+  let made: LocalProviders | undefined;
+  const deferred: LocalProviderRegistration = {
+    needsAccount: false,
+    capabilities: COLUMN,
+    declares: DURABLE_OPERATIONS,
+    lookup: (name, number) => {
+      const registration = made?.get(TEST_PROVIDER);
+      assert.ok(registration, "the provider is made before its change is named");
+      return registration.lookup(name, number);
+    },
+  };
+  const survivorOwners = createPrOwners();
+  const survivor = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: c1.oid,
+    commits: [{ oid: c1.oid, headline: "c1" }],
+    owners: survivorOwners,
+    local: { providers: new Map([[TEST_PROVIDER, deferred]]) },
+  });
+  // The local change shows as GitHub's `octo/smoke#1`.
+  const tip = origin();
+  const mergeBase = builderGit("-C", localOriginDir(TEST_PROVIDER, "sandbox"), "rev-parse", "main");
+  made = new Map([
+    [TEST_PROVIDER, durableRegistration({}, { sandbox: [SEED] }, { owner: "octo", repo: "smoke" })],
+  ]);
+  // The other process shares the survivor's state directory.
+  const other = await serve(
+    t,
+    durableRegistration({}, { sandbox: [SEED] }, { owner: "octo", repo: "smoke" }),
+  );
+
+  // The survivor serves GitHub's PR.
+  const github = await answer(await fetch(`${survivor.pr}/session`));
+  assert.equal(github.head, c1.oid);
+
+  // The other process takes the local change and writes to it.
+  await answer(
+    await send(other.base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
+  );
+  const marked = await answer(
+    await send(other.base, `${PATH}/marks/batch`, "POST", {
+      mode: "shown",
+      scope: "head",
+      expectedBase: mergeBase,
+      expectedHead: tip,
+      changes: [],
+      files: [{ path: "a.ts", reviewed: true }],
+    }),
+  );
+  assert.equal(marked.summary?.reviewed, 1);
+  // The survivor is refused it while the other owns it, for reads and writes alike.
+  const refused = await send(survivor.base, `${PATH}/review/body`, "POST", { body: "mine" });
+  assert.equal((await answer(refused, 409)).code, "owned_elsewhere");
+  assert.equal(
+    (await answer(await fetch(`${survivor.base}${PATH}/session`), 409)).code,
+    "owned_elsewhere",
+  );
+
+  // The other process lets it go; the survivor acquires it and sees what was written.
+  await other.owners.release(KEY);
+  const seen = await review(survivor.base);
+  assert.equal(seen.threads?.[0]?.comments[0]?.body, "a note");
+  assert.ok(seen.pending);
+  // And the review progress the other process recorded in the change's own state.
+  const progress = await answer(await fetch(`${survivor.base}${PATH}/session`));
+  assert.equal(progress.summary?.reviewed, 1);
+
+  // Released and reacquired in the survivor, GitHub's PR of the same name keeps its session.
+  await survivorOwners.release(KEY);
+  assert.equal(survivorOwners.holds(KEY), false);
+  const kept = await answer(await fetch(`${survivor.pr}/session`));
+  assert.equal(kept.snapshotId, github.snapshotId);
+  const again = await review(survivor.base);
+  assert.equal(again.threads?.length, 1);
+  assert.equal((await answer(await fetch(`${survivor.pr}/session`))).snapshotId, github.snapshotId);
+});

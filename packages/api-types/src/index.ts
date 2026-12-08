@@ -1349,6 +1349,8 @@ export const UNSUPPORTED_CODE = "unsupported";
 export interface SessionPayload {
   /** The PR this session is: a tab opened by its locator alone takes its details from here. */
   ref: PrRefPayload;
+  /** What a local change's provider adds to its session, under the provider's name. */
+  provider?: Readonly<Record<string, unknown>>;
   /** The poller's current checks answer, included on a successful refresh when available. */
   refreshedChecks?: PrChecksPayload;
   snapshotId?: string;

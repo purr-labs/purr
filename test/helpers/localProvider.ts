@@ -19,6 +19,7 @@ import { execGit, localGitEnv, spawnGit } from "../../src/git.ts";
 import { fetchLocalRepository } from "../../src/providers/local/git.ts";
 import { canonicalPath } from "../../src/canonicalPath.ts";
 import { localOriginDir } from "../../src/providers/local/namespace.ts";
+import { openLocalChangeState, type LocalStateHooks } from "../../src/providers/local/state.ts";
 import type {
   ConversationCommentPayload,
   MergeLayerOutcome,
@@ -169,6 +170,40 @@ export interface LocalProviderOptions {
   capabilities?: ProviderCapabilities;
   /** Test hook: runs once a merge's commit is made, before any ref moves. */
   beforeMergeWrite?: () => Promise<void>;
+  /**
+   * Keeps each change's review state in its durable provider state (`local/state.ts`), with these
+   * hooks, and declares `reset`: the change's review emptied and its head branch back where it
+   * stood when first stored. In memory only when not given.
+   */
+  durable?: LocalStateHooks;
+}
+
+/** The operations the double declares on a change it keeps durably. */
+export const DURABLE_OPERATIONS = ["reset"] as const;
+
+/** What the double keeps of a change's review in its durable state. */
+interface StoredReview {
+  ids: number;
+  /** The head branch's tip when the change was first stored: where `reset` puts it back. */
+  seedHead: string | null;
+  /** How many times the change was reset: the double's one session field. */
+  resets: number;
+  description: string;
+  threads: ReviewThreadPayload[];
+  conversation: ConversationCommentPayload[];
+  timeline: TimelineEventPayload[];
+  pending: PendingReviewPayload | null;
+  submitted: { login: string; oid: string; submittedAt: string; state: ReviewEventState }[];
+  requested: string[];
+  assigned: string[];
+}
+
+/** One change as the double opens it: its operations, and what its source adds to them. */
+interface OpenedChange {
+  operations: ChangeOperations;
+  declared: Record<string, (input: unknown) => Promise<void>>;
+  sessionFields?: () => Promise<unknown>;
+  recover?: () => Promise<void>;
 }
 
 const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
@@ -180,6 +215,8 @@ const VERDICTS: Readonly<Record<SubmitEvent, ReviewEventState>> = {
 /** A local provider holding changes in one repository. */
 export interface LocalProvider {
   readonly capabilities: ProviderCapabilities;
+  /** The operations it declares on its changes: `DURABLE_OPERATIONS` when durable, else none. */
+  readonly declares: readonly string[];
   /** Opens (creates) change `seed.number` of `changeName` (the provider's `name` by default). */
   change: (seed: LocalChangeSeed, changeName?: string) => ChangeOperations;
   /** Change `seed.number` of `changeName` as a session's source: its operations and its fetch. */
@@ -202,6 +239,7 @@ export const createLocalProvider = ({
   now,
   capabilities = LOCAL_TEST_COLUMN,
   beforeMergeWrite,
+  durable,
 }: LocalProviderOptions): LocalProvider => {
   /** The repository change name `changeName` lives in: `repo` for `name`, its own origin otherwise. */
   const repoOf = (changeName: string): string =>
@@ -256,7 +294,7 @@ export const createLocalProvider = ({
     };
   };
 
-  const change = (seed: LocalChangeSeed, changeName: string = name): ChangeOperations => {
+  const openChange = (seed: LocalChangeSeed, changeName: string = name): OpenedChange => {
     const changeRepo = repoOf(changeName);
     const git = localGit(changeRepo);
     const checksByCommit = async (): Promise<Map<string, CommitCheck[] | null>> =>
@@ -341,7 +379,60 @@ export const createLocalProvider = ({
       thread.viewerCanResolve = !resolved;
       thread.viewerCanUnresolve = resolved;
     };
-    const seeded = seed.seededThread;
+    const kept =
+      durable === undefined
+        ? undefined
+        : openLocalChangeState<StoredReview | null>(
+            provider,
+            changeName,
+            seed.number,
+            () => ({ data: null, refs: {} }),
+            durable,
+          );
+    let seedHead: string | null = null;
+    let resets = 0;
+    /** Takes the change's review from `stored`, replacing what is in memory. */
+    const load = (stored: StoredReview): void => {
+      ids = Math.max(ids, stored.ids);
+      seedHead = stored.seedHead;
+      resets = stored.resets;
+      description = stored.description;
+      threads.splice(0, threads.length, ...stored.threads);
+      conversation.splice(0, conversation.length, ...stored.conversation);
+      timeline.splice(0, timeline.length, ...stored.timeline);
+      pending = stored.pending;
+      submitted.splice(0, submitted.length, ...stored.submitted);
+      requested = stored.requested;
+      assigned = stored.assigned;
+    };
+    const stored = kept?.read().data ?? null;
+    if (stored) load(stored);
+    /** Stores the change's review (and moves `refs`, when given) as one operation. */
+    const persist = async (refs?: Readonly<Record<string, string>>): Promise<void> => {
+      if (!kept) return;
+      seedHead ??= await branchTip(seed.headBranch);
+      const data: StoredReview = structuredClone({
+        ids,
+        seedHead,
+        resets,
+        description,
+        threads,
+        conversation,
+        timeline,
+        pending,
+        submitted,
+        requested,
+        assigned,
+      });
+      await kept.transact((current) => ({ data, refs: refs ?? current.refs }));
+    };
+    /** `done`'s answer, once the change's review is stored. */
+    const persisted = async <R>(done: Promise<R>): Promise<R> => {
+      const answer = await done;
+      await persist();
+      return answer;
+    };
+    const seeded = stored ? undefined : seed.seededThread;
     if (seeded) {
       threads.push({
         ...threadAt(seeded.at, {
@@ -586,7 +677,7 @@ export const createLocalProvider = ({
       origin: "ours",
     });
 
-    return {
+    const operations: ChangeOperations = {
       capabilities,
       open,
       diffBase: async ({ baseBranch, head: tip }) => {
@@ -1048,7 +1139,60 @@ export const createLocalProvider = ({
         return false;
       },
     };
+    if (!kept) return { operations, declared: {} };
+    const durableState = kept;
+    return {
+      // Each write that changes the review is stored before it answers.
+      operations: {
+        ...operations,
+        postComment: (...a) => persisted(operations.postComment(...a)),
+        reply: (...a) => persisted(operations.reply(...a)),
+        postConversationComment: (...a) => persisted(operations.postConversationComment(...a)),
+        editComment: (...a) => persisted(operations.editComment(...a)),
+        deleteComment: (...a) => persisted(operations.deleteComment(...a)),
+        resolveThread: (...a) => persisted(operations.resolveThread(...a)),
+        unresolveThread: (...a) => persisted(operations.unresolveThread(...a)),
+        react: (...a) => persisted(operations.react(...a)),
+        editConversationComment: (...a) => persisted(operations.editConversationComment(...a)),
+        deleteConversationComment: (...a) => persisted(operations.deleteConversationComment(...a)),
+        setDescription: (...a) => persisted(operations.setDescription(...a)),
+        startReview: (...a) => persisted(operations.startReview(...a)),
+        startReviewAt: (...a) => persisted(operations.startReviewAt(...a)),
+        addToReview: (...a) => persisted(operations.addToReview(...a)),
+        addToReviewAt: (...a) => persisted(operations.addToReviewAt(...a)),
+        setReviewBody: (...a) => persisted(operations.setReviewBody(...a)),
+        submitReview: (...a) => persisted(operations.submitReview(...a)),
+        discardReview: (...a) => persisted(operations.discardReview(...a)),
+        requestReview: (...a) => persisted(operations.requestReview(...a)),
+        withdrawReviewRequest: (...a) => persisted(operations.withdrawReviewRequest(...a)),
+        assign: (...a) => persisted(operations.assign(...a)),
+        unassign: (...a) => persisted(operations.unassign(...a)),
+      },
+      declared: {
+        reset: async () => {
+          seedHead ??= await branchTip(seed.headBranch);
+          threads.length = 0;
+          conversation.length = 0;
+          timeline.length = 0;
+          pending = null;
+          submitted.length = 0;
+          requested = [];
+          resets += 1;
+          touch();
+          await persist(seedHead === null ? {} : { [`refs/heads/${seed.headBranch}`]: seedHead });
+        },
+      },
+      sessionFields: async () => ({ resets }),
+      recover: async () => {
+        await durableState.recover();
+        const recovered = durableState.read().data;
+        if (recovered) load(recovered);
+      },
+    };
   };
+
+  const change = (seed: LocalChangeSeed, changeName: string = name): ChangeOperations =>
+    openChange(seed, changeName).operations;
 
   // Every branch of change name `changeName`'s repository into change `number`'s repository,
   // both where the local provider namespace puts them: the repository is created on first use.
@@ -1066,32 +1210,43 @@ export const createLocalProvider = ({
     }
   };
 
-  const source = (seed: LocalChangeSeed, changeName: string = name): LocalSource => ({
-    provider: "local",
-    operations: change(seed, changeName),
-    fetch: async (dir, opened) => {
-      await fetchBranches(dir, changeName, seed.number);
-      const git = localGit(repoOf(changeName));
-      const base = await git(["merge-base", opened.baseBranch, opened.head]);
-      const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
-      return {
-        head: opened.head,
-        base,
-        baseIsMergeBase: true,
-        history: "full",
-        commits: listed === "" ? [] : listed.split("\n").map((oid) => ({ oid })),
-      };
-    },
-    fetchCommit: async (dir, oid) => {
-      await fetchBranches(dir, changeName, seed.number);
-      return localGit(dir)(["cat-file", "-e", `${oid}^{commit}`]).then(
-        () => true,
-        () => false,
-      );
-    },
-  });
+  const source = (seed: LocalChangeSeed, changeName: string = name): LocalSource => {
+    const bound = openChange(seed, changeName);
+    return {
+      provider: "local",
+      operations: bound.operations,
+      declared: bound.declared,
+      ...(bound.sessionFields ? { sessionFields: bound.sessionFields } : {}),
+      ...(bound.recover ? { recover: bound.recover } : {}),
+      fetch: async (dir, opened) => {
+        await fetchBranches(dir, changeName, seed.number);
+        const git = localGit(repoOf(changeName));
+        const base = await git(["merge-base", opened.baseBranch, opened.head]);
+        const listed = await git(["rev-list", "--reverse", opened.head, "--not", base]);
+        return {
+          head: opened.head,
+          base,
+          baseIsMergeBase: true,
+          history: "full",
+          commits: listed === "" ? [] : listed.split("\n").map((oid) => ({ oid })),
+        };
+      },
+      fetchCommit: async (dir, oid) => {
+        await fetchBranches(dir, changeName, seed.number);
+        return localGit(dir)(["cat-file", "-e", `${oid}^{commit}`]).then(
+          () => true,
+          () => false,
+        );
+      },
+    };
+  };
 
-  return { capabilities, change, source };
+  return {
+    capabilities,
+    declares: durable === undefined ? [] : DURABLE_OPERATIONS,
+    change,
+    source,
+  };
 };
 
 /**
@@ -1110,6 +1265,7 @@ export const localRegistration = (
 ): LocalProviderRegistration => ({
   needsAccount: false,
   capabilities: provider.capabilities,
+  declares: provider.declares,
   lookup: async (name, number) => {
     hooks.looked?.();
     const seed = Object.hasOwn(changes, name)

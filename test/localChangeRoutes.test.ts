@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { UNSUPPORTED_CODE } from "@purr/api-types";
+import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, UNSUPPORTED_CODE } from "@purr/api-types";
 import type { Server } from "node:http";
 import type { Account } from "../src/account/account.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -115,7 +115,15 @@ const REQUESTS: {
   unsupported?: true;
   check?: (body: Answer) => void;
 }[] = [
-  { path: `${PATH}/review`, status: 404, unsupported: true },
+  // The change's review, from its provider's own operations.
+  {
+    path: `${PATH}/review`,
+    status: 200,
+    check: (body) => {
+      assert.equal(body.pending, null);
+      assert.deepEqual(body.threads, []);
+    },
+  },
   { path: `${PATH}/review/ops/op-1`, status: 404, unsupported: true },
   { path: `${PATH}/sync-status`, status: 404, unsupported: true },
   { path: `${PATH}/annotations?scope=head`, status: 404, unsupported: true },
@@ -203,12 +211,19 @@ const sandboxOrigin = (t: TestContext): { dir: string; head: string } => {
 };
 
 /** `testlocal:local:sandbox#1` registered with a local provider, and a fake GitHub counting use. */
-const registered = async (t: TestContext, signedOut = false): Promise<Registered> => {
+const registered = async (
+  t: TestContext,
+  signedOut = false,
+  durable = false,
+): Promise<Registered> => {
   const { dir, head } = sandboxOrigin(t);
   const provider = createLocalProvider({
     repo: dir,
     viewer: LOCAL_VIEWER,
     now: () => "2026-12-01T00:00:00Z",
+    ...(durable
+      ? { durable: {}, capabilities: { ...LOCAL_TEST_COLUMN, batchedReview: true } }
+      : {}),
   });
 
   const gh = fakeGitHub(t, { login: VIEWER });
@@ -315,8 +330,9 @@ const world = async (
   options: Pick<StartServerOptions, "launchTarget"> = {},
   signedOut = false,
   via: "startServer" | "launchWeb" = "startServer",
+  durable = false,
 ): Promise<World> => {
-  const r = await registered(t, signedOut);
+  const r = await registered(t, signedOut, durable);
   const shared = {
     port: 0,
     open: false,
@@ -380,6 +396,55 @@ for (const signedOut of [false, true]) {
     assert.ok(
       launches.some(({ args }) => args.includes("fetch")),
       "the change's repository was filled",
+    );
+    for (const { args, env } of launches) {
+      assert.deepEqual(args.slice(0, 4), LOCAL_POLICY_ARGS, args.join(" "));
+      assert.deepEqual(env, localGitEnv(), args.join(" "));
+    }
+  });
+
+  void test(`a local change's writes reach no GitHub path, take no lease, read no account and run only local git (${as})`, async (t) => {
+    const w = await world(t, {}, signedOut, "startServer", true);
+    withEnv(t, { GH_TOKEN: "sentinel-credential-value" });
+    await w.mark();
+    const launches = recordGitLaunches(t);
+    const write = async (tail: string, method: string, body: unknown): Promise<void> => {
+      const res = await fetch(`${w.base}${PATH}${tail}`, {
+        method,
+        headers: { "Content-Type": "application/json", [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 200, `${tail}: ${await res.text()}`);
+      assert.equal(res.headers.get("x-purr-account"), null, tail);
+    };
+    // Cold: the first request is a write.
+    await write("/review/comments", "POST", {
+      path: "a.ts",
+      line: 1,
+      side: "RIGHT",
+      body: "a line note",
+      mode: "review",
+    });
+    await write("/review/submit", "POST", { event: "COMMENT" });
+    const base = builderGit("-C", localOriginDir(TEST_PROVIDER, "sandbox"), "rev-parse", "main");
+    await write("/marks/batch", "POST", {
+      mode: "shown",
+      scope: "head",
+      expectedBase: base,
+      expectedHead: w.head,
+      changes: [],
+      files: [{ path: "a.ts", reviewed: true }],
+    });
+    // A push the reset undoes, so its refs move.
+    const origin = localOriginDir(TEST_PROVIDER, "sandbox");
+    writeFileSync(join(origin, "a.ts"), "export const a = 3;\n");
+    builderGit("-C", origin, "commit", "-q", "-am", "push");
+    await write(`/${TEST_PROVIDER}/reset`, "POST", {});
+    assert.equal(builderGit("-C", origin, "rev-parse", "feature"), w.head);
+    await w.assertUntouched();
+    assert.ok(
+      launches.some(({ args }) => args.includes("update-ref")),
+      "the provider's refs moved",
     );
     for (const { args, env } of launches) {
       assert.deepEqual(args.slice(0, 4), LOCAL_POLICY_ARGS, args.join(" "));
