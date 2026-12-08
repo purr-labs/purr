@@ -32,7 +32,7 @@ import { isOnOrigin } from "@purr/github-refs";
 import * as git from "./git.ts";
 import type { GhRollupItem, PullRequest } from "./github.ts";
 import type { CommitCheck } from "./providers/operations.ts";
-import type { Session } from "./review.ts";
+import type { GitHubSession } from "./review.ts";
 import type { SessionOwner } from "./cache.ts";
 import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
@@ -124,13 +124,13 @@ interface CachedV2File {
 }
 
 export interface RestoredSessionEntry {
-  session: Session;
+  session: GitHubSession;
   reviewPayload?: ReviewPayload;
 }
 
 export type RestoredOutcome = {
   outcome: "restored";
-  session: Session;
+  session: GitHubSession;
   reviewPayload?: ReviewPayload;
   viewerStale: boolean;
 };
@@ -844,7 +844,7 @@ export const loadSession = async (
 
   const owner: SessionOwner = { scope: deps.owner.scope, account };
 
-  const session: Session = {
+  const session: GitHubSession = {
     snapshotId,
     repo: data.repo,
     // Mapped with no capabilities here: the owner maps it again with its provider's column.
@@ -888,7 +888,7 @@ export const loadSession = async (
  */
 export const saveSession = (
   ref: PrRef,
-  session: Session,
+  session: GitHubSession,
   reviewPayload: ReviewPayload | undefined,
   host: string,
   deps: SessionWriterDeps,

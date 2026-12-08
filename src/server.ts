@@ -72,7 +72,7 @@ import {
   type LineHistoryParams,
 } from "./lineHistoryRoute.ts";
 import type { ProducerSession } from "./lineHistoryProducer.ts";
-import type { Session } from "./review.ts";
+import type { GitHubSession, Session } from "./review.ts";
 import { ensureSignalScopes } from "./changedSinceReview.ts";
 import * as marks from "./marks.ts";
 import {
@@ -376,6 +376,7 @@ import type {
   PresenceBody,
   PrActivityPayload,
   PrIdentitiesPayload,
+  PrIdentity,
   PrChecksPayload,
   PrGithubState,
   ReviewStatePayload,
@@ -429,7 +430,22 @@ import type {
   ProviderCapabilities,
   ProviderCapability,
 } from "@purr/api-types";
-import { localChangeAt, type LocalChange, type LocalChanges } from "./providers/localChanges.ts";
+import {
+  ChangeRefusedError,
+  changeKey,
+  createChangeDispatch,
+  githubChangeRef,
+  type ChangeDispatch,
+  type ChangeRefusal,
+  wireRef,
+  wireRefOrNull,
+  type ChangeId,
+  type GitHubChangeId,
+  type LocalChangeId,
+  type LocalProviders,
+} from "./providers/dispatch.ts";
+import { createLocalSessions, type LocalChangeDir } from "./providers/localSessions.ts";
+import { locatorProvider } from "./providers/localLocator.ts";
 import {
   NO_CAPABILITIES,
   providerCapabilities,
@@ -1132,7 +1148,7 @@ const requestSignal = (res: ServerResponse): AbortSignal => {
   return controller.signal;
 };
 
-export const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> => {
+export const prCommitRefsOf = async (session: GitHubSession): Promise<PrCommitRef[]> => {
   const map = await parentMapOf(session);
   const scope = review.sessionScopeOf(session);
   const cache = prCommitRefsCacheOf(scope);
@@ -1146,7 +1162,10 @@ export const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> =
   return refs;
 };
 
-export const requireKnownRev = async (session: Session, raw: string | null): Promise<string> => {
+export const requireKnownRev = async (
+  session: GitHubSession,
+  raw: string | null,
+): Promise<string> => {
   if (raw === null || raw === "head") return session.head;
   if (raw === "base") return session.base;
   // The same rule the client's placement asks of the session (@purr/scope).
@@ -1170,7 +1189,7 @@ export const requireKnownRev = async (session: Session, raw: string | null): Pro
  * base is not a PR commit: GitHub anchors comments at the PR's own commits.
  */
 export const resolveAnchorCommit = async (
-  session: Session,
+  session: GitHubSession,
   raw: string,
 ): Promise<string | null> => {
   const oid = prCommitOf(await review.commitShapes(session), raw);
@@ -2162,7 +2181,7 @@ export const reconcilePendingComments = (
   isRecentPendingDiscard(key, now, discards) ? dropStalePendingComments(payload) : payload;
 
 /** Per-PR key for pending-review discard bookkeeping. */
-const prKey = (session: Session): string => legacyKeyOfSlug(session.repo, session.pr.number);
+const prKey = (session: GitHubSession): string => legacyKeyOfSlug(session.repo, session.pr.number);
 
 /**
  * The whole comment picture for a PR, fetched fresh from GitHub — pending
@@ -2182,7 +2201,7 @@ const prKey = (session: Session): string => legacyKeyOfSlug(session.repo, sessio
  */
 const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
-export const outboxStoreFor = (sessionOrHost?: Session | string): string => {
+export const outboxStoreFor = (sessionOrHost?: GitHubSession | string): string => {
   if (typeof sessionOrHost === "string") {
     return storageRoot("state", sessionOrHost);
   }
@@ -2191,17 +2210,20 @@ export const outboxStoreFor = (sessionOrHost?: Session | string): string => {
 };
 
 /** `session`'s change in the outbox: its file's address, and the entries that are its own. */
-const outboxChangeOf = (session: Session): outbox.OutboxChange => ({
+const outboxChangeOf = (session: GitHubSession): outbox.OutboxChange => ({
   repo: session.repo,
   number: session.pr.number,
   changeId: session.pr.id,
 });
 
-const outboxFor = (session: Session): outbox.Outbox | null =>
+const outboxFor = (session: GitHubSession): outbox.Outbox | null =>
   outbox.outboxOf(outboxChangeOf(session), outboxStoreFor(session));
 
 /** The PR's last adopted review, only when both its shared and viewer parts are stored. */
-const storedReview = (session: Session, reviews?: ReviewCaches): ReviewPayload | undefined => {
+const storedReview = (
+  session: GitHubSession,
+  reviews?: ReviewCaches,
+): ReviewPayload | undefined => {
   if (!reviews) return undefined;
   const [owner = "", repo = ""] = session.repo.split("/");
   const key = refKey({ owner, repo, number: session.pr.number });
@@ -2217,7 +2239,7 @@ const storedReview = (session: Session, reviews?: ReviewCaches): ReviewPayload |
  * set of signed-in owners (`IdentityContexts.signedIn`).
  */
 export const offlineReviewPayload = (
-  session: Session,
+  session: GitHubSession,
   signedIn: SignedInSet,
   capabilities: ProviderCapabilities,
   reviews?: ReviewCaches,
@@ -2239,7 +2261,7 @@ const THREAD_COMMIT_OID = /^[0-9a-f]{40}$/;
 
 /** The review workflow's operations on `session`'s change, through `gh` (its serving client). */
 const changeOperationsOf = (
-  session: Session,
+  session: GitHubSession,
   gh: GitHub,
   capabilities: ProviderCapabilities,
 ): ChangeOperations =>
@@ -2258,7 +2280,7 @@ const changeOperationsOf = (
  * thread older than the paged `reviews` window).
  */
 const mergeThreadOriginalCommits = async (
-  session: Session,
+  session: GitHubSession,
   threads: ReviewPayload["threads"],
 ): Promise<void> => {
   const seen = new Set<string>(session.reviewCommits ?? []);
@@ -2285,7 +2307,7 @@ const mergeThreadOriginalCommits = async (
 };
 
 export const reviewPayload = async (
-  session: Session,
+  session: GitHubSession,
   reconcile = false,
   deps: {
     github: GitHub;
@@ -2416,8 +2438,8 @@ const mentionableFrom = (
 };
 
 export const mentionParticipants = async (
-  session: Session,
-  fetchReviewPayload: (session: Session) => Promise<ReviewPayload>,
+  session: GitHubSession,
+  fetchReviewPayload: (session: GitHubSession) => Promise<ReviewPayload>,
 ): Promise<Classified<MentionableUser[]>> => {
   // `is_bot`/`url` come from `gh pr view --json author` (normalized in
   // `github.ts#normalizeGhAuthor`) — the same real-actor-type source every
@@ -2485,25 +2507,19 @@ export const MAX_PR_KEYS = 64;
  *
  * Deduplicated in request order and capped at `MAX_PR_KEYS`: entries past the cap are DROPPED
  * rather than 400'd (a hand-edited or buggy query string should still get an answer for the
- * strip's worth of tabs). A locator that does not parse IS a 400: that can only be a client bug.
- * A valid locator for another host is left out (this purr has nothing to say about it), as an
- * untracked PR would be. A `,` never appears in a locator, so it separates them. Exported for
- * direct unit-testing.
+ * strip's worth of tabs). Which change each locator names is the dispatcher's. A `,` never
+ * appears in a locator, so it separates them.
  */
-export const parsePrLocators = (raw: string | null, host: string): AskedPr[] => {
+export const splitPrKeys = (raw: string | null): string[] => {
   if (!raw) return [];
-  const parsed: AskedPr[] = [];
   const seen = new Set<string>();
-  for (const rawLocator of raw.split(",")) {
-    const value = rawLocator.trim();
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    if (seen.size > MAX_PR_KEYS) break;
-    if (refFromLocator(value) === null) throw new BadRequest("invalid PR locator in prs");
-    const ref = refOfLocator(host, value);
-    if (ref) parsed.push({ locator: value, ref });
+  for (const rawKey of raw.split(",")) {
+    const key = rawKey.trim();
+    if (!key || seen.has(key)) continue;
+    if (seen.size >= MAX_PR_KEYS) break;
+    seen.add(key);
   }
-  return parsed;
+  return [...seen];
 };
 
 /**
@@ -2540,7 +2556,8 @@ const UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/([^/]+)$/;
 const RETIRED_UI_STATE_PR_PATH = /^\/api\/ui-state\/pr\/[^/]+\/[^/]+\/[^/]+$/;
 
 export interface PrPathMatch {
-  ref: PrRef;
+  /** The change the route names, as the dispatcher resolved it. */
+  id: ChangeId;
   tail: string;
 }
 
@@ -2572,46 +2589,34 @@ const speaksCurrentProtocol = (req: IncomingMessage): boolean => {
 };
 
 /**
- * A PR route this server will not serve, and why: a locator that is invalid or names another
- * host, or the retired `/api/pr/:owner/:repo/:number/…` shape an outdated page still sends.
+ * A PR route this server will not serve, and why: a locator it does not serve
+ * (`ChangeRefusal`), or the retired `/api/pr/:owner/:repo/:number/…` shape an outdated page
+ * still sends.
  */
 export interface PrPathRefusal {
-  refused: {
-    status: number;
-    code: "invalid-locator" | "unserved-host" | typeof CLIENT_OUTDATED;
-    error: string;
-  };
+  refused: ChangeRefusal | typeof clientOutdatedRefusal;
 }
 
 // The route shape pages before locators used; recognised only to refuse it.
 const RETIRED_PR_API_PATH = /^\/api\/pr\/[\w.-]+\/[\w.-]+\/\d+(?:\/.*)?$/;
 
 /**
- * The PR a PR-scoped route names, and its tail, on the server serving `host`: `/api/pr/<locator>/…`
- * (one encoded segment). A locator that is not valid, or names another host, is a refusal:
- * nothing is read from, or sent to, the host it names. The retired owner/repo/number shape is
+ * The change a PR-scoped route names, and its tail: `/api/pr/<locator>/…` (one encoded segment)
+ * names whatever change the locator does (`ChangeDispatch.resolveLocator`), or is refused, with
+ * nothing read from, or sent to, any host it names. The retired owner/repo/number shape is
  * refused as an outdated client. Null for any other path.
  */
-export const parsePrPath = (pathname: string, host: string): PrPathMatch | PrPathRefusal | null => {
+export const parsePrPath = async (
+  pathname: string,
+  changes: ChangeDispatch,
+): Promise<PrPathMatch | PrPathRefusal | null> => {
   // A locator always holds a `:` (plain or encoded as `%3A`), which the retired shape's
   // segments cannot, so the retired shape is told apart first.
   if (RETIRED_PR_API_PATH.test(pathname)) return { refused: clientOutdatedRefusal };
   const named = parsePrApiPath(pathname);
   if (!named) return null;
-  const located = refFromLocator(named.locator);
-  if (!located) {
-    return { refused: { status: 400, code: "invalid-locator", error: "invalid PR locator" } };
-  }
-  if (located.host !== normalizeHost(host)) {
-    return {
-      refused: {
-        status: 404,
-        code: "unserved-host",
-        error: `this purr serves ${normalizeHost(host)}, not ${located.host}`,
-      },
-    };
-  }
-  return { ref: located.ref, tail: named.tail };
+  const resolution = await changes.resolveLocator(named.locator);
+  return "refused" in resolution ? resolution : { id: resolution.id, tail: named.tail };
 };
 
 export interface StartServerOptions {
@@ -2722,9 +2727,19 @@ export interface StartServerOptions {
    */
   mergeAckTimeoutMs?: number;
   /** Custom session opener; defaults to defaultOpen. Used by route tests. */
-  openFn?: (ref: PrRef, ledger: Ledger, previous?: Session) => Session | Promise<Session>;
-  /** The changes a local provider serves, by the address requests name them with. */
-  localChanges?: LocalChanges;
+  openFn?: (
+    ref: PrRef,
+    ledger: Ledger,
+    previous?: GitHubSession,
+  ) => GitHubSession | Promise<GitHubSession>;
+  /**
+   * The local providers, by name: each serves the changes its locators name
+   * (`<provider>:local:<name>#<number>`). Register one only where clients name changes by
+   * locator; a triple or the global asset proxy reaches GitHub only.
+   */
+  providers?: LocalProviders;
+  /** Where a local change keeps its directories; required with `providers`. */
+  localChangeDir?: LocalChangeDir;
   /** Dependency insight service; defaults to production service with disk caching. */
   dependencyInsight?: InsightService;
   /** Test hook: overrides the outline resolver for GET definition (defaults to createHighlightSides.outline). */
@@ -3246,7 +3261,7 @@ const recentPrs = async (
  * `latest` at all. Exported for direct unit-testing of the `GET .../status`
  * route's baseline wiring.
  */
-export const statusBaseline = (session: Session): PrStatus => ({
+export const statusBaseline = (session: GitHubSession): PrStatus => ({
   headOid: session.pr.head,
   updatedAt: session.pr.updatedAt,
   checks: session.pr.checks,
@@ -3388,7 +3403,7 @@ export interface RequestScopes {
  * doesn't name a scope of this PR is a 400 here, with the resolver's message.
  */
 export const requestScopes = async (
-  session: Session,
+  session: GitHubSession,
   url: URL,
   body: unknown,
   params: readonly ScopeParam[],
@@ -3409,7 +3424,7 @@ export const requestScopes = async (
  * server bug.
  */
 export const scopeFor = (
-  session: Session,
+  session: GitHubSession,
   scopes: RequestScopes,
   param: ScopeParam,
 ): ResolvedScope => {
@@ -3436,7 +3451,7 @@ const MAX_OLDER_REVIEW_PAGES = 20;
  * starts a fresh run rather than reusing a finished one.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight older reviews paging
-let olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
+let olderReviewsInFlight = new WeakMap<GitHubSession, Promise<boolean>>();
 
 /**
  * Every page fetched so far, this session — shared across every request,
@@ -3445,7 +3460,7 @@ let olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
  * pages are refused with no network at all.
  */
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: older review page count index
-let olderReviewPagesFetched = new WeakMap<Session, number>();
+let olderReviewPagesFetched = new WeakMap<GitHubSession, number>();
 
 type DependenciesResult = {
   items: DependencyChangeItem[];
@@ -3455,15 +3470,15 @@ type DependenciesResult = {
 // oxlint-disable-next-line purr/no-adhoc-state -- index: dependencies caches by scope
 const dependenciesCachesByScope = new WeakMap<
   DisposerScope,
-  PartitionedCache<Session, string, DependenciesResult>
+  PartitionedCache<GitHubSession, string, DependenciesResult>
 >();
 
 const dependenciesCacheOf = (
   scope: DisposerScope,
-): PartitionedCache<Session, string, DependenciesResult> => {
+): PartitionedCache<GitHubSession, string, DependenciesResult> => {
   let cache = dependenciesCachesByScope.get(scope);
   if (!cache) {
-    cache = createPartitionedCache<Session, string, DependenciesResult>(
+    cache = createPartitionedCache<GitHubSession, string, DependenciesResult>(
       {
         name: "dependencies-changes",
         invalidation: {
@@ -3501,7 +3516,7 @@ const dependenciesCacheOf = (
  * fetch, and a caller whose own oid needs a LATER page simply calls again
  * once the shared one lands — see `ensureSinceForRequest`'s loop.
  */
-const pageOlderReviews = (session: Session, before: string, gh: GitHub): Promise<boolean> => {
+const pageOlderReviews = (session: GitHubSession, before: string, gh: GitHub): Promise<boolean> => {
   const existing = olderReviewsInFlight.get(session);
   if (existing) return existing;
   const fetched = olderReviewPagesFetched.get(session) ?? 0;
@@ -3577,7 +3592,7 @@ const pageOlderReviews = (session: Session, before: string, gh: GitHub): Promise
  * that cap is shared and finite.
  */
 export const ensureScopesForRequest = async (
-  session: Session,
+  session: GitHubSession,
   url: URL,
   body: unknown,
   params: readonly ScopeParam[],
@@ -3633,7 +3648,7 @@ const splitOwnerRepo = (repo: string): { owner: string; name: string } => {
 
 /** The event that tells clients a since scope's baseline moved (design 2026-09-24 §5). */
 const scopeChangedEvent = (
-  session: Session,
+  session: GitHubSession,
   resolved: ResolvedScope,
 ): PurrEventPayloadMap["scope-baseline-changed"] => {
   const { owner, name } = splitOwnerRepo(session.repo);
@@ -3658,8 +3673,8 @@ let reconcileEpoch = 0;
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: per-account reconcile epochs
 const reconcileAccountEpochs = new WeakMap<Account, number>();
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight session reconciliations
-let reconciles = new WeakMap<Session, Promise<boolean>>();
-let historyCompletedSessions = new WeakSet<Session>();
+let reconciles = new WeakMap<GitHubSession, Promise<boolean>>();
+let historyCompletedSessions = new WeakSet<GitHubSession>();
 
 const accountReconcileEpoch = (acct: Account | undefined): number =>
   acct ? (reconcileAccountEpochs.get(acct) ?? 0) : 0;
@@ -3673,8 +3688,11 @@ const deleteKeys = (
 };
 
 /** A new per-session store holding `from`'s entries for the `kept` sessions alone. */
-const keptFor = <V>(from: WeakMap<Session, V>, kept: Session[]): WeakMap<Session, V> => {
-  const next = new WeakMap<Session, V>();
+const keptFor = <V>(
+  from: WeakMap<GitHubSession, V>,
+  kept: GitHubSession[],
+): WeakMap<GitHubSession, V> => {
+  const next = new WeakMap<GitHubSession, V>();
   for (const session of kept) {
     if (from.has(session)) next.set(session, from.get(session)!);
   }
@@ -3686,7 +3704,7 @@ const keptFor = <V>(from: WeakMap<Session, V>, kept: Session[]): WeakMap<Session
  * When `scope` is passed, only that identity's sessions and account epoch are reset so
  * another identity's in-flight reconciles and history-completed flags stay intact.
  */
-export const resetReconciles = (scope?: { account: Account; sessions: Session[] }): void => {
+export const resetReconciles = (scope?: { account: Account; sessions: GitHubSession[] }): void => {
   if (scope) {
     reconcileAccountEpochs.set(scope.account, accountReconcileEpoch(scope.account) + 1);
     for (const session of scope.sessions) {
@@ -3703,7 +3721,7 @@ export const resetReconciles = (scope?: { account: Account; sessions: Session[] 
 /** Resolves true when a scope's baseline moved, so the caller drops the
  * session's served views (the commit rows carry merge-commit baselines). */
 export const reconcileScopes = (
-  session: Session,
+  session: GitHubSession,
   historyComplete: (dir: string) => boolean | Promise<boolean>,
   publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
   deps?: ScopeDeps,
@@ -3733,7 +3751,7 @@ export const reconcileScopes = (
 };
 
 const reconcileOnce = async (
-  session: Session,
+  session: GitHubSession,
   historyComplete: (dir: string) => boolean | Promise<boolean>,
   publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
   deps: ScopeDeps,
@@ -3831,11 +3849,11 @@ const reconcileOnce = async (
 };
 
 export const resolveShallowScopes = async (
-  sessions: readonly Session[],
+  sessions: readonly GitHubSession[],
   dir: string,
   publish: (event: PurrEventPayloadMap["scope-baseline-changed"]) => void,
-  onMoved: (session: Session) => void = () => {},
-  depsOf?: (session: Session) => ScopeDeps,
+  onMoved: (session: GitHubSession) => void = () => {},
+  depsOf?: (session: GitHubSession) => ScopeDeps,
 ): Promise<void> => {
   for (const session of sessions) {
     if (session.dir !== dir) continue;
@@ -4228,7 +4246,7 @@ const signInPayload = (auth: AuthPayload, replaced: StoredIdentity | null): Sign
 });
 
 const acknowledgeReviewWrite = (entry: SessionEntry, ref: PrRef) => {
-  const stamp = { epoch: entry.reviewEpoch, revision: nextReviewRevision(ref) };
+  const stamp = { epoch: entry.reviewEpoch, revision: nextReviewRevision(githubChangeRef(ref)) };
   entry.reviewPayloadStale = true;
   entry.reviewStaleGen++;
   return stamp;
@@ -4252,8 +4270,8 @@ export interface RefreshViewerStateDeps {
   useSessionCache?: boolean;
   sessionCacheDeps?: SessionCacheDeps;
   sessions: SessionManager;
-  getReviewPayload: (s: Session, reconcile?: boolean) => Promise<ReviewPayload>;
-  onReviewAdopted?: (session: Session, payload: ReviewPayload) => void;
+  getReviewPayload: (s: GitHubSession, reconcile?: boolean) => Promise<ReviewPayload>;
+  onReviewAdopted?: (session: GitHubSession, payload: ReviewPayload) => void;
 }
 
 export const refreshViewerState = async (
@@ -4294,7 +4312,7 @@ export const refreshViewerState = async (
     }
     readCurrent = lastReviewResult.isCurrent;
 
-    const readSeq = nextReviewRevision(ref);
+    const readSeq = nextReviewRevision(githubChangeRef(ref));
     const payload = await deps.getReviewPayload(session, true);
     if (payload.offline) {
       return failureOutcome();
@@ -4477,7 +4495,8 @@ export const startServer = async ({
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
   openFn: explicitOpenFn,
-  localChanges = new Map(),
+  providers = new Map(),
+  localChangeDir,
   mergeOpStoreOptions,
   mergeAckTimeoutMs = MERGE_ACK_TIMEOUT_MS,
   github: unadmittedRootGithub,
@@ -4571,7 +4590,7 @@ export const startServer = async ({
   // server below has defined what they call.
   const publishPrActing = (ref: { owner: string; repo: string; number: number }): void => {
     migratingPublished?.push(refKey(ref));
-    eventBroker.publishPrActing({ owner: ref.owner, repo: ref.repo, number: ref.number });
+    eventBroker.publishPrActing(githubChangeRef(ref));
   };
   /**
    * The bound PRs under `owners` (lowercased logins) re-read their acting answer: its
@@ -4654,10 +4673,10 @@ export const startServer = async ({
    * The context a session belongs to: its account's, else the default (hand-built test
    * sessions carry an account of their own; sessions the server builds always carry a context's).
    */
-  const ctxOf = (session: Session): IdentityContext =>
+  const ctxOf = (session: GitHubSession): IdentityContext =>
     identities.forAccount(session.account) ?? identities.default;
   /** What a session is served as: its context, with that context's dispatch and scope deps. */
-  const servedAs = (session: Session) => {
+  const servedAs = (session: GitHubSession) => {
     const ctx = ctxOf(session);
     return { ctx, ...perIdentity(ctx) };
   };
@@ -4717,7 +4736,7 @@ export const startServer = async ({
     ctx: IdentityContext,
     generation: number,
     ref: PrRef,
-    session?: Session,
+    session?: GitHubSession,
   ): void => {
     if (!identities.isLive(ctx) || ctx.account.generation() !== generation) return;
     const { severalActing, severalStored } = census();
@@ -4811,13 +4830,13 @@ export const startServer = async ({
    * is replaced outright, as it always was (sessions no longer open included), keeping what
    * these hold.
    */
-  const openSessionsBesides = (ctx: IdentityContext): Session[] =>
+  const openSessionsBesides = (ctx: IdentityContext): GitHubSession[] =>
     sessions.openRefs().flatMap((ref) => {
       const entry = sessions.peekEntry(ref);
       return entry && ctxOf(entry.session) !== ctx ? [entry.session] : [];
     });
   /** The scope deps a session's since/commit scopes resolve with: its identity's. */
-  const scopeDepsOf = (session: Session): ScopeDeps => servedAs(session).scopeDeps;
+  const scopeDepsOf = (session: GitHubSession): ScopeDeps => servedAs(session).scopeDeps;
   /** What a context supplies to a session bound to it. */
   const boundDepsOf = (ctx: IdentityContext): BoundDeps => {
     const { dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = perIdentity(ctx);
@@ -4841,7 +4860,7 @@ export const startServer = async ({
       perIdentity(ctx).dispatch.viewerReviews.delete(refKey(ref));
   };
   /** The shared part goes to the one shared cache; the viewer part to the session identity's. */
-  const rememberReview = (session: Session, ref: PrRef, payload: ReviewPayload): void => {
+  const rememberReview = (session: GitHubSession, ref: PrRef, payload: ReviewPayload): void => {
     const { dispatch: reviews } = servedAs(session);
     const { shared, viewer } = splitReviewPayload(payload);
     reviews.sharedReviews.put(refKey(ref), { kind: "ok", value: shared });
@@ -4850,7 +4869,7 @@ export const startServer = async ({
   const requireOnline = (): void => {
     if (!connectivity.isOnline()) throw new OfflineError();
   };
-  const getReviewPayload = (s: Session, reconcile = false) => {
+  const getReviewPayload = (s: GitHubSession, reconcile = false) => {
     const { ctx, dispatch: served } = servedAs(s);
     return reviewPayload(s, reconcile, {
       github: ctx.github,
@@ -4879,7 +4898,7 @@ export const startServer = async ({
       identities.signedIn,
     );
   };
-  const hostStateDir = (sessionOrHost?: Session | string): string =>
+  const hostStateDir = (sessionOrHost?: GitHubSession | string): string =>
     outboxStoreFor(sessionOrHost ?? account.host().host);
 
   const dependencyInsight =
@@ -4916,14 +4935,14 @@ export const startServer = async ({
   const moveService =
     explicitMoveService ??
     new MoveService({
-      publish: (event) => eventBroker.publishMoveIndexUpdated(event),
+      publish: (event, change) => eventBroker.publishMoveIndexUpdated(change, event),
       outlinesFor: outlinesForMoves,
       outlineVersion: OUTLINE_VERSION,
       scope: serverDisposerScope,
     });
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: shape results already seeded into highlightSides
   const seededHighlightShapes = new WeakSet<object>();
-  const rememberSessionShapes = (session: Session): void => {
+  const rememberSessionShapes = (session: GitHubSession): void => {
     const head = review.peekHeadShape(session);
     if (head && !seededHighlightShapes.has(head)) {
       seededHighlightShapes.add(head);
@@ -4940,12 +4959,14 @@ export const startServer = async ({
   const rememberDiffResponses = (
     dir: string,
     diffs: readonly DiffResponse[],
-    session?: Session,
+    session?: GitHubSession,
   ): void => {
     if (session) rememberSessionShapes(session);
     highlightSides.rememberDiffs(dir, diffs);
   };
-  const knownHighlightRevs = (session: Session | undefined): HighlightKnownRevs | undefined => {
+  const knownHighlightRevs = (
+    session: GitHubSession | undefined,
+  ): HighlightKnownRevs | undefined => {
     if (!session) return undefined;
     let scopeRevs: Set<string> | undefined;
     let resolvedScopes: ResolvedScope[] | undefined;
@@ -4964,7 +4985,7 @@ export const startServer = async ({
   const highlightOneSide = async (
     dir: string,
     url: URL,
-    session?: Session,
+    session?: GitHubSession,
   ): Promise<HighlightPayload> => {
     const path = requireRepoPath(url.searchParams.get("path"));
     const rev = requireString(url.searchParams.get("rev"), "rev");
@@ -4992,7 +5013,7 @@ export const startServer = async ({
   const highlightBulkSides = async (
     dir: string,
     body: unknown,
-    session?: Session,
+    session?: GitHubSession,
   ): Promise<HighlightBulkPayload> => {
     const rawSides = asHighlightBulkSides(body);
     if (session) {
@@ -5032,7 +5053,7 @@ export const startServer = async ({
   // `session` (when a PR's) names the revs it already knows; without one, the
   // repo resolves any rev.
   const outlineForIn =
-    (dir: string, session: Session | undefined): DefinitionLookupDeps["outlineFor"] =>
+    (dir: string, session: GitHubSession | undefined): DefinitionLookupDeps["outlineFor"] =>
     async (commit, path, priority = "background") => {
       const [outline] = await highlightSides.outline(
         dir,
@@ -5251,7 +5272,7 @@ export const startServer = async ({
   };
   const runRabbitHoleLookup = (
     dir: string,
-    session: Session | undefined,
+    session: GitHubSession | undefined,
     request: RabbitHoleRequest,
     scopeDiffFiles?: RabbitHoleDeps["scopeDiffFiles"],
   ): Promise<RabbitHolePayload> =>
@@ -5292,7 +5313,7 @@ export const startServer = async ({
       ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
     });
   const rabbitHoleRoute = async (
-    session: Session,
+    session: GitHubSession,
     url: URL,
     scopes: RequestScopes,
     signal?: AbortSignal,
@@ -5360,7 +5381,7 @@ export const startServer = async ({
    */
   const runDefinitionLookup = (
     dir: string,
-    session: Session | undefined,
+    session: GitHubSession | undefined,
     request: DefinitionRequest,
     scopeDiffFiles?: DefinitionLookupDeps["scopeDiffFiles"],
   ): Promise<DefinitionPayload> =>
@@ -5389,7 +5410,7 @@ export const startServer = async ({
       ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
     });
   const definitionRoute = async (
-    session: Session,
+    session: GitHubSession,
     url: URL,
     scopes: RequestScopes,
     signal?: AbortSignal,
@@ -5691,7 +5712,12 @@ export const startServer = async ({
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
   const owners = explicitOwners ?? createPrOwners({ host: () => account.host().host });
   let onBackgroundRebuild:
-    | ((ref: PrRef, session: Session, stillCurrent: () => boolean, refillChecks?: boolean) => void)
+    | ((
+        ref: PrRef,
+        session: GitHubSession,
+        stillCurrent: () => boolean,
+        refillChecks?: boolean,
+      ) => void)
     | undefined;
   const buildSession =
     explicitOpenFn ??
@@ -5767,39 +5793,55 @@ export const startServer = async ({
   );
 
   /**
-   * Which provider serves `ref`: the local change registered at its address, or GitHub (none).
-   * The one decision, made where a request names a PR (its path, a `?prs=` list, a `?pr=`) and
-   * before any identity is chosen, a lease taken or a session opened.
+   * The server's one provider decision (`createChangeDispatch`): every entry naming a change (a
+   * route's path, a batch key, `?pr=`, a presence key, the launch target, an open) resolves it
+   * here, before any identity is chosen, a lease taken or a session opened. GitHub's host is
+   * read only for what names GitHub.
    */
-  const localChangeOf = (ref: PrRef): LocalChange | undefined => localChangeAt(localChanges, ref);
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: each local change's one session build, by ref key
-  const localSessions = new Map<string, Promise<Session>>();
-  /** The local change's session, built once by its provider. */
-  const localSessionOf = (ref: PrRef, change: LocalChange): Promise<Session> => {
-    const key = refKey(ref);
-    let built = localSessions.get(key);
-    if (!built) {
-      // The PR is served from it once built, as an open attaches a GitHub session.
-      built = change.open().then((session) => {
-        session.ledger.attach(session);
-        return session;
-      });
-      built.catch(() => localSessions.delete(key));
-      localSessions.set(key, built);
-    }
-    return built;
-  };
+  const changeDispatch = createChangeDispatch({
+    providers,
+    host: () => account.host().host,
+    origin: () => account.host().web,
+  });
+  if (providers.size > 0 && localChangeDir === undefined) {
+    throw new Error("local providers need a directory for their changes (localChangeDir)");
+  }
+  /** Local changes' sessions, beside GitHub's session manager and never in it. */
+  const localSessions = createLocalSessions({
+    dispatch: changeDispatch,
+    changeDir: (...at) => {
+      if (localChangeDir === undefined) throw new Error("no local provider is registered");
+      return localChangeDir(...at);
+    },
+    scope: serverDisposerScope,
+    // A publication names its own change, so a tab of GitHub's PR with the same display never
+    // takes it for its own.
+    onPublish: (id, stamp) => eventBroker.publishReviewPublished(id, { stamp }),
+  });
+  /** The GitHub PR `ref` on the served host: for the entries that name GitHub (a triple). */
+  const githubId = (ref: PrRef): GitHubChangeId => changeDispatch.github(ref);
   /**
-   * Opens `ref`'s session ahead of any request for it, through its provider: a registered local
-   * change builds from its registration, choosing no identity and taking no lease; any other
-   * change runs `onGitHub`. Every pre-open (the launch PR, a deferred launch) comes through here.
+   * Opens `id`'s session ahead of any request for it, through its provider: a local change builds
+   * through its registration, choosing no identity and taking no lease; a GitHub PR runs
+   * `onGitHub`. Every pre-open (the launch PR, a deferred launch) comes through here.
    */
   const preOpen = (
-    ref: PrRef,
-    onGitHub: () => Promise<Session | null>,
-  ): Promise<Session | null> => {
-    const change = localChangeOf(ref);
-    return change ? localSessionOf(ref, change) : onGitHub();
+    id: ChangeId,
+    onGitHub: (ref: PrRef) => Promise<Session | null>,
+  ): Promise<Session | null> => (id.kind === "local" ? localSessions.open(id) : onGitHub(id.ref));
+  /** A local change's session payload: its provider's column, its ledger's stamp, its ref. */
+  const localSessionPayload = async (id: LocalChangeId): Promise<SessionPayload> => {
+    const mode = currentWhitespaceMode();
+    const session = await localSessions.open(id);
+    const { value, stamp } = await session.ledger.read((s) =>
+      sessionPayloadOf(s, (m) => review.commitViews(s, m), mode),
+    );
+    return {
+      ...value,
+      stamp,
+      capabilities: changeDispatch.registrationOf(id).capabilities,
+      ref: wireRef(id),
+    };
   };
   /**
    * Serves a request on a local change's path: only the routes its provider serves, from its
@@ -5807,32 +5849,62 @@ export const startServer = async ({
    */
   const serveLocalChange = async (
     res: ServerResponse,
-    ref: PrRef,
+    id: LocalChangeId,
     routeKey: string,
-    change: LocalChange,
   ): Promise<void> => {
     if (routeKey !== "GET session") {
       const refusal = new UnservedOperationError(routeKey);
       return sendJson(res, 404, { error: refusal.message, code: refusal.code });
     }
-    const mode = currentWhitespaceMode();
-    const session = await localSessionOf(ref, change);
-    const { value, stamp } = await session.ledger.read((s) =>
-      sessionPayloadOf(s, (m) => review.commitViews(s, m), mode),
-    );
-    const capabilities =
-      session.source.provider === "local"
-        ? session.source.operations.capabilities
-        : NO_CAPABILITIES;
-    const payload: SessionPayload = { ...value, ref: sessionRef(ref), stamp, capabilities };
-    return sendJson(res, 200, payload);
+    return sendJson(res, 200, await localSessionPayload(id));
   };
-  /** `?prs=` split by provider: the local changes' keys, and GitHub's. */
-  const prKeysByProvider = (raw: string | null) => {
-    const keys = parsePrLocators(raw, account.host().host);
+  /**
+   * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A
+   * locator that does not parse is a 400 (a client bug); one this server does not serve (another
+   * host, a change its provider does not find) is left out, as an inaccessible PR is.
+   */
+  const dispatchedPrKeys = async (raw: string | null): Promise<{ key: string; id: ChangeId }[]> => {
+    const dispatched: { key: string; id: ChangeId }[] = [];
+    for (const key of splitPrKeys(raw)) {
+      const resolution = await changeDispatch.resolveLocator(key);
+      if ("refused" in resolution) {
+        if (resolution.refused.status === 400) throw new BadRequest("invalid PR locator in prs");
+        continue;
+      }
+      dispatched.push({ key, id: resolution.id });
+    }
+    return dispatched;
+  };
+  /** GitHub's PRs among dispatched keys, as GitHub's registries key them. */
+  const githubKeysOf = (dispatched: readonly { key: string; id: ChangeId }[]): AskedPr[] =>
+    dispatched.flatMap(({ key, id }) => (id.kind === "github" ? [{ locator: key, ref: id.ref }] : []));
+  /** A local change's tab activity, from its session: no checks and no events of GitHub's. */
+  const localActivity = async (id: LocalChangeId): Promise<PrActivityPayload> => {
+    const { pr, head } = await localSessions.open(id);
     return {
-      github: keys.filter(({ ref }) => !localChangeOf(ref)),
-      local: keys.filter(({ ref }) => localChangeOf(ref)),
+      headOid: head,
+      updatedAt: pr.updatedAt,
+      title: pr.title,
+      prState: WIRE_STATES[pr.state],
+      checksOverall: "none",
+      events: [],
+      ref: wireRef(id),
+    };
+  };
+  /** A local change's tab identity, from its session. */
+  const localIdentity = async (id: LocalChangeId): Promise<PrIdentity> => {
+    const { pr, head } = await localSessions.open(id);
+    return {
+      title: pr.title,
+      state: WIRE_STATES[pr.state],
+      author: pr.author?.login ?? null,
+      isDraft: pr.draft ?? false,
+      headRefOid: head,
+      headRefName: pr.headBranch,
+      baseRefName: pr.baseBranch,
+      updatedAt: pr.updatedAt,
+      asOf: new Date(now()).toISOString(),
+      ref: wireRef(id),
     };
   };
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) => {
@@ -5870,12 +5942,7 @@ export const startServer = async ({
     const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
     const ref: PrRef = { owner, repo, number: ledger.number };
     ledger.onPublish((stamp) => {
-      eventBroker.publishReviewPublished({
-        owner,
-        repo,
-        number: ledger.number,
-        stamp,
-      });
+      eventBroker.publishReviewPublished(githubChangeRef(ref), { stamp });
       const current = sessions.peek(ref);
       if (current) startCarryOver(ref, current);
     });
@@ -5904,8 +5971,13 @@ export const startServer = async ({
   const completedHistories = new Set<string>();
   const historyComplete = async (dir: string): Promise<boolean> =>
     completedHistories.has(dir) && !(await git.depthLimited(dir));
-  const publishScopeChanged = (event: PurrEventPayloadMap["scope-baseline-changed"]): void =>
-    eventBroker.publishScopeBaselineChanged(event);
+  const publishScopeChanged = ({
+    owner,
+    repo,
+    number,
+    ...event
+  }: PurrEventPayloadMap["scope-baseline-changed"]): void =>
+    eventBroker.publishScopeBaselineChanged(githubChangeRef({ owner, repo, number }), event);
   /**
    * What every PR request needs from the since resolver before its handler
    * reads it from the cache: the session reconciled with its clone, every
@@ -5914,7 +5986,7 @@ export const startServer = async ({
    */
   const prepareScopes = async (
     ref: PrRef,
-    session: Session,
+    session: GitHubSession,
     url: URL,
     body: unknown,
     route: string,
@@ -5939,12 +6011,12 @@ export const startServer = async ({
   };
   const unsubscribeShallowRefresh = deepen?.onComplete((dir) => {
     completedHistories.add(dir);
-    const refOf = new Map<Session, PrRef>();
+    const refOf = new Map<GitHubSession, PrRef>();
     for (const ref of sessions.openRefs()) {
       const session = sessions.peek?.(ref);
       if (session) refOf.set(session, ref);
     }
-    const onMoved = (session: Session): void => {
+    const onMoved = (session: GitHubSession): void => {
       const ref = refOf.get(session);
       if (ref) sessions.invalidateViews(ref);
     };
@@ -5974,10 +6046,10 @@ export const startServer = async ({
   const reviewPublished = createReviewPublisher({
     served: (ref) => sessions.peek?.(ref),
     reread: review.rereadLastReview,
-    publish: (event) => eventBroker.publishLastReviewChanged(event),
+    publish: (event) => eventBroker.publishLastReviewChanged(githubChangeRef(event), event),
   });
 
-  const seedFingerprints = (ref: PrRef, session: Session): void => {
+  const seedFingerprints = (ref: PrRef, session: GitHubSession): void => {
     const headKey = fingerprintKey(ref, session.head);
     if (!lastCompletedFingerprints.has(headKey)) {
       lastCompletedFingerprints.set(
@@ -5999,7 +6071,7 @@ export const startServer = async ({
   };
 
   /** Sessions a carry-over was considered for: each session object is scanned once. */
-  let carryOverSeen = new WeakSet<Session>();
+  let carryOverSeen = new WeakSet<GitHubSession>();
   /** Per clone, the carry-over queued or running there: one at a time per clone. */
   const carryOverLanes = new Map<string, Promise<void>>();
   /** Per account, ref and head: the account generation a retryFetch was last started in. */
@@ -6009,7 +6081,7 @@ export const startServer = async ({
   const resetCarryOver = (ctx: IdentityContext): void => {
     if (ctx === identities.default) {
       const kept = openSessionsBesides(ctx).filter((session) => carryOverSeen.has(session));
-      carryOverSeen = new WeakSet<Session>(kept);
+      carryOverSeen = new WeakSet<GitHubSession>(kept);
       return;
     }
     for (const { entry } of openEntriesOf(ctx)) carryOverSeen.delete(entry.session);
@@ -6028,13 +6100,13 @@ export const startServer = async ({
   );
 
   /** Whether `session` is still the one `ref` serves: a rebuild replaces it. */
-  const isLiveSession = (ref: PrRef, session: Session): boolean =>
+  const isLiveSession = (ref: PrRef, session: GitHubSession): boolean =>
     sessions.peek ? sessions.peek(ref) === session : true;
 
   /** Plans and writes one carry-over, then tells the client (rebase carry-over spec §2). */
   const runCarryOver = async (
     ref: PrRef,
-    session: Session,
+    session: GitHubSession,
     env: CarryOverEnv,
     gen: number,
   ): Promise<void> => {
@@ -6057,7 +6129,7 @@ export const startServer = async ({
 
   const carryOverOn = async (
     ref: PrRef,
-    session: Session,
+    session: GitHubSession,
     env: CarryOverEnv,
     gen: number,
   ): Promise<void> => {
@@ -6070,11 +6142,7 @@ export const startServer = async ({
     });
     if (!result.changed) return;
     pushImplicitViewed(session, ref, result.headChanges);
-    eventBroker.publishReviewRecordsUpdated({
-      owner: ref.owner,
-      repo: ref.repo,
-      number: ref.number,
-    });
+    eventBroker.publishReviewRecordsUpdated(githubChangeRef(ref));
   };
 
   /**
@@ -6083,7 +6151,7 @@ export const startServer = async ({
    * answered, with the records as they are, and waits for any carry-over
    * already running in the same clone.
    */
-  const startCarryOver = (ref: PrRef, session: Session): void => {
+  const startCarryOver = (ref: PrRef, session: GitHubSession): void => {
     if (session.commitsPaging || carryOverSeen.has(session)) return;
     carryOverSeen.add(session);
     const dir = session.dir;
@@ -6133,17 +6201,14 @@ export const startServer = async ({
       return;
     }
     lastCompletedFingerprints.set(key, fingerprint);
-    eventBroker.publishCheckAnnotationsUpdated({
-      owner: ref.owner,
-      repo: ref.repo,
-      number: ref.number,
+    eventBroker.publishCheckAnnotationsUpdated(githubChangeRef(ref), {
       commit,
     });
   };
 
   const refillCommitChecks = async (
     ref: PrRef,
-    session: Session,
+    session: GitHubSession,
     stillCurrent: () => boolean,
     force = false,
   ): Promise<void> => {
@@ -6203,7 +6268,7 @@ export const startServer = async ({
 
   const checksForCommit = (
     ref: PrRef,
-    target: Session,
+    target: GitHubSession,
     commit: string,
     polledOverride?: Pick<PrChecksPayload, "checks" | "headOid">,
   ): CheckStatusPayload[] =>
@@ -6214,7 +6279,7 @@ export const startServer = async ({
       sessionHeadChecks: target.pr.checks.checks,
     });
 
-  const fetchCommitAnnotations = (session: Session, commit: string) =>
+  const fetchCommitAnnotations = (session: GitHubSession, commit: string) =>
     changeOperationsOf(session, ctxOf(session).github, hostCapabilities()).checkAnnotations(commit);
   onBackgroundRebuild = (ref, session, stillCurrent, refillChecks = true) => {
     if (refillChecks) void refillCommitChecks(ref, session, stillCurrent, true);
@@ -6234,8 +6299,7 @@ export const startServer = async ({
         stillCurrent,
       );
       if (installed && stillCurrent())
-        eventBroker.publishLastReviewChanged({
-          ...ref,
+        eventBroker.publishLastReviewChanged(githubChangeRef(ref), {
           anchor: session.lastReview?.anchor ?? null,
         });
     })().catch((error: unknown) => console.error("purr: refreshing last review failed", error));
@@ -6243,7 +6307,7 @@ export const startServer = async ({
 
   const prefetchHead = createHeadPrefetch({
     sessionFor: (ref) => sessions.peek(ref),
-    generation: (session) => ctxOf(session).account.generation(),
+    generation: (session) => ctxOf(review.asGitHubSession(session)).account.generation(),
     fetch: async (session, head, stillCurrent) => {
       await git.fetchPullRequest(
         {
@@ -6259,7 +6323,7 @@ export const startServer = async ({
         {
           dir: session.dir,
           managed: session.clone?.managed ?? false,
-          account: ctxOf(session).account,
+          account: ctxOf(review.asGitHubSession(session)).account,
           scope: serverDisposerScope,
           background: true,
           forceFetch: true,
@@ -6376,10 +6440,7 @@ export const startServer = async ({
           checksForCommit: (commit) => checksForCommit(ref, session, commit, polledOverride),
           fetcher: (commit) => fetchCommitAnnotations(session, commit),
           onSettled: (commit) =>
-            eventBroker.publishCheckAnnotationsUpdated({
-              owner: ref.owner,
-              repo: ref.repo,
-              number: ref.number,
+            eventBroker.publishCheckAnnotationsUpdated(githubChangeRef(ref), {
               commit,
             }),
         });
@@ -6445,16 +6506,12 @@ export const startServer = async ({
       // `GET status` compares `updatedAt` with the session's baseline, so this
       // is exactly when its answer changes: tell viewers now rather than at
       // their next status poll.
-      eventBroker.publishStatusChanged({ owner: ref.owner, repo: ref.repo, number: ref.number });
+      eventBroker.publishStatusChanged(githubChangeRef(ref));
       const entry = sessions.peekEntry(ref);
       if (entry) {
         entry.reviewPayloadStale = true;
         entry.reviewStaleGen = (entry.reviewStaleGen ?? 0) + 1;
-        eventBroker.publishReviewChanged({
-          owner: ref.owner,
-          repo: ref.repo,
-          number: ref.number,
-        });
+        eventBroker.publishReviewChanged(githubChangeRef(ref));
         const session = sessions.peek(ref);
         if (session) {
           if (!stillCurrent()) return;
@@ -6551,7 +6608,7 @@ export const startServer = async ({
 
   /** The PR description as GitHub last told us, kept on the session and its disk copy. */
   const adoptDescription = async (
-    session: Session,
+    session: GitHubSession,
     ref: PrRef,
     body: string,
     generation: number,
@@ -6564,7 +6621,7 @@ export const startServer = async ({
       const live = sessions.peekEntry(ref);
       if (!live || ctxOf(live.session).account !== ctxAccount) return false;
       const current = ledger.session;
-      if (ctxOf(current).account !== ctxAccount) return false;
+      if (ctxOf(review.asGitHubSession(current)).account !== ctxAccount) return false;
       if (live.session !== current) return false;
       return true;
     };
@@ -6596,7 +6653,7 @@ export const startServer = async ({
         if (!stillOwned() || !entry) throw new AccountChangedError("account changed");
         sessionCache.saveSession(
           ref,
-          current,
+          review.asGitHubSession(current),
           undefined,
           ctxAccount.host().host,
           { ...sessionCache.defaultSessionCacheDeps, account: ctxAccount },
@@ -6723,12 +6780,13 @@ export const startServer = async ({
    * Reads only the branch tip, `branchHead`, polling about once a second.
    */
   const waitForRefMove = async (
-    session: Session,
+    served: Session,
     layer: { number: number; changeId: string | null },
     branch: string,
     fromOid: string,
     deadline: number,
   ): Promise<string | null> => {
+    const session = review.asGitHubSession(served);
     // The identity the cascade was admitted as, even if the PR's binding has moved since.
     const ctx = ctxOf(session);
     const change = changeOperationsFor(
@@ -6783,7 +6841,7 @@ export const startServer = async ({
   };
 
   /** After a reviewer write: its lease is checked against the session it was admitted for. */
-  const checksWriteStamp = (ref: PrRef, session: Session, lease: Lease) => {
+  const checksWriteStamp = (ref: PrRef, session: GitHubSession, lease: Lease) => {
     requireCurrent({ session }, lease);
     const handle = poller.beginObservation(ref);
     return { epoch: handle.epoch, revision: handle.seq };
@@ -6822,13 +6880,13 @@ export const startServer = async ({
    * than left floating.
    */
   /** Where a session's Viewed flags are pushed: its pull request, under the host's column. */
-  const viewedTargetOf = (session: Session): ViewedTarget => ({
+  const viewedTargetOf = (session: GitHubSession): ViewedTarget => ({
     change: { repo: session.repo, number: session.pr.number, id: session.pr.id },
     capabilities: hostCapabilities(),
   });
 
   const pushImplicitViewed = (
-    session: Session,
+    session: GitHubSession,
     ref: PrRef,
     changes: ViewedChange[],
     skipIfAlreadyPushed?: boolean,
@@ -7003,7 +7061,7 @@ export const startServer = async ({
   // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
   // typed fragment, and gh's mentionableUsers round-trip is too slow to pay
   // per keystroke.
-  const mentionable = createMentionableProvider<Session>({
+  const mentionable = createMentionableProvider<GitHubSession>({
     key: (session) => legacyKeyAsGivenOfSlug(session.repo, session.pr.number),
     participants: (s) => mentionParticipants(s, getReviewPayload),
     remote: (session, query) =>
@@ -7102,7 +7160,7 @@ export const startServer = async ({
   // do not abort server startup on auth/not-found errors so launching a private
   // PR whose owning identity is pinned still opens the UI cleanly.
   const refused: { message?: string } = {};
-  const openInitialOnGitHub = async (ref: PrRef): Promise<Session | null> => {
+  const openInitialOnGitHub = async (ref: PrRef): Promise<GitHubSession | null> => {
     // The pre-open holds the PR's binding until its session is opening (S4-05).
     const releaseInitial = bindings.hold(ref);
     const initialEntry = await sessions
@@ -7136,30 +7194,38 @@ export const startServer = async ({
     }
     return initialEntry?.session ?? null;
   };
-  const initialSession = initial
-    ? await preOpen(initial, () => openInitialOnGitHub(initial))
-    : null;
-
-  let currentInitialPr: PrRef | null = initial ?? null;
+  let currentInitialPr: ChangeId | null = initial ? githubId(initial) : null;
   let pendingLaunchTarget: string | null = launchTarget ?? null;
   let launchError: { target: string; message: string } | null = null;
   let pendingResolution: { generation: number; promise: Promise<PrRef | null> } | null = null;
 
-  const startPendingResolution = (): Promise<PrRef | null> | null => {
-    // A launch naming a registered local change needs no account: it opens through its provider.
-    const named =
-      pendingLaunchTarget === null
-        ? null
-        : parsePrRef(pendingLaunchTarget.trim(), { origin: account.host().web });
-    if (named && localChangeOf(named)) {
-      currentInitialPr = named;
+  // A launch target naming a locator is the dispatcher's, with no account: a local change opens
+  // through its provider before listening, as a launch PR does; a GitHub locator is resolved as
+  // its `owner/repo#number`; a refused one is the boot's launch error.
+  const launchLocator =
+    pendingLaunchTarget !== null && locatorProvider(pendingLaunchTarget.trim()) !== null
+      ? await changeDispatch.resolveLocator(pendingLaunchTarget.trim())
+      : null;
+  if (launchLocator !== null && pendingLaunchTarget !== null) {
+    if ("refused" in launchLocator) {
+      launchError = { target: pendingLaunchTarget, message: launchLocator.refused.error };
       pendingLaunchTarget = null;
-      // `named` is a local change, so the GitHub arm never runs.
-      void preOpen(named, () => Promise.resolve(null)).catch(() => {
-        // best-effort pre-open: the tab's own session open reports a failure
-      });
-      return Promise.resolve(named);
+    } else if (launchLocator.id.kind === "github") {
+      pendingLaunchTarget = legacyKey(launchLocator.id.ref);
+    } else {
+      currentInitialPr = launchLocator.id;
+      pendingLaunchTarget = null;
     }
+  }
+  const initialSession = currentInitialPr
+    ? await preOpen(currentInitialPr, openInitialOnGitHub).catch((error: unknown) => {
+        // A local change's failed pre-open is the tab's to report, as a deferred launch's is.
+        if (currentInitialPr?.kind === "local") return null;
+        throw error;
+      })
+    : null;
+
+  const startPendingResolution = (): Promise<PrRef | null> | null => {
     const curGen = account.generation();
     if (pendingResolution !== null && pendingResolution.generation === curGen) {
       return pendingResolution.promise;
@@ -7179,9 +7245,9 @@ export const startServer = async ({
           return null;
         }
         if (resolved) {
-          currentInitialPr = resolved;
+          currentInitialPr = githubId(resolved);
           pendingLaunchTarget = null;
-          void preOpen(resolved, async () => {
+          void preOpen(currentInitialPr, async () => {
             // The pre-open holds the PR's binding until its session is opening (S4-05).
             const release = bindings.hold(resolved);
             try {
@@ -7380,7 +7446,7 @@ export const startServer = async ({
    * only (the shared `commentModes` rule).
    */
   const addReviewCommentAtCommit = async (
-    session: Session,
+    session: GitHubSession,
     commit: string,
     input: outbox.OutboxCommentInput & { subjectType: "LINE" },
     gh: GitHub,
@@ -7464,11 +7530,7 @@ export const startServer = async ({
         if (entry) {
           entry.reviewPayloadStale = true;
           entry.reviewStaleGen += 1;
-          eventBroker.publishReviewChanged({
-            owner: ref.owner,
-            repo: ref.repo,
-            number: ref.number,
-          });
+          eventBroker.publishReviewChanged(githubChangeRef(ref));
         }
       },
     };
@@ -7511,7 +7573,7 @@ export const startServer = async ({
    * from whatever depth the clone has right now, annotated, rather than made to
    * wait minutes for a download.
    */
-  const ensureHistoryOnDemand = (session: Session): void => {
+  const ensureHistoryOnDemand = (session: GitHubSession): void => {
     if (!deepen || !session.clone?.managed || session.clone.history !== "shallow") return;
     if (effectiveHistoryPolicy() !== "on-demand") return;
     // Fetched as the session's identity (spec §8.3).
@@ -7553,7 +7615,7 @@ export const startServer = async ({
     payload: ReviewPayload;
     outcome: "adopted" | "offline-fallback" | "superseded";
   }> => {
-    const readSeq = nextReviewRevision(ref);
+    const readSeq = nextReviewRevision(githubChangeRef(ref));
     const genAtStart = entry.reviewStaleGen;
     const { account: ctxAccount } = ctxOf(entry.session);
     const accountGenAtStart = ctxAccount.generation();
@@ -7663,11 +7725,7 @@ export const startServer = async ({
         }
         if (outcome === "adopted" || outcome === "superseded") {
           reviewRefreshFailing.delete(key);
-          eventBroker.publishReviewChanged({
-            owner: ref.owner,
-            repo: ref.repo,
-            number: ref.number,
-          });
+          eventBroker.publishReviewChanged(githubChangeRef(ref));
         } else {
           entry.reviewPayloadStale = true;
           if (!reviewRefreshFailing.has(key)) {
@@ -8044,18 +8102,7 @@ export const startServer = async ({
     }
   };
 
-  /**
-   * The PR a session answer is for, as the client keeps it: a tab a link opened by its locator
-   * alone takes its details from here. A PR route's ref was named by a locator on this host, so
-   * it always has one.
-   */
-  const sessionRef = (ref: PrRef): PrRefPayload => {
-    const wired = githubWireRef(account.host().host, ref);
-    if (wired === undefined) {
-      throw new Error("no locator names this PR on the served host");
-    }
-    return wired;
-  };
+
 
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": async (entry, ref): Promise<SessionPayload> => {
@@ -8080,7 +8127,7 @@ export const startServer = async ({
         ),
       );
       rememberSessionShapes(entry.session);
-      return { ...value, ref: sessionRef(ref), stamp, capabilities: hostCapabilities() };
+      return { ...value, ref: wireRef(githubId(ref)), stamp, capabilities: hostCapabilities() };
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
@@ -8148,7 +8195,7 @@ export const startServer = async ({
         whitespaceMode,
         // The service cannot infer this: it sees a directory, not a pull request. Without
         // it the published event carries number 0, which no client will ever match.
-        prRef: { owner: ref.owner, repo: ref.repo, number: ref.number },
+        prRef: githubChangeRef(ref),
         // The client's own spelling: it matches abbreviated since events by it.
         scopeParam: scopes.raw["query.commit"] ?? "head",
       });
@@ -8267,7 +8314,7 @@ export const startServer = async ({
             error instanceof ScopeNotResolvedError &&
             entry.session.ledger.session !== preparedSession
           ) {
-            preparedSession = entry.session.ledger.session;
+            preparedSession = review.asGitHubSession(entry.session.ledger.session);
             currentScopes = await prepareScopes(ref, preparedSession, url, body, "GET range");
             continue;
           }
@@ -8393,10 +8440,7 @@ export const startServer = async ({
         knownRevs: knownHighlightRevs(entry.session),
         onFormattingComplete: (formattingRuns) => {
           if (formattingRuns.length === 0) return;
-          publishFormattingUpdated({
-            owner: ref.owner,
-            repo: ref.repo,
-            number: ref.number,
+          publishFormattingUpdated(githubChangeRef(ref), {
             scope: scopeParam,
             path,
           });
@@ -9192,10 +9236,7 @@ export const startServer = async ({
       const mode = currentWhitespaceMode();
       if (!opts?.served) throw new AccountChangedError("account changed");
       const refreshed = opts.rebuilt ? entry : await rebuildForRefresh(ref, opts.served);
-      eventBroker.publishSnapshotChanged({
-        owner: ref.owner,
-        repo: ref.repo,
-        number: ref.number,
+      eventBroker.publishSnapshotChanged(githubChangeRef(ref), {
         snapshotId: refreshed.session.snapshotId,
       });
       seedFingerprints(ref, refreshed.session);
@@ -9257,7 +9298,7 @@ export const startServer = async ({
       const checks = poller.checks(ref);
       return {
         ...value,
-        ref: sessionRef(ref),
+        ref: wireRef(githubId(ref)),
         stamp,
         capabilities: hostCapabilities(),
         ...(checks.stamp ? { refreshedChecks: checks } : {}),
@@ -9315,10 +9356,7 @@ export const startServer = async ({
             );
           },
           onSettled: () =>
-            eventBroker.publishCheckAnnotationsUpdated({
-              owner: ref.owner,
-              repo: ref.repo,
-              number: ref.number,
+            eventBroker.publishCheckAnnotationsUpdated(githubChangeRef(ref), {
               commit,
             }),
           fetcher: () => {
@@ -9872,7 +9910,7 @@ export const startServer = async ({
             error instanceof ScopeNotResolvedError &&
             entry.session.ledger.session !== preparedSession
           ) {
-            preparedSession = entry.session.ledger.session;
+            preparedSession = review.asGitHubSession(entry.session.ledger.session);
             currentScopes = await prepareScopes(ref, preparedSession, url, body, "GET marks");
             continue;
           }
@@ -10056,9 +10094,7 @@ export const startServer = async ({
       const deliveredError = launchError;
       launchError = null;
       return {
-        initialPr: currentInitialPr
-          ? (githubWireRef(account.host().host, currentInitialPr) ?? null)
-          : null,
+        initialPr: currentInitialPr ? wireRefOrNull(currentInitialPr) : null,
         launchError: deliveredError,
         currentRepo,
         viewer,
@@ -10384,33 +10420,40 @@ export const startServer = async ({
     },
 
     /** The PRs a window shows a tab for: the PRs it leases (spec §2.5). */
-    "PUT /api/presence": (_url, body): { ok: true } => {
+    "PUT /api/presence": async (_url, body): Promise<{ ok: true }> => {
       const presence = asPresenceBody(body);
       const { window, seq } = presence;
-      // The wire names PRs by locator and identities by key; leases and hints keep the server's
-      // own PR keys and user ids. A PR on another host, or a key that names no identity here, is
-      // none of this purr's.
+      // The wire names changes by locator and identities by key; ownership leases a change under
+      // its `changeKey`, and hints keep GitHub's own PR keys and user ids. A locator this purr
+      // does not serve, or a key that names no identity here, is none of this purr's.
       const host = account.host().host;
-      const keyOf = new Map<string, string>();
-      for (const value of presence.prs) {
-        const ref = refOfLocator(host, value);
-        if (ref) keyOf.set(value, refKey(ref));
-      }
-      const prs = [...new Set(keyOf.values())];
+      const resolved = await Promise.all(
+        presence.prs.map(async (value) => {
+          const resolution = await changeDispatch.resolveLocator(value);
+          return { value, id: "id" in resolution ? resolution.id : null };
+        }),
+      );
+      const idOf = new Map<string, ChangeId>();
+      for (const { value, id } of resolved) if (id) idOf.set(value, id);
+      const prs = [...new Set([...idOf.values()].map(changeKey))];
+      // Only GitHub's PRs have identities: a local change's hint is dropped.
       const acting =
         presence.acting &&
         Object.fromEntries(
           Object.entries(presence.acting).flatMap(([value, key]) => {
-            const legacy = keyOf.get(value);
+            const id = idOf.get(value);
             const named = userIdOfKey(key, host);
-            return legacy !== undefined && "userId" in named ? [[legacy, named.userId]] : [];
+            return id?.kind === "github" && "userId" in named
+              ? [[changeKey(id), named.userId]]
+              : [];
           }),
         );
       const accepted = owners.lease(window, seq, prs);
       // Its tab identities replace the window's hints only with a lease accepted (an older
       // update changes nothing). With one stored identity they are ignored (spec §12) and the
       // window's hints are cleared, as when `acting` is absent (its gate closed). A hint counts
-      // only while the identity it names is live and can act; it never builds a context.
+      // only while the identity it names is live and can act; it never builds a context. Only
+      // GitHub's PRs have identities: a local change's hint is dropped.
       if (accepted) {
         bindings.noteRemembered(
           window,
@@ -10623,28 +10666,33 @@ export const startServer = async ({
      * real tab strip would ever hold — the cap keeps one request bounded, and
      * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
-    "GET /api/activity": (url): Record<string, PrActivityPayload> => {
-      // GitHub's poller watches only GitHub's PRs; a local change has no polled activity.
-      const prs = prKeysByProvider(url.searchParams.get("prs"));
-      poller.noteOpen(prs.github.map(({ ref }) => ref));
+    "GET /api/activity": async (url): Promise<Record<string, PrActivityPayload>> => {
+      // `prs` and `active` are dispatched apart: GitHub's poller watches only GitHub's PRs, and
+      // a local change answers from its own session.
+      const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
+      poller.noteOpen(githubKeysOf(prs).map(({ ref }) => ref));
       if (url.searchParams.has("active")) {
         const rawActive = url.searchParams.get("active")?.trim();
-        if (!rawActive) {
-          poller.noteActivity(null);
-        } else {
-          if (refFromLocator(rawActive) === null) throw new BadRequest("invalid active PR locator");
-          // A tab on another host is active: none of this purr's PRs is.
-          poller.noteActivity(refOfLocator(account.host().host, rawActive));
+        const active = rawActive ? await changeDispatch.resolveLocator(rawActive) : null;
+        if (rawActive && active !== null && "refused" in active && active.refused.status === 400) {
+          throw new BadRequest("invalid active PR locator");
         }
+        // A local change (or one not served here) is no GitHub PR the poller hurries.
+        poller.noteActivity(
+          active && "id" in active && active.id.kind === "github" ? active.id.ref : null,
+        );
       } else {
         poller.noteActivity(undefined);
       }
       const result: Record<string, PrActivityPayload> = {};
-      for (const { locator: key, ref } of prs.github) {
-        result[key] = wireActivity(account.host().host, ref, poller.activity(ref));
-      }
-      for (const { locator: key } of prs.local) {
-        result[key] = { headOid: "", updatedAt: "", checksOverall: "none", events: [] };
+      for (const { key, id } of prs) {
+        result[key] =
+          id.kind === "github"
+            ? {
+                ...wireActivity(account.host().host, id.ref, poller.activity(id.ref)),
+                ref: wireRef(id),
+              }
+            : await localActivity(id);
       }
       return result;
     },
@@ -10665,17 +10713,26 @@ export const startServer = async ({
      * `remote.status` that says why (`src/prIdentity.ts`).
      */
     "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
-      // GitHub answers GitHub's PRs; a local change's key is absent (the tab keeps its own).
-      const prs = [
-        ...prKeysByProvider(url.searchParams.get("prs")).github,
-        ...parseTextRefs(url.searchParams.get("refs")),
-      ];
-      poller.noteOpen(prs.map(({ ref }) => ref));
-      return wireIdentities(
+      // GitHub answers GitHub's PRs (and text references) in one batch; a local change answers
+      // from its provider.
+      const prs = await dispatchedPrKeys(url.searchParams.get("prs"));
+      const asked = [...githubKeysOf(prs), ...parseTextRefs(url.searchParams.get("refs"))];
+      poller.noteOpen(asked.map(({ ref }) => ref));
+      const answered = wireIdentities(
         account.host().host,
-        prs,
-        await prIdentities(prs.map(({ ref }) => ref)),
+        asked,
+        await prIdentities(asked.map(({ ref }) => ref)),
       );
+      const byKey: Record<string, PrIdentity> = { ...answered.identities };
+      for (const { key, id } of prs) {
+        if (id.kind === "local") {
+          byKey[key] = await localIdentity(id);
+          continue;
+        }
+        const identity = answered.identities[key];
+        if (identity) byKey[key] = { ...identity, ref: wireRef(id) };
+      }
+      return { ...answered, identities: byKey };
     },
 
     /**
@@ -10688,9 +10745,12 @@ export const startServer = async ({
      */
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
-      // A registered local change opens through its provider: no repository lookup for it.
-      const named = parsePrRef(text, { origin: account.host().web });
-      if (named && localChangeOf(named)) return { ref: sessionRef(named) };
+      // A locator is the dispatcher's: a local change needs no repository lookup or account.
+      if (locatorProvider(text.trim()) !== null) {
+        const resolution = await changeDispatch.resolveLocator(text.trim());
+        if ("refused" in resolution) throw new ChangeRefusedError(resolution.refused);
+        return { ref: wireRef(resolution.id) };
+      }
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
       // A URL opens only when it is on the configured host's web origin. An
       // `/issues/N` link opens as PR N: GitHub serves a PR at its issue URL too,
@@ -10734,6 +10794,7 @@ export const startServer = async ({
             origin: account.host().web,
             capabilities: hostCapabilities(),
           }),
+        resolveLocator: (locator) => changeDispatch.resolveLocator(locator),
       });
     },
 
@@ -10798,13 +10859,18 @@ export const startServer = async ({
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // A PR route answers as its bound identity (spec §8.3); everything else as the default.
     let stampAccount = account;
-    stampAccountRevision(res, () => stampAccount);
     let url: URL;
     try {
       url = new URL(req.url ?? "/", "http://localhost");
     } catch {
+      stampAccountRevision(res, () => stampAccount);
       return sendJson(res, 400, { error: "bad request url" });
     }
+    // The change a PR route names is decided first, by its provider's dispatch: a local change's
+    // answer reads no account at all, not even the revision every other answer is stamped with.
+    const prPath = await parsePrPath(url.pathname, changeDispatch);
+    const local = prPath && "id" in prPath && prPath.id.kind === "local" ? prPath.id : null;
+    if (local === null) stampAccountRevision(res, () => stampAccount);
     const secFetchSite =
       typeof req.headers["sec-fetch-site"] === "string" ? req.headers["sec-fetch-site"] : undefined;
     if (
@@ -10819,31 +10885,30 @@ export const startServer = async ({
     req.on("close", () => {
       if (!res.writableEnded) abandoned.abort();
     });
-    const prPath = parsePrPath(url.pathname, account.host().host);
     if (prPath && "refused" in prPath) {
       const { status, code, error } = prPath.refused;
       return sendJson(res, status, { error, code });
     }
-    const scoped = prPath;
-    if (isGatedWrite(req.method, url.pathname, scoped !== null) && !speaksCurrentProtocol(req)) {
+    if (isGatedWrite(req.method, url.pathname, prPath !== null) && !speaksCurrentProtocol(req)) {
       const { status, code, error } = clientOutdatedRefusal;
       return sendJson(res, status, { error, code });
     }
-    const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
-    // A route's own capability is refused from the host's column alone: before the PR's
-    // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
     // The PR's provider is decided first: a local change is served by its own provider, before
     // anything below chooses an identity, takes a lease or registers an operation.
-    const localChange = scoped ? localChangeOf(scoped.ref) : undefined;
-    if (scoped && localChange) {
+    if (prPath && local) {
       try {
-        return await serveLocalChange(res, scoped.ref, routeKey, localChange);
+        return await serveLocalChange(res, local, `${req.method} ${prPath.tail}`);
       } catch (error) {
         return sendJson(res, 500, {
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }
+    const scoped =
+      prPath && prPath.id.kind === "github" ? { ref: prPath.id.ref, tail: prPath.tail } : null;
+    const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
+    // A route's own capability is refused from the host's column alone: before the PR's
+    // identity is resolved (and so routed), a session is opened or GitHub is asked anything.
     const column = hostCapabilities();
     const routeCapability = scoped ? ROUTE_CAPABILITIES[routeKey] : undefined;
     let refusal: UnsupportedCapabilityError | null =
@@ -11086,14 +11151,18 @@ export const startServer = async ({
         // building new contexts or triggering credential reads.
         // `pr` is the PR's locator; one this purr does not serve names no binding here.
         const prParam = url.searchParams.get("pr");
-        const prLocated = prParam ? refFromLocator(prParam) : null;
-        const prRef =
-          prLocated && prLocated.host === normalizeHost(account.host().host) ? prLocated.ref : null;
+        const named = prParam ? await changeDispatch.resolveText(prParam) : null;
+        // A locator this server does not serve is refused: it never falls back to an account.
+        if (named && "refused" in named) {
+          const { status, code, error } = named.refused;
+          return sendJson(res, status, { error, code });
+        }
         // A local change's assets are its provider's: no GitHub account is picked or leased.
-        if (prRef && localChangeOf(prRef)) {
+        if (named?.id.kind === "local") {
           const unserved = new UnservedOperationError("asset-proxy");
           return sendJson(res, 404, { error: unserved.message, code: unserved.code });
         }
+        const prRef = named?.id.ref ?? null;
         const namedIdentity = namedIdentityOf(req, account.host().host);
         const proxyCtx =
           (prRef ? bindings.heldBy(prRef) : null) ??
@@ -11550,7 +11619,7 @@ export const startServer = async ({
             expectedBase: base,
             expectedHead: head,
             whitespaceMode,
-            prRef: { owner, repo, number: 0 },
+            prRef: githubChangeRef({ owner, repo, number: 0 }),
           });
           return sendJson(res, 200, payload);
         }
@@ -11587,7 +11656,7 @@ export const startServer = async ({
             baseRev,
             headRev: resolved,
             whitespaceMode,
-            prRef: { owner, repo, number: 0 },
+            prRef: githubChangeRef({ owner, repo, number: 0 }),
             scopeParam: `commit:${resolved}`,
           });
           return sendJson(res, 200, payload);
@@ -11619,10 +11688,7 @@ export const startServer = async ({
             path,
             whitespaceMode: ignoreWhitespace ? "hidden" : "shown",
             onFormattingComplete: () => {
-              publishFormattingUpdated({
-                owner,
-                repo,
-                number: 0,
+              publishFormattingUpdated(githubChangeRef({ owner, repo, number: 0 }), {
                 scope: `commit:${resolved}`,
                 path,
               });
@@ -12189,6 +12255,10 @@ export const startServer = async ({
       }
       if (error instanceof UnsupportedCapabilityError) {
         return sendJson(res, 404, { error: error.message, code: error.code });
+      }
+      if (error instanceof ChangeRefusedError) {
+        const { status, code, error: refusedWith } = error.refusal;
+        return sendJson(res, status, { error: refusedWith, code });
       }
       // The pull request at the address is not the change written on: a state conflict.
       if (error instanceof PendingReviewElsewhereError) {

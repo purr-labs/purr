@@ -78,6 +78,18 @@ export type WireRef = PrRefPayload & { needsAccount: boolean };
  * local change is always named by its own locator, never re-located as GitHub's.
  */
 export const wireRef = (id: ChangeId): WireRef => {
+  const wired = wireRefOrNull(id);
+  // A change dispatch decided came from a locator, and the served host names its own PRs.
+  if (wired === null) throw new Error("no locator names this PR on the served host");
+  return wired;
+};
+
+/**
+ * `id` as `wireRef` sends it, or null for a GitHub PR no locator names (a number past what a
+ * locator carries): for a ref the server read from text rather than from a locator, such as the
+ * launch target's.
+ */
+export const wireRefOrNull = (id: ChangeId): WireRef | null => {
   if (id.kind === "local") {
     const { owner, repo } = id.display;
     return {
@@ -90,9 +102,7 @@ export const wireRef = (id: ChangeId): WireRef => {
     };
   }
   const wired = githubWireRef(id.host, id.ref);
-  // The served host always names its own PRs.
-  if (wired === undefined) throw new Error("no locator names this PR on the served host");
-  return { ...wired, needsAccount: true };
+  return wired === undefined ? null : { ...wired, needsAccount: true };
 };
 
 /** The GitHub pull request `ref` on `host`: for entries that name GitHub explicitly (a triple). */

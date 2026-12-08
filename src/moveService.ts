@@ -17,7 +17,8 @@ import type {
 import type { MoveWorkerDetectRequest, MoveWorkerResponse } from "./moveWorker.ts";
 import { MoveCache } from "./moveCache.ts";
 import { OUTLINE_VERSION } from "./symbols/extract.ts";
-import { publishMoveIndexUpdated, type PurrEventPayloadMap } from "./events.ts";
+import { moveCacheKeyOf, publishMoveIndexUpdated, type ChangeEventBody } from "./events.ts";
+import type { ChangeRef } from "./providers/dispatch.ts";
 import { createCache, type Cache, type DisposerScope } from "./cache.ts";
 
 export { DETECTOR_VERSION };
@@ -88,8 +89,13 @@ export interface MoveDetectionProgress {
   pass: 1 | 2 | 3;
 }
 
+/**
+ * Publishes `event` about `change`: the change names whom it is about (`ChangeRef`), the event says
+ * only what changed, and the broker names the change.
+ */
 export type MoveEventPublisher = (
-  event: PurrEventPayloadMap["move-index-updated"],
+  event: ChangeEventBody<"move-index-updated">,
+  change: ChangeRef,
 ) => void | Promise<void>;
 
 export interface DetectMovesScopeOptions {
@@ -97,7 +103,7 @@ export interface DetectMovesScopeOptions {
   baseRev: string;
   headRev: string;
   whitespaceMode?: WhitespaceMode;
-  prRef?: { owner: string; repo: string; number: number };
+  prRef?: ChangeRef;
   repo?: string;
   options?: MoveDetectionOptions & {
     maxFiles?: number;
@@ -124,7 +130,7 @@ export interface CompareMoveOptions {
   expectedBase: string;
   expectedHead: string;
   whitespaceMode?: WhitespaceMode;
-  prRef?: { owner: string; repo: string; number: number };
+  prRef?: ChangeRef;
   notify?: boolean;
 }
 
@@ -249,7 +255,7 @@ export class MoveService {
     repoDir: string;
     baseRev: string;
     headRev: string;
-    prRef?: { owner: string; repo: string; number: number };
+    prRef?: ChangeRef;
     publish?: MoveEventPublisher;
     generation?: number;
   }> = [];
@@ -263,7 +269,8 @@ export class MoveService {
 
   private progressNotifyTimer?: NodeJS.Timeout;
   private pendingProgressEvent?: {
-    event: PurrEventPayloadMap["move-index-updated"];
+    event: ChangeEventBody<"move-index-updated">;
+    change: ChangeRef;
     publish?: MoveEventPublisher;
   };
 
@@ -352,10 +359,12 @@ export class MoveService {
   private async resolveRepoName(
     repoDir: string,
     explicitRepo?: string,
-    prRef?: { owner: string; repo: string; number: number },
+    prRef?: ChangeRef,
   ): Promise<string> {
     if (explicitRepo) return explicitRepo;
-    if (prRef && prRef.owner && prRef.repo) return `${prRef.owner}/${prRef.repo}`;
+    // A local change's moves are its own, under its provider's namespace in the cache.
+    if (prRef?.kind === "local") return moveCacheKeyOf(prRef);
+    if (prRef && prRef.ref.owner && prRef.ref.repo) return `${prRef.ref.owner}/${prRef.ref.repo}`;
     const remote = await git.remoteRepoOf(repoDir);
     if (remote) return remote;
     return basename(repoDir) || "repo";
@@ -999,10 +1008,7 @@ export class MoveService {
     const prRef = options.prRef;
     if (!prRef) return;
 
-    const event: PurrEventPayloadMap["move-index-updated"] = {
-      owner: prRef.owner,
-      repo: prRef.repo,
-      number: prRef.number,
+    const event: ChangeEventBody<"move-index-updated"> = {
       scope: options.scopeParam ?? "head",
       base: options.baseRev,
       head: options.headRev,
@@ -1011,13 +1017,14 @@ export class MoveService {
 
     this.pendingProgressEvent = {
       event,
+      change: prRef,
       publish: options.publish ?? this.publisher,
     };
 
     if (this.progressNotificationDelayMs === 0) {
-      const { event: ev, publish } = this.pendingProgressEvent;
+      const { event: ev, change, publish } = this.pendingProgressEvent;
       this.pendingProgressEvent = undefined;
-      this.emitEvent(ev, publish);
+      this.emitEvent(ev, change, publish);
       return;
     }
 
@@ -1025,9 +1032,9 @@ export class MoveService {
       this.progressNotifyTimer = setTimeout(() => {
         this.progressNotifyTimer = undefined;
         if (this.pendingProgressEvent && !this.isTerminated) {
-          const { event: ev, publish } = this.pendingProgressEvent;
+          const { event: ev, change, publish } = this.pendingProgressEvent;
           this.pendingProgressEvent = undefined;
-          this.emitEvent(ev, publish);
+          this.emitEvent(ev, change, publish);
         }
       }, this.progressNotificationDelayMs).unref();
     }
@@ -1042,19 +1049,20 @@ export class MoveService {
   }
 
   private emitEvent(
-    event: PurrEventPayloadMap["move-index-updated"],
+    event: ChangeEventBody<"move-index-updated">,
+    change: ChangeRef,
     customPublisher?: MoveEventPublisher,
   ): void {
     const publisher = customPublisher ?? this.publisher;
     if (publisher) {
       try {
-        void publisher(event);
+        void publisher(event, change);
       } catch {
         // Event emission is best-effort
       }
     } else {
       try {
-        publishMoveIndexUpdated(event);
+        publishMoveIndexUpdated(change, event);
       } catch {
         // Event emission is best-effort
       }
@@ -1236,17 +1244,14 @@ export class MoveService {
           );
           return;
         }
-        const event: PurrEventPayloadMap["move-index-updated"] = {
-          owner: prRef.owner,
-          repo: prRef.repo,
-          number: prRef.number,
+        const event: ChangeEventBody<"move-index-updated"> = {
           scope: options.scopeParam ?? "head",
           base: options.baseRev,
           head: options.headRev,
           ...(options.whitespaceMode === "hidden" ? { mode: "hidden" } : {}),
         };
 
-        this.emitEvent(event, options.publish);
+        this.emitEvent(event, prRef, options.publish);
       }
     } catch {
       // Phase B failures in background do not crash the session or reject Phase A
@@ -1543,7 +1548,7 @@ export class MoveService {
     repoDir: string;
     baseRev: string;
     headRev: string;
-    prRef?: { owner: string; repo: string; number: number };
+    prRef?: ChangeRef;
     publish?: MoveEventPublisher;
     generation?: number;
   }): Promise<void> {
@@ -1852,15 +1857,12 @@ export class MoveService {
           const publisher = job.publish ?? this.publisher;
           const prRef = job.prRef;
           if (prRef) {
-            const event: PurrEventPayloadMap["move-index-updated"] = {
-              owner: prRef.owner,
-              repo: prRef.repo,
-              number: prRef.number,
+            const event: ChangeEventBody<"move-index-updated"> = {
               scope: "head",
               base: job.baseRev,
               head: job.headRev,
             };
-            this.emitEvent(event, publisher);
+            this.emitEvent(event, prRef, publisher);
           }
         } catch (err) {
           // Outline acquisition inactivity timeouts are transient: leave the

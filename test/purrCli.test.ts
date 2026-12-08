@@ -281,6 +281,29 @@ void test("signed-out start with PR URL target -> after useGh, boot/initialPr yi
   );
 });
 
+void test("a launch target no locator names boots with no initial PR, as a link to it would", async (t) => {
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    // Past the largest number a locator names: the launch resolves it, but nothing routes it.
+    launchTarget: "octo/smoke#1234567890",
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+  });
+  t.after(() => void server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+
+  const res = await fetch(`http://127.0.0.1:${addr.port}/api/boot`);
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const boot = (await res.json()) as Record<string, unknown>;
+  assert.equal(boot.initialPr, null);
+});
+
 void test("purr list when unverified does NOT print the signed-out copy", (t) => {
   const root = tmpDir(t, "purr-cli-unverified-");
   const fakeBin = installTokenGh(root);
@@ -820,6 +843,7 @@ void test("an Enterprise PR URL on :8443 opens through the deferred launch, outs
     repoOwner: "o",
     number: 1,
     locator: "github:ghe.example:8443:o/r#1",
+    needsAccount: true,
   });
   assert.equal(boot.launchError ?? null, null);
 });
@@ -841,6 +865,7 @@ void test("POST /api/pr/open opens an Enterprise PR URL on :8443 and refuses ano
       repoOwner: "o",
       number: 1,
       locator: "github:ghe.example:8443:o/r#1",
+      needsAccount: true,
     },
   });
   for (const foreign of ["https://github.com/o/r/pull/1", "https://ghe.example/o/r/pull/1"]) {

@@ -53,14 +53,15 @@ import {
   LOCAL_TEST_COLUMN,
   localGit,
   localGitEnv,
+  testChangeId,
 } from "./helpers/localProvider.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import {
   attachCommitChecks,
   importViewedStates,
+  buildLocalSession,
   migrateLocalDrafts,
-  openSessionFor,
   prepareRemoteLastReview,
   syncViewed,
 } from "../src/review.ts";
@@ -1662,7 +1663,7 @@ const localSessionSource = async (fixture: Repo, column: ProviderCapabilities) =
 void test("a local change builds with its provider's fetch, and its session never uses a GitHub client or lease", async (t) => {
   const fixture = repo(t);
   // Every capability on, so what keeps GitHub out is the dispatch on the provider, not a column.
-  const { source, opened } = await localSessionSource(fixture, ALL_ON);
+  const { source } = await localSessionSource(fixture, ALL_ON);
   // The clone the provider fetches into: its own repository is the only origin.
   const clone = tmpDir(t, "purr-local-clone-");
   builderGit("init", "--bare", "-q", clone);
@@ -1677,20 +1678,10 @@ void test("a local change builds with its provider's fetch, and its session neve
     return lease(...args);
   };
 
-  const session = await openSessionFor({
-    repo: "local/sandbox",
-    number: 1,
-    dir: clone,
+  const session = await buildLocalSession(testChangeId(), source, {
     ledger: testLedger(emptyReviewState()),
-    deps: {
-      github: gh.github,
-      connectivity: gh.connectivity,
-      account: gh.account,
-      scope: gh.github.scope,
-      youLogins: () => undefined,
-    },
-    capabilities: source.operations.capabilities,
-    located: { repo: "local/sandbox", opened: { pr: opened, source } },
+    dir: clone,
+    scope: gh.github.scope,
   });
   // Every GitHub read and write a session makes after its build.
   await prepareRemoteLastReview(session);
@@ -1732,7 +1723,7 @@ void test("where a change opens outside purr is its provider's answer: GitHub's 
  * GitHub unreachable, and a clock the test moves.
  */
 const localSessionBesideGitHub = async (t: TestContext, fixture: Repo) => {
-  const { source, opened } = await localSessionSource(fixture, ALL_ON);
+  const { source } = await localSessionSource(fixture, ALL_ON);
   const clone = tmpDir(t, "purr-local-clone-");
   builderGit("init", "--bare", "-q", clone);
   const gh = fakeGitHub(t, { login: VIEWER });
@@ -1743,20 +1734,10 @@ const localSessionBesideGitHub = async (t: TestContext, fixture: Repo) => {
     counted.leases += 1;
     return lease(...args);
   };
-  const session = await openSessionFor({
-    repo: "local/sandbox",
-    number: 1,
-    dir: clone,
+  const session = await buildLocalSession(testChangeId(), source, {
     ledger: testLedger(emptyReviewState()),
-    deps: {
-      github: gh.github,
-      connectivity: gh.connectivity,
-      account: gh.account,
-      scope: gh.github.scope,
-      youLogins: () => undefined,
-    },
-    capabilities: source.operations.capabilities,
-    located: { repo: "local/sandbox", opened: { pr: opened, source } },
+    dir: clone,
+    scope: gh.github.scope,
   });
   const deps = {
     ...createScopeDeps({

@@ -12,6 +12,7 @@ import { resolvePrText, type PrResolveDeps } from "../src/prResolve.ts";
 import { prApiPath } from "@purr/api-types";
 
 import { parsePrPath, startServer } from "../src/server.ts";
+import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
 import { isRecord } from "../src/moveService.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -19,6 +20,13 @@ import { initRepo } from "./helpers/prServer.ts";
 
 const GHE = "ghe.example:8443";
 const ORIGIN = `https://${GHE}`;
+
+/** The server's dispatcher on the GHE host, with no local provider. */
+const dispatch = createChangeDispatch({
+  providers: new Map(),
+  host: () => GHE,
+  origin: () => ORIGIN,
+});
 
 /** Resolve with fakes: every current-repo read and argument lookup is recorded, in order. */
 const resolver = (currentRepo: string | null = "octo/smoke") => {
@@ -37,6 +45,7 @@ const resolver = (currentRepo: string | null = "octo/smoke") => {
         return Promise.resolve({ owner: "octo", repo: "smoke", number: 0 });
       return Promise.reject(new Error(`no pull requests found for branch "${text}"`));
     },
+    resolveLocator: (locator) => dispatch.resolveLocator(locator),
   };
   return { calls, resolve: (text: string) => resolvePrText(text, deps) };
 };
@@ -48,6 +57,7 @@ const located = (owner: string, repo: string, number: number) => ({
     repoName: repo,
     repoOwner: owner,
     number,
+    needsAccount: true,
   },
 });
 
@@ -142,11 +152,11 @@ void test("every locator resolve answers routes to the same PR", async () => {
     const answer = await resolve(text);
     if (answer.ref === null) continue;
     found += 1;
-    const routed = parsePrPath(`${prApiPath(answer.ref)}/session`, GHE);
+    const routed = await parsePrPath(`${prApiPath(answer.ref)}/session`, dispatch);
     const [owner, repo] = answer.ref.repoPath.split("/");
     assert.deepEqual(
       routed,
-      { ref: { owner, repo, number: answer.ref.number }, tail: "session" },
+      { id: githubChangeId(GHE, { owner, repo, number: answer.ref.number }), tail: "session" },
       text,
     );
   }

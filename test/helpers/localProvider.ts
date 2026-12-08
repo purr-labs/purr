@@ -14,6 +14,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { requireCapability } from "../../src/providers/capabilities.ts";
+import type { LocalChangeId, LocalProviderRegistration } from "../../src/providers/dispatch.ts";
 import { devNull } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
@@ -55,6 +56,22 @@ import { canMergeGate, checkCountsFor, mergeGateFor, offeredActions } from "../.
 import { mapCheckSuites } from "../../src/annotations.ts";
 
 const run = promisify(execFile);
+
+/** The name the double registers as: its locators are `testlocal:local:<name>#<number>`. */
+export const TEST_PROVIDER = "testlocal";
+
+/**
+ * Change `number` of `name` as the dispatcher resolves it from the double's registration, shown as
+ * `local/<name>`: for tests that build a local session without a server.
+ */
+export const testChangeId = (name = "sandbox", number = 1): LocalChangeId => ({
+  kind: "local",
+  provider: TEST_PROVIDER,
+  locator: `${TEST_PROVIDER}:local:${name}#${number}`,
+  name,
+  number,
+  display: { owner: "local", repo: name },
+});
 
 /**
  * The test local provider's default column: every capability named, all off. A test that
@@ -1055,3 +1072,35 @@ export const createLocalProvider = ({
 
   return { capabilities, change, source };
 };
+
+/**
+ * `provider` registered as the server takes it: change `seed.number` of each name in `changes`,
+ * shown as `display` (`local/<name>` when not given). `opened` is called each time the server
+ * opens one, `looked` each time it looks one up.
+ */
+export const localRegistration = (
+  provider: LocalProvider,
+  changes: Readonly<Record<string, readonly LocalChangeSeed[]>>,
+  hooks: {
+    display?: { owner: string; repo: string };
+    opened?: (name: string, number: number) => void;
+    looked?: () => void;
+  } = {},
+): LocalProviderRegistration => ({
+  needsAccount: false,
+  capabilities: provider.capabilities,
+  lookup: async (name, number) => {
+    hooks.looked?.();
+    const seed = Object.hasOwn(changes, name)
+      ? changes[name]?.find((each) => each.number === number)
+      : undefined;
+    if (!seed) return null;
+    return {
+      display: hooks.display ?? { owner: "local", repo: name },
+      open: async () => {
+        hooks.opened?.(name, number);
+        return provider.source(seed);
+      },
+    };
+  },
+});

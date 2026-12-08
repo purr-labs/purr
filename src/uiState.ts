@@ -36,6 +36,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { refFromLocator } from "./providers/github/prKeys.ts";
+import { localLocator, parseLocalLocator } from "./providers/localLocator.ts";
 import { stateDir } from "./state.ts";
 import {
   fsImportEvidence,
@@ -575,12 +576,15 @@ export const patchGlobal = (state: StoredUiState, patch: UiBucket): MergeResult 
 };
 
 /**
- * The per-PR bucket key for a locator: the locator itself when it is one
- * `refFromLocator` reads (so one PR has one bucket, whatever its spelling was),
- * else null.
+ * The per-change bucket key for a locator: the locator itself when it is one `refFromLocator`
+ * reads, or a local change's in its canonical spelling (so one change has one bucket), else
+ * null. Read by syntax alone: no provider, binding or session is consulted.
  */
-export const prBucketKey = (value: string): string | null =>
-  refFromLocator(value) === null ? null : value;
+export const prBucketKey = (value: string): string | null => {
+  if (refFromLocator(value) !== null) return value;
+  const local = parseLocalLocator(value);
+  return local !== null && localLocator(local) === value ? value : null;
+};
 
 /** Applies a validated patch to one PR's bucket, evicting stale PRs if needed. */
 export const patchPr = (state: StoredUiState, key: string, patch: UiBucket): MergeResult => {

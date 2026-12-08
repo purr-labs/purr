@@ -418,7 +418,7 @@ void test("scopeResolver: every entry is cleared and an old computation cannot p
   const { p2, session } = p2Session(t);
   assert.ok(session.ledger);
   // oxlint-disable-next-line no-unsafe-type-assertion
-  session.ledger.attach(session as unknown as import("../src/review.ts").Session);
+  session.ledger.attach(session as unknown as import("../src/review.ts").GitHubSession);
   const entered = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
   const scopeDisposer = createDisposerScope();
@@ -456,7 +456,7 @@ void test("scope: reset while scope publication is parked at ledger gate does no
   const { p2, session } = p2Session(t);
   assert.ok(session.ledger);
   // oxlint-disable-next-line no-unsafe-type-assertion
-  session.ledger.attach(session as unknown as import("../src/review.ts").Session);
+  session.ledger.attach(session as unknown as import("../src/review.ts").GitHubSession);
   const entered = Promise.withResolvers<void>();
   const releaseRead = Promise.withResolvers<void>();
   let starts = 0;
@@ -491,7 +491,7 @@ void test("scope: disposing resolver owner abandons its entries", async (t) => {
   const { p2, session } = p2Session(t);
   assert.ok(session.ledger);
   // oxlint-disable-next-line no-unsafe-type-assertion
-  session.ledger.attach(session as unknown as import("../src/review.ts").Session);
+  session.ledger.attach(session as unknown as import("../src/review.ts").GitHubSession);
   const { createScopeDeps } = await import("../src/scopeResolver.ts");
   const scope = createDisposerScope();
   const account = fakeAccount();
@@ -508,7 +508,7 @@ void test("scope: a fetched since R still publishes after an account switch at t
   const { session } = p2Session(t);
   assert.ok(session.ledger);
   // oxlint-disable-next-line no-unsafe-type-assertion
-  session.ledger.attach(session as unknown as import("../src/review.ts").Session);
+  session.ledger.attach(session as unknown as import("../src/review.ts").GitHubSession);
   const { createScopeDeps, recoverReviewed } = await import("../src/scopeResolver.ts");
   const scope = createDisposerScope();
   t.after(() => scope.dispose());
@@ -552,7 +552,7 @@ void test("scope: resolved entries survive an account switch and stay readable",
   const { p2, session } = p2Session(t);
   assert.ok(session.ledger);
   // oxlint-disable-next-line no-unsafe-type-assertion
-  session.ledger.attach(session as unknown as import("../src/review.ts").Session);
+  session.ledger.attach(session as unknown as import("../src/review.ts").GitHubSession);
   const { createScopeDeps } = await import("../src/scopeResolver.ts");
   const account = fakeAccount();
   await account.ready;
@@ -573,7 +573,7 @@ void test("scope: a resolution in flight across an account switch still lands", 
   const { p2, session } = p2Session(t);
   assert.ok(session.ledger);
   // oxlint-disable-next-line no-unsafe-type-assertion
-  session.ledger.attach(session as unknown as import("../src/review.ts").Session);
+  session.ledger.attach(session as unknown as import("../src/review.ts").GitHubSession);
   const { createScopeDeps } = await import("../src/scopeResolver.ts");
   const account = fakeAccount();
   await account.ready;

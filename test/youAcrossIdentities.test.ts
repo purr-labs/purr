@@ -20,7 +20,7 @@ import { fileIdentityReach, IDENTITY_REACH_FILE } from "../src/reach.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { adoptLastReview, attachLastReview, rereadLastReview } from "../src/review.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import { reconcileScopes } from "../src/server.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -135,7 +135,7 @@ const openPr2AsHubot = async (
   return session;
 };
 
-const servedPr2 = (s: Started): Session => {
+const servedPr2 = (s: Started): GitHubSession => {
   const session = s.sessions.peek(ref2);
   assert.ok(session, "PR 2 is served");
   return session;
@@ -315,7 +315,7 @@ void test("by survives a same-principal rebuild (lookup false), a failed lookup,
     commitTree(root, { "a.ts": "1\n2\n3\n" }, "c2"),
   ];
   const gh = fakeGitHub(t);
-  const withDeps = (session: Session): Session => {
+  const withDeps = (session: GitHubSession): GitHubSession => {
     session.account = gh.account;
     session.owner = { scope: gh.scope, account: gh.account };
     session.deps = {

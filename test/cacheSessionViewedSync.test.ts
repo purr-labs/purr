@@ -9,7 +9,7 @@ import type { LastReviewPayload, ReviewPayload } from "@purr/api-types";
 import { AccountChangedError, type Account } from "../src/account/account.ts";
 import { createCache, createDisposerScope, type CacheAccount } from "../src/cache.ts";
 import type { PullRequest } from "../src/github.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
@@ -117,8 +117,8 @@ const makeFakeSession = (
   repo: string,
   number: number,
   dir: string,
-  extra: Partial<Session> & { account: Account; owner: Session["owner"] },
-): Session => {
+  extra: Partial<GitHubSession> & { account: Account; owner: GitHubSession["owner"] },
+): GitHubSession => {
   const pr: PullRequest = {
     id: "PR_kwDOtest",
     number,

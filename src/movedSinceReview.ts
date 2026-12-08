@@ -235,11 +235,7 @@ export const movedSinceReview = async (
     return hit.payload;
   }
 
-  const [owner, repoName] = session.repo.split("/");
-  const prRef =
-    owner && repoName && typeof session.pr?.number === "number"
-      ? { owner, repo: repoName, number: session.pr.number }
-      : undefined;
+  const prRef = review.eventChangeOf(session);
 
   let pending = false;
   const witnesses: MovedSinceReview[] = [];

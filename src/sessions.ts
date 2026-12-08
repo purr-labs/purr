@@ -16,6 +16,7 @@ import { isAbsolute, join, relative } from "node:path";
 import { currentProcessReview, processEpoch, refKey } from "./processStamps.ts";
 export { refKey } from "./processStamps.ts";
 import { publishCheckAnnotationsUpdated } from "./events.ts";
+import { githubChangeRef } from "./providers/dispatch.ts";
 
 import * as git from "./git.ts";
 import type { GitHub } from "./github.ts";
@@ -32,7 +33,7 @@ import {
   type PartitionedCache,
 } from "./cache.ts";
 import * as review from "./review.ts";
-import type { Session } from "./review.ts";
+import type { GitHubSession } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import { publishOn, type Ledger } from "./ledger.ts";
@@ -409,7 +410,7 @@ export type ViewerRefreshOutcome = "published" | "stale" | "failed";
 
 /** One open PR: the session plus its memoized (git-spawn-heavy) commit views. */
 export interface SessionEntry {
-  session: Session;
+  session: GitHubSession;
   commitViews: (mode: WhitespaceMode) => Promise<CommitView[]>;
   reviewPayload?: ReviewPayload;
   reviewPayloadStale?: boolean;
@@ -467,7 +468,7 @@ export interface SessionManager {
   /** Real filesystem directories of all currently open sessions. */
   openDirs?: () => string[];
   /** Peek the currently open session for `ref`, if already loaded. */
-  peek: (ref: PrRef) => Session | undefined;
+  peek: (ref: PrRef) => GitHubSession | undefined;
   /** Peek the currently open session entry for `ref`, if already loaded. */
   peekEntry: (ref: PrRef) => SessionEntry | undefined;
   /** Mark that the local copy of this PR is gone */
@@ -600,11 +601,11 @@ export const createOpenFn =
   async (
     ref: PrRef,
     ledger: Ledger,
-    previous?: Session,
+    previous?: GitHubSession,
     options?: RebuildOptions,
     /** The identity the caller resolved for `ref`: overrides the fixed deps above. */
     bound?: BoundDeps,
-  ): Promise<Session> => {
+  ): Promise<GitHubSession> => {
     const github = bound?.github ?? explicitGithub;
     const viewedSync = bound?.viewedSync ?? explicitViewedSync;
     const baseChangeDeps = bound?.baseChangeDeps ?? explicitBaseChangeDeps;
@@ -829,13 +830,13 @@ interface OpenRecord {
 }
 
 export type CommitViewsCache = PartitionedCache<
-  Session,
+  GitHubSession,
   string,
   { views: CommitView[]; complete: boolean }
 >;
 
 const build = (
-  session: Session,
+  session: GitHubSession,
   commitViewsCache: CommitViewsCache,
   reviewPayload?: ReviewPayload,
   reviewPayloadStale?: boolean,
@@ -879,12 +880,12 @@ export interface SessionCacheOps {
     ledger: Ledger,
     account?: Account,
   ) => SessionLoadResult | Promise<SessionLoadResult>;
-  save?: (ref: PrRef, session: Session, context: SessionWriteContext) => unknown;
+  save?: (ref: PrRef, session: GitHubSession, context: SessionWriteContext) => unknown;
   delete?: (ref: PrRef) => void | Promise<void>;
 }
 
 /** A session must serve its ledger's state: anything else was loaded before the lock. */
-const owned = (session: Session, ledger: Ledger): Session => {
+const owned = (session: GitHubSession, ledger: Ledger): GitHubSession => {
   if (session.ledger !== ledger || session.state !== ledger.state) {
     throw new Error(`a session for ${ledger.key} was built on another ledger`);
   }
@@ -916,7 +917,7 @@ export interface SessionManagerOptions {
    * builds: the server drops what that account kept for the PR (its viewer slice and the
    * PR's per-PR controllers), as an explicit rebind does.
    */
-  onSuperseded?: (ref: PrRef, session: Session) => void;
+  onSuperseded?: (ref: PrRef, session: GitHubSession) => void;
 }
 
 export const createSessionManager = (
@@ -929,10 +930,10 @@ export const createSessionManager = (
   openFn: (
     ref: PrRef,
     ledger: Ledger,
-    previous?: Session,
+    previous?: GitHubSession,
     options?: RebuildOptions,
     bound?: BoundDeps,
-  ) => Session | Promise<Session>,
+  ) => GitHubSession | Promise<GitHubSession>,
   cache?: SessionCacheOps,
   /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
   owners: PrOwners = createPrOwners(),
@@ -940,7 +941,7 @@ export const createSessionManager = (
   reviewDeps?: review.ReviewDeps | ((ref: PrRef) => review.ReviewDeps),
   onBackgroundRebuild?: (
     ref: PrRef,
-    session: Session,
+    session: GitHubSession,
     stillCurrent: () => boolean,
     refillChecks?: boolean,
   ) => void,
@@ -985,7 +986,7 @@ export const createSessionManager = (
   };
   // One commit-views cache per owner scope; fixed deps have one, checked here.
   const commitViewsFor = createWeakOwnerMemo((scope: DisposerScope): CommitViewsCache =>
-    createPartitionedCache<Session, string, { views: CommitView[]; complete: boolean }>(
+    createPartitionedCache<GitHubSession, string, { views: CommitView[]; complete: boolean }>(
       {
         name: "session-commit-views",
         invalidation: {
@@ -1029,16 +1030,17 @@ export const createSessionManager = (
         if (updated) {
           managed.resetViews();
         }
-        publishCheckAnnotationsUpdated({
-          owner: ref.owner,
-          repo: ref.repo,
-          number: ref.number,
+        publishCheckAnnotationsUpdated(githubChangeRef(ref), {
           commit: session.head,
         });
       },
     });
   };
-  const runCommitsDrain = async (ref: PrRef, key: string, session: Session): Promise<void> => {
+  const runCommitsDrain = async (
+    ref: PrRef,
+    key: string,
+    session: GitHubSession,
+  ): Promise<void> => {
     if (session.commitsPaging !== "loading" || !session.pr.commitsCursor) return;
     const stillCurrent = (): boolean =>
       entries.get(key)?.managed?.entry.session === session &&
@@ -1093,7 +1095,7 @@ export const createSessionManager = (
   const buildEntry = (
     ref: PrRef,
     deps: review.ReviewDeps | undefined,
-    session: Session,
+    session: GitHubSession,
     reviewPayload?: ReviewPayload,
     reviewPayloadStale?: boolean,
     viewerStale?: boolean,
@@ -1280,7 +1282,7 @@ export const createSessionManager = (
       initialAccountState?.kind === "signed-in" ? initialAccountState.principal : null;
 
     /** The session serving now, when it is this build's account's: another's is never carried over. */
-    const servingOfThisAccount = (): Session | undefined => {
+    const servingOfThisAccount = (): GitHubSession | undefined => {
       const record = entries.get(key);
       return record?.bound?.account === bound?.account ? record?.managed?.entry.session : undefined;
     };

@@ -337,8 +337,8 @@ void test("offline answers 'offline' with the saved titles of every previously-o
   assert.equal(saved?.title, "Add widgets to the settings modal");
   assert.deepEqual(
     Object.keys(saved ?? {}).toSorted(),
-    ["asOf", "title"],
-    "a saved state file knows the title and NOTHING else — no invented author/state",
+    ["asOf", "ref", "title"],
+    "a saved state file knows the title (and the ref it answers for) and NOTHING else — no invented author/state",
   );
   assert.ok(!Number.isNaN(Date.parse(saved?.asOf ?? "")), "asOf is the state file's own mtime");
   assert.equal(

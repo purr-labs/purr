@@ -19,6 +19,7 @@ import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../s
 import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
 import { cacheDir, type PrRef } from "../src/sessions.ts";
 import { resolveLaunchTarget } from "../src/launchTarget.ts";
+import { locatorProvider } from "../src/providers/localLocator.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
@@ -329,7 +330,11 @@ const main = async () => {
         let initial: PrRef | null = null;
         let launchTarget: string | null = null;
         const acctState = context.account.state();
-        if (acctState.kind === "signed-in") {
+        if (target !== undefined && locatorProvider(target.trim()) !== null) {
+          // A locator is the server's dispatcher's to resolve, with no account: a local change
+          // opens through its provider, never through a GitHub lookup here.
+          launchTarget = target;
+        } else if (acctState.kind === "signed-in") {
           // Signed in at startup: resolve immediately via resolveLaunchTarget.
           // If target was passed and resolution fails, it throws, aborting startup with non-zero exit!
           initial = await resolveLaunchTarget(context.github, target, {

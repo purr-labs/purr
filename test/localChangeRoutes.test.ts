@@ -1,34 +1,54 @@
-// A change a local provider serves, registered with the server: every request naming it (its
-// path, a `?prs=` list, a `?pr=`, a presence body, an open) and every pre-open of it (the launch
-// PR, a deferred launch) is decided for its provider first, cold or warm, so none reaches
-// GitHub, chooses an identity or leases an account.
+// A change a local provider serves, registered with the server under its provider's name: every
+// request naming it by locator (its path, a `?prs=` list, an `active`, a `?pr=`, a presence body,
+// an open, a resolve) and every pre-open of it (a launch target) is decided by the dispatcher
+// first, cold or warm, signed in or out, so none reaches GitHub, leases an account or reads one.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { prApiPath, UNSUPPORTED_CODE } from "@purr/api-types";
+import { UNSUPPORTED_CODE } from "@purr/api-types";
 import type { Server } from "node:http";
+import type { Account } from "../src/account/account.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { launchWeb } from "../src/launch.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { PROVIDER_COLUMNS, UnservedOperationError } from "../src/providers/capabilities.ts";
-import type { LocalChanges } from "../src/providers/localChanges.ts";
+import {
+  createChangeDispatch,
+  type LocalChangeId,
+  type LocalProviders,
+} from "../src/providers/dispatch.ts";
+import { createLocalSessions, type LocalChangeDir } from "../src/providers/localSessions.ts";
 import { startServer, type StartServerOptions } from "../src/server.ts";
-import { openSession, openSessionFor, syncCommand } from "../src/review.ts";
+import { openSession, syncCommand } from "../src/review.ts";
+import { reviewKey } from "../src/reviewWrites.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { withEnv } from "./helpers/env.ts";
-import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
-import { createLocalProvider } from "./helpers/localProvider.ts";
+import {
+  createLocalProvider,
+  LOCAL_TEST_COLUMN,
+  localRegistration,
+  TEST_PROVIDER,
+  type LocalChangeSeed,
+} from "./helpers/localProvider.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const VIEWER = "octocat";
-const KEY = "local/sandbox#1";
-/** The change's locator: at this point a registered local change is named as a GitHub PR is. */
-const LOCATOR = "github:github.com:local/sandbox#1";
+/** Who acts in the local provider: no GitHub login, and never reported as one. */
+const LOCAL_VIEWER = "sandbox-reviewer";
+const LOCATOR = "testlocal:local:sandbox#1";
 const ENCODED = encodeURIComponent(LOCATOR);
-const PATH = prApiPath({ locator: LOCATOR });
+const PATH = `/api/pr/${ENCODED}`;
+/** The local change's ref, as every answer naming it must carry it. */
+const LOCAL_REF = {
+  owner: "local",
+  repo: "sandbox",
+  number: 1,
+  locator: LOCATOR,
+  needsAccount: false,
+};
 
 /** A repository with `main` and a `feature` branch one commit ahead. */
 const sandbox = (t: TestContext): { dir: string; head: string } => {
@@ -43,30 +63,84 @@ const sandbox = (t: TestContext): { dir: string; head: string } => {
   return { dir, head: builderGit("-C", dir, "rev-parse", "HEAD") };
 };
 
-const post = { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
+const SEED: LocalChangeSeed = {
+  number: 1,
+  title: "Change a",
+  body: "One commit.",
+  author: "hubot",
+  baseBranch: "main",
+  headBranch: "feature",
+};
 
-/** Every request form that names the local change, and the answer each must get. */
-const REQUESTS: { path: string; init?: RequestInit; status: number; unsupported?: true }[] = [
+const post = { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** What a change's entry in a batch answer carries. */
+interface Entry {
+  title?: string;
+  state?: string;
+  ref?: unknown;
+}
+/** The server's own JSON answer, read field by field. */
+interface Json {
+  code?: string;
+  ref?: unknown;
+  initialPr?: unknown;
+  head?: string;
+  commits?: { oid: string }[];
+  capabilities?: unknown;
+  identities?: Record<string, Entry>;
+}
+/** A JSON answer: its own fields, or a batch's entries by key. */
+type Answer = Json & Record<string, Entry>;
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
+const parsed = (text: string): Answer => JSON.parse(text) as Answer;
+
+/** Every request form that names the local change, the answer each must get, and its check. */
+const REQUESTS: {
+  path: string;
+  init?: RequestInit;
+  status: number;
+  unsupported?: true;
+  check?: (body: Answer) => void;
+}[] = [
   { path: `${PATH}/review`, status: 404, unsupported: true },
   { path: `${PATH}/review/ops/op-1`, status: 404, unsupported: true },
   { path: `${PATH}/sync-status`, status: 404, unsupported: true },
   { path: `${PATH}/annotations?scope=head`, status: 404, unsupported: true },
   { path: `${PATH}/merge`, status: 404, unsupported: true },
-  {
-    path: `${PATH}/merge/rebase-stack`,
-    init: post,
-    status: 404,
-    unsupported: true,
-  },
+  { path: `${PATH}/merge/rebase-stack`, init: post, status: 404, unsupported: true },
   { path: `${PATH}/review/viewed`, init: post, status: 404, unsupported: true },
   // A tab naming another identity: no identity is resolved for a local change at all.
   {
     path: `${PATH}/session`,
     init: { headers: { "X-Purr-Identity": "U_somebody_else" } },
     status: 200,
+    check: (body) => assert.deepEqual(body.ref, LOCAL_REF),
   },
-  { path: `/api/activity?prs=${ENCODED}&active=${ENCODED}`, status: 200 },
-  { path: `/api/prs/identity?prs=${ENCODED}`, status: 200 },
+  {
+    path: `/api/activity?prs=${ENCODED}&active=${ENCODED}`,
+    status: 200,
+    check: (body) => {
+      assert.deepEqual(Object.keys(body), [LOCATOR]);
+      assert.equal(body[LOCATOR]?.title, "Change a");
+      assert.deepEqual(body[LOCATOR]?.ref, LOCAL_REF);
+    },
+  },
+  {
+    path: `/api/prs/identity?prs=${ENCODED}`,
+    status: 200,
+    check: (body) => {
+      assert.deepEqual(Object.keys(body.identities ?? {}), [LOCATOR]);
+      assert.equal(body.identities?.[LOCATOR]?.title, "Change a");
+      assert.equal(body.identities?.[LOCATOR]?.state, "OPEN");
+      assert.deepEqual(body.identities?.[LOCATOR]?.ref, LOCAL_REF);
+    },
+  },
   {
     path: `/api/asset-proxy?url=${encodeURIComponent("https://github.com/user-attachments/assets/a")}&pr=${ENCODED}`,
     status: 404,
@@ -74,62 +148,46 @@ const REQUESTS: { path: string; init?: RequestInit; status: number; unsupported?
   },
   {
     path: "/api/presence",
-    init: {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        window: "w1",
-        seq: 1,
-        prs: [LOCATOR],
-        acting: { [LOCATOR]: "github:github.com:U_octocat" },
-      }),
-    },
+    init: json("PUT", { window: "w1", seq: 1, prs: [LOCATOR], acting: { [LOCATOR]: "U_octocat" } }),
+    status: 200,
+  },
+  {
+    path: `${PATH}/ui-state`,
+    init: json("PUT", { lastSeen: 1_700_000_000_000 }),
     status: 200,
   },
 ];
 
-/** The server's own JSON answer: an error's code, an identity batch, an opened or launch ref. */
-const parsed = (
-  text: string,
-): { code?: string; identities?: object; ref?: unknown; initialPr?: unknown } =>
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
-  JSON.parse(text) as { code?: string; identities?: object; ref?: unknown; initialPr?: unknown };
-
-interface World {
-  base: string;
+interface Registered {
+  gh: ReturnType<typeof fakeGitHub>;
+  /** The account the server is given: it records every member read once armed (`mark`). */
+  account: Account;
+  providers: LocalProviders;
+  localChangeDir: LocalChangeDir;
   head: string;
-  /** The local provider's own capability column. */
   capabilities: unknown;
-  /** How many times the registration built the change's session. */
+  /** How many times the registration opened a change's source. */
   builds: () => number;
-  /** Asserts nothing after `mark()` reached GitHub or took a lease. */
-  assertUntouched: () => Promise<void>;
   /** Starts the count again (after what the server does for its own account at startup). */
   mark: () => Promise<void>;
+  /** Asserts nothing after `mark()` reached GitHub or took a lease, nor (unless told) read the account. */
+  assertUntouched: (options?: { accountReads?: true }) => Promise<void>;
 }
 
-/** `local/sandbox#1` registered with a local provider, and a fake GitHub counting its use. */
-const registered = async (t: TestContext, signedOut = false) => {
+/** `testlocal:local:sandbox#1` registered with a local provider, and a fake GitHub counting use. */
+const registered = async (t: TestContext, signedOut = false): Promise<Registered> => {
   withEnv(t, {
     PURR_STATE_DIR: tmpDir(t, "purr-local-state-"),
     PURR_CACHE_DIR: tmpDir(t, "purr-local-cache-"),
     PURR_GC: "0",
   });
   const { dir, head } = sandbox(t);
-  const source = createLocalProvider({
+  const provider = createLocalProvider({
     repo: dir,
-    viewer: VIEWER,
+    viewer: LOCAL_VIEWER,
     now: () => "2026-12-01T00:00:00Z",
-  }).source({
-    number: 1,
-    title: "Change a",
-    body: "One commit.",
-    author: "hubot",
-    baseBranch: "main",
-    headBranch: "feature",
   });
-  const clone = tmpDir(t, "purr-local-clone-");
-  execFileSync("git", ["init", "--bare", "-q", clone]);
+  const namespace = tmpDir(t, "purr-local-namespace-");
 
   const gh = fakeGitHub(t, { login: VIEWER });
   await gh.account.ready;
@@ -141,43 +199,39 @@ const registered = async (t: TestContext, signedOut = false) => {
     leases += 1;
     return lease(...args);
   };
+  // The account the server reads: a sentinel that records every member read once armed.
+  let armed = false;
+  const reads: string[] = [];
+  const account = new Proxy(gh.account, {
+    get: (target, property) => {
+      if (armed) reads.push(String(property));
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
   let builds = 0;
-  const localChanges: LocalChanges = new Map([
-    [
-      KEY,
-      {
-        open: async () => {
-          builds += 1;
-          return openSessionFor({
-            repo: "local/sandbox",
-            number: 1,
-            dir: clone,
-            ledger: testLedger(emptyReviewState(), { repo: "local/sandbox", number: 1 }),
-            deps: { account: gh.account, scope: gh.github.scope, youLogins: () => undefined },
-            capabilities: source.operations.capabilities,
-            located: {
-              repo: "local/sandbox",
-              opened: { pr: await source.operations.open(), source },
-            },
-          });
-        },
-      },
-    ],
+  const providers: LocalProviders = new Map([
+    [TEST_PROVIDER, localRegistration(provider, { sandbox: [SEED] }, { opened: () => builds++ })],
   ]);
   let before = 0;
   let leasesBefore = 0;
   return {
     gh,
-    localChanges,
+    account,
+    providers,
+    localChangeDir: (kind, name, change, number) =>
+      join(namespace, kind, name, change, `${number}`),
     head,
-    capabilities: source.operations.capabilities,
+    capabilities: provider.capabilities,
     builds: () => builds,
     mark: async () => {
       await gh.idle();
       before = gh.requests().length;
       leasesBefore = leases;
+      reads.length = 0;
+      armed = true;
     },
-    assertUntouched: async () => {
+    assertUntouched: async (options = {}) => {
       await gh.idle();
       assert.deepEqual(
         gh
@@ -187,17 +241,22 @@ const registered = async (t: TestContext, signedOut = false) => {
         [],
       );
       assert.equal(leases - leasesBefore, 0);
+      if (!options.accountReads) assert.deepEqual(reads, [], "the account was read");
     },
   };
 };
 
+interface World extends Registered {
+  base: string;
+}
+
 /**
- * A server with `local/sandbox#1` registered, started with `options` by `startServer`, or by the
- * web launcher the CLI and desktop start it with. A pre-open at startup is counted too.
+ * A server with `testlocal:local:sandbox#1` registered, started with `options` by `startServer`,
+ * or by the web launcher the CLI and desktop start it with. A pre-open at startup is counted too.
  */
 const world = async (
   t: TestContext,
-  options: Pick<StartServerOptions, "initial" | "launchTarget"> = {},
+  options: Pick<StartServerOptions, "launchTarget"> = {},
   signedOut = false,
   via: "startServer" | "launchWeb" = "startServer",
 ): Promise<World> => {
@@ -207,8 +266,9 @@ const world = async (
     open: false,
     github: r.gh.github,
     connectivity: r.gh.connectivity,
-    account: r.gh.account,
-    localChanges: r.localChanges,
+    account: r.account,
+    providers: r.providers,
+    localChangeDir: r.localChangeDir,
   };
   let server: Server;
   if (via === "launchWeb") {
@@ -221,103 +281,78 @@ const world = async (
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  return {
-    base: `http://127.0.0.1:${address.port}`,
-    head: r.head,
-    capabilities: r.capabilities,
-    builds: r.builds,
-    mark: r.mark,
-    assertUntouched: r.assertUntouched,
-  };
+  return { ...r, base: `http://127.0.0.1:${address.port}` };
 };
 
-/** The served session of the local change: its head and the column it reports. */
+/** The served session of the local change: its head, its commits, its column and its own ref. */
 const assertSession = async ({ base, head, capabilities }: World): Promise<void> => {
   const res = await fetch(`${base}${PATH}/session`);
   const text = await res.text();
   assert.equal(res.status, 200, text);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
-  const payload = JSON.parse(text) as { head: string; capabilities: unknown };
+  const payload = parsed(text);
   assert.equal(payload.head, head);
+  // Its commit views are read from its own session too.
+  assert.deepEqual(
+    payload.commits?.map((commit) => commit.oid),
+    [head],
+  );
   // The session reports its own provider's column, never its GitHub host's.
   assert.deepEqual(payload.capabilities, capabilities);
+  assert.deepEqual(payload.ref, LOCAL_REF);
+  // A local answer carries no account revision: it never read one.
+  assert.equal(res.headers.get("x-purr-account"), null);
 };
 
-void test("a registered local change reaches no GitHub path, cold or warm: no request, no lease", async (t) => {
-  const w = await world(t);
-  // What the server does at startup for its own account is before the count.
-  await w.mark();
-
-  const sendAll = async (when: string): Promise<void> => {
-    for (const { path, init, status, unsupported } of REQUESTS) {
-      const res = await fetch(`${w.base}${path}`, init);
-      const text = await res.text();
-      assert.equal(res.status, status, `${when} ${path}: ${text}`);
-      if (unsupported) {
-        assert.equal(parsed(text).code, UNSUPPORTED_CODE, path);
-      }
-      if (path.startsWith("/api/prs/identity")) {
-        assert.deepEqual(parsed(text).identities, {}, path);
-      }
-    }
-  };
-
-  // Cold: no session exists yet, and the first request names the review.
-  await sendAll("cold");
-  await assertSession(w);
-  // Warm: the session is built.
-  await sendAll("warm");
-  await w.assertUntouched();
-});
-
-void test("opening a registered local change by name looks up no repository and no identity", async (t) => {
-  const w = await world(t);
-  await w.mark();
-  const res = await fetch(`${w.base}/api/pr/open`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: KEY }),
-  });
-  const text = await res.text();
-  assert.equal(res.status, 200, text);
-  assert.deepEqual(parsed(text).ref, {
-    locator: LOCATOR,
-    repoPath: "local/sandbox",
-    repoName: "sandbox",
-    repoOwner: "local",
-    number: 1,
-  });
-  await assertSession(w);
-  await w.assertUntouched();
-});
-
-void test("a registered local change as the launch PR opens through its provider before listening", async (t) => {
-  const w = await world(t, { initial: { owner: "local", repo: "sandbox", number: 1 } });
-  // The launch built it, once, with no request or lease from the start of the server on.
-  assert.equal(w.builds(), 1);
-  await w.assertUntouched();
-  await assertSession(w);
-  assert.equal(w.builds(), 1);
-  await w.assertUntouched();
-});
-
 for (const signedOut of [false, true]) {
-  void test(`a deferred launch naming a registered local change opens it with no account lookup (${signedOut ? "signed out" : "signed in"})`, async (t) => {
-    const w = await world(t, { launchTarget: KEY }, signedOut);
-    // The server starts its pre-open at startup: wait for the build, then nothing was asked.
-    for (let i = 0; i < 200 && w.builds() === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  const as = signedOut ? "signed out" : "signed in";
+
+  void test(`a cold local session read reaches no GitHub path, takes no lease and reads no account (${as})`, async (t) => {
+    const w = await world(t, {}, signedOut);
+    // What the server does at startup for its own account is before the count.
+    await w.mark();
+    await assertSession(w);
     assert.equal(w.builds(), 1);
     await w.assertUntouched();
+  });
+
+  void test(`every request naming a registered local change answers from its provider, cold and warm (${as})`, async (t) => {
+    const w = await world(t, {}, signedOut);
+    await w.mark();
+    const sendAll = async (when: string): Promise<void> => {
+      for (const { path, init, status, unsupported, check } of REQUESTS) {
+        const res = await fetch(`${w.base}${path}`, init);
+        const text = await res.text();
+        assert.equal(res.status, status, `${when} ${path}: ${text}`);
+        if (unsupported) assert.equal(parsed(text).code, UNSUPPORTED_CODE, path);
+        check?.(parsed(text));
+      }
+    };
+    // Cold: no session exists yet, and the first request names the review.
+    await sendAll("cold");
+    await assertSession(w);
+    // Warm: the session is built.
+    await sendAll("warm");
+    assert.equal(w.builds(), 1);
+    // Telemetry reports GitHub identities only: nothing of the local provider's.
+    const usage = await fetch(`${w.base}/api/usage`);
+    const reported = await usage.text();
+    assert.equal(usage.status, 200, reported);
+    for (const local of [LOCAL_VIEWER, TEST_PROVIDER, "sandbox"]) {
+      assert.ok(!reported.includes(local), `${local} in ${reported}`);
+    }
+    // The batch and presence routes read the account for their GitHub entries' bookkeeping.
+    await w.assertUntouched({ accountReads: true });
+  });
+
+  void test(`a launch target naming a registered local change opens it before listening (${as})`, async (t) => {
+    const w = await world(t, { launchTarget: LOCATOR }, signedOut);
+    // The launch built it, once, before the server listened.
+    assert.equal(w.builds(), 1);
     const boot = await fetch(`${w.base}/api/boot`);
     const text = await boot.text();
     assert.equal(boot.status, 200, text);
-    assert.deepEqual(parsed(text).initialPr, {
-      locator: LOCATOR,
-      repoPath: "local/sandbox",
-      repoName: "sandbox",
-      repoOwner: "local",
-      number: 1,
-    });
+    // The boot names the change by its own locator, never as a GitHub PR.
+    assert.deepEqual(parsed(text).initialPr, LOCAL_REF);
     // The boot's own reads (the working directory's repository, the viewer) name no PR.
     await w.mark();
     await assertSession(w);
@@ -326,18 +361,52 @@ for (const signedOut of [false, true]) {
   });
 }
 
-void test("the web launcher registers local changes: a local launch PR reaches no GitHub path", async (t) => {
-  const w = await world(
-    t,
-    { initial: { owner: "local", repo: "sandbox", number: 1 } },
-    false,
-    "launchWeb",
-  );
+void test("opening and resolving a registered local change by locator makes no GitHub call", async (t) => {
+  const w = await world(t);
+  await w.mark();
+  const open = await fetch(`${w.base}/api/pr/open`, json("POST", { ref: LOCATOR }));
+  const openText = await open.text();
+  assert.equal(open.status, 200, openText);
+  assert.deepEqual(parsed(openText).ref, LOCAL_REF);
+  const resolved = await fetch(`${w.base}/api/prs/resolve`, json("POST", { text: LOCATOR }));
+  const resolvedText = await resolved.text();
+  assert.equal(resolved.status, 200, resolvedText);
+  assert.deepEqual(parsed(resolvedText).ref, LOCAL_REF);
+  await assertSession(w);
+  await w.assertUntouched({ accountReads: true });
+});
+
+void test("the web launcher registers local providers: a local launch target reaches no GitHub path", async (t) => {
+  const w = await world(t, { launchTarget: LOCATOR }, false, "launchWeb");
   assert.equal(w.builds(), 1);
-  await w.assertUntouched();
+  await w.mark();
   await assertSession(w);
   assert.equal(w.builds(), 1);
   await w.assertUntouched();
+});
+
+void test("a locator this server does not serve is refused with its own status and code", async (t) => {
+  const w = await world(t);
+  await w.mark();
+  const cases: [string, number, string][] = [
+    // A registered provider's change its lookup does not find.
+    ["testlocal:local:nosuch#1", 404, "unserved-change"],
+    ["testlocal:local:sandbox#2", 404, "unserved-change"],
+    // Another GitHub host.
+    ["github:ghe.example:octo/purr#1", 404, "unserved-host"],
+    // A provider nobody registered, and malformed local locators.
+    ["nobody:local:sandbox#1", 400, "invalid-locator"],
+    ["testlocal:local:sandbox#0", 400, "invalid-locator"],
+    ["testlocal:remote:sandbox#1", 400, "invalid-locator"],
+  ];
+  for (const [locator, status, code] of cases) {
+    const res = await fetch(`${w.base}/api/pr/${encodeURIComponent(locator)}/session`);
+    const text = await res.text();
+    assert.equal(res.status, status, `${locator}: ${text}`);
+    assert.equal(parsed(text).code, code, locator);
+  }
+  assert.equal(w.builds(), 0);
+  await w.assertUntouched({ accountReads: true });
 });
 
 void test("the terminal's status opens a registered local change through its provider, and sync refuses it", async (t) => {
@@ -347,18 +416,97 @@ void test("the terminal's status opens a registered local change through its pro
   const deps = {
     github: r.gh.github,
     connectivity: r.gh.connectivity,
-    account: r.gh.account,
+    account: r.account,
     youLogins: () => undefined,
   };
   const columns = () => PROVIDER_COLUMNS.github;
+  const dispatch = createChangeDispatch({
+    providers: r.providers,
+    // A local locator names no GitHub host: reading one fails the test.
+    host: () => assert.fail("the GitHub host was read"),
+    origin: () => assert.fail("the GitHub origin was read"),
+  });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const local = {
+    dispatch,
+    sessions: createLocalSessions({ dispatch, changeDir: r.localChangeDir, scope }),
+  };
   await r.mark();
-  const session = await openSession(KEY, owners, deps, columns, r.localChanges);
+  const session = await openSession(LOCATOR, owners, deps, columns, local);
   assert.equal(session.head, r.head);
   assert.equal(r.builds(), 1);
-  await assert.rejects(
-    syncCommand(KEY, owners, deps, columns, r.localChanges),
-    UnservedOperationError,
-  );
+  await assert.rejects(syncCommand(LOCATOR, owners, deps, columns, local), UnservedOperationError);
   assert.equal(r.builds(), 1);
   await r.assertUntouched();
+});
+
+void test("two changes of one provider keep their own sessions, keys and pending reviews", async (t) => {
+  const { dir } = sandbox(t);
+  const provider = createLocalProvider({
+    repo: dir,
+    viewer: VIEWER,
+    now: () => "2026-12-01T00:00:00Z",
+    capabilities: { ...LOCAL_TEST_COLUMN, batchedReview: true },
+  });
+  const namespace = tmpDir(t, "purr-local-two-");
+  const dispatch = createChangeDispatch({
+    providers: new Map([
+      [TEST_PROVIDER, localRegistration(provider, { sandbox: [SEED], other: [SEED] })],
+    ]),
+    host: () => assert.fail("the GitHub host was read"),
+    origin: () => assert.fail("the GitHub origin was read"),
+  });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const sessions = createLocalSessions({
+    dispatch,
+    changeDir: (kind, name, change, number) => join(namespace, kind, name, change, `${number}`),
+    scope,
+  });
+  const idOf = async (locator: string): Promise<LocalChangeId> => {
+    const resolution = await dispatch.resolveLocator(locator);
+    assert.ok("id" in resolution && resolution.id.kind === "local", locator);
+    return resolution.id;
+  };
+  const one = await sessions.open(await idOf(LOCATOR));
+  const two = await sessions.open(await idOf("testlocal:local:other#1"));
+  assert.notEqual(one, two);
+  assert.notEqual(one.dir, two.dir);
+  assert.notEqual(reviewKey(one), reviewKey(two));
+
+  // At the operations level: the server serves no review write route for a local change yet.
+  await one.source.operations.startReview({ body: "Looks close." });
+  assert.notEqual(await one.source.operations.pendingReview(), null);
+  assert.equal(await two.source.operations.pendingReview(), null);
+});
+
+void test("a change whose operations answer another column than its registration's is not served", async (t) => {
+  const { dir } = sandbox(t);
+  const provider = createLocalProvider({
+    repo: dir,
+    viewer: VIEWER,
+    now: () => "2026-12-01T00:00:00Z",
+  });
+  // An equal column, but not the registration's own object.
+  const registration = {
+    ...localRegistration(provider, { sandbox: [SEED] }),
+    capabilities: { ...provider.capabilities },
+  };
+  const dispatch = createChangeDispatch({
+    providers: new Map([[TEST_PROVIDER, registration]]),
+    host: () => "github.com",
+    origin: () => "https://github.com",
+  });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const namespace = tmpDir(t, "purr-local-column-");
+  const sessions = createLocalSessions({
+    dispatch,
+    changeDir: (kind, name, change, number) => join(namespace, kind, name, change, `${number}`),
+    scope,
+  });
+  const resolution = await dispatch.resolveLocator(LOCATOR);
+  assert.ok("id" in resolution && resolution.id.kind === "local");
+  await assert.rejects(sessions.open(resolution.id), /do not answer testlocal's column/);
 });

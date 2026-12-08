@@ -5,6 +5,7 @@
 // them so it accumulates an event, then read the aggregated route for both
 // keys plus a malformed one.
 
+import { located } from "./helpers/wireKeys.ts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -188,6 +189,7 @@ void test("GET /api/activity aggregates two tracked PRs and ignores a never-trac
       headOid: "",
       checksOverall: "none",
       events: [],
+      ref: located({ owner: "octo", repo: "smoke", number: 99 }),
     });
   });
 });
@@ -249,6 +251,7 @@ void test("GET /api/activity handles 50 distinct (never-tracked) keys in one req
         headOid: "",
         checksOverall: "none",
         events: [],
+        ref: located({ owner: "octo", repo: "smoke", number: Number(key.split("#")[1]) }),
       });
     }
   });

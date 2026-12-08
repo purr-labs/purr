@@ -4,7 +4,7 @@
 /**
  * `value` (a PR ref, or an event naming one) as it goes out: its owner and repo give way to its
  * locator (case-folded), `repoPath`, `repoName` and `repoOwner` (all as the provider spells them); every other
- * field stays.
+ * field stays, and that opening it needs a GitHub account.
  */
 export const located = <T extends { owner: string; repo: string; number: number }>(
   value: T,
@@ -14,6 +14,7 @@ export const located = <T extends { owner: string; repo: string; number: number 
   repoPath: string;
   repoName: string;
   repoOwner: string;
+  needsAccount: true;
 } => {
   const { owner, repo, ...rest } = value;
   const repoPath = `${owner}/${repo}`;
@@ -23,6 +24,7 @@ export const located = <T extends { owner: string; repo: string; number: number 
     repoPath,
     repoName: repo,
     repoOwner: owner,
+    needsAccount: true,
   };
 };
 

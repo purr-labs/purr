@@ -47,6 +47,7 @@ import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
+import { changeKey } from "./providers/dispatch.ts";
 import type { RecordFields } from "./ledger.ts";
 import {
   prepareTransaction,
@@ -116,9 +117,15 @@ export interface ReviewWriteResult {
   committed: number;
 }
 
-/** The key Undo transactions are held under: one per PR, stable across session rebuilds. */
+/**
+ * The key Undo transactions and the write lane are held under: one per change, stable across
+ * session rebuilds, and the key its ledger publishes Undo under (`changeKey`), so a local change
+ * and a GitHub PR showing the same owner, repo and number never share one.
+ */
 export const reviewKey = (session: Session): string =>
-  legacyKeyOfSlug(session.repo, session.pr.number);
+  review.isGitHubSession(session)
+    ? legacyKeyOfSlug(session.repo, session.pr.number)
+    : changeKey(session.change);
 
 type Shape = { status: FileStatus; path: string; oldPath?: string | null };
 

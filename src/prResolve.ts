@@ -10,7 +10,9 @@ import type { PrResolveRefusal, PrResolveResult } from "@purr/api-types";
 import { canonicalPrRef, isUrlShaped, parsePrParam, parsePrRef } from "@purr/github-refs";
 
 import { notAPullRequestOn } from "./github.ts";
-import { refOfLocator, githubWireRef } from "./providers/github/wireKeys.ts";
+import { wireRef, type Resolution } from "./providers/dispatch.ts";
+import { githubWireRef, refOfLocator } from "./providers/github/wireKeys.ts";
+import { locatorProvider } from "./providers/localLocator.ts";
 import type { PrRef } from "./sessions.ts";
 
 export interface PrResolveDeps {
@@ -25,6 +27,8 @@ export interface PrResolveDeps {
   currentRepo: () => Promise<string | null>;
   /** A command-line argument's PR (`resolveLaunchTarget`): throws why when there is none. */
   resolveArgument: (text: string) => Promise<PrRef>;
+  /** The change a locator names (the server's dispatcher): GitHub's on this host, or a local one. */
+  resolveLocator: (locator: string) => Promise<Resolution>;
 }
 
 const refused = (refusal: PrResolveRefusal, reason: string): PrResolveResult => ({
@@ -64,6 +68,17 @@ export const resolvePrText = async (
       ? refused("unresolved", `no pull request has the number ${ref.number}`)
       : { ref: wired };
   };
+
+  // Locator-shaped text is the dispatcher's, before anything reads it as GitHub's: a local
+  // change's locator never reaches a GitHub argument lookup.
+  if (locatorProvider(text) !== null) {
+    const resolution = await deps.resolveLocator(text);
+    if ("refused" in resolution) {
+      const { code, error } = resolution.refused;
+      return refused(code === "unserved-host" ? "not-on-host" : "unresolved", error);
+    }
+    return { ref: wireRef(resolution.id) };
+  }
 
   const fromHash = hashPr(text, deps.host);
   if (fromHash) return found(fromHash);

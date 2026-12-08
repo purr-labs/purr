@@ -28,12 +28,13 @@ import {
   type ResolveDeps,
 } from "../src/sessions.ts";
 import { offlineReviewPayload, parsePrPath, startServer } from "../src/server.ts";
+import { createChangeDispatch, githubChangeId } from "../src/providers/dispatch.ts";
 import { defaultConnectivity, type Connectivity } from "../src/connectivity.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import * as review from "../src/review.ts";
-import type { Session } from "../src/review.ts";
+import type { GitHubSession } from "../src/review.ts";
 import type { PullRequest } from "../src/github.ts";
 import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
 import type { Ledger } from "../src/ledger.ts";
@@ -93,7 +94,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
  * onto the ledger the manager acquired, as a real build or restore would
  * have used it. In place, so a test's reference to it stays the served one.
  */
-function adopt(session: Session, ledger: Ledger): Session {
+function adopt(session: GitHubSession, ledger: Ledger): GitHubSession {
   if (session.ledger !== ledger) {
     Object.assign(ledger.state, session.state);
     session.state = ledger.state;
@@ -608,7 +609,7 @@ void test("a rejecting (async) onCloneComplete never fails the open either", asy
 /* --------------------------------------------------------- session manager */
 
 /** A cached session as the session cache restores it: on the PR's acquired ledger. */
-const rehomed = (session: Session | undefined, ledger: Ledger): SessionLoadResult =>
+const rehomed = (session: GitHubSession | undefined, ledger: Ledger): SessionLoadResult =>
   session
     ? { outcome: "restored", session: adopt(session, ledger), viewerStale: false }
     : { outcome: "no-file" };
@@ -617,7 +618,7 @@ const fakeSession = (
   ref: PrRef,
   ledger = testLedger(emptyReviewState()),
   scope = createDisposerScope(),
-): Session => {
+): GitHubSession => {
   const account = fakeAccount();
   return {
     snapshotId: "snapshot-test",
@@ -784,12 +785,12 @@ void test("case-variant refs share one session", async () => {
 
 void test("concurrent opens of one ref single-flight through one build", async () => {
   let opens = 0;
-  let release!: (session: Session) => void;
+  let release!: (session: GitHubSession) => void;
   let built: Ledger | undefined;
   const manager = createSessionManager((_ref, ledger) => {
     opens += 1;
     built = ledger;
-    return new Promise<Session>((resolve) => {
+    return new Promise<GitHubSession>((resolve) => {
       release = resolve;
     });
   });
@@ -822,7 +823,7 @@ void test("a failed open is evicted, so the next open retries", async () => {
 void test("session manager serves from cache when available without calling openFn", async () => {
   let opens = 0;
   const cached = fakeSession(REF);
-  const cacheMap = new Map<string, Session>([[refKey(REF), cached]]);
+  const cacheMap = new Map<string, GitHubSession>([[refKey(REF), cached]]);
 
   const manager = createSessionManager(
     (_ref, ledger) => {
@@ -847,7 +848,7 @@ void test("session manager serves from cache when available without calling open
 
 void test("session manager calls openFn and saves to cache on cache miss", async () => {
   let opens = 0;
-  const cacheMap = new Map<string, Session>();
+  const cacheMap = new Map<string, GitHubSession>();
   let saved = 0;
 
   const manager = createSessionManager(
@@ -876,7 +877,7 @@ void test("session manager calls openFn and saves to cache on cache miss", async
 void test("rebuild bypasses cache, calls openFn, and updates cache", async () => {
   let opens = 0;
   const original = fakeSession(REF);
-  const cacheMap = new Map<string, Session>([[refKey(REF), original]]);
+  const cacheMap = new Map<string, GitHubSession>([[refKey(REF), original]]);
 
   const manager = createSessionManager(
     () => {
@@ -900,7 +901,7 @@ void test("rebuild bypasses cache, calls openFn, and updates cache", async () =>
 });
 
 void test("invalidate removes session from in-memory entries and deletes from cache", async () => {
-  const cacheMap = new Map<string, Session>([[refKey(REF), fakeSession(REF)]]);
+  const cacheMap = new Map<string, GitHubSession>([[refKey(REF), fakeSession(REF)]]);
   let deletes = 0;
 
   const manager = createSessionManager((_ref, ledger) => fakeSession(REF, ledger), {
@@ -995,53 +996,60 @@ void test("mergeRecentPrs prefers an open PR's live title over a saved session's
 
 /* --------------------------------------------------------- pr route parsing */
 
+/** The server's dispatcher on github.com, with no local provider. */
+const githubDispatch = createChangeDispatch({
+  providers: new Map(),
+  host: () => "github.com",
+  origin: () => "https://github.com",
+});
+
 /** `/api/pr/<locator>/<tail>` for a raw locator string, encoded as the client encodes it. */
 const locatorPath = (locatorText: string, tail: string): string =>
   `/api/pr/${encodeURIComponent(locatorText)}${tail ? `/${tail}` : ""}`;
 
-void test("parsePrPath extracts the ref and the scoped tail", () => {
-  assert.deepEqual(parsePrPath(`${prRoute("o", "r", 7)}/session`, "github.com"), {
-    ref: { owner: "o", repo: "r", number: 7 },
+void test("parsePrPath extracts the ref and the scoped tail", async () => {
+  assert.deepEqual(await parsePrPath(`${prRoute("o", "r", 7)}/session`, githubDispatch), {
+    id: githubChangeId("github.com", { owner: "o", repo: "r", number: 7 }),
     tail: "session",
   });
-  const bulk = parsePrPath(`${prRoute("o", "my-repo.js", 7)}/reviewed/bulk`, "github.com");
+  const bulk = await parsePrPath(`${prRoute("o", "my-repo.js", 7)}/reviewed/bulk`, githubDispatch);
   assert.ok(bulk && !("refused" in bulk));
   assert.equal(bulk.tail, "reviewed/bulk");
   assert.deepEqual(
-    parsePrPath(`${prRoute("Faux-Org", "Demo", 1)}/session`, "github.com"),
-    { ref: { owner: "faux-org", repo: "demo", number: 1 }, tail: "session" },
+    await parsePrPath(`${prRoute("Faux-Org", "Demo", 1)}/session`, githubDispatch),
+    { id: githubChangeId("github.com", { owner: "faux-org", repo: "demo", number: 1 }), tail: "session" },
     "case-variant refs canonicalize to one locator",
   );
   const invalid = {
     refused: { status: 400, code: "invalid-locator", error: "invalid PR locator" },
   };
   assert.deepEqual(
-    parsePrPath(locatorPath("github:github.com:Faux-Org/Demo#1", "session"), "github.com"),
+    await parsePrPath(locatorPath("github:github.com:Faux-Org/Demo#1", "session"), githubDispatch),
     invalid,
     "a locator has one spelling: a case variant is refused",
   );
   assert.equal(
-    parsePrPath(prRoute("o", "r", 7), "github.com"),
+    await parsePrPath(prRoute("o", "r", 7), githubDispatch),
     null,
     "a ref without a tail is not a route",
   );
-  assert.equal(parsePrPath("/api/session", "github.com"), null);
+  assert.equal(await parsePrPath("/api/session", githubDispatch), null);
   assert.deepEqual(
-    parsePrPath(locatorPath("github:github.com:../r#1", "session"), "github.com"),
+    await parsePrPath(locatorPath("github:github.com:../r#1", "session"), githubDispatch),
     invalid,
     "traversal segments are rejected",
   );
   assert.deepEqual(
-    parsePrPath(locatorPath("github:github.com:o/..#1", "session"), "github.com"),
+    await parsePrPath(locatorPath("github:github.com:o/..#1", "session"), githubDispatch),
     invalid,
   );
   assert.deepEqual(
-    parsePrPath(locatorPath("github:github.com:-x/-y#1", "session"), "github.com"),
+    await parsePrPath(locatorPath("github:github.com:-x/-y#1", "session"), githubDispatch),
     invalid,
     "flag-looking segments are rejected",
   );
   assert.deepEqual(
-    parsePrPath(locatorPath("github:example.com:o/r#7", "session"), "github.com"),
+    await parsePrPath(locatorPath("github:example.com:o/r#7", "session"), githubDispatch),
     {
       refused: {
         status: 404,
@@ -1052,7 +1060,7 @@ void test("parsePrPath extracts the ref and the scoped tail", () => {
     "a locator on another host is refused",
   );
   assert.deepEqual(
-    parsePrPath("/api/pr/o/r/7/session", "github.com"),
+    await parsePrPath("/api/pr/o/r/7/session", githubDispatch),
     {
       refused: {
         status: 409,
@@ -1070,10 +1078,10 @@ const restoreHarness = (
     cachedSession,
     openFn,
   }: {
-    cachedSession: import("../src/review.ts").Session;
+    cachedSession: import("../src/review.ts").GitHubSession;
     openFn?: (
       ref: import("../src/sessions.ts").PrRef,
-    ) => Promise<import("../src/review.ts").Session>;
+    ) => Promise<import("../src/review.ts").GitHubSession>;
   },
 ) => {
   const ref = { owner: "o", repo: "r", number: 2 };

@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { githubChangeRef } from "../src/providers/dispatch.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -229,7 +230,7 @@ void test("real-git: detectMoves finds moved function across files and compariso
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   assert.equal(result.base, base);
@@ -255,7 +256,7 @@ void test("real-git: detectMoves finds moved function across files and compariso
     id: move.id,
     expectedBase: base,
     expectedHead: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   assert.equal(comparison.base, base);
@@ -281,7 +282,7 @@ void test("real-git: deletion-only commit produces no moves", async (t) => {
     repoDir: root,
     baseRev: c1,
     headRev: c2,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   assert.equal(result.moves.length, 0);
@@ -296,8 +297,8 @@ void test("cache and in-flight deduplication: concurrent requests reuse single r
 
   // Trigger two concurrent requests for the exact same scope
   const [res1, res2] = await Promise.all([
-    service.getMoves({ repoDir: root, baseRev: base, headRev: c1, prRef }),
-    service.getMoves({ repoDir: root, baseRev: base, headRev: c1, prRef }),
+    service.getMoves({ repoDir: root, baseRev: base, headRev: c1, prRef: githubChangeRef(prRef) }),
+    service.getMoves({ repoDir: root, baseRev: base, headRev: c1, prRef: githubChangeRef(prRef) }),
   ]);
 
   assert.deepEqual(res1, res2);
@@ -307,7 +308,7 @@ void test("cache and in-flight deduplication: concurrent requests reuse single r
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.deepEqual(cached, res1);
 });
@@ -322,13 +323,13 @@ void test("independent repositories do not collide in cache", async (t) => {
     repoDir: repo1.root,
     baseRev: repo1.base,
     headRev: repo1.c1,
-    prRef: repo1.prRef,
+    prRef: githubChangeRef(repo1.prRef),
   });
   const res2 = await service.getMoves({
     repoDir: repo2.root,
     baseRev: repo2.base,
     headRev: repo2.c1,
-    prRef: repo2.prRef,
+    prRef: githubChangeRef(repo2.prRef),
   });
 
   assert.equal(res1.moves.length, 1);
@@ -344,7 +345,7 @@ void test("stale scope check in getMoveComparison rejects mismatched revisions",
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   const moveId = movesRes.moves[0]!.id;
 
@@ -358,7 +359,7 @@ void test("stale scope check in getMoveComparison rejects mismatched revisions",
         id: moveId,
         expectedBase: c2, // mismatch
         expectedHead: c1,
-        prRef,
+        prRef: githubChangeRef(prRef),
       }),
     (err: unknown) => err instanceof StaleScopeError,
   );
@@ -373,7 +374,7 @@ void test("stale scope check in getMoveComparison rejects mismatched revisions",
         id: moveId,
         expectedBase: base,
         expectedHead: c2, // mismatch
-        prRef,
+        prRef: githubChangeRef(prRef),
       }),
     (err: unknown) => err instanceof StaleScopeError,
   );
@@ -393,7 +394,7 @@ void test("unknown move id in getMoveComparison throws MoveNotFoundError", async
         id: "non-existent-move-id",
         expectedBase: base,
         expectedHead: c1,
-        prRef,
+        prRef: githubChangeRef(prRef),
       }),
     (err: unknown) => err instanceof MoveNotFoundError,
   );
@@ -409,7 +410,7 @@ void test("git errors reject cleanly and do not return fake empty results", asyn
         repoDir: "/tmp/non-existent-purr-repo-dir",
         baseRev: "0123456789abcdef0123456789abcdef01234567",
         headRev: "abcdef0123456789abcdef0123456789abcdef01",
-        prRef: { owner: "octo", repo: "non-existent", number: 1 },
+        prRef: githubChangeRef({ owner: "octo", repo: "non-existent", number: 1 }),
       }),
     /fatal:|cannot change to|No such file or directory/i,
   );
@@ -433,7 +434,7 @@ void test("worker timeout rejects cleanly", async (t) => {
         headRev: c1,
         options: SLOWER_THAN_TIMEOUT,
         timeoutMs: 50,
-        prRef,
+        prRef: githubChangeRef(prRef),
       }),
     /timed out/i,
   );
@@ -451,7 +452,7 @@ void test("worker timeout reschedules non-expired collateral tasks on replacemen
     headRev: c1,
     options: { minLines: 3 },
     timeoutMs: 1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   // Task 2: concurrent collateral task with different options and normal timeout
@@ -461,7 +462,7 @@ void test("worker timeout reschedules non-expired collateral tasks on replacemen
     headRev: c2,
     options: { minLines: 4 },
     timeoutMs: 15_000,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   // Task 3: concurrent duplicate of Task 2 to verify in-flight deduplication across worker restart
@@ -471,7 +472,7 @@ void test("worker timeout reschedules non-expired collateral tasks on replacemen
     headRev: c2,
     options: { minLines: 4 },
     timeoutMs: 15_000,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   const [res1, res2, res3] = await Promise.allSettled([task1, task2, task3]);
@@ -658,7 +659,7 @@ void test("cache keys distinguish different budget options", async (t) => {
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(resDefault.moves.length, 1);
 
@@ -668,7 +669,7 @@ void test("cache keys distinguish different budget options", async (t) => {
     baseRev: base,
     headRev: c1,
     options: { minLines: 10 },
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(resHighMinLines.moves.length, 0);
 
@@ -677,7 +678,7 @@ void test("cache keys distinguish different budget options", async (t) => {
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(resDefault2.moves.length, 1);
 });
@@ -691,7 +692,7 @@ void test("clearCache purges cached results for a repository or entirely", async
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(res1.moves.length, 1);
 
@@ -701,7 +702,7 @@ void test("clearCache purges cached results for a repository or entirely", async
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(res2.moves.length, 1);
 });
@@ -715,7 +716,7 @@ void test("getMoveComparison rejects out-of-bounds or invalid line slices instea
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   const move = movesRes.moves[0]!;
 
@@ -738,7 +739,7 @@ void test("getMoveComparison rejects out-of-bounds or invalid line slices instea
         id: move.id,
         expectedBase: base,
         expectedHead: c1,
-        prRef,
+        prRef: githubChangeRef(prRef),
       }),
     /out of bounds|Invalid line range/i,
   );
@@ -757,14 +758,14 @@ void test("per-instance MoveService isolation: terminating one service does not 
     repoDir: repo1.root,
     baseRev: repo1.base,
     headRev: repo1.c1,
-    prRef: repo1.prRef,
+    prRef: githubChangeRef(repo1.prRef),
     options: { cpuBurnMs: 200 },
   });
   const p2 = service2.getMoves({
     repoDir: repo1.root,
     baseRev: repo1.base,
     headRev: repo1.c1,
-    prRef: repo1.prRef,
+    prRef: githubChangeRef(repo1.prRef),
   });
 
   // Expect p1 to reject upon service1 termination
@@ -791,7 +792,7 @@ void test("old worker termination does not cancel tasks on a newer worker", asyn
     headRev: c1,
     options: SLOWER_THAN_TIMEOUT,
     timeoutMs: 50,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   await assert.rejects(timeoutPromise, /timed out/i);
@@ -802,7 +803,7 @@ void test("old worker termination does not cancel tasks on a newer worker", asyn
     baseRev: base,
     headRev: c1,
     timeoutMs: 15_000,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   assert.equal(successRes.moves.length, 1);
@@ -899,7 +900,7 @@ void test("two-phase: phase A returns immediately with complete: false; phase B 
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
 
   assert.equal(resA.base, base);
@@ -918,7 +919,7 @@ void test("two-phase: phase A returns immediately with complete: false; phase B 
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
 
   assert.equal(resB.base, base);
@@ -947,7 +948,7 @@ void test("curtailed phase A reports limited: false; phase B that hits a ceiling
     baseRev: base,
     headRev: c1,
     options: { maxMoves: 1 },
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
 
   // Curtailed phase A must NOT surface as limited: limited is false while complete is false
@@ -966,7 +967,7 @@ void test("curtailed phase A reports limited: false; phase B that hits a ceiling
     baseRev: base,
     headRev: c1,
     options: { maxMoves: 1 },
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
 
   assert.equal(resB.complete, true);
@@ -1020,7 +1021,7 @@ void test("warm disk cache serves without spawning a worker at all", async (t) =
     baseRev: base,
     headRev: c1,
     repo: "test/repo",
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
 
   // Result served from disk cache
@@ -1062,7 +1063,7 @@ void test("corrupt cache file is treated as a miss and request still succeeds", 
     baseRev: base,
     headRev: c1,
     repo: "test/repo",
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
 
   assert.equal(res.base, base);
@@ -1107,7 +1108,7 @@ void test("DETECTOR_VERSION change does not serve stale entries", async (t) => {
     baseRev: base,
     headRev: c1,
     repo: "test/repo",
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
 
   assert.notEqual(res.skippedFiles, 999);
@@ -1130,7 +1131,7 @@ void test("background work does not outlive session close", async (t) => {
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(resA.complete, false);
 
@@ -1143,7 +1144,13 @@ void test("background work does not outlive session close", async (t) => {
 
   // Subsequent requests reject
   await assert.rejects(
-    () => service.getMoves({ repoDir: root, baseRev: base, headRev: c1, prRef }),
+    () =>
+      service.getMoves({
+        repoDir: root,
+        baseRev: base,
+        headRev: c1,
+        prRef: githubChangeRef(prRef),
+      }),
     /MoveService terminated/,
   );
 
@@ -1161,7 +1168,7 @@ void test("requests arriving while phase B is running return phase A result imme
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(res1.complete, false);
 
@@ -1170,7 +1177,7 @@ void test("requests arriving while phase B is running return phase A result imme
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
 
   // Returned immediately and matches res1
@@ -1201,7 +1208,7 @@ void test("at most one phase B per session: coalesces multiple scopes into lates
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(res1.complete, false);
 
@@ -1210,7 +1217,7 @@ void test("at most one phase B per session: coalesces multiple scopes into lates
     repoDir: root,
     baseRev: base,
     headRev: c2,
-    prRef: { ...prRef, number: 2 },
+    prRef: githubChangeRef({ ...prRef, number: 2 }),
   });
   assert.equal(res2.complete, false);
 
@@ -1234,7 +1241,7 @@ void test("two workers: while a long phase B is in flight, a phase A request for
     repoDir: repo1.root,
     baseRev: repo1.base,
     headRev: repo1.c1,
-    prRef: { ...testPrRef, number: 1 },
+    prRef: githubChangeRef({ ...testPrRef, number: 1 }),
     options: { phaseBCpuBurnMs: 800 },
   });
   assert.equal(res1.complete, false);
@@ -1249,7 +1256,7 @@ void test("two workers: while a long phase B is in flight, a phase A request for
     repoDir: repo2.root,
     baseRev: repo2.base,
     headRev: repo2.c1,
-    prRef: { ...testPrRef, number: 2 },
+    prRef: githubChangeRef({ ...testPrRef, number: 2 }),
   });
   const duration = Date.now() - start;
 
@@ -1286,7 +1293,7 @@ void test("scope change terminates the background worker rather than leaving it 
     repoDir: repo1.root,
     baseRev: repo1.base,
     headRev: repo1.c1,
-    prRef: { ...testPrRef, number: 1 },
+    prRef: githubChangeRef({ ...testPrRef, number: 1 }),
     options: { phaseBCpuBurnMs: 2000 },
   });
   assert.equal(service.hasActivePhaseB, true);
@@ -1298,7 +1305,7 @@ void test("scope change terminates the background worker rather than leaving it 
     repoDir: repo2.root,
     baseRev: repo2.base,
     headRev: repo2.c1,
-    prRef: { ...testPrRef, number: 2 },
+    prRef: githubChangeRef({ ...testPrRef, number: 2 }),
   });
 
   // Wait for scope 2 to complete: since scope 1's 2000ms burn is killed, scope 2 completes quickly
@@ -1328,7 +1335,7 @@ void test("terminating the background worker does not disturb in-flight interact
     repoDir: repo1.root,
     baseRev: repo1.base,
     headRev: repo1.c1,
-    prRef: repo1.prRef,
+    prRef: githubChangeRef(repo1.prRef),
     options: { phaseBCpuBurnMs: 2000 },
   });
   assert.equal(service.hasActivePhaseB, true);
@@ -1338,7 +1345,7 @@ void test("terminating the background worker does not disturb in-flight interact
     repoDir: repo2.root,
     baseRev: repo2.base,
     headRev: repo2.c1,
-    prRef: repo2.prRef,
+    prRef: githubChangeRef(repo2.prRef),
   });
 
   const resInteractive = await pInteractive;
@@ -1356,7 +1363,7 @@ void test("terminate() leaves no worker of either kind alive", async (t) => {
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 1500 },
   });
 
@@ -1394,7 +1401,7 @@ void test("progress streaming: each progress message updates cache and persists 
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 2000 },
   });
   assert.equal(resA.complete, false);
@@ -1457,7 +1464,7 @@ void test("sequence ordering: a final complete result with FEWER moves than the 
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
 
@@ -1474,7 +1481,7 @@ void test("sequence ordering: a final complete result with FEWER moves than the 
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
   assert.equal(partialCheck.moves.length, 6);
@@ -1505,7 +1512,7 @@ void test("sequence ordering: a final complete result with FEWER moves than the 
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
   assert.equal(finalCheck.complete, true, "Scope must flip to complete: true");
@@ -1544,7 +1551,7 @@ void test("sequence ordering: an out-of-order or late write from a superseded ru
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
 
@@ -1570,7 +1577,7 @@ void test("sequence ordering: an out-of-order or late write from a superseded ru
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
   assert.equal(check.moves.length, 2);
@@ -1619,7 +1626,7 @@ void test("sequence ordering: an incomplete result never overwrites a complete o
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
 
@@ -1645,7 +1652,7 @@ void test("sequence ordering: an incomplete result never overwrites a complete o
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
   assert.equal(completeCheck.complete, true);
@@ -1715,7 +1722,7 @@ void test("sequence ordering: a fresh run's early checkpoint supersedes a stale 
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
   assert.equal(resInitial.moves.length, 6);
@@ -1730,7 +1737,7 @@ void test("sequence ordering: a fresh run's early checkpoint supersedes a stale 
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     options: { phaseBCpuBurnMs: 4000 },
   });
   assert.equal(
@@ -1765,7 +1772,7 @@ void test("preemption: terminating background worker mid-run leaves partial resu
     repoDir: repo1.root,
     baseRev: repo1.base,
     headRev: repo1.c1,
-    prRef: repo1.prRef,
+    prRef: githubChangeRef(repo1.prRef),
     options: { phaseBCpuBurnMs: 3000 },
   });
 
@@ -1795,7 +1802,7 @@ void test("preemption: terminating background worker mid-run leaves partial resu
     repoDir: repo2.root,
     baseRev: repo2.base,
     headRev: repo2.c1,
-    prRef: repo2.prRef,
+    prRef: githubChangeRef(repo2.prRef),
   });
 
   // Verify scope 1's partial result remains on disk
@@ -1814,7 +1821,7 @@ void test("preemption: terminating background worker mid-run leaves partial resu
     repoDir: repo1.root,
     baseRev: repo1.base,
     headRev: repo1.c1,
-    prRef: repo1.prRef,
+    prRef: githubChangeRef(repo1.prRef),
   });
   assert.equal(resScope1.moves.length, 1);
   assert.equal(resScope1.moves[0]!.id, "partial-move-1");
@@ -1838,7 +1845,7 @@ void test("final completion lands complete: true and publishes", async (t) => {
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
   });
   assert.equal(resA.complete, false);
 
@@ -1849,7 +1856,7 @@ void test("final completion lands complete: true and publishes", async (t) => {
       repoDir: root,
       baseRev: base,
       headRev: c1,
-      prRef,
+      prRef: githubChangeRef(prRef),
     });
     if (resFinal.complete) break;
     await new Promise((r) => setTimeout(r, 20));
@@ -1880,7 +1887,7 @@ void test("notify: false callers publish nothing, including for progress checkpo
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    prRef,
+    prRef: githubChangeRef(prRef),
     notify: false,
     options: { phaseBCpuBurnMs: 200 },
   });
@@ -2071,7 +2078,7 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
     baseRev: baseOid,
     headRev: headOid,
     whitespaceMode: "shown",
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
   for (let i = 0; i < 50 && !shownRes.complete; i++) {
     await new Promise((r) => setTimeout(r, 20));
@@ -2080,7 +2087,7 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
       baseRev: baseOid,
       headRev: headOid,
       whitespaceMode: "shown",
-      prRef: testPrRef,
+      prRef: githubChangeRef(testPrRef),
     });
   }
   assert.equal(shownRes.complete, true);
@@ -2098,7 +2105,7 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
     baseRev: baseOid,
     headRev: headOid,
     whitespaceMode: "hidden",
-    prRef: testPrRef,
+    prRef: githubChangeRef(testPrRef),
   });
   for (let i = 0; i < 50 && !hiddenRes.complete; i++) {
     await new Promise((r) => setTimeout(r, 20));
@@ -2107,7 +2114,7 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
       baseRev: baseOid,
       headRev: headOid,
       whitespaceMode: "hidden",
-      prRef: testPrRef,
+      prRef: githubChangeRef(testPrRef),
     });
   }
   assert.equal(hiddenRes.complete, true);

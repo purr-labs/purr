@@ -27,9 +27,9 @@ import type {
   WhitespaceModeChangedEvent,
 } from "@purr/api-types";
 
-import type { PrKeyRef } from "./providers/github/prKeys.ts";
-import { locator } from "./providers/github/prKeys.ts";
+import { locator, type PrKeyRef } from "./providers/github/prKeys.ts";
 import { wireMergeOp } from "./providers/github/wireKeys.ts";
+import type { ChangeRef, LocalChangeId } from "./providers/dispatch.ts";
 import type { MergeOperationRead } from "./mergeOps.ts";
 
 /** This server process's id, sent as each event stream opens (`hello`). */
@@ -80,20 +80,66 @@ type WireEventPayloadMap = {
   "auth-changed": Record<string, never>;
 };
 
-const isPrKeyed = (data: object): data is PrKeyRef =>
-  "owner" in data &&
-  typeof data.owner === "string" &&
-  "repo" in data &&
-  typeof data.repo === "string" &&
-  "number" in data &&
-  typeof data.number === "number";
+/** The events about one change: each names it by its locator (`changeNaming`). */
+export type ChangeEventName =
+  | "move-index-updated"
+  | "formatting-updated"
+  | "check-annotations-updated"
+  | "review-records-updated"
+  | "scope-baseline-changed"
+  | "last-review-changed"
+  | "review-published"
+  | "review-changed"
+  | "status-changed"
+  | "snapshot-changed"
+  | "pr-acting";
+
+/** What an event about a change says beside naming it: the broker names the change. */
+export type ChangeEventBody<K extends ChangeEventName> = Omit<
+  PurrEventPayloadMap[K],
+  "owner" | "repo" | "number"
+>;
+
+/** The owner, repo and number `change` shows: GitHub's PR, or a local change's display. */
+export const changeDisplay = (change: ChangeRef): { owner: string; repo: string; number: number } =>
+  change.kind === "github"
+    ? { owner: change.ref.owner, repo: change.ref.repo, number: change.ref.number }
+    : { owner: change.display.owner, repo: change.display.repo, number: change.number };
 
 /**
- * `data` as the wire carries event `name` on `host`: a PR's owner, repo and number become its
- * locator (and, for a move index or formatting, `repoPath` beside it; a commit's has no
- * locator). An event for a PR no locator names is not sent: undefined.
+ * Where a local change's moves are cached, under the move cache's root: its provider's
+ * namespace, which no GitHub `owner/repo` can spell (an owner never starts with `@`).
  */
-export const toWire = <K extends PurrEventName>(
+export const moveCacheKeyOf = (change: LocalChangeId): string =>
+  `@providers/${change.provider}/${change.name}/${change.number}`;
+
+/**
+ * How the wire names `change` in event `name` on `host`: its locator (a local change's own, never
+ * re-located as GitHub's), and for a move index or formatting its `repoPath` beside it. A GitHub
+ * number 0 is a commit's scope, which belongs to the repo: no locator. Undefined for a change no
+ * locator names, whose event is not sent.
+ */
+const changeNaming = (
+  host: string,
+  name: ChangeEventName,
+  change: ChangeRef,
+): { locator: string | null; repoPath?: string } | undefined => {
+  const { owner, repo, number } = changeDisplay(change);
+  const located =
+    change.kind === "local" ? change.locator : number === 0 ? null : locator(host, change.ref);
+  if (located === undefined) return undefined;
+  if (name === "move-index-updated" || name === "formatting-updated") {
+    return { locator: located, repoPath: `${owner.toLowerCase()}/${repo.toLowerCase()}` };
+  }
+  return located === null ? undefined : { locator: located };
+};
+
+/**
+ * `data` as the wire carries event `name` on `host`: a merge operation names its PR by locator
+ * (`wireMergeOp`); every other event without a change is the same on both sides. An event for a
+ * PR no locator names is not sent: undefined.
+ */
+const toWire = <K extends Exclude<PurrEventName, ChangeEventName>>(
   host: string,
   name: K,
   data: PurrEventPayloadMap[K],
@@ -102,24 +148,8 @@ export const toWire = <K extends PurrEventName>(
     // oxlint-disable-next-line no-unsafe-type-assertion -- narrowed by the event name above
     return wireMergeOp(host, data as MergeOperationRead) as WireEventPayloadMap[K] | undefined;
   }
-  if (!isPrKeyed(data)) {
-    // oxlint-disable-next-line no-unsafe-type-assertion -- an event without a PR is the same on both sides
-    return data as unknown as WireEventPayloadMap[K];
-  }
-  const { owner, repo, number, ...rest } = data;
-  const located = locator(host, { owner, repo, number });
-  if (name === "move-index-updated" || name === "formatting-updated") {
-    if (number !== 0 && located === undefined) return undefined;
-    // oxlint-disable-next-line no-unsafe-type-assertion -- built to the repo-scoped event shape
-    return {
-      locator: number === 0 ? null : located,
-      repoPath: `${owner.toLowerCase()}/${repo.toLowerCase()}`,
-      ...rest,
-    } as unknown as WireEventPayloadMap[K];
-  }
-  if (located === undefined) return undefined;
-  // oxlint-disable-next-line no-unsafe-type-assertion -- every other PR event: the locator in place of the ref
-  return { locator: located, ...rest } as unknown as WireEventPayloadMap[K];
+  // oxlint-disable-next-line no-unsafe-type-assertion -- an event without a change is the same on both sides
+  return data as unknown as WireEventPayloadMap[K];
 };
 
 export interface EventConnection {
@@ -131,8 +161,8 @@ export interface EventConnection {
 
 export interface EventBrokerOptions {
   /**
-   * The served host, as `HostProfile.host`: every event that names a PR (owner, repo, number)
-   * goes out with that PR's `locator` on it too.
+   * The served host, as `HostProfile.host`: every event about a GitHub PR goes out with that
+   * PR's `locator` on this host.
    */
   host: string;
   /**
@@ -249,11 +279,27 @@ export class EventBroker {
     this.connections.add(connection);
   }
 
-  broadcast<K extends PurrEventName>(eventName: K, data: PurrEventPayloadMap[K]): void {
-    if (this.closed || this.connections.size === 0) return;
+  broadcast<K extends Exclude<PurrEventName, ChangeEventName>>(
+    eventName: K,
+    data: PurrEventPayloadMap[K],
+  ): void {
     const wire = toWire(this.host, eventName, data);
-    if (wire === undefined) return;
-    const chunk = `event: ${eventName}\ndata: ${JSON.stringify(wire)}\n\n`;
+    if (wire !== undefined) this.write(eventName, wire);
+  }
+
+  /** Broadcasts `body` about `change`, named by its locator (`changeNaming`). */
+  broadcastAbout<K extends ChangeEventName>(
+    eventName: K,
+    change: ChangeRef,
+    body: ChangeEventBody<K>,
+  ): void {
+    const naming = changeNaming(this.host, eventName, change);
+    if (naming !== undefined) this.write(eventName, { ...naming, ...body });
+  }
+
+  private write(eventName: PurrEventName, data: object): void {
+    if (this.closed || this.connections.size === 0) return;
+    const chunk = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const conn of Array.from(this.connections)) {
       if (conn.res.writableEnded || conn.res.destroyed) {
         conn.cleanup();
@@ -269,51 +315,57 @@ export class EventBroker {
     }
   }
 
-  publishMoveIndexUpdated(event: PurrEventPayloadMap["move-index-updated"]): void {
-    this.broadcast("move-index-updated", event);
+  publishMoveIndexUpdated(change: ChangeRef, event: ChangeEventBody<"move-index-updated">): void {
+    this.broadcastAbout("move-index-updated", change, event);
   }
 
-  publishFormattingUpdated(event: PurrEventPayloadMap["formatting-updated"]): void {
-    this.broadcast("formatting-updated", event);
+  publishFormattingUpdated(change: ChangeRef, event: ChangeEventBody<"formatting-updated">): void {
+    this.broadcastAbout("formatting-updated", change, event);
   }
 
-  publishCheckAnnotationsUpdated(event: PurrEventPayloadMap["check-annotations-updated"]): void {
-    this.broadcast("check-annotations-updated", event);
+  publishCheckAnnotationsUpdated(
+    change: ChangeRef,
+    event: ChangeEventBody<"check-annotations-updated">,
+  ): void {
+    this.broadcastAbout("check-annotations-updated", change, event);
   }
 
-  publishReviewRecordsUpdated(event: PurrEventPayloadMap["review-records-updated"]): void {
-    this.broadcast("review-records-updated", event);
+  publishReviewRecordsUpdated(change: ChangeRef): void {
+    this.broadcastAbout("review-records-updated", change, {});
   }
 
-  publishScopeBaselineChanged(event: PurrEventPayloadMap["scope-baseline-changed"]): void {
-    this.broadcast("scope-baseline-changed", event);
+  publishScopeBaselineChanged(
+    change: ChangeRef,
+    event: ChangeEventBody<"scope-baseline-changed">,
+  ): void {
+    this.broadcastAbout("scope-baseline-changed", change, event);
   }
 
-  publishLastReviewChanged(event: PurrEventPayloadMap["last-review-changed"]): void {
-    this.broadcast("last-review-changed", event);
+  publishLastReviewChanged(change: ChangeRef, event: ChangeEventBody<"last-review-changed">): void {
+    this.broadcastAbout("last-review-changed", change, event);
   }
 
-  publishReviewPublished(event: PurrEventPayloadMap["review-published"]): void {
-    this.broadcast("review-published", event);
+  publishReviewPublished(change: ChangeRef, event: ChangeEventBody<"review-published">): void {
+    this.broadcastAbout("review-published", change, event);
   }
 
   publishWhitespaceModeChanged(event: WhitespaceModeChangedEvent): void {
     this.broadcast("whitespace-mode", event);
   }
-  publishReviewChanged(event: PurrEventPayloadMap["review-changed"]): void {
-    this.broadcast("review-changed", event);
+  publishReviewChanged(change: ChangeRef): void {
+    this.broadcastAbout("review-changed", change, {});
   }
 
-  publishStatusChanged(event: PurrEventPayloadMap["status-changed"]): void {
-    this.broadcast("status-changed", event);
+  publishStatusChanged(change: ChangeRef): void {
+    this.broadcastAbout("status-changed", change, {});
   }
 
-  publishSnapshotChanged(event: PurrEventPayloadMap["snapshot-changed"]): void {
-    this.broadcast("snapshot-changed", event);
+  publishSnapshotChanged(change: ChangeRef, event: ChangeEventBody<"snapshot-changed">): void {
+    this.broadcastAbout("snapshot-changed", change, event);
   }
 
-  publishPrActing(event: PurrEventPayloadMap["pr-acting"]): void {
-    this.broadcast("pr-acting", event);
+  publishPrActing(change: ChangeRef): void {
+    this.broadcastAbout("pr-acting", change, {});
   }
 
   publishAuthChanged(): void {
@@ -333,7 +385,7 @@ export class EventBroker {
 
 export const getActiveBrokers = (): ReadonlySet<EventBroker> => activeBrokers;
 
-export function broadcastEvent<K extends PurrEventName>(
+export function broadcastEvent<K extends Exclude<PurrEventName, ChangeEventName>>(
   name: K,
   data: PurrEventPayloadMap[K],
 ): void {
@@ -345,36 +397,40 @@ export function broadcastEvent<K extends PurrEventName>(
 /**
  * Publish a `move-index-updated` event to all active SSE streams across all running brokers.
  *
- * Exact signature called by MoveService:
- * `publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void`
+ * Called by MoveService with the change its scope belongs to.
  */
-export function publishMoveIndexUpdated(event: PurrEventPayloadMap["move-index-updated"]): void {
-  broadcastEvent("move-index-updated", event);
+export function publishMoveIndexUpdated(
+  change: ChangeRef,
+  event: ChangeEventBody<"move-index-updated">,
+): void {
+  for (const broker of activeBrokers) broker.publishMoveIndexUpdated(change, event);
 }
 
 /**
  * Publish a `formatting-updated` event to all active SSE streams across all running brokers.
  */
-export function publishFormattingUpdated(event: PurrEventPayloadMap["formatting-updated"]): void {
-  broadcastEvent("formatting-updated", event);
+export function publishFormattingUpdated(
+  change: ChangeRef,
+  event: ChangeEventBody<"formatting-updated">,
+): void {
+  for (const broker of activeBrokers) broker.publishFormattingUpdated(change, event);
 }
 
 /**
  * Publish a `check-annotations-updated` event to all active SSE streams across all running brokers.
  */
 export function publishCheckAnnotationsUpdated(
-  event: PurrEventPayloadMap["check-annotations-updated"],
+  change: ChangeRef,
+  event: ChangeEventBody<"check-annotations-updated">,
 ): void {
-  broadcastEvent("check-annotations-updated", event);
+  for (const broker of activeBrokers) broker.publishCheckAnnotationsUpdated(change, event);
 }
 
 /**
  * Publish a `review-records-updated` event to all active SSE streams across all running brokers.
  */
-export function publishReviewRecordsUpdated(
-  event: PurrEventPayloadMap["review-records-updated"],
-): void {
-  broadcastEvent("review-records-updated", event);
+export function publishReviewRecordsUpdated(change: ChangeRef): void {
+  for (const broker of activeBrokers) broker.publishReviewRecordsUpdated(change);
 }
 
 /**
@@ -387,8 +443,11 @@ export function publishWhitespaceModeChanged(event: WhitespaceModeChangedEvent):
 /**
  * Publish a `snapshot-changed` event to all active SSE streams across all running brokers.
  */
-export function publishSnapshotChanged(event: PurrEventPayloadMap["snapshot-changed"]): void {
-  broadcastEvent("snapshot-changed", event);
+export function publishSnapshotChanged(
+  change: ChangeRef,
+  event: ChangeEventBody<"snapshot-changed">,
+): void {
+  for (const broker of activeBrokers) broker.publishSnapshotChanged(change, event);
 }
 
 export const resetForTests = (): void => {

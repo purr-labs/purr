@@ -66,7 +66,7 @@ const p2Session = (t: import("node:test").TestContext) => {
     },
   };
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  const sess = session as any as import("../src/review.ts").Session;
+  const sess = session as any as import("../src/review.ts").GitHubSession;
   return { p2, repo, session: sess };
 };
 
