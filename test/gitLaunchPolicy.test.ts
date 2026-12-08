@@ -568,7 +568,10 @@ const launcherNames = (source: string): string[] => {
 
 const escapeName = (name: string): string => name.replace(/[.$]/g, "\\$&");
 
-/** Every launch of git in `source`, as written. */
+/**
+ * Each launch in `source` that names git as a literal "git" in one of the forms below, as
+ * written. A command held in a constant, or an imported `$`, is not seen.
+ */
 const gitLaunchesIn = (source: string): string[] => {
   const forms = [
     // Bun's array and object forms, and its shell.
@@ -582,7 +585,7 @@ const gitLaunchesIn = (source: string): string[] => {
   return forms.flatMap((form) => [...source.matchAll(form)].map((match) => match[0]));
 };
 
-void test("every git child in the server starts at the launcher", () => {
+void test('no server source launches a literal "git" outside the launcher', () => {
   const root = join(import.meta.dirname, "..", "src");
   const found = readdirSync(root, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".ts"))
@@ -595,7 +598,7 @@ void test("every git child in the server starts at the launcher", () => {
   assert.deepEqual(found.toSorted(), ['git.ts: execFileAsync("git"', 'git.ts: spawn("git"']);
 });
 
-void test("the launcher census sees every way a source could start git", () => {
+void test('the launcher census sees a literal "git" in each listed launch form', () => {
   const caught = [
     `import { spawn as run } from "node:child_process";\nrun("git", ["status"]);`,
     `import { execFile as ef } from "child_process";\nconst p = promisify(ef);\np("git", []);`,
