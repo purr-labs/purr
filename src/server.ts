@@ -458,6 +458,7 @@ import {
   type LocalProviders,
 } from "./providers/dispatch.ts";
 import { createLocalSessions } from "./providers/localSessions.ts";
+import { committedInLocalState } from "./providers/local/state.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import {
   NO_CAPABILITIES,
@@ -6137,6 +6138,20 @@ export const startServer = async ({
     }
   };
   /**
+   * `write`, a failure the change's state store reports committed (`committedInLocalState`:
+   * its refs moved, whatever failed after) answered as the write's `CommittedError`.
+   */
+  const storeCommitted = async <T>(session: LocalSession, write: () => Promise<T>): Promise<T> => {
+    try {
+      return await write();
+    } catch (error) {
+      if (error instanceof CommittedError || !committedInLocalState(error)) throw error;
+      // Other tabs of the change read it again.
+      eventBroker.publishReviewChanged(session.change);
+      throw new CommittedError(localCommit(session), error);
+    }
+  };
+  /**
    * A local change's review after a write that committed at `committed`: re-read, stamped with
    * that revision.
    */
@@ -6451,7 +6466,9 @@ export const startServer = async ({
       // before a provider's failure is attributed to it.
       const { answer } = await fromProvider(id.provider, () =>
         runWithOp(op, () =>
-          declared === null ? write!(session, body) : runDeclared(session, declared.name, body),
+          storeCommitted(session, () =>
+            declared === null ? write!(session, body) : runDeclared(session, declared.name, body),
+          ),
         ),
       );
       return sendJson(res, 200, answer);
@@ -6471,13 +6488,22 @@ export const startServer = async ({
     const run = session.source.declared?.[name];
     if (!run) throw new UnservedOperationError(`POST ${session.change.provider}/${name}`);
     const committed = await serialized(session, async () => {
-      await run(body);
+      // An operation its state store reports committed moved the change even though it failed
+      // after: what it moved is served first, then it answers as committed.
+      const ran = await run(body).then(
+        () => null,
+        (error: unknown) => {
+          if (committedInLocalState(error)) return { error };
+          throw error;
+        },
+      );
       const at = localCommit(session);
       try {
         await afterLocalCommit(at, () => localSessions.refresh(session.change));
       } finally {
         eventBroker.publishReviewChanged(session.change);
       }
+      if (ran !== null) throw new CommittedError(at, ran.error);
       return at;
     });
     return { answer: { ok: true }, committed };

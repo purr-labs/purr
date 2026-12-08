@@ -717,3 +717,44 @@ void test("a provider named as a PR route begins fails startup before its launch
   assert.equal(owners.holds("review:local:sandbox#1"), false);
   assert.equal(existsSync(localChangeFiles("review", "sandbox", 1).lock), false);
 });
+
+void test("writes the provider's state committed before failing are committed under their ids, and recovered once", async (t) => {
+  ownStorage(t);
+  const tip = origin();
+  // The process fails once an operation's refs moved, before its data is written.
+  let failing = false;
+  const hooks: LocalStateHooks = {
+    afterRefs: () =>
+      failing ? Promise.reject(new Error("the metadata write failed")) : Promise.resolve(),
+  };
+  const first = await serve(t, durableRegistration(hooks));
+  const epoch = await epochOf(first.base);
+  const ops = async (id: string): Promise<Answer> =>
+    answer(await fetch(`${first.base}${PATH}/review/ops/${id}?epoch=${epoch}`));
+  await answer(await send(first.base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  failing = true;
+
+  // A comment: stored, its metadata write failing after.
+  const comment = `${PATH}/review/comments?op=op-comment&epoch=${epoch}`;
+  const body = { ...FILE_COMMENT, mode: "review" };
+  assert.equal(
+    typeof (await answer(await send(first.base, comment, "POST", body), 500)).committed,
+    "number",
+  );
+  assert.equal((await ops("op-comment")).status, "committed");
+  assert.equal((await answer(await send(first.base, comment, "POST", body))).duplicate, true);
+
+  // A reset: its head back at the first tip, its metadata write failing after.
+  const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
+  await answer(await send(first.base, reset, "POST", {}), 500);
+  assert.equal((await ops("op-reset")).status, "committed");
+  assert.equal((await answer(await send(first.base, reset, "POST", {}))).duplicate, true);
+  assert.equal((await sessionOf(first.base)).head, tip);
+  await first.owners.closeAll();
+
+  // The next process recovers the reset, once.
+  const second = await serve(t, durableRegistration({}));
+  const session = await sessionOf(second.base);
+  assert.deepEqual(session.provider, { [TEST_PROVIDER]: { resets: 1 } });
+  assert.equal(session.head, tip);
+});

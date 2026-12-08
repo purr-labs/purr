@@ -13,7 +13,11 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { localChangeFiles, localOriginDir } from "../src/providers/local/namespace.ts";
-import { openLocalChangeState } from "../src/providers/local/state.ts";
+import {
+  committedInLocalState,
+  LocalStateCommittedError,
+  openLocalChangeState,
+} from "../src/providers/local/state.ts";
 import { builderGit } from "./helpers/fixtureGit.ts";
 import { recordGitLaunches } from "./helpers/gitSpawnLog.ts";
 import { withEnv } from "./helpers/env.ts";
@@ -339,4 +343,24 @@ void test("a ref left out of an operation's state is deleted", async (t) => {
   await state.transact(() => ({ data: {}, refs: {} }));
   assert.throws(() => tip());
   assert.deepEqual(state.read().refs, {});
+});
+
+void test("a failure after an operation's refs moved reports it committed, and recovery finishes it", async (t) => {
+  const { first, second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  const stopped = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    afterRefs: () => Promise.reject(new Error("the metadata write failed")),
+  });
+  const failure = await stopped
+    .transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } }))
+    .then(
+      () => null,
+      (error: unknown) => error,
+    );
+  assert.ok(failure instanceof LocalStateCommittedError, String(failure));
+  assert.equal(committedInLocalState(new Error("wrapped", { cause: failure })), true);
+  assert.equal(tip(), first);
+  const next = openLocalChangeState(PROVIDER, "sandbox", 1, initial);
+  await next.recover();
+  assert.deepEqual(next.read(), { data: { n: 1 }, refs: { [HEAD]: first } });
 });

@@ -54,6 +54,27 @@ const isMeta = (value: unknown): value is Meta<unknown> =>
   isSnapshot(value) &&
   (!("intent" in value) || value.intent === undefined || isSnapshot(value.intent));
 
+/**
+ * An operation failed after its refs moved: it is committed (recovery finishes it), whatever
+ * failed after, with that failure as `cause`.
+ */
+export class LocalStateCommittedError extends Error {
+  override readonly cause: unknown;
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "LocalStateCommittedError";
+    this.cause = cause;
+  }
+}
+
+/** Whether `error`, or an error it was raised for (its `cause`s), is a committed operation's. */
+export const committedInLocalState = (error: unknown): boolean => {
+  for (let at: unknown = error; at instanceof Error; at = at.cause) {
+    if (at instanceof LocalStateCommittedError) return true;
+  }
+  return false;
+};
+
 /** Hooks a test parks or stops an operation at. */
 export interface LocalStateHooks {
   /** Runs once an operation's intent is recorded, before any ref moves. */
@@ -67,7 +88,8 @@ export interface LocalChangeState<T> {
   read(): LocalStateSnapshot<T>;
   /**
    * Moves the state to what `next` answers for the current one: intent, refs, data, in that
-   * order. An unfinished intent is finished first. Answers the new state.
+   * order. An unfinished intent is finished first. Answers the new state. A failure before the
+   * refs moved rolls the operation back; one after throws `LocalStateCommittedError`.
    */
   transact(
     next: (current: LocalStateSnapshot<T>) => LocalStateSnapshot<T>,
@@ -245,10 +267,15 @@ export const openLocalChangeState = <T>(
         writeMeta({ data: current.data, refs: current.refs });
         throw error;
       }
-      await hooks.afterRefs?.();
-      const done = { data: target.data, refs: target.refs };
-      writeMeta(done);
-      return done;
+      // The refs moved: the operation is committed, and recovery finishes it from here.
+      try {
+        await hooks.afterRefs?.();
+        const done = { data: target.data, refs: target.refs };
+        writeMeta(done);
+        return done;
+      } catch (error) {
+        throw new LocalStateCommittedError(error);
+      }
     },
     recover: async () => {
       requireCanonical(file);
