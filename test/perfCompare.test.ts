@@ -101,6 +101,17 @@ void test("a base checkout is built like this one before it is measured", () => 
     }),
     ["install", "build:web:perf"],
   );
+  // Grammars that don't fit a base that can't build its own: one side would highlight
+  // and the other not, so it isn't measured at all.
+  assert.throws(
+    () =>
+      baseBuildSteps({
+        ...base,
+        headGrammarsFitBase: false,
+        scripts: { "build:web:perf": "vite build" },
+      }),
+    /main has no build:grammars/,
+  );
   // A base that can't build the probe isn't measured at all.
   assert.throws(
     () => baseBuildSteps({ ...base, scripts: { "build:web": "vite build" } }),

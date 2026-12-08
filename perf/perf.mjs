@@ -207,8 +207,9 @@ const medians = (samples) =>
  * base without it can't be measured alike. `grammars/dist` is gitignored and
  * built in Docker: when this checkout's dist was built from the base's grammar
  * sources (`distMatchesSources`), the base gets a copy (the build is
- * reproducible); otherwise it builds its own. Without grammars here, neither
- * side has them.
+ * reproducible); otherwise it builds its own, and a base that can't is not
+ * measured: one side would highlight and the other not. Without grammars
+ * here, neither side has them.
  */
 export const baseBuildSteps = ({ ref, scripts, headHasGrammars, headGrammarsFitBase }) => {
   if (!scripts["build:web:perf"]) {
@@ -216,18 +217,17 @@ export const baseBuildSteps = ({ ref, scripts, headHasGrammars, headGrammarsFitB
       `perf: ${ref} has no build:web:perf, so it can't be measured like this checkout`,
     );
   }
-  return [
-    "install",
-    ...(scripts.codegen ? ["codegen"] : []),
-    "build:web:perf",
-    ...(!headHasGrammars
-      ? []
-      : headGrammarsFitBase
-        ? ["copy-grammars"]
-        : scripts["build:grammars"]
-          ? ["build:grammars"]
-          : []),
-  ];
+  const grammars = !headHasGrammars
+    ? []
+    : headGrammarsFitBase
+      ? ["copy-grammars"]
+      : ["build:grammars"];
+  if (grammars[0] === "build:grammars" && !scripts["build:grammars"]) {
+    throw new Error(
+      `perf: ${ref} has no build:grammars and this checkout's grammars weren't built from its sources, so both sides can't be given matching grammars`,
+    );
+  }
+  return ["install", ...(scripts.codegen ? ["codegen"] : []), "build:web:perf", ...grammars];
 };
 
 /**
