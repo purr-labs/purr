@@ -19,8 +19,8 @@ import { Spinner } from "./Spinner.tsx";
 
 import { isSvgFilename } from "../lib/diff.ts";
 import { prReadScope } from "../lib/prRef.ts";
-import { usePrIncarnation } from "../queries/acting.ts";
-import { rawUrl, repoRawUrl } from "../queries/raw.ts";
+import { useNoAccount, usePrIncarnation } from "../queries/acting.ts";
+import { changeRawUrl, repoRawUrl } from "../queries/raw.ts";
 
 export type { ImageDiffMode, ImageZoomMode };
 
@@ -382,12 +382,15 @@ export const ImageDiffView = ({
   // binding has ended, so an image asked for after a rebind is never served as another identity.
   const scopePr = surface.kind === "commit" ? surface.scope : pr ? prReadScope(pr) : null;
   const incarnation = usePrIncarnation(scopePr?.kind === "pr" ? scopePr.pr : null);
+  const noAccount = useNoAccount(pr);
   const imageUrl = (path: string, rev: string): string | null => {
     if (surface.kind === "commit") {
       if (surface.scope.kind === "pr" && incarnation === undefined) return null;
       return repoRawUrl(surface.scope, surface.repoPath, path, rev, incarnation ?? null);
     }
-    return pr && incarnation !== undefined ? rawUrl(pr, path, rev, incarnation) : null;
+    return pr && incarnation !== undefined
+      ? changeRawUrl(pr, noAccount, path, rev, incarnation)
+      : null;
   };
   const beforeUrl =
     hasBefore && baseRev !== null && (surface.kind !== "commit" || baseRev !== "")

@@ -849,7 +849,8 @@ const NO_ACTING_ANSWER = {
 };
 
 /** Whether `ref` is known not to need an account; reactive on the UI state's refs. */
-const useNoAccount = (ref: PrLocated | null): boolean => {
+/** Reactive: whether `ref` is a change no account serves (a local change), as its ref says. */
+export const useNoAccount = (ref: PrLocated | null): boolean => {
   const stored = useUi((state) => (ref ? needsAccountInState(state, ref.locator) : undefined));
   return ref !== null && (directNeedsAccount(ref) ?? stored) === false;
 };
@@ -964,13 +965,15 @@ export const ActivePrRevisionContext = createContext<ActivePrRevision | null>(nu
 
 /**
  * Reactive: the PR's current binding incarnation from its acting answer, which alone moves it;
- * null when the answer names none (or without PR scoping), undefined until it is known.
+ * null when the answer names none, for a change no account serves (it has no acting answer and
+ * no binding) or without PR scoping; undefined until it is known.
  */
 export const usePrIncarnation = (ref: PrLocated | null): string | null | undefined => {
   const active = useContext(ActivePrActingContext);
+  const noAccount = useNoAccount(ref);
   const matchesActive = ref !== null && active !== null && active.pr === prKey(ref);
   const otherActing = useActing(ref !== null && !matchesActive ? ref : null);
-  if (!isPrScoped()) return null;
+  if (!isPrScoped() || noAccount) return null;
   if (ref === null) return undefined;
   return (matchesActive ? active.acting : otherActing)?.incarnation;
 };

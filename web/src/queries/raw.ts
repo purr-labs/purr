@@ -2,7 +2,7 @@ import { prApiPath } from "@purr/api-types";
 import type { DefaultError } from "@tanstack/react-query";
 import type { PrLocated } from "@purr/api-types";
 import { incarnationOfPr } from "../api.ts";
-import { repoReadPath, type ReadScope } from "../lib/prRef.ts";
+import { prReadScope, repoReadPath, type PrTab, type ReadScope } from "../lib/prRef.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { prKey, rawKey } from "./keys.ts";
 import { snapshotApiBytes } from "./snapshot.ts";
@@ -36,6 +36,24 @@ export const repoRawUrl = (
   incarnation: string | null,
 ): string =>
   `${repoReadPath(scope, repoPath)}/raw?${rawQueryString(path, rev, scope.kind === "pr" ? incarnation : null)}`;
+
+/**
+ * An image's bytes in `pr`'s file at `rev`. A change no account serves (`noAccount`, a local
+ * change) has no PR raw route: its files are read through its own repository's read, with no
+ * incarnation. Null while that repository is not known.
+ */
+export const changeRawUrl = (
+  pr: PrTab,
+  noAccount: boolean,
+  path: string,
+  rev: string,
+  incarnation: string | null,
+): string | null => {
+  if (!noAccount) return rawUrl(pr, path, rev, incarnation);
+  return pr.repoPath === undefined
+    ? null
+    : repoRawUrl(prReadScope(pr), pr.repoPath, path, rev, null);
+};
 
 export const rawQuery = (
   pr: PrLocated,

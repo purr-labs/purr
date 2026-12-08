@@ -118,8 +118,8 @@ import {
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { useReadScope } from "../lib/readScope.tsx";
 import { judgedImageUrl, useMintedRender, type ImageResolve } from "../queries/assetUrls.ts";
-import { usePrIncarnation } from "../queries/acting.ts";
-import { rawUrl, repoRawUrl } from "../queries/raw.ts";
+import { useNoAccount, usePrIncarnation } from "../queries/acting.ts";
+import { changeRawUrl, repoRawUrl } from "../queries/raw.ts";
 
 export interface MarkdownDiffViewProps {
   file: DiffFile;
@@ -1978,15 +1978,16 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   // A file's text is the same whoever reads it: its images mint under the PR's current
   // incarnation, and its relative images read the file's own rev under that incarnation.
   const incarnation = usePrIncarnation(rawScope.kind === "pr" ? rawScope.pr : null);
+  const noAccount = useNoAccount(rawPr);
   const rawImage = useCallback(
     (p: string, rev: string): string | null => {
       if (rawScope.kind === "global") return repoRawUrl(rawScope, repoPath, p, rev, null);
       if (incarnation === undefined) return null;
       return rawPr
-        ? rawUrl(rawPr, p, rev, incarnation)
+        ? changeRawUrl(rawPr, noAccount, p, rev, incarnation)
         : repoRawUrl(rawScope, repoPath, p, rev, incarnation);
     },
-    [rawPr, rawScope, repoPath, incarnation],
+    [rawPr, rawScope, repoPath, incarnation, noAccount],
   );
   const sideContext = useCallback(
     (
