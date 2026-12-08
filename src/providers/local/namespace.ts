@@ -37,7 +37,7 @@ const configuredRoot = (kind: StorageKind): string =>
  * creates the root. A root another process creates later canonicalizes to the same path, as
  * no ancestor of a configured state or cache directory changes under a running purr.
  */
-// oxlint-disable-next-line purr/no-adhoc-state -- memo: each configured namespace root's realpath, so the git launcher classifies without a filesystem lookup
+// oxlint-disable-next-line purr/no-adhoc-state -- index: each configured namespace root's realpath, so the git launcher classifies without a filesystem lookup
 const canonicalRoots = new Map<string, string>();
 
 /** The memo's key for a configured root: a relative one with the working directory it starts at. */
