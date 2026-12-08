@@ -81,6 +81,7 @@ const durableRegistration = (
       durable: {
         afterIntent: () => hooks.afterIntent?.() ?? Promise.resolve(),
         afterRefs: () => hooks.afterRefs?.() ?? Promise.resolve(),
+        beforeRollback: () => hooks.beforeRollback?.() ?? Promise.resolve(),
       },
     }),
     changes,
@@ -1036,4 +1037,33 @@ void test("a reset refused by a ref conflict keeps the review, and a later write
   await owners.release(KEY);
   assert.equal((await review(base)).threads?.length, 1);
   assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 0 } });
+});
+
+void test("a comment whose rollback cannot be written is committed, and recovered exactly once", async (t) => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const refuse = (what: string) => () =>
+    failing ? Promise.reject(new Error(what)) : Promise.resolve();
+  const hooks: LocalStateHooks = {
+    afterIntent: refuse("failed after its intent"),
+    beforeRollback: refuse("the rollback write failed"),
+  };
+  const { base, owners } = await serve(t, durableRegistration(hooks));
+  const epoch = await epochOf(base);
+  failing = true;
+  const comment = `${PATH}/review/comments?op=op-comment&epoch=${epoch}`;
+  const failed = await answer(
+    await send(base, comment, "POST", { ...FILE_COMMENT, mode: "review" }),
+    500,
+  );
+  failing = false;
+  // Its intent stands, so it is committed, not refused, and shown as such.
+  assert.equal(typeof failed.committed, "number");
+  const ops = await answer(await fetch(`${base}${PATH}/review/ops/op-comment?epoch=${epoch}`));
+  assert.equal(ops.status, "committed");
+  assert.equal((await review(base)).threads?.length, 1);
+  // The next owner's recovery finishes it once.
+  await owners.release(KEY);
+  assert.equal((await review(base)).threads?.length, 1);
 });

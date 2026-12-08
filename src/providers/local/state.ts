@@ -55,15 +55,19 @@ const isMeta = (value: unknown): value is Meta<unknown> =>
   (!("intent" in value) || value.intent === undefined || isSnapshot(value.intent));
 
 /**
- * An operation failed after its refs moved: it is committed (recovery finishes it), whatever
- * failed after, with that failure as `cause`.
+ * An operation failed with its intent left standing: after its refs moved, or before when its
+ * rollback could not be written (`rollbackFailure`). It is committed (recovery finishes it),
+ * with what failed as `cause`.
  */
 export class LocalStateCommittedError extends Error {
   override readonly cause: unknown;
-  constructor(cause: unknown) {
+  /** Why the intent could not be removed, when the operation failed before its refs moved. */
+  readonly rollbackFailure: unknown;
+  constructor(cause: unknown, rollbackFailure?: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = "LocalStateCommittedError";
     this.cause = cause;
+    this.rollbackFailure = rollbackFailure;
   }
 }
 
@@ -81,6 +85,11 @@ export interface LocalStateHooks {
   afterIntent?: () => Promise<void>;
   /** Runs once an operation's refs moved, before its data is written and its intent cleared. */
   afterRefs?: () => Promise<void>;
+  /**
+   * Runs as a failed operation's metadata is rolled back, before its intent is removed: failing,
+   * it stands for that rollback's write failing.
+   */
+  beforeRollback?: () => Promise<void>;
 }
 
 export interface LocalChangeState<T> {
@@ -266,7 +275,15 @@ export const openLocalChangeState = <T>(
         // Nothing moved: whatever failed before the refs moved, the operation is rolled back
         // (its intent removed), so recovery never finishes a write that was refused. Only a
         // process that stops here, answering nothing, leaves the intent for recovery.
-        writeMeta({ data: current.data, refs: current.refs });
+        try {
+          await hooks.beforeRollback?.();
+          writeMeta({ data: current.data, refs: current.refs });
+        } catch (rollbackFailure) {
+          // The intent stands, and recovery will finish it: the operation is reported
+          // committed, resting on that roll-forward as a failure after the refs moved does.
+          throw new LocalStateCommittedError(error, rollbackFailure);
+        }
+        // Refused only once the intent is known to be gone.
         throw error;
       }
       // The refs moved: the operation is committed, and recovery finishes it from here.
