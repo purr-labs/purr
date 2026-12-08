@@ -257,6 +257,15 @@ const THREAD_WITH_PENDING_REPLY = JSON.stringify({
 
 /** GitHub's answers to the pending-review writes that read theirs. */
 const PENDING_ANSWERS: Record<string, string> = {
+  "addPullRequestReview(": JSON.stringify({
+    data: { addPullRequestReview: { pullRequestReview: { id: "PRR_1", body: "" } } },
+  }),
+  "updatePullRequestReview(": JSON.stringify({
+    data: { updatePullRequestReview: { pullRequestReview: { id: "PRR_1" } } },
+  }),
+  "deletePullRequestReview(": JSON.stringify({
+    data: { deletePullRequestReview: { pullRequestReview: { id: "PRR_1" } } },
+  }),
   "addPullRequestReviewThread(": JSON.stringify({
     data: { addPullRequestReviewThread: { thread: { id: "PRRT_1" } } },
   }),

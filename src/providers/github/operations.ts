@@ -33,6 +33,7 @@ import {
   GitHubTimeoutError,
   isMissingBodyQuirk,
 } from "../../githubErrors.ts";
+import { mutationNotApplied } from "../../githubTransport.ts";
 import {
   deriveMergeBox,
   headRefIdOf,
@@ -559,6 +560,8 @@ export const githubChangeOperations = (
           false,
         );
       }
+      // Taken back: nothing of the write stands.
+      mutationNotApplied();
       throw new CommentMisplacedError(
         "GitHub put this comment on a different line than the one you chose, so purr took it back.",
         true,

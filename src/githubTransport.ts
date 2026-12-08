@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { trimTrailingSlashes } from "@purr/github-refs";
 import type { Lease } from "./account/account.ts";
 import { AccountChangedError } from "./account/account.ts";
@@ -19,6 +20,39 @@ export class AccountUnconfirmedError extends AccountNotWritableError {
   }
 }
 
+export type MutationPhase = "not-started" | "not-sent" | "maybe-sent" | "accepted" | "refused";
+
+export interface MutationAttempt {
+  readonly phase: MutationPhase;
+  readonly set: (phase: MutationPhase) => void;
+}
+
+export const createMutationAttempt = (): MutationAttempt => {
+  let phase: MutationPhase = "not-started";
+  return {
+    get phase() {
+      return phase;
+    },
+    set: (next: MutationPhase) => {
+      phase = next;
+    },
+  };
+};
+
+const mutationAttemptStorage = new AsyncLocalStorage<MutationAttempt>();
+
+export const runWithMutationAttempt = <T>(attempt: MutationAttempt, fn: () => T): T =>
+  mutationAttemptStorage.run(attempt, fn);
+
+export const currentMutationAttempt = (): MutationAttempt | undefined =>
+  mutationAttemptStorage.getStore();
+
+/**
+ * GitHub accepted the request but its answer says the mutation took no effect (a thread it
+ * would not create, a comment taken back): the running attempt is a refusal, not an acceptance.
+ */
+export const mutationNotApplied = (): void => currentMutationAttempt()?.set("refused");
+
 export type GitHubRequest = {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   endpoint: "rest" | "graphql" | "uploads";
@@ -30,6 +64,8 @@ export type GitHubRequest = {
   body?: string | Uint8Array;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Reports write dispatch phases as the transport executes this request. */
+  onPhase?: (phase: MutationPhase) => void;
 };
 
 export type GitHubResponse = {
@@ -169,17 +205,29 @@ export const fetchGitHubTransport = (deps: {
   const fetchImpl = deps.fetch ?? fetch;
 
   return async (lease: Lease, request: GitHubRequest): Promise<GitHubResponse> => {
-    // 1 & 2. Dispatch authorization
-    validateDispatch(lease, request, deps.isCurrent);
+    const notifyPhase = (phase: MutationPhase): void => {
+      if (!request.write) return;
+      (request.onPhase ?? currentMutationAttempt()?.set)?.(phase);
+    };
 
-    // 3, 4, 5. Path validation, URL building & authorization
-    const { url: finalUrl, token } = validatePathAndBuildUrl(lease, request);
+    let finalUrl: string;
+    let token: string;
+    try {
+      // 1 & 2. Dispatch authorization
+      validateDispatch(lease, request, deps.isCurrent);
 
-    // 6. Caller abort check before proceeding
-    if (request.signal?.aborted) {
-      throw new GitHubAbortError("GitHub request aborted", {
-        cause: request.signal.reason,
-      });
+      // 3, 4, 5. Path validation, URL building & authorization
+      ({ url: finalUrl, token } = validatePathAndBuildUrl(lease, request));
+
+      // 6. Caller abort check before proceeding
+      if (request.signal?.aborted) {
+        throw new GitHubAbortError("GitHub request aborted", {
+          cause: request.signal.reason,
+        });
+      }
+    } catch (error) {
+      notifyPhase("not-sent");
+      throw error;
     }
 
     // 7. Headers construction with allowlist
@@ -221,6 +269,7 @@ export const fetchGitHubTransport = (deps: {
         if (request.signal) {
           request.signal.removeEventListener("abort", onAbort);
         }
+        notifyPhase("not-sent");
         throw new TypeError("timeoutMs must be a positive number");
       }
       timeoutTimer = setTimeout(() => {
@@ -242,6 +291,7 @@ export const fetchGitHubTransport = (deps: {
         init.body = request.body as unknown as BodyInit;
       }
 
+      notifyPhase("maybe-sent");
       const response = await fetchImpl(finalUrl, init);
       const body = await response.text();
 

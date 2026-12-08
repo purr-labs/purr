@@ -147,7 +147,13 @@ import { createDeviceFlow, type DeviceFlowManager } from "./account/deviceFlow.t
 import { PURR_OAUTH_CLIENT_ID } from "@purr/constants";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { SecretStoreError } from "./account/secrets.ts";
-import { AccountNotWritableError, AccountUnconfirmedError } from "./githubTransport.ts";
+import {
+  AccountNotWritableError,
+  AccountUnconfirmedError,
+  createMutationAttempt,
+  runWithMutationAttempt,
+  type MutationAttempt,
+} from "./githubTransport.ts";
 import {
   GitHubApiError,
   GitHubNetworkError,
@@ -4157,6 +4163,72 @@ const serverControllerHooks = new WeakMap<Server, ServerControllersHook>();
 export const serverControllersOf = (server: Server): ServerControllersHook | undefined =>
   serverControllerHooks.get(server);
 
+class OutcomeUnknownError extends Error {
+  readonly code = "outcome-unknown";
+  override readonly cause: unknown;
+  constructor(cause?: unknown) {
+    super("Couldn't confirm whether GitHub received this change", { cause });
+    this.name = "OutcomeUnknownError";
+    this.cause = cause;
+  }
+}
+
+const committedRevisionOf = (result: unknown, fallback: number): number => {
+  if (typeof result === "object" && result !== null) {
+    if ("committed" in result && typeof result.committed === "number") return result.committed;
+    if (
+      "ackStamp" in result &&
+      typeof result.ackStamp === "object" &&
+      result.ackStamp !== null &&
+      "revision" in result.ackStamp &&
+      typeof result.ackStamp.revision === "number"
+    ) {
+      return result.ackStamp.revision;
+    }
+    if (
+      "stamp" in result &&
+      typeof result.stamp === "object" &&
+      result.stamp !== null &&
+      "revision" in result.stamp &&
+      typeof result.stamp.revision === "number"
+    ) {
+      return result.stamp.revision;
+    }
+  }
+  return fallback;
+};
+
+const runGitHubWrite = async <T>(
+  op: { ops: OperationRegistry; id: string } | undefined,
+  entry: SessionEntry,
+  fn: (attempt: MutationAttempt) => Promise<T>,
+): Promise<T> => {
+  const attempt = createMutationAttempt();
+  try {
+    const result = await runWithMutationAttempt(attempt, () => fn(attempt));
+    if (op) {
+      op.ops.commit(op.id, committedRevisionOf(result, entry.session.ledger.revision));
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof CommittedError) {
+      op?.ops.commit(op.id, error.committed);
+      throw error;
+    }
+    if (attempt.phase === "accepted") {
+      const committed = entry.session.ledger.revision;
+      op?.ops.commit(op.id, committed);
+      throw new CommittedError(committed, error);
+    }
+    if (attempt.phase === "maybe-sent") {
+      op?.ops.unknown(op.id);
+      throw new OutcomeUnknownError(error);
+    }
+    op?.ops.refuse(op.id);
+    throw error;
+  }
+};
+
 const runWithOp = async <T extends { committed: number }>(
   op: { ops: OperationRegistry; id: string } | undefined,
   fn: () => Promise<T>,
@@ -6598,7 +6670,6 @@ export const startServer = async ({
       });
       return null;
     }
-    admitted(ledger);
     const prior = ledger.ops.register(id);
     if (prior) {
       if (prior.status === "pending") {
@@ -6611,11 +6682,17 @@ export const startServer = async ({
           code: "refused",
           error: responseError("this change was not saved").message,
         });
+      } else if (prior.status === "unknown") {
+        sendJson(res, 409, {
+          code: "outcome-unknown",
+          error: responseError("this change may or may not have been saved").message,
+        });
       } else {
         sendJson(res, 200, { duplicate: true, status: "committed", committed: prior.committed });
       }
       return null;
     }
+    admitted(ledger);
     return { ledger, ops: ledger.ops, id };
   };
   /** The operation `tail` names when it is `<provider>/<name>`, a declared operation's route. */
@@ -9964,249 +10041,263 @@ export const startServer = async ({
       return updateReviewPayload(entry, ref, true);
     },
 
-    "POST review/comments": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
-      const comment = asReviewCommentBody(body);
-      // A review-mode comment was refused before the open where the provider has no pending
-      // reviews (`bodyCapability`).
-      const mode = comment.mode ?? "review";
-      // Normalized once, shared verbatim by the online mutation and the
-      // outbox entry — a replayed comment must be the same thread the online
-      // path would have opened.
-      // Content that no longer exists at head is anchored at the earlier
-      // PR commit that has it (src/commitAnchor.ts); null means head.
-      const anchorCommit =
-        comment.subjectType === "LINE" && comment.commit !== undefined
-          ? await resolveAnchorCommit(session, comment.commit)
-          : null;
-      // A single comment's REST replay needs a commit sha GraphQL's
-      // line-anchored addReviewThread never did — captured now, at the
-      // same head the diff was shown against when the comment was drafted
-      // (or at the anchor commit).
-      const input = commentInputOf(comment, mode, anchorCommit, session.pr.head);
-      if (anchorCommit !== null && mode === "review" && input.subjectType === "LINE") {
-        // No outbox for this one: joining a pending review at an earlier
-        // commit depends on the viewer's pending review at post time.
-        requireOnline();
-        await addReviewCommentAtCommit(session, anchorCommit, input, gh!);
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      }
-      if (!connectivity.isOnline()) {
-        requireCurrent(entry, lease!);
-        return acceptIntoOutbox(entry, { kind: "comment", comment: input });
-      }
-      try {
-        if (mode === "single") {
-          // Wrapped, unlike the `review` branch below, because THIS one publishes:
-          // a single comment is a real, immediately-visible REST comment that bumps
-          // the PR's `updatedAt`, so without the window a poll tick logs the user's
-          // own comment as upstream activity. The pending-review branch is
-          // deliberately left unwrapped — a pending review is private to its author
-          // and does not bump `updatedAt`, so wrapping it would only swallow
-          // genuine upstream events that happened to land during the post.
-          await withOwnMutation(ref, async () => {
-            await changeOperationsOf(session, gh!, hostCapabilities()).postComment(
-              anchorCommit ?? session.pr.head,
-              input,
-            );
-            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-          });
-          // GitHub records a single comment as a submitted review of its own,
-          // so it may now be the viewer's last review.
-          await reviewPublished(ref, session);
-        } else {
-          await addPendingReviewComment(
-            session.repo,
-            session.pr.number,
-            changeOperationsOf(session, gh!, hostCapabilities()),
-            input,
-            gh!.account,
-          );
+    "POST review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async (attempt) => {
+        const session = entry.session;
+        const comment = asReviewCommentBody(body);
+        // A review-mode comment was refused before the open where the provider has no pending
+        // reviews (`bodyCapability`).
+        const mode = comment.mode ?? "review";
+        // Normalized once, shared verbatim by the online mutation and the
+        // outbox entry — a replayed comment must be the same thread the online
+        // path would have opened.
+        // Content that no longer exists at head is anchored at the earlier
+        // PR commit that has it (src/commitAnchor.ts); null means head.
+        const anchorCommit =
+          comment.subjectType === "LINE" && comment.commit !== undefined
+            ? await resolveAnchorCommit(session, comment.commit)
+            : null;
+        // A single comment's REST replay needs a commit sha GraphQL's
+        // line-anchored addReviewThread never did — captured now, at the
+        // same head the diff was shown against when the comment was drafted
+        // (or at the anchor commit).
+        const input = commentInputOf(comment, mode, anchorCommit, session.pr.head);
+        if (anchorCommit !== null && mode === "review" && input.subjectType === "LINE") {
+          // No outbox for this one: joining a pending review at an earlier
+          // commit depends on the viewer's pending review at post time.
+          requireOnline();
+          await addReviewCommentAtCommit(session, anchorCommit, input, gh!);
+          return acknowledgeAndReadReview(entry, ref, lease!);
         }
-      } catch (error) {
-        // We only just found out we're offline: keep the comment anyway.
-        if (isNetworkError(error)) {
+        if (!connectivity.isOnline()) {
           requireCurrent(entry, lease!);
           return acceptIntoOutbox(entry, { kind: "comment", comment: input });
         }
-        // The shared rule, in GitHub's words: no single comment while the
-        // viewer has a pending review (the client withholds the button first).
-        if (mode === "single" && error instanceof ReviewAlreadyPendingError) {
-          throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
-        }
-        throw error;
-      }
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
-
-    "PATCH review/comments": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
-      const { id, body: text } = asCommentEditBody(body);
-      // A local (unsynced) comment's edit is an outbox write — no GitHub
-      // round-trip, so it works offline AND online (a kept syncError entry).
-      if (outbox.isLocalId(id)) {
-        requireCurrent(entry, lease!);
-        const updated = outbox.updateEntryBody(
-          outboxChangeOf(session),
-          outbox.fromLocalId(id),
-          text,
-          hostStateDir(session),
-          lease!.principal,
-        );
-        if (!updated) throw new BadRequest(`no local comment with id ${id}`);
-        const payload = await updateReviewPayload(entry, ref).catch(() => ({
-          ...getOfflineReviewPayload(entry),
-        }));
-        return { ...payload, outboxWrite: true };
-      }
-      requireOnline();
-      // Works on pending AND published comments (verified live) — GitHub
-      // itself rejects edits the viewer isn't allowed, and that rejection is
-      // surfaced as the error response; purr can't know the viewer better
-      // than gh's own auth does. Editing a published comment bumps the PR's
-      // `updatedAt` (a pending one doesn't), so acknowledge best-effort.
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).editComment(id, text);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
-
-    "DELETE review/comments": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
-      const { id } = asCommentDeleteBody(body);
-      // Deleting a local comment (a stuck syncError entry included) just
-      // removes it from the outbox — it never existed on GitHub.
-      if (outbox.isLocalId(id)) {
-        requireCurrent(entry, lease!);
-        if (
-          !outbox.removeEntry(
-            outboxChangeOf(session),
-            outbox.fromLocalId(id),
-            hostStateDir(session),
-            lease!.principal,
-          )
-        ) {
-          throw new BadRequest(`no local comment with id ${id}`);
-        }
-        const payload = await updateReviewPayload(entry, ref).catch(() => ({
-          ...getOfflineReviewPayload(entry),
-        }));
-        return { ...payload, outboxWrite: true };
-      }
-      requireOnline();
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).deleteComment(id);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
-
-    "POST review/replies": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const { threadId, body: text } = asThreadReplyBody(body);
-      // A local thread has no GitHub node id to anchor a reply to until its
-      // own replay lands — replaying a reply before/without its thread would
-      // be undispatchable, so this is refused rather than queued.
-      if (outbox.isLocalId(threadId)) {
-        throw new BadRequest("this comment hasn't synced to GitHub yet — reply once it has");
-      }
-      if (!connectivity.isOnline()) {
-        requireCurrent(entry, lease!);
-        return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
-      }
-      return withOwnMutation(ref, async () => {
         try {
-          // GitHub's semantics: joins the pending review when one exists,
-          // posts immediately otherwise. Either way, acknowledging afterward
-          // is safe — joining a pending review never bumps `updatedAt`, so
-          // the refetch below just observes the same value it already
-          // tracked.
-          await changeOperationsOf(entry.session, gh!, hostCapabilities()).reply(threadId, text);
+          if (mode === "single") {
+            // Wrapped, unlike the `review` branch below, because THIS one publishes:
+            // a single comment is a real, immediately-visible REST comment that bumps
+            // the PR's `updatedAt`, so without the window a poll tick logs the user's
+            // own comment as upstream activity. The pending-review branch is
+            // deliberately left unwrapped — a pending review is private to its author
+            // and does not bump `updatedAt`, so wrapping it would only swallow
+            // genuine upstream events that happened to land during the post.
+            await withOwnMutation(ref, async () => {
+              await changeOperationsOf(session, gh!, hostCapabilities()).postComment(
+                anchorCommit ?? session.pr.head,
+                input,
+              );
+              await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+            });
+            // GitHub records a single comment as a submitted review of its own,
+            // so it may now be the viewer's last review.
+            await reviewPublished(ref, session);
+          } else {
+            await addPendingReviewComment(
+              session.repo,
+              session.pr.number,
+              changeOperationsOf(session, gh!, hostCapabilities()),
+              input,
+              gh!.account,
+            );
+          }
         } catch (error) {
-          if (isNetworkError(error)) {
+          // Only a write proven unsent before dispatch goes into the outbox.
+          if (
+            (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
+            isNetworkError(error)
+          ) {
             requireCurrent(entry, lease!);
-            return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
+            return acceptIntoOutbox(entry, { kind: "comment", comment: input });
+          }
+          // The shared rule, in GitHub's words: no single comment while the
+          // viewer has a pending review (the client withholds the button first).
+          if (mode === "single" && error instanceof ReviewAlreadyPendingError) {
+            throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
           }
           throw error;
         }
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-        const payload = await acknowledgeAndReadReview(entry, ref, lease!);
-        // Posted immediately (no pending review to join), a reply is a
-        // submitted review of its own on GitHub: it may now be the viewer's last.
-        if (!payload.pending) await reviewPublished(ref, entry.session);
-        return payload;
-      });
-    },
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
 
-    "POST review/resolve": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      requireOnline();
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(entry.session, gh!, hostCapabilities()).resolveThread(
-          asThreadBody(body).threadId,
-        );
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-      });
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
-
-    "POST review/unresolve": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      requireOnline();
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(entry.session, gh!, hostCapabilities()).unresolveThread(
-          asThreadBody(body).threadId,
-        );
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-      });
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
-
-    "POST review/reactions": async (entry, ref, url, body, _scopes, _op, req, gh) => {
-      requireOnline();
-      const { subjectId, content, remove } = asReactionBody(body);
-      // The own-mutation window is needed because a reaction bumps the
-      // PR's `updatedAt`, so a poll tick landing while this call is in flight diffs
-      // it as upstream drift and logs an `activity` event: a tab dot, a feed line and
-      // a TabCard row for the user's own thumbs-up.
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(entry.session, gh!, hostCapabilities()).react(
-          subjectId,
-          content,
-          !remove,
-        );
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-      });
-      return { ok: true, stamp: acknowledgeReviewWrite(entry, ref) };
-    },
-
-    "POST review/body": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
-      requireOnline();
-      const text = asReviewBodyBody(body).body ?? "";
-      const change = changeOperationsOf(session, gh!, hostCapabilities());
-      const setBody = async (pending: { id: string; body: string }): Promise<void> => {
-        if (pending.body === text) return;
-        try {
-          await change.setReviewBody(pending.id, text);
-        } catch (error) {
-          // Persistence here is best-effort: the submit route passes the body along anyway.
-          if (!(error instanceof ReviewBodyRefusedError)) throw error;
+    "PATCH review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        const session = entry.session;
+        const { id, body: text } = asCommentEditBody(body);
+        // A local (unsynced) comment's edit is an outbox write — no GitHub
+        // round-trip, so it works offline AND online (a kept syncError entry).
+        if (outbox.isLocalId(id)) {
+          requireCurrent(entry, lease!);
+          const updated = outbox.updateEntryBody(
+            outboxChangeOf(session),
+            outbox.fromLocalId(id),
+            text,
+            hostStateDir(session),
+            lease!.principal,
+          );
+          if (!updated) throw new BadRequest(`no local comment with id ${id}`);
+          const payload = await updateReviewPayload(entry, ref).catch(() => ({
+            ...getOfflineReviewPayload(entry),
+          }));
+          return { ...payload, outboxWrite: true };
         }
-      };
-      // Creating WITH the body is the only way it stays editable (GitHub
-      // refuses body edits on reviews created without one); an empty body
-      // creates nothing.
-      const pending = await getOrCreatePendingReview(
-        session.repo,
-        session.pr.number,
-        change,
-        text ? () => change.startReview({ body: text }) : null,
-        gh!.account,
-      );
-      if (!pending.created && pending.id !== null) {
-        await setBody({ id: pending.id, body: pending.body });
-      }
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
+        requireOnline();
+        // Works on pending AND published comments (verified live) — GitHub
+        // itself rejects edits the viewer isn't allowed, and that rejection is
+        // surfaced as the error response; purr can't know the viewer better
+        // than gh's own auth does. Editing a published comment bumps the PR's
+        // `updatedAt` (a pending one doesn't), so acknowledge best-effort.
+        await withOwnMutation(ref, async () => {
+          await changeOperationsOf(session, gh!, hostCapabilities()).editComment(id, text);
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+        });
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
+
+    "DELETE review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        const session = entry.session;
+        const { id } = asCommentDeleteBody(body);
+        // Deleting a local comment (a stuck syncError entry included) just
+        // removes it from the outbox — it never existed on GitHub.
+        if (outbox.isLocalId(id)) {
+          requireCurrent(entry, lease!);
+          if (
+            !outbox.removeEntry(
+              outboxChangeOf(session),
+              outbox.fromLocalId(id),
+              hostStateDir(session),
+              lease!.principal,
+            )
+          ) {
+            throw new BadRequest(`no local comment with id ${id}`);
+          }
+          const payload = await updateReviewPayload(entry, ref).catch(() => ({
+            ...getOfflineReviewPayload(entry),
+          }));
+          return { ...payload, outboxWrite: true };
+        }
+        requireOnline();
+        await withOwnMutation(ref, async () => {
+          await changeOperationsOf(session, gh!, hostCapabilities()).deleteComment(id);
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+        });
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
+
+    "POST review/replies": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async (attempt) => {
+        const { threadId, body: text } = asThreadReplyBody(body);
+        // A local thread has no GitHub node id to anchor a reply to until its
+        // own replay lands — replaying a reply before/without its thread would
+        // be undispatchable, so this is refused rather than queued.
+        if (outbox.isLocalId(threadId)) {
+          throw new BadRequest("this comment hasn't synced to GitHub yet — reply once it has");
+        }
+        if (!connectivity.isOnline()) {
+          requireCurrent(entry, lease!);
+          return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
+        }
+        return withOwnMutation(ref, async () => {
+          try {
+            // GitHub's semantics: joins the pending review when one exists,
+            // posts immediately otherwise. Either way, acknowledging afterward
+            // is safe — joining a pending review never bumps `updatedAt`, so
+            // the refetch below just observes the same value it already
+            // tracked.
+            await changeOperationsOf(entry.session, gh!, hostCapabilities()).reply(threadId, text);
+          } catch (error) {
+            if (
+              (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
+              isNetworkError(error)
+            ) {
+              requireCurrent(entry, lease!);
+              return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
+            }
+            throw error;
+          }
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+          const payload = await acknowledgeAndReadReview(entry, ref, lease!);
+          // Posted immediately (no pending review to join), a reply is a
+          // submitted review of its own on GitHub: it may now be the viewer's last.
+          if (!payload.pending) await reviewPublished(ref, entry.session);
+          return payload;
+        });
+      }),
+
+    "POST review/resolve": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        requireOnline();
+        await withOwnMutation(ref, async () => {
+          await changeOperationsOf(entry.session, gh!, hostCapabilities()).resolveThread(
+            asThreadBody(body).threadId,
+          );
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+        });
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
+
+    "POST review/unresolve": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        requireOnline();
+        await withOwnMutation(ref, async () => {
+          await changeOperationsOf(entry.session, gh!, hostCapabilities()).unresolveThread(
+            asThreadBody(body).threadId,
+          );
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+        });
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
+
+    "POST review/reactions": async (entry, ref, url, body, _scopes, op, req, gh) =>
+      runGitHubWrite(op, entry, async () => {
+        requireOnline();
+        const { subjectId, content, remove } = asReactionBody(body);
+        // The own-mutation window is needed because a reaction bumps the
+        // PR's `updatedAt`, so a poll tick landing while this call is in flight diffs
+        // it as upstream drift and logs an `activity` event: a tab dot, a feed line and
+        // a TabCard row for the user's own thumbs-up.
+        await withOwnMutation(ref, async () => {
+          await changeOperationsOf(entry.session, gh!, hostCapabilities()).react(
+            subjectId,
+            content,
+            !remove,
+          );
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+        });
+        return { ok: true, stamp: acknowledgeReviewWrite(entry, ref) };
+      }),
+
+    "POST review/body": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        const session = entry.session;
+        requireOnline();
+        const text = asReviewBodyBody(body).body ?? "";
+        const change = changeOperationsOf(session, gh!, hostCapabilities());
+        const setBody = async (pending: { id: string; body: string }): Promise<void> => {
+          if (pending.body === text) return;
+          try {
+            await change.setReviewBody(pending.id, text);
+          } catch (error) {
+            // Persistence here is best-effort: the submit route passes the body along anyway.
+            if (!(error instanceof ReviewBodyRefusedError)) throw error;
+          }
+        };
+        // Creating WITH the body is the only way it stays editable (GitHub
+        // refuses body edits on reviews created without one); an empty body
+        // creates nothing.
+        const pending = await getOrCreatePendingReview(
+          session.repo,
+          session.pr.number,
+          change,
+          text ? () => change.startReview({ body: text }) : null,
+          gh!.account,
+        );
+        if (!pending.created && pending.id !== null) {
+          await setBody({ id: pending.id, body: pending.body });
+        }
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
 
     "POST review/submit": async (
       entry,
@@ -10214,222 +10305,235 @@ export const startServer = async ({
       url,
       body,
       _scopes,
-      _op,
+      op,
       req,
       gh,
       _lease,
       opts,
-    ): Promise<SubmitResult> => {
-      const { session } = entry;
-      requireOnline();
-      const { event, body: text } = asSubmitBody(body);
-      const change = changeOperationsOf(session, gh!, hostCapabilities());
-      let viewer = session.viewerLogin;
-      let blocked = eventBlockedReason(
-        viewer,
-        session.pr.author?.login,
-        event,
-        session.pr.author?.isBot,
-      );
-      if (blocked !== null) {
-        // If session.viewerLogin was carried from an earlier lookup, re-check
-        // live viewer login in case of `gh auth switch` before refusing with 400.
-        // As the session's own identity: the default's cached login for the default's
-        // session, a pinned identity's own (who acts on the change through `gh`) for a session
-        // bound to it, so the default's login is never written into another identity's session.
-        try {
-          const liveViewer =
-            opts?.served === undefined || opts.served.kind === "default"
-              ? await viewerLogin()
-              : await change.viewer();
-          if (liveViewer !== null && liveViewer !== viewer) {
-            await publishOn(session, () => {
-              session.viewerLogin = liveViewer;
+    ): Promise<SubmitResult> =>
+      runGitHubWrite(op, entry, async () => {
+        const { session } = entry;
+        requireOnline();
+        const { event, body: text } = asSubmitBody(body);
+        const change = changeOperationsOf(session, gh!, hostCapabilities());
+        let viewer = session.viewerLogin;
+        let blocked = eventBlockedReason(
+          viewer,
+          session.pr.author?.login,
+          event,
+          session.pr.author?.isBot,
+        );
+        if (blocked !== null) {
+          // If session.viewerLogin was carried from an earlier lookup, re-check
+          // live viewer login in case of `gh auth switch` before refusing with 400.
+          // As the session's own identity: the default's cached login for the default's
+          // session, a pinned identity's own (who acts on the change through `gh`) for a session
+          // bound to it, so the default's login is never written into another identity's session.
+          try {
+            const liveViewer =
+              opts?.served === undefined || opts.served.kind === "default"
+                ? await viewerLogin()
+                : await change.viewer();
+            if (liveViewer !== null && liveViewer !== viewer) {
+              await publishOn(session, () => {
+                session.viewerLogin = liveViewer;
+              });
+              viewer = liveViewer;
+              blocked = eventBlockedReason(
+                viewer,
+                session.pr.author?.login,
+                event,
+                session.pr.author?.isBot,
+              );
+            }
+          } catch {
+            // ignore lookup error, stick with original blocked verdict
+          }
+        }
+        if (blocked !== null) throw new BadRequest(blocked);
+        // Submitting with no pending review (e.g. a plain Approve) still goes
+        // through a pending review — created and submitted in one request.
+        const reviewId = await ensurePendingReview(
+          session.repo,
+          session.pr.number,
+          change,
+          gh!.account,
+        );
+        const result = await withOwnMutation(ref, async () => {
+          const submitted = await change
+            .submitReview(reviewId, event, text)
+            .catch((error: unknown) => {
+              if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
+              throw error;
             });
-            viewer = liveViewer;
-            blocked = eventBlockedReason(
-              viewer,
-              session.pr.author?.login,
-              event,
-              session.pr.author?.isBot,
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          return submitted;
+        });
+        // The review just submitted IS now the viewer's last one, so the
+        // "since my review" anchor is stale the moment this returns. Re-resolve
+        // it here (best-effort inside `attachLastReview`) rather than leaving
+        // the rail entry pointing at the previous review until the next refresh.
+        await reviewPublished(ref, session);
+        return {
+          state: result.state,
+          ...(result.url === undefined ? {} : { url: result.url }),
+          stamp: acknowledgeReviewWrite(entry, ref),
+        };
+      }),
+
+    "DELETE review": async (entry, ref, _url, _body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        const session = entry.session;
+        requireOnline();
+        const change = changeOperationsOf(session, gh!, hostCapabilities());
+        const pending = await change.pendingReview();
+        if (pending) await change.discardReview(pending.id);
+        // Record OUR OWN discard so the immediate reconcile below (and only
+        // it, within PENDING_DISCARD_WINDOW_MS) strips the discarded review's
+        // comments if they linger in reviewThreads for a beat (read-after-
+        // write lag, observed live) — without this evidence, a later plain GET
+        // racing another client's pending review must not strip anything.
+        recordPendingDiscard(prKey(session), undefined, servedAs(session).dispatch.pendingDiscards);
+        return acknowledgeAndReadReview(entry, ref, lease!, true);
+      }),
+
+    "POST review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async (attempt) => {
+        const session = entry.session;
+        const { body: text } = asConversationBody(body);
+        if (!connectivity.isOnline()) {
+          requireCurrent(entry, lease!);
+          return acceptIntoOutbox(entry, { kind: "conversation", body: text });
+        }
+        return withOwnMutation(ref, async () => {
+          try {
+            await changeOperationsOf(session, gh!, hostCapabilities()).postConversationComment(
+              text,
             );
-          }
-        } catch {
-          // ignore lookup error, stick with original blocked verdict
-        }
-      }
-      if (blocked !== null) throw new BadRequest(blocked);
-      // Submitting with no pending review (e.g. a plain Approve) still goes
-      // through a pending review — created and submitted in one request.
-      const reviewId = await ensurePendingReview(
-        session.repo,
-        session.pr.number,
-        change,
-        gh!.account,
-      );
-      const result = await withOwnMutation(ref, async () => {
-        const submitted = await change
-          .submitReview(reviewId, event, text)
-          .catch((error: unknown) => {
-            if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
+          } catch (error) {
+            if (
+              (attempt.phase === "not-started" || attempt.phase === "not-sent") &&
+              isNetworkError(error)
+            ) {
+              requireCurrent(entry, lease!);
+              return acceptIntoOutbox(entry, { kind: "conversation", body: text });
+            }
             throw error;
-          });
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-        return submitted;
-      });
-      // The review just submitted IS now the viewer's last one, so the
-      // "since my review" anchor is stale the moment this returns. Re-resolve
-      // it here (best-effort inside `attachLastReview`) rather than leaving
-      // the rail entry pointing at the previous review until the next refresh.
-      await reviewPublished(ref, session);
-      return {
-        state: result.state,
-        ...(result.url === undefined ? {} : { url: result.url }),
-        stamp: acknowledgeReviewWrite(entry, ref),
-      };
-    },
-
-    "DELETE review": async (entry, ref, _url, _body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
-      requireOnline();
-      const change = changeOperationsOf(session, gh!, hostCapabilities());
-      const pending = await change.pendingReview();
-      if (pending) await change.discardReview(pending.id);
-      // Record OUR OWN discard so the immediate reconcile below (and only
-      // it, within PENDING_DISCARD_WINDOW_MS) strips the discarded review's
-      // comments if they linger in reviewThreads for a beat (read-after-
-      // write lag, observed live) — without this evidence, a later plain GET
-      // racing another client's pending review must not strip anything.
-      recordPendingDiscard(prKey(session), undefined, servedAs(session).dispatch.pendingDiscards);
-      return acknowledgeAndReadReview(entry, ref, lease!, true);
-    },
-
-    "POST review/conversation": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
-      const { body: text } = asConversationBody(body);
-      if (!connectivity.isOnline()) {
-        requireCurrent(entry, lease!);
-        return acceptIntoOutbox(entry, { kind: "conversation", body: text });
-      }
-      return withOwnMutation(ref, async () => {
-        try {
-          await changeOperationsOf(session, gh!, hostCapabilities()).postConversationComment(text);
-        } catch (error) {
-          if (isNetworkError(error)) {
-            requireCurrent(entry, lease!);
-            return acceptIntoOutbox(entry, { kind: "conversation", body: text });
           }
-          throw error;
-        }
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-        return acknowledgeAndReadReview(entry, ref, lease!);
-      });
-    },
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          return acknowledgeAndReadReview(entry, ref, lease!);
+        });
+      }),
 
-    "PATCH review/conversation": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
-      const { id, body: text } = asCommentEditBody(body);
-      // Local (unsynced) conversation comments edit in the outbox, same as
-      // local review comments do in PATCH review/comments above.
-      if (outbox.isLocalId(id)) {
-        requireCurrent(entry, lease!);
-        const updated = outbox.updateEntryBody(
-          outboxChangeOf(session),
-          outbox.fromLocalId(id),
-          text,
-          hostStateDir(session),
-          lease!.principal,
-        );
-        if (!updated) throw new BadRequest(`no local comment with id ${id}`);
-        const payload = await updateReviewPayload(entry, ref).catch(() => ({
-          ...getOfflineReviewPayload(entry),
-        }));
-        return { ...payload, outboxWrite: true };
-      }
-      requireOnline();
-      // Same trust model as PATCH review/comments: GitHub enforces who may
-      // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
-      // the error surface.
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).editConversationComment(
-          id,
-          text,
-        );
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
-
-    "DELETE review/conversation": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
-      const { id } = asCommentDeleteBody(body);
-      if (outbox.isLocalId(id)) {
-        requireCurrent(entry, lease!);
-        if (
-          !outbox.removeEntry(
+    "PATCH review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        const session = entry.session;
+        const { id, body: text } = asCommentEditBody(body);
+        // Local (unsynced) conversation comments edit in the outbox, same as
+        // local review comments do in PATCH review/comments above.
+        if (outbox.isLocalId(id)) {
+          requireCurrent(entry, lease!);
+          const updated = outbox.updateEntryBody(
             outboxChangeOf(session),
             outbox.fromLocalId(id),
+            text,
             hostStateDir(session),
             lease!.principal,
-          )
-        ) {
-          throw new BadRequest(`no local comment with id ${id}`);
+          );
+          if (!updated) throw new BadRequest(`no local comment with id ${id}`);
+          const payload = await updateReviewPayload(entry, ref).catch(() => ({
+            ...getOfflineReviewPayload(entry),
+          }));
+          return { ...payload, outboxWrite: true };
         }
-        const payload = await updateReviewPayload(entry, ref).catch(() => ({
-          ...getOfflineReviewPayload(entry),
-        }));
-        return { ...payload, outboxWrite: true };
-      }
-      requireOnline();
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(session, gh!, hostCapabilities()).deleteConversationComment(id);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-      });
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
+        requireOnline();
+        // Same trust model as PATCH review/comments: GitHub enforces who may
+        // edit (mirrored client-side by `viewerCanUpdate`); its rejection is
+        // the error surface.
+        await withOwnMutation(ref, async () => {
+          await changeOperationsOf(session, gh!, hostCapabilities()).editConversationComment(
+            id,
+            text,
+          );
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+        });
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
 
-    "PATCH review/reviews": async (entry, ref, _url, body, _scopes, _op, _req, gh, lease) => {
-      const { id, body: text } = asCommentEditBody(body);
-      requireOnline();
-      await withOwnMutation(ref, async () => {
-        await changeOperationsOf(entry.session, gh!, hostCapabilities()).setReviewBody(id, text);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
-      });
-      return acknowledgeAndReadReview(entry, ref, lease!);
-    },
+    "DELETE review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        const session = entry.session;
+        const { id } = asCommentDeleteBody(body);
+        if (outbox.isLocalId(id)) {
+          requireCurrent(entry, lease!);
+          if (
+            !outbox.removeEntry(
+              outboxChangeOf(session),
+              outbox.fromLocalId(id),
+              hostStateDir(session),
+              lease!.principal,
+            )
+          ) {
+            throw new BadRequest(`no local comment with id ${id}`);
+          }
+          const payload = await updateReviewPayload(entry, ref).catch(() => ({
+            ...getOfflineReviewPayload(entry),
+          }));
+          return { ...payload, outboxWrite: true };
+        }
+        requireOnline();
+        await withOwnMutation(ref, async () => {
+          await changeOperationsOf(session, gh!, hostCapabilities()).deleteConversationComment(id);
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+        });
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
 
-    "POST outbox/adopt": async (entry, ref, _url, body, _scopes, _op, req, _gh, lease) => {
-      requireCurrent(entry, lease!);
-      // Adopted entries become the session identity's: the one this write was admitted as.
-      const { account: ownerAccount } = ctxOf(entry.session);
-      const curState = ownerAccount.state();
-      if (curState.kind !== "signed-in") {
-        throw new AccountNotWritableError("account is not writable");
-      }
-      const currentPrincipal = curState.principal;
-      const { entryIds } = asEntryIdsBody(body);
-      const adopted = outbox.adoptEntries(
-        outboxChangeOf(entry.session),
-        entryIds,
-        { ...currentPrincipal, host: ownerAccount.host().host },
-        hostStateDir(entry.session),
-      );
-      if (adopted === "foreign") {
-        throw new OutboxConflictError("cannot adopt entries that already have an owner");
-      }
-      void runReplayFor(ctxOf(entry.session));
-      return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
-    },
+    "PATCH review/reviews": async (entry, ref, _url, body, _scopes, op, _req, gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        const { id, body: text } = asCommentEditBody(body);
+        requireOnline();
+        await withOwnMutation(ref, async () => {
+          await changeOperationsOf(entry.session, gh!, hostCapabilities()).setReviewBody(id, text);
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
+        });
+        return acknowledgeAndReadReview(entry, ref, lease!);
+      }),
 
-    "POST outbox/discard": async (entry, ref, _url, body, _scopes, _op, req, _gh, lease) => {
-      requireCurrent(entry, lease!);
-      const { entryIds } = asEntryIdsBody(body);
-      const stateDir = hostStateDir(entry.session);
-      for (const id of entryIds) {
-        outbox.removeEntry(outboxChangeOf(entry.session), id, stateDir);
-      }
-      return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
-    },
+    "POST outbox/adopt": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        requireCurrent(entry, lease!);
+        // Adopted entries become the session identity's: the one this write was admitted as.
+        const { account: ownerAccount } = ctxOf(entry.session);
+        const curState = ownerAccount.state();
+        if (curState.kind !== "signed-in") {
+          throw new AccountNotWritableError("account is not writable");
+        }
+        const currentPrincipal = curState.principal;
+        const { entryIds } = asEntryIdsBody(body);
+        const adopted = outbox.adoptEntries(
+          outboxChangeOf(entry.session),
+          entryIds,
+          { ...currentPrincipal, host: ownerAccount.host().host },
+          hostStateDir(entry.session),
+        );
+        if (adopted === "foreign") {
+          throw new OutboxConflictError("cannot adopt entries that already have an owner");
+        }
+        void runReplayFor(ctxOf(entry.session));
+        return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
+      }),
+
+    "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) =>
+      runGitHubWrite(op, entry, async () => {
+        requireCurrent(entry, lease!);
+        const { entryIds } = asEntryIdsBody(body);
+        const stateDir = hostStateDir(entry.session);
+        for (const id of entryIds) {
+          outbox.removeEntry(outboxChangeOf(entry.session), id, stateDir);
+        }
+        return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
+      }),
 
     "GET review/description": async ({ session }, ref): Promise<DescriptionPayload> => {
       requireOnline();
@@ -10447,33 +10551,35 @@ export const startServer = async ({
     // still be overwritten. The check protects against an editor that started
     // from a stale body.
     "PATCH review/description": async (
-      { session },
+      entry,
       ref,
       url,
       body,
       _scopes,
-      _op,
+      op,
       req,
       gh,
-    ): Promise<DescriptionPatchResult> => {
-      const { body: text, base } = asDescriptionBody(body);
-      // The generation adoptDescription compares against: the session identity's.
-      const generation = ctxOf(session).account.generation();
-      requireOnline();
-      const change = changeOperationsOf(session, gh!, hostCapabilities());
-      const current = await change.description();
-      if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
-        const stamp = await adoptDescription(session, ref, current, generation);
-        throw new DescriptionConflictError(current, stamp);
-      }
-      const stamp = await withOwnMutation(ref, async () => {
-        await change.setDescription(text);
-        const adoptedStamp = await adoptDescription(session, ref, text, generation);
-        await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-        return adoptedStamp;
-      });
-      return { ok: true, body: text, stamp };
-    },
+    ): Promise<DescriptionPatchResult> =>
+      runGitHubWrite(op, entry, async () => {
+        const { session } = entry;
+        const { body: text, base } = asDescriptionBody(body);
+        // The generation adoptDescription compares against: the session identity's.
+        const generation = ctxOf(session).account.generation();
+        requireOnline();
+        const change = changeOperationsOf(session, gh!, hostCapabilities());
+        const current = await change.description();
+        if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
+          const stamp = await adoptDescription(session, ref, current, generation);
+          throw new DescriptionConflictError(current, stamp);
+        }
+        const stamp = await withOwnMutation(ref, async () => {
+          await change.setDescription(text);
+          const adoptedStamp = await adoptDescription(session, ref, text, generation);
+          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+          return adoptedStamp;
+        });
+        return { ok: true, body: text, stamp };
+      }),
 
     "POST refresh": async (entry, ref, _url, _body, _scopes, _op, _req, _gh, _lease, opts) => {
       const mode = currentWhitespaceMode();
@@ -11236,7 +11342,30 @@ export const startServer = async ({
    * rather than growing that table a param syntax for one endpoint.
    */
   const NOTE_ID_TAIL = /^notes\/([^/]+)$/;
-  const WRITE_TAILS = new Set(["reviewed", "reviewed/bulk", "marks", "marks/batch", "review/undo"]);
+  const WRITE_ROUTES = new Set([
+    "POST reviewed",
+    "POST reviewed/bulk",
+    "POST marks",
+    "POST marks/batch",
+    "POST review/undo",
+    "POST review/comments",
+    "PATCH review/comments",
+    "DELETE review/comments",
+    "POST review/replies",
+    "POST review/resolve",
+    "POST review/unresolve",
+    "POST review/reactions",
+    "POST review/body",
+    "POST review/submit",
+    "DELETE review",
+    "POST review/conversation",
+    "PATCH review/conversation",
+    "DELETE review/conversation",
+    "PATCH review/reviews",
+    "POST outbox/adopt",
+    "POST outbox/discard",
+    "PATCH review/description",
+  ]);
 
   const noteIdRoute = async (
     method: string,
@@ -12434,25 +12563,42 @@ export const startServer = async ({
     const op = url.searchParams.get("op");
     const epochParam = url.searchParams.get("epoch");
     let writeOpContext: { ledger: Ledger; ops: OperationRegistry; id: string } | null = null;
-    if (
-      scoped &&
-      req.method === "POST" &&
-      WRITE_TAILS.has(scoped.tail) &&
-      op !== null &&
-      epochParam !== null
-    ) {
-      const ledger = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
-      writeOpContext = registerOperation(res, ledger, op, epochParam, (held) => {
-        const end = held.admit();
-        if (res.closed || res.destroyed) end();
-        else res.on("close", end);
-      });
-      if (writeOpContext === null) return;
-    }
+    let endWriteAdmit: (() => void) | undefined;
+    let preAdmitted: {
+      writeCtx: IdentityContext | undefined;
+      admission: { lease: Lease; github: GitHub } | undefined;
+    } | null = null;
     try {
       if (earlyError !== null) throw earlyError.error;
       if (refusal !== null) throw refusal;
       if (unservedError !== null) throw unservedError;
+      const matchedPrRoute = scoped && prRoutes[routeKey];
+      const isWritePrRoute = Boolean(matchedPrRoute && WRITE_ROUTES.has(routeKey));
+      if (matchedPrRoute && scoped) {
+        // A write is admitted only as the PR's bound identity: its account, revision and
+        // client. Checked before its operation id is registered, so a refusal the client retries
+        // under the same id once answered (`account-unconfirmed`, `identity-unanswered`, "Post
+        // as") records nothing under it.
+        let writeCtx: IdentityContext | undefined;
+        if (MUTATION_ROUTES.has(routeKey)) {
+          if (!servedCtx) throw new AccountChangedError("account changed");
+          if (GITHUB_MUTATION_ROUTES.has(routeKey) && bindings.notice(scoped.ref) !== null) {
+            throw new IdentityUnansweredError();
+          }
+          writeCtx = servedCtx;
+        }
+        const admission = writeCtx
+          ? await admitMutation(writeCtx.account, writeCtx.github, req)
+          : undefined;
+        preAdmitted = { writeCtx, admission };
+        if (isWritePrRoute && op !== null && epochParam !== null) {
+          const held = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
+          writeOpContext = registerOperation(res, held, op, epochParam, (ledger) => {
+            endWriteAdmit = ledger.admit();
+          });
+          if (writeOpContext === null) return;
+        }
+      }
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       let body: unknown = null;
       if (earlyBody && "error" in earlyBody) throw earlyBody.error;
@@ -12461,9 +12607,7 @@ export const startServer = async ({
         try {
           body = await readBody(req);
         } catch (error) {
-          if (writeOpContext) {
-            writeOpContext.ops.refuse(writeOpContext.id);
-          }
+          writeOpContext?.ops.refuse(writeOpContext.id);
           throw error;
         }
       }
@@ -13071,21 +13215,9 @@ export const startServer = async ({
       }
       const prRoute = scoped && prRoutes[routeKey];
       if (scoped && prRoute) {
-        // A write is admitted only as the PR's bound identity: its account, revision and
-        // client (spec §8.3).
-        let writeCtx: IdentityContext | undefined;
-        if (MUTATION_ROUTES.has(routeKey)) {
-          // Fails closed: a write with no identity to serve it is never admitted.
-          if (!servedCtx) throw new AccountChangedError("account changed");
-          // A tab with an unanswered notice asks once who posts before any GitHub-mutating write (spec §8.2).
-          if (GITHUB_MUTATION_ROUTES.has(routeKey) && bindings.notice(scoped.ref) !== null) {
-            throw new IdentityUnansweredError();
-          }
-          writeCtx = servedCtx;
-        }
-        const admission = writeCtx
-          ? await admitMutation(writeCtx.account, writeCtx.github, req)
-          : undefined;
+        const writeCtx = preAdmitted?.writeCtx;
+        const admission = preAdmitted?.admission;
+        const isWriteRoute = WRITE_ROUTES.has(routeKey);
         let entry: SessionEntry;
         let rebuiltEntry = false;
         try {
@@ -13100,6 +13232,9 @@ export const startServer = async ({
           } else {
             throw error;
           }
+        }
+        if (isWriteRoute && !endWriteAdmit) {
+          endWriteAdmit = entry.session.ledger.admit();
         }
         // The binding moved between admission and the open: the session that would serve
         // the write is another identity's. Refused, never re-routed.
@@ -13273,6 +13408,9 @@ export const startServer = async ({
       if (error instanceof CommittedError) {
         return sendJson(res, 500, { error: message, committed: error.committed });
       }
+      if (error instanceof OutcomeUnknownError) {
+        return sendJson(res, 502, { error: message, code: error.code });
+      }
       // A local change's write that is on disk neither committed nor refused: its operation id
       // stays pending, and the change is recovered when it is next owned.
       if (unresolvedInLocalState(error)) {
@@ -13445,6 +13583,13 @@ export const startServer = async ({
         return sendJson(res, 404, bodyOf(resp));
       }
       return sendJson(res, resp.status ?? 500, bodyOf(resp));
+    } finally {
+      // An ended handler has settled its id: one still pending was refused before its route ran
+      // (its session, scopes or identity), so nothing of it reached GitHub.
+      if (writeOpContext?.ops.peek(writeOpContext.id)?.status === "pending") {
+        writeOpContext.ops.refuse(writeOpContext.id);
+      }
+      endWriteAdmit?.();
     }
   };
   const server = createServer((req, res) => {

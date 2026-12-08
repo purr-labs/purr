@@ -3,13 +3,17 @@
 export type OperationOutcome =
   | { status: "pending" }
   | { status: "committed"; committed: number }
-  | { status: "refused" };
+  | { status: "refused" }
+  | { status: "unknown" };
 
 export interface OperationRegistry {
   /** Registers `id` pending; answers the recorded outcome when it was registered before (a duplicate). */
   register(id: string): OperationOutcome | null;
   commit(id: string, committed: number): void;
   refuse(id: string): void;
+  unknown(id: string): void;
+  /** Reads the recorded outcome without registering or refusing an unseen id. */
+  peek(id: string): OperationOutcome | undefined;
   /** The outcome; an id never registered is recorded refused now (a late request is then refused). */
   lookup(id: string): OperationOutcome;
 }
@@ -86,7 +90,7 @@ export const createOperationRegistry = (
 
     refuse: (id: string): void => {
       const existing = entries.get(id);
-      if (existing && existing.outcome.status === "committed") return;
+      if (existing && existing.outcome.status !== "pending") return;
       const outcome: OperationOutcome = { status: "refused" };
       if (existing) {
         existing.outcome = outcome;
@@ -96,6 +100,21 @@ export const createOperationRegistry = (
         entries.set(id, { outcome, settledAt: now() });
       }
     },
+
+    unknown: (id: string): void => {
+      const existing = entries.get(id);
+      if (existing && existing.outcome.status !== "pending") return;
+      const outcome: OperationOutcome = { status: "unknown" };
+      if (existing) {
+        existing.outcome = outcome;
+        existing.settledAt = now();
+      } else {
+        evictIfNeeded();
+        entries.set(id, { outcome, settledAt: now() });
+      }
+    },
+
+    peek: (id: string): OperationOutcome | undefined => entries.get(id)?.outcome,
 
     lookup: (id: string): OperationOutcome => {
       const existing = entries.get(id);

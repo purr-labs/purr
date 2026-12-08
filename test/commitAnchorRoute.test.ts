@@ -363,7 +363,10 @@ void test("a hunk that does not end on the intended line: the comment is withdra
       },
     }),
   );
-  gh.respondWhen("deletePullRequestReviewComment", JSON.stringify({ data: {} }));
+  gh.respondWhen(
+    "deletePullRequestReviewComment",
+    JSON.stringify({ data: { deletePullRequestReviewComment: { clientMutationId: null } } }),
+  );
   const response = await post({
     path: "f.txt",
     line: 6,
@@ -372,7 +375,12 @@ void test("a hunk that does not end on the intended line: the comment is withdra
     commit: repo.c1,
   });
   assert.equal(response.status, 500);
-  assert.match(await response.text(), /different line/);
+  const text = await response.text();
+  assert.match(text, /different line/);
+  // Taken back, nothing of it stands: never answered as committed.
+  const answered: unknown = JSON.parse(text);
+  assert.ok(typeof answered === "object" && answered !== null);
+  assert.equal("committed" in answered ? answered.committed : undefined, undefined);
   assert.ok(callMatching(gh, "deletePullRequestReviewComment")?.args.includes("commentId=PRRC_9"));
 });
 
@@ -436,7 +444,10 @@ void test("the same text on a different line (per the hunk's own numbering) is w
     "addPullRequestReviewComment",
     commentAnswer("@@ -3,6 +3,7 @@ line 2\n line 3\n line 4\n+added-in-c1"),
   );
-  gh.respondWhen("deletePullRequestReviewComment", JSON.stringify({ data: {} }));
+  gh.respondWhen(
+    "deletePullRequestReviewComment",
+    JSON.stringify({ data: { deletePullRequestReviewComment: { clientMutationId: null } } }),
+  );
   const response = await post({
     path: "f.txt",
     line: 6,
@@ -538,7 +549,10 @@ void test("a review body saved while another client starts the review sets the b
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
   gh.respondWhen("addPullRequestReview(input", ONE_PENDING);
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer("PRR_won"));
-  gh.respondWhen("updatePullRequestReview(input", JSON.stringify({ data: {} }));
+  gh.respondWhen(
+    "updatePullRequestReview(input",
+    JSON.stringify({ data: { updatePullRequestReview: { pullRequestReview: { id: "PRR_won" } } } }),
+  );
   answerReviewRead(gh, "PRR_won");
   const response = await fetch(`${prUrl}/review/body`, {
     method: "POST",

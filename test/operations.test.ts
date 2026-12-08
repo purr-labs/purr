@@ -81,3 +81,14 @@ void test("eviction keeps pending and evicts only settled ids past 10 minutes, o
   // op5 is pending
   assert.deepEqual(ops.lookup("op5"), { status: "pending" });
 });
+
+void test("unknown settles terminally without being overwritten by refuse, and peek does not mutate", () => {
+  const ops = createOperationRegistry();
+  assert.equal(ops.peek("op-u"), undefined);
+  assert.equal(ops.register("op-u"), null);
+  assert.deepEqual(ops.peek("op-u"), { status: "pending" });
+  ops.unknown("op-u");
+  ops.refuse("op-u");
+  assert.deepEqual(ops.lookup("op-u"), { status: "unknown" });
+  assert.deepEqual(ops.register("op-u"), { status: "unknown" });
+});

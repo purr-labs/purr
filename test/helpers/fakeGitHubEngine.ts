@@ -30,9 +30,11 @@ import {
   GitHubTimeoutError,
 } from "../../src/githubErrors.ts";
 import {
+  currentMutationAttempt,
   type GitHubRequest,
   type GitHubResponse,
   type GitHubTransport,
+  type MutationPhase,
   validateDispatch,
   validatePathAndBuildUrl,
 } from "../../src/githubTransport.ts";
@@ -487,18 +489,29 @@ export const createFakeGitHubEngine = ({
     const isCurrent = opts.isCurrent ?? ((l: Lease) => opts.account.isCurrent(l));
 
     return async (lease: Lease, request: GitHubRequest): Promise<GitHubResponse> => {
+      const notifyPhase = (phase: MutationPhase): void => {
+        if (!request.write) return;
+        (request.onPhase ?? currentMutationAttempt()?.set)?.(phase);
+      };
       inFlight++;
       try {
-        validateDispatch(lease, request, isCurrent);
-        const { token } = validatePathAndBuildUrl(lease, request);
+        let token: string;
+        try {
+          validateDispatch(lease, request, isCurrent);
+          ({ token } = validatePathAndBuildUrl(lease, request));
+
+          if (request.signal?.aborted) {
+            throw new GitHubAbortError("GitHub request aborted", {
+              cause: request.signal.reason,
+            });
+          }
+        } catch (error) {
+          notifyPhase("not-sent");
+          throw error;
+        }
         const authFingerprint = fingerprint(token);
         const login = lease.principal?.login ?? null;
-
-        if (request.signal?.aborted) {
-          throw new GitHubAbortError("GitHub request aborted", {
-            cause: request.signal.reason,
-          });
-        }
+        notifyPhase("maybe-sent");
 
         const callIndex = callCounter++;
 
@@ -748,10 +761,16 @@ export const createFakeGitHubEngine = ({
         // 5. Payload forms
         while (typeof next === "function") next = next(recorded);
         if (next === undefined) {
+          // An unregistered mutation is accepted with an empty payload: a 200 with no payload
+          // is not GitHub's acceptance of a mutation.
+          const mutationField =
+            request.endpoint === "graphql"
+              ? /^\s*mutation\b[^{]*\{\s*([A-Za-z_]\w*)/.exec(queryText ?? "")?.[1]
+              : undefined;
           return {
             status: 200,
             headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
-            body: "{}",
+            body: mutationField ? JSON.stringify({ data: { [mutationField]: {} } }) : "{}",
             generation: lease.generation,
             authFingerprint,
           };

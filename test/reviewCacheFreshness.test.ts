@@ -1674,7 +1674,10 @@ void test("a successful resolve returns an acknowledgement even if its reread fa
     assert.ok(ack.ackStamp.revision > before.stamp.revision);
     assert.equal(ack.writeUnconfirmed, true);
     restored.reviewPayload = before;
-    const gate = gh.respondWhenGated("addComment", "{}");
+    const gate = gh.respondWhenGated(
+      "addComment",
+      JSON.stringify({ data: { addComment: { commentEdge: { node: { id: "C2" } } } } }),
+    );
     t.after(() => gate.release());
     const commentRequest = fetch(
       `${run.url}${prRoute("octo", "freshness", 1)}/review/conversation`,
