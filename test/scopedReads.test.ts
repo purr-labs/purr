@@ -10,7 +10,8 @@ import {
   SERVED_IDENTITY_HEADER,
   type AssetUrlsPayload,
 } from "@purr/api-types";
-import { withoutIdentity } from "../src/account/settings.ts";
+import { setActive, withoutIdentity } from "../src/account/settings.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 import { asHubot, eventually, hubot, ref2, startWith } from "./helpers/multiAccountServer.ts";
 
 type Started = Awaited<ReturnType<typeof startWith>>;
@@ -74,12 +75,17 @@ void test("a detached read is served by the PR's binding, stamped with its ident
   for (const url of detached(s)) {
     const res = await fetch(url);
     assert.equal(res.status, 200, await res.clone().text());
-    assert.equal(res.headers.get(SERVED_IDENTITY_HEADER), live.identity.userId);
+    assert.equal(
+      res.headers.get(SERVED_IDENTITY_HEADER),
+      builtIdentityKey("github.com", live.identity.userId),
+    );
     assert.equal(res.headers.get(BINDING_INCARNATION_HEADER), live.incarnation);
     await res.arrayBuffer();
   }
   // Naming another identity than the binding's: refused, and the binding stays.
-  const named = await fetch(detached(s)[0]!, { headers: { "x-purr-identity": hubot.userId } });
+  const named = await fetch(detached(s)[0]!, {
+    headers: { "x-purr-identity": builtIdentityKey("github.com", hubot.userId) },
+  });
   assert.equal(named.status, 409);
   assert.equal(await codeOf(named), "identity-changed");
   assert.equal(s.hook.incarnationOf(s.ref)?.incarnation, live.incarnation);
@@ -124,7 +130,10 @@ void test("a PR's hovercard is read as its binding's identity, and stamped with 
   assert.equal(res.status, 200, await res.clone().text());
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
   assert.equal(((await res.json()) as { name?: string }).name, "read as hubot");
-  assert.equal(res.headers.get(SERVED_IDENTITY_HEADER), hubot.userId);
+  assert.equal(
+    res.headers.get(SERVED_IDENTITY_HEADER),
+    builtIdentityKey("github.com", hubot.userId),
+  );
   assert.equal(
     res.headers.get(BINDING_INCARNATION_HEADER),
     s.hook.incarnationOf(s.ref)?.incarnation,
@@ -213,7 +222,7 @@ void test("a PR's asset is read through a URL minted for its binding, and asked 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
   const { urls } = (await res.json()) as AssetUrlsPayload;
   assert.equal(urls.length, 5);
-  assert.match(urls[0] ?? "", /^\/api\/pr\/octo\/smoke\/1\/asset\//);
+  assert.ok(urls[0]?.startsWith(`${new URL(s.pr).pathname}/asset/`), urls[0] ?? "");
   assert.deepEqual(urls.slice(1), [null, null, null, null]);
 
   const url = `${new URL(s.pr).origin}${urls[0]}`;
@@ -234,7 +243,7 @@ void test("a PR's asset is read through a URL minted for its binding, and asked 
   assert.equal(asked.length, 2);
   // A token altered, or minted for another PR, names nothing.
   assert.equal((await fetch(`${url}x`)).status, 404);
-  const other = url.replace("/octo/smoke/1/", "/octo/smoke/2/");
+  const other = url.replace(encodeURIComponent("octo/smoke#1"), encodeURIComponent("octo/smoke#2"));
   assert.notEqual(other, url);
   await s.hook.rebind(ref2, { userId: "U_octocat" });
   assert.equal((await fetch(other)).status, 404);
@@ -561,6 +570,23 @@ void test("a hovercard read whose pinned user is removed elsewhere is refused be
   // Another purr process removes hubot from the shared settings; nothing here has swept.
   const settings = s.gh.account.settings;
   settings.set(withoutIdentity(settings.get(), hubot.userId));
+  read.release();
+  await refusedWithNoBytes(await reading);
+  assert.equal(s.hook.incarnationOf(s.ref), null);
+});
+
+void test("a hovercard read whose default user is replaced elsewhere is refused, never shown", async (t) => {
+  const s = await startWith(t, "purr-scoped-user-default-replaced-", { others: [hubot] });
+  assert.equal((await fetch(`${s.pr}/session`)).status, 200);
+  assert.equal(s.hook.incarnationOf(s.ref)?.ctx, s.identities.default);
+  const read = s.gh.respondWhenGated("user(login:$login)", profileAnswer("monalisa", "octocat"), {
+    as: "octocat",
+  });
+  const reading = fetch(`${s.pr}/user/monalisa`);
+  await read.reached();
+  // Another purr process removes octocat and makes hubot active: no transition here yet.
+  const settings = s.gh.account.settings;
+  settings.set(setActive(withoutIdentity(settings.get(), "U_octocat"), hubot.userId));
   read.release();
   await refusedWithNoBytes(await reading);
   assert.equal(s.hook.incarnationOf(s.ref), null);

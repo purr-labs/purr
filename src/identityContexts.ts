@@ -188,11 +188,11 @@ export interface IdentityContexts {
   /** Whether `ctx` still serves: the default always does; a pinned one until its user is removed. */
   isLive(ctx: IdentityContext): boolean;
   /**
-   * `isLive` as a read: whether `ctx` serves by the identities stored now, retiring nothing and
-   * building nothing (a pinned context whose user was removed, by this process or another, is
-   * not, before any sweep retires it).
+   * The user `ctx` serves by the settings as stored now (another process may have changed
+   * them): a pinned context its own user while still pinned and stored, the default the stored
+   * active user; null when none. A read: retires and builds nothing.
    */
-  stillStored(ctx: IdentityContext): boolean;
+  servedNow(ctx: IdentityContext): string | null;
   /**
    * Whether `ctx`'s first load settled: the default always; a pinned one once its account's
    * `ready` settled (until then it reads as signed out). Reads no credential.
@@ -374,9 +374,16 @@ export const createIdentityContexts = (options: {
       }
       return [defaultContext, ...pinned.values()];
     },
-    stillStored(ctx: IdentityContext): boolean {
-      if (ctx.kind === "default") return ctx === defaultContext;
-      return pinned.get(ctx.kind.pinned) === ctx && isStored(ctx.kind.pinned);
+    servedNow(ctx: IdentityContext): string | null {
+      if (ctx.kind === "default") {
+        if (ctx !== defaultContext) return null;
+        // `identities()` reads the settings as stored now (one stat while unchanged), and
+        // `storedUserId()` answers from that read.
+        defaultContext.account.identities();
+        return defaultContext.account.storedUserId();
+      }
+      const userId = ctx.kind.pinned;
+      return pinned.get(userId) === ctx && isStored(userId) ? userId : null;
     },
     isLive(ctx: IdentityContext): boolean {
       if (ctx.kind === "default") return ctx === defaultContext;
@@ -580,10 +587,11 @@ export interface SessionBindings {
    * serving context, an eviction or a drop ends an incarnation, and so does any principal
    * transition of its context (a sign-out, a sign-in, a re-authentication, the default moving
    * to another user, a retirement), at that transition; none is ever given again, in this
-   * process or another. One whose pinned context's user is no longer stored reads as ended
-   * before the sweep that retires it. A read that checks its incarnation again knows the binding
-   * it started under still stands. A plain read: never resolves, routes, binds, builds or
-   * retires anything.
+   * process or another. One whose context no longer serves its user by the settings as stored
+   * now (another process's edit, before any transition or sweep here) is ended when read, and
+   * deleted, so a restore never revives it. A read that checks its incarnation again knows the
+   * binding it started under still stands. Never resolves, routes, binds, builds or retires
+   * anything.
    */
   incarnationOf(ref: PrRef): BindingIncarnation | null;
   /** The PRs whose recorded context is `ctx`. */
@@ -745,10 +753,6 @@ let lastIncarnation = 0;
 const nextIncarnation = (generation: number): string =>
   `${incarnationNonce}.${++lastIncarnation}.${generation}`;
 
-/** The stored user `ctx` serves now: a pinned context's own; the default's stored active one. */
-export const servedUserOf = (ctx: IdentityContext): string | null =>
-  ctx.kind === "default" ? ctx.account.storedUserId() : ctx.kind.pinned;
-
 /** Whether `ctx` can serve a hinted PR: its account is not signed out (nor still loading). */
 const serves = (ctx: IdentityContext): boolean => ctx.account.state().kind !== "signed-out";
 
@@ -803,12 +807,7 @@ export const createSessionBindings = (
   const renew = (key: string): void => {
     const userId = bound.get(key)?.userId;
     const ctx = records.get(key)?.ctx;
-    if (
-      userId === undefined ||
-      ctx === undefined ||
-      !contexts.isLive(ctx) ||
-      servedUserOf(ctx) !== userId
-    ) {
+    if (userId === undefined || ctx === undefined || contexts.servedNow(ctx) !== userId) {
       incarnations.delete(key);
       return;
     }
@@ -1520,10 +1519,16 @@ export const createSessionBindings = (
     },
     contextOf,
     incarnationOf(ref) {
-      const live = incarnations.get(refKey(ref));
-      // A pinned context whose user is no longer stored ends at its retirement, which a sweep
-      // may not have run yet: read as ended now, changing nothing.
-      return live !== undefined && contexts.stillStored(live.ctx) ? live : null;
+      const key = refKey(ref);
+      const live = incarnations.get(key);
+      if (live === undefined) return null;
+      // Valid only while its context serves the user it recorded, by the settings as stored
+      // now: a change no transition here reported yet (another process's edit, a pinned user
+      // removed before the sweep that retires it) ends it at once. Ended for good: a restore
+      // never brings it back, and the binding's next resolution starts a new one.
+      if (contexts.servedNow(live.ctx) === live.identity.userId) return live;
+      incarnations.delete(key);
+      return null;
     },
     heldBy(ref) {
       const recorded = records.get(refKey(ref))?.ctx;

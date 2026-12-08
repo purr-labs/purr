@@ -108,7 +108,6 @@ import {
   type IdentityContexts,
   type BindingIncarnation,
   IdentityChangedError,
-  servedUserOf,
   IdentitySignedOutError,
   IdentityUnansweredError,
   keychainRefused,
@@ -7736,7 +7735,7 @@ export const startServer = async ({
     { user: string | null; read: ReturnType<typeof createUserProfileProvider> }
   >();
   const profileReadAs = (ctx: IdentityContext): ReturnType<typeof createUserProfileProvider> => {
-    const user = servedUserOf(ctx);
+    const user = identities.servedNow(ctx);
     const kept = contextProfiles.get(ctx);
     if (kept?.user === user) return kept.read;
     const read = createUserProfileProvider({

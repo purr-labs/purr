@@ -139,3 +139,23 @@ void test("a binding recorded on a context that does not serve its user has no i
   assert.deepEqual(bindings.identityOf(ref), asHubot);
   assert.equal(bindings.incarnationOf(ref), null);
 });
+
+void test("an incarnation ended by an unstored user stays ended when the user is restored", async (t) => {
+  const gh = fakeGitHub(t, { others: [hubot] });
+  await gh.account.ready;
+  const bindings = createSessionBindings(gh.identities, { leave: () => {} });
+  await bindings.rebind(ref, asHubot);
+  const live = bindings.incarnationOf(ref);
+  assert.ok(live);
+  const stored = gh.account.settings.get();
+  gh.account.settings.set(withoutIdentity(stored, hubot.userId));
+  assert.equal(bindings.incarnationOf(ref), null);
+  // Restored before any sweep: what was read under the old incarnation stays refused.
+  gh.account.settings.set(stored);
+  assert.equal(bindings.incarnationOf(ref), null);
+  await bindings.resolve(ref, asHubot);
+  const fresh = bindings.incarnationOf(ref);
+  assert.ok(fresh);
+  assert.deepEqual(fresh.identity, asHubot);
+  assert.notEqual(fresh.incarnation, live.incarnation);
+});
