@@ -17,9 +17,8 @@ import { urlInput } from "@purr/github-refs";
 import type { Account } from "../src/account/account.ts";
 import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../src/git.ts";
 import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
-import { cacheDir, type PrRef } from "../src/sessions.ts";
-import { resolveLaunchTarget } from "../src/launchTarget.ts";
-import { locatorProvider } from "../src/providers/localLocator.ts";
+import { cacheDir } from "../src/sessions.ts";
+import { launchIntent } from "../src/launchTarget.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
@@ -327,25 +326,11 @@ const main = async () => {
           }
           process.env.PURR_HISTORY = options.history;
         }
-        let initial: PrRef | null = null;
-        let launchTarget: string | null = null;
-        const acctState = context.account.state();
-        if (target !== undefined && locatorProvider(target.trim()) !== null) {
-          // A locator is the server's dispatcher's to resolve, with no account: a local change
-          // opens through its provider, never through a GitHub lookup here.
-          launchTarget = target;
-        } else if (acctState.kind === "signed-in") {
-          // Signed in at startup: resolve immediately via resolveLaunchTarget.
-          // If target was passed and resolution fails, it throws, aborting startup with non-zero exit!
-          initial = await resolveLaunchTarget(context.github, target, {
-            origin: context.account.host().web,
-            capabilities: providerCapabilities(context.account.host().host),
-          });
-        } else {
-          // Not signed in at startup (signed-out OR unverified):
-          // Keep raw target as pending launch intent; do NOT attempt resolution yet.
-          launchTarget = target !== undefined ? target : (await insideRepo()) ? "" : null;
-        }
+        const { initial, launchTarget } = await launchIntent(target, {
+          account: context.account,
+          github: context.github,
+          capabilities: providerCapabilities,
+        });
 
         const { server, stopBackground } = await launchWeb({
           initial,

@@ -4,6 +4,7 @@ import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { mapBounded } from "./mapBounded.ts";
 import { UnservedOperationError, type CapabilitySource } from "./providers/capabilities.ts";
 import {
+  createChangeDispatch,
   githubChangeRef,
   type ChangeDispatch,
   type ChangeRef,
@@ -768,23 +769,37 @@ export interface LocalOpen {
 
 /**
  * What a terminal command's `target` names: a local provider's change (opened through that
- * provider), or the text GitHub resolves. A locator is resolved by `dispatch.resolveLocator`,
- * a refusal thrown as its error; a GitHub locator becomes its `owner/repo#number`.
+ * provider), or the text GitHub resolves. A locator is always resolved by a dispatcher (`local`'s,
+ * or one with no local provider registered, on `github`'s host), its refusal thrown as its error;
+ * a GitHub locator becomes its `owner/repo#number`.
  */
 const cliTarget = async (
   target: string | undefined,
+  github: GitHub | undefined,
   local: LocalOpen | undefined,
 ): Promise<{ local: LocalChangeId; open: () => Promise<LocalSession> } | { text?: string }> => {
   const text = target?.trim();
-  if (text === undefined || local === undefined || locatorProvider(text) === null) {
+  if (text === undefined || locatorProvider(text) === null) {
     return target === undefined ? {} : { text: target };
   }
-  const resolution = await local.dispatch.resolveLocator(text);
+  const dispatch =
+    local?.dispatch ??
+    createChangeDispatch({
+      providers: new Map(),
+      host: () => requireGitHub(github).account.host().host,
+      origin: () => requireGitHub(github).account.host().web,
+    });
+  const resolution = await dispatch.resolveLocator(text);
   if ("refused" in resolution) throw new Error(resolution.refused.error);
   const { id } = resolution;
-  return id.kind === "local"
-    ? { local: id, open: () => local.sessions.open(id) }
-    : { text: legacyKey(id.ref) };
+  if (id.kind === "github") return { text: legacyKey(id.ref) };
+  if (!local) throw new Error(`no local provider serves ${text}`);
+  return { local: id, open: () => local.sessions.open(id) };
+};
+
+const requireGitHub = (github: GitHub | undefined): GitHub => {
+  if (!github) throw new Error("openSession requires github in deps");
+  return github;
 };
 
 /**
@@ -798,10 +813,9 @@ export const openSession = async (
   source: CapabilitySource,
   local?: LocalOpen,
 ): Promise<Session> => {
-  const named = await cliTarget(target, local);
+  const named = await cliTarget(target, cliDeps.github, local);
   if ("local" in named) return named.open();
-  const gh = cliDeps.github;
-  if (!gh) throw new Error("openSession requires github in deps");
+  const gh = requireGitHub(cliDeps.github);
   const capabilities = source(gh.account.host().host);
   const { repo, pr } = await gh.pullRequest(named.text, { capabilities });
   // The session is the PR's own repo throughout: its ledger, its reads and its writes. The cwd
@@ -843,7 +857,7 @@ export const syncCommand = async (
   local?: LocalOpen,
 ): Promise<SyncViewedResult> => {
   // Sync pushes Viewed marks to GitHub: a local change's provider has none to push to.
-  const named = await cliTarget(target, local);
+  const named = await cliTarget(target, cliDeps.github, local);
   if ("local" in named) throw new UnservedOperationError("sync");
   return syncViewed(await openSession(named.text, owners, cliDeps, source));
 };

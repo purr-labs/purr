@@ -590,3 +590,43 @@ void test("a provider whose lookup fails answers the request with a 500", async 
   assert.equal(res.status, 500, text);
   assert.match(parsed(text).error ?? "", /store is unreadable/);
 });
+
+void test("the terminal's commands as the CLI calls them, with no local provider, resolve a locator first", async (t) => {
+  const r = await registered(t);
+  const owners = createPrOwners({ host: "github.com" });
+  t.after(() => owners.closeAll());
+  // What GitHub is asked to open: stopped there, the argument is what matters.
+  const asked: (string | undefined)[] = [];
+  const github = new Proxy(r.gh.github, {
+    get: (target, property) =>
+      property === "pullRequest"
+        ? (text: string | undefined) => {
+            asked.push(text);
+            return Promise.reject(new Error("stop"));
+          }
+        : Reflect.get(target, property, target),
+  });
+  const deps = {
+    github,
+    connectivity: r.gh.connectivity,
+    account: r.account,
+    youLogins: () => undefined,
+  };
+  const columns = () => PROVIDER_COLUMNS.github;
+  // A GitHub locator reaches GitHub as its PR, never as text to look up as a branch.
+  await assert.rejects(
+    openSession("github:github.com:octo/smoke#7", owners, deps, columns),
+    /stop/,
+  );
+  await assert.rejects(
+    syncCommand("github:github.com:octo/smoke#7", owners, deps, columns),
+    /stop/,
+  );
+  assert.deepEqual(asked, ["octo/smoke#7", "octo/smoke#7"]);
+  // A local locator nobody serves here is refused before GitHub is asked anything.
+  await r.mark();
+  await assert.rejects(openSession(LOCATOR, owners, deps, columns), /invalid PR locator/);
+  await assert.rejects(syncCommand(LOCATOR, owners, deps, columns), /invalid PR locator/);
+  assert.equal(asked.length, 2);
+  await r.assertUntouched();
+});
