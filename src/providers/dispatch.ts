@@ -272,10 +272,13 @@ export const createChangeDispatch = ({
     }
     return {
       lookup: async () => {
-        const handle = await fromProvider(parts.provider, () =>
-          registration.lookup(parts.name, parts.number),
-        );
-        if (!handle) {
+        // The handle's fields are the provider's code too (a getter may run), so they are read
+        // inside the attribution, never after it.
+        const found = await fromProvider(parts.provider, async () => {
+          const handle = await registration.lookup(parts.name, parts.number);
+          return handle ? { owner: handle.display.owner, repo: handle.display.repo } : null;
+        });
+        if (!found) {
           return refusal(404, "unserved-change", `${parts.provider} serves no change ${locator}`);
         }
         return {
@@ -285,7 +288,7 @@ export const createChangeDispatch = ({
             locator: canonical,
             name: parts.name,
             number: parts.number,
-            display: { owner: handle.display.owner, repo: handle.display.repo },
+            display: found,
           },
         };
       },

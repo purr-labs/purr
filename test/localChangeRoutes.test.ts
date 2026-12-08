@@ -235,7 +235,8 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
         ...registration,
         // `broken` is a change whose lookup fails: the provider's store cannot be read. `gone`'s
         // fails as a missing repository does, `unreachable`'s as a git fetch with no network.
-        // `cutoff` is found, and its open fails as `unreachable`'s lookup does.
+        // `cutoff` is found, and its open fails as `unreachable`'s lookup does. `veiled` is found,
+        // but reading its display fails the same way.
         lookup: (name: string, number: number) =>
           name === "broken"
             ? Promise.reject(new Error("the provider's store is unreadable"))
@@ -248,7 +249,14 @@ const registered = async (t: TestContext, signedOut = false): Promise<Registered
                       display: { owner: "local", repo: name },
                       open: () => Promise.reject(unreachable()),
                     })
-                  : registration.lookup(name, number),
+                  : name === "veiled"
+                    ? Promise.resolve({
+                        get display(): { owner: string; repo: string } {
+                          throw unreachable();
+                        },
+                        open: () => Promise.reject(unreachable()),
+                      })
+                    : registration.lookup(name, number),
       },
     ],
   ]);
@@ -806,17 +814,19 @@ void test("a presence naming no identity for a local tab reads no account", asyn
   }
 });
 
-void test("a local provider's network failure in a batch beside GitHub's PR leaves GitHub online", async (t) => {
-  const w = await world(t);
-  const local = encodeURIComponent("testlocal:local:unreachable#1");
-  const github = encodeURIComponent(GITHUB_KEY);
-  const res = await fetch(`${w.base}/api/activity?prs=${github},${local}`);
-  const answer = parsed(await res.text());
-  assert.equal(res.status, 503);
-  assert.equal(answer.offline, true);
-  assert.notEqual(res.headers.get("x-purr-account"), null);
-  assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
-});
+for (const name of ["unreachable", "veiled"]) {
+  void test(`a local provider's network failure in a batch beside GitHub's PR leaves GitHub online (${name})`, async (t) => {
+    const w = await world(t);
+    const local = encodeURIComponent(`testlocal:local:${name}#1`);
+    const github = encodeURIComponent(GITHUB_KEY);
+    const res = await fetch(`${w.base}/api/activity?prs=${github},${local}`);
+    const answer = parsed(await res.text());
+    assert.equal(res.status, 503);
+    assert.equal(answer.offline, true);
+    assert.notEqual(res.headers.get("x-purr-account"), null);
+    assert.equal(w.gh.connectivity.isOnline(), true, "a local failure marked GitHub offline");
+  });
+}
 
 void test("GitHub's own network failure from git still marks GitHub offline", async (t) => {
   const failing: Deepener = {
