@@ -136,6 +136,8 @@ interface Answer {
   summary?: { reviewed: number };
   stamp?: { epoch: number; revision: number };
   ackStamp?: { epoch: number; revision: number };
+  duplicate?: boolean;
+  status?: string;
   lastReview?: { anchor: string } | null;
 }
 
@@ -151,6 +153,13 @@ const review = async (base: string, path = PATH): Promise<Answer> =>
 
 const sessionOf = async (base: string): Promise<Answer> =>
   answer(await fetch(`${base}${PATH}/session`));
+
+/** The epoch of the ownership serving the change: what a write's operation id names. */
+const epochOf = async (base: string): Promise<number> => {
+  const stamp = (await sessionOf(base)).stamp;
+  assert.ok(stamp);
+  return stamp.epoch;
+};
 
 /** Settles once `promise` does, or answers "pending" after a while: for "not yet" checks. */
 const settledSoon = async (promise: Promise<unknown>): Promise<"settled" | "pending"> => {
@@ -229,28 +238,13 @@ void test("two writes, one parked inside its intent, run one after the other", a
   origin();
   const parked = gate();
   const { base } = await serve(t, durableRegistration(parked.hooks));
-  await answer(await fetch(`${base}${PATH}/session`));
-  const reset = send(
-    base,
-    `${PATH}/${TEST_PROVIDER}/reset`,
-    "POST",
-    {},
-    {
-      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
-      "X-Purr-Op": "op-reset",
-    },
-  );
+  const epoch = await epochOf(base);
+  const reset = send(base, `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`, "POST", {});
   while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
-  const comment = send(
-    base,
-    `${PATH}/review/comments`,
-    "POST",
-    { ...FILE_COMMENT, mode: "review" },
-    {
-      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
-      "X-Purr-Op": "op-comment",
-    },
-  );
+  const comment = send(base, `${PATH}/review/comments?op=op-comment&epoch=${epoch}`, "POST", {
+    ...FILE_COMMENT,
+    mode: "review",
+  });
   // The comment waits in the change's lane: it never reaches its own intent meanwhile.
   assert.equal(await settledSoon(comment), "pending");
   assert.equal(parked.entered(), 1);
@@ -441,6 +435,56 @@ void test("a local change is owned by one process, and released and reacquired b
   const again = await review(survivor.base);
   assert.equal(again.threads?.length, 1);
   assert.equal((await answer(await fetch(`${survivor.pr}/session`))).snapshotId, github.snapshotId);
+});
+
+void test("a write retried under its operation id after a lost answer runs once", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  const epoch = await epochOf(base);
+  const comment = `${PATH}/review/comments?op=op-comment&epoch=${epoch}`;
+  const body = { ...FILE_COMMENT, mode: "review" };
+  await answer(await send(base, comment, "POST", body));
+  // The client never saw that answer and sends the same operation again.
+  const retried = await answer(await send(base, comment, "POST", body));
+  assert.equal(retried.duplicate, true);
+  assert.equal(retried.status, "committed");
+  assert.equal((await review(base)).threads?.length, 1);
+  // A declared operation is admitted the same way.
+  const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
+  await answer(await send(base, reset, "POST", {}));
+  assert.equal((await answer(await send(base, reset, "POST", {}))).duplicate, true);
+  assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 1 } });
+  // Its recorded outcome is read back from the change's ledger.
+  const status = await answer(await fetch(`${base}${PATH}/review/ops/op-reset?epoch=${epoch}`));
+  assert.equal(status.status, "committed");
+});
+
+void test("a mark carrying a previous owner's epoch is refused under its successor", async (t) => {
+  ownStorage(t);
+  const tip = origin();
+  const { base, owners } = await serve(t, durableRegistration({}));
+  const previous = await epochOf(base);
+  await owners.release(KEY);
+  const current = await epochOf(base);
+  assert.notEqual(current, previous);
+  const mergeBase = builderGit("-C", localOriginDir(TEST_PROVIDER, "sandbox"), "rev-parse", "main");
+  const mark = {
+    mode: "shown",
+    scope: "head",
+    expectedBase: mergeBase,
+    expectedHead: tip,
+    changes: [],
+    files: [{ path: "a.ts", reviewed: true }],
+  };
+  const refused = await send(
+    base,
+    `${PATH}/marks/batch?op=op-mark&epoch=${previous}`,
+    "POST",
+    mark,
+  );
+  assert.equal((await answer(refused, 409)).code, "stale_epoch");
+  assert.equal((await sessionOf(base)).summary?.reviewed, 0);
 });
 
 void test("a declared operation that moves the change's head is served before it answers", async (t) => {

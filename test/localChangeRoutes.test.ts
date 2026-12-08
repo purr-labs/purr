@@ -50,10 +50,11 @@ const ENCODED = encodeURIComponent(LOCATOR);
 const PATH = `/api/pr/${ENCODED}`;
 /** The local change's ref, as every answer naming it must carry it. */
 const LOCAL_REF = {
-  owner: "local",
-  repo: "sandbox",
-  number: 1,
   locator: LOCATOR,
+  repoPath: "local/sandbox",
+  repoName: "sandbox",
+  repoOwner: "local",
+  number: 1,
   needsAccount: false,
 };
 
@@ -94,6 +95,7 @@ interface Entry {
 /** The server's own JSON answer, read field by field. */
 interface Json {
   code?: string;
+  status?: string;
   error?: string;
   ref?: unknown;
   initialPr?: unknown;
@@ -124,7 +126,12 @@ const REQUESTS: {
       assert.deepEqual(body.threads, []);
     },
   },
-  { path: `${PATH}/review/ops/op-1`, status: 404, unsupported: true },
+  // An operation id's outcome, from the change's own ledger: none is held at no epoch.
+  {
+    path: `${PATH}/review/ops/op-1`,
+    status: 200,
+    check: (body) => assert.equal(body.status, "unknown-owner"),
+  },
   { path: `${PATH}/sync-status`, status: 404, unsupported: true },
   { path: `${PATH}/annotations?scope=head`, status: 404, unsupported: true },
   { path: `${PATH}/merge`, status: 404, unsupported: true },
@@ -167,7 +174,7 @@ const REQUESTS: {
     status: 200,
   },
   {
-    path: `${PATH}/ui-state`,
+    path: `/api/ui-state/pr/${ENCODED}`,
     init: json("PUT", { lastSeen: 1_700_000_000_000 }),
     status: 200,
   },
@@ -811,7 +818,7 @@ void test("the terminal's commands as the CLI calls them, with no local provider
 });
 
 /** A GitHub PR the fake GitHub serves no data for: its answers still read the account. */
-const GITHUB_KEY = "octo/smoke#1";
+const GITHUB_KEY = "github:github.com:octo/smoke#1";
 
 void test("an answer naming GitHub's PR, or no change at all, carries the account revision", async (t) => {
   const w = await world(t);

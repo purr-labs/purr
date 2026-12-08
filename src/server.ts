@@ -87,8 +87,9 @@ import {
   BusyError,
   CommittedError,
   type ReviewWrite,
+  type ReviewWriteResult,
 } from "./reviewWrites.ts";
-import type { OperationRegistry } from "./operations.ts";
+import type { OperationOutcome, OperationRegistry } from "./operations.ts";
 import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
@@ -6111,20 +6112,34 @@ export const startServer = async ({
       stamp,
     };
   };
-  /** A local change's review after a write: re-read, stamped with the write's revision. */
-  const acknowledgeLocalWrite = async (session: LocalSession): Promise<ReviewPayload> => {
+  /** A local write's response, and the revision its operation id records as committed. */
+  type LocalWritten = { answer: unknown; committed: number };
+  /** A mark write's response, recorded at the ledger revision it committed. */
+  const markWritten = ({ response, committed }: ReviewWriteResult): LocalWritten => ({
+    answer: response,
+    committed,
+  });
+  /**
+   * A local change's review after a write: re-read, stamped with the write's revision, which is
+   * also what its operation id records as committed.
+   */
+  const acknowledgeLocalWrite = async (session: LocalSession): Promise<LocalWritten> => {
     const ackStamp = { epoch: processEpoch, revision: nextReviewRevision(session.change) };
     // Other tabs of the change read it again.
     eventBroker.publishReviewChanged(session.change);
-    return { ...(await localReviewPayload(session)), ackStamp };
+    return {
+      answer: { ...(await localReviewPayload(session)), ackStamp },
+      committed: ackStamp.revision,
+    };
   };
   /**
    * A local change's review writes, by route: each through its change's own operations, in the
    * change's write lane (`serialized`, entered once; a mark write through `applyReviewWrite`).
-   * GitHub's write routes are its own, in `prRoutes`.
+   * Each answers its response and the revision its operation id records (`runWithOp`). GitHub's
+   * write routes are its own, in `prRoutes`.
    */
   const localWrites: Readonly<
-    Record<string, (session: LocalSession, body: unknown) => Promise<unknown>>
+    Record<string, (session: LocalSession, body: unknown) => Promise<LocalWritten>>
   > = {
     "POST review/comments": async (session, body) => {
       const comment = asReviewCommentBody(body);
@@ -6199,7 +6214,7 @@ export const startServer = async ({
       });
       return acknowledgeLocalWrite(session);
     },
-    "POST review/submit": async (session, body): Promise<SubmitResult> => {
+    "POST review/submit": async (session, body) => {
       const { event, body: text } = asSubmitBody(body);
       const ops = session.source.operations;
       const result = await serialized(session, async () => {
@@ -6223,12 +6238,13 @@ export const startServer = async ({
           anchor: session.lastReview?.anchor ?? null,
         });
       }
-      const { ackStamp } = await acknowledgeLocalWrite(session);
-      return {
+      const { committed } = await acknowledgeLocalWrite(session);
+      const answer: SubmitResult = {
         state: result.state,
         ...(result.url === undefined ? {} : { url: result.url }),
-        ...(ackStamp === undefined ? {} : { stamp: ackStamp }),
+        stamp: { epoch: processEpoch, revision: committed },
       };
+      return { answer, committed };
     },
     "DELETE review": async (session) => {
       const ops = session.source.operations;
@@ -6239,10 +6255,71 @@ export const startServer = async ({
       return acknowledgeLocalWrite(session);
     },
     "POST marks/batch": async (session, body) =>
-      (await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)))).response,
+      markWritten(await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)))),
     "POST marks": async (session, body) =>
-      (await prefetchedReviewWrite(session, reviewWriteOfBatch(batchOfMark(asMarkBody(body)))))
-        .response,
+      markWritten(
+        await prefetchedReviewWrite(session, reviewWriteOfBatch(batchOfMark(asMarkBody(body)))),
+      ),
+  };
+  /** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
+  const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
+  /**
+   * A write operation's recorded outcome (`GET …/review/ops/<id>?epoch=<n>`) on `ledger`, the
+   * change's ledger this process holds: `unknown-owner` when it holds none at that epoch.
+   */
+  const operationStatus = (
+    ledger: Ledger | undefined,
+    id: string,
+    epochParam: string | null,
+  ): OperationOutcome | { status: "unknown-owner" } => {
+    const epoch = epochParam !== null ? Number(epochParam) : null;
+    if (!ledger || epoch === null || Number.isNaN(epoch) || ledger.epoch !== epoch) {
+      return { status: "unknown-owner" };
+    }
+    return ledger.ops.lookup(id);
+  };
+  /**
+   * Registers a write's operation id (`?op=<id>&epoch=<n>`) on `ledger`, the change's ledger this
+   * process holds. Another owner's epoch (or none held) is refused (409 `stale_epoch`); an id seen
+   * before answers its recorded outcome. `admitted` runs once the epoch is current, before the id
+   * is registered. Answers the operation to settle (`runWithOp`), or null once the request has
+   * been answered.
+   */
+  const registerOperation = (
+    res: ServerResponse,
+    ledger: Ledger | undefined,
+    id: string,
+    epochParam: string,
+    admitted: (ledger: Ledger) => void = () => {},
+  ): { ledger: Ledger; ops: OperationRegistry; id: string } | null => {
+    const epoch = Number(epochParam);
+    if (!ledger || Number.isNaN(epoch) || ledger.epoch !== epoch) {
+      sendJson(res, 409, {
+        error: responseError("this PR has another owner now; read it again").message,
+        code: "stale_epoch",
+        epoch: ledger?.epoch ?? null,
+      });
+      return null;
+    }
+    admitted(ledger);
+    const prior = ledger.ops.register(id);
+    if (prior) {
+      if (prior.status === "pending") {
+        sendJson(res, 409, {
+          code: "pending",
+          error: responseError("this change is still being saved").message,
+        });
+      } else if (prior.status === "refused") {
+        sendJson(res, 409, {
+          code: "refused",
+          error: responseError("this change was not saved").message,
+        });
+      } else {
+        sendJson(res, 200, { duplicate: true, status: "committed", committed: prior.committed });
+      }
+      return null;
+    }
+    return { ledger, ops: ledger.ops, id };
   };
   /** The operation `tail` names when it is `<provider>/<name>`, a declared operation's route. */
   const declaredOperation = (
@@ -6256,21 +6333,33 @@ export const startServer = async ({
   };
   /**
    * Serves a request on a local change's path: only the routes its provider serves, from its
-   * own session. Nothing here chooses an identity, takes a lease or registers an operation.
+   * own session. Nothing here chooses an identity or takes a lease.
    *
    * A write is admitted in order: the change is resolved and the client's protocol checked by the
-   * caller (`CLIENT_PROTOCOL_HEADER`) before anything is opened, acquired or recovered, the
-   * change's ownership is acquired here (another process's answers 409 `owned_elsewhere`, as a
-   * GitHub PR's does), and the write runs in the change's lane. The ownership admits the request until
-   * its handler settles, a client that went away included, so a release waits for it.
+   * caller (`CLIENT_PROTOCOL_HEADER`) before anything is opened, acquired or recovered, its
+   * operation id (`?op=&epoch=`) is registered on the ledger this process holds
+   * (`registerOperation`, as a GitHub write's is), the change's ownership is acquired here
+   * (another process's answers 409 `owned_elsewhere`, as a GitHub PR's does), and the write runs
+   * in the change's lane. The ownership admits the request until its handler settles, a client
+   * that went away included, so a release waits for it.
    */
   const serveLocalChange = async (
     req: IncomingMessage,
     res: ServerResponse,
+    url: URL,
     id: LocalChangeId,
     tail: string,
   ): Promise<void> => {
     const routeKey = `${req.method} ${tail}`;
+    const opIdMatch = req.method === "GET" ? OP_ID_TAIL.exec(tail) : null;
+    if (opIdMatch?.[1]) {
+      const status = operationStatus(
+        owners.getChange(id),
+        decodeURIComponent(opIdMatch[1]),
+        url.searchParams.get("epoch"),
+      );
+      return sendJson(res, 200, status);
+    }
     if (routeKey === "GET session") {
       return sendJson(res, 200, await localSessionPayload(id, currentWhitespaceMode()));
     }
@@ -6290,27 +6379,60 @@ export const startServer = async ({
     if (write !== undefined && needs !== undefined && !column[needs]) {
       throw new UnsupportedCapabilityError(needs);
     }
-    const session = await localSessions.open(id);
+    // An operation id is registered on the ledger this process holds for the change, as a
+    // GitHub write's is: a retry after a lost answer is answered from the registry, not run again.
+    const opId = url.searchParams.get("op");
+    const epochParam = url.searchParams.get("epoch");
+    const op =
+      opId !== null && epochParam !== null
+        ? registerOperation(res, owners.getChange(id), opId, epochParam)
+        : undefined;
+    if (op === null) return;
+    let session: LocalSession;
+    try {
+      session = await localSessions.open(id);
+    } catch (error) {
+      op?.ops.refuse(op.id);
+      throw error;
+    }
+    if (op !== undefined && session.ledger !== op.ledger) {
+      // The ownership the id was registered under ended before the write was admitted.
+      op.ops.refuse(op.id);
+      return sendJson(res, 409, {
+        error: responseError("this PR has another owner now; read it again").message,
+        code: "stale_epoch",
+        epoch: session.ledger.epoch,
+      });
+    }
     const end = session.ledger.admit();
     try {
-      if (declared !== null) {
-        const run = session.source.declared?.[declared.name];
-        if (!run) throw new UnservedOperationError(routeKey);
-        await fromProvider(id.provider, () =>
-          serialized(session, async () => {
-            await run(body);
-            // What the operation moved (the change's head, its commits) is served before it
-            // answers, so the next read and a mark's head check see it.
-            await localSessions.refresh(id);
-          }),
-        );
-        eventBroker.publishReviewChanged(id);
-        return sendJson(res, 200, { ok: true });
-      }
-      return sendJson(res, 200, await fromProvider(id.provider, () => write!(session, body)));
+      const { answer } = await runWithOp(op, () =>
+        fromProvider(id.provider, () =>
+          declared === null ? write!(session, body) : runDeclared(session, declared.name, body),
+        ),
+      );
+      return sendJson(res, 200, answer);
     } finally {
       end();
     }
+  };
+  /**
+   * Runs declared operation `name` in the change's lane. What it moved (the change's head, its
+   * commits) is served before it answers, so the next read and a mark's head check see it.
+   */
+  const runDeclared = async (
+    session: LocalSession,
+    name: string,
+    body: unknown,
+  ): Promise<LocalWritten> => {
+    const run = session.source.declared?.[name];
+    if (!run) throw new UnservedOperationError(`POST ${session.change.provider}/${name}`);
+    await serialized(session, async () => {
+      await run(body);
+      await localSessions.refresh(session.change);
+    });
+    eventBroker.publishReviewChanged(session.change);
+    return { answer: { ok: true }, committed: nextReviewRevision(session.change) };
   };
   /**
    * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A
@@ -10346,7 +10468,6 @@ export const startServer = async ({
    * rather than growing that table a param syntax for one endpoint.
    */
   const NOTE_ID_TAIL = /^notes\/([^/]+)$/;
-  const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
   const WRITE_TAILS = new Set(["reviewed", "reviewed/bulk", "marks", "marks/batch", "review/undo"]);
 
   const noteIdRoute = async (
@@ -11343,7 +11464,7 @@ export const startServer = async ({
     // anything below chooses an identity, takes a lease or registers an operation.
     if (prPath && local) {
       try {
-        return await serveLocalChange(req, res, local, prPath.tail);
+        return await serveLocalChange(req, res, url, local, prPath.tail);
       } catch (error) {
         earlyError = { error };
       }
@@ -11448,14 +11569,12 @@ export const startServer = async ({
 
     const opIdMatch = scoped && req.method === "GET" ? OP_ID_TAIL.exec(scoped.tail) : null;
     if (scoped && opIdMatch?.[1]) {
-      const id = decodeURIComponent(opIdMatch[1]);
-      const epochParam = url.searchParams.get("epoch");
-      const epoch = epochParam !== null ? Number(epochParam) : null;
       const ledger = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
-      if (!ledger || epoch === null || Number.isNaN(epoch) || ledger.epoch !== epoch) {
-        return sendJson(res, 200, { status: "unknown-owner" });
-      }
-      return sendJson(res, 200, ledger.ops.lookup(id));
+      return sendJson(
+        res,
+        200,
+        operationStatus(ledger, decodeURIComponent(opIdMatch[1]), url.searchParams.get("epoch")),
+      );
     }
 
     const op = url.searchParams.get("op");
@@ -11469,39 +11588,12 @@ export const startServer = async ({
       epochParam !== null
     ) {
       const ledger = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
-      const epoch = Number(epochParam);
-      if (!ledger || Number.isNaN(epoch) || ledger.epoch !== epoch) {
-        return sendJson(res, 409, {
-          error: responseError("this PR has another owner now; read it again").message,
-          code: "stale_epoch",
-          epoch: ledger?.epoch ?? null,
-        });
-      }
-      const end = ledger.admit();
-      if (res.closed || res.destroyed) end();
-      else res.on("close", end);
-
-      const prior = ledger.ops.register(op);
-      if (prior) {
-        if (prior.status === "pending") {
-          return sendJson(res, 409, {
-            code: "pending",
-            error: responseError("this change is still being saved").message,
-          });
-        }
-        if (prior.status === "refused") {
-          return sendJson(res, 409, {
-            code: "refused",
-            error: responseError("this change was not saved").message,
-          });
-        }
-        return sendJson(res, 200, {
-          duplicate: true,
-          status: "committed",
-          committed: prior.committed,
-        });
-      }
-      writeOpContext = { ledger, ops: ledger.ops, id: op };
+      writeOpContext = registerOperation(res, ledger, op, epochParam, (held) => {
+        const end = held.admit();
+        if (res.closed || res.destroyed) end();
+        else res.on("close", end);
+      });
+      if (writeOpContext === null) return;
     }
     try {
       if (earlyError !== null) throw earlyError.error;
