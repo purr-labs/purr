@@ -356,8 +356,8 @@ const unheld = async (key: string): Promise<void> => {
 
 /**
  * A write the change could not settle: held until the PR's epoch moves (its change acquired
- * again, which recovers it), then looked up once, where its receipt says what became of it.
- * Nothing polls meanwhile.
+ * again, which recovers it), then looked up once, where its receipt says what became of it; at
+ * once when its epoch has moved already. Nothing polls meanwhile.
  */
 const settleAfterRecovery = <R>(
   pr: PrLocated,
@@ -373,22 +373,28 @@ const settleAfterRecovery = <R>(
       hold.count--;
       if (hold.count === 0) endHold(key, hold);
     };
+    const lookUp = (): void => {
+      lookupOperation(pr, op, epoch).then(
+        (outcome) => {
+          if (outcome.kind === "recovering") wait();
+          else settle(outcome);
+        },
+        () => settle({ kind: "indeterminate" }),
+      );
+    };
     const wait = (): void => {
       const off = onOwnerChange((moved) => {
         if (prKeyStr(moved) !== key) return;
         off();
         hold.waits.delete(off);
-        lookupOperation(pr, op, epoch).then(
-          (outcome) => {
-            if (outcome.kind === "recovering") wait();
-            else settle(outcome);
-          },
-          () => settle({ kind: "indeterminate" }),
-        );
+        lookUp();
       });
       hold.waits.add(off);
     };
-    wait();
+    // The PR's ownership may have moved before the write's refusal arrived: that epoch was
+    // announced already, and is not again (a recovery of a recovered change answers it as is).
+    if (epochOf(pr) !== epoch) lookUp();
+    else wait();
   });
 };
 

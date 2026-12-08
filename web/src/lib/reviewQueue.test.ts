@@ -722,6 +722,24 @@ describe("reviewQueue", () => {
       expect(recovering.current).toBe(false);
     });
 
+    it("a write refused for recovery after its epoch already moved is looked up at once", async () => {
+      const { lookups } = stubLookups({ status: "committed", committed: 5 });
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: async () => {
+          // The new epoch arrives (an event, a re-read) before the write's own 503.
+          seeEpoch(pr, 2);
+          throw recoveryRefusal();
+        },
+        landed: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      await expect(p).resolves.toEqual({ kind: "committed", committed: 5, epoch: 1 });
+      expect(lookups).toHaveLength(1);
+      expect(lookups[0]).toContain("epoch=1");
+    });
+
     it("the hold is the PR's: dropping the blocked write does not release later ones", async () => {
       const { lookups } = stubLookups({ status: "refused" });
       let sent3 = 0;
