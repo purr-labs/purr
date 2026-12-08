@@ -1008,6 +1008,8 @@ export const apiBytes = async (
   if (maxBytes !== undefined && buffer.byteLength > maxBytes) {
     throw new ApiError("File too large — cannot copy as text", response.status, "too_large");
   }
+  // The body is read after its headers were adopted: a rebind meanwhile drops it too.
+  await adoptResponse(fetched, null);
   return new Uint8Array(buffer);
 };
 

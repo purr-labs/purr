@@ -118,6 +118,30 @@ describe("binding incarnation adoption", () => {
     );
   });
 
+  it("drops bytes whose binding ended while their body was read", async () => {
+    let live = "i1";
+    server((path) => {
+      if (path === `${PR}/acting`) return json(acting(), live);
+      const response = new Response("A's bytes", { status: 200, headers: headers("i1") });
+      const read = response.arrayBuffer.bind(response);
+      // The tab rebinds after the headers were adopted, before the body ends.
+      response.arrayBuffer = async () => {
+        live = "i2";
+        await queryClient.fetchQuery({
+          queryKey: actingKey(ref),
+          queryFn: () => Promise.resolve(adoptActing(ref, acting(), "i2")),
+          staleTime: 0,
+        });
+        return read();
+      };
+      return response;
+    });
+    await ensureActing(ref);
+    await expect(apiBytes(`${PR}/raw?path=a.png&rev=h`)).rejects.toBeInstanceOf(
+      IncarnationEndedError,
+    );
+  });
+
   it("never yields a stream record once the stream's binding has ended", async () => {
     let live = "i1";
     const stream = new ReadableStream<Uint8Array>({
