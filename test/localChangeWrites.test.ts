@@ -821,3 +821,89 @@ void test("a file comment that starts the review, committed before failing, is r
   assert.equal(recovered.threads?.[0]?.comments[0]?.body, "a note");
   assert.ok(recovered.pending);
 });
+
+void test("a single comment queued behind a push whose rebuild fails is refused, never put on the old head", async (t) => {
+  ownStorage(t);
+  origin();
+  const parked = gate();
+  const failing = new Set<string>();
+  const { base } = await serve(t, failingAt(durableRegistration(parked.hooks), failing));
+  await sessionOf(base);
+  failing.add("fetch");
+  const push = send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {});
+  while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  const single = { ...FILE_COMMENT, mode: "single" };
+  const comment = send(base, `${PATH}/review/comments`, "POST", single);
+  assert.equal(await settledSoon(comment), "pending");
+  parked.open();
+  await answer(await push, 500);
+  const refused = await answer(await comment, 503);
+  assert.equal(refused.code, "change_stale");
+  // Sent again once the provider reads again: it lands on the pushed head.
+  failing.delete("fetch");
+  const written = await answer(await send(base, `${PATH}/review/comments`, "POST", single));
+  assert.equal(written.threads?.length, 1);
+  assert.equal(written.threads?.[0]?.originalCommit, headTip());
+});
+
+void test("a read of a stale change waits for the change's lane, and is refused until a rebuild succeeds", async (t) => {
+  ownStorage(t);
+  origin();
+  // Each push parks at its own gate, in order.
+  const gates = [gate(), gate()];
+  let pushes = 0;
+  const hooks: LocalStateHooks = {
+    afterIntent: () => gates[pushes++]?.hooks.afterIntent?.() ?? Promise.resolve(),
+  };
+  const failing = new Set<string>();
+  const { base } = await serve(t, failingAt(durableRegistration(hooks), failing));
+  await sessionOf(base);
+  const push = (): Promise<Response> => send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {});
+  const parkedAt = async (at: number): Promise<void> => {
+    while (gates[at]?.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  };
+  failing.add("fetch");
+  const first = push();
+  await parkedAt(0);
+  // The second push is admitted while the change is current, and waits in its lane.
+  const second = push();
+  assert.equal(await settledSoon(second), "pending");
+  gates[0]?.open();
+  // The first push's rebuild fails: the change is stale while the second push runs.
+  await answer(await first, 500);
+  await parkedAt(1);
+  const read = fetch(`${base}${PATH}/session`);
+  // The read's rebuild waits behind the push in the lane: never beside its rebuild.
+  assert.equal(await settledSoon(read), "pending");
+  gates[1]?.open();
+  await answer(await second, 500);
+  assert.equal((await answer(await read, 503)).code, "change_stale");
+  // The provider reads again: the next open rebuilds, and serves the second push's head.
+  failing.delete("fetch");
+  assert.equal((await sessionOf(base)).head, headTip());
+});
+
+void test("a mark queued behind a push whose rebuild fails is refused, never checked against the old head", async (t) => {
+  ownStorage(t);
+  const tip = origin();
+  const parked = gate();
+  const failing = new Set<string>();
+  const { base } = await serve(t, failingAt(durableRegistration(parked.hooks), failing));
+  await sessionOf(base);
+  failing.add("fetch");
+  const push = send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {});
+  while (parked.entered() === 0) await new Promise((done) => setTimeout(done, 5));
+  const mergeBase = builderGit("-C", localOriginDir(TEST_PROVIDER, "sandbox"), "rev-parse", "main");
+  const mark = send(base, `${PATH}/marks/batch`, "POST", {
+    mode: "shown",
+    scope: "head",
+    expectedBase: mergeBase,
+    expectedHead: tip,
+    changes: [],
+    files: [{ path: "a.ts", reviewed: true }],
+  });
+  assert.equal(await settledSoon(mark), "pending");
+  parked.open();
+  await answer(await push, 500);
+  assert.equal((await answer(await mark, 503)).code, "change_stale");
+});

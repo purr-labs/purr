@@ -539,12 +539,18 @@ export const queuedReviewWrites = (session: Session): number =>
  * Applies one review write. Throws `BadRequest` (nothing written) for a
  * malformed scope, stale revisions, or a path outside the scope's diff.
  * Serialized with the PR's other review writers; the stale-revision check runs
- * once the write holds its turn.
+ * once the write holds its turn, after `first` (what must hold before it: a local change's
+ * session made current).
  */
 export const applyReviewWrite = (
   session: Session,
   write: ReviewWrite,
-): Promise<ReviewWriteResult> => serialized(session, () => applyReviewWriteNow(session, write));
+  first?: () => Promise<unknown>,
+): Promise<ReviewWriteResult> =>
+  serialized(session, async () => {
+    await first?.();
+    return applyReviewWriteNow(session, write);
+  });
 
 /**
  * A write decided once it holds its turn: `decide` sees the records every
@@ -1056,11 +1062,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
   }
 };
 
-/**
- * The session `requested`'s ledger serves now: `requested` itself unless a rebuild queued ahead
- * of the caller replaced it (attached first when none is yet). Read inside the change's lane.
- */
-export const currentSession = (requested: Session): Session => {
+const currentSession = (requested: Session): Session => {
   const ledger = requested.ledger;
   if (ledger.standing(requested) === "current") return requested;
   try {

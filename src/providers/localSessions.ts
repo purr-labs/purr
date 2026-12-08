@@ -6,6 +6,7 @@ import type { DisposerScope } from "../cache.ts";
 import { NotOwnerError, type Ledger, type Stamp } from "../ledger.ts";
 import type { PrOwners } from "../prOwners.ts";
 import { buildLocalSession, rereadLastReview, type LocalSession } from "../review.ts";
+import { serialized } from "../reviewWrites.ts";
 import { changeKey, fromProvider, type ChangeDispatch, type LocalChangeId } from "./dispatch.ts";
 import { initLocalRepository } from "./local/git.ts";
 
@@ -14,28 +15,45 @@ export interface LocalSessions {
    * `id`'s session: acquired through `owners` (its state, lock and owner files in its namespace)
    * and built once per ownership through its provider: the change's bound source opened by its
    * registration's handle and recovered, its commits fetched into the change's own clone. A failed
-   * build is forgotten, so the next request builds again; a release drops the session.
+   * build is forgotten, so the next request builds again; a release drops the session. A stale
+   * session is rebuilt first, in the change's lane; one that cannot be is refused
+   * (`LocalSessionStaleError`), never served as current. Never called from inside the lane.
    */
   open(id: LocalChangeId): Promise<LocalSession>;
-  /** `id`'s session when one is built or building. */
-  peek(id: LocalChangeId): Promise<LocalSession> | undefined;
   /**
-   * Rebuilds `id`'s open session from its provider (its head and commits as they are now) and
-   * makes it the one its ledger serves: for after an operation that moved the change's refs.
-   * The caller holds the change's ownership; once it is being released there is nothing to serve,
-   * and the next owner builds from the provider's state. A failed rebuild leaves the change
-   * stale: its next `open` rebuilds it again before answering.
+   * Inside the change's lane: rebuilds `id`'s session from its provider (its head and commits as
+   * they are now) and makes it the one its ledger serves, for after an operation that moved the
+   * change's refs. Until a rebuild succeeds the change is stale. Once its ownership is being
+   * released there is nothing to serve, and the next owner builds from the provider's state.
    */
   refresh(id: LocalChangeId): Promise<void>;
+  /**
+   * Inside the change's lane, before a write that depends on its head: `id`'s session, rebuilt
+   * first when stale. A rebuild that fails refuses the write (`LocalSessionStaleError`) and
+   * leaves the change stale.
+   */
+  fresh(id: LocalChangeId): Promise<LocalSession>;
+}
+
+/** A change moved and its session could not be rebuilt yet: the request may be retried. */
+export class LocalSessionStaleError extends Error {
+  readonly code = "change_stale";
+  override readonly cause: unknown;
+  constructor(locator: string, cause: unknown) {
+    super(`${locator} changed and could not be read again yet; try again`, { cause });
+    this.name = "LocalSessionStaleError";
+    this.cause = cause;
+  }
 }
 
 /**
- * A change's session as built: `stale` once a rebuild after an operation failed, so its next open
- * rebuilds it before serving it.
+ * A change's session as its lane last left it: the last one built (`lastGood`), and whether an
+ * operation moved the change since with no rebuild succeeding after (`stale`). Changed only
+ * inside the change's lane.
  */
-interface Built {
-  readonly session: Promise<LocalSession>;
-  readonly stale: boolean;
+interface Served {
+  lastGood: LocalSession;
+  stale: boolean;
 }
 
 export const createLocalSessions = ({
@@ -53,7 +71,7 @@ export const createLocalSessions = ({
   onPublish?: (id: LocalChangeId, stamp: Stamp) => void;
 }): LocalSessions => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each local change's one session build per ownership, by change key
-  const built = new Map<string, Built>();
+  const built = new Map<string, Promise<Served>>();
 
   // A released change's session goes with its ownership: the next request acquires it again.
   scope.add(
@@ -103,9 +121,13 @@ export const createLocalSessions = ({
     return made;
   };
 
-  /** `current` rebuilt from its provider and served from now: as a GitHub rebuild's swap is. */
-  const rebuild = async (id: LocalChangeId, current: LocalSession): Promise<LocalSession> => {
-    const { ledger, source, dir } = current;
+  /**
+   * In the change's lane: `served`'s session rebuilt from its provider and served from now, as a
+   * GitHub rebuild's swap is. The change is stale until it succeeds.
+   */
+  const rebuild = async (id: LocalChangeId, served: Served): Promise<void> => {
+    served.stale = true;
+    const { ledger, source, dir } = served.lastGood;
     const next = await fromProvider(id.provider, async () => {
       const rebuilt = await buildLocalSession(id, source, { ledger, dir, scope });
       await rereadLastReview(rebuilt);
@@ -115,46 +137,50 @@ export const createLocalSessions = ({
       await ledger.publish({ install: () => ledger.replace(next), interaction: false });
     } catch (error) {
       // Being released: there is nothing left to serve, and the next owner builds afresh.
-      if (error instanceof NotOwnerError) return current;
+      if (error instanceof NotOwnerError) return;
       throw error;
     }
-    return next;
+    served.lastGood = next;
+    served.stale = false;
   };
 
-  /**
-   * Rebuilds the session `from` answers, served once rebuilt. A failed rebuild leaves the change
-   * stale (`from`'s session kept), so its next open tries again before serving anything.
-   */
-  const rebuildFrom = (id: LocalChangeId, from: Promise<LocalSession>): Promise<LocalSession> => {
-    const key = changeKey(id);
-    const session = from.then((current) => rebuild(id, current));
-    const entry: Built = { session, stale: false };
-    built.set(key, entry);
-    session.catch(() => {
-      if (built.get(key) === entry) built.set(key, { session: from, stale: true });
-    });
-    return session;
+  /** In the change's lane: `served`'s session, rebuilt first when stale; refused when it cannot be. */
+  const freshIn = async (id: LocalChangeId, served: Served): Promise<LocalSession> => {
+    if (served.stale) {
+      try {
+        await rebuild(id, served);
+      } catch (error) {
+        throw new LocalSessionStaleError(id.locator, error);
+      }
+    }
+    return served.lastGood;
+  };
+
+  /** `id`'s served session; throws when it has none (the caller holds its ownership). */
+  const servedOf = (id: LocalChangeId): Promise<Served> => {
+    const served = built.get(changeKey(id));
+    if (!served) throw new Error(`${id.locator} has no session`);
+    return served;
   };
 
   return {
-    open: (id) => {
+    open: async (id) => {
       const key = changeKey(id);
-      const entry = built.get(key);
-      if (entry?.stale) return rebuildFrom(id, entry.session);
-      if (entry) return entry.session;
-      const building = acquireAndBuild(id);
-      const made: Built = { session: building, stale: false };
-      building.catch(() => {
-        if (built.get(key) === made) built.delete(key);
-      });
-      built.set(key, made);
-      return building;
+      let building = built.get(key);
+      if (!building) {
+        const made = acquireAndBuild(id).then((lastGood): Served => ({ lastGood, stale: false }));
+        made.catch(() => {
+          if (built.get(key) === made) built.delete(key);
+        });
+        built.set(key, made);
+        building = made;
+      }
+      const served = await building;
+      if (!served.stale) return served.lastGood;
+      // Made current in the change's lane, behind its writes, never beside another rebuild.
+      return serialized(served.lastGood, () => freshIn(id, served));
     },
-    peek: (id) => built.get(changeKey(id))?.session,
-    refresh: async (id) => {
-      const entry = built.get(changeKey(id));
-      if (!entry) throw new Error(`${id.locator} has no session to refresh`);
-      await rebuildFrom(id, entry.session);
-    },
+    refresh: async (id) => rebuild(id, await servedOf(id)),
+    fresh: async (id) => freshIn(id, await servedOf(id)),
   };
 };

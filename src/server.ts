@@ -79,7 +79,6 @@ import * as marks from "./marks.ts";
 import {
   applyCarryOver,
   applyReviewWrite,
-  currentSession,
   prefetchWriteDiffs,
   reviewKey,
   serialized,
@@ -457,7 +456,7 @@ import {
   type LocalChangeId,
   type LocalProviders,
 } from "./providers/dispatch.ts";
-import { createLocalSessions } from "./providers/localSessions.ts";
+import { createLocalSessions, LocalSessionStaleError } from "./providers/localSessions.ts";
 import { committedInLocalState } from "./providers/local/state.ts";
 import { locatorProvider } from "./providers/localLocator.ts";
 import {
@@ -4464,12 +4463,16 @@ const commentInputOf = (
 /**
  * One review write through the single write path. The prefetch warms what the write reads;
  * applyReviewWrite runs one write of the change at a time and does its own staleness check once
- * it holds its turn. The state is the one every session of the change shares, so a write a
- * Refresh overtook is in the session it swapped in.
+ * it holds its turn, after `first`. The state is the one every session of the change shares, so
+ * a write a Refresh overtook is in the session it swapped in.
  */
-const prefetchedReviewWrite = async (session: Session, write: ReviewWrite) => {
+const prefetchedReviewWrite = async (
+  session: Session,
+  write: ReviewWrite,
+  first?: () => Promise<unknown>,
+) => {
   await marks.prepareUntilStable(session, () => prefetchWriteDiffs(session, write));
-  return applyReviewWrite(session, write);
+  return applyReviewWrite(session, write, first);
 };
 
 /** A mark-batch request as the review write it asks for. */
@@ -6170,15 +6173,6 @@ export const startServer = async ({
     }));
   };
   /**
-   * The session `session`'s change is served from now, read inside its lane: a write queued
-   * behind an operation that rebuilt it (a new head) works against the rebuilt one.
-   */
-  const liveLocal = (session: LocalSession): LocalSession => {
-    const live = currentSession(session);
-    if (review.isGitHubSession(live)) throw new Error(`${changeKey(session.change)} is GitHub's`);
-    return live;
-  };
-  /**
    * A local change's review writes, by route: each through its change's own operations, in the
    * change's write lane (`serialized`, entered once; a mark write through `applyReviewWrite`).
    * Each answers its response and the revision its operation id records (`runWithOp`). GitHub's
@@ -6194,8 +6188,8 @@ export const startServer = async ({
       // The change's lane serializes its writes: its pending review needs no lock of its own.
       await serialized(session, async () => {
         // The head the comment lands on is the change's as it stands once the comment's turn
-        // comes, an operation queued ahead of it included.
-        const live = liveLocal(session);
+        // comes, an operation queued ahead of it included (`fresh`: rebuilt first when stale).
+        const live = await localSessions.fresh(session.change);
         const anchorCommit =
           comment.subjectType === "LINE" && comment.commit !== undefined
             ? await resolveAnchorCommit(live, comment.commit)
@@ -6288,7 +6282,7 @@ export const startServer = async ({
         // The review just submitted is the viewer's last one now: the anchor of the session
         // served now (one an operation queued ahead rebuilt included) moves with it.
         await afterLocalCommit(at, async () => {
-          const live = liveLocal(session);
+          const live = await localSessions.fresh(session.change);
           if (await review.rereadLastReview(live)) {
             eventBroker.publishLastReviewChanged(live.change, {
               anchor: live.lastReview?.anchor ?? null,
@@ -6310,11 +6304,21 @@ export const startServer = async ({
       await serialized(session, () => session.source.reviewWrites.discardPending());
       return acknowledgeLocalWrite(session);
     },
+    // A mark checks the head it was made at: its turn in the lane starts by making the change's
+    // session current (`fresh`).
     "POST marks/batch": async (session, body) =>
-      markWritten(await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)))),
+      markWritten(
+        await prefetchedReviewWrite(session, reviewWriteOfBatch(asMarkBatchBody(body)), () =>
+          localSessions.fresh(session.change),
+        ),
+      ),
     "POST marks": async (session, body) =>
       markWritten(
-        await prefetchedReviewWrite(session, reviewWriteOfBatch(batchOfMark(asMarkBody(body)))),
+        await prefetchedReviewWrite(
+          session,
+          reviewWriteOfBatch(batchOfMark(asMarkBody(body))),
+          () => localSessions.fresh(session.change),
+        ),
       ),
   };
   /** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
@@ -12975,6 +12979,11 @@ export const startServer = async ({
       }
       if (error instanceof OwnerBudgetError) {
         return sendJson(res, 503, { error: message, code: error.code });
+      }
+      // A local change moved and could not be read again yet: never served as current, and
+      // nothing was written; the same request may be sent again.
+      if (error instanceof LocalSessionStaleError) {
+        return sendJson(res, 503, { error: message, code: error.code, retryable: true });
       }
       if (error instanceof OutlineUnavailableError) {
         return sendJson(res, 503, { error: message, code: "outline_unavailable" });
