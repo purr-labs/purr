@@ -46,6 +46,7 @@ import {
   ROOT_TOKEN,
   startInstallServer,
 } from "./helpers/installServer.ts";
+import type { ChildRequest } from "./helpers/installServerChild.ts";
 import {
   GHE_HOST,
   HUBOT,
@@ -1008,5 +1009,142 @@ void test("an install with locators and identity keys upgrades (F2)", async (t) 
   await assertOpensFromCache(server, j, recordedCache.snapshotId, null);
   await assertMarkKept(server, j);
   assertStayedOffline(j);
+  await server.stop();
+});
+
+/** The local change the mixed strip holds: change 1 of the test double's `sandbox`. */
+const LOCAL = "testlocal:local:sandbox#1";
+const LOCAL_ROUTE = prApiPath({ locator: LOCAL });
+const LOCAL_TAB = {
+  locator: LOCAL,
+  repoPath: "octo/smoke",
+  repoName: "smoke",
+  repoOwner: "octo",
+  number: 1,
+};
+const LOCAL_DRAFT = { "file|a.ts": "Pending on the local change: why 2?" };
+
+interface RefAnswer {
+  ref: { locator: string; needsAccount?: boolean; webLinks?: boolean } | null;
+}
+
+/**
+ * The upgraded install's server with the local change registered beside GitHub's PRs, gh
+ * holding no account (signed out until an account is added). GitHub answers as recorded.
+ */
+const launchMixed = async (j: Journey): Promise<InstallServer> => {
+  const server = await startInstallServer({
+    cwd: j.repo.clone,
+    state: j.state,
+    cache: j.cache,
+    home: j.root,
+    config: {
+      ...ghWorld("github.com", [], null, TOKEN_VIEWERS),
+      local: { name: "sandbox", viewer: "octocat", display: { owner: "octo", repo: "smoke" } },
+    },
+  });
+  await register(server, multiIdentityGitHub(j.repo, VIEWERS, { seeded: false }));
+  return server;
+};
+
+/** Every request GitHub was asked that named the local change: none may. */
+const githubAskedOfLocal = async (server: InstallServer): Promise<ChildRequest[]> =>
+  (await server.requests()).filter(
+    (r) => r.path.includes("sandbox") || bodyOf(r.body).includes("sandbox"),
+  );
+
+/** The local change opens, is the server's own ref with no account, and its UI state is kept. */
+const assertLocalKept = async (server: InstallServer): Promise<void> => {
+  const ui = await call<UiState>(server, "GET", "/api/ui-state");
+  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2), LOCAL_TAB], "the mixed strip is back");
+  assert.equal(ui.session.activeTab, LOCAL);
+  assert.deepEqual(ui.prs[LOCAL]?.drafts, LOCAL_DRAFT, "the local change's pending comment");
+  const resolved = await call<RefAnswer>(server, "POST", "/api/prs/resolve", { text: LOCAL });
+  assert.equal(resolved.ref?.locator, LOCAL);
+  assert.equal(resolved.ref?.needsAccount, false);
+  assert.equal(resolved.ref?.webLinks, false);
+  const session = await call<{ ref: { locator: string } }>(server, "GET", `${LOCAL_ROUTE}/session`);
+  assert.equal(session.ref.locator, LOCAL);
+  // The strip's batches answer the local change from its own provider, beside GitHub's PRs.
+  const prs = [P1, P2, LOCAL].map(encodeURIComponent).join(",");
+  const activity = await call<Record<string, { ref?: { needsAccount?: boolean } }>>(
+    server,
+    "GET",
+    `/api/activity?prs=${prs}`,
+  );
+  assert.equal(activity[LOCAL]?.ref?.needsAccount, false);
+  const identity = await call<{ identities: Record<string, { ref?: { needsAccount?: boolean } }> }>(
+    server,
+    "GET",
+    `/api/prs/identity?prs=${prs}`,
+  );
+  assert.equal(identity.identities[LOCAL]?.ref?.needsAccount, false);
+  assert.deepEqual(await githubAskedOfLocal(server), [], "GitHub never hears of the local change");
+};
+
+void test("a local change beside the upgraded install's PRs restores signed out and after an account switch (F0)", async (t) => {
+  const j = setUp(t, "F0", false);
+
+  // 1. Launch signed out, with the local change registered beside GitHub.
+  let server = await launchMixed(j);
+  t.after(() => server.stop());
+  let auth = await authWhen(server, (a) => a.state === "signed-out");
+
+  // 2. The local change opens with no account, and the client saves it into the strip
+  // beside the upgraded tabs, with a pending comment on it.
+  const resolved = await call<RefAnswer>(server, "POST", "/api/prs/resolve", { text: LOCAL });
+  assert.equal(resolved.ref?.needsAccount, false, "the local change needs no account");
+  await call(server, "GET", `${LOCAL_ROUTE}/session`);
+  const ui = await call<UiState>(server, "GET", "/api/ui-state");
+  assert.deepEqual(ui.session.tabs, [tabOf(PR1), tabOf(PR2)]);
+  await call(server, "PUT", "/api/ui-state/session", {
+    tabs: [tabOf(PR1), tabOf(PR2), LOCAL_TAB],
+    activeTab: LOCAL,
+  });
+  await call(server, "PUT", `/api/ui-state/pr/${encodeURIComponent(LOCAL)}`, {
+    drafts: LOCAL_DRAFT,
+  });
+  await assertLocalKept(server);
+
+  // 3. Restart signed out: the strip, the local change and its pending comment come back.
+  await server.stop();
+  server = await launchMixed(j);
+  auth = await authWhen(server, (a) => a.state === "signed-out");
+  await assertLocalKept(server);
+
+  // 4. Sign in with a token, add a second account, and switch back to the first: the local
+  // change stays as it was, through every account change.
+  auth = await call<AuthPayload>(
+    server,
+    "POST",
+    "/api/auth/token",
+    { token: `token_${HUBOT.login}` },
+    accountHeaders(auth),
+  );
+  assert.equal(auth.login, HUBOT.login);
+  await assertLocalKept(server);
+  auth = await call<AuthPayload>(
+    server,
+    "POST",
+    "/api/auth/token",
+    { token: `token_${MONALISA.login}` },
+    accountHeaders(auth),
+  );
+  assert.equal(auth.login, MONALISA.login);
+  auth = await call<AuthPayload>(
+    server,
+    "POST",
+    "/api/auth/identities/activate",
+    { identityKey: keyOf(HUBOT.id) },
+    accountHeaders(auth),
+  );
+  assert.equal(auth.login, HUBOT.login);
+  await assertLocalKept(server);
+
+  // 5. Restart signed in: the mixed strip is back once more.
+  await server.stop();
+  server = await launchMixed(j);
+  await authWhen(server, (a) => a.state === "signed-in");
+  await assertLocalKept(server);
   await server.stop();
 });
