@@ -416,12 +416,9 @@ export const createLocalProvider = ({
     };
     const stored = kept?.read().data ?? null;
     if (stored) load(stored);
-    /** Stores the change's review (and moves `refs`, when given) as one operation. */
-    const persist = async (refs?: Readonly<Record<string, string>>): Promise<void> => {
-      if (!kept) return;
-      seedHead ??= await branchTip(seed.headBranch);
-      const startedAt = seedHead;
-      const data: StoredReview = structuredClone({
+    /** The change's review in memory, as it is stored. */
+    const snapshot = (): StoredReview =>
+      structuredClone({
         ids,
         seedHead,
         resets,
@@ -434,6 +431,12 @@ export const createLocalProvider = ({
         requested,
         assigned,
       });
+    /** Stores the change's review (and moves `refs`, when given) as one operation. */
+    const persist = async (refs?: Readonly<Record<string, string>>): Promise<void> => {
+      if (!kept) return;
+      seedHead ??= await branchTip(seed.headBranch);
+      const startedAt = seedHead;
+      const data = snapshot();
       await kept.transact((current) => ({
         data,
         // The change's head is claimed with its first store, where its branch stood.
@@ -444,9 +447,19 @@ export const createLocalProvider = ({
             : { ...current.refs, [headRef]: startedAt }),
       }));
     };
-    /** `done`'s answer, once the change's review is stored. */
-    const persisted = async <R>(done: Promise<R>): Promise<R> => {
-      const answer = await done;
+    /**
+     * `work`'s answer, once the change's review is stored. A `work` that fails undoes what it
+     * changed in memory first: a refused write leaves nothing behind, stored or shown.
+     */
+    const persisted = async <R>(work: () => Promise<R>): Promise<R> => {
+      const before = snapshot();
+      let answer: R;
+      try {
+        answer = await work();
+      } catch (error) {
+        load(before);
+        throw error;
+      }
       await persist();
       return answer;
     };
@@ -1172,47 +1185,39 @@ export const createLocalProvider = ({
      */
     const reviewWrites: LocalReviewWrites = {
       addComment: (input, at) =>
-        persisted(
-          (async () => {
-            const existing = await operations.pendingReview();
-            if (at !== null && input.subjectType === "LINE") {
-              if (existing) await operations.addToReviewAt(existing.id, at, input);
-              else await operations.startReviewAt(at, input);
-            } else if (existing) {
-              await operations.addToReview(existing.id, input);
-            } else if (input.subjectType === "LINE") {
-              await operations.startReview({ comments: [input] });
-            } else {
-              await operations.addToReview(await operations.startReview({}), input);
-            }
-          })(),
-        ),
+        persisted(async () => {
+          const existing = await operations.pendingReview();
+          if (at !== null && input.subjectType === "LINE") {
+            if (existing) await operations.addToReviewAt(existing.id, at, input);
+            else await operations.startReviewAt(at, input);
+          } else if (existing) {
+            await operations.addToReview(existing.id, input);
+          } else if (input.subjectType === "LINE") {
+            await operations.startReview({ comments: [input] });
+          } else {
+            await operations.addToReview(await operations.startReview({}), input);
+          }
+        }),
       setPendingBody: (body) =>
-        persisted(
-          (async () => {
-            const existing = await operations.pendingReview();
-            if (existing === null) {
-              if (body) await operations.startReview({ body });
-            } else if (existing.body !== body) {
-              await operations.setReviewBody(existing.id, body);
-            }
-          })(),
-        ),
+        persisted(async () => {
+          const existing = await operations.pendingReview();
+          if (existing === null) {
+            if (body) await operations.startReview({ body });
+          } else if (existing.body !== body) {
+            await operations.setReviewBody(existing.id, body);
+          }
+        }),
       submitPending: (event, body) =>
-        persisted(
-          (async () => {
-            const existing = await operations.pendingReview();
-            const reviewId = existing?.id ?? (await operations.startReview({}));
-            return operations.submitReview(reviewId, event, body);
-          })(),
-        ),
+        persisted(async () => {
+          const existing = await operations.pendingReview();
+          const reviewId = existing?.id ?? (await operations.startReview({}));
+          return operations.submitReview(reviewId, event, body);
+        }),
       discardPending: () =>
-        persisted(
-          (async () => {
-            const existing = await operations.pendingReview();
-            if (existing) await operations.discardReview(existing.id);
-          })(),
-        ),
+        persisted(async () => {
+          const existing = await operations.pendingReview();
+          if (existing) await operations.discardReview(existing.id);
+        }),
     };
     if (!kept) return { operations, reviewWrites, declared: {} };
     const durableState = kept;
@@ -1221,28 +1226,31 @@ export const createLocalProvider = ({
       // Each write that changes the review is stored before it answers.
       operations: {
         ...operations,
-        postComment: (...a) => persisted(operations.postComment(...a)),
-        reply: (...a) => persisted(operations.reply(...a)),
-        postConversationComment: (...a) => persisted(operations.postConversationComment(...a)),
-        editComment: (...a) => persisted(operations.editComment(...a)),
-        deleteComment: (...a) => persisted(operations.deleteComment(...a)),
-        resolveThread: (...a) => persisted(operations.resolveThread(...a)),
-        unresolveThread: (...a) => persisted(operations.unresolveThread(...a)),
-        react: (...a) => persisted(operations.react(...a)),
-        editConversationComment: (...a) => persisted(operations.editConversationComment(...a)),
-        deleteConversationComment: (...a) => persisted(operations.deleteConversationComment(...a)),
-        setDescription: (...a) => persisted(operations.setDescription(...a)),
-        startReview: (...a) => persisted(operations.startReview(...a)),
-        startReviewAt: (...a) => persisted(operations.startReviewAt(...a)),
-        addToReview: (...a) => persisted(operations.addToReview(...a)),
-        addToReviewAt: (...a) => persisted(operations.addToReviewAt(...a)),
-        setReviewBody: (...a) => persisted(operations.setReviewBody(...a)),
-        submitReview: (...a) => persisted(operations.submitReview(...a)),
-        discardReview: (...a) => persisted(operations.discardReview(...a)),
-        requestReview: (...a) => persisted(operations.requestReview(...a)),
-        withdrawReviewRequest: (...a) => persisted(operations.withdrawReviewRequest(...a)),
-        assign: (...a) => persisted(operations.assign(...a)),
-        unassign: (...a) => persisted(operations.unassign(...a)),
+        postComment: (...a) => persisted(() => operations.postComment(...a)),
+        reply: (...a) => persisted(() => operations.reply(...a)),
+        postConversationComment: (...a) =>
+          persisted(() => operations.postConversationComment(...a)),
+        editComment: (...a) => persisted(() => operations.editComment(...a)),
+        deleteComment: (...a) => persisted(() => operations.deleteComment(...a)),
+        resolveThread: (...a) => persisted(() => operations.resolveThread(...a)),
+        unresolveThread: (...a) => persisted(() => operations.unresolveThread(...a)),
+        react: (...a) => persisted(() => operations.react(...a)),
+        editConversationComment: (...a) =>
+          persisted(() => operations.editConversationComment(...a)),
+        deleteConversationComment: (...a) =>
+          persisted(() => operations.deleteConversationComment(...a)),
+        setDescription: (...a) => persisted(() => operations.setDescription(...a)),
+        startReview: (...a) => persisted(() => operations.startReview(...a)),
+        startReviewAt: (...a) => persisted(() => operations.startReviewAt(...a)),
+        addToReview: (...a) => persisted(() => operations.addToReview(...a)),
+        addToReviewAt: (...a) => persisted(() => operations.addToReviewAt(...a)),
+        setReviewBody: (...a) => persisted(() => operations.setReviewBody(...a)),
+        submitReview: (...a) => persisted(() => operations.submitReview(...a)),
+        discardReview: (...a) => persisted(() => operations.discardReview(...a)),
+        requestReview: (...a) => persisted(() => operations.requestReview(...a)),
+        withdrawReviewRequest: (...a) => persisted(() => operations.withdrawReviewRequest(...a)),
+        assign: (...a) => persisted(() => operations.assign(...a)),
+        unassign: (...a) => persisted(() => operations.unassign(...a)),
       },
       declared: {
         reset: async () => {

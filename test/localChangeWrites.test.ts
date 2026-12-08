@@ -907,3 +907,14 @@ void test("a mark queued behind a push whose rebuild fails is refused, never che
   await answer(await push, 500);
   assert.equal((await answer(await mark, 503)).code, "change_stale");
 });
+
+void test("a submit the provider refuses leaves no pending review behind", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  assert.equal((await review(base)).pending, null);
+  await answer(await send(base, `${PATH}/review/submit`, "POST", { event: "COMMENT" }), 400);
+  const after = await review(base);
+  assert.equal(after.pending, null);
+  assert.deepEqual(after.threads, []);
+});
