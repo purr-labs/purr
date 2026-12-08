@@ -141,5 +141,25 @@ void test("a configured state dir holding link/.. resolves the way the OS does",
   symlinkSync(join(real, "sub"), join(holder, "link"));
   // `holder/link/..` is `real` to the OS, though it reads lexically as `holder`.
   withEnv(t, { PURR_STATE_DIR: `${join(holder, "link")}/..`, PURR_CACHE_DIR: holder });
+  assert.equal(ensureLocalProvidersRoot("state"), join(real, "@providers"));
   assert.equal(localProvidersRoot("state"), join(real, "@providers"));
+  assert.equal(
+    ensureLocalChangeDir("state", "demo", "sandbox", 1),
+    join(real, "@providers/demo/sandbox/1"),
+  );
+});
+
+void test("a relative configured root follows the working directory it is resolved from", (t) => {
+  const first = realpathSync(tmpDir(t, "purr-ns-cwd-a-"));
+  const second = realpathSync(tmpDir(t, "purr-ns-cwd-b-"));
+  withEnv(t, { PURR_STATE_DIR: "state", PURR_CACHE_DIR: "cache" });
+  const previous = process.cwd();
+  t.after(() => process.chdir(previous));
+  process.chdir(first);
+  assert.equal(ensureLocalProvidersRoot("state"), join(first, "state", "@providers"));
+  process.chdir(second);
+  assert.equal(localProvidersRoot("state"), join(second, "state", "@providers"));
+  assert.equal(ensureLocalProvidersRoot("cache"), join(second, "cache", "@providers"));
+  process.chdir(first);
+  assert.equal(localProvidersRoot("cache"), join(first, "cache", "@providers"));
 });

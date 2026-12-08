@@ -65,7 +65,8 @@ export const canonicalPath = (path: string, base?: string): string => {
 };
 
 /**
- * Each configured root's canonical form, by configured path: computed once, so classifying a
+ * Each configured root's canonical form, by configured path (a relative one with the working
+ * directory it starts at): computed once, so classifying a
  * git launch does no filesystem lookup. `ensureLocalProvidersRoot` refreshes an entry when it
  * creates the root. A root another process creates later canonicalizes to the same path, as
  * no ancestor of a configured state or cache directory changes under a running purr.
@@ -73,12 +74,17 @@ export const canonicalPath = (path: string, base?: string): string => {
 // oxlint-disable-next-line purr/no-adhoc-state -- memo: each configured namespace root's realpath, so the git launcher classifies without a filesystem lookup
 const canonicalRoots = new Map<string, string>();
 
+/** The memo's key for a configured root: a relative one with the working directory it starts at. */
+const rootKey = (configured: string): string =>
+  isAbsolute(configured) ? configured : `${process.cwd()}\0${configured}`;
+
 const canonicalRoot = (kind: StorageKind): string => {
   const configured = configuredRoot(kind);
-  let canonical = canonicalRoots.get(configured);
+  const key = rootKey(configured);
+  let canonical = canonicalRoots.get(key);
   if (canonical === undefined) {
     canonical = canonicalPath(configured);
-    canonicalRoots.set(configured, canonical);
+    canonicalRoots.set(key, canonical);
   }
   return canonical;
 };
@@ -90,8 +96,8 @@ export const localProvidersRoot = (kind: StorageKind): string => canonicalRoot(k
 export const ensureLocalProvidersRoot = (kind: StorageKind): string => {
   const configured = configuredRoot(kind);
   mkdirSync(configured, { recursive: true });
-  const canonical = realpathSync(configured);
-  canonicalRoots.set(configured, canonical);
+  const canonical = canonicalPath(configured);
+  canonicalRoots.set(rootKey(configured), canonical);
   return canonical;
 };
 
