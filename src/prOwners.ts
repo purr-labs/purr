@@ -7,7 +7,7 @@
 // stream; a lease lapses `leaseGraceMs` after the window's last stream drops.
 
 import { hostname } from "node:os";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createLedger, ledgerKey, NotOwnerError, type Ledger } from "./ledger.ts";
 import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
 import { changeKey, githubChangeRef, type ChangeRef } from "./providers/dispatch.ts";
@@ -123,6 +123,8 @@ interface ChangeFiles {
   owner: string;
   /** Makes the directory the files live in. */
   prepare(): void;
+  /** Throws unless the owner file's path leads where it says, before each write of it. */
+  confineOwner(): void;
   load(): ReviewState;
   /** Seeds `lastInteractionAt` on a state from before it existed (GitHub's recents order). */
   stampInteraction(state: ReviewState): void;
@@ -137,6 +139,7 @@ const filesOf = (change: ChangeRef, repo: string, host: string): ChangeFiles => 
       lock: store.lockFileFor(repo, number, host),
       owner: store.ownerFileFor(repo, number, host),
       prepare: () => mkdirSync(storageRoot("state", host), { recursive: true }),
+      confineOwner: () => {},
       load: () => store.load(repo, number, host),
       // Writing the epoch touches the file: a state file from before
       // `lastInteractionAt` keeps its recents position from its mtime now.
@@ -156,6 +159,9 @@ const filesOf = (change: ChangeRef, repo: string, host: string): ChangeFiles => 
       for (const path of [files.dir, files.lock, files.owner, files.state]) requireCanonical(path);
       ensureLocalChangeDir("state", change.provider, change.name, change.number);
     },
+    confineOwner: () => {
+      for (const path of [files.dir, files.owner]) requireCanonical(path);
+    },
     load: () => {
       requireCanonical(files.state);
       return store.loadFile(files.state);
@@ -166,6 +172,25 @@ const filesOf = (change: ChangeRef, repo: string, host: string): ChangeFiles => 
       store.saveFile(files.state, state);
     },
   };
+};
+
+/** Whether `error` is a file system error with `code`. */
+const hasCode = (error: unknown, code: string): boolean =>
+  error instanceof Error && "code" in error && error.code === code;
+
+/**
+ * Writes `text` to a file made new at `path` (`wx`), never through anything already there: a
+ * regular file left by an earlier write that stopped is removed and made again; anything else
+ * (a link, a directory) is refused.
+ */
+const writeNewFile = (path: string, text: string): void => {
+  try {
+    writeFileSync(path, text, { flag: "wx" });
+  } catch (error) {
+    if (!hasCode(error, "EEXIST") || !lstatSync(path).isFile()) throw error;
+    rmSync(path);
+    writeFileSync(path, text, { flag: "wx" });
+  }
 };
 
 /** The owner file at `file`, as a process the lock refused reads it. */
@@ -255,12 +280,16 @@ export const createPrOwners = ({
     };
     const file = files.owner;
     const temp = `${file}.${process.pid}.tmp`;
+    let made = false;
     try {
-      writeFileSync(temp, JSON.stringify(owner));
+      files.confineOwner();
+      writeNewFile(temp, JSON.stringify(owner));
+      made = true;
       renameSync(temp, file);
     } catch {
-      // Best effort: a refused second instance then names no owner.
-      rmSync(temp, { force: true });
+      // Best effort: a refused second instance then names no owner. Only a file made here is
+      // removed: whatever else stood at the temporary path is left as it was.
+      if (made) rmSync(temp, { force: true });
     }
   };
 

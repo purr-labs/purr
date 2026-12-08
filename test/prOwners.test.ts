@@ -2,6 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -335,4 +336,23 @@ void test("a local change's lock, owner and state live in its own namespace dire
   assert.equal(ledger.key, change.locator);
   assert.equal(existsSync(files.owner), true);
   assert.equal(JSON.parse(readFileSync(files.state, "utf8")).epoch, 1);
+});
+
+void test("a link planted at the owner file's temporary path is not written through", async (t) => {
+  withStateDir(t);
+  ensureLocalProvidersRoot("state");
+  const change = testChangeId();
+  const files = localChangeFiles(change.provider, change.name, change.number);
+  mkdirSync(files.dir, { recursive: true });
+  const outside = join(tmpDir(t, "purr-owners-outside-"), "kept.json");
+  writeFileSync(outside, "kept");
+  const temp = `${files.owner}.${process.pid}.tmp`;
+  symlinkSync(outside, temp);
+  const owners = createPrOwners();
+  t.after(() => owners.closeAll());
+  await owners.acquireChange(change);
+  // The republish a port change makes is refused the same way.
+  owners.setPort(4321);
+  assert.equal(readFileSync(outside, "utf8"), "kept");
+  assert.equal(lstatSync(temp).isSymbolicLink(), true);
 });
