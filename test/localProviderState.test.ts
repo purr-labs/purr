@@ -294,6 +294,59 @@ void test("recovery refuses a metadata file it cannot read, instead of taking it
   }
 });
 
+/** Makes the origin's directory of change #1's refs inaccessible: answers what undoes it. */
+const lockRefDir = (): (() => void) => {
+  const dir = localOriginDir(PROVIDER, "sandbox");
+  const refs = join(dir, builderGit("-C", dir, "rev-parse", "--git-dir"), "refs/purr/changes/1");
+  chmodSync(refs, 0o000);
+  return () => chmodSync(refs, 0o700);
+};
+
+void test("recovery refuses a ref it cannot read, instead of taking it for deleted", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs permissions");
+  const { second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  // A process stopped with an intent that deletes the head ref, before its refs moved.
+  mkdirSync(dirname(metaFile()), { recursive: true });
+  writeFileSync(
+    metaFile(),
+    JSON.stringify({
+      data: { n: 0 },
+      refs: { [HEAD]: second },
+      intent: { data: { n: 1 }, refs: {} },
+    }),
+  );
+  const unlock = lockRefDir();
+  try {
+    await assert.rejects(openLocalChangeState(PROVIDER, "sandbox", 1, initial).recover());
+  } finally {
+    unlock();
+  }
+  assert.ok("intent" in JSON.parse(readFileSync(metaFile(), "utf8")));
+  assert.equal(tip(), second);
+});
+
+void test("a deletion whose ref cannot be read, and whose rollback cannot be written, is unresolved", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("needs permissions");
+  const { second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  await openLocalChangeState(PROVIDER, "sandbox", 1, initial).transact((current) => current);
+  const state = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    beforeRollback: () => Promise.reject(new Error("the rollback write failed")),
+  });
+  const unlock = lockRefDir();
+  const failure = await state
+    .transact(() => ({ data: { n: 1 }, refs: {} }))
+    .then(
+      () => null,
+      (error: unknown) => error,
+    )
+    .finally(unlock);
+  assert.ok(failure instanceof LocalStateUnresolvedError, String(failure));
+  assert.equal(committedInLocalState(failure), false);
+  assert.equal(tip(), second);
+});
+
 void test("an intent whose ref something else moved is not recovered over it", async (t) => {
   const { first, second } = origin(t);
   const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });

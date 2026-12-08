@@ -229,15 +229,25 @@ export const openLocalChangeState = <T>(
   };
 
   /**
-   * Where `ref` stands in the origin now, as stored (never peeled or followed); null when it does
-   * not exist. A symbolic ref at the change's own name leads elsewhere, and is refused.
+   * Where `ref` stands in the origin now, as stored (never peeled or followed); null only once
+   * git confirms it does not exist. A symbolic ref at the change's own name leads elsewhere, and
+   * is refused.
    */
   const refAt = async (ref: string): Promise<string | null> => {
     requireCanonical(origin);
     if ((await gitOrNull("-C", origin, "symbolic-ref", "-q", ref)) !== null) {
       throw new Error(`${ref} is a symbolic ref: it is not the change's own`);
     }
-    return (await gitOrNull("-C", origin, "rev-parse", "-q", "--verify", ref))?.trim() || null;
+    const oid = (await gitOrNull("-C", origin, "rev-parse", "-q", "--verify", ref))?.trim();
+    if (oid) return oid;
+    // A ref git could not read reads as none, too: it is absent only once a transaction that
+    // locks it confirms so, and any other failure (an unreadable ref among them) is thrown.
+    const none = "0".repeat(await objectIdLength());
+    await gitText(
+      ["-C", origin, "update-ref", "--no-deref", "--stdin"],
+      `start\nverify ${ref} ${none}\ncommit\n`,
+    );
+    return null;
   };
 
   /** Where every ref `refs` names stands now (absent refs left out). */
