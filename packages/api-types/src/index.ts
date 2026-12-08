@@ -1367,11 +1367,21 @@ export interface AssetUrlsBody {
 }
 
 /**
- * Its answer: for each asked URL, in order, the PR's URL its asset is read through, or null for
- * a URL purr does not read assets from.
+ * One URL's disposition from `POST /api/pr/<change>/asset-urls`:
+ * - `minted`: an asset purr reads as the PR's identity, through `url`;
+ * - `direct`: an `http(s)` URL on another origin that is no asset; the browser loads it as written;
+ * - `blocked`: unparsable, non-`http(s)`, or on purr's own origin (never loaded).
+ */
+export type AssetUrlDisposition =
+  | { kind: "minted"; url: string }
+  | { kind: "direct" }
+  | { kind: "blocked" };
+
+/**
+ * Its answer: for each asked URL, in order, its disposition.
  */
 export interface AssetUrlsPayload {
-  urls: (string | null)[];
+  urls: AssetUrlDisposition[];
 }
 
 /** The GET /api/session (and POST /api/refresh) response. */

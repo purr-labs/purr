@@ -184,7 +184,8 @@ void test("an account switch while any scoped route reads never delivers what it
     assert.equal(minting.status, 200, await minting.clone().text());
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
     const [minted] = ((await minting.json()) as AssetUrlsPayload).urls;
-    const asset = `${new URL(s.pr).origin}${minted}`;
+    assert.equal(minted?.kind, "minted");
+    const asset = `${new URL(s.pr).origin}${minted.url}`;
     // The default's next lease is issued after it switched to hubot.
     const account = s.identities.default.account;
     const lease = account.lease.bind(account);

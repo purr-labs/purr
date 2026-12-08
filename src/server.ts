@@ -509,6 +509,7 @@ import {
   MAX_HIGHLIGHT_SNIPPETS_CHARS,
   BINDING_INCARNATION_HEADER,
   MAX_ASSET_URLS,
+  type AssetUrlDisposition,
   type AssetUrlsBody,
   type AssetUrlsPayload,
   SERVED_IDENTITY_HEADER,
@@ -3115,6 +3116,44 @@ const asResolveBody = (body: unknown): PrResolveBody => {
   if (!isRecord(body) || typeof body.text !== "string") throw new BadRequest("expected { text }");
   if (body.text.length > 4096) throw new BadRequest("text must be at most 4096 characters");
   return { text: body.text };
+};
+
+const effectivePort = (u: URL): string => u.port || (u.protocol === "https:" ? "443" : "80");
+
+const isRequestOrigin = (target: URL, hostHeader: string | undefined): boolean => {
+  if (!hostHeader) return true;
+  let serverUrl: URL;
+  try {
+    serverUrl = new URL(`http://${hostHeader}`);
+  } catch {
+    return true;
+  }
+  const sameHost =
+    target.hostname.toLowerCase() === serverUrl.hostname.toLowerCase() ||
+    (isLoopbackHostname(target.hostname) && isLoopbackHostname(serverUrl.hostname));
+  return sameHost && effectivePort(target) === effectivePort(serverUrl);
+};
+
+const classifyAssetUrl = (
+  text: string,
+  hostHeader: string | undefined,
+  mint?: (target: URL) => string | null,
+): AssetUrlDisposition => {
+  let target: URL;
+  try {
+    target = new URL(text);
+  } catch {
+    return { kind: "blocked" };
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    return { kind: "blocked" };
+  }
+  if (isRequestOrigin(target, hostHeader)) {
+    return { kind: "blocked" };
+  }
+  const minted = mint?.(target) ?? null;
+  if (minted !== null) return { kind: "minted", url: minted };
+  return { kind: "direct" };
 };
 
 /** `POST …/asset-urls`' body: the binding incarnation and at most `MAX_ASSET_URLS` URLs. */
@@ -6541,6 +6580,11 @@ export const startServer = async ({
       const session = await localSessions.open(id);
       return sendJson(res, 200, await fromProvider(id.provider, () => localReviewPayload(session)));
     }
+    if (routeKey === "POST asset-urls") {
+      const asked = asAssetUrlsBody(await readBody(req));
+      const urls = asked.urls.map((text) => classifyAssetUrl(text, req.headers.host));
+      return sendJson<AssetUrlsPayload>(res, 200, { urls });
+    }
     // A repo read of the change's own repository: in its session's clone, read by its local
     // session's own producers, with no account.
     const repoTail = req.method === "GET" || req.method === "POST" ? REPO_TAIL.exec(tail) : null;
@@ -8376,9 +8420,21 @@ export const startServer = async ({
       deepenWith: (() => GitHub) | null;
       /** A raw file's `Cache-Control`. */
       rawCache: string;
+      /** Checks a raw file's optional `incarnation` query parameter against the live binding. */
+      checkRawIncarnation?: () => void;
     },
   ): Promise<void> => {
-    const { owner, repo, tail, select, change, producer, deepenWith, rawCache } = read;
+    const {
+      owner,
+      repo,
+      tail,
+      select,
+      change,
+      producer,
+      deepenWith,
+      rawCache,
+      checkRawIncarnation,
+    } = read;
     // Highlighting snippets the request carries reads no clone.
     if (method === "POST" && tail === "highlight/snippets") {
       const payload = await highlightSnippetsRoute(body, requestSignal(res));
@@ -8561,11 +8617,13 @@ export const startServer = async ({
     }
 
     if (tail === "raw") {
+      checkRawIncarnation?.();
       const path = requireRepoPath(url.searchParams.get("path"));
       const rev = requireString(url.searchParams.get("rev"), "rev");
       const resolved = await resolveRev(dir, rev);
       if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
       const buf = await git.rawBlob(resolved, path, dir);
+      checkRawIncarnation?.();
       if (buf === null) {
         return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
       }
@@ -12634,6 +12692,18 @@ export const startServer = async ({
         );
         return entry;
       };
+      const checkRawIncarnation = (): void => {
+        const asked = url.searchParams.get("incarnation");
+        if (asked === null) return;
+        if (
+          scoped === null ||
+          scopedRead === null ||
+          scopedRead.incarnation !== asked ||
+          bindings.incarnationOf(scoped.ref)?.incarnation !== asked
+        ) {
+          throw new BindingGoneError();
+        }
+      };
       // The URLs a PR's assets are read through, minted for the binding the content was read
       // under: refused once that binding has ended, so content read as one identity is never
       // read as another's.
@@ -12642,21 +12712,18 @@ export const startServer = async ({
         const live = servedOrRefused();
         if (scopedRead?.incarnation !== asked.incarnation) throw new BindingGoneError();
         const prefix = url.pathname.slice(0, -"asset-urls".length);
-        const urls = asked.urls.map((text) => {
-          let target: URL;
-          try {
-            target = new URL(text);
-          } catch {
-            return null;
-          }
-          if (!assetProxyEntry(target, live.account.host().host)) return null;
-          const token = assetTokens.mint({
-            url: target.toString(),
-            change: refKey(scoped.ref),
-            incarnation: asked.incarnation,
-          });
-          return `${prefix}asset/${token}`;
-        });
+        const host = live.account.host().host;
+        const urls = asked.urls.map((text) =>
+          classifyAssetUrl(text, req.headers.host, (target) => {
+            if (!assetProxyEntry(target, host)) return null;
+            const token = assetTokens.mint({
+              url: target.toString(),
+              change: refKey(scoped.ref),
+              incarnation: asked.incarnation,
+            });
+            return `${prefix}asset/${token}`;
+          }),
+        );
         return sendJson<AssetUrlsPayload>(res, 200, { urls });
       }
       // An asset read through a minted URL: only for the PR and binding incarnation it names,
@@ -12677,6 +12744,7 @@ export const startServer = async ({
           ? REPO_TAIL.exec(scoped.tail)
           : null;
       if (scoped && repoTail) {
+        if (req.method === "GET" && repoTail[3] === "raw") checkRawIncarnation();
         // The repository is the one its session opened at: where the PR is now, which a
         // renamed or transferred repository moved it to, never the slug the locator still names.
         const { session } = await openTracked(scoped.ref);
@@ -12692,6 +12760,7 @@ export const startServer = async ({
           // Its history is downloaded as the PR's binding, never another PR's identity.
           deepenWith: () => served.github,
           rawCache: SCOPED_BYTES_CACHE,
+          checkRawIncarnation,
         });
       }
       // A hovercard read as the PR's identity: never another's, and never once its binding ended.
@@ -12741,6 +12810,7 @@ export const startServer = async ({
         }
       }
       if (scoped && scoped.tail === "raw" && req.method === "GET") {
+        checkRawIncarnation();
         const entry = await openTracked(scoped.ref);
         const reqSnapshotId = url.searchParams.get("snapshot");
         if (reqSnapshotId !== null && entry.session.snapshotId !== reqSnapshotId) {
@@ -12751,6 +12821,7 @@ export const startServer = async ({
           await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
           const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
           const buf = await git.rawBlob(rev, path, entry.session.dir);
+          checkRawIncarnation();
           if (reqSnapshotId !== null) {
             const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
             if (currentSnapshotId !== reqSnapshotId) {
