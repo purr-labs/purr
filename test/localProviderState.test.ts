@@ -99,16 +99,39 @@ void test("an operation stopped after its refs moved is finished by recovery", a
 void test("an operation stopped before its refs moved is finished by recovery too", async (t) => {
   const { first, second } = origin(t);
   const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
-  const stopped = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
-    afterIntent: () => Promise.reject(new Error("stopped")),
+  // The process stops once the intent is recorded: the operation never answers.
+  let stopped!: () => void;
+  const reached = new Promise<void>((done) => {
+    stopped = done;
   });
-  await assert.rejects(
-    stopped.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })),
-    /stopped/,
-  );
+  const stopping = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    afterIntent: () => {
+      stopped();
+      return new Promise<void>(() => {});
+    },
+  });
+  void stopping.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } }));
+  await reached;
   assert.equal(tip(), second);
   await openLocalChangeState(PROVIDER, "sandbox", 1, initial).recover();
   assert.equal(tip(), first);
+});
+
+void test("an operation failing before its refs moved is rolled back, intent and all", async (t) => {
+  const { first, second } = origin(t);
+  const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
+  const failing = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
+    afterIntent: () => Promise.reject(new Error("refused")),
+  });
+  await assert.rejects(
+    failing.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })),
+    /refused/,
+  );
+  assert.equal("intent" in JSON.parse(readFileSync(metaFile(), "utf8")), false);
+  const next = openLocalChangeState(PROVIDER, "sandbox", 1, initial);
+  await next.recover();
+  assert.deepEqual(next.read(), { data: { n: 0 }, refs: { [HEAD]: second } });
+  assert.equal(tip(), second);
 });
 
 void test("recovery puts a ref moved behind the metadata's back where the metadata says", async (t) => {
@@ -190,10 +213,16 @@ void test("a ref something else moved fails the operation instead of being overw
 void test("an intent whose ref something else moved is not recovered over it", async (t) => {
   const { first, second } = origin(t);
   const initial = () => ({ data: { n: 0 }, refs: { [HEAD]: second } });
-  const stopped = openLocalChangeState(PROVIDER, "sandbox", 1, initial, {
-    afterIntent: () => Promise.reject(new Error("stopped")),
-  });
-  await assert.rejects(stopped.transact(() => ({ data: { n: 1 }, refs: { [HEAD]: first } })));
+  // A process stopped with its intent recorded, before its refs moved.
+  mkdirSync(dirname(metaFile()), { recursive: true });
+  writeFileSync(
+    metaFile(),
+    JSON.stringify({
+      data: { n: 0 },
+      refs: { [HEAD]: second },
+      intent: { data: { n: 1 }, refs: { [HEAD]: first } },
+    }),
+  );
   const dir = localOriginDir(PROVIDER, "sandbox");
   writeFileSync(join(dir, "a.ts"), "3\n");
   builderGit("-C", dir, "commit", "-q", "-am", "three");

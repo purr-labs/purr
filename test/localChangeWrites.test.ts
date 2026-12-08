@@ -990,3 +990,23 @@ void test("a comment whose store fails before it committed is refused, and never
   assert.deepEqual(reread.threads, []);
   assert.equal(reread.pending?.body, "later");
 });
+
+void test("a comment refused before its refs moved is not recovered by the next owner", async (t) => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const hooks: LocalStateHooks = {
+    afterIntent: () =>
+      failing ? Promise.reject(new Error("refused after its intent")) : Promise.resolve(),
+  };
+  const { base, owners } = await serve(t, durableRegistration(hooks));
+  const epoch = await epochOf(base);
+  failing = true;
+  const comment = `${PATH}/review/comments?op=op-comment&epoch=${epoch}`;
+  await answer(await send(base, comment, "POST", { ...FILE_COMMENT, mode: "review" }), 500);
+  const ops = await answer(await fetch(`${base}${PATH}/review/ops/op-comment?epoch=${epoch}`));
+  assert.equal(ops.status, "refused");
+  failing = false;
+  await owners.release(KEY);
+  assert.deepEqual((await review(base)).threads, []);
+});

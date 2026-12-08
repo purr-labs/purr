@@ -258,12 +258,14 @@ export const openLocalChangeState = <T>(
       const target = next({ data: current.data, refs: current.refs });
       await requireOwnRefs(target.refs);
       writeMeta({ data: current.data, refs: current.refs, intent: target });
-      await hooks.afterIntent?.();
       try {
+        await hooks.afterIntent?.();
         // From where the metadata says each ref stands: one moved meanwhile fails the move.
         await moveRefs(current.refs, target.refs);
       } catch (error) {
-        // Nothing moved: the operation is rolled back, the state as it was.
+        // Nothing moved: whatever failed before the refs moved, the operation is rolled back
+        // (its intent removed), so recovery never finishes a write that was refused. Only a
+        // process that stops here, answering nothing, leaves the intent for recovery.
         writeMeta({ data: current.data, refs: current.refs });
         throw error;
       }
