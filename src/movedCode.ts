@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "10158a9c799f96b06b21536ed8e972c7a531d787535b35fae58cc7738e1cd085";
+  "1dab6ee107a0972ed407ebf45e9b9ad647b259dd4405aa64160bbe8989f1eaa6";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -574,6 +574,8 @@ function claimCandidateWithBoundaries(
   dRun: LineRun,
   cand: Pick<MatchCandidate, "delStart" | "delEnd" | "addStart" | "addEnd" | "kind">,
   aRun: LineRun,
+  /** Whether the boundary lines at these run indices may be absorbed (all by default). */
+  mayAbsorb: (delIdx: number, addIdx: number) => boolean = () => true,
 ): CodeMove {
   for (let i = cand.delStart; i <= cand.delEnd; i++) dRun.claimed[i] = true;
   for (let j = cand.addStart; j <= cand.addEnd; j++) aRun.claimed[j] = true;
@@ -593,7 +595,8 @@ function claimCandidateWithBoundaries(
     cand.delStart > 0 &&
     cand.addStart > 0 &&
     !dRun.claimed[cand.delStart - 1] &&
-    !aRun.claimed[cand.addStart - 1]
+    !aRun.claimed[cand.addStart - 1] &&
+    mayAbsorb(cand.delStart - 1, cand.addStart - 1)
   ) {
     const delPrev = dRun.lines[cand.delStart - 1]!.text;
     const addPrev = aRun.lines[cand.addStart - 1]!.text;
@@ -621,7 +624,8 @@ function claimCandidateWithBoundaries(
     cand.delEnd + 1 < dRun.lines.length &&
     cand.addEnd + 1 < aRun.lines.length &&
     !dRun.claimed[cand.delEnd + 1] &&
-    !aRun.claimed[cand.addEnd + 1]
+    !aRun.claimed[cand.addEnd + 1] &&
+    mayAbsorb(cand.delEnd + 1, cand.addEnd + 1)
   ) {
     const delNext = dRun.lines[cand.delEnd + 1]!.text;
     const addNext = aRun.lines[cand.addEnd + 1]!.text;
@@ -2702,19 +2706,20 @@ function joinAcrossReflows(
   const delRunOfText = runOfText(delRuns, shortRunDels);
   const addRunOfText = runOfText(addRuns, shortRunAdds);
 
+  const inPair = (runOf: number | undefined, runIdx: number) =>
+    runOf === undefined || runOf === runIdx;
+  const takesFor = (dRunIdx: number, aRunIdx: number): JoinTakes => ({
+    deleted: (text) => inPair(addRunOfText.get(text), aRunIdx),
+    added: (text) => inPair(delRunOfText.get(text), dRunIdx),
+  });
+
   const proposals: Array<JoinExtent & { dRunIdx: number; aRunIdx: number }> = [];
   for (const { dRunIdx, aRunIdx, units } of unitsByPair.values()) {
-    const inPair = (runOf: number | undefined, runIdx: number) =>
-      runOf === undefined || runOf === runIdx;
-    const mayTake: JoinTakes = {
-      deleted: (text) => inPair(addRunOfText.get(text), aRunIdx),
-      added: (text) => inPair(delRunOfText.get(text), dRunIdx),
-    };
     const found = proposeJoins(
       delRuns[dRunIdx]!,
       addRuns[aRunIdx]!,
       units,
-      mayTake,
+      takesFor(dRunIdx, aRunIdx),
       minSimilarity,
       inTime,
     );
@@ -2799,6 +2804,19 @@ function joinAcrossReflows(
       setClaimed(delRuns, delSlots, move.source, false);
       setClaimed(addRuns, addSlots, move.target, false);
     }
+    // A boundary line it absorbs is taken by the same rule as the walk's lines, unless a move it
+    // replaces already held it
+    const mayTake = takesFor(cand.dRunIdx, cand.aRunIdx);
+    const heldInside = (line: number, side: "source" | "target"): boolean =>
+      inside.some((move) => move[side].startLine <= line && line <= move[side].endLine);
+    const mayAbsorb = (delIdx: number, addIdx: number): boolean => {
+      const del = dRun.lines[delIdx]!;
+      const add = aRun.lines[addIdx]!;
+      return (
+        (heldInside(del.lineNumber, "source") || mayTake.deleted(del.trimmed)) &&
+        (heldInside(add.lineNumber, "target") || mayTake.added(add.trimmed))
+      );
+    };
     const joined = claimCandidateWithBoundaries(
       dRun,
       {
@@ -2809,6 +2827,7 @@ function joinAcrossReflows(
         kind: "edited",
       },
       aRun,
+      mayAbsorb,
     );
     if (
       !inside.every(

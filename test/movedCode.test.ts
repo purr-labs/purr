@@ -4466,6 +4466,67 @@ void test("detectMoves does not take a line that stayed in its file as a replace
   );
 });
 
+void test("detectMoves does not absorb a boundary line that stayed in its file into a join", () => {
+  // The join reaches `afterApply()`. The next lines share an `auditState();` prefix, but
+  // `auditState()` stayed in a.ts, so the join does not absorb it.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const oldA = [...init, "apply(", "item,", ");", "afterApply();", "auditState();"];
+  const newA = ["  auditState();"];
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [...init, "apply(item);", "afterApply();", "auditState(); notify();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 12 },
+        { path: "src/b.ts", startLine: 1, endLine: 10 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves keeps a boundary line the joined moves already held", () => {
+  // The passes' move already takes `auditState();` onto the end of `if (ready) auditState();`,
+  // though `auditState()` also stayed in a.ts. Joining across the reflowed `apply` call keeps
+  // that boundary as it was found rather than dropping the join.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const oldA = ["auditState();", ...init, "apply(", "item,", ");", "afterApply();"];
+  const newA = ["  auditState();"];
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", ["if (ready) auditState();", ...init, "apply(item);", "afterApply();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 13 },
+        { path: "src/b.ts", startLine: 1, endLine: 11, startColumn: 12 },
+      ],
+    ],
+  );
+});
+
 void test("detectMoves joins across a reflow whose first line matches on both sides", () => {
   // `wrap(` opens the call on both sides; only its arguments were re-wrapped. Nothing else
   // matches it, so the join takes the whole call and `notify()`.
