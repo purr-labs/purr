@@ -121,6 +121,7 @@ const CONVERSATION_KEYS = [
 const META_KEYS = [
   "stamp",
   "ackStamp",
+  "outboxStamp",
   "outboxWrite",
   "writeUnconfirmed",
   "offline",

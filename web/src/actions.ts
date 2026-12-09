@@ -205,6 +205,7 @@ import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMuta
 import { reviewQuery } from "./queries/review.ts";
 import {
   projectReview,
+  queuedWrite,
   reviewOfWrite,
   runReviewMutation,
   type ReviewWriteAck,
@@ -246,6 +247,7 @@ import {
   setWaitingForServer,
   withOperation,
   WriteNotSettledError,
+  type LandedOutcome,
   type Operation,
 } from "./lib/reviewQueue.ts";
 import { epochOf, seeEpoch } from "./lib/reviewOwners.ts";
@@ -599,13 +601,18 @@ const MAY_NOT_BE_POSTED_TEXT =
 /** A review-state write (a mark, a check, an Undo) that may have been saved, and nothing can tell. */
 const MAY_NOT_BE_SAVED_TEXT = "May not have been saved. Check the review, then send it again.";
 
+/** A write's outcome its lookup (or a duplicate's answer) proved committed. */
+type CommittedOutcome = Extract<LandedOutcome<unknown>, { kind: "committed" }>;
+
 /**
- * A review write its lookup confirmed committed, its own answer lost: acknowledged at the
- * revision it committed, with no review. Its edit shows until the review, read again on its own,
- * includes it.
+ * A review write its lookup confirmed committed, its own answer lost: acknowledged at the review
+ * read stamp its answer carried (the review's process domain, never the ownership's epoch), and
+ * queued when it went to the outbox. Its edit shows until a review read includes it; with no
+ * stamp known, nothing projects it and the review read again shows it.
  */
-const acknowledgedReview = (committed: number, epoch: number): ReviewWriteAck => ({
-  acknowledged: { epoch, revision: committed },
+const acknowledgedReview = ({ ack, queued }: CommittedOutcome): ReviewWriteAck => ({
+  acknowledged: ack,
+  ...(queued === true ? { queued: true } : {}),
 });
 
 /**
@@ -628,7 +635,7 @@ const openForWrite = async (pr: PrLocated, again: boolean): Promise<void> => {
 
 /**
  * Sends a review write under its operation id (`sendReviewWrite`) and answers what it settled
- * as: its answer, or, committed with its answer lost, `committed(revision, epoch)` (never sent
+ * as: its answer, or, committed with its answer lost, `committed(outcome)` (never sent
  * again): a write its outcome confirmed committed succeeds, with nothing read for it. A refusal
  * throws the server's own error; a write that may have run, or that another owner took over,
  * throws `WriteNotSettledError` and is offered again by its caller, which keeps the draft.
@@ -636,7 +643,7 @@ const openForWrite = async (pr: PrLocated, again: boolean): Promise<void> => {
 const settledReviewWrite = async <R, C>(
   pr: PrLocated,
   request: (operation: Operation) => Promise<R>,
-  committed: (revision: number, epoch: number) => C,
+  committed: (outcome: CommittedOutcome) => C,
 ): Promise<R | C> => {
   const outcome = await sendReviewWrite(
     pr,
@@ -644,7 +651,7 @@ const settledReviewWrite = async <R, C>(
     (again) => openForWrite(pr, again),
   );
   if (outcome.kind === "answered") return outcome.answer;
-  if (outcome.kind === "committed") return committed(outcome.committed, outcome.epoch);
+  if (outcome.kind === "committed") return committed(outcome);
   if (outcome.kind === "refused") {
     if (outcome.error !== undefined) throw outcome.error;
     throw new WriteNotSettledError(outcome.reason);
@@ -2935,7 +2942,7 @@ const addCommentTo = async (
     dismissToastFor(targetKey);
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
-    if (reviewOfWrite(review)?.outboxWrite) toast(SAVED_OFFLINE_TOAST);
+    if (queuedWrite(review)) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return POSTED;
   } catch (error) {
@@ -3237,7 +3244,7 @@ const addFileCommentTo = async (
       );
     }
     dismissToastFor(targetKey);
-    if (reviewOfWrite(review)?.outboxWrite) toast(SAVED_OFFLINE_TOAST);
+    if (queuedWrite(review)) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return POSTED;
   } catch (error) {
@@ -3452,7 +3459,7 @@ const replyToThreadOn = async (
       useUi.setState((state) => (state.replyTo === threadId ? { replyTo: null } : {}));
     }
     dismissToastFor(targetKey);
-    if (reviewOfWrite(review)?.outboxWrite) toast(SAVED_OFFLINE_TOAST);
+    if (queuedWrite(review)) toast(SAVED_OFFLINE_TOAST);
     else toast(reviewOfWrite(review)?.pending ? "Reply added to pending review" : "Reply posted");
     return review;
   } catch (error) {
@@ -4310,7 +4317,7 @@ export const addConversationComment = (body: string): Promise<boolean> => {
         temporaryComment(body, { type: "conversation" }),
       );
       dismissToastFor(conversationDraftKey());
-      toast(reviewOfWrite(review)?.outboxWrite ? SAVED_OFFLINE_TOAST : "Comment posted");
+      toast(queuedWrite(review) ? SAVED_OFFLINE_TOAST : "Comment posted");
       return true;
     } catch (error) {
       failureToast("Comment failed", error, {

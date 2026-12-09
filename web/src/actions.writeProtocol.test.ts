@@ -16,6 +16,7 @@ import {
   setThreadResolved,
   submitReview,
   updateComment,
+  SAVED_OFFLINE_TOAST,
 } from "./actions.ts";
 import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
@@ -203,19 +204,22 @@ describe("review writes carry operation ids", () => {
   });
 
   it("a comment confirmed committed with no review to read shows the review as read, never a made-up one", async () => {
-    // The review as last read: one comment, and an answer the offline outbox gave earlier.
+    // The ownership's epoch is 3 (the session); the review's own process epoch is 7: an
+    // acknowledgement is compared in the review's domain only.
     const earlier = makeComment({ id: "IC_1", body: "earlier" });
     queryClient.setQueryData(reviewKey(fixtureRef), {
       ...emptyReview,
       conversation: [earlier],
       outboxWrite: true,
-      stamp: { epoch: 3, revision: 1 },
+      stamp: { epoch: 7, revision: 1 },
     });
     stubFetch((url, init) => {
       if (init?.method === "POST" && url.includes("/review/conversation")) {
         throw new TypeError("Failed to fetch");
       }
-      if (url.includes("/review/ops/")) return ok({ status: "committed", committed: 2 });
+      if (url.includes("/review/ops/")) {
+        return ok({ status: "committed", committed: 2, ack: { epoch: 7, revision: 2 } });
+      }
       if ((init?.method ?? "GET") === "GET" && url.split("?")[0]!.endsWith("/review")) {
         return failed(400, { error: "review unreadable" });
       }
@@ -231,6 +235,49 @@ describe("review writes carry operation ids", () => {
     expect(cached?.conversation.map((comment) => comment.body)).toEqual(["earlier"]);
     const shown = projectReview(queryClient, fixtureRef, cached!);
     expect(shown.conversation.map((comment) => comment.body)).toEqual(["earlier", "hello"]);
+  });
+
+  it("a comment the server queued, its answer lost, says it will sync and stays shown", async () => {
+    // The ownership's epoch is 3; the review's process epoch is 7.
+    queryClient.setQueryData(reviewKey(fixtureRef), {
+      ...emptyReview,
+      stamp: { epoch: 7, revision: 4 },
+    });
+    stubFetch((url, init) => {
+      if (init?.method === "POST" && url.includes("/review/conversation")) {
+        throw new TypeError("Failed to fetch");
+      }
+      if (url.includes("/review/ops/")) {
+        return ok({
+          status: "committed",
+          committed: 5,
+          queued: true,
+          ack: { epoch: 7, revision: 5 },
+        });
+      }
+      if ((init?.method ?? "GET") === "GET" && url.split("?")[0]!.endsWith("/review")) {
+        return failed(400, { error: "review unreadable" });
+      }
+      return undefined;
+    });
+
+    await expect(addConversationComment("hello")).resolves.toBe(true);
+
+    expect(useUi.getState().toast?.message).toBe(SAVED_OFFLINE_TOAST);
+    const cached = queryClient.getQueryData<ReviewPayload>(reviewKey(fixtureRef));
+    expect(projectReview(queryClient, fixtureRef, cached!).conversation.map((c) => c.body)).toEqual(
+      ["hello"],
+    );
+    // A review whose merged outbox includes it shows it in its place, once.
+    const merged: ReviewPayload = {
+      ...emptyReview,
+      conversation: [makeComment({ id: "local:1", body: "hello" })],
+      stamp: { epoch: 7, revision: 4 },
+      outboxStamp: { epoch: 7, revision: 5 },
+    };
+    expect(projectReview(queryClient, fixtureRef, merged).conversation.map((c) => c.body)).toEqual([
+      "hello",
+    ]);
   });
 
   it("a comment whose PR was reopened by another owner is offered again, not resent", async () => {

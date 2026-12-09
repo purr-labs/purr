@@ -25,6 +25,8 @@ import { reviewQuery } from "./review.ts";
  */
 export interface ReviewWriteAck {
   readonly acknowledged: ProcessStamp | undefined;
+  /** Queued to the outbox rather than posted. */
+  readonly queued?: boolean;
 }
 
 /** What a review write answers: the review its answer carried, or only its acknowledgement. */
@@ -41,6 +43,11 @@ const ackOf = (result: ReviewWriteResult | undefined): ProcessStamp | undefined 
     : "acknowledged" in result
       ? result.acknowledged
       : (result.ackStamp ?? result.stamp);
+
+/** Whether a write went to the outbox rather than being posted (it syncs when back online). */
+export const queuedWrite = (result: ReviewWriteResult | undefined): boolean =>
+  result !== undefined &&
+  ("acknowledged" in result ? result.queued === true : result.outboxWrite === true);
 
 /** Whether a write answered without the review it wrote, which shows its edit until read. */
 const withoutReview = (result: ReviewWriteResult | undefined): boolean =>
@@ -75,13 +82,14 @@ function pendingEdits(
     const variables = state.variables;
     if (!variables || variables.closed || variables.account !== account) continue;
     const ack = ackOf(state.result);
+    const queued = queuedWrite(state.result);
     if (state.status === "success" && withoutReview(state.result) && variables.temporary)
-      accepted.push({ edit: variables.temporary, ack });
+      accepted.push({ edit: variables.temporary, ack, queued });
     if (state.status === "success" && variables.responseEdit)
-      accepted.push({ edit: variables.responseEdit, ack });
+      accepted.push({ edit: variables.responseEdit, ack, queued });
     if (variables.edit && state.status === "pending") optimistic.push({ edit: variables.edit });
     if (variables.edit && state.status === "success")
-      optimistic.push({ edit: variables.edit, ack });
+      optimistic.push({ edit: variables.edit, ack, queued });
   }
   accepted.sort((a, b) =>
     a.ack && b.ack && a.ack.epoch === b.ack.epoch ? a.ack.revision - b.ack.revision : 0,
@@ -143,7 +151,11 @@ export function useReviewProjection(
       if (
         mutation.state.status === "success" &&
         edit &&
-        isReviewEditConfirmed(authoritative, { edit, ack: ackOf(result) })
+        isReviewEditConfirmed(authoritative, {
+          edit,
+          ack: ackOf(result),
+          queued: queuedWrite(result),
+        })
       ) {
         variables?.dispose();
         client.getMutationCache().remove(mutation);
@@ -191,7 +203,9 @@ export function runReviewMutation(
       // Answered, the write ran under the binding it was sent as: it succeeded. A review it
       // carried is that binding's, so it is dropped once the tab is bound otherwise, and read
       // again under the current binding (`onSettled`).
-      if (!matchesBinding()) return { acknowledged: ackOf(result) };
+      if (!matchesBinding()) {
+        return { acknowledged: ackOf(result), ...(queuedWrite(result) ? { queued: true } : {}) };
+      }
       const review = reviewOfWrite(result);
       if (before && review && !review.outboxWrite && !review.writeUnconfirmed)
         variables.responseEdit = { kind: "response", patch: reviewResponsePatch(before, review) };
@@ -248,7 +262,10 @@ export function runReviewMutation(
     .then((result) => {
       if (
         (!edit && !variables.responseEdit && !(withoutReview(result) && temporary)) ||
-        !matchesBinding()
+        !matchesBinding() ||
+        // Acknowledged with no stamp, no read can tell it includes the edit: the review read
+        // again shows it, nothing projects it.
+        ("acknowledged" in result && result.acknowledged === undefined)
       )
         remove();
       return result;

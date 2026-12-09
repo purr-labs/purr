@@ -1780,6 +1780,11 @@ export interface ReviewPayload {
   stamp?: ProcessStamp;
   /** The server sequence allocated after an accepted write. */
   ackStamp?: ProcessStamp;
+  /**
+   * The latest write queued to the outbox that this answer's merged outbox includes: a queued
+   * write is shown in it at or below this stamp, whatever GitHub data `stamp` names.
+   */
+  outboxStamp?: ProcessStamp;
   /** This response is the server's merged result of an outbox write. */
   outboxWrite?: boolean;
   /** GitHub accepted the write, but its follow-up review read failed. */

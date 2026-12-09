@@ -369,7 +369,16 @@ void test("proven offline refusal before dispatch queues eligible comment and se
   assert.equal(res.status, 200);
   const body = await parseJson(res);
   assert.equal(body.outboxWrite, true);
-  assert.equal((await lookup("op-offline")).status, "committed");
+  // Its lookup says it was queued, not posted, and acknowledges the review read its answer
+  // carried: the review's process stamp, never the ownership's epoch.
+  const found = await lookup("op-offline");
+  assert.equal(found.status, "committed");
+  assert.equal(found.queued, true);
+  assert.deepEqual(found.ack, body.ackStamp ?? body.stamp);
+  assert.ok(found.ack !== undefined);
+  // A review read that merges the outbox says it includes that write.
+  const review = await parseJson(await fetch(`${server.pr}/review`));
+  assert.deepEqual(review.outboxStamp, found.ack);
   const box = loadOutbox("octo/smoke", 1, server.stateDirectory);
   assert.equal(box?.entries.length, 1);
 });

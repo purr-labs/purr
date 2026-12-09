@@ -90,6 +90,7 @@ import {
 import {
   createReleasedOperations,
   runAsOperation,
+  type CommittedReceipt,
   type OperationOutcome,
   type OperationRegistry,
 } from "./operations.ts";
@@ -444,6 +445,7 @@ import type {
   RabbitHolePayload,
   RabbitHoleReturnContext,
   PrActingBody,
+  ProcessStamp,
   PrForgetRememberedBody,
   ProviderCapabilities,
   ProviderCapability,
@@ -4251,6 +4253,31 @@ const committedRevisionOf = (result: unknown, fallback: number): number => {
   return fallback;
 };
 
+/** A stamp-shaped field of a write's answer. */
+const stampField = (value: unknown): ProcessStamp | undefined =>
+  typeof value === "object" &&
+  value !== null &&
+  "epoch" in value &&
+  typeof value.epoch === "number" &&
+  "revision" in value &&
+  typeof value.revision === "number"
+    ? { epoch: value.epoch, revision: value.revision }
+    : undefined;
+
+/**
+ * What a committed write's answer says of itself, kept for a lookup after the answer is lost:
+ * the review read it acknowledged (as the client takes it from the answer: `ackStamp`, else
+ * `stamp`) and whether it went to the outbox rather than to GitHub.
+ */
+const committedReceiptOf = (result: unknown): CommittedReceipt => {
+  if (typeof result !== "object" || result === null) return {};
+  const ack =
+    ("ackStamp" in result ? stampField(result.ackStamp) : undefined) ??
+    ("stamp" in result ? stampField(result.stamp) : undefined);
+  const queued = "outboxWrite" in result && result.outboxWrite === true;
+  return { ...(ack ? { ack } : {}), ...(queued ? { queued: true as const } : {}) };
+};
+
 const runGitHubWrite = async <T>(
   op: { ops: OperationRegistry; id: string } | undefined,
   entry: SessionEntry,
@@ -4260,7 +4287,11 @@ const runGitHubWrite = async <T>(
   try {
     const result = await runWithMutationAttempt(attempt, () => fn(attempt));
     if (op) {
-      op.ops.commit(op.id, committedRevisionOf(result, entry.session.ledger.revision));
+      op.ops.commit(
+        op.id,
+        committedRevisionOf(result, entry.session.ledger.revision),
+        committedReceiptOf(result),
+      );
     }
     return result;
   } catch (error) {
@@ -5456,22 +5487,30 @@ export const startServer = async ({
       capabilities: hostCapabilities(),
     });
   };
-  const getOfflineReviewPayload = (entry: SessionEntry) =>
-    offlineReviewPayload(
+  /** What a review answer that merges `entry`'s outbox says it includes of the queued writes. */
+  const outboxStampOf = (entry: SessionEntry): Pick<ReviewPayload, "outboxStamp"> =>
+    entry.outboxAck ? { outboxStamp: entry.outboxAck } : {};
+  const getOfflineReviewPayload = (entry: SessionEntry): ReviewPayload => ({
+    ...offlineReviewPayload(
       entry.session,
       identities.signedIn,
       hostCapabilities(),
       servedAs(entry.session).dispatch,
       entry.reviewPayload,
-    );
-  const mergeReviewOutbox = (entry: SessionEntry, payload: ReviewPayload) => {
+    ),
+    ...outboxStampOf(entry),
+  });
+  const mergeReviewOutbox = (entry: SessionEntry, payload: ReviewPayload): ReviewPayload => {
     const state = (entry.session.account ?? account).state();
-    return outbox.mergeOutbox(
-      payload,
-      outboxFor(entry.session),
-      state.kind === "signed-in" ? state.principal : null,
-      identities.signedIn,
-    );
+    return {
+      ...outbox.mergeOutbox(
+        payload,
+        outboxFor(entry.session),
+        state.kind === "signed-in" ? state.principal : null,
+        identities.signedIn,
+      ),
+      ...outboxStampOf(entry),
+    };
   };
   const hostStateDir = (sessionOrHost?: GitHubSession | string): string =>
     outboxStoreFor(sessionOrHost ?? account.host().host);
@@ -6809,7 +6848,7 @@ export const startServer = async ({
           error: responseError("this change may or may not have been saved").message,
         });
       } else {
-        sendJson(res, 200, { duplicate: true, status: "committed", committed: prior.committed });
+        sendJson(res, 200, { ...prior, duplicate: true });
       }
       return null;
     }
@@ -8626,6 +8665,7 @@ export const startServer = async ({
    */
   const acceptIntoOutbox = (
     ownerEntry: SessionEntry,
+    ref: PrRef,
     entry: outbox.OutboxEntryInput,
   ): ReviewPayload => {
     const session = ownerEntry.session;
@@ -8639,8 +8679,13 @@ export const startServer = async ({
       owner,
       hostStateDir(session),
     );
+    // Acknowledged like a posted write, in the review's own stamp domain: a review answer that
+    // merges the outbox from now on includes it (`outboxStamp`).
+    const ackStamp = acknowledgeReviewWrite(ownerEntry, ref);
+    ownerEntry.outboxAck = ackStamp;
     return {
       ...getOfflineReviewPayload(ownerEntry),
+      ackStamp,
       outboxWrite: true,
     };
   };
@@ -10204,7 +10249,7 @@ export const startServer = async ({
         }
         if (!connectivity.isOnline()) {
           requireCurrent(entry, lease!);
-          return acceptIntoOutbox(entry, { kind: "comment", comment: input });
+          return acceptIntoOutbox(entry, ref, { kind: "comment", comment: input });
         }
         try {
           if (mode === "single") {
@@ -10241,7 +10286,7 @@ export const startServer = async ({
             isNetworkError(error)
           ) {
             requireCurrent(entry, lease!);
-            return acceptIntoOutbox(entry, { kind: "comment", comment: input });
+            return acceptIntoOutbox(entry, ref, { kind: "comment", comment: input });
           }
           // The shared rule, in GitHub's words: no single comment while the
           // viewer has a pending review (the client withholds the button first).
@@ -10329,7 +10374,7 @@ export const startServer = async ({
         }
         if (!connectivity.isOnline()) {
           requireCurrent(entry, lease!);
-          return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
+          return acceptIntoOutbox(entry, ref, { kind: "reply", threadId, body: text });
         }
         return withOwnMutation(ref, async () => {
           try {
@@ -10345,7 +10390,7 @@ export const startServer = async ({
               isNetworkError(error)
             ) {
               requireCurrent(entry, lease!);
-              return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
+              return acceptIntoOutbox(entry, ref, { kind: "reply", threadId, body: text });
             }
             throw error;
           }
@@ -10535,7 +10580,7 @@ export const startServer = async ({
         const { body: text } = asConversationBody(body);
         if (!connectivity.isOnline()) {
           requireCurrent(entry, lease!);
-          return acceptIntoOutbox(entry, { kind: "conversation", body: text });
+          return acceptIntoOutbox(entry, ref, { kind: "conversation", body: text });
         }
         return withOwnMutation(ref, async () => {
           try {
@@ -10548,7 +10593,7 @@ export const startServer = async ({
               isNetworkError(error)
             ) {
               requireCurrent(entry, lease!);
-              return acceptIntoOutbox(entry, { kind: "conversation", body: text });
+              return acceptIntoOutbox(entry, ref, { kind: "conversation", body: text });
             }
             throw error;
           }

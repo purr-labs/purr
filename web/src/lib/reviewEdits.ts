@@ -76,10 +76,15 @@ function applyItems<T extends { id: string }>(items: T[], patch: ItemPatch<T>): 
 export interface PendingReviewEdit {
   edit: ReviewEdit;
   ack?: ProcessStamp;
+  /** Its write was queued to the outbox: a review that merges the outbox past `ack` shows it. */
+  queued?: boolean;
 }
 
 export function isReviewEditConfirmed(payload: ReviewPayload, pending: PendingReviewEdit): boolean {
-  return includesAcknowledgement(payload.stamp, pending.ack);
+  return (
+    includesAcknowledgement(payload.stamp, pending.ack) ||
+    (pending.queued === true && includesAcknowledgement(payload.outboxStamp, pending.ack))
+  );
 }
 
 export const applyPendingReviewEdits = (

@@ -1,7 +1,7 @@
 import { newOperationId, prApiPath } from "@purr/api-types";
 import { create } from "zustand";
 import type { PrLocated } from "@purr/api-types";
-import type { LedgerStamp } from "@purr/api-types";
+import type { LedgerStamp, ProcessStamp } from "@purr/api-types";
 import { ApiError, OfflineError, api, incarnationOfPr, post, revisionOfPr } from "../api.ts";
 import { toast } from "../store.ts";
 import { epochOf, onOwnerChange, seeEpoch } from "./reviewOwners.ts";
@@ -20,7 +20,10 @@ export interface QueuedWrite<R> {
 
 export type WriteOutcome<R> =
   | { kind: "answered"; answer: R } // has committed, at, epoch
-  | { kind: "committed"; committed: number; epoch: number } // committed error or lookup
+  // A committed error or lookup: `committed` and `epoch` in the ownership's ledger domain; `ack`
+  // the review read stamp its answer acknowledged (the review's process domain), when known, and
+  // `queued` whether it went to the outbox rather than being posted.
+  | { kind: "committed"; committed: number; epoch: number; ack?: ProcessStamp; queued?: boolean }
   // Stale, blocked, invalid, refused id; `error` is the server's own answer, when there was one.
   | { kind: "refused"; reason: string; code?: string; error?: unknown }
   | { kind: "owner"; epoch: number | null } // stale_epoch / owner_changed
@@ -75,7 +78,18 @@ interface QueueItem<R> {
 interface LookupResponse {
   status: "pending" | "refused" | "committed" | "unknown" | "unknown-owner" | "recovery-required";
   committed?: number;
+  ack?: ProcessStamp;
+  queued?: boolean;
 }
+
+/** A committed answer (a lookup's, a duplicate's) as the outcome it proves. */
+const committedOutcome = (answer: LookupResponse, epoch: number): WriteOutcome<never> => ({
+  kind: "committed",
+  committed: answer.committed ?? 0,
+  epoch,
+  ...(answer.ack === undefined ? {} : { ack: answer.ack }),
+  ...(answer.queued === true ? { queued: true } : {}),
+});
 
 const BACKOFF = [1000, 2000, 5000, 10000, 30000];
 /** The waits before each resend of a write the change refused as stale; three resends in all. */
@@ -186,7 +200,7 @@ const lookupOperation = async (
     }
     if (res?.status === "committed") {
       setWaitingForServer(pr, false);
-      return { kind: "committed", committed: res.committed ?? 0, epoch };
+      return committedOutcome(res, epoch);
     }
     if (res?.status === "refused") {
       setWaitingForServer(pr, false);
@@ -270,10 +284,9 @@ const attemptWrite = async <R>(
         "duplicate" in answer &&
         (answer as { duplicate?: unknown }).duplicate === true
       ) {
-        const committed =
-          "committed" in answer && typeof answer.committed === "number" ? answer.committed : 0;
         needAll(pr, "fresh");
-        return { kind: "committed", committed, epoch };
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a duplicate answers its lookup's shape
+        return committedOutcome(answer as unknown as LookupResponse, epoch);
       }
       return { kind: "answered", answer };
     } catch (err: unknown) {
