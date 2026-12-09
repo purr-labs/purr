@@ -365,6 +365,76 @@ describe("review writes carry operation ids", () => {
     expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBeUndefined();
   });
 
+  it("two identical body saves share one request, and its failure keeps the body unsaved", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/body")) {
+          posts += 1;
+          await held;
+          return failed(422, { error: "refused" });
+        }
+        return ok(emptyReview);
+      }),
+    );
+
+    const first = setReviewBody("same");
+    const second = setReviewBody("same");
+    await vi.waitFor(() => expect(posts).toBe(1));
+    release();
+    await Promise.all([first, second]);
+
+    expect(posts).toBe(1);
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("same");
+  });
+
+  it("a body saved after a failed one drops the failed one's unsaved text", async () => {
+    let posts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/body")) {
+          posts += 1;
+          if (posts === 1) return failed(422, { error: "refused" });
+        }
+        return ok(emptyReview);
+      }),
+    );
+
+    await setReviewBody("earlier");
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("earlier");
+    await setReviewBody("corrected");
+
+    expect(posts).toBe(2);
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)] ?? "").toBe("");
+  });
+
+  it("a body saved after a failed one keeps text written since that no save carried", async () => {
+    let posts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/body")) {
+          posts += 1;
+          if (posts === 1) return failed(422, { error: "refused" });
+        }
+        return ok(emptyReview);
+      }),
+    );
+
+    await setReviewBody("earlier");
+    const saving = setReviewBody("corrected");
+    saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "corrected, and more");
+    await saving;
+
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("corrected, and more");
+  });
+
   it("a submit drops only the review body it submitted, never one written meanwhile", async () => {
     stubFetch((url, init) => {
       if (init?.method === "POST" && url.includes("/review/submit")) {
