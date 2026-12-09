@@ -242,3 +242,78 @@ void test("with whitespace hidden, git's -w diff shows as is and the shown line 
   const cov = await s.coverage("head", "a.ts", "hidden");
   assert.deepEqual(cov.newLines, [7]);
 });
+
+void test("with whitespace hidden, a loop extracted into a helper above its caller keeps the caller aligned", async (t) => {
+  // The loop moves out of `run`'s handler into `each`, which is new, sits
+  // above `run`, and is indented less. Once indentation is ignored, aligning
+  // the moved loop and aligning `run`'s header cost the same 9 deletions and
+  // 15 additions; Myers takes the loop, which marks `run`'s unchanged header
+  // as deleted and re-added below `each`. Histogram anchors on the longer
+  // unique run (`run`'s header), as the whitespace-shown diff does.
+  const before = [
+    "const run = (",
+    "  req,",
+    "  res",
+    ") => {",
+    "  const body = parse(req);",
+    "  return wrap({",
+    "    req,",
+    "    res,",
+    "    handler: async () => {",
+    "      const ids = await resolve(body);",
+    "      const done = [];",
+    "      for (const id of ids) {",
+    "        try {",
+    "          done.push(await work(id));",
+    "        } catch (error) {",
+    "          report(id, error);",
+    "        }",
+    "      }",
+    "      return done;",
+    "    },",
+    "  });",
+    "};",
+    "",
+  ].join("\n");
+  const after = [
+    "const each = async (",
+    "  ids,",
+    "  fn",
+    ") => {",
+    "  const done = [];",
+    "  for (const id of ids) {",
+    "    try {",
+    "      done.push(await fn(id));",
+    "    } catch (error) {",
+    "      report(id, error);",
+    "    }",
+    "  }",
+    "  return done;",
+    "};",
+    "",
+    "const run = (",
+    "  req,",
+    "  res",
+    ") => {",
+    "  const body = parse(req);",
+    "  return wrap({",
+    "    req,",
+    "    res,",
+    "    handler: async () => each(await resolve(body), work),",
+    "  });",
+    "};",
+    "",
+  ].join("\n");
+  const s = await scenario(t, [{ "a.ts": before }, { "a.ts": after }]);
+
+  const rowsFor = async (ws: "show" | "hide") => {
+    const res = await fetch(`${s.pr}/diff?path=a.ts&ws=${ws}`);
+    assert.equal(res.status, 200);
+    // oxlint-disable-next-line no-unsafe-type-assertion -- server json response
+    return changedRows(((await res.json()) as { files: DiffFile[] }).files);
+  };
+  const helper = Array.from({ length: 15 }, (_, i) => ["add", i + 1]);
+  const caller = [...Array.from({ length: 12 }, (_, i) => ["del", i + 9]), ["add", 24]];
+  assert.deepEqual(await rowsFor("show"), [...helper, ...caller]);
+  assert.deepEqual(await rowsFor("hide"), [...helper, ...caller]);
+});

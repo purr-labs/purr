@@ -322,7 +322,7 @@ const collectDiffFiles = async (
   }
 
   if (!hasSignificant) {
-    return runDiff(["-w"]);
+    return runDiff(git.HIDE_WHITESPACE_FLAGS);
   }
   if (!hasOther) {
     return runDiff(["--ignore-space-at-eol"]);
@@ -330,7 +330,7 @@ const collectDiffFiles = async (
 
   const plan = hiddenWhitespacePlan(crossingRenames(changed));
   const [hidden, kept] = await Promise.all([
-    runDiff(["-w"], undefined, plan.hiddenPathspecs),
+    runDiff(git.HIDE_WHITESPACE_FLAGS, undefined, plan.hiddenPathspecs),
     runDiff(["--ignore-space-at-eol"], plan.keptPaths, plan.keptPathspecs),
   ]);
   return [...hidden, ...kept].toSorted(byDiffPath);

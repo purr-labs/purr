@@ -166,6 +166,19 @@ export const literalPathspec = (path: string): string => `:(literal)${path}`;
 /** Flags that keep a repository's own diff drivers and textconv filters out of purr's output. */
 const NO_DRIVERS = ["--no-ext-diff", "--no-textconv"] as const;
 
+/**
+ * `git diff`'s flags for hiding every whitespace change. Histogram, not git's
+ * default Myers: once indentation is ignored, code moved out of a block into
+ * a new, less-indented helper often matches as well as the code that stayed,
+ * and Myers breaks that tie by aligning the moved lines, marking the
+ * unchanged caller deleted and re-added. Histogram anchors on the longest
+ * run of lines rare on both sides, which keeps the alignment the
+ * whitespace-shown diff has. Only this mode: the shown diff stays on git's
+ * default, the algorithm GitHub numbers comment positions by
+ * (src/commitAnchor.ts).
+ */
+export const HIDE_WHITESPACE_FLAGS = ["-w", "--diff-algorithm=histogram"] as const;
+
 export interface GitArgv {
   /** The subcommand and its options, e.g. ["diff", "--name-status", "-z"]. */
   options: readonly string[];
@@ -2466,7 +2479,7 @@ const rawDiffArgs = ({
       : [base, head];
   // `--full-index`: each file's `index` line names both blobs in full (see `parseDiff`).
   const flags = ["diff", `--unified=${context}`, "-M", "--no-color", "--full-index", ...NO_DRIVERS];
-  if (ignoreWhitespace === true) flags.push("-w");
+  if (ignoreWhitespace === true) flags.push(...HIDE_WHITESPACE_FLAGS);
   else if (ignoreWhitespace === "eol") flags.push("--ignore-space-at-eol");
   const callerPaths =
     paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);
