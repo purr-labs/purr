@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "5d37922b1e6af0270a5ca7b7c407978df3f1935cf76be862ae39bfef3d87fec3";
+  "f6dc2eb6787bb10f673b0b71034e1ca8155287c8e9b9d578878e360b891b527c";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -2000,6 +2000,8 @@ function expandSingleGroupsWithInternalEdits(
   const stepCaches = new Map<string, Map<number, GapStep | null>>();
   const summaryCaches = new Map<string, Map<number, WalkSummary>>();
   const triedExtents = new Set<string>();
+  // The score of each extent proposed, by its key
+  const proposedScores = new Map<string, number>();
 
   for (const seed of singleSeeds) {
     const dRun = delRuns[seed.delRunIdx]!;
@@ -2165,14 +2167,15 @@ function expandSingleGroupsWithInternalEdits(
     const propose = (
       ext: { dStart: number; dEnd: number; aStart: number; aEnd: number; aligned: number },
       scoredByAlignment: boolean,
-    ): void => {
+      minScore = -Infinity,
+    ): number | undefined => {
       const gapKey = `${seed.delRunIdx}:${ext.dStart}-${ext.dEnd}->${seed.addRunIdx}:${ext.aStart}-${ext.aEnd}`;
-      if (triedExtents.has(gapKey)) return;
+      if (triedExtents.has(gapKey)) return proposedScores.get(gapKey);
       triedExtents.add(gapKey);
 
       const subD = dRun.lines.slice(ext.dStart, ext.dEnd + 1);
       const subA = aRun.lines.slice(ext.aStart, ext.aEnd + 1);
-      if (!hasMeaningfulContent(subD) || !hasMeaningfulContent(subA)) return;
+      if (!hasMeaningfulContent(subD) || !hasMeaningfulContent(subA)) return undefined;
 
       if (
         isSameHunkReplacement(
@@ -2186,14 +2189,14 @@ function expandSingleGroupsWithInternalEdits(
           minSimilarity,
         )
       ) {
-        return;
+        return undefined;
       }
 
       const dLen = subD.length;
       const aLen = subA.length;
       const lcs = scoredByAlignment ? ext.aligned : computeLcs(subD, subA);
       const sim = (2 * lcs) / (dLen + aLen);
-      if (sim < minSimilarity) return;
+      if (sim < minSimilarity) return undefined;
 
       seenExpanded.add(gapKey);
 
@@ -2208,16 +2211,20 @@ function expandSingleGroupsWithInternalEdits(
         length: gLen,
         kind: "edited",
         text: subD.map(getKey).join("\n"),
-        score: Math.max(seed.score + 1, lcs * baseWeight - 1),
+        score: Math.max(seed.score + 1, lcs * baseWeight - 1, minScore),
       };
       expandedCandidates.push(expansion);
       if (scoredByAlignment) reflowExpansions.add(expansion);
+      proposedScores.set(gapKey, expansion.score);
+      return expansion.score;
     };
 
     // An extent that crossed a reflow is proposed alongside the part of its walk before the first
     // reflow, which is the extent the walk had before reflows were crossed: if the wider one is
     // later rejected (as ambiguous, or for a shared block) or is kept from the bridge, that one
-    // still stands, as it always did.
+    // still stands, as it always did. The wider one contains it, so it scores at least one more,
+    // as an expansion does over its seed, and is claimed first when both stand.
+    let preScore: number | undefined;
     if (byAlignment) {
       const pre = {
         dStart: backward.preD,
@@ -2231,9 +2238,9 @@ function expandSingleGroupsWithInternalEdits(
         pre.dEnd !== seed.delEnd ||
         pre.aStart !== seed.addStart ||
         pre.aEnd !== seed.addEnd;
-      if (preWalked) propose(pre, false);
+      if (preWalked) preScore = propose(pre, false);
     }
-    propose(extent, byAlignment);
+    propose(extent, byAlignment, preScore === undefined ? -Infinity : preScore + 1);
   }
 
   // Each seed in a reflowed chain proposes its own extent, and those of neighbouring seeds overlap.
@@ -2492,6 +2499,9 @@ function expandSingleGroupsWithInternalEdits(
     return total;
   };
 
+  // An extent that crossed a reflow is an addition to what the detector found without crossing
+  // reflows: it competes with other such extents, but does not make any other candidate ambiguous,
+  // so it never removes a move found without it, even when it is itself rejected.
   const combinedGroups = baseGroups.slice();
   for (const exp of expandedCandidates) {
     let ambiguous = false;
@@ -2500,7 +2510,7 @@ function expandSingleGroupsWithInternalEdits(
 
     const sameAdd = nearby(addBuckets.get(exp.addRunIdx), exp.addStart, exp.addEnd);
     for (const other of sameAdd) {
-      if (other === exp) continue;
+      if (other === exp || (reflowExpansions.has(other) && !reflowExpansions.has(exp))) continue;
       if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
         const competes =
           other.delRunIdx !== exp.delRunIdx ||
@@ -2519,7 +2529,7 @@ function expandSingleGroupsWithInternalEdits(
 
     const sameDel = nearby(delBuckets.get(exp.delRunIdx), exp.delStart, exp.delEnd);
     for (const other of sameDel) {
-      if (other === exp) continue;
+      if (other === exp || (reflowExpansions.has(other) && !reflowExpansions.has(exp))) continue;
       if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
         const competes =
           other.addRunIdx !== exp.addRunIdx ||

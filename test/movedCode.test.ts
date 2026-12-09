@@ -4412,6 +4412,76 @@ void test("detectMoves keeps the extent before a reflow when the reflowed extent
   );
 });
 
+void test("detectMoves does not let a rejected reflowed extent make another file's edited move ambiguous", () => {
+  // a.ts's extent across its reflowed `apply` call reaches c.ts's line 9, which b.ts also matches,
+  // and is rejected; it must not also reject b.ts's own eight-line edited move into c.ts.
+  const prepare = Array.from({ length: 7 }, (_, i) => `  prepare${i}();`);
+  const dispatch = Array.from({ length: 5 }, (_, i) => `  dispatch${i}();`);
+  const audit = Array.from({ length: 2 }, (_, i) => `  audit${i}();`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [...prepare, "  apply(", "    item,", "  );", "  dispatch0();"]),
+    ...deletedHunk("src/b.ts", 1, [...dispatch, "  purge(old);", ...audit]),
+    ...newFile("src/c.ts", [
+      ...prepare,
+      "  apply(item);",
+      ...dispatch,
+      "  renew(fresh);",
+      ...audit,
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.path,
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      ["src/a.ts", 1, 8, 1, 8],
+      ["src/b.ts", 1, 8, 9, 16],
+    ],
+  );
+});
+
+void test("detectMoves claims a reflowed extent before the extent before its reflow when they would score the same", () => {
+  // Repeated calls make the whole-extent LCS of the part before the reflow match the walk's own
+  // alignment across it; the reflowed extent contains it, so it scores one more and is claimed.
+  const head = Array.from({ length: 8 }, (_, i) => `  const h${i} = head${i}(ctx);`);
+  const tail = Array.from({ length: 5 }, (_, i) => `  const t${i} = tail${i}(ctx);`);
+  const source = ["delta", "delta", "charlie", "delta", "bravo"].map((n) => `  ${n}();`);
+  const target = ["alpha", "delta", "alpha", "delta", "charlie"].map((n) => `  ${n}();`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...head,
+      ...source,
+      ...tail,
+      "  report(",
+      "    value,",
+      "  );",
+      "  audit();",
+    ]),
+    ...newFile("src/b.ts", [...head, ...target, ...tail, "  report(value);", "  audit();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 22, 1, 20]],
+  );
+});
+
 void test("detectMoves claims the later of two equal-scoring reflowed extents first", () => {
   // Islands of 3, 5, 2, 5 and 5 lines with a call joined onto one line between each pair. Two
   // overlapping extents score the same; which is claimed first no longer depends on which seed
