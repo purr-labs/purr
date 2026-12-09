@@ -3601,6 +3601,57 @@ function newFile(path: string, lines: string[]): string[] {
   ];
 }
 
+for (const blockLine of ["} else {", "} catch {", "} finally {", "try {", "do {"]) {
+  void test(`detectMoves does not match two blocks on a shared \`${blockLine}\` alone`, () => {
+    // a.ts deletes a `switch` case and b.ts adds an unrelated helper. The only lines they share
+    // are a closing `});`, a line of block keywords and the opening of a call to the same
+    // function, which alone does not make b.ts's code a.ts's code moved.
+    const diff = [
+      ...deletedHunk("src/a.ts", 40, [
+        "    switch (kind) {",
+        '      case "LOAD_SELLER_ORDER":',
+        '      case "LOAD_BUYER_ORDER": {',
+        "        if (useCompactLayout) {",
+        '          router.openScreen("Orders", {',
+        '            selling: kind === "LOAD_SELLER_ORDER",',
+        "          });",
+        `        ${blockLine}`,
+        '          router.openScreen("Account", {',
+        '            screen: "MyOrders",',
+        '            params: { selling: kind === "LOAD_SELLER_ORDER" },',
+        "          });",
+        "        }",
+        "        break;",
+        "      }",
+        "    }",
+      ]),
+      ...newFile("src/b.ts", [
+        "export const openInbox = (",
+        "  router: Router,",
+        "  params: InboxParams,",
+        ") => {",
+        "  if (useCompactInbox) {",
+        '    router.openScreen("Shell", {',
+        '      screen: "Inbox",',
+        "      params,",
+        "    });",
+        `  ${blockLine}`,
+        '    router.openScreen("Account", params);',
+        "  }",
+        "};",
+      ]),
+      "",
+    ].join("\n");
+
+    const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+    assert.deepEqual(
+      result.moves.map((m) => ({ source: m.source, target: m.target })),
+      [],
+    );
+  });
+}
+
 void test("detectMoves keeps an edited 1 -> 1 move whole when a second file deleted only a fragment of it", () => {
   // a.ts's branch moves into a helper with `archived: true` → `archived` on two lines. c.ts
   // deletes a different branch that shares only its 4-line `} else {` middle with the helper.

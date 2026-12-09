@@ -41,7 +41,7 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v21";
+export const DETECTOR_VERSION = "v22";
 
 /**
  * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, `src/outlinesForMoves.ts`, and `src/gitPins.ts`).
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v21";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "aa64cbdf001b79627dc66cbb6549701c344d538041c5681095bcf97cc2da546a";
+  "c563b90c4396d97c3fcef92f6d100fb88ac44c23105f28c2da355d27a939c3a0";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -335,6 +335,19 @@ function isSubstantive(trimmed: string): boolean {
   if (COMMENT_LINE.test(trimmed)) return false;
   // Must contain some identifier / alphanumeric chars
   return /[a-zA-Z0-9_]{2,}/.test(trimmed);
+}
+
+// Keywords that shape a block but name nothing.
+const BLOCK_KEYWORD = /\b(else|try|catch|finally|do)\b/g;
+
+/**
+ * A line that is still substantive once block keywords are removed, so
+ * `} else {` or `} catch {` is not one. A lightly edited match grows from one exact line by
+ * similar ones, so that seed line is its only exact evidence and must identify the code;
+ * a run of exact lines is evidence as a whole and needs no such line.
+ */
+function isIdentifyingLine(trimmed: string): boolean {
+  return isSubstantive(trimmed.replace(BLOCK_KEYWORD, "").trim());
 }
 
 function hasMeaningfulContent(lines: IndexedLine[]): boolean {
@@ -3393,7 +3406,7 @@ export function detectMoves(
           if ((di & 127) === 0 && !checkBudget()) break pass3;
           if (dRun.claimed[di]) continue;
           const dLine = dRun.lines[di]!;
-          if (!isSubstantive(dLine.trimmed)) continue;
+          if (!isIdentifyingLine(dLine.trimmed)) continue;
 
           for (let ai = 0; ai < aRun.lines.length; ai++) {
             if (aRun.claimed[ai]) continue;
