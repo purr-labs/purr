@@ -8,6 +8,7 @@ import { operationIssuedAt } from "@purr/api-types";
 import {
   addComment,
   addConversationComment,
+  addFileComment,
   deleteComment,
   discardOutbox,
   discardReview,
@@ -22,7 +23,7 @@ import {
   updatePrDescription,
   SAVED_OFFLINE_TOAST,
 } from "./actions.ts";
-import { replyDraftKey, reviewBodyDraftKey } from "./lib/drafts.ts";
+import { fileDraftKey, replyDraftKey, reviewBodyDraftKey } from "./lib/drafts.ts";
 import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
 import { reviewKey } from "./queries/keys.ts";
@@ -476,6 +477,54 @@ describe("review writes carry operation ids", () => {
     saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "restored, never saved");
     await setReviewBody("corrected");
     expect(useUi.getState().drafts[reviewBodyDraftKey(null)] ?? "").toBe("");
+  });
+
+  it("a file comment that lands closes its own composer, never one opened on another file since", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/comments")) await held;
+        return ok(emptyReview);
+      }),
+    );
+    useUi.setState({ fileComposerPath: "src/widget.ts" });
+    saveDraftFor(fixtureRef, fileDraftKey("src/widget.ts"), "whole-file note");
+    const posting = addFileComment("src/widget.ts", "whole-file note");
+    // Meanwhile (another account now acting) a composer opens on another file.
+    useUi.setState({ fileComposerPath: "src/other.ts" });
+    release();
+    expect(await posting).toMatchObject({ posted: true });
+    expect(useUi.getState().fileComposerPath).toBe("src/other.ts");
+
+    // A composer on the same file holding another draft written meanwhile stays open too.
+    let releaseAgain!: () => void;
+    const heldAgain = new Promise<void>((resolve) => {
+      releaseAgain = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/comments")) await heldAgain;
+        return ok(emptyReview);
+      }),
+    );
+    useUi.setState({ fileComposerPath: "src/widget.ts" });
+    saveDraftFor(fixtureRef, fileDraftKey("src/widget.ts"), "first note");
+    const again = addFileComment("src/widget.ts", "first note");
+    saveDraftFor(fixtureRef, fileDraftKey("src/widget.ts"), "a different note");
+    releaseAgain();
+    expect(await again).toMatchObject({ posted: true });
+    expect(useUi.getState().fileComposerPath).toBe("src/widget.ts");
+
+    // Its own composer, still open on the file, closes.
+    useUi.setState({ fileComposerPath: "src/widget.ts" });
+    saveDraftFor(fixtureRef, fileDraftKey("src/widget.ts"), "another note");
+    expect(await addFileComment("src/widget.ts", "another note")).toMatchObject({ posted: true });
+    expect(useUi.getState().fileComposerPath).toBeNull();
   });
 
   it("a submit drops only the review body it submitted, never one written meanwhile", async () => {

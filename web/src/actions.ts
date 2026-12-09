@@ -3269,7 +3269,9 @@ const addFileCommentTo = async (
   path: string,
   body: string,
   mode: CommentMode,
-  draftKeyOverride?: string,
+  draftKeyOverride: string | undefined,
+  /** The path of the composer it was written in. */
+  composerPath: string,
 ): Promise<CommentOutcome> => {
   const targetKey = draftKeyOverride ?? fileDraftKey(path);
   try {
@@ -3294,10 +3296,11 @@ const addFileCommentTo = async (
         pending: mode !== "single",
       }),
     );
-    clearSentDraft(pr, targetKey, body);
-    if (isActive(pr)) {
+    // Only the composer it was written in closes, while it still holds what was sent: one opened
+    // since (on another file, or another draft) stays open.
+    if (clearSentDraft(pr, targetKey, body) && isActive(pr)) {
       useUi.setState((state) =>
-        state.fileComposerPath !== null ? { fileComposerPath: null } : {},
+        state.fileComposerPath === composerPath ? { fileComposerPath: null } : {},
       );
     }
     dismissToastFor(targetKey);
@@ -3346,7 +3349,7 @@ export const addFileComment = (
       pendingReview: hasPendingReview(pr),
     })[mode];
     if (refusal !== null) return refuse(refusal);
-    return addFileCommentTo(pr, headPath, body, mode, draftKeyOverride);
+    return addFileCommentTo(pr, headPath, body, mode, draftKeyOverride, path);
   });
 };
 
