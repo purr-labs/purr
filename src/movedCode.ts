@@ -41,7 +41,7 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v19";
+export const DETECTOR_VERSION = "v20";
 
 /**
  * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, and `src/outlinesForMoves.ts`).
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v19";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "3c7c2c5377324a6137e650a453102e8675c71a3854fd509556858323426d62c9";
+  "24ffc931236a45fe0e502dd4bd35aab28599a8b7622f647e737f3c01837f1cdb";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -2065,22 +2065,72 @@ function expandSingleGroupsWithInternalEdits(
   for (const cand of baseCandidates) indexCandidate(cand);
   for (const cand of expandedCandidates) indexCandidate(cand);
 
+  // A candidate from another run does not compete with an expansion for a block the expansion
+  // already matches from its own side: another candidate for the same target block (or from the
+  // same source block) lies wholly inside the expansion, which is that match with context of its
+  // own around it. Without this, a short block that another file also deleted (fan-in) or also
+  // gained (fan-out) splits a longer 1 -> 1 move. The blocks waived this way must together be at
+  // most half of the expansion, counting the share of its target that waived target blocks cover
+  // plus the share of its source that waived source blocks cover; when shared blocks are most of
+  // it, they stay consolidations or copies, since the expansion's own context is the lesser part.
+  const byTargetBlock = new Map<string, MatchCandidate[]>();
+  const bySourceBlock = new Map<string, MatchCandidate[]>();
+  const targetBlockKey = (c: MatchCandidate): string => `${c.addRunIdx}:${c.addStart}-${c.addEnd}`;
+  const sourceBlockKey = (c: MatchCandidate): string => `${c.delRunIdx}:${c.delStart}-${c.delEnd}`;
+  const addToBlock = (index: Map<string, MatchCandidate[]>, key: string, cand: MatchCandidate) => {
+    const list = index.get(key);
+    if (list) list.push(cand);
+    else index.set(key, [cand]);
+  };
+  for (const cand of baseCandidates) {
+    addToBlock(byTargetBlock, targetBlockKey(cand), cand);
+    addToBlock(bySourceBlock, sourceBlockKey(cand), cand);
+  }
+  const liesInside = (inner: MatchCandidate, outer: MatchCandidate): boolean =>
+    inner.delRunIdx === outer.delRunIdx &&
+    inner.addRunIdx === outer.addRunIdx &&
+    outer.delStart <= inner.delStart &&
+    inner.delEnd <= outer.delEnd &&
+    outer.addStart <= inner.addStart &&
+    inner.addEnd <= outer.addEnd;
+  const matchedInside = (
+    peers: MatchCandidate[] | undefined,
+    other: MatchCandidate,
+    exp: MatchCandidate,
+  ): boolean => peers?.some((peer) => peer !== other && liesInside(peer, exp)) ?? false;
+  /** Lines covered by the union of the inclusive ranges. */
+  const unionLines = (ranges: Array<readonly [number, number]>): number => {
+    let total = 0;
+    let reach = -1;
+    for (const [start, end] of ranges.toSorted((x, y) => x[0] - y[0])) {
+      if (end <= reach) continue;
+      total += end - Math.max(start, reach + 1) + 1;
+      reach = end;
+    }
+    return total;
+  };
+
   const combinedGroups = baseGroups.slice();
   for (const exp of expandedCandidates) {
     let ambiguous = false;
+    const waivedTargets: Array<readonly [number, number]> = [];
+    const waivedSources: Array<readonly [number, number]> = [];
 
     const sameAdd = byAddRun.get(exp.addRunIdx) ?? [];
     for (const other of sameAdd) {
       if (other === exp) continue;
       if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
-        if (other.delRunIdx !== exp.delRunIdx) {
-          ambiguous = true;
-          break;
+        const competes =
+          other.delRunIdx !== exp.delRunIdx ||
+          other.delEnd < exp.delStart ||
+          exp.delEnd < other.delStart;
+        if (!competes) continue;
+        if (matchedInside(byTargetBlock.get(targetBlockKey(other)), other, exp)) {
+          waivedTargets.push([other.addStart, other.addEnd]);
+          continue;
         }
-        if (other.delEnd < exp.delStart || exp.delEnd < other.delStart) {
-          ambiguous = true;
-          break;
-        }
+        ambiguous = true;
+        break;
       }
     }
     if (ambiguous) continue;
@@ -2089,17 +2139,25 @@ function expandSingleGroupsWithInternalEdits(
     for (const other of sameDel) {
       if (other === exp) continue;
       if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
-        if (other.addRunIdx !== exp.addRunIdx) {
-          ambiguous = true;
-          break;
+        const competes =
+          other.addRunIdx !== exp.addRunIdx ||
+          other.addEnd < exp.addStart ||
+          exp.addEnd < other.addStart;
+        if (!competes) continue;
+        if (matchedInside(bySourceBlock.get(sourceBlockKey(other)), other, exp)) {
+          waivedSources.push([other.delStart, other.delEnd]);
+          continue;
         }
-        if (other.addEnd < exp.addStart || exp.addEnd < other.addStart) {
-          ambiguous = true;
-          break;
-        }
+        ambiguous = true;
+        break;
       }
     }
     if (ambiguous) continue;
+
+    const sharedShare =
+      unionLines(waivedTargets) / (exp.addEnd - exp.addStart + 1) +
+      unionLines(waivedSources) / (exp.delEnd - exp.delStart + 1);
+    if (2 * sharedShare > 1) continue;
 
     combinedGroups.push({
       type: "single",
