@@ -62,29 +62,33 @@ export const resolveHeadCommitOid = async (repoDir: string): Promise<BlobOid> =>
   return /^[0-9a-f]{40}$/.test(oid) ? oid : ABSENT_BLOB_OID;
 };
 
-/** Reads the worktree's WIP journal, pruning stale entries if HEAD moved without sealing. */
-export const readWipJournal = async (worktreeDir: string): Promise<WipJournal> => {
-  const [journalPath, headCommitOid] = await Promise.all([
-    resolveJournalPath(worktreeDir),
-    resolveHeadCommitOid(worktreeDir),
-  ]);
-
+/** Reads the raw WIP journal without pruning on HEAD movement (used during post-commit sealing). */
+export const readWipJournalRaw = async (worktreeDir: string): Promise<WipJournal | null> => {
+  const journalPath = await resolveJournalPath(worktreeDir);
   let rawText: string;
   try {
     rawText = await readFile(journalPath, "utf8");
   } catch {
-    return { v: 1, headCommitOid, lastBlobs: {}, steps: [] };
+    return null;
   }
-
   try {
-    const parsed = wipJournalSchema.parse(JSON.parse(rawText));
-    if (parsed.headCommitOid !== headCommitOid) {
-      return { v: 1, headCommitOid, lastBlobs: {}, steps: [] };
-    }
-    return parsed;
+    return wipJournalSchema.parse(JSON.parse(rawText));
   } catch {
+    return null;
+  }
+};
+
+/** Reads the worktree's WIP journal, pruning stale entries if HEAD moved without sealing. */
+export const readWipJournal = async (worktreeDir: string): Promise<WipJournal> => {
+  const [raw, headCommitOid] = await Promise.all([
+    readWipJournalRaw(worktreeDir),
+    resolveHeadCommitOid(worktreeDir),
+  ]);
+
+  if (!raw || raw.headCommitOid !== headCommitOid) {
     return { v: 1, headCommitOid, lastBlobs: {}, steps: [] };
   }
+  return raw;
 };
 
 /** Atomically writes the worktree's WIP journal using temp file + rename. */

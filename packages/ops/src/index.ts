@@ -75,6 +75,7 @@ export {
   executeOpInWorktree,
   journalStepSchema,
   readWipJournal,
+  readWipJournalRaw,
   resolveHeadCommitOid,
   resolveJournalPath,
   wipJournalSchema,
@@ -95,6 +96,33 @@ export {
   type VerifyChainOptions,
   type VerifyChainResult,
 } from "./verify.ts";
+
+export {
+  EMPTY_TREE_OID,
+  OPS_NOTES_REF,
+  diffTreeRaw,
+  getTreeBlobOids,
+  listBundlesForInBlob,
+  listBundlesForOutBlob,
+  listRecipeBundlesForPath,
+  readBundleFromNotes,
+  readBundlesBatch,
+  resolveFirstParentOid,
+  resolveRefOid,
+  sealWorktreeCommit,
+  syncNotesWithRemote,
+  unionMergeNotesRef,
+  writeBundleToNotes,
+  type SealResult,
+  type TreeDiffEntry,
+} from "./notesStore.ts";
+
+export {
+  rewriteOpsAfterCommits,
+  stitchOpsForSpan,
+  type RewriteCommitPair,
+  type StitchOptions,
+} from "./stitch.ts";
 
 /** Synchronous unified dispatcher for all operation primitives (requires warmed grammars for rename_id). */
 export const applyOp = (
