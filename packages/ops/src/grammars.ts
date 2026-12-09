@@ -553,17 +553,33 @@ export const resolveOpsGrammarsDir = (explicitDir?: string): string => {
 
 let parserInitPromise: Promise<void> | null = null;
 
-const ensureParserInitialized = async (): Promise<void> => {
+const ensureParserInitialized = async (runtimeWasm?: string): Promise<void> => {
   if (!parserInitPromise) {
-    parserInitPromise = Parser.init();
+    parserInitPromise = (
+      runtimeWasm ? Parser.init({ locateFile: () => runtimeWasm }) : Parser.init()
+    ).catch((error: unknown) => {
+      parserInitPromise = null;
+      throw error;
+    });
   }
   await parserInitPromise;
 };
 
+export interface WasmGrammarProviderOptions {
+  /**
+   * Absolute path to `web-tree-sitter.wasm`. Bundled hosts (the desktop sidecar) must pass it:
+   * the runtime's default lookup is relative to its own module, which a bundle relocates.
+   */
+  readonly runtimeWasm?: string;
+}
+
 /** Creates a fail-closed WASM-backed Tree-sitter GrammarProvider. */
-export const createWasmGrammarProvider = async (explicitDir?: string): Promise<GrammarProvider> => {
+export const createWasmGrammarProvider = async (
+  explicitDir?: string,
+  options?: WasmGrammarProviderOptions,
+): Promise<GrammarProvider> => {
   const grammarsDir = resolveOpsGrammarsDir(explicitDir);
-  await ensureParserInitialized();
+  await ensureParserInitialized(options?.runtimeWasm);
 
   const parser = new Parser();
   const loaded = new Map<SupportedOpsLanguage, Language>();

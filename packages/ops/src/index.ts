@@ -52,6 +52,7 @@ export {
 
 export {
   createWasmGrammarProvider,
+  type WasmGrammarProviderOptions,
   opsLanguageForPath,
   resolveOpsGrammarsDir,
   type SupportedOpsLanguage,
