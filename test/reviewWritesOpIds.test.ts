@@ -12,7 +12,7 @@ import { createConnectivity } from "../src/connectivity.ts";
 import { createGitHub } from "../src/github.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { fetchGitHubTransport } from "../src/githubTransport.ts";
-import { loadOutbox } from "../src/outbox.ts";
+import { loadOutbox, saveOutbox } from "../src/outbox.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { startServer } from "../src/server.ts";
 import { createIdentityContexts } from "../src/identityContexts.ts";
@@ -904,6 +904,37 @@ void test("an outbox discard settles at the removal, whatever the review read af
   assert.equal(again.status, "committed");
   assert.equal(again.queued, undefined);
   assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries.length ?? 0, 0);
+});
+
+void test("a batch outbox discard that meets an entry being sent removes nothing, and its answer and lookup agree", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  const queue = async (op: string): Promise<string> => {
+    const res = await sendWrite("POST", "review/conversation", op, { body: `queued ${op}` });
+    assert.equal(res.status, 200, await res.clone().text());
+    return (loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries ?? []).at(-1)!.id;
+  };
+  const queued = await queue("op-q1");
+  const sending = await queue("op-q2");
+  // Still offline, so no replay posts the queued entry; one is posting the second.
+  const box = loadOutbox("octo/smoke", 1, server.stateDirectory)!;
+  box.entries.find((entry) => entry.id === sending)!.dispatch = "maybe-sent";
+  saveOutbox(box, server.stateDirectory);
+
+  const res = await sendWrite("POST", "outbox/discard", "op-batch", {
+    entryIds: [queued, sending],
+  });
+  assert.equal(res.status, 409, await res.clone().text());
+  assert.equal((await parseJson(res)).code, "outbox-sending");
+  const ids = (loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries ?? []).map(
+    (entry) => entry.id,
+  );
+  assert.deepEqual(ids, [queued, sending], "nothing is removed");
+  assert.equal((await lookup("op-batch")).status, "refused");
+  const again = await sendWrite("POST", "outbox/discard", "op-batch", {
+    entryIds: [queued, sending],
+  });
+  assert.notEqual((await parseJson(again)).code, "outcome-unknown");
 });
 
 void test("late POST arriving after lookup is refused with zero GitHub calls", async (t) => {

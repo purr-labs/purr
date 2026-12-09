@@ -444,6 +444,29 @@ export const removeEntry = (
 };
 
 /**
+ * Removes the entries `entryIds` names as one change: every one is checked first, and nothing is
+ * removed while a replay is posting any of them (`OutboxSendingError`). Persisted once. Returns
+ * how many it removed.
+ */
+export const removeEntries = (
+  change: OutboxChange,
+  entryIds: readonly string[],
+  store: string = stateDir(),
+): number => {
+  const outbox = loadOutbox(change.repo, change.number, store);
+  if (!outbox) return 0;
+  const named = new Set(entryIds);
+  const removed = outbox.entries.filter(
+    (entry) => named.has(entry.id) && entry.changeId === change.changeId,
+  );
+  if (removed.some((entry) => entry.dispatch === "maybe-sent")) throw new OutboxSendingError();
+  if (removed.length === 0) return 0;
+  outbox.entries = outbox.entries.filter((entry) => !removed.includes(entry));
+  saveOutbox(outbox, store);
+  return removed.length;
+};
+
+/**
  * Edits one queued entry's body in place — editing a local (unsynced)
  * comment IS an outbox write, no GitHub round-trip involved. A body edit
  * also clears any previous `syncError`: the failure belonged to the old

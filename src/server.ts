@@ -10703,19 +10703,19 @@ export const startServer = async ({
 
     // Settled at the durable removal, by its own disposition: committed, never queued, whatever
     // the review read after it answers. The read is best-effort, the outbox merged offline.
+    // The batch is one removal: checked whole first, so a refusal removes nothing, and persisted
+    // once, so its answer and its lookup agree.
     "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) => {
-      let removed = false;
+      let checked = false;
       try {
         requireCurrent(entry, lease!);
         const { entryIds } = asEntryIdsBody(body);
-        const stateDir = hostStateDir(entry.session);
-        for (const id of entryIds) {
-          removed = outbox.removeEntry(outboxChangeOf(entry.session), id, stateDir) || removed;
-        }
+        checked = true;
+        outbox.removeEntries(outboxChangeOf(entry.session), entryIds, hostStateDir(entry.session));
       } catch (error) {
-        // Some entries may be gone already: neither refused nor done.
-        if (removed) op?.ops.unknown(op.id);
-        else op?.ops.refuse(op.id);
+        // Refused before anything was removed; a failed write of the removal is not known.
+        if (!checked || error instanceof outbox.OutboxSendingError) op?.ops.refuse(op.id);
+        else op?.ops.unknown(op.id);
         throw error;
       }
       op?.ops.commit(op.id, entry.session.ledger.revision);
