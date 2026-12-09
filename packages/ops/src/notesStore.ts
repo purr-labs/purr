@@ -465,7 +465,13 @@ export const syncNotesWithRemote = async (
       const localCommit = await resolveRefOid(repoDir, notesRef);
       if (!localCommit) return;
 
-      const pushRes = await runGit(repoDir, ["push", "--quiet", remote, `${notesRef}:${notesRef}`]);
+      const pushRes = await runGit(repoDir, [
+        "push",
+        "--no-verify",
+        "--quiet",
+        remote,
+        `${notesRef}:${notesRef}`,
+      ]);
       if (pushRes.exitCode === 0) return;
     }
     throw new Error(`Failed to sync ${notesRef} with remote '${remote}' after retry`);

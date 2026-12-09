@@ -124,6 +124,21 @@ export {
   type StitchOptions,
 } from "./stitch.ts";
 
+export {
+  PURR_HOOK_NAMES,
+  installPurrOpsHooks,
+  resolveGitHooksDir,
+  type InstallHooksOptions,
+  type PurrHookName,
+} from "./hooks.ts";
+
+export {
+  getWorktreeOpsStatus,
+  serveMcpStdio,
+  type McpServerOptions,
+  type WorktreeOpsStatus,
+} from "./mcp.ts";
+
 /** Synchronous unified dispatcher for all operation primitives (requires warmed grammars for rename_id). */
 export const applyOp = (
   inputs: ReadonlyMap<RepoPath, Uint8Array | null>,

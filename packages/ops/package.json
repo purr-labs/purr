@@ -2,6 +2,9 @@
   "name": "@purr/ops",
   "version": "0.1.0",
   "private": true,
+  "bin": {
+    "purr-ops": "./src/cli.ts"
+  },
   "type": "module",
   "exports": {
     ".": {
