@@ -181,15 +181,19 @@ export const busy = (pr: PrLocated): boolean => {
   return !landedRunningPrs.has(key);
 };
 
+/**
+ * Looks a sent operation up until its receipt settles it. Its answer stands whatever happens to
+ * the PR meanwhile: an account reset of the PR (`dropQueuedIntents`) never drops a write already
+ * sent, so only a reset of every queue stops the lookup.
+ */
 const lookupOperation = async (
   pr: PrLocated,
   op: string,
   epoch: number,
 ): Promise<WriteOutcome<never>> => {
-  const key = prKeyStr(pr);
-  const started = stampOf(key);
+  const started = generation;
   const stillCurrent = (): void => {
-    if (started !== stampOf(key)) throw new QueueReset();
+    if (started !== generation) throw new QueueReset();
   };
   let failures = 0;
   for (;;) {

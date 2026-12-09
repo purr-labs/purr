@@ -27,7 +27,7 @@ import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
 import { reviewKey } from "./queries/keys.ts";
 import { projectReview } from "./queries/reviewMutations.ts";
-import { CHANGE_STALE_TEXT, REOPENED_TEXT } from "./lib/reviewQueue.ts";
+import { CHANGE_STALE_TEXT, dropQueuedIntents, enqueue, REOPENED_TEXT } from "./lib/reviewQueue.ts";
 import {
   emptyReview,
   fixtureRef,
@@ -156,6 +156,47 @@ describe("review writes carry operation ids", () => {
     expect(calls.some(({ url }) => url.includes("/review/ops/"))).toBe(false);
     expect(useUi.getState().toast?.message).toMatch(/^May not have been posted/);
     expect(useUi.getState().composer).toEqual(composerOnLine3);
+  });
+
+  it("a comment whose lost answer is looked up keeps the lookup's answer when the PR's account resets meanwhile", async () => {
+    // The PR has had a queue (a mark, drained): its account reset finds it.
+    await enqueue(fixtureRef, {
+      intent: {
+        scope: "head",
+        revs: { base: "base", head: "head" },
+        headRevs: { base: "base", head: "head" },
+        change: { kind: "check", verdicts: new Map([["src/widget.ts", true]]) },
+        seq: 1,
+      },
+      send: () => Promise.resolve({ ok: true }),
+      landed: () => {},
+    });
+    let answerLookup!: () => void;
+    let lookedUp = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        if (method === "POST" && url.includes("/review/conversation")) {
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
+        if (url.includes("/review/ops/")) {
+          lookedUp = true;
+          return new Promise((resolve) => {
+            answerLookup = () => resolve(ok({ status: "committed", committed: 2 }));
+          });
+        }
+        return Promise.resolve(ok(emptyReview));
+      }),
+    );
+
+    const posting = addConversationComment("hello");
+    await vi.waitFor(() => expect(lookedUp).toBe(true));
+    dropQueuedIntents();
+    answerLookup();
+
+    await expect(posting).resolves.toBe(true);
+    expect(useUi.getState().toast?.message).toBe("Comment posted");
   });
 
   it("a comment its lookup confirms committed is posted even when the review then fails to load, and is never sent again", async () => {
