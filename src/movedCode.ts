@@ -41,7 +41,7 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v21";
+export const DETECTOR_VERSION = "v22";
 
 /**
  * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, `src/outlinesForMoves.ts`, and `src/gitPins.ts`).
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v21";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "aa64cbdf001b79627dc66cbb6549701c344d538041c5681095bcf97cc2da546a";
+  "2e6d798f0806d916fa8c8d85d528260270c90a2379070bfc944fe9cd86d3788b";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -326,15 +326,35 @@ export function isGroupMove(move: CodeMove): boolean {
 
 const COMMENT_LINE = /^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/;
 
+// Keywords that name nothing in the code. Alone on a line (but for a trailing `;` or `:`), one
+// is not substantive.
+const NAMELESS_KEYWORDS = "break|continue|return|else|default|pass|nil|null";
+const LONE_KEYWORD_LINE = new RegExp(`^(?:${NAMELESS_KEYWORDS})[;:]?$`);
+
+// A line of only nameless or block keywords, brackets, `:` and `;`, such as `} else {`,
+// `return (` or `default: {`. It still counts within an identical run, where braces on their own
+// lines can leave `try` or `catch` alone, but cannot seed a lightly edited match.
+const KEYWORD_LINE = new RegExp(
+  `^[\\s{}()[\\]:;]*(?:(?:${NAMELESS_KEYWORDS}|try|catch|finally|do)\\b[\\s{}()[\\]:;]*)+$`,
+);
+
 function isSubstantive(trimmed: string): boolean {
   if (trimmed.length < 2) return false;
   // Punctuation and brackets only
   if (/^[{}()[\];,.<>:=+\-*/%&|^!~?]+$/.test(trimmed)) return false;
-  // Pure control or comment keywords with optional trailing punctuation
-  if (/^(break|continue|return|else|default|pass|nil|null)[;:]?$/.test(trimmed)) return false;
+  if (LONE_KEYWORD_LINE.test(trimmed)) return false;
   if (COMMENT_LINE.test(trimmed)) return false;
   // Must contain some identifier / alphanumeric chars
   return /[a-zA-Z0-9_]{2,}/.test(trimmed);
+}
+
+/**
+ * A substantive line that is more than nameless keywords and brackets. A lightly edited match
+ * grows from one exact line by similar ones, so that seed line is its only exact evidence and
+ * must identify the code; a run of exact lines is evidence as a whole and needs no such line.
+ */
+function isIdentifyingLine(trimmed: string): boolean {
+  return isSubstantive(trimmed) && !KEYWORD_LINE.test(trimmed);
 }
 
 function hasMeaningfulContent(lines: IndexedLine[]): boolean {
@@ -3393,7 +3413,7 @@ export function detectMoves(
           if ((di & 127) === 0 && !checkBudget()) break pass3;
           if (dRun.claimed[di]) continue;
           const dLine = dRun.lines[di]!;
-          if (!isSubstantive(dLine.trimmed)) continue;
+          if (!isIdentifyingLine(dLine.trimmed)) continue;
 
           for (let ai = 0; ai < aRun.lines.length; ai++) {
             if (aRun.claimed[ai]) continue;
