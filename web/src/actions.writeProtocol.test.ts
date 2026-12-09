@@ -435,6 +435,49 @@ describe("review writes carry operation ids", () => {
     expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("corrected, and more");
   });
 
+  it("a body save queued behind another is sent only as the account it was asked under", async () => {
+    await setAccountRevision("before");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/body")) {
+          posts += 1;
+          if (posts === 1) await held;
+        }
+        if (url.split("?")[0]!.endsWith("/session")) {
+          return ok(makeSession({ stamp: { epoch: 3, revision: 1 } }));
+        }
+        return ok(emptyReview);
+      }),
+    );
+    try {
+      const first = setReviewBody("first");
+      // An attachment's replay, asked while the same account acts, nobody named.
+      const attached = setReviewBody("first ![shot](u)", fixtureRef, null);
+      await vi.waitFor(() => expect(posts).toBe(1));
+      // The tab is bound to another account before the first save lands.
+      await setAccountRevision("after");
+      release();
+      await Promise.allSettled([first, attached]);
+
+      expect(posts).toBe(1);
+    } finally {
+      resetAccountRevisionForTests();
+    }
+  });
+
+  it("a body save that lands drops the unsaved body restored from storage", async () => {
+    stubFetch();
+    saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "restored, never saved");
+    await setReviewBody("corrected");
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)] ?? "").toBe("");
+  });
+
   it("a submit drops only the review body it submitted, never one written meanwhile", async () => {
     stubFetch((url, init) => {
       if (init?.method === "POST" && url.includes("/review/submit")) {

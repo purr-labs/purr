@@ -6389,6 +6389,14 @@ export const retryThreadPlacement = (): Promise<void> => {
 };
 
 /**
+ * The text of the latest review-body save asked for each PR writer (`<pr>\0<draft key>`). Two
+ * identical saves share one request, whose outcome is that text's; a failed save keeps its text
+ * as the writer's unsaved body only while it is still the latest asked.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body asked per PR writer
+const latestBodyAsked = new Map<string, string>();
+
+/**
  * Saves the pending review's overall body (creating the review if needed).
  *
  * `ref` pins the target PR for callers that decided WHICH review they were
@@ -6408,36 +6416,28 @@ export const retryThreadPlacement = (): Promise<void> => {
  * the review drawer shows when that user acts again; a save that lands drops
  * the writer's copy. Resolves whether the save was attempted.
  */
-/**
- * Each PR writer's review-body saves (`<pr>\0<draft key>`): `asked`, the text of the latest save
- * asked for (two identical saves share one request, and its outcome is that text's); `fallback`,
- * the unsaved body a failed save left, until a save of the current text lands. A failed save
- * keeps its text only when it is still the latest asked; a later save carries the newer text,
- * and keeps it itself if it fails too.
- */
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: the body saves per PR writer
-const bodySaves = new Map<string, { asked: string; fallback: string | null }>();
-
 export const setReviewBody = (
   body: string,
   ref?: PrRefPayload,
   author?: string | null,
 ): Promise<boolean> => {
   const pr = ref === undefined ? activePr() : writableTarget(ref);
-  // The identity it is saved as is the one acting when it was asked for (a live save's), never
-  // whoever acts once a save ahead of it settles.
-  const sentAs = author === undefined ? (actingOf(pr)?.identityKey ?? null) : author;
-  const saveKey = `${pr.locator}\0${reviewBodyDraftKey(sentAs)}`;
-  const saves = bodySaves.get(saveKey) ?? { asked: body, fallback: null };
-  saves.asked = body;
-  bodySaves.set(saveKey, saves);
+  // Everything about the save is fixed when it is asked for, never once a save ahead of it
+  // settles: who it is saved as, the binding it may be sent under, the unsaved copy it owns.
+  const askedAs = actingOf(pr)?.identityKey ?? null;
+  const sentAs = author === undefined ? askedAs : author;
+  const gesture = beginWriteGesture(pr);
+  const draftKey = reviewBodyDraftKey(sentAs ?? askedAs);
+  const saveKey = `${pr.locator}\0${draftKey}`;
+  latestBodyAsked.set(saveKey, body);
   return runExclusiveFor(reviewBodyKey(pr), JSON.stringify([sentAs, body]), async () => {
-    const actingNow = actingOf(pr)?.identityKey ?? null;
-    if (sentAs !== null && actingNow !== sentAs) {
+    if (sentAs !== null && (actingOf(pr)?.identityKey ?? null) !== sentAs) {
       saveDraftFor(pr, reviewBodyDraftKey(sentAs), body);
       return false;
     }
-    const draftKey = reviewBodyDraftKey(sentAs ?? actingNow);
+    // The unsaved copy as the save starts (one restored from storage, or one an earlier failure
+    // left): once this save lands, it is moot.
+    const unsavedAtStart = draftOf(pr, draftKey);
     try {
       await mutateReview(
         pr,
@@ -6446,23 +6446,12 @@ export const setReviewBody = (
         undefined,
         undefined,
         { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
+        gesture,
       );
-      // The current text is saved: the unsaved body an earlier failure left goes with it.
-      if (
-        saves.asked === body &&
-        saves.fallback !== null &&
-        draftOf(pr, draftKey) === saves.fallback
-      ) {
-        saveDraftFor(pr, draftKey, "");
-      } else {
-        forgetSentDraft(pr, draftKey, body);
-      }
-      if (saves.asked === body) saves.fallback = null;
+      const now = draftOf(pr, draftKey);
+      if (now === unsavedAtStart || now?.trim() === body.trim()) saveDraftFor(pr, draftKey, "");
     } catch (error) {
-      if (saves.asked === body) {
-        saveDraftFor(pr, draftKey, body);
-        saves.fallback = body;
-      }
+      if (latestBodyAsked.get(saveKey) === body) saveDraftFor(pr, draftKey, body);
       failureToast("Saving the review body failed", error);
     }
     return true;
