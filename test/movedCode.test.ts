@@ -3917,3 +3917,151 @@ void test("detectMoves extends a move across a reflowed call onto a short traili
     ],
   );
 });
+
+void test("detectMoves keeps a consolidation whose shared block is most of a longer edited match", () => {
+  // a.ts and c.ts both delete the 35 dispatch lines; b.ts gains them once, after a.ts's prepare
+  // lines and an edited assignment. The shared block dominates a.ts's match, so it stays a
+  // consolidation of both sources rather than one a.ts move that drops c.ts.
+  const prepare = [1, 2, 3].map((n) => `  prepare${n}(item${n});`);
+  const dispatch = Array.from({ length: 35 }, (_, i) => `  dispatch${i + 1}(item${i + 1});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [...prepare, "  settings.mode = 'legacy';", ...dispatch]),
+    ...deletedHunk("src/c.ts", 1, dispatch),
+    ...newFile("src/b.ts", [...prepare, "  settings.mode = 'modern';", ...dispatch]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source.path, m.source.startLine, m.source.endLine, m.groupRole]),
+    [
+      ["src/a.ts", 1, 4, undefined],
+      ["src/a.ts", 5, 39, "target"],
+      ["src/c.ts", 1, 35, "target"],
+    ],
+  );
+});
+
+void test("detectMoves does not lose an edited move by walking on across reflows that dilute it", () => {
+  // Past the replaced line, three 4-line calls each collapse onto one line. Crossing them would
+  // leave the extent below the similarity floor, so the move stops before them instead of being
+  // dropped back to the 5-line seed.
+  const calls = (n: number, from: number) =>
+    Array.from({ length: n }, (_, i) => `  callStep${i + from}(state);`);
+  const before = [...calls(5, 1), "  legacyWrite(root);", ...calls(2, 6)];
+  const after = [...calls(5, 1), "  newCall(item);", ...calls(2, 6)];
+  for (let r = 1; r <= 3; r++) {
+    before.push(`  flush${r}(`, `    bufferA${r},`, `    bufferB${r},`, "  );", `  audit${r}();`);
+    after.push(`  flush${r}(bufferA${r}, bufferB${r});`, `  audit${r}();`);
+  }
+  const diff = [...deletedHunk("src/old.ts", 1, before), ...newFile("src/new.ts", after), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target })),
+    [
+      {
+        // Through the unchanged calls, plus the `  flush1` both line 9s start with
+        source: { path: "src/old.ts", startLine: 1, endLine: 9, endColumn: 8 },
+        target: { path: "src/new.ts", startLine: 1, endLine: 9, endColumn: 8 },
+      },
+    ],
+  );
+});
+
+void test("detectMoves does not take deleted statements for a reflow because of a comment's words", () => {
+  // The added comment's words all appear in the deleted comment, but the deleted calls have no
+  // counterpart: the gap is not a reflow, so the move ends before it.
+  const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  const diff = [
+    ...deletedHunk("src/old.ts", 1, [
+      ...setup,
+      "  // remove legacy",
+      "  purge(accounts);",
+      "  expire(tokens);",
+      "  return result;",
+    ]),
+    ...newFile("src/new.ts", [...setup, "  // legacy remove", "  return result;"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 9, 1, 9]],
+  );
+});
+
+void test("detectMoves does not take a gap for a reflow when only a comment supplies the shared identifiers", () => {
+  // Two statements on each side, but the added ones share no identifiers with the deleted ones:
+  // only the added comment names them, and comments do not count.
+  const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  const diff = [
+    ...deletedHunk("src/old.ts", 1, [
+      ...setup,
+      "  purge(accounts);",
+      "  expire(tokens);",
+      "  return result;",
+    ]),
+    ...newFile("src/new.ts", [
+      ...setup,
+      "  // purge accounts and expire tokens elsewhere",
+      "  audit(log);",
+      "  flush(queue);",
+      "  return result;",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 9, 1, 9]],
+  );
+});
+
+void test("detectMoves does not take a reflowed call with a deleted statement beside it for a reflow", () => {
+  // `cleanup(accounts)` was joined onto one line, but `purge(tokens)` was deleted outright:
+  // the gap ends two statements on one side and one on the other, so the move ends before it.
+  const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  const diff = [
+    ...deletedHunk("src/old.ts", 1, [
+      ...setup,
+      "  cleanup(",
+      "    accounts,",
+      "  );",
+      "  purge(tokens);",
+      "  return result;",
+    ]),
+    ...newFile("src/new.ts", [...setup, "  cleanup(accounts);", "  return result;"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 10, 1, 10]], // through the `  cleanup` both line 10s start with
+  );
+});

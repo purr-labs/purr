@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "54290318e8d2b3b21cc6d35552708c645141f9958081a6ee2dc5679863c6821c";
+  "d0e3fef86d6d07548a95e84f43f881f3f9699e9b5e7150673e94b4efaaa3acf6";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -241,6 +241,13 @@ interface LineRun {
   claimed: boolean[];
 }
 
+interface LineExtent {
+  dStart: number;
+  dEnd: number;
+  aStart: number;
+  aEnd: number;
+}
+
 interface MatchCandidate {
   delRunIdx: number;
   delStart: number;
@@ -324,13 +331,15 @@ export function isGroupMove(move: CodeMove): boolean {
   return getMoveGroup(move) !== null;
 }
 
+const COMMENT_LINE = /^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/;
+
 function isSubstantive(trimmed: string): boolean {
   if (trimmed.length < 2) return false;
   // Punctuation and brackets only
   if (/^[{}()[\];,.<>:=+\-*/%&|^!~?]+$/.test(trimmed)) return false;
   // Pure control or comment keywords with optional trailing punctuation
   if (/^(break|continue|return|else|default|pass|nil|null)[;:]?$/.test(trimmed)) return false;
-  if (/^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/.test(trimmed)) return false;
+  if (COMMENT_LINE.test(trimmed)) return false;
   // Must contain some identifier / alphanumeric chars
   return /[a-zA-Z0-9_]{2,}/.test(trimmed);
 }
@@ -1713,13 +1722,18 @@ const REFLOW_GAP_STEPS: ReadonlyArray<readonly [number, number]> = (() => {
 
 /**
  * Whether a gap of more than one line inside a move is the same code re-wrapped, such as
- * a call joined onto one line or split across several: both sides have lines, and every
- * identifier on the side with fewer of them (at least two) is also on the other side.
- * Unrelated code removed and added between two matching stretches fails, so they stay
- * separate moves.
+ * a call joined onto one line or split across several. Comment-only lines are ignored; what
+ * remains must be on both sides, end the same number of `;` statements, and every identifier
+ * on the side with fewer of them (at least two) must be on the other side. Unrelated code
+ * removed and added between two matching stretches fails, so they stay separate moves.
  */
-function isReflowGap(dGap: IndexedLine[], aGap: IndexedLine[]): boolean {
+function isReflowGap(dGapLines: IndexedLine[], aGapLines: IndexedLine[]): boolean {
+  const dGap = dGapLines.filter((l) => !COMMENT_LINE.test(l.trimmed));
+  const aGap = aGapLines.filter((l) => !COMMENT_LINE.test(l.trimmed));
   if (dGap.length === 0 || aGap.length === 0) return false;
+  const statementEnds = (lines: IndexedLine[]) =>
+    lines.filter((l) => l.trimmed.endsWith(";")).length;
+  if (statementEnds(dGap) !== statementEnds(aGap)) return false;
   const dIds = distinctIdentifiers(dGap);
   const aIds = distinctIdentifiers(aGap);
   const [fewer, more] = dIds.size <= aIds.size ? [dIds, aIds] : [aIds, dIds];
@@ -1743,12 +1757,35 @@ function extendInternalGaps(
   aStart: number,
   aEnd: number,
   getKey: (line: IndexedLine) => string,
-): { dStart: number; dEnd: number; aStart: number; aEnd: number; hasInternalGap: boolean } {
+  minSimilarity: number,
+  walked: ReadonlyArray<LineExtent>,
+): {
+  dStart: number;
+  dEnd: number;
+  aStart: number;
+  aEnd: number;
+  hasInternalGap: boolean;
+  alignedLines: number;
+  crossedReflow: boolean;
+} {
   let ds = dStart;
   let de = dEnd;
   let as = aStart;
   let ae = aEnd;
   let hasGap = false;
+  let crossedReflow = false;
+  // Line pairs the walk itself aligned (islands, plus the LCS inside each gap it crossed):
+  // a valid monotonic alignment, so a lower bound on the extent's LCS.
+  let aligned = dEnd - dStart + 1;
+
+  // A reflow step widens the extent only while the walk's own matches keep it at
+  // `minSimilarity`, so crossing reflows never turns a passing extent into a failing one.
+  const keepsSimilarity = (stepLines: number, dLen: number, aLen: number): boolean =>
+    2 * (aligned + stepLines) >= minSimilarity * (dLen + aLen);
+  // An island an earlier walk already covered has been considered from there; stepping onto
+  // it again would only rebuild an overlapping extent.
+  const alreadyWalked = (d0: number, d1: number, a0: number, a1: number): boolean =>
+    walked.some((e) => e.dStart <= d0 && d1 <= e.dEnd && e.aStart <= a0 && a1 <= e.aEnd);
 
   // Walk backward across 1-line insertions, deletions, or replacements, or wider
   // reflowed gaps, when the outer island beyond the gap contains at least one
@@ -1785,11 +1822,20 @@ function extendInternalGaps(
         cd--;
         ca--;
       }
-      if (hasSubstantiveLine(dRun.lines, cd, ds - dStep)) {
-        nextDs = cd;
-        nextAs = ca;
-        break;
-      }
+      if (!hasSubstantiveLine(dRun.lines, cd, ds - dStep)) continue;
+      if (alreadyWalked(cd, ds - dStep, ca, as - aStep)) continue;
+      const stepLines =
+        ds -
+        dStep -
+        cd +
+        1 +
+        computeLcs(dRun.lines.slice(ds - dStep + 1, ds), aRun.lines.slice(as - aStep + 1, as));
+      if (reflow && !keepsSimilarity(stepLines, de - cd + 1, ae - ca + 1)) continue;
+      nextDs = cd;
+      nextAs = ca;
+      aligned += stepLines;
+      if (reflow) crossedReflow = true;
+      break;
     }
 
     if (nextDs === -1) break;
@@ -1833,11 +1879,19 @@ function extendInternalGaps(
         cd++;
         ca++;
       }
-      if (hasSubstantiveLine(dRun.lines, de + dStep, cd)) {
-        nextDe = cd;
-        nextAe = ca;
-        break;
-      }
+      if (!hasSubstantiveLine(dRun.lines, de + dStep, cd)) continue;
+      if (alreadyWalked(de + dStep, cd, ae + aStep, ca)) continue;
+      const stepLines =
+        cd -
+        (de + dStep) +
+        1 +
+        computeLcs(dRun.lines.slice(de + 1, de + dStep), aRun.lines.slice(ae + 1, ae + aStep));
+      if (reflow && !keepsSimilarity(stepLines, cd - ds + 1, ca - as + 1)) continue;
+      nextDe = cd;
+      nextAe = ca;
+      aligned += stepLines;
+      if (reflow) crossedReflow = true;
+      break;
     }
 
     if (nextDe === -1) break;
@@ -1846,7 +1900,15 @@ function extendInternalGaps(
     hasGap = true;
   }
 
-  return { dStart: ds, dEnd: de, aStart: as, aEnd: ae, hasInternalGap: hasGap };
+  return {
+    dStart: ds,
+    dEnd: de,
+    aStart: as,
+    aEnd: ae,
+    hasInternalGap: hasGap,
+    alignedLines: aligned,
+    crossedReflow,
+  };
 }
 
 function expandOutwardSimilar(
@@ -1955,9 +2017,28 @@ function expandSingleGroupsWithInternalEdits(
   const expandedCandidates: MatchCandidate[] = [];
   const seenExpanded = new Set<string>();
 
+  // Each region of a pair of runs is walked once: a seed inside an extent already walked is
+  // skipped, and a walk does not step onto an island inside one. Otherwise every seed in a long
+  // chain of islands walks (and aligns) an overlapping window of the same chain.
+  const walkedExtents = new Map<string, LineExtent[]>();
+  const triedExtents = new Set<string>();
+
   for (const seed of singleSeeds) {
     const dRun = delRuns[seed.delRunIdx]!;
     const aRun = addRuns[seed.addRunIdx]!;
+    const pairKey = `${seed.delRunIdx}:${seed.addRunIdx}`;
+    let walked = walkedExtents.get(pairKey);
+    if (
+      walked?.some(
+        (e) =>
+          e.dStart <= seed.delStart &&
+          seed.delEnd <= e.dEnd &&
+          e.aStart <= seed.addStart &&
+          seed.addEnd <= e.aEnd,
+      )
+    ) {
+      continue;
+    }
     const withGaps = extendInternalGaps(
       dRun,
       seed.delStart,
@@ -1966,8 +2047,19 @@ function expandSingleGroupsWithInternalEdits(
       seed.addStart,
       seed.addEnd,
       getKey,
+      minSimilarity,
+      walked ?? [],
     );
+    if (!walked) {
+      walked = [];
+      walkedExtents.set(pairKey, walked);
+    }
+    walked.push(withGaps);
     if (!withGaps.hasInternalGap) continue;
+
+    const gapKey = `${seed.delRunIdx}:${withGaps.dStart}-${withGaps.dEnd}->${seed.addRunIdx}:${withGaps.aStart}-${withGaps.aEnd}`;
+    if (triedExtents.has(gapKey)) continue;
+    triedExtents.add(gapKey);
 
     const subD = dRun.lines.slice(withGaps.dStart, withGaps.dEnd + 1);
     const subA = aRun.lines.slice(withGaps.aStart, withGaps.aEnd + 1);
@@ -1990,12 +2082,15 @@ function expandSingleGroupsWithInternalEdits(
 
     const dLen = subD.length;
     const aLen = subA.length;
-    const lcs = computeLcs(subD, subA);
+    // The walk's own alignment is a valid one, so it floors the LCS. An extent that crossed a
+    // reflow is scored on it alone: a whole-extent LCS cannot pair a call joined onto one line
+    // with its pieces anyway, and over a long reflowed block it is the dominant cost.
+    const lcs = withGaps.crossedReflow
+      ? withGaps.alignedLines
+      : Math.max(computeLcs(subD, subA), withGaps.alignedLines);
     const sim = (2 * lcs) / (dLen + aLen);
     if (sim < minSimilarity) continue;
 
-    const gapKey = `${seed.delRunIdx}:${withGaps.dStart}-${withGaps.dEnd}->${seed.addRunIdx}:${withGaps.aStart}-${withGaps.aEnd}`;
-    if (seenExpanded.has(gapKey)) continue;
     seenExpanded.add(gapKey);
 
     const gLen = Math.max(dLen, aLen);
@@ -2130,9 +2225,11 @@ function expandSingleGroupsWithInternalEdits(
 
   // A candidate does not compete with an expansion for a block that the expansion already
   // matches from its own side: when another candidate for the same target block (or from the
-  // same source block) lies wholly inside the expansion, the expansion is that match with more
-  // context around it and explains the block better. Without this, a short block that another
-  // file also deleted (fan-in) or also gained (fan-out) splits a longer 1 -> 1 move.
+  // same source block) lies wholly inside the expansion, and that block is at most half of the
+  // expansion on its side, the expansion is that match with at least as much context of its
+  // own around it and explains the block better. Without this, a short block that another file
+  // also deleted (fan-in) or also gained (fan-out) splits a longer 1 -> 1 move. A shared block
+  // that is most of the expansion stays a consolidation or copy: the context is the lesser part.
   const byTargetBlock = new Map<string, MatchCandidate[]>();
   const bySourceBlock = new Map<string, MatchCandidate[]>();
   const targetBlockKey = (c: MatchCandidate): string => `${c.addRunIdx}:${c.addStart}-${c.addEnd}`;
@@ -2157,7 +2254,11 @@ function expandSingleGroupsWithInternalEdits(
     peers: MatchCandidate[] | undefined,
     other: MatchCandidate,
     exp: MatchCandidate,
-  ): boolean => peers?.some((peer) => peer !== other && liesInside(peer, exp)) ?? false;
+    blockLines: number,
+    expLines: number,
+  ): boolean =>
+    2 * blockLines <= expLines &&
+    (peers?.some((peer) => peer !== other && liesInside(peer, exp)) ?? false);
 
   const combinedGroups = baseGroups.slice();
   for (const exp of expandedCandidates) {
@@ -2167,7 +2268,17 @@ function expandSingleGroupsWithInternalEdits(
     for (const other of sameAdd) {
       if (other === exp) continue;
       if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
-        if (matchedInside(byTargetBlock.get(targetBlockKey(other)), other, exp)) continue;
+        if (
+          matchedInside(
+            byTargetBlock.get(targetBlockKey(other)),
+            other,
+            exp,
+            other.addEnd - other.addStart + 1,
+            exp.addEnd - exp.addStart + 1,
+          )
+        ) {
+          continue;
+        }
         if (other.delRunIdx !== exp.delRunIdx) {
           ambiguous = true;
           break;
@@ -2184,7 +2295,17 @@ function expandSingleGroupsWithInternalEdits(
     for (const other of sameDel) {
       if (other === exp) continue;
       if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
-        if (matchedInside(bySourceBlock.get(sourceBlockKey(other)), other, exp)) continue;
+        if (
+          matchedInside(
+            bySourceBlock.get(sourceBlockKey(other)),
+            other,
+            exp,
+            other.delEnd - other.delStart + 1,
+            exp.delEnd - exp.delStart + 1,
+          )
+        ) {
+          continue;
+        }
         if (other.addRunIdx !== exp.addRunIdx) {
           ambiguous = true;
           break;
