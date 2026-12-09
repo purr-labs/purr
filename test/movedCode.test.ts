@@ -3578,3 +3578,342 @@ void test("detectMoves expands >50-line re-indented functions across an internal
     endLine: 60,
   });
 });
+
+/* ------------------------------------------------------------- fan-in overlap & reflowed gaps */
+
+function deletedHunk(path: string, oldStart: number, lines: string[]): string[] {
+  return [
+    `diff --git a/${path} b/${path}`,
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    `@@ -${oldStart},${lines.length + 1} +${oldStart},1 @@`,
+    ...lines.map((l) => `-${l}`),
+    " context",
+  ];
+}
+
+function newFile(path: string, lines: string[]): string[] {
+  return [
+    `diff --git a/${path} b/${path}`,
+    "new file mode 100644",
+    "--- /dev/null",
+    `+++ b/${path}`,
+    `@@ -0,0 +1,${lines.length} @@`,
+    ...lines.map((l) => `+${l}`),
+  ];
+}
+
+void test("detectMoves keeps an edited 1 -> 1 move whole when a second file deleted only a fragment of it", () => {
+  // a.ts's branch moves into a helper with `archived: true` → `archived` on two lines. c.ts
+  // deletes a different branch that shares only its 4-line `} else {` middle with the helper.
+  // That fragment alone looks like a consolidation (a.ts + c.ts → b.ts), but a.ts matches the
+  // whole helper, so the move must not be split around the fragment.
+  const diff = [
+    ...deletedHunk("src/a.ts", 20, [
+      "      if (useCompactLayout) {",
+      '        router.openScreen("Shell", {',
+      '          screen: "Orders",',
+      "          params: { archived: true },",
+      "        });",
+      "      } else {",
+      '        router.openScreen("Account", {',
+      '          screen: "MyOrders",',
+      "          params: { archived: true },",
+      "        });",
+      "      }",
+    ]),
+    ...deletedHunk("src/c.ts", 40, [
+      "          if (compact) {",
+      '            router.openScreen("Orders", {',
+      '              archived: kind === "ARCHIVED",',
+      "            });",
+      "          } else {",
+      '            router.openScreen("Account", {',
+      '              screen: "MyOrders",',
+      '              params: { archived: kind === "ARCHIVED" },',
+      "            });",
+      "          }",
+    ]),
+    ...newFile("src/b.ts", [
+      "const openOrders = (archived: boolean) => {",
+      "  if (useCompactLayout) {",
+      '    router.openScreen("Shell", {',
+      '      screen: "Orders",',
+      "      params: { archived },",
+      "    });",
+      "  } else {",
+      '    router.openScreen("Account", {',
+      '      screen: "MyOrders",',
+      "      params: { archived },",
+      "    });",
+      "  }",
+      "};",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({
+      source: m.source,
+      target: m.target,
+      groupId: m.groupId,
+    })),
+    [
+      {
+        // Both ranges end after `params: { archived`, where the two last lines differ
+        source: { path: "src/a.ts", startLine: 20, endLine: 28, endColumn: 28 },
+        target: { path: "src/b.ts", startLine: 2, endLine: 10, endColumn: 24 },
+        groupId: undefined,
+      },
+    ],
+  );
+});
+
+void test("detectMoves keeps an edited 1 -> 1 move whole when a second file gained only a fragment of it", () => {
+  // The mirror of the fan-in case: c.ts gains a copy of the helper's 4-line `} else {` middle,
+  // which on its own looks like one deleted block copied to b.ts and c.ts.
+  const diff = [
+    ...deletedHunk("src/a.ts", 20, [
+      "      if (useCompactLayout) {",
+      '        router.openScreen("Shell", {',
+      '          screen: "Orders",',
+      "          params: { archived: true },",
+      "        });",
+      "      } else {",
+      '        router.openScreen("Account", {',
+      '          screen: "MyOrders",',
+      "          params: { archived: true },",
+      "        });",
+      "      }",
+    ]),
+    ...newFile("src/b.ts", [
+      "const openOrders = (archived: boolean) => {",
+      "  if (useCompactLayout) {",
+      '    router.openScreen("Shell", {',
+      '      screen: "Orders",',
+      "      params: { archived },",
+      "    });",
+      "  } else {",
+      '    router.openScreen("Account", {',
+      '      screen: "MyOrders",',
+      "      params: { archived },",
+      "    });",
+      "  }",
+      "};",
+    ]),
+    ...newFile("src/c.ts", [
+      "    closeDrawer();",
+      "  });",
+      "} else {",
+      '  router.openScreen("Account", {',
+      '    screen: "MyOrders",',
+      '    params: { tab: "history" },',
+      "  });",
+      "}",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target, groupId: m.groupId })),
+    [
+      {
+        source: { path: "src/a.ts", startLine: 20, endLine: 28, endColumn: 28 },
+        target: { path: "src/b.ts", startLine: 2, endLine: 10, endColumn: 24 },
+        groupId: undefined,
+      },
+    ],
+  );
+});
+
+void test("detectMoves keeps a move whole when the fragment another file deleted is boilerplate too generic to group", () => {
+  // The shared `} else { return { ok: false,` fragment fails the consolidation diversity check,
+  // so no fan-in group forms; c.ts's match must still not split a.ts's move.
+  const diff = [
+    ...deletedHunk("src/a.ts", 30, [
+      "      if (shouldRetry) {",
+      "        scheduler.enqueue(task, {",
+      '          priority: "low",',
+      "          delayMs: backoff,",
+      "        });",
+      "      } else {",
+      "        return {",
+      "          ok: false,",
+      '          reason: "exhausted",',
+      "        };",
+      "      }",
+    ]),
+    ...deletedHunk("src/c.ts", 50, [
+      "            notifyAll(listeners, {",
+      "              stale: true,",
+      "            });",
+      "          } else {",
+      "            return {",
+      "              ok: false,",
+      "              value: cached,",
+      "            };",
+    ]),
+    ...newFile("src/b.ts", [
+      "function retryOrFail(task: Task, backoff: number, reason: string) {",
+      "  if (shouldRetry) {",
+      "    scheduler.enqueue(task, {",
+      '      priority: "low",',
+      "      delayMs: backoff * 2,",
+      "    });",
+      "  } else {",
+      "    return {",
+      "      ok: false,",
+      "      reason,",
+      "    };",
+      "  }",
+      "}",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target, groupId: m.groupId })),
+    [
+      {
+        source: { path: "src/a.ts", startLine: 30, endLine: 38, endColumn: 16 },
+        target: { path: "src/b.ts", startLine: 2, endLine: 10, endColumn: 12 },
+        groupId: undefined,
+      },
+    ],
+  );
+});
+
+const DISCARD_DRAFT_BEFORE = [
+  "        void Overlay.dismissAll();",
+  '        Dialog.confirm("Unsaved draft", "Discard your changes?", [',
+  "          {",
+  '            text: "Discard",',
+  "            onPress: () => {",
+  "              Storage.removeDraftAsync(",
+  "                event.payload.request.draft?.id as string,",
+  "              ).catch(reportFailure);",
+  "            },",
+  "          },",
+  "          {",
+  '            text: "Cancel",',
+  '            style: "cancel",',
+  "          },",
+  "        ]);",
+];
+
+const DISCARD_DRAFT_AFTER = [
+  "  void Overlay.dismissAll();",
+  '  Dialog.confirm("Unsaved draft", "Discard your changes?", [',
+  "    {",
+  '      text: "Discard",',
+  "      onPress: () => {",
+  "        Storage.removeDraftAsync(id).catch(reportFailure);",
+  "      },",
+  "    },",
+  "    {",
+  '      text: "Cancel",',
+  '      style: "cancel",',
+  "    },",
+  "  ]);",
+];
+
+void test("detectMoves bridges a call joined from three lines onto one as a single move", () => {
+  const diff = [
+    ...deletedHunk("src/root.ts", 100, DISCARD_DRAFT_BEFORE),
+    ...newFile("src/taps.ts", DISCARD_DRAFT_AFTER),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target, kind: m.kind })),
+    [
+      {
+        source: { path: "src/root.ts", startLine: 100, endLine: 114 },
+        target: { path: "src/taps.ts", startLine: 1, endLine: 13 },
+        kind: "edited",
+      },
+    ],
+  );
+});
+
+void test("detectMoves does not bridge a multi-line gap whose two sides share no identifiers", () => {
+  // Same shape as the reflowed call, but the three deleted lines and the one added line are
+  // unrelated code: a gap that is not a reflow stays a break between two moves.
+  const before = DISCARD_DRAFT_BEFORE.slice();
+  before.splice(
+    5,
+    3,
+    "              legacyMetrics.increment(",
+    "                counterName,",
+    "              ).finally(flushLegacyQueue);",
+  );
+  const after = DISCARD_DRAFT_AFTER.slice();
+  after.splice(5, 1, "        telemetryClient.track(activationEvent).then(ignoreResult);");
+
+  const diff = [
+    ...deletedHunk("src/root.ts", 100, before),
+    ...newFile("src/taps.ts", after),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.equal(result.moves.length, 2);
+  assert.deepEqual(
+    result.moves.map((m) => [m.source.startLine, m.target.startLine]),
+    [
+      [100, 1],
+      [108, 7],
+    ],
+  );
+});
+
+void test("detectMoves extends a move across a reflowed call onto a short trailing island", () => {
+  // The island after the reflow is two lines, below minLines, so it is not a candidate of its
+  // own: only the internal-gap walk can reach it.
+  const diff = [
+    ...deletedHunk("src/old.ts", 10, [
+      "    const resolved = resolveWorkspacePath(root, relative);",
+      "    const stats = readFileStatistics(resolved);",
+      "    const size = computeDiskUsage(stats, options);",
+      "    const owner = lookupFileOwner(stats.uid);",
+      "    const label = formatOwnerLabel(owner, size);",
+      "    reportUsageSample(",
+      "      label,",
+      "    );",
+      "    recordAuditTrail(resolved, owner);",
+      "    return finalizeUsage(label, size);",
+    ]),
+    ...newFile("src/new.ts", [
+      "  const resolved = resolveWorkspacePath(root, relative);",
+      "  const stats = readFileStatistics(resolved);",
+      "  const size = computeDiskUsage(stats, options);",
+      "  const owner = lookupFileOwner(stats.uid);",
+      "  const label = formatOwnerLabel(owner, size);",
+      "  reportUsageSample(label);",
+      "  recordAuditTrail(resolved, owner);",
+      "  return finalizeUsage(label, size);",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target })),
+    [
+      {
+        source: { path: "src/old.ts", startLine: 10, endLine: 19 },
+        target: { path: "src/new.ts", startLine: 1, endLine: 8 },
+      },
+    ],
+  );
+});

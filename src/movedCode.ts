@@ -41,7 +41,7 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v19";
+export const DETECTOR_VERSION = "v20";
 
 /**
  * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, and `src/outlinesForMoves.ts`).
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v19";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "3c7c2c5377324a6137e650a453102e8675c71a3854fd509556858323426d62c9";
+  "54290318e8d2b3b21cc6d35552708c645141f9958081a6ee2dc5679863c6821c";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -353,6 +353,10 @@ function hasMeaningfulContent(lines: IndexedLine[]): boolean {
  * Counts distinct identifier tokens in the given lines, excluding stoplisted keywords.
  */
 export function countDistinctIdentifiers(lines: IndexedLine[]): number {
+  return distinctIdentifiers(lines).size;
+}
+
+function distinctIdentifiers(lines: IndexedLine[]): Set<string> {
   const distinct = new Set<string>();
   for (const line of lines) {
     const tokens = line.text.match(/[a-zA-Z_$][a-zA-Z0-9_$]*/g);
@@ -364,7 +368,7 @@ export function countDistinctIdentifiers(lines: IndexedLine[]): number {
       }
     }
   }
-  return distinct.size;
+  return distinct;
 }
 
 /**
@@ -1686,6 +1690,51 @@ const INTERNAL_GAP_STEPS: ReadonlyArray<readonly [number, number]> = [
   [2, 2], // 1-line replacement
 ];
 
+/**
+ * Most lines on either side of a gap that can still bridge as a reflow (`isReflowGap`).
+ * A gap of one line per side bridges without that check.
+ */
+const MAX_REFLOW_GAP_LINES = 4;
+
+/**
+ * Steps across the gaps `INTERNAL_GAP_STEPS` does not cover: one to `MAX_REFLOW_GAP_LINES`
+ * lines on each side, more than one on at least one side. Smallest gap first.
+ */
+const REFLOW_GAP_STEPS: ReadonlyArray<readonly [number, number]> = (() => {
+  const steps: Array<readonly [number, number]> = [];
+  for (let dGap = 1; dGap <= MAX_REFLOW_GAP_LINES; dGap++) {
+    for (let aGap = 1; aGap <= MAX_REFLOW_GAP_LINES; aGap++) {
+      if (dGap === 1 && aGap === 1) continue;
+      steps.push([dGap + 1, aGap + 1]);
+    }
+  }
+  return steps.toSorted((a, b) => a[0] + a[1] - (b[0] + b[1]) || a[0] - b[0]);
+})();
+
+/**
+ * Whether a gap of more than one line inside a move is the same code re-wrapped, such as
+ * a call joined onto one line or split across several: both sides have lines, and every
+ * identifier on the side with fewer of them (at least two) is also on the other side.
+ * Unrelated code removed and added between two matching stretches fails, so they stay
+ * separate moves.
+ */
+function isReflowGap(dGap: IndexedLine[], aGap: IndexedLine[]): boolean {
+  if (dGap.length === 0 || aGap.length === 0) return false;
+  const dIds = distinctIdentifiers(dGap);
+  const aIds = distinctIdentifiers(aGap);
+  const [fewer, more] = dIds.size <= aIds.size ? [dIds, aIds] : [aIds, dIds];
+  if (fewer.size < 2) return false;
+  for (const id of fewer) {
+    if (!more.has(id)) return false;
+  }
+  return true;
+}
+
+const GAP_WALK_STEPS: ReadonlyArray<readonly [number, number, boolean]> = [
+  ...INTERNAL_GAP_STEPS.map(([dStep, aStep]) => [dStep, aStep, false] as const),
+  ...REFLOW_GAP_STEPS.map(([dStep, aStep]) => [dStep, aStep, true] as const),
+];
+
 function extendInternalGaps(
   dRun: LineRun,
   dStart: number,
@@ -1701,13 +1750,14 @@ function extendInternalGaps(
   let ae = aEnd;
   let hasGap = false;
 
-  // Walk backward across 1-line insertions, deletions, or replacements when
-  // the outer island beyond the gap contains at least one substantive match.
+  // Walk backward across 1-line insertions, deletions, or replacements, or wider
+  // reflowed gaps, when the outer island beyond the gap contains at least one
+  // substantive match.
   while (true) {
     let nextDs = -1;
     let nextAs = -1;
 
-    for (const [dStep, aStep] of INTERNAL_GAP_STEPS) {
+    for (const [dStep, aStep, reflow] of GAP_WALK_STEPS) {
       if (ds < dStep || as < aStep) continue;
       if (
         !isRangeUnclaimed(dRun.claimed, ds - dStep, ds - 1) ||
@@ -1716,6 +1766,12 @@ function extendInternalGaps(
         continue;
       }
       if (getKey(dRun.lines[ds - dStep]!) !== getKey(aRun.lines[as - aStep]!)) continue;
+      if (
+        reflow &&
+        !isReflowGap(dRun.lines.slice(ds - dStep + 1, ds), aRun.lines.slice(as - aStep + 1, as))
+      ) {
+        continue;
+      }
 
       let cd = ds - dStep;
       let ca = as - aStep;
@@ -1742,13 +1798,14 @@ function extendInternalGaps(
     hasGap = true;
   }
 
-  // Walk forward across 1-line insertions, deletions, or replacements when
-  // the outer island beyond the gap contains at least one substantive match.
+  // Walk forward across 1-line insertions, deletions, or replacements, or wider
+  // reflowed gaps, when the outer island beyond the gap contains at least one
+  // substantive match.
   while (true) {
     let nextDe = -1;
     let nextAe = -1;
 
-    for (const [dStep, aStep] of INTERNAL_GAP_STEPS) {
+    for (const [dStep, aStep, reflow] of GAP_WALK_STEPS) {
       if (de + dStep >= dRun.lines.length || ae + aStep >= aRun.lines.length) continue;
       if (
         !isRangeUnclaimed(dRun.claimed, de + 1, de + dStep) ||
@@ -1757,6 +1814,12 @@ function extendInternalGaps(
         continue;
       }
       if (getKey(dRun.lines[de + dStep]!) !== getKey(aRun.lines[ae + aStep]!)) continue;
+      if (
+        reflow &&
+        !isReflowGap(dRun.lines.slice(de + 1, de + dStep), aRun.lines.slice(ae + 1, ae + aStep))
+      ) {
+        continue;
+      }
 
       let cd = de + dStep;
       let ca = ae + aStep;
@@ -2065,6 +2128,37 @@ function expandSingleGroupsWithInternalEdits(
   for (const cand of baseCandidates) indexCandidate(cand);
   for (const cand of expandedCandidates) indexCandidate(cand);
 
+  // A candidate does not compete with an expansion for a block that the expansion already
+  // matches from its own side: when another candidate for the same target block (or from the
+  // same source block) lies wholly inside the expansion, the expansion is that match with more
+  // context around it and explains the block better. Without this, a short block that another
+  // file also deleted (fan-in) or also gained (fan-out) splits a longer 1 -> 1 move.
+  const byTargetBlock = new Map<string, MatchCandidate[]>();
+  const bySourceBlock = new Map<string, MatchCandidate[]>();
+  const targetBlockKey = (c: MatchCandidate): string => `${c.addRunIdx}:${c.addStart}-${c.addEnd}`;
+  const sourceBlockKey = (c: MatchCandidate): string => `${c.delRunIdx}:${c.delStart}-${c.delEnd}`;
+  const addToBlock = (index: Map<string, MatchCandidate[]>, key: string, cand: MatchCandidate) => {
+    const list = index.get(key);
+    if (list) list.push(cand);
+    else index.set(key, [cand]);
+  };
+  for (const cand of baseCandidates) {
+    addToBlock(byTargetBlock, targetBlockKey(cand), cand);
+    addToBlock(bySourceBlock, sourceBlockKey(cand), cand);
+  }
+  const liesInside = (inner: MatchCandidate, outer: MatchCandidate): boolean =>
+    inner.delRunIdx === outer.delRunIdx &&
+    inner.addRunIdx === outer.addRunIdx &&
+    outer.delStart <= inner.delStart &&
+    inner.delEnd <= outer.delEnd &&
+    outer.addStart <= inner.addStart &&
+    inner.addEnd <= outer.addEnd;
+  const matchedInside = (
+    peers: MatchCandidate[] | undefined,
+    other: MatchCandidate,
+    exp: MatchCandidate,
+  ): boolean => peers?.some((peer) => peer !== other && liesInside(peer, exp)) ?? false;
+
   const combinedGroups = baseGroups.slice();
   for (const exp of expandedCandidates) {
     let ambiguous = false;
@@ -2073,6 +2167,7 @@ function expandSingleGroupsWithInternalEdits(
     for (const other of sameAdd) {
       if (other === exp) continue;
       if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
+        if (matchedInside(byTargetBlock.get(targetBlockKey(other)), other, exp)) continue;
         if (other.delRunIdx !== exp.delRunIdx) {
           ambiguous = true;
           break;
@@ -2089,6 +2184,7 @@ function expandSingleGroupsWithInternalEdits(
     for (const other of sameDel) {
       if (other === exp) continue;
       if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
+        if (matchedInside(bySourceBlock.get(sourceBlockKey(other)), other, exp)) continue;
         if (other.addRunIdx !== exp.addRunIdx) {
           ambiguous = true;
           break;
