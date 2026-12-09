@@ -10701,16 +10701,29 @@ export const startServer = async ({
         return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
       }),
 
-    "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+    // Settled at the durable removal, by its own disposition: committed, never queued, whatever
+    // the review read after it answers. The read is best-effort, the outbox merged offline.
+    "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) => {
+      let removed = false;
+      try {
         requireCurrent(entry, lease!);
         const { entryIds } = asEntryIdsBody(body);
         const stateDir = hostStateDir(entry.session);
         for (const id of entryIds) {
-          outbox.removeEntry(outboxChangeOf(entry.session), id, stateDir);
+          removed = outbox.removeEntry(outboxChangeOf(entry.session), id, stateDir) || removed;
         }
-        return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
-      }),
+      } catch (error) {
+        // Some entries may be gone already: neither refused nor done.
+        if (removed) op?.ops.unknown(op.id);
+        else op?.ops.refuse(op.id);
+        throw error;
+      }
+      op?.ops.commit(op.id, entry.session.ledger.revision);
+      const payload = await updateReviewPayload(entry, ref).catch(() =>
+        getOfflineReviewPayload(entry),
+      );
+      return { ...payload, outboxWrite: true };
+    },
 
     "POST outbox/requeue": async (entry, ref, _url, body, _scopes, op, _req, _gh, lease) =>
       runGitHubWrite(op, entry, async () => {

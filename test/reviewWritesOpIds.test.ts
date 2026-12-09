@@ -865,6 +865,47 @@ void test("a queued file comment whose replay starts no usable pending review st
   assert.equal(box?.entries.length, 1, "the entry is kept, never deleted as posted");
 });
 
+void test("an outbox discard settles at the removal, whatever the review read after it answers", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  const queue = async (op: string): Promise<string> => {
+    const res = await sendWrite("POST", "review/conversation", op, { body: `queued ${op}` });
+    assert.equal(res.status, 200, await res.clone().text());
+    const entries = loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries ?? [];
+    return entries.at(-1)!.id;
+  };
+  const first = await queue("op-q1");
+  const second = await queue("op-q2");
+  server.gh.connectivity.reportGitHubSuccess();
+
+  // The read after the removal is refused: the removal stands, and the discard is done.
+  server.gh.respondAlways(
+    "reviewThreads(",
+    "!error:gh: Resource not accessible by integration (HTTP 403)",
+  );
+  const refusedRead = await sendWrite("POST", "outbox/discard", "op-discard-1", {
+    entryIds: [first],
+  });
+  assert.equal(refusedRead.status, 200, await refusedRead.clone().text());
+  const afterRefused = await lookup("op-discard-1");
+  assert.equal(afterRefused.status, "committed");
+  assert.equal(afterRefused.queued, undefined);
+
+  // The read succeeds: a completed deletion is never reported queued.
+  server.gh.respondAlways("reviewThreads(", emptyConn("reviewThreads"));
+  const res = await sendWrite("POST", "outbox/discard", "op-discard-2", { entryIds: [second] });
+  assert.equal(res.status, 200, await res.clone().text());
+  const found = await lookup("op-discard-2");
+  assert.equal(found.status, "committed");
+  assert.equal(found.queued, undefined);
+  const again = await parseJson(
+    await sendWrite("POST", "outbox/discard", "op-discard-2", { entryIds: [second] }),
+  );
+  assert.equal(again.status, "committed");
+  assert.equal(again.queued, undefined);
+  assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries.length ?? 0, 0);
+});
+
 void test("late POST arriving after lookup is refused with zero GitHub calls", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   let mutationCalls = 0;
