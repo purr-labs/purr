@@ -40,15 +40,17 @@ export const COMPARE_PINS: readonly string[] = pairs([
   "color.ui=never",
   // `log` and `diff` would print a submodule's commit list instead of a gitlink.
   "diff.submodule=short",
+  // Reorders name-status and numstat as well as patches. As config rather than
+  // `-O`, so the `log` that `range-diff` runs inherits it too; an empty value
+  // is read as a file name and fails.
+  "diff.orderFile=/dev/null",
 ]);
 
 /**
- * Options for the same commands. `-O/dev/null` is git's documented reset of
- * `diff.orderFile`, which reorders name-status and numstat as well as patches
- * (an empty `-c diff.orderFile=` is read as a file name and fails).
- * `--ignore-submodules=none` also overrides a `.gitmodules` `ignore` setting.
+ * Options for the same commands. `--ignore-submodules=none` also overrides a
+ * `.gitmodules` `ignore` setting, which no `-c` reaches.
  */
-export const COMPARE_OPTIONS: readonly string[] = ["-O/dev/null", "--ignore-submodules=none"];
+export const COMPARE_OPTIONS: readonly string[] = ["--ignore-submodules=none"];
 
 /** Extra pins for commands whose patch text purr parses. */
 export const PATCH_PINS: readonly string[] = pairs([

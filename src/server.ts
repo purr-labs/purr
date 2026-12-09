@@ -923,7 +923,6 @@ const requireBlobSha = (value: unknown, field: string): string => {
   return sha;
 };
 
-/** The `context` query param on GET /api/diff, defaulting when absent. */
 /**
  * The `context` of a reviewed diff: at least 1. Git's edit script is the same
  * at every positive context, but `-U0` first trims the common tail, which can

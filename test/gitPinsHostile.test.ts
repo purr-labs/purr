@@ -189,6 +189,17 @@ void test("every parsed git command ignores hostile repository config", async (t
   assert.deepEqual(await snapshot(fixture), clean);
 });
 
+void test("a binary change's patch id does not depend on core.abbrev", async (t) => {
+  const { root, c1, c2 } = buildFixture(t);
+  const ids = async (abbrev: string) => {
+    sh(root, "config", "core.abbrev", abbrev);
+    return [...((await git.patchIds(c1, c2, root)) ?? new Map()).values()];
+  };
+  const short = await ids("5");
+  assert.equal(short.length, 1);
+  assert.deepEqual(await ids("15"), short);
+});
+
 void test("a selected diff driver's config is honored", async (t) => {
   const fixture = buildFixture(t);
   const { root, c1, c2 } = fixture;

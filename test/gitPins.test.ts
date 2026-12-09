@@ -50,6 +50,7 @@ void test("the pins carry the spec's values", () => {
     "core.quotePath": "true",
     "color.ui": "never",
     "diff.submodule": "short",
+    "diff.orderFile": "/dev/null",
   });
   assert.deepEqual(keys(PATCH_PINS), {
     "diff.suppressBlankEmpty": "false",
@@ -58,6 +59,6 @@ void test("the pins carry the spec's values", () => {
   });
   assert.deepEqual(keys(LOG_PINS), { "log.showRoot": "true", "log.showSignature": "false" });
   assert.deepEqual(keys(BLAME_PINS), { "blame.showRoot": "false" });
-  assert.deepEqual(COMPARE_OPTIONS, ["-O/dev/null", "--ignore-submodules=none"]);
+  assert.deepEqual(COMPARE_OPTIONS, ["--ignore-submodules=none"]);
   assert.deepEqual(PATCH_OPTIONS, ["--src-prefix=a/", "--dst-prefix=b/"]);
 });

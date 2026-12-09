@@ -1862,6 +1862,9 @@ export const patchIds = async (
             "log",
             "-p",
             "-U3",
+            // A binary patch's `index` line names its blobs; abbreviated, the
+            // patch id would follow `core.abbrev`.
+            "--full-index",
             "--no-merges",
             "--no-color",
             ...NO_DRIVERS,
