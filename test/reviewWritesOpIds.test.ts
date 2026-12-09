@@ -794,6 +794,68 @@ void test("a submit counts as committed only once GitHub accepts the submit itse
   assert.equal((await lookup("op-submit-empty")).status, "refused");
 });
 
+void test("a file comment counts as committed only once GitHub accepts the comment itself", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  let threads = 0;
+  server.gh.respondAlways("addPullRequestReviewThread(", () => {
+    threads += 1;
+    return JSON.stringify({
+      data: { addPullRequestReviewThread: { thread: { id: `PRRT_${threads}` } } },
+    });
+  });
+  // GitHub starts no usable pending review: the comment is never sent, so it is not committed.
+  server.gh.respondWhen(
+    "addPullRequestReview(",
+    JSON.stringify({ data: { addPullRequestReview: { pullRequestReview: null } } }),
+  );
+  const res = await sendWrite("POST", "review/comments", "op-file-none", {
+    path: "src/a.ts",
+    subjectType: "FILE",
+    body: "about this file",
+    mode: "review",
+  });
+  assert.notEqual(res.status, 200, await res.clone().text());
+  assert.notEqual((await parseJson(res)).code, "outcome-unknown");
+  assert.equal(threads, 0, "no thread was added");
+  assert.equal((await lookup("op-file-none")).status, "refused");
+});
+
+void test("a queued file comment whose replay starts no usable pending review stays queued", async (t) => {
+  const { server, sendWrite } = await setupPr(t);
+  server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  const queued = await sendWrite("POST", "review/comments", "op-file-queued", {
+    path: "a.ts",
+    subjectType: "FILE",
+    body: "about this file",
+    mode: "review",
+  });
+  assert.equal(queued.status, 200, await queued.clone().text());
+  assert.equal((await parseJson(queued)).outboxWrite, true);
+  let threads = 0;
+  server.gh.respondAlways("addPullRequestReviewThread(", () => {
+    threads += 1;
+    return JSON.stringify({
+      data: { addPullRequestReviewThread: { thread: { id: `PRRT_${threads}` } } },
+    });
+  });
+  let starts = 0;
+  server.gh.respondAlways("addPullRequestReview(", () => {
+    starts += 1;
+    return JSON.stringify({ data: { addPullRequestReview: { pullRequestReview: null } } });
+  });
+  server.gh.connectivity.reportGitHubSuccess();
+  // The replay has run once the entry is no longer queued as it was before it.
+  const settled = (): boolean => {
+    const entry = loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries[0];
+    return starts > 0 && entry?.dispatch !== "maybe-sent";
+  };
+  for (let i = 0; i < 200 && !settled(); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(starts > 0, "the replay ran");
+  assert.equal(threads, 0);
+  const box = loadOutbox("octo/smoke", 1, server.stateDirectory);
+  assert.equal(box?.entries.length, 1, "the entry is kept, never deleted as posted");
+});
+
 void test("late POST arriving after lookup is refused with zero GitHub calls", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   let mutationCalls = 0;

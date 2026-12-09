@@ -4698,7 +4698,7 @@ const startedPendingReview = async (
  * Adds one comment to the viewer's pending review. With no pending review yet, a LINE comment
  * starts the review AND its thread in one write, so a line the provider refuses
  * (`LineOutsideDiffError`) leaves no empty pending review behind. A FILE comment gets-or-creates
- * the review first.
+ * the review first, apart from its own write: the comment is committed only once it is added.
  */
 const addToPendingReview = async (
   change: ChangeOperations,
@@ -4706,7 +4706,12 @@ const addToPendingReview = async (
   pendingOf: PendingReviewOf,
 ): Promise<void> => {
   if (input.subjectType === "FILE") {
-    await change.addToReview(await startedPendingReview(change, pendingOf), input);
+    // Starting the review is not adding the comment: its mutation is settled apart, so the
+    // write's outcome (a request's, an outbox replay's) is the comment's alone.
+    const reviewId = await runWithMutationAttempt(createMutationAttempt(), () =>
+      startedPendingReview(change, pendingOf),
+    );
+    await change.addToReview(reviewId, input);
     return;
   }
   const pending = await pendingOf(() => change.startReview({ comments: [input] }));
