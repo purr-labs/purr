@@ -1,6 +1,7 @@
 import { parentPort } from "node:worker_threads";
 import { correspond } from "@purr/symbols";
 import * as git from "./git.ts";
+import { COMPARE_OPTIONS, COMPARE_PINS, PATCH_OPTIONS, PATCH_PINS } from "./gitPins.ts";
 import { matchesBuiltinPattern } from "./generated.ts";
 import { MAX_HIGHLIGHT_CHARS } from "./highlight/policy.ts";
 import { detectMoves, MAX_SKIPPED_PATHS, PHASE_A_OPTIONS, PHASE_B_OPTIONS } from "./movedCode.ts";
@@ -269,6 +270,8 @@ const BASE_DIFF_OPTIONS = [
   "--no-color",
   "--no-ext-diff",
   "--no-textconv",
+  ...COMPARE_OPTIONS,
+  ...PATCH_OPTIONS,
 ] as const;
 
 const collectDiffFiles = async (
@@ -288,6 +291,7 @@ const collectDiffFiles = async (
     pathspecs?: readonly string[],
   ): Promise<DiffFile[]> => {
     const argv = git.gitArgv({
+      pins: [...COMPARE_PINS, ...PATCH_PINS],
       options: [...BASE_DIFF_OPTIONS, ...extraFlags],
       revs: [req.baseRev, req.headRev],
       paths,
@@ -302,7 +306,16 @@ const collectDiffFiles = async (
   }
 
   const nameArgv = git.gitArgv({
-    options: ["diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv"],
+    pins: COMPARE_PINS,
+    options: [
+      "diff",
+      "--name-status",
+      "-z",
+      "-M",
+      "--no-ext-diff",
+      "--no-textconv",
+      ...COMPARE_OPTIONS,
+    ],
     revs: [req.baseRev, req.headRev],
   });
   const { stdout: nameStdout } = await git.execGit(["-C", req.repoDir, ...nameArgv], execOpts);

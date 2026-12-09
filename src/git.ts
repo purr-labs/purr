@@ -17,6 +17,14 @@ import { endInput } from "./childInput.ts";
 import { fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
 import { ABSENT_BLOB } from "./state.ts";
+import {
+  BLAME_PINS,
+  COMPARE_OPTIONS,
+  COMPARE_PINS,
+  LOG_PINS,
+  PATCH_OPTIONS,
+  PATCH_PINS,
+} from "./gitPins.ts";
 import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
 import { hunkCursor, hunkLine, parseHunkHeader, type HunkCursor } from "@purr/diff";
 import { AccountChangedError, type Account, type Lease } from "./account/account.ts";
@@ -167,6 +175,8 @@ export const literalPathspec = (path: string): string => `:(literal)${path}`;
 const NO_DRIVERS = ["--no-ext-diff", "--no-textconv"] as const;
 
 export interface GitArgv {
+  /** Global `-c key=value` pairs from `gitPins.ts`, placed before the subcommand. */
+  pins?: readonly string[];
   /** The subcommand and its options, e.g. ["diff", "--name-status", "-z"]. */
   options: readonly string[];
   /** Revisions (and rev:path specs); preceded by --end-of-options when present. */
@@ -185,7 +195,14 @@ export interface GitArgv {
  * Raw argv arrays are fine only when no argument comes from outside git.ts (purr's
  * own constants and oids it just produced); anything else goes through gitArgv.
  */
-export const gitArgv = ({ options, revs = [], pathspecs = [], paths = [] }: GitArgv): string[] => [
+export const gitArgv = ({
+  pins = [],
+  options,
+  revs = [],
+  pathspecs = [],
+  paths = [],
+}: GitArgv): string[] => [
+  ...pins,
   ...options,
   ...(revs.length > 0 ? ["--end-of-options", ...revs] : []),
   ...(pathspecs.length + paths.length > 0
@@ -1787,6 +1804,7 @@ export const chainLog = async (
     ...inDir(
       dir,
       gitArgv({
+        pins: LOG_PINS,
         options: ["log", "--reverse", "--topo-order", "--format=%H%x00%P%x00%an%x00%ae%x00%B%x00"],
         revs: [`${exclude}..${tip}`],
       }),
@@ -1839,7 +1857,21 @@ export const patchIds = async (
       inDir(
         dir,
         gitArgv({
-          options: ["log", "-p", "--no-merges", "--no-color", ...NO_DRIVERS, "--format=commit %H"],
+          pins: [...COMPARE_PINS, ...PATCH_PINS, ...LOG_PINS],
+          options: [
+            "log",
+            "-p",
+            "-U3",
+            // A binary patch's `index` line names its blobs; abbreviated, the
+            // patch id would follow `core.abbrev`.
+            "--full-index",
+            "--no-merges",
+            "--no-color",
+            ...NO_DRIVERS,
+            ...COMPARE_OPTIONS,
+            ...PATCH_OPTIONS,
+            "--format=commit %H",
+          ],
           revs: [`${base}..${tip}`],
         }),
       ),
@@ -1878,6 +1910,9 @@ export const rangeDiffPairs = async (
 ): Promise<Map<string, string> | null> => {
   const out = await gitOrNull(
     ...inDir(dir, [
+      ...COMPARE_PINS,
+      ...PATCH_PINS,
+      ...LOG_PINS,
       "range-diff",
       "--creation-factor=80",
       "--no-color",
@@ -2143,6 +2178,7 @@ export const commitMeta = async (sha: string, dir?: string): Promise<CommitMeta>
       ...inDir(
         dir,
         gitArgv({
+          pins: LOG_PINS,
           options: ["show", "--no-patch", `--format=${COMMIT_META_FORMAT}`],
           revs: [sha],
         }),
@@ -2169,6 +2205,7 @@ export const commitParents = async (sha: string, dir?: string): Promise<string[]
       ...inDir(
         dir,
         gitArgv({
+          pins: LOG_PINS,
           options: ["show", "-s", "--format=%P"],
           revs: [sha],
         }),
@@ -2219,6 +2256,7 @@ export const filesInCommit = async (sha: string, dir?: string): Promise<FileChan
       ...inDir(
         dir,
         gitArgv({
+          pins: [...COMPARE_PINS, ...LOG_PINS],
           options: [
             "show",
             "--first-parent",
@@ -2227,6 +2265,7 @@ export const filesInCommit = async (sha: string, dir?: string): Promise<FileChan
             "-z",
             "-M",
             ...NO_DRIVERS,
+            ...COMPARE_OPTIONS,
           ],
           revs: [sha],
         }),
@@ -2252,7 +2291,17 @@ export const firstParentDeltas = async (
     .map((p) => (p.parent !== null ? `${p.oid} ${p.parent}\n` : `${p.oid}\n`))
     .join("");
   const run = await runGit(
-    inDir(dir, ["diff-tree", "--stdin", "-r", "-M", "-z", "--name-status", "--root"]),
+    inDir(dir, [
+      ...COMPARE_PINS,
+      "diff-tree",
+      "--stdin",
+      "-r",
+      "-M",
+      "-z",
+      "--name-status",
+      "--root",
+      ...COMPARE_OPTIONS,
+    ]),
     input,
   );
   if (run.status !== 0) {
@@ -2296,7 +2345,8 @@ export const filesInRange = async (
       ...inDir(
         dir,
         gitArgv({
-          options: ["diff", "--name-status", "-z", "-M", ...NO_DRIVERS],
+          pins: COMPARE_PINS,
+          options: ["diff", "--name-status", "-z", "-M", ...NO_DRIVERS, ...COMPARE_OPTIONS],
           revs: [base, head],
         }),
       ),
@@ -2313,7 +2363,8 @@ export const nameStatus = async (
     ...inDir(
       dir,
       gitArgv({
-        options: ["diff", "--name-status", "-z", "-M", ...NO_DRIVERS],
+        pins: COMPARE_PINS,
+        options: ["diff", "--name-status", "-z", "-M", ...NO_DRIVERS, ...COMPARE_OPTIONS],
         revs: [a, b],
       }),
     ),
@@ -2376,7 +2427,8 @@ export const numstatInRange = async (
       ...inDir(
         dir,
         gitArgv({
-          options: ["diff", "--numstat", "-z", "-M", ...NO_DRIVERS],
+          pins: COMPARE_PINS,
+          options: ["diff", "--numstat", "-z", "-M", ...NO_DRIVERS, ...COMPARE_OPTIONS],
           revs: [base, head],
         }),
       ),
@@ -2465,13 +2517,24 @@ const rawDiffArgs = ({
       ? [`${commit}^`, commit]
       : [base, head];
   // `--full-index`: each file's `index` line names both blobs in full (see `parseDiff`).
-  const flags = ["diff", `--unified=${context}`, "-M", "--no-color", "--full-index", ...NO_DRIVERS];
+  const flags = [
+    "diff",
+    `--unified=${context}`,
+    "-M",
+    "--no-color",
+    "--full-index",
+    ...NO_DRIVERS,
+    ...COMPARE_OPTIONS,
+    ...PATCH_OPTIONS,
+  ];
+  const pins = [...COMPARE_PINS, ...PATCH_PINS];
   if (ignoreWhitespace === true) flags.push("-w");
   else if (ignoreWhitespace === "eol") flags.push("--ignore-space-at-eol");
   const callerPaths =
     paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);
   return {
     args: gitArgv({
+      pins,
       options: flags,
       revs: span,
       pathspecs,
@@ -2479,6 +2542,7 @@ const rawDiffArgs = ({
     }),
     rootArgs: commit
       ? gitArgv({
+          pins,
           options: flags,
           revs: [EMPTY_TREE_SHA, commit],
           pathspecs,
@@ -2498,7 +2562,10 @@ export const rawDiffOrNull = async (options: RawDiffOptions): Promise<string | n
     // Lazy fallback for a root commit: only if diffing against `${commit}^`
     // failed, and `commit` exists with no parents.
     const parents = await gitOrNull(
-      ...inDir(dir, gitArgv({ options: ["show", "-s", "--format=%P"], revs: [commit] })),
+      ...inDir(
+        dir,
+        gitArgv({ pins: LOG_PINS, options: ["show", "-s", "--format=%P"], revs: [commit] }),
+      ),
     );
     if (parents !== null && parents.trim() === "") {
       return gitOrNull(...inDir(dir, rootArgs));
@@ -2547,6 +2614,7 @@ export const lineMapFromDiff = (text: string): LineMapPayload => {
  */
 const lineMapDiffArgs = (fromBlob: string, toBlob: string, forcedText: boolean): string[] =>
   gitArgv({
+    pins: [...COMPARE_PINS, ...PATCH_PINS],
     options: [
       "diff",
       "--numstat",
@@ -2554,6 +2622,8 @@ const lineMapDiffArgs = (fromBlob: string, toBlob: string, forcedText: boolean):
       "-U0",
       "--no-color",
       ...NO_DRIVERS,
+      ...COMPARE_OPTIONS,
+      ...PATCH_OPTIONS,
       ...(forcedText ? ["--text"] : []),
     ],
     revs: [fromBlob, toBlob],
@@ -3368,6 +3438,7 @@ export const noEarlierVersion = (facts: {
 /** `git blame` with the options every purr blame pins. */
 // git blame rejects --end-of-options in 2.43; rev is validated by callers.
 export const blameArgs = (extra: string[]): string[] => [
+  ...BLAME_PINS,
   "blame",
   "--line-porcelain",
   "--no-textconv",
@@ -3381,11 +3452,15 @@ export const blameArgs = (extra: string[]): string[] => [
  * hunk headers the parser reads.
  */
 export const diffArgs = (extra: string[]): string[] => [
+  ...COMPARE_PINS,
+  ...PATCH_PINS,
   "diff",
   "--no-color",
   "--no-ext-diff",
   "--no-textconv",
   "--diff-algorithm=myers",
+  ...COMPARE_OPTIONS,
+  ...PATCH_OPTIONS,
   ...extra,
 ];
 
@@ -3729,7 +3804,15 @@ export const fileHistory = async (
     inDir(
       dir,
       gitArgv({
-        options: ["log", "--follow", "-z", limit, `--format=${HISTORY_META_FORMAT}`],
+        pins: [...COMPARE_PINS, ...LOG_PINS],
+        options: [
+          "log",
+          "--follow",
+          "-z",
+          limit,
+          ...COMPARE_OPTIONS,
+          `--format=${HISTORY_META_FORMAT}`,
+        ],
         revs: [rev],
         paths: [path],
       }),
@@ -3746,6 +3829,7 @@ export const fileHistory = async (
     inDir(
       dir,
       gitArgv({
+        pins: [...COMPARE_PINS, ...LOG_PINS],
         options: [
           "log",
           "--follow",
@@ -3753,6 +3837,7 @@ export const fileHistory = async (
           limit,
           "--name-status",
           ...NO_DRIVERS,
+          ...COMPARE_OPTIONS,
           "--format=%H%x00",
         ],
         revs: [rev],
