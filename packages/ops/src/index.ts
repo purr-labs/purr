@@ -59,6 +59,43 @@ export {
 
 export { applyRenameIdentifier, applyRenameIdentifierAsync } from "./renameOp.ts";
 
+export {
+  createRepoBlobStore,
+  gitBlobOid,
+  hashObjectWrite,
+  readBlobsBatch,
+  runGit,
+  runGitChecked,
+  type BlobStore,
+  type GitCommandResult,
+} from "./gitBlob.ts";
+
+export {
+  clearWipJournal,
+  executeOpInWorktree,
+  journalStepSchema,
+  readWipJournal,
+  resolveHeadCommitOid,
+  resolveJournalPath,
+  wipJournalSchema,
+  writeWipJournal,
+  type ExecuteOpOutcome,
+  type ExecuteOpSuccess,
+  type JournalStep,
+  type WipJournal,
+} from "./journal.ts";
+
+export {
+  verifyBundleBytes,
+  verifyChain,
+  type RejectedStepInfo,
+  type ResidualTransition,
+  type VerifiedStep,
+  type VerifyChainInput,
+  type VerifyChainOptions,
+  type VerifyChainResult,
+} from "./verify.ts";
+
 /** Synchronous unified dispatcher for all operation primitives (requires warmed grammars for rename_id). */
 export const applyOp = (
   inputs: ReadonlyMap<RepoPath, Uint8Array | null>,
