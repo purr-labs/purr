@@ -3886,3 +3886,912 @@ void test("detectMoves keeps a consolidation and a copy whose shared blocks are 
     ],
   );
 });
+
+const DISCARD_DRAFT_BEFORE = [
+  "        void Overlay.dismissAll();",
+  '        Dialog.confirm("Unsaved draft", "Discard your changes?", [',
+  "          {",
+  '            text: "Discard",',
+  "            onPress: () => {",
+  "              Storage.removeDraftAsync(",
+  "                event.payload.request.draft?.id as string,",
+  "              ).catch(reportFailure);",
+  "            },",
+  "          },",
+  "          {",
+  '            text: "Cancel",',
+  '            style: "cancel",',
+  "          },",
+  "        ]);",
+];
+
+const DISCARD_DRAFT_AFTER = [
+  "  void Overlay.dismissAll();",
+  '  Dialog.confirm("Unsaved draft", "Discard your changes?", [',
+  "    {",
+  '      text: "Discard",',
+  "      onPress: () => {",
+  "        Storage.removeDraftAsync(id).catch(reportFailure);",
+  "      },",
+  "    },",
+  "    {",
+  '      text: "Cancel",',
+  '      style: "cancel",',
+  "    },",
+  "  ]);",
+];
+
+void test("detectMoves joins a call joined from three lines onto one into a single move", () => {
+  const diff = [
+    ...deletedHunk("src/root.ts", 100, DISCARD_DRAFT_BEFORE),
+    ...newFile("src/taps.ts", DISCARD_DRAFT_AFTER),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target, kind: m.kind })),
+    [
+      {
+        source: { path: "src/root.ts", startLine: 100, endLine: 114 },
+        target: { path: "src/taps.ts", startLine: 1, endLine: 13 },
+        kind: "edited",
+      },
+    ],
+  );
+});
+
+void test("detectMoves does not join across a multi-line gap whose two sides share no identifiers", () => {
+  // Same shape as the reflowed call, but the three deleted lines and the one added line are
+  // unrelated code: a gap that is not a reflow stays a break between two moves.
+  const before = DISCARD_DRAFT_BEFORE.slice();
+  before.splice(
+    5,
+    3,
+    "              legacyMetrics.increment(",
+    "                counterName,",
+    "              ).finally(flushLegacyQueue);",
+  );
+  const after = DISCARD_DRAFT_AFTER.slice();
+  after.splice(5, 1, "        telemetryClient.track(activationEvent).then(ignoreResult);");
+
+  const diff = [
+    ...deletedHunk("src/root.ts", 100, before),
+    ...newFile("src/taps.ts", after),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.equal(result.moves.length, 2);
+  assert.deepEqual(
+    result.moves.map((m) => [m.source.startLine, m.target.startLine]),
+    [
+      [100, 1],
+      [108, 7],
+    ],
+  );
+});
+
+void test("detectMoves extends a move across a reflowed call onto a short trailing island", () => {
+  // The island after the reflow is two lines, below minLines, so it is not a move of its own:
+  // only a join can reach it.
+  const diff = [
+    ...deletedHunk("src/old.ts", 10, [
+      "    const resolved = resolveWorkspacePath(root, relative);",
+      "    const stats = readFileStatistics(resolved);",
+      "    const size = computeDiskUsage(stats, options);",
+      "    const owner = lookupFileOwner(stats.uid);",
+      "    const label = formatOwnerLabel(owner, size);",
+      "    reportUsageSample(",
+      "      label,",
+      "    );",
+      "    recordAuditTrail(resolved, owner);",
+      "    return finalizeUsage(label, size);",
+    ]),
+    ...newFile("src/new.ts", [
+      "  const resolved = resolveWorkspacePath(root, relative);",
+      "  const stats = readFileStatistics(resolved);",
+      "  const size = computeDiskUsage(stats, options);",
+      "  const owner = lookupFileOwner(stats.uid);",
+      "  const label = formatOwnerLabel(owner, size);",
+      "  reportUsageSample(label);",
+      "  recordAuditTrail(resolved, owner);",
+      "  return finalizeUsage(label, size);",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target })),
+    [
+      {
+        source: { path: "src/old.ts", startLine: 10, endLine: 19 },
+        target: { path: "src/new.ts", startLine: 1, endLine: 8 },
+      },
+    ],
+  );
+});
+
+void test("detectMoves does not join across reflows that would dilute a move", () => {
+  // Past the replaced line, three 4-line calls each collapse onto one line. Joining across them
+  // would leave the move below the similarity floor, so it stands as the passes found it.
+  const calls = (n: number, from: number) =>
+    Array.from({ length: n }, (_, i) => `  callStep${i + from}(state);`);
+  const before = [...calls(5, 1), "  legacyWrite(root);", ...calls(2, 6)];
+  const after = [...calls(5, 1), "  newCall(item);", ...calls(2, 6)];
+  for (let r = 1; r <= 3; r++) {
+    before.push(`  flush${r}(`, `    bufferA${r},`, `    bufferB${r},`, "  );", `  audit${r}();`);
+    after.push(`  flush${r}(bufferA${r}, bufferB${r});`, `  audit${r}();`);
+  }
+  const diff = [...deletedHunk("src/old.ts", 1, before), ...newFile("src/new.ts", after), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target })),
+    [
+      {
+        // Through the unchanged calls, plus the `  flush1` both line 9s start with
+        source: { path: "src/old.ts", startLine: 1, endLine: 9, endColumn: 8 },
+        target: { path: "src/new.ts", startLine: 1, endLine: 9, endColumn: 8 },
+      },
+    ],
+  );
+});
+
+void test("detectMoves does not take deleted statements for a reflow because of a comment's words", () => {
+  // The added comment's words all appear in the deleted comment, but the deleted calls have no
+  // counterpart: the gap is not a reflow, so the move ends before it.
+  const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  const diff = [
+    ...deletedHunk("src/old.ts", 1, [
+      ...setup,
+      "  // remove legacy",
+      "  purge(accounts);",
+      "  expire(tokens);",
+      "  return result;",
+    ]),
+    ...newFile("src/new.ts", [...setup, "  // legacy remove", "  return result;"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 9, 1, 9]],
+  );
+});
+
+void test("detectMoves does not take a gap for a reflow when only a comment supplies the shared identifiers", () => {
+  // Two statements on each side, but the added ones share no identifiers with the deleted ones:
+  // only the added comment names them, and comments do not count.
+  const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  const diff = [
+    ...deletedHunk("src/old.ts", 1, [
+      ...setup,
+      "  purge(accounts);",
+      "  expire(tokens);",
+      "  return result;",
+    ]),
+    ...newFile("src/new.ts", [
+      ...setup,
+      "  // purge accounts and expire tokens elsewhere",
+      "  audit(log);",
+      "  flush(queue);",
+      "  return result;",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 9, 1, 9]],
+  );
+});
+
+void test("detectMoves does not take a reflowed call with a deleted statement beside it for a reflow", () => {
+  // `cleanup(accounts)` was joined onto one line, but `purge(tokens)` was deleted outright:
+  // the gap ends two statements on one side and one on the other, so the move ends before it.
+  const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  const diff = [
+    ...deletedHunk("src/old.ts", 1, [
+      ...setup,
+      "  cleanup(",
+      "    accounts,",
+      "  );",
+      "  purge(tokens);",
+      "  return result;",
+    ]),
+    ...newFile("src/new.ts", [...setup, "  cleanup(accounts);", "  return result;"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 10, 1, 10]], // through the `  cleanup` both line 10s start with
+  );
+});
+
+void test("detectMoves keeps a reflowed move's passing part when later edits dilute the whole walk", () => {
+  // After the reflowed `apply(item)`, six replaced lines each sit between unchanged audits: the
+  // whole walk falls short, so the join takes the farthest extent that does not.
+  const calls = (n: number, from: number) =>
+    Array.from({ length: n }, (_, i) => `  callStep${i + from}(state);`);
+  const before = [
+    ...calls(6, 1),
+    "  legacyWrite(root);",
+    ...calls(2, 7),
+    "  apply(",
+    "    item,",
+    "  );",
+    "  finish();",
+  ];
+  const after = [
+    ...calls(6, 1),
+    "  newCall(item);",
+    ...calls(2, 7),
+    "  apply(item);",
+    "  finish();",
+  ];
+  for (let r = 1; r <= 6; r++) {
+    before.push(`  oldThing${r}(x);`, `  audit${r}();`);
+    after.push(`  newThing${r}(y, z);`, `  audit${r}();`);
+  }
+  const diff = [...deletedHunk("src/old.ts", 1, before), ...newFile("src/new.ts", after), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 13, 1, 11]],
+  );
+});
+
+void test("detectMoves does not let a trailing comment hide a deleted statement from the reflow check", () => {
+  const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  // With and without whitespace before the comment, two block comments, and a `//` inside a
+  // string or made by a regex's escaped slash, which are no comments
+  for (const purge of [
+    "  purge(tokens); // obsolete",
+    "  purge(tokens);// obsolete",
+    '  purge("tags,// active");',
+    "  purge(/route\\//);",
+    "  purge(tokens); /* old */ /* unused */",
+  ]) {
+    const diff = [
+      ...deletedHunk("src/old.ts", 1, [
+        ...setup,
+        "  cleanup(",
+        "    accounts,",
+        "  );",
+        purge,
+        "  return result;",
+      ]),
+      ...newFile("src/new.ts", [...setup, "  cleanup(accounts);", "  return result;"]),
+      "",
+    ].join("\n");
+
+    const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+    assert.deepEqual(
+      result.moves.map((m) => [
+        m.source.startLine,
+        m.source.endLine,
+        m.target.startLine,
+        m.target.endLine,
+      ]),
+      [[1, 10, 1, 10]], // through the `  cleanup` both line 10s start with
+      purge,
+    );
+  }
+});
+
+void test("detectMoves joins each pair of islands when a reflowed chain falls short as a whole", () => {
+  // Islands of 3, 3, 4 and 4 lines with a call joined onto one line between each pair. The whole
+  // chain falls short of the similarity floor, and the passing extents the islands' moves find
+  // overlap; taking the one that starts last first joins the chain in two.
+  const before: string[] = [];
+  const after: string[] = [];
+  [3, 3, 4, 4].forEach((size, i) => {
+    for (let k = 0; k < size; k++) {
+      const line = `  const r${i}_${k} = compute${i}_${k}(state);`;
+      before.push(line);
+      after.push(line);
+    }
+    if (i < 3) {
+      before.push(`  apply${i}(`, `    item${i},`, "  );");
+      after.push(`  apply${i}(item${i});`);
+    }
+  });
+  const diff = [...deletedHunk("src/a.ts", 1, before), ...newFile("src/b.ts", after), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      [1, 10, 1, 8],
+      [13, 23, 9, 17],
+    ],
+  );
+});
+
+void test("detectMoves does not join a consolidation into a move across a reflowed call", () => {
+  // c.ts also deleted the 30 finish calls, so they are a consolidation of a.ts's and c.ts's.
+  // Across the reflowed `apply` call they meet a.ts's move through both audit calls, but a join
+  // takes only plain 1 -> 1 moves: the consolidation stays whole.
+  const prepare = Array.from({ length: 5 }, (_, i) => `  prepare${i}();`);
+  const audit = Array.from({ length: 2 }, (_, i) => `  audit${i}();`);
+  const finish = Array.from({ length: 30 }, (_, i) => `  finish${i}();`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...prepare,
+      "  purge(old);",
+      ...audit,
+      "  apply(",
+      "    item,",
+      "  );",
+      ...finish,
+    ]),
+    ...newFile("src/b.ts", [...prepare, "  renew(fresh);", ...audit, "  apply(item);", ...finish]),
+    ...deletedHunk("src/c.ts", 1, finish),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.path,
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      ["src/a.ts", 1, 9, 1, 9],
+      ["src/a.ts", 12, 41, 10, 39],
+      ["src/c.ts", 1, 30, 10, 39],
+    ],
+  );
+});
+
+void test("detectMoves extends an edited move across a reflowed call", () => {
+  // The passes find head-through-tail as one edited move, its middle calls renamed and
+  // reordered. Across the reflowed `report` call, it extends onto `audit`.
+  const head = Array.from({ length: 8 }, (_, i) => `  const h${i} = head${i}(ctx);`);
+  const tail = Array.from({ length: 5 }, (_, i) => `  const t${i} = tail${i}(ctx);`);
+  const source = ["delta", "delta", "charlie", "delta", "bravo"].map((n) => `  ${n}();`);
+  const target = ["alpha", "delta", "alpha", "delta", "charlie"].map((n) => `  ${n}();`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...head,
+      ...source,
+      ...tail,
+      "  report(",
+      "    value,",
+      "  );",
+      "  audit();",
+    ]),
+    ...newFile("src/b.ts", [...head, ...target, ...tail, "  report(value);", "  audit();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 22, 1, 20]],
+  );
+});
+
+void test("detectMoves does not join code that stayed in its file onto a move across a reflowed call", () => {
+  // The audit calls after the reflowed `apply` call stayed in a.ts, re-indented; b.ts gained a
+  // copy of them. They match within a.ts too, so a join from the init move does not take them.
+  const seq = (name: string, n: number, indent = "") =>
+    Array.from({ length: n }, (_, i) => `${indent}${name}${i}(item${i});`);
+  const oldA = [...seq("init", 8), "apply(", "item,", ");", ...seq("audit", 5)];
+  const newA = seq("audit", 5, "  ");
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [...seq("init", 8), "apply(item);", ...seq("audit", 5)]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 9, endColumn: 5 },
+        { path: "src/b.ts", startLine: 1, endLine: 9, endColumn: 5 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves does not join code that stayed in its file in a run too short to be a move", () => {
+  // As above, but only two audit calls stayed in a.ts: a run below minLines still counts as a
+  // place they match.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const audit = ["audit0(item0);", "audit1(item1);"];
+  const oldA = [...init, "apply(", "item,", ");", ...audit];
+  const newA = audit.map((l) => `  ${l}`);
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [...init, "apply(item);", ...audit]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 9, endColumn: 5 },
+        { path: "src/b.ts", startLine: 1, endLine: 9, endColumn: 5 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves does not take a line that matches elsewhere into a reflowed gap", () => {
+  // `auditState()` stayed in a.ts, so it cannot be an island; nor can a wider gap through it,
+  // the reflowed `apply` call plus `auditState()` on both sides, reach `finalizeExtract()`.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const oldA = [...init, "apply(", "item,", ");", "auditState();", "finalizeExtract();"];
+  const newA = ["openFile();", "  auditState();", "closeFile();"];
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [...init, "apply(item);", "auditState();", "finalizeExtract();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 9, endColumn: 5 },
+        { path: "src/b.ts", startLine: 1, endLine: 9, endColumn: 5 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves does not take a line that stayed in its file as a replaced line in a join", () => {
+  // Past the reflowed `apply` call and `afterApply()`, `auditState()` is replaced by
+  // `emitTelemetry()`; but `auditState()` stayed in a.ts, so the join stops before it.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const oldA = [
+    ...init,
+    "apply(",
+    "item,",
+    ");",
+    "afterApply();",
+    "auditState();",
+    "finalizeExtract();",
+  ];
+  const newA = ["  auditState();"];
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [
+      ...init,
+      "apply(item);",
+      "afterApply();",
+      "emitTelemetry();",
+      "finalizeExtract();",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 12 },
+        { path: "src/b.ts", startLine: 1, endLine: 10 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves does not absorb a boundary line that stayed in its file into a join", () => {
+  // The join reaches `afterApply()`. The next lines share an `auditState();` prefix, but
+  // `auditState()` stayed in a.ts, so the join does not absorb it.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const oldA = [...init, "apply(", "item,", ");", "afterApply();", "auditState();"];
+  const newA = ["  auditState();"];
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [...init, "apply(item);", "afterApply();", "auditState(); notify();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 12 },
+        { path: "src/b.ts", startLine: 1, endLine: 10 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves keeps a boundary line the joined moves already held", () => {
+  // The passes' move already takes `auditState();` onto the end of `if (ready) auditState();`,
+  // though `auditState()` also stayed in a.ts. Joining across the reflowed `apply` call keeps
+  // that boundary as it was found rather than dropping the join.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const oldA = ["auditState();", ...init, "apply(", "item,", ");", "afterApply();"];
+  const newA = ["  auditState();"];
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", ["if (ready) auditState();", ...init, "apply(item);", "afterApply();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 13 },
+        { path: "src/b.ts", startLine: 1, endLine: 11, startColumn: 12 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves joins across a reflow whose first line matches on both sides", () => {
+  // `wrap(` opens the call on both sides; only its arguments were re-wrapped. Nothing else
+  // matches it, so the join takes the whole call and `notify()`.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [...init, "  wrap(", "    alpha,", "    beta);", "notify();"]),
+    ...newFile("src/b.ts", [...init, "wrap(", "  alpha, beta);", "notify();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 12 },
+        { path: "src/b.ts", startLine: 1, endLine: 11 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves does not join a block two files deleted onto either, whatever the file order", () => {
+  // a.ts and b.ts both deleted the dispatch calls, and c.ts gained them between a.ts's init calls
+  // and b.ts's finish calls, each across a reflowed call. Which file they came from is ambiguous,
+  // so neither join takes them, in either file order.
+  const seq = (name: string, n: number) =>
+    Array.from({ length: n }, (_, i) => `${name}${i}(item${i});`);
+  const a = deletedHunk("src/a.ts", 1, [
+    ...seq("init", 8),
+    "apply(",
+    "item,",
+    ");",
+    ...seq("dispatch", 4),
+  ]);
+  const b = deletedHunk("src/b.ts", 1, [
+    ...seq("dispatch", 4),
+    "flush(",
+    "queue,",
+    ");",
+    ...seq("finish", 8),
+  ]);
+  const c = newFile("src/c.ts", [
+    ...seq("init", 8),
+    "apply(item);",
+    ...seq("dispatch", 4),
+    "flush(queue);",
+    ...seq("finish", 8),
+  ]);
+  const d = newFile("src/d.ts", seq("dispatch", 4));
+  const expected = [
+    [
+      { path: "src/a.ts", startLine: 1, endLine: 9, endColumn: 5 },
+      { path: "src/c.ts", startLine: 1, endLine: 9, endColumn: 5 },
+    ],
+    [
+      { path: "src/b.ts", startLine: 8, endLine: 15 },
+      { path: "src/c.ts", startLine: 15, endLine: 22 },
+    ],
+  ];
+
+  for (const files of [
+    [a, b, c, d],
+    [b, a, c, d],
+  ]) {
+    const result = detectMoves(parseDiff([...files.flat(), ""].join("\n")), PHASE_B_OPTIONS);
+    assert.deepEqual(
+      result.moves.map((m) => [m.source, m.target]),
+      expected,
+    );
+  }
+});
+
+void test("detectMoves joins across a reflowed call after a move whose first line is partial on one side", () => {
+  // The move takes all of `setup(ctx);` but only the end of `if (enabled) setup(ctx);`. Its
+  // boundary line counts as partial on both sides, so the join through `audit` keeps the target's
+  // column.
+  const init = Array.from({ length: 7 }, (_, i) => `init${i}(item${i});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, ["setup(ctx);", ...init, "apply(", "item,", ");", "audit(ctx);"]),
+    ...newFile("src/b.ts", ["if (enabled) setup(ctx);", ...init, "apply(item);", "audit(ctx);"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 12 },
+        { path: "src/b.ts", startLine: 1, endLine: 10, startColumn: 14 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves does not join a copy into a move across a reflowed call", () => {
+  // The audit calls were copied to b.ts and c.ts, a group of two. Across the reflowed `report`
+  // call they meet the prepare move, but a join takes only plain 1 -> 1 moves: the group stays
+  // whole, the copy in c.ts included.
+  const calls = (tag: string, n: number) =>
+    Array.from({ length: n }, (_, i) => `  ${tag}${i}(ctx);`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...calls("prepare", 6),
+      "  report(",
+      "    value,",
+      "  );",
+      ...calls("audit", 5),
+    ]),
+    ...newFile("src/b.ts", [...calls("prepare", 6), "  report(value);", ...calls("audit", 5)]),
+    ...newFile("src/c.ts", calls("audit", 5)),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target, m.groupId !== undefined]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 7, endColumn: 8 },
+        { path: "src/b.ts", startLine: 1, endLine: 7, endColumn: 8 },
+        false,
+      ],
+      [
+        { path: "src/a.ts", startLine: 10, endLine: 14 },
+        { path: "src/b.ts", startLine: 8, endLine: 12 },
+        true,
+      ],
+      [
+        { path: "src/a.ts", startLine: 10, endLine: 14 },
+        { path: "src/c.ts", startLine: 1, endLine: 5 },
+        true,
+      ],
+    ],
+  );
+});
+
+void test("detectMoves joins whole moves across a reflowed call, edits inside them included", () => {
+  // The passes find prepare-through-dispatch (bridged across two replaced lines) and the finish
+  // calls, split by the reflowed `apply` call. The join takes both moves whole, replaced lines
+  // and all.
+  const calls = (tag: string, n: number) => Array.from({ length: n }, (_, i) => `  ${tag}${i}();`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...calls("prepare", 4),
+      "  legacyOne(old);",
+      "  legacyTwo(old);",
+      ...calls("dispatch", 4),
+      "  apply(",
+      "    item,",
+      "  );",
+      ...calls("finish", 10),
+    ]),
+    ...newFile("src/b.ts", [
+      ...calls("prepare", 4),
+      "  modernOne.run(fresh);",
+      "  modernTwo.run(fresh);",
+      ...calls("dispatch", 4),
+      "  apply(item);",
+      ...calls("finish", 10),
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 23, 1, 21]],
+  );
+});
+
+void test("detectMoves extends a move across a reflowed call and leaves the next move as found", () => {
+  // Across the reflowed `apply` call, the first move extends onto `work` and `read(beta)`, too
+  // short to be a move of their own. The two lines added before the second move (`step` and a
+  // `read`) are not a reflow, so the second move, which ends in the `read` of the last target
+  // line, stands as found.
+  const prefix = Array.from({ length: 6 }, (_, i) => `init${i}(item${i});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...prefix,
+      "apply(",
+      "item,",
+      ");",
+      "work(log);",
+      "read(beta);",
+      "flush(log);",
+      "read(alpha);",
+      "read(alpha);",
+      "read(alpha);",
+    ]),
+    ...newFile("src/b.ts", [
+      ...prefix,
+      "apply(item);",
+      "work(log);",
+      "read(beta);",
+      "step(state);",
+      "read(alpha);",
+      "flush(log);",
+      "read(alpha);",
+      "read(alpha);",
+      "read(beta);",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 11 },
+        { path: "src/b.ts", startLine: 1, endLine: 9 },
+      ],
+      [
+        { path: "src/a.ts", startLine: 12, endLine: 15, endColumn: 4 },
+        { path: "src/b.ts", startLine: 12, endLine: 15, endColumn: 4 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves applies the overlapping join that starts last first", () => {
+  // Islands of 3, 5, 2, 5 and 5 lines with a call joined onto one line between each pair. The
+  // passing extents overlap; the one starting last is applied first and leaves the earlier
+  // islands their own join.
+  const before: string[] = [];
+  const after: string[] = [];
+  [3, 5, 2, 5, 5].forEach((size, i) => {
+    for (let k = 0; k < size; k++) {
+      const line = `  const r${i}_${k} = compute${i}_${k}(state);`;
+      before.push(line);
+      after.push(line);
+    }
+    if (i < 4) {
+      before.push(`  apply${i}(`, `    item${i},`, "  );");
+      after.push(`  apply${i}(item${i});`);
+    }
+  });
+  const diff = [...deletedHunk("src/a.ts", 1, before), ...newFile("src/b.ts", after), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      [1, 12, 1, 10],
+      [15, 32, 11, 24],
+    ],
+  );
+});
