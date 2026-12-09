@@ -46,7 +46,6 @@ const HEAD: Commit = {
   "split.ts": lines([" x", "  x"]),
   "bin.dat": "a\0c",
   "gone.txt": null,
-  "born.txt": "",
   "before.ts": null,
   "after.ts": lines(["const kept = 1;", "export { kept };"]),
   "run.sh": { chmod: "+x" },
@@ -77,7 +76,6 @@ const EXPECTED: Record<string, Expected> = {
   "split.ts": { files: 1, additions: 1, deletions: 1, whitespaceOnly: false, whitespace: "hidden" },
   "bin.dat": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
   "gone.txt": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
-  "born.txt": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
   "after.ts": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
   "run.sh": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
   "new.ts": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
@@ -183,3 +181,51 @@ void test("a hidden context search reaches only the rows around a surviving chan
   assert.deepEqual(await hits("row 15", "hide"), [], "outside the radius");
   assert.ok((await hits("row 15", "show")).length > 0, "a change with whitespace shown");
 });
+
+/** A path's hidden diff through the single-path, commit and batch reads. */
+const threeReads = async (s: Scenario, path: string): Promise<DiffResponse[]> => {
+  const single = await json<DiffResponse>(
+    await fetch(`${s.pr}/diff?path=${encodeURIComponent(path)}&ws=hide`),
+  );
+  const commit = await json<DiffResponse>(
+    await fetch(`${s.pr}/commit/diff?oid=${s.oids[1]}&path=${encodeURIComponent(path)}&ws=hide`),
+  );
+  const bulk = await fetch(`${s.pr}/diff/bulk`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ paths: [path], ws: "hide" }),
+  });
+  const { diffs } = await json<DiffBulkPayload>(bulk);
+  return [single, commit, diffs[0]!];
+};
+
+// Each in its own revision pair: an empty deletion and an empty creation in
+// one diff pair as a rename.
+for (const [name, commits, path, expected] of [
+  [
+    "an empty file's deletion",
+    [{ "gone.txt": "" }, { "gone.txt": null, "other.txt": "x\n" }],
+    "gone.txt",
+    { status: "removed", oldPath: "gone.txt", path: null },
+  ],
+  [
+    "an empty file's creation",
+    [{ "other.txt": "x\n" }, { "born.txt": "" }],
+    "born.txt",
+    { status: "added", oldPath: null, path: "born.txt" },
+  ],
+] as const) {
+  void test(`${name} keeps its entry, with no hunks, in every read`, async (t) => {
+    const s = await scenario(t, [...commits]);
+    for (const diff of await threeReads(s, path)) {
+      assert.equal(diff.whitespaceOnly, false);
+      assert.equal(diff.files.length, 1);
+      const [file] = diff.files;
+      assert.deepEqual(
+        { status: file!.status, oldPath: file!.oldPath, path: file!.path },
+        expected,
+      );
+      assert.deepEqual(file!.hunks, []);
+    }
+  });
+}

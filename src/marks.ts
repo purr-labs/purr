@@ -1023,8 +1023,10 @@ export const prefetchScopeDiff = async (
  * Cached per session and revision pair for the session's lifetime: revisions
  * never change, so no review write invalidates it. Concurrent loads join one
  * run. A failed diff or blob lookup is not cached (a successful empty diff
- * is), so a transient git failure does not stick; `cached` says which it was,
- * so anything derived from an uncached load is not cached either (see
+ * is), so a transient git failure does not stick; `cached` says which it was.
+ * Records' consumers (projection, coverage, writes) need the blobs, so what
+ * they derive from an uncached load is not cached either; the shape reads
+ * rows only, so it caches whenever git diff itself succeeded (see
  * `scopeDiffFailed`). Callers must not mutate the files.
  */
 export const scopeDiffLoad = async (
