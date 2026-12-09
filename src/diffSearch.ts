@@ -247,7 +247,7 @@ export interface SearchSources {
   dir?: string;
   /** The scope's diff as the view renders it; its add/del rows are what `diff` mode reads. */
   changedFiles: () => Promise<DiffFile[]>;
-  /** The scope's diff at `-U<ctx>`, for `context` mode. */
+  /** The scope's diff at `-U<ctx>`, for `context` mode with a positive `ctx`. */
   contextFiles: (ctx: number) => Promise<DiffFile[]>;
   /** The paths of the scope's diff (each file's `path ?? oldPath`), for `inDiff`. */
   scopePaths: () => Promise<ReadonlySet<string>>;
@@ -437,7 +437,12 @@ export const runSearch = async (
     };
   }
 
+  // A zero radius needs exactly the changed rows: those of the changed-lines
+  // load (a positive context), never a `-U0` diff, whose edit script can
+  // place a change elsewhere (design 2026-12-09 §4.1).
   const files =
-    parsedMode === "context" ? await sources.contextFiles(parsedCtx) : await sources.changedFiles();
+    parsedMode === "context" && parsedCtx > 0
+      ? await sources.contextFiles(parsedCtx)
+      : await sources.changedFiles();
   return capped(searchDiff(withinPath(files, at), query, parsedMode, parsedCtx), revs);
 };

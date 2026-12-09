@@ -924,11 +924,17 @@ const requireBlobSha = (value: unknown, field: string): string => {
 };
 
 /** The `context` query param on GET /api/diff, defaulting when absent. */
+/**
+ * The `context` of a reviewed diff: at least 1. Git's edit script is the same
+ * at every positive context, but `-U0` first trims the common tail, which can
+ * move a change (design 2026-12-09 §4.1), so the pane, the review overlay and
+ * the move worker would disagree on which line changed.
+ */
 const requireContext = (raw: string | null): number => {
   if (raw === null) return 3;
   const value = Number(raw);
-  if (!Number.isInteger(value) || value < 0) {
-    throw new BadRequest("context must be a non-negative integer");
+  if (!Number.isInteger(value) || value < 1) {
+    throw new BadRequest("context must be a positive integer");
   }
   return value;
 };
