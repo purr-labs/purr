@@ -76,7 +76,11 @@ import {
   identityBannerClass,
 } from "./components/identityNoticeStyles.ts";
 import { ActivePrActingContext } from "./queries/acting.ts";
-import { servedByAnotherIdentity, useSignInScreen } from "./queries/auth.ts";
+import {
+  servedByAnotherIdentity,
+  useSignedOutRequirement,
+  useSignInScreen,
+} from "./queries/auth.ts";
 import { useAccountRevision } from "./queries/account.ts";
 import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
@@ -1480,6 +1484,9 @@ const AppView = (): ReactNode => {
   const authQuery = useAuth();
   // The default account's sign-out replaces the view only when no other identity serves it.
   const signInScreen = useSignInScreen(authQuery.data, session.error);
+  // The notice stands on the screen's own requirement: no sign-in asked of a change that needs
+  // none, nor of one still opening.
+  const signedOutRequirement = useSignedOutRequirement(authQuery.data);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const viewport = useViewportWidth();
   // Budgeted before the pane so the two can't chase each other: the sidebar
@@ -1732,7 +1739,7 @@ const AppView = (): ReactNode => {
       <IdentityConfirmBanner />
       {!signInScreen &&
         authQuery.data?.state === "signed-out" &&
-        (pr === null || pr.needsAccount !== false) && <DefaultSignInNotice auth={authQuery.data} />}
+        signedOutRequirement === "needs-account" && <DefaultSignInNotice auth={authQuery.data} />}
       <TabIdentityNotice openAsShown={openAsShown} />
       <SessionTelemetry />
       {content}

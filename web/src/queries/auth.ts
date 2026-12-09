@@ -137,23 +137,18 @@ export const useActingLogin = (pr?: PrTab | null): string | null => {
 };
 
 /**
- * Whether the Sign in screen stands in for what is on screen: the default
- * account is signed out, and no other identity serves it. A PR the server
- * serves as another identity (its acting answer, `servedByAnotherIdentity`)
- * stays open, with its toolbar and shortcuts, and the default's sign-in is a
- * notice instead; unless that identity is signed out too (its session refused
- * as `identity-signed-out`). No PR open, or one the default serves: the
- * screen. With one identity every PR is the default's, so it is the default's
- * state alone, as before. With two or more stored identities the server says
- * whether any can act (`anyCanAct`): while one can, nothing is replaced (Browse,
- * the tab switcher and shortcuts stay, and the default's sign-in is a notice);
- * when none can, the screen. Observes nothing but the global revision: the
- * active PR's answer comes from `ActivePrActingContext`. A change on screen
- * whose ref is not held yet (a tab restored with its locator alone) is opening,
- * not signed out, until the server says whether it needs an account.
+ * What the change on screen asks of an account while the default account is signed out: an
+ * account (`needs-account`; with no change on screen too), none (`no-account`: a change a local
+ * provider serves), or nothing yet (`opening`: a tab restored with its locator alone, while the
+ * server reads what it names; a ref it does not resolve, or a read that failed, needs one as any
+ * other change). Null while the default account is not signed out: nothing is read then. The Sign
+ * in screen and the sign-in notice both stand on this one value.
  */
-export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unknown): boolean => {
-  const active = useContext(ActivePrActingContext);
+export type AccountRequirement = "needs-account" | "no-account" | "opening";
+
+export const useSignedOutRequirement = (
+  auth: AuthPayload | undefined,
+): AccountRequirement | null => {
   // The change on screen: the PR, or the one a commit view was opened from.
   const needsAccount = useUi((state) =>
     state.activeCommit === null
@@ -164,16 +159,38 @@ export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unk
     (state) =>
       (state.activeCommit === null ? state.pr : scopePr(state.activeCommit.scope))?.locator ?? null,
   );
-  const opening = auth?.state === "signed-out" && needsAccount === undefined ? locator : null;
+  const signedOut = auth?.state === "signed-out";
+  const opening = signedOut && needsAccount === undefined ? locator : null;
   const resolved = useResolvedPr(opening);
+  if (!signedOut) return null;
+  if (needsAccount === false) return "no-account";
+  if (opening !== null) {
+    if (resolved.isPending) return "opening";
+    if (resolved.data?.ref?.needsAccount === false) return "no-account";
+  }
+  return "needs-account";
+};
+
+/**
+ * Whether the Sign in screen stands in for what is on screen: the default
+ * account is signed out, what is on screen needs an account
+ * (`useSignedOutRequirement`), and no other identity serves it. A PR the server
+ * serves as another identity (its acting answer, `servedByAnotherIdentity`)
+ * stays open, with its toolbar and shortcuts, and the default's sign-in is a
+ * notice instead; unless that identity is signed out too (its session refused
+ * as `identity-signed-out`). No PR open, or one the default serves: the
+ * screen. With one identity every PR is the default's, so it is the default's
+ * state alone, as before. With two or more stored identities the server says
+ * whether any can act (`anyCanAct`): while one can, nothing is replaced (Browse,
+ * the tab switcher and shortcuts stay, and the default's sign-in is a notice);
+ * when none can, the screen. Observes nothing but the global revision: the
+ * active PR's answer comes from `ActivePrActingContext`.
+ */
+export const useSignInScreen = (auth: AuthPayload | undefined, sessionError: unknown): boolean => {
+  const active = useContext(ActivePrActingContext);
+  const requirement = useSignedOutRequirement(auth);
   const globalRevision = useAccountRevision();
-  if (auth?.state !== "signed-out") return false;
-  // A change a local provider serves is opened signed out: no account to sign in for.
-  if (needsAccount === false) return false;
-  // Still opening: the loading view, not the screen. A ref the server does not resolve, or a
-  // read that failed, is no change that opens with no account: the screen as for any other.
-  if (opening !== null && resolved.isPending) return false;
-  if (opening !== null && resolved.data?.ref?.needsAccount === false) return false;
+  if (auth?.state !== "signed-out" || requirement !== "needs-account") return false;
   if (auth.anyCanAct !== undefined) return !auth.anyCanAct;
   if (active?.pr == null || !servedByAnotherIdentity(active.acting, globalRevision)) return true;
   return sessionError instanceof ApiError && sessionError.code === "identity-signed-out";
