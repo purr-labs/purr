@@ -12,14 +12,14 @@ import type { DiffFile, DiffLine } from "@purr/api-types";
 import { hideWhitespace } from "../src/hideWhitespace.ts";
 import { cpuMs } from "./helpers/reviewWritePerfFixture.ts";
 
-// TODO(sign-off): measured and set before merge (plan Task 11).
-const REINDENT_BOUND_MS = Number.POSITIVE_INFINITY;
-// TODO(sign-off): measured and set before merge (plan Task 11).
-const SMALL_BLOCKS_BOUND_MS = Number.POSITIVE_INFINITY;
-// TODO(sign-off): measured and set before merge (plan Task 11).
-const MANY_SPLITS_BOUND_MS = Number.POSITIVE_INFINITY;
-// TODO(sign-off): measured and set before merge (plan Task 11).
-const PAST_LIMITS_BOUND_MS = Number.POSITIVE_INFINITY;
+// Bounds are about four times the medians measured on one machine on
+// 2026-12-09 (three runs of five: re-indent ~8 ms, small blocks ~15 ms, many
+// splits ~40 ms, past the limits ~20 ms). The headroom absorbs a loaded
+// machine; a quadratic step would overshoot them by orders of magnitude.
+const REINDENT_BOUND_MS = 40;
+const SMALL_BLOCKS_BOUND_MS = 60;
+const MANY_SPLITS_BOUND_MS = 160;
+const PAST_LIMITS_BOUND_MS = 80;
 
 const RUNS = 5;
 
