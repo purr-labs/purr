@@ -10,14 +10,18 @@ import {
   addConversationComment,
   deleteComment,
   discardOutbox,
+  replyAndResolveThread,
   replyToThread,
   requeueOutbox,
+  setReviewBody,
   setReviewed,
   setThreadResolved,
   submitReview,
   updateComment,
+  updatePrDescription,
   SAVED_OFFLINE_TOAST,
 } from "./actions.ts";
+import { replyDraftKey } from "./lib/drafts.ts";
 import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
 import { reviewKey } from "./queries/keys.ts";
@@ -34,7 +38,7 @@ import {
   seedSession,
   testRef,
 } from "./test/fixtures.tsx";
-import { useUi } from "./store.ts";
+import { saveDraftFor, useUi } from "./store.ts";
 
 type Answer = { ok: boolean; status?: number; json: () => Promise<unknown> };
 type Route = (url: string, init?: RequestInit) => Answer | undefined;
@@ -198,6 +202,91 @@ describe("review writes carry operation ids", () => {
       const posted = await addConversationComment("hello");
       expect(useUi.getState().toast?.message).toBe("Comment posted");
       expect(posted).toBe(true);
+    } finally {
+      resetAccountRevisionForTests();
+    }
+  });
+
+  it("a reply-and-resolve gesture resolves only as the account its reply went out as, and keeps a draft written meanwhile", async () => {
+    const calls: { url: string; method: string }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, method: init?.method ?? "GET" });
+        if (init?.method === "POST" && url.includes("/review/replies")) {
+          // While the reply is out, the user starts another reply to the thread, and the tab is
+          // bound to another account.
+          saveDraftFor(fixtureRef, replyDraftKey("PRRT_1"), "a second thought");
+          await setAccountRevision("after");
+          return ok(emptyReview);
+        }
+        if (url.includes("/review/ops/")) {
+          return ok({ status: "committed", committed: 2, ack: { epoch: 7, revision: 2 } });
+        }
+        return ok(emptyReview);
+      }),
+    );
+
+    try {
+      await replyAndResolveThread(makeThread({ id: "PRRT_1" }), "Done");
+      expect(writesTo(calls, "/review/replies")).toHaveLength(1);
+      // The resolve, a step of the same gesture, is never sent as the account bound since.
+      expect(writesTo(calls, "/review/resolve")).toHaveLength(0);
+      // Only the draft the reply sent is cleared: the one written meanwhile stays.
+      expect(useUi.getState().drafts[replyDraftKey("PRRT_1")]).toBe("a second thought");
+    } finally {
+      resetAccountRevisionForTests();
+    }
+  });
+
+  it("a changed review body saved while one is out is sent on its own, never folded into the first", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/body")) {
+          const sent: unknown = typeof init.body === "string" ? JSON.parse(init.body) : null;
+          if (typeof sent === "object" && sent !== null && "body" in sent) {
+            bodies.push(String(sent.body));
+          }
+          if (bodies.length === 1) await held;
+        }
+        return ok(emptyReview);
+      }),
+    );
+
+    const first = setReviewBody("first");
+    const second = setReviewBody("second");
+    // The same body from the same writer is the same save: it shares the one queued.
+    const again = setReviewBody("second");
+    await vi.waitFor(() => expect(bodies).toEqual(["first"]));
+    release();
+    await expect(Promise.all([first, second, again])).resolves.toEqual([true, true, true]);
+    expect(bodies).toEqual(["first", "second"]);
+  });
+
+  it("a description update answered after the tab is bound to another account still succeeds", async () => {
+    const session = makeSession({ stamp: { epoch: 3, revision: 1 } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "PATCH" && url.includes("/review/description")) {
+          await setAccountRevision("after");
+          return ok({ ok: true, body: "new text", stamp: { epoch: 3, revision: 2 } });
+        }
+        if (url.includes("/review/ops/")) return ok({ status: "committed", committed: 2 });
+        if (url.split("?")[0]!.endsWith("/session")) return ok(session);
+        return ok(emptyReview);
+      }),
+    );
+
+    try {
+      await expect(updatePrDescription("new text")).resolves.toEqual({ ok: true });
+      expect(useUi.getState().toast?.message).toBe("PR description updated");
     } finally {
       resetAccountRevisionForTests();
     }

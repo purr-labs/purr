@@ -6,7 +6,12 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { PrLocated, SessionPayload, LedgerStamp } from "@purr/api-types";
-import { DiscardedResponseError, revisionOfPr } from "../api.ts";
+import {
+  DiscardedResponseError,
+  captureWriteBinding,
+  revisionOfPr,
+  type WriteBinding,
+} from "../api.ts";
 import { includesLedgerRevision } from "../lib/stamp.ts";
 import { invalidateReviewViews } from "../lib/reviewDemand.ts";
 import { sessionKey, prKey } from "./keys.ts";
@@ -105,15 +110,22 @@ export function useSessionProjection<T extends SessionPayload>(
     [data, enabled, states, account],
   );
 }
+/**
+ * Runs a description read (`body` undefined) or write (`body`, what it writes) under `binding`,
+ * the binding its gesture started under. A write answered after the PR was bound otherwise
+ * succeeds or fails by its own answer: its outcome is the gesture's, and only the content it
+ * carried, the old binding's, is dropped and read again. A read so answered is discarded.
+ */
 export function runDescriptionMutation<T extends DescriptionResult>(
   client: QueryClient,
   ref: PrLocated,
   body: string | undefined,
   fn: () => Promise<T>,
+  binding: WriteBinding = captureWriteBinding(prKey(ref)),
 ): Promise<T> {
-  const account = revisionOfPr(prKey(ref));
+  const account = binding.revision;
   const variables: Variables = { body, account, closed: false, dispose: () => {} };
-  const current = () => !variables.closed && account === revisionOfPr(prKey(ref));
+  const current = () => !variables.closed && binding.current();
   let close = () => {
     variables.closed = true;
   };
@@ -129,12 +141,15 @@ export function runDescriptionMutation<T extends DescriptionResult>(
       if (!current())
         throw new DiscardedResponseError("Description write no longer matches its account");
       const result = await fn();
-      if (!current())
+      if (!current() && body === undefined)
         throw new DiscardedResponseError("Description response no longer matches its account");
       return result;
     },
     onSettled: () => {
-      if (!current()) return;
+      if (!current()) {
+        void client.invalidateQueries({ queryKey: sessionKey(ref), exact: true });
+        return;
+      }
       const last = client.isMutating({ mutationKey: key(ref), exact: true }) === 1;
       void client
         .invalidateQueries({ queryKey: sessionKey(ref), exact: true, refetchType: "none" })
@@ -169,10 +184,18 @@ export function runDescriptionMutation<T extends DescriptionResult>(
     remove();
     return Promise.reject(new DiscardedResponseError("Write was closed during setup"));
   }
-  return mutation.execute(variables).catch((error: unknown) => {
-    remove();
-    throw error;
-  });
+  return mutation.execute(variables).then(
+    (result) => {
+      // Answered under a binding the PR no longer acts as: nothing projects the old binding's
+      // content.
+      if (!current()) remove();
+      return result;
+    },
+    (error: unknown) => {
+      remove();
+      throw error;
+    },
+  );
 }
 
 export function runSessionRefresh(

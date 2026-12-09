@@ -2,7 +2,14 @@ import { newOperationId, prApiPath } from "@purr/api-types";
 import { create } from "zustand";
 import type { PrLocated } from "@purr/api-types";
 import type { LedgerStamp, ProcessStamp } from "@purr/api-types";
-import { ApiError, OfflineError, api, incarnationOfPr, post, revisionOfPr } from "../api.ts";
+import {
+  ApiError,
+  OfflineError,
+  api,
+  captureWriteBinding,
+  post,
+  type WriteBinding,
+} from "../api.ts";
 import { toast } from "../store.ts";
 import { epochOf, onOwnerChange, seeEpoch } from "./reviewOwners.ts";
 import { needAll } from "./reviewDemand.ts";
@@ -56,9 +63,6 @@ export const REOPENED_TEXT = "This change was reopened; send again?";
 export const OWNED_ELSEWHERE_TEXT = "This PR is open in another purr window";
 /** A held write whose PR now acts as another identity: offered again, never sent as it. */
 const REBOUND_TEXT = "This change now acts as another account; send it again";
-/** The binding a write is sent under: the PR's revision and its binding incarnation. */
-const bindingOf = (pr: PrLocated): string =>
-  `${revisionOfPr(pr.locator) ?? ""}\n${incarnationOfPr(pr.locator) ?? ""}`;
 /** What a write dropped by an account reset lands as. */
 const ACCOUNT_CHANGED_TEXT = "Account changed — pending review actions were dropped";
 /** The write indicator while a change is recovered. */
@@ -69,8 +73,8 @@ interface QueueItem<R> {
   write: QueuedWrite<R>;
   resolve: (outcome: LandedOutcome<R>) => void;
   reject: (error: unknown) => void;
-  /** The PR's acting revision when it was queued: a held item is sent only under it. */
-  identity: string | null;
+  /** The PR's binding when it was queued: a held item is sent only under it. */
+  binding: WriteBinding;
   /** Whether it waited on the PR's hold. */
   held: boolean;
 }
@@ -442,7 +446,7 @@ const drainQueue = async (pr: PrLocated): Promise<void> => {
       }
 
       let outcome: LandedOutcome<unknown>;
-      if (item.held && revisionOfPr(pr.locator) !== item.identity) {
+      if (item.held && !item.binding.current()) {
         // Held, it resumes only as the identity it was queued as.
         outcome = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
       } else {
@@ -497,7 +501,7 @@ export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<Landed
       write,
       resolve,
       reject,
-      identity: revisionOfPr(pr.locator),
+      binding: captureWriteBinding(pr.locator),
       held: holds.has(key),
     } as QueueItem<unknown>;
     queue.push(item);
@@ -511,20 +515,21 @@ export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<Landed
  * first (`open`), which acquires it and names its epoch. A `stale_epoch` refusal is sent again
  * once: at the epoch it names, or, naming none, after the session is opened again (`open(true)`)
  * when it was not opened for this write already; otherwise the PR is another window's. Every
- * send is made only while the PR still acts as the binding the write started under: rebound
- * meanwhile, nothing is sent and the write lands refused (`rebound`), its draft kept.
+ * send is made only while the PR still acts as `binding`, the binding its gesture started under
+ * (now, by default): rebound meanwhile, nothing is sent and the write lands refused (`rebound`),
+ * its draft kept.
  */
 export const sendReviewWrite = async <R>(
   pr: PrLocated,
   send: (op: string, epoch: number) => Promise<R>,
   open: (again: boolean) => Promise<void>,
+  binding: WriteBinding = captureWriteBinding(pr.locator),
 ): Promise<LandedOutcome<R>> => {
   const key = prKeyStr(pr);
-  const binding = bindingOf(pr);
   const rebound: LandedOutcome<R> = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
   if (holds.has(key)) {
     await unheld(key);
-    if (bindingOf(pr) !== binding) return rebound;
+    if (!binding.current()) return rebound;
   }
   let opened = false;
   let openError: unknown;
@@ -564,7 +569,7 @@ export const sendReviewWrite = async <R>(
       // Sent only as the binding it started under: the PR may have been rebound while its
       // session was opened, or before a resend.
       () => {
-        if (bindingOf(pr) !== binding) throw new Rebound();
+        if (!binding.current()) throw new Rebound();
       },
     );
     if (openError !== undefined) return openRefused();

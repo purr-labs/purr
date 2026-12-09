@@ -398,6 +398,32 @@ export const incarnationOfPr = (pr: string): string | null =>
   prScope ? prScope.incarnationOf(pr) : null;
 
 /**
+ * The binding a write gesture goes under, captured once when the gesture starts: the PR's
+ * revision (the account it acts as) and its binding incarnation. Every request of the gesture is
+ * sent only while the PR still acts as it (`current`), and its outcome is settled as the
+ * gesture's own, whatever the PR is bound to by then.
+ */
+export interface WriteBinding {
+  readonly pr: string;
+  readonly revision: string | null;
+  readonly incarnation: string | null;
+  /** Whether the PR still acts as this binding. */
+  readonly current: () => boolean;
+}
+
+/** The PR's binding now, for a write gesture starting now. */
+export const captureWriteBinding = (pr: string): WriteBinding => {
+  const revision = revisionOfPr(pr);
+  const incarnation = incarnationOfPr(pr);
+  return {
+    pr,
+    revision,
+    incarnation,
+    current: () => revisionOfPr(pr) === revision && incarnationOfPr(pr) === incarnation,
+  };
+};
+
+/**
  * A PR response's adoption: it is compared with the revision its request went
  * under and with the PR's revision now, never with the global one, and it
  * never moves the global one. With no acting answer to compare (it could not

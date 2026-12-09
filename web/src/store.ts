@@ -2712,6 +2712,13 @@ export const saveDraft = (key: string, text: string, meta?: DraftMeta): void => 
  * user switched PRs restores into. A PR with no tab any more has nowhere to
  * keep it.
  */
+/** The draft stored under `key` for `pr`: the open PR's, or a background tab's saved one. */
+export const draftOf = (pr: PrLocated, key: string): string | undefined => {
+  const state = useUi.getState();
+  if (state.pr && sameKey(state.pr, pr)) return state.drafts[key];
+  return state.stash[pr.locator]?.drafts[key];
+};
+
 export const saveDraftFor = (pr: PrLocated, key: string, text: string, meta?: DraftMeta): void => {
   const state = useUi.getState();
   if (state.pr && sameKey(state.pr, pr)) {

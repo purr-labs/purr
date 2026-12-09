@@ -90,7 +90,11 @@ it("drops a pending description overlay when the account changes", async () => {
   rerender();
   expect(result.current.pr.body).toBe(base.pr.body);
   response.resolve({ body: "edited", stamp: { epoch: 1, revision: 2 } });
-  await expect(write).rejects.toThrow();
+  // Answered after the change, the write succeeds by its own answer; the old binding's content
+  // is never adopted, and nothing projects it.
+  await expect(write).resolves.toEqual({ body: "edited", stamp: { epoch: 1, revision: 2 } });
+  expect(result.current.pr.body).toBe(base.pr.body);
+  expect(client.getMutationCache().getAll()).toHaveLength(0);
   expect(client.getQueryData(oldKey)).toEqual(base);
   expect(client.getQueryData(sessionQuery(fixtureRef).queryKey)).toBeUndefined();
   unmount();

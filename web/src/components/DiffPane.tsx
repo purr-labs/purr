@@ -2582,9 +2582,13 @@ export const useComposerDraft = (
         );
       },
       flush: () => saveRef.current(),
-      clearDom: () => {
-        done.current = true;
+      clearDom: (sent?: string) => {
         const textarea = textareaRef.current;
+        // Written over since it was sent: what it holds now is another draft, kept.
+        if (sent !== undefined && textarea && textarea.value !== "" && textarea.value !== sent) {
+          return;
+        }
+        done.current = true;
         if (textarea) {
           textarea.value = "";
           mountedValueRef.current = "";

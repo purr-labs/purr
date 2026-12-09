@@ -7,7 +7,12 @@ import {
   type Mutation,
 } from "@tanstack/react-query";
 import type { PrLocated, ProcessStamp, ReviewPayload } from "@purr/api-types";
-import { DiscardedResponseError, incarnationOfPr, revisionOfPr } from "../api.ts";
+import {
+  DiscardedResponseError,
+  captureWriteBinding,
+  revisionOfPr,
+  type WriteBinding,
+} from "../api.ts";
 import {
   applyPendingReviewEdits,
   isReviewEditConfirmed,
@@ -175,13 +180,10 @@ export function runReviewMutation(
   fn: () => Promise<ReviewWriteResult>,
   scopeId?: string,
   temporary?: ReviewEdit,
+  binding: WriteBinding = captureWriteBinding(prKey(ref)),
 ): Promise<ReviewWriteResult> {
-  const account = revisionOfPr(prKey(ref));
-  const incarnation = incarnationOfPr(prKey(ref));
-  const matchesBinding = (): boolean =>
-    !variables.closed &&
-    account === revisionOfPr(prKey(ref)) &&
-    incarnation === incarnationOfPr(prKey(ref));
+  const account = binding.revision;
+  const matchesBinding = (): boolean => !variables.closed && binding.current();
   const before = client.getQueryData<ReviewPayload>(reviewKey(ref));
   const variables: ReviewVariables = { edit, temporary, account, closed: false, dispose: () => {} };
   let close = () => {

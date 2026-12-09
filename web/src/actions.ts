@@ -68,7 +68,16 @@ import type {
 import { commentModes, stampSchema, prApiPath } from "@purr/api-types";
 
 import { isCancelledError } from "@tanstack/react-query";
-import { ApiError, api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
+import {
+  ApiError,
+  api,
+  captureWriteBinding,
+  isCloneBusyError,
+  isOfflineError,
+  post,
+  send,
+  type WriteBinding,
+} from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { onNewCarryOver } from "./lib/carryOver.ts";
@@ -125,6 +134,7 @@ import {
   reviewerAddKey,
   reviewerKey,
   runExclusive,
+  runExclusiveFor,
   runQueued,
   submitKey,
   updateBranchKey,
@@ -320,6 +330,7 @@ import {
   openTab,
   openTabBackground,
   replyDraftKey,
+  draftOf,
   saveDraftFor,
   setActivePanelLocation,
   setActivePanelPath,
@@ -545,28 +556,42 @@ export const updatePrDescription = async (
   const pr = activePr();
   try {
     const payload: DescriptionPatchBody = { body, ...(base !== undefined ? { base } : {}) };
-    const result = await runDescriptionMutation(queryClient, pr, body, async () => {
-      try {
-        return await settledReviewWrite(
-          pr,
-          (operation) =>
-            send<DescriptionPatchResult>(
-              "PATCH",
-              withOperation(prUrl(pr, "/review/description"), operation),
-              payload,
-            ),
-          // Committed with its answer lost: what it wrote is what GitHub now has.
-          () => ({ ok: true, body }),
-        );
-      } catch (error) {
-        if (error instanceof ApiError && error.code === "description-changed") {
-          const current = typeof error.payload?.current === "string" ? error.payload.current : "";
-          const parsed = stampSchema.safeParse(error.payload?.stamp);
-          return { ok: false, body: current, ...(parsed.success ? { stamp: parsed.data } : {}) };
+    // One gesture: sent, and settled, as the binding it started under, whatever the PR is bound
+    // to once it answers.
+    const binding = await beginWriteGesture(pr);
+    const result = await runDescriptionMutation(
+      queryClient,
+      pr,
+      body,
+      async () => {
+        try {
+          return await settledReviewWrite(
+            pr,
+            (operation) =>
+              send<DescriptionPatchResult>(
+                "PATCH",
+                withOperation(prUrl(pr, "/review/description"), operation),
+                payload,
+              ),
+            // Committed with its answer lost: what it wrote is what GitHub now has.
+            () => ({ ok: true, body }),
+            binding,
+          );
+        } catch (error) {
+          if (error instanceof ApiError && error.code === "description-changed") {
+            const current = typeof error.payload?.current === "string" ? error.payload.current : "";
+            const parsed = stampSchema.safeParse(error.payload?.stamp);
+            return {
+              ok: false,
+              body: current,
+              ...(parsed.success ? { stamp: parsed.data } : {}),
+            };
+          }
+          throw error;
         }
-        throw error;
-      }
-    });
+      },
+      binding,
+    );
     if (!result.ok) return { ok: false, conflict: result.body };
     toast("PR description updated");
     return { ok: true };
@@ -644,11 +669,13 @@ const settledReviewWrite = async <R, C>(
   pr: PrLocated,
   request: (operation: Operation) => Promise<R>,
   committed: (outcome: CommittedOutcome) => C,
+  binding?: WriteBinding,
 ): Promise<R | C> => {
   const outcome = await sendReviewWrite(
     pr,
     (op, epoch) => request({ op, epoch }),
     (again) => openForWrite(pr, again),
+    binding,
   );
   if (outcome.kind === "answered") return outcome.answer;
   if (outcome.kind === "committed") return committed(outcome);
@@ -665,8 +692,21 @@ const settledReviewWrite = async <R, C>(
 };
 
 /**
+ * Starts a write gesture on `pr`: the binding every write of it goes under, captured once (after
+ * the PR's acting answer, when it has none yet). A gesture's follow-on writes (the resolve after
+ * a reply) take this same binding, never the PR's binding of the moment.
+ */
+const beginWriteGesture = (pr: PrLocated): WriteBinding | Promise<WriteBinding> =>
+  // The write's keys and its account check go under the PR's revision. Only a
+  // PR with no acting answer yet waits: a write on an open tab starts at once.
+  needsActing(pr)
+    ? ensureActing(pr).then(() => captureWriteBinding(pr.locator))
+    : captureWriteBinding(pr.locator);
+
+/**
  * Runs a review write (`fn`, sent as `operation`) and projects its pending edit over server
- * data. Its outcome is settled by `settledReviewWrite`.
+ * data. Its outcome is settled by `settledReviewWrite`, under `binding`, its gesture's (a
+ * gesture of its own by default).
  */
 const mutateReview = (
   pr: PrLocated,
@@ -674,35 +714,42 @@ const mutateReview = (
   edit?: ReviewEdit,
   scopeId?: string,
   temporary?: ReviewEdit,
+  binding?: WriteBinding,
 ): Promise<ReviewWriteResult> =>
   projectReviewWrite(
     pr,
-    () => settledReviewWrite(pr, fn, acknowledgedReview),
+    (sentAs) => settledReviewWrite(pr, fn, acknowledgedReview, sentAs),
     edit,
     scopeId,
     temporary,
+    binding,
   );
 
-/** Runs `fn`, a review write already settled, and projects its pending edit over server data. */
+/**
+ * Runs `fn`, a review write settled under the binding it is given (`binding`, its gesture's, or
+ * one begun now), and projects its pending edit over server data.
+ */
 const projectReviewWrite = async (
   pr: PrLocated,
-  fn: () => Promise<ReviewWriteResult>,
+  fn: (binding: WriteBinding) => Promise<ReviewWriteResult>,
   edit?: ReviewEdit,
   scopeId?: string,
   temporary?: ReviewEdit,
+  gesture?: WriteBinding,
 ): Promise<ReviewWriteResult> => {
   const client = queryClient;
-  // The write's keys and its account check go under the PR's revision. Only a
-  // PR with no acting answer yet waits: a write on an open tab starts at once.
-  if (needsActing(pr)) await ensureActing(pr);
+  const started = gesture ?? beginWriteGesture(pr);
+  // Awaited only when it waits: a write on an open tab projects its edit at once.
+  const binding = started instanceof Promise ? await started : started;
   const before = client.getQueryData(reviewQuery(pr).queryKey);
   const review = await runReviewMutation(
     client,
     pr,
     edit,
-    fn,
+    () => fn(binding),
     temporary || scopeId?.startsWith("comment:") ? "outbox-capable" : scopeId,
     temporary,
+    binding,
   );
   const answered = reviewOfWrite(review);
   if (before && answered) expandCreatedThreads(pr, before, answered);
@@ -2920,10 +2967,9 @@ const addCommentTo = async (
         pending: mode !== "single",
       }),
     );
-    // Clear any mounted or saved draft for this anchor across all surfaces
-    // (e.g. when posted from ReviewBar or InboxPanel while DiffPane is mounted).
-    clearMountedDraftDom(targetKey, pr.locator);
-    saveDraftFor(pr, targetKey, "");
+    // Clear the draft it sent for this anchor across all surfaces (e.g. when posted from
+    // ReviewBar or InboxPanel while DiffPane is mounted).
+    clearSentDraft(pr, targetKey, body);
     // Only success closes the composer — a failure keeps the text in place.
     // Closes only the composer that posted, leaving another composer open if the user opened one meanwhile.
     if (isActive(pr)) {
@@ -3236,8 +3282,7 @@ const addFileCommentTo = async (
         pending: mode !== "single",
       }),
     );
-    clearMountedDraftDom(targetKey, pr.locator);
-    saveDraftFor(pr, targetKey, "");
+    clearSentDraft(pr, targetKey, body);
     if (isActive(pr)) {
       useUi.setState((state) =>
         state.fileComposerPath !== null ? { fileComposerPath: null } : {},
@@ -3420,6 +3465,23 @@ export const requeueOutbox = async (entryIds: string[]): Promise<ReviewWriteResu
 };
 
 /**
+ * A write gesture's draft cleanup: clears the draft `key` it sent, `sent`, across every surface,
+ * and only while that draft still holds the text sent. A draft written there while the write was
+ * out (another reply to the same thread, the same key under another account) is kept.
+ */
+const clearSentDraft = (pr: PrLocated, key: string, sent: string): void => {
+  if (forgetSentDraft(pr, key, sent)) clearMountedDraftDom(key, pr.locator, sent);
+};
+
+/** `clearSentDraft`'s stored half: forgets draft `key` while it holds `sent`; whether it did. */
+const forgetSentDraft = (pr: PrLocated, key: string, sent: string): boolean => {
+  const stored = draftOf(pr, key);
+  if (stored !== undefined && stored !== sent) return false;
+  saveDraftFor(pr, key, "");
+  return true;
+};
+
+/**
  * Replies to a thread. GitHub's semantics: the reply joins an open pending
  * review, or posts immediately when there is none — the refetched payload
  * tells which happened. Returns the refetched payload on success (the inbox
@@ -3430,6 +3492,7 @@ const replyToThreadOn = async (
   threadId: string,
   body: string,
   show: () => void,
+  binding?: WriteBinding,
 ): Promise<ReviewWriteResult | null> => {
   const targetKey = replyDraftKey(threadId);
   try {
@@ -3447,12 +3510,12 @@ const replyToThreadOn = async (
         threadId,
         pending: Boolean(getReviewFor(pr)?.pending),
       }),
+      binding,
     );
-    // Clear any mounted or saved reply draft for this thread across all surfaces
-    // (including when canned "Done" or an Inbox reply succeeded while DiffPane's
-    // ReplyBox was open) BEFORE closing `replyTo`, so unmount never resurrects it.
-    clearMountedDraftDom(targetKey, pr.locator);
-    saveDraftFor(pr, targetKey, "");
+    // Clear the reply draft it sent for this thread across all surfaces (including when canned
+    // "Done" or an Inbox reply succeeded while DiffPane's ReplyBox was open) BEFORE closing
+    // `replyTo`, so unmount never resurrects it.
+    clearSentDraft(pr, targetKey, body);
     // Only success closes the reply box — a failure keeps the text in place.
     // Closes only the reply box that posted, leaving another reply open if the user opened one meanwhile.
     if (isActive(pr)) {
@@ -3487,7 +3550,8 @@ const threadFallbackLocation = (
  * Shared reply(+optional resolve) sequence for both the diff view and the
  * inbox: posts the reply first, skips the resolve with one honest toast when
  * the reply landed in the offline outbox (resolving requires GitHub), and
- * otherwise runs `resolveStep`.
+ * otherwise runs `resolveStep`. One gesture: the reply and the resolve both go under the binding
+ * it started under, so a resolve after the PR was bound otherwise is refused, never sent as it.
  */
 const replyWithOptionalResolveOn = async (
   pr: PrLocated,
@@ -3498,18 +3562,20 @@ const replyWithOptionalResolveOn = async (
     onBeforeReply?: () => void;
     showFailedReply: () => void;
     offlineAction?: ToastAction;
-    resolveStep: () => Promise<void>;
+    resolveStep: (binding: WriteBinding) => Promise<void>;
   },
 ): Promise<boolean> => {
   if (options.resolve) options.onBeforeReply?.();
-  const review = await replyToThreadOn(pr, thread.id, body, options.showFailedReply);
+  const started = beginWriteGesture(pr);
+  const binding = started instanceof Promise ? await started : started;
+  const review = await replyToThreadOn(pr, thread.id, body, options.showFailedReply, binding);
   if (!review) return false;
   if (!options.resolve) return true;
   if (reviewOfWrite(review)?.offline) {
     toast("Reply saved locally — resolve skipped, it needs GitHub", options.offlineAction);
     return true;
   }
-  await options.resolveStep();
+  await options.resolveStep(binding);
   return true;
 };
 
@@ -3545,7 +3611,8 @@ export const replyAndResolveThread = (
     replyWithOptionalResolveOn(pr, thread, body, {
       resolve: true,
       showFailedReply: () => void jumpToFailedReply(pr, thread.id, fallback),
-      resolveStep: () => resolveThreadWithUndo(pr, thread.id, { fallbackPath: thread.path }),
+      resolveStep: (binding) =>
+        resolveThreadWithUndo(pr, thread.id, { fallbackPath: thread.path, binding }),
     }),
   );
 };
@@ -3565,6 +3632,8 @@ const setThreadResolvedFor = async (
   options?: {
     suppressFailureToast?: () => boolean;
     onBeforeFailureToast?: () => void;
+    /** The binding of the gesture it is a step of (a reply's), else one begun now. */
+    binding?: WriteBinding;
   },
 ): Promise<ReviewWriteResult | null> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
@@ -3573,6 +3642,9 @@ const setThreadResolvedFor = async (
       ref,
       (operation) => post<ReviewPayload>(withOperation(prUrl(ref, tail), operation), { threadId }),
       { kind: "resolve", threadId, resolved },
+      undefined,
+      undefined,
+      options?.binding,
     );
   } catch (error) {
     if (!options?.suppressFailureToast?.()) {
@@ -3600,7 +3672,7 @@ const SKIP_UNRESOLVE = Symbol("skip-unresolve");
 const resolveThreadWithUndo = (
   pr: PrTab,
   threadId: string,
-  options?: { inboxThread?: ReviewThreadPayload; fallbackPath?: string },
+  options?: { inboxThread?: ReviewThreadPayload; fallbackPath?: string; binding?: WriteBinding },
 ): Promise<void> =>
   runExclusive(resolveKey(threadId), async () => {
     const inboxThread = options?.inboxThread;
@@ -3693,6 +3765,7 @@ const resolveThreadWithUndo = (
       {
         suppressFailureToast: () => undoTriggered,
         onBeforeFailureToast: () => withdrawClientUndo(pr.locator, undoEntry.id),
+        binding: options?.binding,
       },
     );
     if (resolved !== null) {
@@ -6027,8 +6100,11 @@ const showInInboxAction = (pr: PrTab, threadId: string): ToastAction => ({
  * that key is held (a resolve or unresolve of this thread still in flight)
  * nothing is sent AND the cursor stays, since `runExclusive` skips the body.
  */
-const sendInboxResolve = (pr: PrTab, thread: ReviewThreadPayload): Promise<void> =>
-  resolveThreadWithUndo(pr, thread.id, { inboxThread: thread });
+const sendInboxResolve = (
+  pr: PrTab,
+  thread: ReviewThreadPayload,
+  binding?: WriteBinding,
+): Promise<void> => resolveThreadWithUndo(pr, thread.id, { inboxThread: thread, binding });
 
 /** Resolves a thread from the inbox, moving the cursor to the next unresolved thread at once. */
 export const resolveThreadFromInbox = (thread: ReviewThreadPayload): Promise<void> =>
@@ -6068,7 +6144,7 @@ const replyFromInboxOn = (
     onBeforeReply: () => advanceInboxPast(pr, thread),
     showFailedReply: () => showFailedReplyInInbox(pr, thread.id),
     offlineAction: showInInboxAction(pr, thread.id),
-    resolveStep: () => sendInboxResolve(pr, thread),
+    resolveStep: (binding) => sendInboxResolve(pr, thread, binding),
   });
 
 /**
@@ -6315,13 +6391,16 @@ export const setReviewBody = (
   author?: string | null,
 ): Promise<boolean> => {
   const pr = ref === undefined ? activePr() : writableTarget(ref);
-  return runExclusive(reviewBodyKey(pr), async () => {
+  // The identity it is saved as is the one acting when it was asked for (a live save's), never
+  // whoever acts once a save ahead of it settles.
+  const sentAs = author === undefined ? (actingOf(pr)?.identityKey ?? null) : author;
+  return runExclusiveFor(reviewBodyKey(pr), JSON.stringify([sentAs, body]), async () => {
     const actingNow = actingOf(pr)?.identityKey ?? null;
-    if (author !== undefined && author !== null && actingNow !== author) {
-      saveDraftFor(pr, reviewBodyDraftKey(author), body);
+    if (sentAs !== null && actingNow !== sentAs) {
+      saveDraftFor(pr, reviewBodyDraftKey(sentAs), body);
       return false;
     }
-    const writer = author ?? actingNow;
+    const writer = sentAs ?? actingNow;
     try {
       await mutateReview(
         pr,
@@ -6331,7 +6410,7 @@ export const setReviewBody = (
         undefined,
         { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
       );
-      saveDraftFor(pr, reviewBodyDraftKey(writer), "");
+      forgetSentDraft(pr, reviewBodyDraftKey(writer), body);
     } catch (error) {
       saveDraftFor(pr, reviewBodyDraftKey(writer), body);
       failureToast("Saving the review body failed", error);
