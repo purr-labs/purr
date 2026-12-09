@@ -17,6 +17,8 @@ const REINDENT_BOUND_MS = Number.POSITIVE_INFINITY;
 // TODO(sign-off): measured and set before merge (plan Task 11).
 const SMALL_BLOCKS_BOUND_MS = Number.POSITIVE_INFINITY;
 // TODO(sign-off): measured and set before merge (plan Task 11).
+const MANY_SPLITS_BOUND_MS = Number.POSITIVE_INFINITY;
+// TODO(sign-off): measured and set before merge (plan Task 11).
 const PAST_LIMITS_BOUND_MS = Number.POSITIVE_INFINITY;
 
 const RUNS = 5;
@@ -52,18 +54,24 @@ const fileOf = (rows: readonly ["context" | "del" | "add", string][]): DiffFile 
   };
 };
 
-/** The median CPU time of `RUNS` derivations of `file` at context 3. */
-const medianMs = (file: DiffFile): number => {
+/** The median CPU time of `RUNS` derivations of `file` at `context`. */
+const medianMs = (file: DiffFile, context: number): number => {
   const times = Array.from({ length: RUNS }, () => {
     const start = cpuMs();
-    hideWhitespace(file, "all", 3);
+    hideWhitespace(file, "all", context);
     return cpuMs() - start;
   });
   return times.toSorted((a, b) => a - b)[Math.floor(RUNS / 2)]!;
 };
 
-const measure = (t: TestContext, name: string, file: DiffFile, bound: number): void => {
-  const ms = medianMs(file);
+const measure = (
+  t: TestContext,
+  name: string,
+  file: DiffFile,
+  bound: number,
+  context = 3,
+): void => {
+  const ms = medianMs(file, context);
   t.diagnostic(`${name}: median ${ms.toFixed(1)} ms CPU over ${RUNS} runs`);
   assert.ok(ms <= bound, `${name}: ${ms.toFixed(1)} ms exceeds ${bound} ms`);
 };
@@ -88,6 +96,18 @@ void test("2,000 small blocks derive within their bound", (t) => {
   const file = fileOf(rows);
   assert.equal(hideWhitespace(file, "all", 3).outcome, "reduced");
   measure(t, "2,000 small blocks", file, SMALL_BLOCKS_BOUND_MS);
+});
+
+void test("one shown hunk cut into 5,000 hidden hunks derives within its bound", (t) => {
+  const rows: ["context" | "del" | "add", string][] = [];
+  for (let i = 0; i < 5_000; i++) {
+    rows.push(["del", `x${i}`], ["del", `  r${i}a`], ["del", `  r${i}b`]);
+    rows.push(["add", `y${i}`], ["add", `    r${i}a`], ["add", `    r${i}b`]);
+    rows.push(["context", `k${i}`]);
+  }
+  const file = fileOf(rows);
+  assert.equal(hideWhitespace(file, "all", 1).file?.hunks.length, 5_000);
+  measure(t, "5,000 hidden hunks from one", file, MANY_SPLITS_BOUND_MS, 1);
 });
 
 void test("a block past the matcher's limits gives up within its bound", (t) => {

@@ -411,3 +411,71 @@ void test("a block past the matcher's limits is returned as shown", async (t) =>
   assert.deepEqual(changed(hidden.file), changed(shown));
   assert.ok(changed(hidden.file).some(([type, n]) => type === "add" && n === 551));
 });
+
+/** A modified file with one hunk of `spec`, numbered from line 1 on both sides. */
+const hunkFile = (spec: readonly ["context" | "del" | "add", string][]): DiffFile => {
+  let oldNumber = 1;
+  let newNumber = 1;
+  const hunkLines = spec.map(([type, text]) => {
+    const line = {
+      type,
+      oldNumber: type === "add" ? null : oldNumber,
+      newNumber: type === "del" ? null : newNumber,
+      text,
+    };
+    if (type !== "add") oldNumber += 1;
+    if (type !== "del") newNumber += 1;
+    return line;
+  });
+  return {
+    path: "big.ts",
+    oldPath: "big.ts",
+    displayPath: "big.ts",
+    status: "modified",
+    binary: false,
+    oldBlob: "1".repeat(40),
+    newBlob: "2".repeat(40),
+    oldMode: "100644",
+    newMode: "100644",
+    hunks: [{ header: "", oldStart: 1, newStart: 1, lines: hunkLines }],
+    additions: hunkLines.filter((l) => l.type === "add").length,
+    deletions: hunkLines.filter((l) => l.type === "del").length,
+  };
+};
+
+void test("a block of a million added lines comes back as shown", () => {
+  const added = Array.from({ length: 1_000_000 }, (_, i): ["add", string] => ["add", `l${i}`]);
+  const shown = hunkFile(added);
+  const hidden = hide(shown);
+  assert.equal(hidden.outcome, "unchanged");
+  assert.equal(hidden.file?.additions, 1_000_000);
+  assert.equal(hidden.file?.hunks[0]?.lines.length, 1_000_000);
+});
+
+void test("one shown hunk splits into thousands of hidden hunks with their own starts", () => {
+  // Each block: a real change and two re-indented lines, then one context row.
+  // Shown, the single context rows keep one hunk; hidden at context 1, the
+  // re-indented pairs become context and every block's change is its own hunk.
+  const BLOCKS = 3_000;
+  const spec: ["context" | "del" | "add", string][] = [];
+  for (let i = 0; i < BLOCKS; i += 1) {
+    spec.push(["del", `x${i}`], ["del", `  r${i}a`], ["del", `  r${i}b`]);
+    spec.push(["add", `y${i}`], ["add", `    r${i}a`], ["add", `    r${i}b`]);
+    spec.push(["context", `k${i}`]);
+  }
+  const file = hunkFile(spec);
+  const shown = { ...file, hunks: [{ ...file.hunks[0]!, header: "label" }] };
+  const hidden = hide(shown, 1);
+  assert.equal(hidden.outcome, "reduced");
+  const hunks = hidden.file!.hunks;
+  assert.equal(hunks.length, BLOCKS);
+  assert.equal(hidden.file!.additions, BLOCKS);
+  assert.equal(hidden.file!.deletions, BLOCKS);
+  hunks.forEach((hunk, i) => {
+    // Block i holds old and new lines 4i+1..4i+4; hunk i opens on k(i-1).
+    assert.equal(hunk.oldStart, i === 0 ? 1 : 4 * i, `old start of hunk ${i}`);
+    assert.equal(hunk.newStart, i === 0 ? 1 : 4 * i, `new start of hunk ${i}`);
+    assert.equal(hunk.header, i === 0 ? "label" : "", `label of hunk ${i}`);
+    assertNumbered(hunk);
+  });
+});

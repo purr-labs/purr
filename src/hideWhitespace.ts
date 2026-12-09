@@ -122,7 +122,8 @@ const pairHunk = (units: Unit[], policy: WhitespacePolicy): { units: Unit[]; pai
   const flush = () => {
     const result = pairBlock(block, policy);
     if (result) paired = true;
-    out.push(...(result ?? block));
+    // A loop, not a spread: a block can hold more rows than a call takes arguments.
+    for (const unit of result ?? block) out.push(unit);
     block = [];
   };
   for (const unit of units) {
@@ -155,21 +156,23 @@ const startOf = (units: Unit[], before: number, side: "oldNumber" | "newNumber")
 const recut = (shown: DiffHunk, units: Unit[], c: number): DiffHunk[] => {
   const changes = units.flatMap((u, i) => (isChange(u) ? [i] : []));
   const hunks: DiffHunk[] = [];
+  // The line before the next slice on each side: the last numbered row above
+  // it, else the shown hunk's own convention. Slices only move forward, so one
+  // pass over the rows above them keeps both.
+  let oldBefore = Math.max(shown.oldStart - 1, 0);
+  let newBefore = Math.max(shown.newStart - 1, 0);
+  let above = 0;
   let first = 0;
   for (let k = 1; k <= changes.length; k += 1) {
     if (k < changes.length && changes[k]! - changes[k - 1]! - 1 <= 2 * c) continue;
     const from = Math.max(0, changes[first]! - c);
     const to = Math.min(units.length - 1, changes[k - 1]! + c);
+    for (; above < from; above += 1) {
+      const row = units[above]!.row;
+      if (row.oldNumber !== null) oldBefore = row.oldNumber;
+      if (row.newNumber !== null) newBefore = row.newNumber;
+    }
     const slice = units.slice(from, to + 1);
-    // The line before the slice on each side: the last numbered row above it,
-    // else the shown hunk's own convention.
-    const above = units.slice(0, from);
-    const oldBefore =
-      above.findLast((u) => u.row.oldNumber !== null)?.row.oldNumber ??
-      Math.max(shown.oldStart - 1, 0);
-    const newBefore =
-      above.findLast((u) => u.row.newNumber !== null)?.row.newNumber ??
-      Math.max(shown.newStart - 1, 0);
     hunks.push({
       header: from === 0 ? shown.header : "",
       oldStart: startOf(slice, oldBefore, "oldNumber"),
@@ -199,7 +202,7 @@ export const hideWhitespace = (
   for (const hunk of shown.hunks) {
     const result = pairHunk(unitsOf(hunk), policy);
     paired ||= result.paired;
-    hunks.push(...recut(hunk, result.units, context));
+    for (const cut of recut(hunk, result.units, context)) hunks.push(cut);
   }
   if (!paired) return { file: { ...shown, whitespace }, outcome: "unchanged" };
   const file: DiffFile = {
