@@ -343,9 +343,10 @@ export interface DiffFile {
   leftCommit?: string;
   /**
    * How the whitespace toggle treated this file, when it was on: `hidden`
-   * (every whitespace change hidden, `git diff -w`) or `indentation` (a file
-   * where indentation is syntax, such as Python or YAML: only trailing
-   * whitespace hidden, so indentation changes still show). Absent when
+   * (lines the shown diff changed only in whitespace hidden, within each change
+   * block; src/hideWhitespace.ts) or `indentation` (a file where indentation is
+   * syntax, such as Python or YAML: only trailing whitespace hidden, so
+   * indentation changes still show). Absent when
    * whitespace is shown.
    */
   whitespace?: "hidden" | "indentation";

@@ -767,7 +767,7 @@ export interface UiState extends PrSnapshot {
   guideSeen: boolean;
   /** Seen What's New release IDs (`null` before first-boot baseline seed); persisted globally. */
   seenReleaseIds: readonly string[] | null;
-  /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
+  /** Hides whitespace-only diff changes (derived server-side from the shown diff); persisted, applies globally. */
   hideWhitespace: boolean;
   /**
    * Wraps long code lines (pre-wrap) when true, or leaves them unwrapped with

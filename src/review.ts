@@ -372,7 +372,7 @@ export interface DiffForOptions {
   scope: ResolvedScope;
   path?: string;
   context?: number;
-  /** Hides whitespace-only changes (`git diff -w`); cached separately from the default. */
+  /** Hides whitespace-only changes, derived from the shown diff (src/hideWhitespace.ts); cached separately from the default. */
   ignoreWhitespace?: boolean;
 }
 
