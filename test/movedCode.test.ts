@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { parseDiff } from "../src/git.ts";
 import {
@@ -13,7 +13,12 @@ import {
   getMoveGroup,
 } from "../src/movedCode.ts";
 import type { MoveDetectionOptions, MoveDetectionProgress } from "../src/movedCode.ts";
-import type { CodeMove, DiffFile } from "@purr/api-types";
+import type { CodeMove, DiffFile, DiffHunk } from "@purr/api-types";
+import { collectDiffFiles } from "../src/moveWorker.ts";
+import { diffFor } from "../src/review.ts";
+import { resolvedScope } from "../src/scopeResolver.ts";
+import { scenario } from "./helpers/reviewScenario.ts";
+import { sessionFor } from "./helpers/prServer.ts";
 
 /* ------------------------------------------------------------- exact moves */
 
@@ -4908,5 +4913,73 @@ void test("detectMoves applies the overlapping join that starts last first", () 
       [1, 12, 1, 10],
       [15, 32, 11, 24],
     ],
+  );
+});
+
+/* ------------------------------------------------- hidden-mode collection */
+
+/** Every row with both numbers and its marker, and each hunk's starts and counts. */
+const hunkRows = (hunk: DiffHunk) => ({
+  header: hunk.header,
+  oldStart: hunk.oldStart,
+  newStart: hunk.newStart,
+  rows: hunk.lines.map((l) => [l.type, l.oldNumber, l.newNumber, l.text]),
+});
+const fileRows = (files: readonly DiffFile[]) =>
+  files.map((f) => ({
+    path: f.path,
+    oldPath: f.oldPath,
+    additions: f.additions,
+    deletions: f.deletions,
+    hunks: f.hunks.map(hunkRows),
+  }));
+
+const reindentFixture = (t: TestContext) => {
+  const block = Array.from({ length: 6 }, (_, i) => `const v${i} = compute(${i});`);
+  const filler = Array.from({ length: 8 }, (_, i) => `// filler ${i}`);
+  return scenario(t, [
+    {
+      "moved.ts": [...filler, ...block, "", ...filler].join("\n") + "\n",
+      "reindent.ts": "function f() {\nif (x) {\nrun();\n}\nreturn 1;\n}\n",
+      "a.py": "def f():\n    if x:\n        y()\n    z()\n",
+      "eof.ts": "one\ntwo",
+    },
+    {
+      "moved.ts":
+        [
+          "export const init = () => {",
+          ...block.map((l) => `  ${l}`),
+          "};",
+          ...filler,
+          "",
+          ...filler,
+        ].join("\n") + "\n",
+      "reindent.ts": "function f() {\n  if (x) {\n    run();\n  }\n  return 2;\n}\n",
+      "a.py": "def f():\n    if x:\n    y()\n    z()   \n",
+      "eof.ts": "one\ntwo\nthree\n",
+    },
+  ]);
+};
+
+void test("the move worker's hidden-mode files are the hidden pane's at context 3", async (t) => {
+  const s = await reindentFixture(t);
+  const session = sessionFor(s.root, s.oids, { collapsed: [], notes: [], marks: [], acks: [] });
+  const scope = await resolvedScope(session, "head");
+  const pane = await diffFor(session, { scope, context: 3, ignoreWhitespace: true });
+  const worker = await collectDiffFiles(
+    {
+      id: 1,
+      type: "detect",
+      repoDir: s.root,
+      baseRev: scope.left,
+      headRev: scope.right,
+      whitespaceMode: "hidden",
+    },
+    15_000,
+  );
+  assert.deepEqual(fileRows(worker), fileRows(pane.files));
+  assert.deepEqual(
+    pane.files.map((f) => f.path),
+    ["a.py", "eof.ts", "moved.ts", "reindent.ts"],
   );
 });

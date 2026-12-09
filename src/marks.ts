@@ -1042,7 +1042,6 @@ export const prefetchScopeDiff = async (
       head: revs.head,
       context: 1,
       dir: session.dir,
-      ignoreWhitespace: false,
     });
     const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
     const cached = raw !== null && complete;
@@ -1088,7 +1087,6 @@ export const scopeDiffLoad = async (
     head: revs.head,
     context: 1,
     dir: session.dir,
-    ignoreWhitespace: false,
   });
   const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
   const cached = raw !== null && complete;

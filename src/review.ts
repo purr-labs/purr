@@ -2614,7 +2614,7 @@ export const resolveDiffPaths = async (
  * Throws when git fails.
  */
 const diffFiles = async (
-  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath" | "ignoreWhitespace">,
+  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath">,
   groups: string[][] | undefined,
   hide: boolean | undefined,
 ): Promise<DiffEntry[]> => {

@@ -13,12 +13,7 @@ import {
   type MoveOutlinesMap,
 } from "./symbolMoves.ts";
 import type { BlobOutline, CodeMove, DiffFile, WhitespaceMode } from "@purr/api-types";
-import {
-  byDiffPath,
-  crossingRenames,
-  hiddenWhitespacePlan,
-  whitespaceSignificant,
-} from "./whitespace.ts";
+import { diffEntryFor, hiddenFilesOf } from "./whitespace.ts";
 
 export {
   DETECTOR_VERSION,
@@ -263,9 +258,12 @@ export const loadCandidateBlobLines = async (
  * Uses checked execFile collection with canonical flags (--no-ext-diff, --no-textconv)
  * and bounded buffer/timeout so Git failures throw rather than silently producing zero moves.
  */
+/** The context the worker diffs at, and derives the hidden view at. */
+const DIFF_CONTEXT = 3;
+
 const BASE_DIFF_OPTIONS = [
   "diff",
-  "--unified=3",
+  `--unified=${DIFF_CONTEXT}`,
   "-M",
   "--no-color",
   "--no-ext-diff",
@@ -274,7 +272,7 @@ const BASE_DIFF_OPTIONS = [
   ...PATCH_OPTIONS,
 ] as const;
 
-const collectDiffFiles = async (
+export const collectDiffFiles = async (
   req: MoveWorkerDetectRequest,
   timeoutMs: number,
 ): Promise<DiffFile[]> => {
@@ -285,68 +283,16 @@ const collectDiffFiles = async (
     encoding: "utf8" as const,
   };
 
-  const runDiff = async (
-    extraFlags: readonly string[],
-    paths?: readonly string[],
-    pathspecs?: readonly string[],
-  ): Promise<DiffFile[]> => {
-    const argv = git.gitArgv({
-      pins: [...COMPARE_PINS, ...PATCH_PINS],
-      options: [...BASE_DIFF_OPTIONS, ...extraFlags],
-      revs: [req.baseRev, req.headRev],
-      paths,
-      pathspecs,
-    });
-    const { stdout } = await git.execGit(["-C", req.repoDir, ...argv], execOpts);
-    return git.parseDiff(stdout);
-  };
-
-  if (req.whitespaceMode !== "hidden") {
-    return runDiff([]);
-  }
-
-  const nameArgv = git.gitArgv({
-    pins: COMPARE_PINS,
-    options: [
-      "diff",
-      "--name-status",
-      "-z",
-      "-M",
-      "--no-ext-diff",
-      "--no-textconv",
-      ...COMPARE_OPTIONS,
-    ],
+  const argv = git.gitArgv({
+    pins: [...COMPARE_PINS, ...PATCH_PINS],
+    options: BASE_DIFF_OPTIONS,
     revs: [req.baseRev, req.headRev],
   });
-  const { stdout: nameStdout } = await git.execGit(["-C", req.repoDir, ...nameArgv], execOpts);
-  const changed = git.parseNameStatus(nameStdout);
-  if (changed.length === 0) {
-    return [];
-  }
-
-  let hasSignificant = false;
-  let hasOther = false;
-  for (const file of changed) {
-    const isSig =
-      whitespaceSignificant(file.path) ||
-      Boolean(file.oldPath && whitespaceSignificant(file.oldPath));
-    if (isSig) hasSignificant = true;
-    else hasOther = true;
-  }
-
-  if (!hasSignificant) {
-    return runDiff(["-w"]);
-  }
-  if (!hasOther) {
-    return runDiff(["--ignore-space-at-eol"]);
-  }
-
-  const plan = hiddenWhitespacePlan(crossingRenames(changed));
-  const [hidden, kept] = await Promise.all([
-    runDiff(["-w"], undefined, plan.hiddenPathspecs),
-    runDiff(["--ignore-space-at-eol"], plan.keptPaths, plan.keptPathspecs),
-  ]);
-  return [...hidden, ...kept].toSorted(byDiffPath);
+  const { stdout } = await git.execGit(["-C", req.repoDir, ...argv], execOpts);
+  const files = git.parseDiff(stdout);
+  if (req.whitespaceMode !== "hidden") return files;
+  // The hidden view is the pane's: derived from this shown diff at its context.
+  return hiddenFilesOf(files.map((f) => diffEntryFor(f, DIFF_CONTEXT, true)));
 };
 
 const handleDetect = async (req: MoveWorkerDetectRequest): Promise<void> => {

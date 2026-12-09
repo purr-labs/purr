@@ -8,6 +8,13 @@ import { parseDiff } from "../src/git.ts";
 import { MoveCache, defaultMoveCacheDeps } from "../src/moveCache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
+/** The hide-whitespace derivation, whose output is hidden-mode detection's input. */
+const DERIVATION_FILES = [
+  "src/hideWhitespace.ts",
+  "src/whitespace.ts",
+  "packages/diff/src/match.ts",
+] as const;
+
 /**
  * Computes the canonical SHA-256 hash of the detector source files.
  * Normalizes CRLF to LF and strips the self-referential `DETECTOR_SOURCE_HASH` line.
@@ -42,6 +49,11 @@ export function computeCurrentDetectorSourceHash(root = process.cwd()): string {
   // The git configuration the worker's diffs run under decides its input.
   hasher.update("\nsrc/gitPins.ts:\n");
   hasher.update(gitPinsRaw);
+  // Hidden-mode detection reads the hidden view these derive (design 2026-12-09 §4.3).
+  for (const derivation of DERIVATION_FILES) {
+    hasher.update(`\n${derivation}:\n`);
+    hasher.update(readFileSync(join(root, derivation), "utf8").replace(/\r\n/g, "\n"));
+  }
   return hasher.digest("hex");
 }
 
@@ -54,7 +66,8 @@ void test("detector source hash matches DETECTOR_SOURCE_HASH (version bump guard
 DETECTOR SOURCE CODE HAS CHANGED WITHOUT UPDATING VERSION / HASH
 ======================================================================
 The cryptographic hash of src/movedCode.ts, src/moveWorker.ts,
-src/symbolMoves.ts, src/outlinesForMoves.ts and/or src/gitPins.ts
+src/symbolMoves.ts, src/outlinesForMoves.ts, src/gitPins.ts,
+src/hideWhitespace.ts, src/whitespace.ts and/or packages/diff/src/match.ts
 does not match DETECTOR_SOURCE_HASH in src/movedCode.ts.
 
 Expected: "${DETECTOR_SOURCE_HASH}"
@@ -109,14 +122,14 @@ void test("a version change retires cache entries written under the old one", ()
 });
 
 /**
- * The versions whose results were computed from git output under the user's own
- * configuration (before the pinned configuration, design 2026-12-09 §4.2): a
- * user with non-default config could have cached moves the pinned diff no
- * longer produces.
+ * Versions whose cached moves the current detector may not produce (design
+ * 2026-12-09 §4.2–4.3): v19 and v20 read git output under the user's own
+ * configuration; v21 and v22 detected hidden-mode moves on `git diff -w`, not
+ * on the view derived from the shown diff.
  */
-const RETIRED_BY_PINNED_CONFIG = ["v19", "v20"];
+const RETIRED_VERSIONS = ["v19", "v20", "v21", "v22"];
 
-void test("entries cached before the pinned git configuration are not served", (t) => {
+void test("entries cached by a retired detector version are not served", (t) => {
   const dir = tmpDir(t, "purr-move-cache-");
   const cache = new MoveCache({
     deps: { ...defaultMoveCacheDeps, cacheDir: () => dir },
@@ -124,7 +137,7 @@ void test("entries cached before the pinned git configuration are not served", (
   });
   const base = "1".repeat(40);
   const head = "2".repeat(40);
-  for (const version of RETIRED_BY_PINNED_CONFIG) {
+  for (const version of RETIRED_VERSIONS) {
     cache.write("octo/repo", base, head, version, {
       base,
       head,
