@@ -1,4 +1,4 @@
-import { HIDE_WHITESPACE_FLAGS } from "../src/git.ts";
+import { DIFF_ALGORITHM } from "../src/git.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -174,7 +174,7 @@ const gitHunks = (
   try {
     out = execFileSync(
       "git",
-      ["diff", "--no-index", "--no-color", "-U3", ...(hidden ? HIDE_WHITESPACE_FLAGS : []), a, b],
+      ["diff", "--no-index", "--no-color", "-U3", DIFF_ALGORITHM, ...(hidden ? ["-w"] : []), a, b],
       { encoding: "utf8" },
     );
   } catch (err: unknown) {

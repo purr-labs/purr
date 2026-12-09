@@ -3133,7 +3133,12 @@ export const commitDiffPosition = async (
   side: Side,
   line: number,
 ): Promise<{ position: number; row: DiffLine } | null> => {
-  const raw = await git.rawDiffOrNull({ base: session.base, head: commit, dir: session.dir });
+  const raw = await git.rawDiffOrNull({
+    base: session.base,
+    head: commit,
+    dir: session.dir,
+    numbering: "github",
+  });
   if (raw === null) throw new Error("git diff failed");
   return diffPosition(git.parseDiff(raw), path, side, line);
 };

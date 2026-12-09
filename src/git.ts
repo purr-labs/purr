@@ -151,6 +151,12 @@ export interface RawDiffOptions {
    * Which files get which is `whitespace.ts`'s rule, applied in review.ts.
    */
   ignoreWhitespace?: boolean | "eol";
+  /**
+   * `github`: the diff GitHub numbers a comment's `position` in
+   * (src/commitAnchor.ts), so git's default Myers, which those positions were
+   * verified against, rather than the histogram purr shows (`DIFF_ALGORITHM`).
+   */
+  numbering?: "github";
 }
 
 /**
@@ -167,20 +173,20 @@ export const literalPathspec = (path: string): string => `:(literal)${path}`;
 const NO_DRIVERS = ["--no-ext-diff", "--no-textconv"] as const;
 
 /**
- * `git diff`'s flags for hiding every whitespace change. Histogram, not git's
- * default Myers: once indentation is ignored, code moved out of a block into
- * a new, less-indented helper matches as well as, or slightly better than,
- * the code that stayed, and Myers, minimising the edit, aligns the moved
- * lines, marking the unchanged caller deleted and re-added. Histogram anchors
- * on the longest run of lines rare on both sides, which usually keeps the
- * alignment the whitespace-shown diff has, sometimes for a line or two more
- * of edit; a moved block longer than what stayed still wins. Moved-code
- * detection diffs with these flags too, so `test/detectorVersion.test.ts`
- * hashes them. Only this mode: the shown diff stays on git's
- * default, the algorithm GitHub numbers comment positions by
- * (src/commitAnchor.ts).
+ * The diff algorithm of every diff purr shows: histogram, not git's default
+ * Myers, pinned so a user's own `diff.algorithm` can't change what purr shows.
+ * Myers finds a smallest edit and breaks ties blindly; histogram anchors on
+ * the longest run of lines rare on both sides. That matters most when
+ * whitespace is hidden: code moved out of a block into a new, less-indented
+ * helper then matches as well as the code that stayed, and Myers aligns the
+ * moved lines, marking the unchanged caller deleted and re-added. Measured on
+ * this repository's history, histogram in both modes realigns lines on the
+ * whitespace toggle in fewer files and by fewer lines than Myers in both, or
+ * than mixing the two. Moved-code detection diffs with it too, so
+ * `test/detectorVersion.test.ts` hashes it. The one diff that keeps Myers is
+ * the one GitHub's comment positions are numbered by (`commitDiffPosition`).
  */
-export const HIDE_WHITESPACE_FLAGS = ["-w", "--diff-algorithm=histogram"] as const;
+export const DIFF_ALGORITHM = "--diff-algorithm=histogram";
 
 export interface GitArgv {
   /** The subcommand and its options, e.g. ["diff", "--name-status", "-z"]. */
@@ -2474,6 +2480,7 @@ const rawDiffArgs = ({
   oldPath,
   context = 3,
   ignoreWhitespace,
+  numbering,
 }: RawDiffOptions): { args: string[]; rootArgs: string[] | null } => {
   const span = range
     ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
@@ -2481,8 +2488,16 @@ const rawDiffArgs = ({
       ? [`${commit}^`, commit]
       : [base, head];
   // `--full-index`: each file's `index` line names both blobs in full (see `parseDiff`).
-  const flags = ["diff", `--unified=${context}`, "-M", "--no-color", "--full-index", ...NO_DRIVERS];
-  if (ignoreWhitespace === true) flags.push(...HIDE_WHITESPACE_FLAGS);
+  const flags = [
+    "diff",
+    `--unified=${context}`,
+    "-M",
+    "--no-color",
+    "--full-index",
+    ...NO_DRIVERS,
+    numbering === "github" ? "--diff-algorithm=myers" : DIFF_ALGORITHM,
+  ];
+  if (ignoreWhitespace === true) flags.push("-w");
   else if (ignoreWhitespace === "eol") flags.push("--ignore-space-at-eol");
   const callerPaths =
     paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);

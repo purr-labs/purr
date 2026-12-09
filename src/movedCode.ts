@@ -44,7 +44,7 @@ declare module "@purr/api-types" {
 export const DETECTOR_VERSION = "v20";
 
 /**
- * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, and `src/outlinesForMoves.ts`), plus the hidden-whitespace diff flags (`HIDE_WHITESPACE_FLAGS` in `src/git.ts`).
+ * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, and `src/outlinesForMoves.ts`), plus the diff algorithm (`DIFF_ALGORITHM` in `src/git.ts`).
  *
  * GUARD:
  * A guard test in `test/detectorVersion.test.ts` validates that the actual source hash matches
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "c3baaddebf78e6de1718f133092fa2181947d5c73439cede75709a7202c53282";
+  "c0332125e5bbf0b5afeed95105fce982da265e2b331d99c0e21ca2267c6acedc";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */

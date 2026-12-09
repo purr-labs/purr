@@ -202,3 +202,28 @@ void test("commitDiffPosition numbers against the PR's CURRENT merge base, even 
   assert.equal(at?.position, 7);
   assert.equal(at?.row.text, "X");
 });
+
+void test("commitDiffPosition numbers with git's default Myers, not the histogram purr shows", async (t) => {
+  // GitHub's positions were verified against git's default diff. Here the
+  // two algorithms disagree: Myers deletes "b" and "}" and adds "{" and "b"
+  // (RIGHT 3 is "+b", position 5); histogram adds "}" and "{" and keeps "b"
+  // (RIGHT 3 is context, position 3).
+  const dir = tmpDir(t, "purr-commit-anchor-alg-");
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@t");
+  git("config", "user.name", "t");
+  writeFileSync(join(dir, "f.txt"), "b\n}\n}\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(join(dir, "f.txt"), "}\n{\nb\n");
+  git("commit", "-aqm", "c1");
+  const c1 = git("rev-parse", "HEAD");
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the two Session fields commitDiffPosition reads
+  const session = { base, dir } as unknown as Session;
+  const at = await commitDiffPosition(session, c1, "f.txt", "RIGHT", 3);
+  assert.equal(at?.position, 5);
+  assert.equal(at?.row.type, "add");
+});

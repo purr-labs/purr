@@ -317,3 +317,25 @@ void test("with whitespace hidden, a loop extracted into a helper above its call
   assert.deepEqual(await rowsFor("show"), [...helper, ...caller]);
   assert.deepEqual(await rowsFor("hide"), [...helper, ...caller]);
 });
+
+void test("whitespace shown and hidden diff with the same algorithm, so the toggle alone does not realign", async (t) => {
+  // No whitespace changes at all, and an input where Myers and histogram
+  // disagree: Myers deletes "b" and "}" and adds "{" and "b"; histogram adds
+  // "}" and "{" and deletes both "}". Diffing the two modes with different
+  // algorithms would make the toggle realign a file it has nothing to hide in.
+  const s = await scenario(t, [{ "a.ts": "b\n}\n}\n" }, { "a.ts": "}\n{\nb\n" }]);
+  const rowsFor = async (ws: "show" | "hide") => {
+    const res = await fetch(`${s.pr}/diff?path=a.ts&ws=${ws}`);
+    assert.equal(res.status, 200);
+    // oxlint-disable-next-line no-unsafe-type-assertion -- server json response
+    return changedRows(((await res.json()) as { files: DiffFile[] }).files);
+  };
+  const histogram = [
+    ["add", 1],
+    ["add", 2],
+    ["del", 2],
+    ["del", 3],
+  ];
+  assert.deepEqual(await rowsFor("show"), histogram);
+  assert.deepEqual(await rowsFor("hide"), histogram);
+});
