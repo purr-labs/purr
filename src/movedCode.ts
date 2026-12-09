@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "29621c76b88c2423f3ff42288e0685ef4b3c9b9ab17c7947d1555d6a2f55fd6b";
+  "0ce3c7f8ad0fe15c57a7a83c276eff3429f1e8432d3a3f938a34a94fb55c6fc8";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -1718,23 +1718,25 @@ const REFLOW_GAP_STEPS: ReadonlyArray<readonly [number, number]> = (() => {
 })();
 
 /**
- * The line without a trailing line or block comment. Quoted strings are skipped, so a `//` or
- * `/*` inside one (a URL, a pattern) is not taken for a comment.
+ * The line without its trailing line and block comments. Quoted strings are skipped, so a `//`
+ * or `/*` inside one (a URL, a pattern) is not taken for a comment, and so is an escaped
+ * character outside one (the `\\/` of a regex literal).
  */
 function withoutTrailingComment(text: string): string {
   let quote = "";
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
-    if (quote) {
-      if (ch === "\\") i++;
-      else if (ch === quote) quote = "";
+    if (ch === "\\") {
+      i++;
+    } else if (quote) {
+      if (ch === quote) quote = "";
     } else if (ch === '"' || ch === "'" || ch === "`") {
       quote = ch;
     } else if (ch === "/" && text[i + 1] === "/") {
-      return text.slice(0, i).trimEnd();
+      return withoutTrailingComment(text.slice(0, i).trimEnd());
     } else if (ch === "/" && text[i + 1] === "*") {
       const close = text.indexOf("*/", i + 2);
-      if (close === text.length - 2) return text.slice(0, i).trimEnd();
+      if (close === text.length - 2) return withoutTrailingComment(text.slice(0, i).trimEnd());
       if (close === -1) return text;
       i = close + 1;
     }
@@ -1983,6 +1985,8 @@ function expandSingleGroupsWithInternalEdits(
 
   const expandedCandidates: MatchCandidate[] = [];
   const seenExpanded = new Set<string>();
+  // Expansions whose walk crossed a reflow (scored on the walk's own alignment)
+  const reflowExpansions = new Set<MatchCandidate>();
 
   // Seeds in one chain of islands walk the same gaps. Each step, and where a walk goes from each
   // edge in total, is cached per pair of runs and direction, so a long chain is walked once
@@ -2184,7 +2188,7 @@ function expandSingleGroupsWithInternalEdits(
     seenExpanded.add(gapKey);
 
     const gLen = Math.max(dLen, aLen);
-    expandedCandidates.push({
+    const expansion: MatchCandidate = {
       delRunIdx: seed.delRunIdx,
       delStart: extent.dStart,
       delEnd: extent.dEnd,
@@ -2195,8 +2199,33 @@ function expandSingleGroupsWithInternalEdits(
       kind: "edited",
       text: subD.map(getKey).join("\n"),
       score: Math.max(seed.score + 1, lcs * baseWeight - 1),
-    });
+    };
+    expandedCandidates.push(expansion);
+    if (byAlignment) reflowExpansions.add(expansion);
   }
+
+  // Each seed in a reflowed chain proposes its own extent, and those of neighbouring seeds overlap.
+  // Of two that score the same, the later is claimed first (the final sort is stable), so the
+  // choice does not depend on the order seeds were visited in. Later rather than earlier because a
+  // search widens an extent backward before forward, so the later one leaves the earlier its own
+  // start: over 19,500 patterns of reflowed islands it left the fewest moves short of the best
+  // coverage. Only these extents are reordered; every other candidate keeps its place.
+  const reflowSlots: number[] = [];
+  expandedCandidates.forEach((c, i) => {
+    if (reflowExpansions.has(c)) reflowSlots.push(i);
+  });
+  const reflowByPosition = reflowSlots
+    .map((i) => expandedCandidates[i]!)
+    .toSorted(
+      (a, b) =>
+        b.delRunIdx - a.delRunIdx ||
+        b.delStart - a.delStart ||
+        b.addRunIdx - a.addRunIdx ||
+        b.addStart - a.addStart,
+    );
+  reflowSlots.forEach((slot, n) => {
+    expandedCandidates[slot] = reflowByPosition[n]!;
+  });
 
   // Bridge adjacent 1->1 fragments in the same (delRun, addRun) separated by <= 2 edited/inserted/deleted lines.
   const pairBuckets = new Map<string, MatchCandidate[]>();
@@ -2209,7 +2238,11 @@ function expandSingleGroupsWithInternalEdits(
     }
     list.push(cand);
   }
+  // An extent that crossed a reflow is not bridged further: its walk already crossed every gap it
+  // could, and a chain of them would make the bridge, which rescores the whole chain from every
+  // fragment in it, quadratic in the chain.
   for (const cand of expandedCandidates) {
+    if (reflowExpansions.has(cand)) continue;
     const pairKey = `${cand.delRunIdx}:${cand.addRunIdx}`;
     pairBuckets.get(pairKey)?.push(cand);
   }
@@ -2489,18 +2522,7 @@ function expandSingleGroupsWithInternalEdits(
     });
   }
 
-  // Ties go to the later group, so which of two equal overlapping extents is claimed does not
-  // depend on the order their seeds were visited in. Later rather than earlier because a search
-  // widens an extent backward before forward, so the later one leaves the earlier its own start:
-  // over 19,500 patterns of reflowed islands it left the fewest moves short of the best coverage.
-  combinedGroups.sort(
-    (a, b) =>
-      b.score - a.score ||
-      b.delRunIdx - a.delRunIdx ||
-      b.delStart - a.delStart ||
-      b.addRunIdx - a.addRunIdx ||
-      b.addStart - a.addStart,
-  );
+  combinedGroups.sort((a, b) => b.score - a.score);
   return combinedGroups;
 }
 

@@ -80,3 +80,55 @@ for (const { islands, islandLines, boundMs } of CASES) {
     assert.ok(median < boundMs, `median ${median.toFixed(0)} ms CPU exceeds ${boundMs} ms`);
   });
 }
+
+// Blocks moved one after another, each a 2-line island, a call joined onto one line, a 12-line
+// island and two unrelated replaced lines. The reflow walk joins each block's islands; the
+// adjacent-fragment bridge, which rescores a whole chain from every fragment in it, must not then
+// chain the blocks across the replaced lines. Measured when written: this code 0.05 s; bridging
+// reflowed extents 7.7 s.
+void test("detectMoves does not bridge reflowed extents into a chain across replaced lines", (t) => {
+  const before: string[] = [];
+  const after: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    for (let k = 0; k < 2; k++) {
+      const line = `  const lead${i}_${k} = begin${i}_${k}(ctx);`;
+      before.push(line);
+      after.push(line);
+    }
+    before.push(`  report${i}(`, `    value${i},`, "  );");
+    after.push(`  report${i}(value${i});`);
+    for (let k = 0; k < 12; k++) {
+      const line = `  const body${i}_${k} = work${i}_${k}(ctx);`;
+      before.push(line);
+      after.push(line);
+    }
+    for (let k = 0; k < 2; k++) {
+      before.push(`  legacy${i}_${k}(old);`);
+      after.push(`  modern${i}_${k}.run(fresh);`);
+    }
+  }
+  const files = parseDiff(
+    [
+      "diff --git a/src/old.ts b/src/old.ts",
+      "--- a/src/old.ts",
+      "+++ b/src/old.ts",
+      `@@ -1,${before.length + 1} +1,1 @@`,
+      ...before.map((l) => `-${l}`),
+      " context",
+      "diff --git a/src/new.ts b/src/new.ts",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/new.ts",
+      `@@ -0,0 +1,${after.length} @@`,
+      ...after.map((l) => `+${l}`),
+      "",
+    ].join("\n"),
+  );
+  const start = cpuMs();
+  const result = detectMoves(files, PHASE_B_OPTIONS);
+  const ms = cpuMs() - start;
+  t.diagnostic(`${ms.toFixed(0)} ms CPU`);
+  assert.equal(result.curtailed, false);
+  assert.equal(result.moves.length, 100);
+  assert.ok(ms < 1000, `${ms.toFixed(0)} ms CPU exceeds 1000 ms`);
+});

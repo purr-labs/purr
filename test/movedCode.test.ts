@@ -4182,11 +4182,14 @@ void test("detectMoves keeps two consolidations whose shared blocks are together
 
 void test("detectMoves does not let a trailing comment hide a deleted statement from the reflow check", () => {
   const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
-  // With and without whitespace before the comment, and a `//` inside a string that is no comment
+  // With and without whitespace before the comment, two block comments, and a `//` inside a
+  // string or made by a regex's escaped slash, which are no comments
   for (const purge of [
     "  purge(tokens); // obsolete",
     "  purge(tokens);// obsolete",
     '  purge("tags,// active");',
+    "  purge(/route\\//);",
+    "  purge(tokens); /* old */ /* unused */",
   ]) {
     const diff = [
       ...deletedHunk("src/old.ts", 1, [
@@ -4290,6 +4293,37 @@ void test("detectMoves chooses between reflowed extents by score, not by which s
     [
       [1, 10, 1, 8],
       [13, 23, 9, 17],
+    ],
+  );
+});
+
+void test("detectMoves keeps the claim order of exact moves when an unrelated move is edited", () => {
+  // a.ts's seven calls went to b.ts (1-4), c.ts (3-6) and d.ts (5-7). The edited move between
+  // e.ts and f.ts must not change which of those overlapping exact moves is claimed first.
+  const dispatch = Array.from({ length: 7 }, (_, i) => `  dispatch${i + 1}(item${i + 1});`);
+  const other = Array.from({ length: 7 }, (_, i) => `  const other${i} = make${i}(seed${i});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, dispatch),
+    ...newFile("src/b.ts", dispatch.slice(0, 4)),
+    ...newFile("src/c.ts", dispatch.slice(2, 6)),
+    ...newFile("src/d.ts", dispatch.slice(4, 7)),
+    ...deletedHunk("src/e.ts", 1, other),
+    ...newFile("src/f.ts", [
+      ...other.slice(0, 3),
+      "  const replaced = changed(seed);",
+      ...other.slice(4),
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source.path, m.source.startLine, m.source.endLine, m.target.path]),
+    [
+      ["src/a.ts", 1, 4, "src/b.ts"],
+      ["src/a.ts", 5, 7, "src/d.ts"],
+      ["src/e.ts", 1, 7, "src/f.ts"],
     ],
   );
 });
