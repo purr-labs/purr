@@ -9,12 +9,21 @@ export type OperationOutcome =
   | { status: "refused" }
   | { status: "unknown" };
 
+/** An id issued further ahead of this process's clock than `ISSUE_SKEW_MS`: never admitted. */
+export interface IssuedAhead {
+  status: "ahead";
+}
+
+/** How far ahead of this process's clock an operation id may say it was issued. */
+export const ISSUE_SKEW_MS = 60 * 1000;
+
 export interface OperationRegistry {
   /**
    * Registers `id` pending; answers the recorded outcome when it was registered before (a
-   * duplicate), and `unknown` for an id the registry may have forgotten (`fenced`).
+   * duplicate), `unknown` for an id the registry may have forgotten (`fenced`), and `ahead`, with
+   * nothing recorded, for an id issued more than `ISSUE_SKEW_MS` after now.
    */
-  register(id: string): OperationOutcome | null;
+  register(id: string): OperationOutcome | IssuedAhead | null;
   commit(id: string, committed: number): void;
   refuse(id: string): void;
   unknown(id: string): void;
@@ -49,6 +58,13 @@ const DEFAULT_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutes
  * issued (`operationIssuedAt`), and any id issued at or before the fence is one the registry may
  * have forgotten, so it is never registered as new nor recorded refused: it answers `unknown`.
  * The fence never runs out, however many ids pass through.
+ *
+ * The fence stays behind every writer whose clock is right: an id is evicted only once both its
+ * outcome and its issue time are `maxAgeMs` old, and an id issued ahead of the clock is refused
+ * before it is registered (`ahead`). So the fence trails now by `maxAgeMs`: only a writer whose
+ * clock runs that far behind, or whose request took that long, can be answered `unknown` for a
+ * write that never ran (never run twice). An id a lookup records refused while it is ahead stays
+ * until its issue time is old enough.
  */
 export const createOperationRegistry = (
   limitOrOptions?: number | OperationRegistryOptions,
@@ -75,7 +91,10 @@ export const createOperationRegistry = (
     const candidates: { id: string; settledAt: number }[] = [];
     for (const [id, entry] of entries) {
       if (entry.outcome.status !== "pending" && entry.settledAt !== undefined) {
-        if (currentTime - entry.settledAt >= maxAgeMs) {
+        if (
+          currentTime - entry.settledAt >= maxAgeMs &&
+          currentTime - operationIssuedAt(id) >= maxAgeMs
+        ) {
           candidates.push({ id, settledAt: entry.settledAt });
         }
       }
@@ -102,10 +121,11 @@ export const createOperationRegistry = (
   };
 
   return {
-    register: (id: string): OperationOutcome | null => {
+    register: (id: string): OperationOutcome | IssuedAhead | null => {
       const existing = entries.get(id);
       if (existing) return existing.outcome;
       if (fenced(id)) return UNKNOWN;
+      if (operationIssuedAt(id) - now() > ISSUE_SKEW_MS) return { status: "ahead" };
       evictIfNeeded();
       entries.set(id, { outcome: { status: "pending" } });
       return null;

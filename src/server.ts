@@ -6791,6 +6791,13 @@ export const startServer = async ({
           code: "refused",
           error: responseError("this change was not saved").message,
         });
+      } else if (prior.status === "ahead") {
+        // Nothing was registered: the client sends again under an id its clock issues later.
+        sendJson(res, 409, {
+          code: "op_issued_ahead",
+          error: responseError("this computer's clock is ahead of purr's; nothing was saved")
+            .message,
+        });
       } else if (prior.status === "unknown") {
         sendJson(res, 409, {
           code: "outcome-unknown",

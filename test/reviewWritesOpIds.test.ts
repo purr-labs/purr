@@ -720,6 +720,34 @@ void test("an id the registry let go is never run again, however many ids pass t
   assert.equal((await lookup(posted)).status, "unknown");
 });
 
+void test("an id issued ahead of the server's clock is refused unsent, and moves no fence", async (t) => {
+  const owners = createPrOwners({ operations: { limit: 2, maxAgeMs: 0 } });
+  const { server, sendWrite } = await setupPr(t, { owners });
+  let posts = 0;
+  server.gh.respondAlways("addComment(", () => {
+    posts += 1;
+    return JSON.stringify({
+      data: { addComment: { commentEdge: { node: { id: `CC${posts}` } } } },
+    });
+  });
+  const ahead = await sendWrite(
+    "POST",
+    "review/conversation",
+    newOperationId(Date.now() + 60 * 60 * 1000),
+    { body: "from the future" },
+  );
+  assert.equal(ahead.status, 409);
+  assert.equal((await parseJson(ahead)).code, "op_issued_ahead");
+  assert.equal(posts, 0, "nothing was sent");
+  for (let i = 0; i < 4; i++) {
+    const res = await sendWrite("POST", "review/conversation", newOperationId(), {
+      body: `write ${i}`,
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+  }
+  assert.equal(posts, 4);
+});
+
 void test("a submit counts as committed only once GitHub accepts the submit itself", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   let submits = 0;

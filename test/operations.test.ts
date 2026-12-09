@@ -122,6 +122,26 @@ void test("an evicted id is fenced by when it was issued, however many ids pass 
   assert.equal(ops.register(newOperationId(1000)), null);
 });
 
+void test("an id issued ahead of the clock never moves the fence past writers whose clock is right", () => {
+  let currentTime = 1_000_000;
+  const ops = createOperationRegistry({ limit: 2, maxAgeMs: 10, now: () => currentTime });
+  const hourAhead = currentTime + 60 * 60 * 1000;
+  // A write under an id dated an hour ahead is refused before anything is recorded…
+  assert.deepEqual(ops.register(newOperationId(hourAhead)), { status: "ahead" });
+  // …and a lookup's refusal of one is kept, not evicted while its issue time is still ahead.
+  const aheadLookup = newOperationId(hourAhead);
+  assert.deepEqual(ops.lookup(aheadLookup), { status: "refused" });
+  for (let i = 0; i < 6; i++) {
+    const id = newOperationId(currentTime);
+    assert.equal(ops.register(id), null);
+    ops.commit(id, 1);
+    currentTime += 20;
+  }
+  // A writer issuing ids by the right clock is admitted, never answered unknown.
+  assert.equal(ops.register(newOperationId(currentTime - 5)), null);
+  assert.deepEqual(ops.lookup(aheadLookup), { status: "refused" });
+});
+
 void test("released ownerships keep only their outcomes and receipts, bounded by count, size and age", () => {
   let currentTime = 0;
   const history = createReleasedOperations({
