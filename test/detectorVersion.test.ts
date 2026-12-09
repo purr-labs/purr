@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DETECTOR_VERSION, DETECTOR_SOURCE_HASH, detectMoves } from "../src/movedCode.ts";
 import { parseDiff } from "../src/git.ts";
+import { MoveCache, defaultMoveCacheDeps } from "../src/moveCache.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 /**
  * Computes the canonical SHA-256 hash of the detector source files.
@@ -15,11 +17,13 @@ export function computeCurrentDetectorSourceHash(root = process.cwd()): string {
   const moveWorkerPath = join(root, "src", "moveWorker.ts");
   const symbolMovesPath = join(root, "src", "symbolMoves.ts");
   const outlinesForMovesPath = join(root, "src", "outlinesForMoves.ts");
+  const gitPinsPath = join(root, "src", "gitPins.ts");
 
   const movedCodeRaw = readFileSync(movedCodePath, "utf8").replace(/\r\n/g, "\n");
   const moveWorkerRaw = readFileSync(moveWorkerPath, "utf8").replace(/\r\n/g, "\n");
   const symbolMovesRaw = readFileSync(symbolMovesPath, "utf8").replace(/\r\n/g, "\n");
   const outlinesForMovesRaw = readFileSync(outlinesForMovesPath, "utf8").replace(/\r\n/g, "\n");
+  const gitPinsRaw = readFileSync(gitPinsPath, "utf8").replace(/\r\n/g, "\n");
 
   const normalizedMovedCode = movedCodeRaw.replace(
     /export const DETECTOR_SOURCE_HASH\s*=\s*(?:\r?\n\s*)?"[^"]*";\r?\n?/,
@@ -35,6 +39,9 @@ export function computeCurrentDetectorSourceHash(root = process.cwd()): string {
   hasher.update(symbolMovesRaw);
   hasher.update("\nsrc/outlinesForMoves.ts:\n");
   hasher.update(outlinesForMovesRaw);
+  // The git configuration the worker's diffs run under decides its input.
+  hasher.update("\nsrc/gitPins.ts:\n");
+  hasher.update(gitPinsRaw);
   return hasher.digest("hex");
 }
 
@@ -47,7 +54,7 @@ void test("detector source hash matches DETECTOR_SOURCE_HASH (version bump guard
 DETECTOR SOURCE CODE HAS CHANGED WITHOUT UPDATING VERSION / HASH
 ======================================================================
 The cryptographic hash of src/movedCode.ts, src/moveWorker.ts,
-src/symbolMoves.ts, and/or src/outlinesForMoves.ts
+src/symbolMoves.ts, src/outlinesForMoves.ts and/or src/gitPins.ts
 does not match DETECTOR_SOURCE_HASH in src/movedCode.ts.
 
 Expected: "${DETECTOR_SOURCE_HASH}"
@@ -99,6 +106,37 @@ void test("a version change retires cache entries written under the old one", ()
     pathFor(DETECTOR_VERSION).includes(DETECTOR_VERSION),
     "the version must appear in the on-disk key, or stale entries are served as current",
   );
+});
+
+/**
+ * The versions whose results were computed from git output under the user's own
+ * configuration (before the pinned configuration, design 2026-12-09 §4.2): a
+ * user with non-default config could have cached moves the pinned diff no
+ * longer produces.
+ */
+const RETIRED_BY_PINNED_CONFIG = ["v19", "v20"];
+
+void test("entries cached before the pinned git configuration are not served", (t) => {
+  const dir = tmpDir(t, "purr-move-cache-");
+  const cache = new MoveCache({
+    deps: { ...defaultMoveCacheDeps, cacheDir: () => dir },
+    skipStartupSweep: true,
+  });
+  const base = "1".repeat(40);
+  const head = "2".repeat(40);
+  for (const version of RETIRED_BY_PINNED_CONFIG) {
+    cache.write("octo/repo", base, head, version, {
+      base,
+      head,
+      moves: [],
+      limited: false,
+      complete: true,
+      skippedFiles: 0,
+      skippedPaths: [],
+    });
+    assert.notEqual(cache.read("octo/repo", base, head, version), null, "the seed is readable");
+  }
+  assert.equal(cache.read("octo/repo", base, head), null);
 });
 
 void test("DETECTOR_VERSION is a well-formed constant", () => {

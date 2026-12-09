@@ -126,7 +126,7 @@ void test("a repeat changed-lines search reads the cached scope diff", async (t)
   const resolved = await resolvedScope(session, "head");
   const sources = searchSourcesFor(session, resolved, false);
   await runSearch(sources, opts("p2", "diff"));
-  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *", proveUnused: true });
   gits.fail();
   const again = await runSearch(sources, opts("p2", "diff"));
   assert.ok(again.results.length > 0);
