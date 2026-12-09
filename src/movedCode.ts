@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "4b3e6bf59f9ecdd40ec637d1e1b15927d6038f7987e511a91087841d43b0082d";
+  "38659cd19ef8bad244404bca7fd558d556c7ae552b7771f8621581885fbd34d9";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -2206,7 +2206,7 @@ const JOIN_STEPS: ReadonlyArray<readonly [number, number, boolean]> = (() => {
     }
   }
   reflows.sort((a, b) => a[0] + a[1] - (b[0] + b[1]) || a[0] - b[0]);
-  return [[1, 2, false], [2, 1, false], [2, 2, false], ...reflows];
+  return [...INTERNAL_GAP_STEPS.map(([d, a]) => [d, a, false] as const), ...reflows];
 })();
 
 /**
@@ -2326,12 +2326,14 @@ interface JoinExtent {
 
 /**
  * The extents joins could take between one deleted and one added run, walking from each of the
- * moves between them (see `joinAcrossReflows`), or null when time runs out.
+ * moves between them (see `joinAcrossReflows`), or null when time runs out. An island's lines
+ * must be `onlyHere`: matched by no unclaimed line outside these two runs.
  */
 function proposeJoins(
   dRun: LineRun,
   aRun: LineRun,
   units: JoinUnit[],
+  onlyHere: (text: string) => boolean,
   minSimilarity: number,
   inTime: () => boolean,
 ): JoinExtent[] | null {
@@ -2383,9 +2385,11 @@ function proposeJoins(
         if (reflow && !isReflowGap(gapD, gapA)) continue;
         return { ...unit, aligned: unitAligned(unit) + computeLcs(gapD, gapA), reflow };
       }
-      // Otherwise an island of matching lines no move holds, with a substantive line
+      // Otherwise an island of matching lines no move holds and nothing elsewhere matches, with a
+      // substantive line
       if (dRun.claimed[nd] || aRun.claimed[na]) continue;
       if (dRun.lines[nd]!.trimmed !== aRun.lines[na]!.trimmed) continue;
+      if (!onlyHere(dRun.lines[nd]!.trimmed)) continue;
       if (reflow && !isReflowGap(gapD, gapA)) continue;
       let fd = nd;
       let fa = na;
@@ -2396,7 +2400,8 @@ function proposeJoins(
         fa + dir < aRun.lines.length &&
         !dRun.claimed[fd + dir] &&
         !aRun.claimed[fa + dir] &&
-        dRun.lines[fd + dir]!.trimmed === aRun.lines[fa + dir]!.trimmed
+        dRun.lines[fd + dir]!.trimmed === aRun.lines[fa + dir]!.trimmed &&
+        onlyHere(dRun.lines[fd + dir]!.trimmed)
       ) {
         fd += dir;
         fa += dir;
@@ -2569,6 +2574,7 @@ function joinAcrossReflows(
   minSimilarity: number,
   inTime: () => boolean,
 ): void {
+  if (moves.length === 0) return;
   // Where each changed line sits in the runs, per file, so a move finds its lines directly
   type Slots = Map<string, Map<number, Array<{ runIdx: number; idx: number }>>>;
   const slotsOf = (runs: LineRun[]): Slots => {
@@ -2608,39 +2614,32 @@ function joinAcrossReflows(
   };
   claimMoves();
 
-  // The lines a location covers in full (a boundary line it takes only part of does not count)
-  const fullStart = (loc: MoveLocation) => loc.startLine + (loc.startColumn === undefined ? 0 : 1);
-  const fullEnd = (loc: MoveLocation) => loc.endLine - (loc.endColumn === undefined ? 0 : 1);
-  /** The run and indices a location's whole lines span, when they lie in one run. */
-  const spanOf = (runs: LineRun[], slots: Slots, loc: MoveLocation) => {
-    const first = fullStart(loc);
-    const last = fullEnd(loc);
+  /** The run and indices of a file's lines `first` to `last`, when they lie in one run. */
+  const spanOf = (runs: LineRun[], slots: Slots, path: string, first: number, last: number) => {
     if (first > last) return null;
-    for (const { runIdx, idx } of slots.get(loc.path)?.get(first) ?? []) {
+    for (const { runIdx, idx } of slots.get(path)?.get(first) ?? []) {
       const end = idx + (last - first);
       if (runs[runIdx]!.lines[end]?.lineNumber === last) return { runIdx, start: idx, end };
     }
     return null;
   };
+  const release = (runs: LineRun[], slots: Slots, path: string, line: number): void =>
+    setClaimed(runs, slots, { path, startLine: line, endLine: line }, false);
 
-  // A line a move takes only part of is, to a walk, part of the gap beside the move: a reflowed
-  // call's last piece is often absorbed onto the next move's first line. A join that crosses it
-  // takes the whole line; one that would leave part of a move behind is not applied (below).
-  const releaseBoundaries = (runs: LineRun[], slots: Slots, loc: MoveLocation): void => {
-    if (loc.startColumn !== undefined) {
-      setClaimed(runs, slots, { ...loc, endLine: loc.startLine }, false);
-    }
-    if (loc.endColumn !== undefined) {
-      setClaimed(runs, slots, { ...loc, startLine: loc.endLine }, false);
-    }
-  };
-
-  // The moves a join may take whole, per pair of runs
+  // The moves a join may take whole, per pair of runs. A boundary line a move takes only part of,
+  // on either side, is to a walk part of the gap beside the move on both sides: a reflowed call's
+  // last piece is often absorbed onto the next move's first line. A join that crosses it takes the
+  // whole line; one that would leave part of a move behind is not applied (below).
   const unitsByPair = new Map<string, { dRunIdx: number; aRunIdx: number; units: JoinUnit[] }>();
   for (const move of moves) {
     if (isGroupMove(move) || move.symbol) continue;
-    const src = spanOf(delRuns, delSlots, move.source);
-    const tgt = spanOf(addRuns, addSlots, move.target);
+    const { source, target } = move;
+    const cutStart = source.startColumn !== undefined || target.startColumn !== undefined;
+    const cutEnd = source.endColumn !== undefined || target.endColumn !== undefined;
+    const first = (loc: MoveLocation) => loc.startLine + (cutStart ? 1 : 0);
+    const last = (loc: MoveLocation) => loc.endLine - (cutEnd ? 1 : 0);
+    const src = spanOf(delRuns, delSlots, source.path, first(source), last(source));
+    const tgt = spanOf(addRuns, addSlots, target.path, first(target), last(target));
     if (!src || !tgt) continue;
     const pairKey = `${src.runIdx}:${tgt.runIdx}`;
     let pair = unitsByPair.get(pairKey);
@@ -2655,13 +2654,45 @@ function joinAcrossReflows(
       aEnd: tgt.end,
       exact: move.kind === "exact",
     });
-    releaseBoundaries(delRuns, delSlots, move.source);
-    releaseBoundaries(addRuns, addSlots, move.target);
+    if (cutStart) {
+      release(delRuns, delSlots, source.path, source.startLine);
+      release(addRuns, addSlots, target.path, target.startLine);
+    }
+    if (cutEnd) {
+      release(delRuns, delSlots, source.path, source.endLine);
+      release(addRuns, addSlots, target.path, target.endLine);
+    }
   }
+
+  // An island a join takes must match only within its own pair of runs. Lines the passes left
+  // unclaimed because they also match elsewhere (code that stayed in its file, re-indented, or a
+  // block two files deleted) are not attributed by position alone.
+  const runOfText = (runs: LineRun[]): Map<string, number> => {
+    const runOf = new Map<string, number>();
+    runs.forEach((run, runIdx) => {
+      run.lines.forEach((line, i) => {
+        if (run.claimed[i]) return;
+        const seen = runOf.get(line.trimmed);
+        runOf.set(line.trimmed, seen === undefined || seen === runIdx ? runIdx : -1);
+      });
+    });
+    return runOf;
+  };
+  const delRunOfText = runOfText(delRuns);
+  const addRunOfText = runOfText(addRuns);
 
   const proposals: Array<JoinExtent & { dRunIdx: number; aRunIdx: number }> = [];
   for (const { dRunIdx, aRunIdx, units } of unitsByPair.values()) {
-    const found = proposeJoins(delRuns[dRunIdx]!, addRuns[aRunIdx]!, units, minSimilarity, inTime);
+    const onlyHere = (text: string): boolean =>
+      delRunOfText.get(text) === dRunIdx && addRunOfText.get(text) === aRunIdx;
+    const found = proposeJoins(
+      delRuns[dRunIdx]!,
+      addRuns[aRunIdx]!,
+      units,
+      onlyHere,
+      minSimilarity,
+      inTime,
+    );
     if (!found) return;
     for (const extent of found) proposals.push({ ...extent, dRunIdx, aRunIdx });
   }

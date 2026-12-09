@@ -4330,6 +4330,112 @@ void test("detectMoves extends an edited move across a reflowed call", () => {
   );
 });
 
+void test("detectMoves does not join code that stayed in its file onto a move across a reflowed call", () => {
+  // The audit calls after the reflowed `apply` call stayed in a.ts, re-indented; b.ts gained a
+  // copy of them. They match within a.ts too, so a join from the init move does not take them.
+  const seq = (name: string, n: number, indent = "") =>
+    Array.from({ length: n }, (_, i) => `${indent}${name}${i}(item${i});`);
+  const oldA = [...seq("init", 8), "apply(", "item,", ");", ...seq("audit", 5)];
+  const newA = seq("audit", 5, "  ");
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [...seq("init", 8), "apply(item);", ...seq("audit", 5)]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 9, endColumn: 5 },
+        { path: "src/b.ts", startLine: 1, endLine: 9, endColumn: 5 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves does not join a block two files deleted onto either, whatever the file order", () => {
+  // a.ts and b.ts both deleted the dispatch calls, and c.ts gained them between a.ts's init calls
+  // and b.ts's finish calls, each across a reflowed call. Which file they came from is ambiguous,
+  // so neither join takes them, in either file order.
+  const seq = (name: string, n: number) =>
+    Array.from({ length: n }, (_, i) => `${name}${i}(item${i});`);
+  const a = deletedHunk("src/a.ts", 1, [
+    ...seq("init", 8),
+    "apply(",
+    "item,",
+    ");",
+    ...seq("dispatch", 4),
+  ]);
+  const b = deletedHunk("src/b.ts", 1, [
+    ...seq("dispatch", 4),
+    "flush(",
+    "queue,",
+    ");",
+    ...seq("finish", 8),
+  ]);
+  const c = newFile("src/c.ts", [
+    ...seq("init", 8),
+    "apply(item);",
+    ...seq("dispatch", 4),
+    "flush(queue);",
+    ...seq("finish", 8),
+  ]);
+  const d = newFile("src/d.ts", seq("dispatch", 4));
+  const expected = [
+    [
+      { path: "src/a.ts", startLine: 1, endLine: 9, endColumn: 5 },
+      { path: "src/c.ts", startLine: 1, endLine: 9, endColumn: 5 },
+    ],
+    [
+      { path: "src/b.ts", startLine: 8, endLine: 15 },
+      { path: "src/c.ts", startLine: 15, endLine: 22 },
+    ],
+  ];
+
+  for (const files of [
+    [a, b, c, d],
+    [b, a, c, d],
+  ]) {
+    const result = detectMoves(parseDiff([...files.flat(), ""].join("\n")), PHASE_B_OPTIONS);
+    assert.deepEqual(
+      result.moves.map((m) => [m.source, m.target]),
+      expected,
+    );
+  }
+});
+
+void test("detectMoves joins across a reflowed call after a move whose first line is partial on one side", () => {
+  // The move takes all of `setup(ctx);` but only the end of `if (enabled) setup(ctx);`. Its
+  // boundary line counts as partial on both sides, so the join through `audit` keeps the target's
+  // column.
+  const init = Array.from({ length: 7 }, (_, i) => `init${i}(item${i});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, ["setup(ctx);", ...init, "apply(", "item,", ");", "audit(ctx);"]),
+    ...newFile("src/b.ts", ["if (enabled) setup(ctx);", ...init, "apply(item);", "audit(ctx);"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 12 },
+        { path: "src/b.ts", startLine: 1, endLine: 10, startColumn: 14 },
+      ],
+    ],
+  );
+});
+
 void test("detectMoves does not join a copy into a move across a reflowed call", () => {
   // The audit calls were copied to b.ts and c.ts, a group of two. Across the reflowed `report`
   // call they meet the prepare move, but a join takes only plain 1 -> 1 moves: the group stays
