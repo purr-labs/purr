@@ -4935,6 +4935,61 @@ describe("file checks apply the server's per-view updates", () => {
       }
     });
 
+    it("a keyboard Undo waiting for the top it undoes sends nothing once the tab is bound to another account", async () => {
+      unmountReader?.();
+      unmountReader = undefined;
+      const seeded = cachedSession()!;
+      await setAccountRevision("before");
+      adoptServerSession(queryClient, fixtureRef, seeded);
+      vi.useFakeTimers();
+      try {
+        const spy = routedFetch([
+          ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+          [
+            "/session",
+            () =>
+              okJson({
+                ...sessionWithViews(),
+                stamp: { epoch: 1, revision: 5 },
+                undoTop: { id: "tx-other", label: "Another account's mark" },
+              }),
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        const entry = {
+          scope: "head",
+          revs: scopeRevs(cachedSession()!, "head"),
+          headRevs: scopeRevs(cachedSession()!, "head"),
+          change: { kind: "check" as const, verdicts: new Map([["src/widget.ts", true]]) },
+          seq: 1,
+        };
+        addPending(fixtureRef, entry);
+        acknowledge(fixtureRef, entry, {
+          at: 5,
+          epoch: 1,
+          identities: { head: "head-identity" },
+        });
+
+        // Pressed now; it waits for the top it undoes.
+        const undoing = undoLastReview();
+        await vi.advanceTimersByTimeAsync(10);
+        // The tab is bound to another account while it waits.
+        await setAccountRevision("after");
+        unmountReader = renderHook(() => useSession(), {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children),
+        }).unmount;
+        await vi.advanceTimersByTimeAsync(1100);
+        await undoing;
+
+        expect(undoPosts(spy)).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+        resetAccountRevisionForTests();
+      }
+    });
+
     it("off-screen PR → no busy spin (no timers firing every 20 ms) and the wait resolves when the read lands after switching back", async () => {
       unmountReader?.();
       unmountReader = undefined;

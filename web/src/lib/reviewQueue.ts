@@ -19,8 +19,12 @@ import type { PendingReview } from "./pendingReview.ts";
 export interface QueuedWrite<R> {
   /** The intent shown until the write settles. */
   intent: PendingReview;
-  /** The request: POSTs with `?op=<id>&epoch=<n>` and answers the parsed body. */
-  send: (op: string, epoch: number) => Promise<R>;
+  /**
+   * The request: POSTs with `?op=<id>&epoch=<n>` and answers the parsed body. A send that
+   * awaits anything before it posts calls `stillBound` after that wait: it throws, and nothing is
+   * sent, once the PR acts as another identity than the one it was queued as.
+   */
+  send: (op: string, epoch: number, stillBound: () => void) => Promise<R>;
   /** The write's answer (or a committed error / lookup) as a layer; called in queue order. */
   landed: (outcome: LandedOutcome<R>) => void | Promise<void>;
 }
@@ -296,7 +300,7 @@ const attemptWrite = async <R>(
       }
       return { kind: "answered", answer };
     } catch (err: unknown) {
-      if (err instanceof QueueReset) throw err;
+      if (err instanceof QueueReset || err instanceof Rebound) throw err;
       stillCurrent();
       // The server's offline refusal: nothing was sent.
       if (err instanceof OfflineError) return { kind: "refused", reason: err.message, error: err };
@@ -453,12 +457,21 @@ const drainQueue = async (pr: PrLocated): Promise<void> => {
         outcome = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
       } else {
         let sent: WriteOutcome<unknown>;
+        // A send (a resend included) goes out only as the identity it was queued as.
+        const stillBound = (): void => {
+          if (item.binding.revision !== null && !item.binding.current()) throw new Rebound();
+        };
         try {
-          sent = await attemptWrite(pr, item.write.send, stillCurrent, undefined, () => {
-            // A resend goes out only as the identity it was queued as.
-            if (item.binding.revision !== null && !item.binding.current()) throw new Rebound();
-            item.dispatched = true;
-          });
+          sent = await attemptWrite(
+            pr,
+            (op, epoch) => item.write.send(op, epoch, stillBound),
+            stillCurrent,
+            undefined,
+            () => {
+              stillBound();
+              item.dispatched = true;
+            },
+          );
         } catch (error) {
           if (!(error instanceof Rebound)) throw error;
           sent = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };

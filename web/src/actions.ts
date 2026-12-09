@@ -2663,13 +2663,15 @@ export const undoLastReview = async (
 
   await enqueue<UndoResult>(pr, {
     intent,
-    send: async (op, epoch) => {
+    send: async (op, epoch, stillBound) => {
       let targetId = targetTransactionId;
       if (targetId === undefined) {
         const ok = await waitForUndoTop(pr, intent);
         if (!ok) {
           throw new ApiError("Undo cancelled", 400, "cancelled");
         }
+        // The top it undoes is read, and the Undo sent, only as the identity it was pressed under.
+        stillBound();
         const composed = getSessionFor(pr);
         const top = composed?.undoTop;
         if (top) {
