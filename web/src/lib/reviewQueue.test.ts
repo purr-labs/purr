@@ -740,18 +740,49 @@ describe("reviewQueue", () => {
       expect(lookups[0]).toContain("epoch=1");
     });
 
-    it("the hold is the PR's: dropping the blocked write does not release later ones", async () => {
-      const { lookups } = stubLookups({ status: "refused" });
-      let sent3 = 0;
-      const p1 = enqueue(pr, {
+    it("an account reset refuses the writes not yet sent and lets the one out land its own answer", async () => {
+      const { promise: answer, resolve: answerNow } = Promise.withResolvers<{ ok: true }>();
+      const landedOut = vi.fn();
+      const out = enqueue(pr, { intent: fakeIntent, send: () => answer, landed: landedOut });
+      let sentWaiting = 0;
+      const waiting = enqueue(pr, {
         intent: fakeIntent,
-        send: () => Promise.reject(recoveryRefusal()),
+        send: () => {
+          sentWaiting++;
+          return Promise.resolve({ ok: true });
+        },
         landed: vi.fn(),
       });
       await vi.advanceTimersByTimeAsync(10);
 
       dropQueuedIntents();
-      expect(await p1).toMatchObject({ kind: "refused", code: "account-changed" });
+      await expect(waiting).resolves.toMatchObject({ kind: "refused", code: "account-changed" });
+
+      answerNow({ ok: true });
+      await expect(out).resolves.toEqual({ kind: "answered", answer: { ok: true } });
+      expect(landedOut).toHaveBeenCalledWith({ kind: "answered", answer: { ok: true } });
+      expect(sentWaiting).toBe(0);
+      expect(busy(pr)).toBe(false);
+    });
+
+    it("an account reset leaves a held write sent already to its recovery, and later ones wait", async () => {
+      const { lookups } = stubLookups({ status: "refused" });
+      let sent3 = 0;
+      let settled1: unknown = null;
+      const p1 = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => Promise.reject(recoveryRefusal()),
+        landed: vi.fn(),
+      });
+      void p1.then((outcome) => {
+        settled1 = outcome;
+      });
+      await vi.advanceTimersByTimeAsync(10);
+
+      dropQueuedIntents();
+      await vi.advanceTimersByTimeAsync(10);
+      // Sent already: never relabelled as the account change.
+      expect(settled1).toBeNull();
 
       const p3 = enqueue(pr, {
         intent: fakeIntent,
@@ -766,6 +797,7 @@ describe("reviewQueue", () => {
       expect(lookups).toHaveLength(0);
 
       seeEpoch(pr, 2);
+      await expect(p1).resolves.toMatchObject({ kind: "refused", reason: "refused by server" });
       await expect(p3).resolves.toEqual({ kind: "answered", answer: { ok: true } });
       expect(sent3).toBe(1);
       expect(lookups).toHaveLength(1);

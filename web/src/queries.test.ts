@@ -801,12 +801,16 @@ describe("a global account change across identities", () => {
     const workReview = reviewKey(work);
     queryClient.setQueryData(workReview, { reviews: [] });
     const mutation = pending(work);
+    // The first is out (its send never answers); the second waits behind it.
+    const outOutcome = queued(work);
     const intentOutcome = queued(work);
     await setAccountRevision("rev-2");
     await handleAccountRevisionChange();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mutation()).toBe(false);
     expect(intentOutcome()).toMatchObject({ kind: "refused", code: "account-changed" });
+    // Handed to fetch already: it keeps its own outcome.
+    expect(outOutcome()).toBeNull();
     expect(queryClient.getQueryState(workReview)).toBeUndefined();
   });
 });

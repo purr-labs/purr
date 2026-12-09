@@ -77,6 +77,8 @@ interface QueueItem<R> {
   binding: WriteBinding;
   /** Whether it waited on the PR's hold. */
   held: boolean;
+  /** Whether it was handed to fetch: an account reset then leaves it its own outcome. */
+  dispatched: boolean;
 }
 
 interface LookupResponse {
@@ -450,7 +452,17 @@ const drainQueue = async (pr: PrLocated): Promise<void> => {
         // Held, it resumes only as the identity it was queued as.
         outcome = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
       } else {
-        const sent = await attemptWrite(pr, item.write.send, stillCurrent);
+        let sent: WriteOutcome<unknown>;
+        try {
+          sent = await attemptWrite(pr, item.write.send, stillCurrent, undefined, () => {
+            // A resend goes out only as the identity it was queued as.
+            if (item.binding.revision !== null && !item.binding.current()) throw new Rebound();
+            item.dispatched = true;
+          });
+        } catch (error) {
+          if (!(error instanceof Rebound)) throw error;
+          sent = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
+        }
         if (sent.kind === "recovering") {
           for (const waiting of queue) waiting.held = true;
           outcome = await settleAfterRecovery(pr, sent.op, sent.epoch);
@@ -503,6 +515,7 @@ export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<Landed
       reject,
       binding: captureWriteBinding(pr.locator),
       held: holds.has(key),
+      dispatched: false,
     } as QueueItem<unknown>;
     queue.push(item);
     void drainQueue(pr);
@@ -608,15 +621,20 @@ const resetPrQueue = (key: string): void => {
 
 /**
  * An account reset of the PRs `owns` accepts, by their `prKey` (every PR by
- * default): their queued intents are refused as `account-changed` and their
- * queues forgotten. Other PRs' queues keep draining: a PR served by another
- * identity is untouched by a global change (spec §7).
+ * default): their intents not yet sent are refused as `account-changed`. A
+ * write already handed to fetch is left to settle with its own outcome, its
+ * queue draining it alone; a queue with none is forgotten. Other PRs' queues
+ * keep draining: a PR served by another identity is untouched by a global
+ * change.
  */
 export const dropQueuedIntents = (owns: (pr: string) => boolean = () => true): void => {
   let hadItems = false;
   for (const [key, ref] of queueRefs) {
     if (!owns(ref.locator)) continue;
-    for (const item of queues.get(key) ?? []) {
+    const queue = queues.get(key) ?? [];
+    const out = queue[0]?.dispatched === true ? queue[0] : undefined;
+    for (const item of queue) {
+      if (item === out) continue;
       hadItems = true;
       item.resolve({
         kind: "refused",
@@ -624,7 +642,8 @@ export const dropQueuedIntents = (owns: (pr: string) => boolean = () => true): v
         code: "account-changed",
       });
     }
-    resetPrQueue(key);
+    if (out) queue.splice(1);
+    else resetPrQueue(key);
   }
   if (hadItems) {
     toast(ACCOUNT_CHANGED_TEXT);

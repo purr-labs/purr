@@ -1308,6 +1308,8 @@ describe("a PR's own account reset", () => {
     const otherMutation = pendingMutation(otherRef);
     const ownMutation = pendingMutation(testPr);
     const otherIntent = queueIntent(otherRef);
+    // The first is out (its send never answers); the second waits behind it.
+    const ownOut = queueIntent(testPr);
     const ownIntent = queueIntent(testPr);
     const otherEpoch = getClientEpoch("test:L8");
     const ownEpoch = getClientEpoch("test:L7");
@@ -1316,6 +1318,8 @@ describe("a PR's own account reset", () => {
     await flush();
     expect(ownMutation()).toBe(false);
     expect(ownIntent.outcome()).toMatchObject({ kind: "refused", code: "account-changed" });
+    // The write already handed to fetch keeps its own outcome.
+    expect(ownOut.outcome()).toBeNull();
     expect(getClientEpoch("test:L7")).toBe(ownEpoch + 1);
     expect(otherMutation()).toBe(true);
     expect(otherIntent.outcome()).toBeNull();
