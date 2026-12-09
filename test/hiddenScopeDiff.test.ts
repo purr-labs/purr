@@ -4,7 +4,7 @@ import { scenario } from "./helpers/reviewScenario.ts";
 import { sessionFor } from "./helpers/prServer.ts";
 import { changedLinesOf, scopeDiffLoad, scopeRevs } from "../src/marks.ts";
 import { flakyGit } from "./helpers/flakyGit.ts";
-import { diffFor } from "../src/review.ts";
+import { diffFor, shapeFor } from "../src/review.ts";
 import { resolvedScope } from "../src/scopeResolver.ts";
 import { searchSourcesFor } from "../src/diffSearch.ts";
 import { installGitCallSpy } from "./helpers/gitSpy.ts";
@@ -130,4 +130,44 @@ void test("the hidden overlay changes the lines the hidden pane shows at context
   const pane = await diffFor(session, { scope, context: 3, ignoreWhitespace: true });
   assert.deepEqual(changedByPath(overlay.files), changedByPath(pane.files));
   assert.deepEqual(changedByPath(overlay.files)["x.txt"], { add: [513], del: [] });
+});
+
+void test("the hidden overlay, the shown load and both shapes of a cold scope share one git diff", async (t) => {
+  const s = await scenario(t, [{ "a.ts": "a\n  b\n" }, { "a.ts": "a\n    b\nc\n" }]);
+  const session = sessionFor(s.root, s.oids, empty());
+  const revs = await scopeRevs(session, "head");
+  const scope = await resolvedScope(session, "head");
+  const diffs = installGitCallSpy(t, `*" diff "*`);
+  // Concurrent cold reads join one load.
+  const [shown, hidden] = await Promise.all([
+    scopeDiffLoad(session, revs, "shown"),
+    scopeDiffLoad(session, revs, "hidden"),
+  ]);
+  assert.equal(shown.cached && hidden.cached, true);
+  const shapes = await Promise.all([
+    shapeFor(session, { scope, ignoreWhitespace: true }),
+    shapeFor(session, { scope, ignoreWhitespace: false }),
+  ]);
+  assert.deepEqual(
+    shapes.map((sh) => sh.files.map((f) => f.regions)),
+    [[[2, 0, 3, 1]], [[2, 1, 2, 2]]],
+  );
+  assert.equal(diffs.count(), 1);
+});
+
+void test("the overlay marks the files the hidden pane leaves out", async (t) => {
+  const s = await scenario(t, [
+    { "ws.ts": "a\n  b\n", "real.ts": "one\n" },
+    { "ws.ts": "a\n    b\n", "real.ts": "two\n" },
+  ]);
+  const session = sessionFor(s.root, s.oids, empty());
+  const revs = await scopeRevs(session, "head");
+  const overlay = await scopeDiffLoad(session, revs, "hidden");
+  assert.deepEqual(
+    overlay.files.map((f) => [f.path, f.suppressed === true]),
+    [
+      ["real.ts", false],
+      ["ws.ts", true],
+    ],
+  );
 });

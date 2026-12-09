@@ -71,10 +71,6 @@ export const diffEntryFor = <F extends DiffFile>(
   hidden: hide ? hideWhitespace(shown, policyFor(shown), context) : null,
 });
 
-/** Every shown file. */
-export const shownFilesOf = (entries: readonly DiffEntry[]): DiffFile[] =>
-  entries.map((entry) => entry.shown);
-
 /**
  * The files the diff pane lists: each hidden view, a suppressed file left out
  * (as `-w` leaves it out); the shown file when whitespace is shown.
@@ -87,10 +83,14 @@ export const hiddenFilesOf = (entries: readonly DiffEntry[]): DiffFile[] =>
 
 /**
  * The review overlay: every shown file, in order and with its identity, with
- * the hidden view's hunks and counts, or none for a suppressed file. Both
- * modes see the same files with the same identity and blobs.
+ * the hidden view's hunks and counts, or none and `suppressed` for a file the
+ * hidden pane leaves out. Both modes see the same files with the same
+ * identity and blobs; coverage and writes read `suppressed` as the pane's
+ * decision instead of deriving it again.
  */
-export const overlayFilesOf = <F extends DiffFile>(entries: readonly DiffEntry<F>[]): F[] =>
+export const overlayFilesOf = <F extends DiffFile & { suppressed?: true }>(
+  entries: readonly DiffEntry<F>[],
+): F[] =>
   entries.map(({ shown, hidden }) => {
     if (hidden === null) return shown;
     const file = hidden.file;
@@ -100,6 +100,7 @@ export const overlayFilesOf = <F extends DiffFile>(entries: readonly DiffEntry<F
       additions: file?.additions ?? 0,
       deletions: file?.deletions ?? 0,
       whitespace: policyFor(shown) === "all" ? "hidden" : "indentation",
+      ...(file === null ? { suppressed: true as const } : {}),
     };
   });
 

@@ -291,13 +291,10 @@ export const searchSourcesFor = (
   ws: boolean,
 ): SearchSources => {
   const revs = { base: resolved.left, head: resolved.right };
-  // Loads the whole-scope diff for `mode`. An uncached load with an empty
-  // file list means git diff failed (a successful empty diff is cached, and an
-  // uncached load with files only means the blob lookup was incomplete, and
-  // those files are valid).
+  // Loads the whole-scope diff for `mode`, failing when git diff did.
   const load = async (mode: "shown" | "hidden") => {
     const l = await marks.scopeDiffLoad(session, revs, mode);
-    if (!l.cached && l.files.length === 0) throw new Error("git diff failed");
+    if (marks.scopeDiffFailed(l)) throw new Error("git diff failed");
     return l.files;
   };
   return {

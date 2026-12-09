@@ -630,11 +630,6 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
   }
 
   const diffFiles = await checkedDiff(session, revs, "scope", mode);
-  const realDiffFiles =
-    mode === "hidden" ? await checkedDiff(session, revs, "scope", "shown") : null;
-  const realByKey = realDiffFiles
-    ? new Map(realDiffFiles.map((f) => [marks.fileKeyOf(f), f]))
-    : null;
   const claimed = claimedPaths(diffFiles);
   const inc = await sessionIncarnations(session);
   const headRevs = await marks.scopeRevs(session, undefined);
@@ -791,13 +786,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     for (const entry of write.files ?? []) {
       const file = findFile(diffFiles, entry.path);
       if (!file) throw new BadRequest(`unknown path in scope: ${entry.path}`);
-      if (
-        entry.reviewed &&
-        mode === "hidden" &&
-        nothingToReviewWhileHidden(file, realByKey?.get(marks.fileKeyOf(file)))
-      ) {
-        continue;
-      }
+      if (entry.reviewed && nothingToReviewWhileHidden(file)) continue;
       const { target, identityAt } = await touch(file);
       if (!entry.reviewed && scope.kind === "head") forgotten.push(target);
       const path = pathOf(file);

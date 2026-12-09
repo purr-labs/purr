@@ -42,13 +42,7 @@ import type {
 } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import { isGeneratedFile } from "./generated.ts";
-import {
-  diffEntryFor,
-  hiddenFilesOf,
-  shownFilesOf,
-  suppressedOf,
-  type DiffEntry,
-} from "./whitespace.ts";
+import { diffEntryFor, hiddenFilesOf, suppressedOf, type DiffEntry } from "./whitespace.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
@@ -57,7 +51,7 @@ import { sameLogin } from "./routing.ts";
 import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
 import { changedSinceReview } from "./changedSinceReview.ts";
 import { coverageCounts, scopeCoverage, scopeTally, type FileCoverage } from "./coverage.ts";
-import { unplacedReviewCount } from "./marks.ts";
+import { scopeDiffFailed, scopeDiffLoad, unplacedReviewCount } from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
 import { baseChangedSince, type BaseChangeDeps } from "./baseChange.ts";
 
@@ -2717,8 +2711,10 @@ const revsOf = ([left, right]: [string, string]): DiffResponse["revs"] => ({ lef
 
 /**
  * Every file's change regions and changed-line lengths across a scope, from
- * one `git diff -U1` (see `DiffShapeFile`). Kept per session and span: the
- * span's revs are commits or trees, so the answer never changes.
+ * the scope load the review reads (`scopeDiffLoad`, one `git diff -U1`); with
+ * whitespace hidden, the files the hidden pane lists (see `DiffShapeFile`).
+ * Kept per session and span: the span's revs are commits or trees, so the
+ * answer never changes.
  */
 export const shapeFor = async (
   session: Session,
@@ -2729,12 +2725,14 @@ export const shapeFor = async (
   const scope = sessionScopeOf(session);
   const cache = reviewCachesOf(scope).shapeCache;
   const answer = await cache.get(session, key, async () => {
-    const entries = await diffFiles(
-      { base: span[0], head: span[1], context: 1, dir: session.dir },
-      undefined,
-      ignoreWhitespace === true,
+    // The scope load the review overlay reads: one git run serves both.
+    const load = await scopeDiffLoad(
+      session,
+      { base: span[0], head: span[1] },
+      ignoreWhitespace ? "hidden" : "shown",
     );
-    const files = ignoreWhitespace ? hiddenFilesOf(entries) : shownFilesOf(entries);
+    if (scopeDiffFailed(load)) throw new Error(`git diff failed for ${span[0]}..${span[1]}`);
+    const files = load.files.filter((f) => f.suppressed !== true);
     return { kind: "ok", value: { files: files.map(shapeOf) } };
   });
   return answer.value;

@@ -794,6 +794,8 @@ export const updateMarksForBlobPair = async (
 /** A diff file, optionally carrying its head-side blob under `blob` (tests pass it directly). */
 export interface DiffFileInput extends DiffFile {
   blob?: string;
+  /** Set by the hidden overlay on a file the hidden pane leaves out (`whitespaceOnly`). */
+  suppressed?: true;
 }
 
 export interface ProjectMarksOptions {
@@ -1001,35 +1003,42 @@ export function changedLinesOf(file: DiffFileInput): { add: Set<number>; del: Se
 export const fileKeyOf = (f: { oldPath: string | null; path: string | null }): string =>
   `${f.oldPath}\0${f.path}`;
 
-// oxlint-disable-next-line purr/no-adhoc-state -- controller: prefetch in-flight map
-const inFlightPrefetch = new WeakMap<Session, Map<string, Promise<void>>>();
-
 /**
- * Prefetches and caches a scope's `-U1` diff with all blobs, warming the same
- * `scopeDiffCache` entry `scopeDiffLoad` reads; concurrent prefetches share one load.
+ * Warms the `scopeDiffCache` entry `scopeDiffLoad` reads, ahead of critical
+ * sections; concurrent loads of one entry share one run.
  */
 export const prefetchScopeDiff = async (
   session: Session,
   revs: ResolvedScopeOids,
   mode: WhitespaceMode,
 ): Promise<void> => {
-  const scope = sessionScopeOf(session);
-  const cache = marksCachesOf(scope).scopeDiffCache;
+  await scopeDiffLoad(session, revs, mode);
+};
+
+/**
+ * A scope's `-U1` diff, every file carrying its blobs — what projection,
+ * coverage and the shape read. `"hidden"` is the review overlay: each file of
+ * the shown load with its hidden view's hunks, `suppressed` on a file the
+ * hidden pane leaves out (design 2026-12-09 §4.1); it runs no git of its own.
+ * Cached per session and revision pair for the session's lifetime: revisions
+ * never change, so no review write invalidates it. Concurrent loads join one
+ * run. A failed diff or blob lookup is not cached (a successful empty diff
+ * is), so a transient git failure does not stick; `cached` says which it was,
+ * so anything derived from an uncached load is not cached either (see
+ * `scopeDiffFailed`). Callers must not mutate the files.
+ */
+export const scopeDiffLoad = async (
+  session: Session,
+  revs: ResolvedScopeOids,
+  mode: WhitespaceMode,
+): Promise<{ files: DiffFileInput[]; cached: boolean }> => {
+  const cache = marksCachesOf(sessionScopeOf(session)).scopeDiffCache;
   const key = `${revs.base}\x1f${revs.head}\x1f${mode}`;
-  if (cache.peek(session, key) !== undefined) return;
-
-  let inFlight = inFlightPrefetch.get(session);
-  if (!inFlight) {
-    inFlight = new Map();
-    inFlightPrefetch.set(session, inFlight);
-  }
-  const existing = inFlight.get(key);
-  if (existing) return existing;
-
-  const promise = (async () => {
+  const answer = await cache.get(session, key, async () => {
     if (mode === "hidden") {
-      await scopeDiffLoad(session, revs, "hidden");
-      return;
+      const shown = await scopeDiffLoad(session, revs, "shown");
+      const value = overlayFilesOf(shown.files.map((f) => diffEntryFor(f, 1, true)));
+      return { kind: shown.cached ? "ok" : "failure", value } as const;
     }
     const raw = await git.rawDiffOrNull({
       base: revs.base,
@@ -1038,55 +1047,18 @@ export const prefetchScopeDiff = async (
       dir: session.dir,
     });
     const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
-    const cached = raw !== null && complete;
-    if (cached) cache.put(session, key, { kind: "ok", value: files });
-  })().finally(() => {
-    inFlight.delete(key);
+    return { kind: raw !== null && complete ? "ok" : "failure", value: files } as const;
   });
-
-  inFlight.set(key, promise);
-  return promise;
+  return { files: answer.value, cached: answer.kind === "ok" };
 };
 
 /**
- * A scope's whitespace-sensitive `-U1` diff, every file carrying its blobs —
- * what projection and coverage read. Cached per session and revision pair
- * for the session's lifetime: revisions never change, so no review write
- * invalidates it. A failed diff or blob lookup is not cached (a successful
- * empty diff is), so a transient git failure does not stick; `cached` says which it was, so
- * anything derived from an uncached load is not cached either. Callers must
- * not mutate the files. `prefetchScopeDiff` warms the same entry ahead of
- * critical sections.
+ * Whether a `scopeDiffLoad` answer means git diff itself failed: an uncached
+ * load with no files (a successful empty diff is cached, and an uncached load
+ * with files only missed a blob lookup — its files are valid).
  */
-export const scopeDiffLoad = async (
-  session: Session,
-  revs: ResolvedScopeOids,
-  mode: WhitespaceMode,
-): Promise<{ files: DiffFileInput[]; cached: boolean }> => {
-  const scope = sessionScopeOf(session);
-  const cache = marksCachesOf(scope).scopeDiffCache;
-  const key = `${revs.base}\x1f${revs.head}\x1f${mode}`;
-  const hit = cache.peek(session, key)?.value;
-  if (hit) return { files: hit, cached: true };
-
-  if (mode === "hidden") {
-    const shown = await scopeDiffLoad(session, revs, "shown");
-    const files = overlayFilesOf(shown.files.map((f) => diffEntryFor(f, 1, true)));
-    if (shown.cached) cache.put(session, key, { kind: "ok", value: files });
-    return { files, cached: shown.cached };
-  }
-
-  const raw = await git.rawDiffOrNull({
-    base: revs.base,
-    head: revs.head,
-    context: 1,
-    dir: session.dir,
-  });
-  const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
-  const cached = raw !== null && complete;
-  if (cached) cache.put(session, key, { kind: "ok", value: files });
-  return { files, cached };
-};
+export const scopeDiffFailed = (load: { files: readonly unknown[]; cached: boolean }): boolean =>
+  !load.cached && load.files.length === 0;
 
 /** The files of `scopeDiffLoad`. */
 export const scopeDiffFiles = async (
