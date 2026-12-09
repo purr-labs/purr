@@ -171,7 +171,7 @@ const ReplySurfaceDraftEditor = ({
         ? await replyToThreadFromInbox(thread, body, { resolve })
         : await replyToThread(entry.threadId, body);
     if (ok) {
-      draft.sent();
+      draft.sent(body);
       onClose();
     }
   };
@@ -292,7 +292,7 @@ const EditSurfaceDraftEditor = ({
             ? await updateConversationComment(entry.commentId, body)
             : await updateSubmittedReview(entry.commentId, body);
     if (saved) {
-      draft.sent();
+      draft.sent(body);
       onClose();
     }
   };
@@ -385,7 +385,7 @@ const ConversationSurfaceDraftEditor = ({
     }
     draft.submitting(body);
     if (await addConversationComment(body)) {
-      draft.sent();
+      draft.sent(body);
       onClose();
     }
   };

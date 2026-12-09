@@ -1145,7 +1145,7 @@ const ConversationReply = ({
     if (!body) return;
     draft.submitting(body);
     if (await addConversationComment(body)) {
-      draft.sent();
+      draft.sent(body);
       if (containerRef.current) containerRef.current.dataset.empty = "true";
     }
   };

@@ -3466,17 +3466,19 @@ export const requeueOutbox = async (entryIds: string[]): Promise<ReviewWriteResu
 
 /**
  * A write gesture's draft cleanup: clears the draft `key` it sent, `sent`, across every surface,
- * and only while that draft still holds the text sent. A draft written there while the write was
+ * and only while that draft still holds the text sent (answers whether it did). A draft written there while the write was
  * out (another reply to the same thread, the same key under another account) is kept.
  */
-const clearSentDraft = (pr: PrLocated, key: string, sent: string): void => {
-  if (forgetSentDraft(pr, key, sent)) clearMountedDraftDom(key, pr.locator, sent);
+export const clearSentDraft = (pr: PrLocated, key: string, sent: string): boolean => {
+  if (!forgetSentDraft(pr, key, sent)) return false;
+  clearMountedDraftDom(key, pr.locator, sent);
+  return true;
 };
 
 /** `clearSentDraft`'s stored half: forgets draft `key` while it holds `sent`; whether it did. */
 const forgetSentDraft = (pr: PrLocated, key: string, sent: string): boolean => {
   const stored = draftOf(pr, key);
-  if (stored !== undefined && stored !== sent) return false;
+  if (stored !== undefined && stored.trim() !== sent.trim()) return false;
   saveDraftFor(pr, key, "");
   return true;
 };
@@ -6475,15 +6477,19 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
         ),
       "review:submit",
     );
-    saveDraftFor(pr, reviewBodyDraftKey(submittedAs), "");
+    // Only the body it submitted: one written meanwhile (or another account's) is kept.
+    forgetSentDraft(pr, reviewBodyDraftKey(submittedAs), body);
     toast(`Review submitted (${result.state?.toLowerCase() ?? "ok"})`);
     if (isActive(pr)) useUi.setState({ drawerOpen: false });
     await runExclusive(refreshKey(pr), () => refreshPr(pr, true, { quiet: true }));
   });
 };
 
-/** Discards the pending review — every unsubmitted comment with it. */
-export const discardReview = (): Promise<void> => {
+/**
+ * Discards the pending review — every unsubmitted comment with it. `body` is the overall comment
+ * shown as it was discarded: only that unsaved body is dropped, never one written meanwhile.
+ */
+export const discardReview = (body = ""): Promise<void> => {
   const pr = activePr();
   return runExclusive(discardKey(pr), async () => {
     // The discard answers the review as the identity it was sent as; drafts are
@@ -6496,7 +6502,7 @@ export const discardReview = (): Promise<void> => {
       undefined,
       { kind: "finish-review", discard: true },
     );
-    saveDraftFor(pr, reviewBodyDraftKey(sentAs), "");
+    forgetSentDraft(pr, reviewBodyDraftKey(sentAs), body);
     if (isActive(pr) && sentAs === (actingOf(pr)?.identityKey ?? null)) {
       const { drafts, draftMeta } = useUi.getState();
       // Acknowledged with no review, nothing judges the drafts here: the review read next does.

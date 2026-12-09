@@ -10,6 +10,7 @@ import {
   addConversationComment,
   deleteComment,
   discardOutbox,
+  discardReview,
   replyAndResolveThread,
   replyToThread,
   requeueOutbox,
@@ -321,6 +322,29 @@ describe("review writes carry operation ids", () => {
 
     expect(posts).toBe(2);
     expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBeUndefined();
+  });
+
+  it("a submit drops only the review body it submitted, never one written meanwhile", async () => {
+    stubFetch((url, init) => {
+      if (init?.method === "POST" && url.includes("/review/submit")) {
+        saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "a newer body");
+        return ok({ state: "COMMENTED", stamp: { epoch: 7, revision: 2 } });
+      }
+      return undefined;
+    });
+    await submitReview("COMMENT", "the submitted body");
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("a newer body");
+  });
+
+  it("a discarded review drops only the body it showed, never one written meanwhile", async () => {
+    stubFetch((url, init) => {
+      if (init?.method === "DELETE" && url.split("?")[0]!.endsWith("/review")) {
+        saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "a newer body");
+      }
+      return undefined;
+    });
+    await discardReview("the shown body");
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("a newer body");
   });
 
   it("a description update answered after the tab is bound to another account still succeeds", async () => {

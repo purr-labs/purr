@@ -554,7 +554,7 @@ const InboxReplyBox = ({
     }
     draft.submitting(body);
     if (await replyToThreadFromInbox(thread, body, { resolve })) {
-      draft.sent();
+      draft.sent(body);
       onClose();
     }
   };

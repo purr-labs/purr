@@ -780,6 +780,7 @@ import {
   jumpToAnnotation,
   jumpToDependencyItem,
   activateBlamedCommit,
+  clearSentDraft,
   openBlame,
   openLineBeforeSnapshot,
   goToFileLine,
@@ -1707,7 +1708,7 @@ export const CommentEditor = ({
     const body = mention.textareaRef.current?.value.trim() ?? "";
     draft.submitting(body);
     void onSave(body).then((saved) => {
-      if (saved) draft.sent();
+      if (saved) draft.sent(body);
     });
   };
   const cancel = (): void => {
@@ -2020,7 +2021,7 @@ const ReplyBox = ({
       return;
     }
     draft.submitting(body);
-    if (await replyToThread(threadId, body)) draft.sent();
+    if (await replyToThread(threadId, body)) draft.sent(body);
   };
   const hasSavedDraft = draft.initial !== "";
   const copyLiveDraft = (): void => {
@@ -2496,7 +2497,8 @@ export const useComposerDraft = (
   onSettled: (value: string) => void;
   bindUpload: (upload: { uploading: boolean; noteValue: (value: string) => void }) => void;
   submitting: (body: string) => void;
-  sent: () => void;
+  /** The post of `body` went up: drops the draft, unless it was written over since. */
+  sent: (body: string) => void;
   cancel: () => void;
   discard: () => void;
 } => {
@@ -2585,7 +2587,12 @@ export const useComposerDraft = (
       clearDom: (sent?: string) => {
         const textarea = textareaRef.current;
         // Written over since it was sent: what it holds now is another draft, kept.
-        if (sent !== undefined && textarea && textarea.value !== "" && textarea.value !== sent) {
+        if (
+          sent !== undefined &&
+          textarea &&
+          textarea.value.trim() !== "" &&
+          textarea.value.trim() !== sent.trim()
+        ) {
           return;
         }
         done.current = true;
@@ -2667,7 +2674,20 @@ export const useComposerDraft = (
       textareaRef.current?.blur();
       saveText(body);
     },
-    sent: finish,
+    // Only the text sent is dropped: a draft written there while the post was out (another
+    // reply, the same key under another account) is kept, as `clearSentDraft` keeps it.
+    sent: (body: string) => {
+      if (!prRef.current) {
+        finish();
+        return;
+      }
+      if (!clearSentDraft(prRef.current, key, body)) return;
+      if (textareaRef.current) {
+        textareaRef.current.value = "";
+        mountedValueRef.current = "";
+      }
+      done.current = false;
+    },
     cancel,
     discard: finish,
   };
@@ -2937,7 +2957,7 @@ export const Composer = ({
       draft.submitting(body);
       const outcome = await addCommentAt(anchorFile, anchored, body, chosen, scope);
       if (outcome.posted) {
-        draft.sent();
+        draft.sent(body);
         onDone?.();
       } else {
         setFailure(outcome.reason);
@@ -3181,7 +3201,7 @@ export const FileComposer = ({
       draft.submitting(body);
       const outcome = await addFileComment(path, body, chosen, effectiveDraftKey, scope);
       if (outcome.posted) {
-        draft.sent();
+        draft.sent(body);
         finishClose();
       } else {
         setFailure(outcome.reason);

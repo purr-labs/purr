@@ -760,8 +760,10 @@ const ReviewSheet = (): ReactNode => {
 
   const discard = async (): Promise<void> => {
     try {
-      await discardReview();
-      if (mention.textareaRef.current) mention.textareaRef.current.value = "";
+      const shown = mention.textareaRef.current?.value ?? "";
+      await discardReview(shown);
+      // Cleared only while it still shows what was discarded.
+      if (mention.textareaRef.current?.value === shown) mention.textareaRef.current.value = "";
     } catch (error) {
       toast(`Discard failed: ${error instanceof Error ? error.message : String(error)}`);
     }
