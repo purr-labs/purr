@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "0ce3c7f8ad0fe15c57a7a83c276eff3429f1e8432d3a3f938a34a94fb55c6fc8";
+  "5d37922b1e6af0270a5ca7b7c407978df3f1935cf76be862ae39bfef3d87fec3";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -1718,30 +1718,36 @@ const REFLOW_GAP_STEPS: ReadonlyArray<readonly [number, number]> = (() => {
 })();
 
 /**
- * The line without its trailing line and block comments. Quoted strings are skipped, so a `//`
- * or `/*` inside one (a URL, a pattern) is not taken for a comment, and so is an escaped
+ * The line without its trailing line and block comments, in one pass. Quoted strings are skipped,
+ * so a `//` or `/*` inside one (a URL, a pattern) is not taken for a comment, and so is an escaped
  * character outside one (the `\\/` of a regex literal).
  */
 function withoutTrailingComment(text: string): string {
   let quote = "";
+  // The end of the last code (not comment or whitespace) seen
+  let codeEnd = 0;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     if (ch === "\\") {
       i++;
+      codeEnd = Math.min(i + 1, text.length);
     } else if (quote) {
       if (ch === quote) quote = "";
+      codeEnd = i + 1;
     } else if (ch === '"' || ch === "'" || ch === "`") {
       quote = ch;
+      codeEnd = i + 1;
     } else if (ch === "/" && text[i + 1] === "/") {
-      return withoutTrailingComment(text.slice(0, i).trimEnd());
+      break;
     } else if (ch === "/" && text[i + 1] === "*") {
       const close = text.indexOf("*/", i + 2);
-      if (close === text.length - 2) return withoutTrailingComment(text.slice(0, i).trimEnd());
       if (close === -1) return text;
       i = close + 1;
+    } else if (ch !== " " && ch !== "\t") {
+      codeEnd = i + 1;
     }
   }
-  return text;
+  return text.slice(0, codeEnd);
 }
 
 /**
@@ -2156,52 +2162,78 @@ function expandSingleGroupsWithInternalEdits(
       }
     }
 
-    const gapKey = `${seed.delRunIdx}:${extent.dStart}-${extent.dEnd}->${seed.addRunIdx}:${extent.aStart}-${extent.aEnd}`;
-    if (triedExtents.has(gapKey)) continue;
-    triedExtents.add(gapKey);
+    const propose = (
+      ext: { dStart: number; dEnd: number; aStart: number; aEnd: number; aligned: number },
+      scoredByAlignment: boolean,
+    ): void => {
+      const gapKey = `${seed.delRunIdx}:${ext.dStart}-${ext.dEnd}->${seed.addRunIdx}:${ext.aStart}-${ext.aEnd}`;
+      if (triedExtents.has(gapKey)) return;
+      triedExtents.add(gapKey);
 
-    const subD = dRun.lines.slice(extent.dStart, extent.dEnd + 1);
-    const subA = aRun.lines.slice(extent.aStart, extent.aEnd + 1);
-    if (!hasMeaningfulContent(subD) || !hasMeaningfulContent(subA)) continue;
+      const subD = dRun.lines.slice(ext.dStart, ext.dEnd + 1);
+      const subA = aRun.lines.slice(ext.aStart, ext.aEnd + 1);
+      if (!hasMeaningfulContent(subD) || !hasMeaningfulContent(subA)) return;
 
-    if (
-      isSameHunkReplacement(
-        dRun,
-        extent.dStart,
-        extent.dEnd,
-        aRun,
-        extent.aStart,
-        extent.aEnd,
-        minLines,
-        minSimilarity,
-      )
-    ) {
-      continue;
-    }
+      if (
+        isSameHunkReplacement(
+          dRun,
+          ext.dStart,
+          ext.dEnd,
+          aRun,
+          ext.aStart,
+          ext.aEnd,
+          minLines,
+          minSimilarity,
+        )
+      ) {
+        return;
+      }
 
-    const dLen = subD.length;
-    const aLen = subA.length;
-    const lcs = byAlignment ? extent.aligned : computeLcs(subD, subA);
-    const sim = (2 * lcs) / (dLen + aLen);
-    if (sim < minSimilarity) continue;
+      const dLen = subD.length;
+      const aLen = subA.length;
+      const lcs = scoredByAlignment ? ext.aligned : computeLcs(subD, subA);
+      const sim = (2 * lcs) / (dLen + aLen);
+      if (sim < minSimilarity) return;
 
-    seenExpanded.add(gapKey);
+      seenExpanded.add(gapKey);
 
-    const gLen = Math.max(dLen, aLen);
-    const expansion: MatchCandidate = {
-      delRunIdx: seed.delRunIdx,
-      delStart: extent.dStart,
-      delEnd: extent.dEnd,
-      addRunIdx: seed.addRunIdx,
-      addStart: extent.aStart,
-      addEnd: extent.aEnd,
-      length: gLen,
-      kind: "edited",
-      text: subD.map(getKey).join("\n"),
-      score: Math.max(seed.score + 1, lcs * baseWeight - 1),
+      const gLen = Math.max(dLen, aLen);
+      const expansion: MatchCandidate = {
+        delRunIdx: seed.delRunIdx,
+        delStart: ext.dStart,
+        delEnd: ext.dEnd,
+        addRunIdx: seed.addRunIdx,
+        addStart: ext.aStart,
+        addEnd: ext.aEnd,
+        length: gLen,
+        kind: "edited",
+        text: subD.map(getKey).join("\n"),
+        score: Math.max(seed.score + 1, lcs * baseWeight - 1),
+      };
+      expandedCandidates.push(expansion);
+      if (scoredByAlignment) reflowExpansions.add(expansion);
     };
-    expandedCandidates.push(expansion);
-    if (byAlignment) reflowExpansions.add(expansion);
+
+    // An extent that crossed a reflow is proposed alongside the part of its walk before the first
+    // reflow, which is the extent the walk had before reflows were crossed: if the wider one is
+    // later rejected (as ambiguous, or for a shared block) or is kept from the bridge, that one
+    // still stands, as it always did.
+    if (byAlignment) {
+      const pre = {
+        dStart: backward.preD,
+        dEnd: forward.preD,
+        aStart: backward.preA,
+        aEnd: forward.preA,
+        aligned: 0,
+      };
+      const preWalked =
+        pre.dStart !== seed.delStart ||
+        pre.dEnd !== seed.delEnd ||
+        pre.aStart !== seed.addStart ||
+        pre.aEnd !== seed.addEnd;
+      if (preWalked) propose(pre, false);
+    }
+    propose(extent, byAlignment);
   }
 
   // Each seed in a reflowed chain proposes its own extent, and those of neighbouring seeds overlap.
