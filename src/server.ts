@@ -65,6 +65,8 @@ import {
 import type { ProducerSession } from "./lineHistoryProducer.ts";
 import type { Session } from "./review.ts";
 import { ensureSignalScopes } from "./changedSinceReview.ts";
+import { resolveScopeOps } from "./ops.ts";
+import { projectOpLineToScope } from "./opsView.ts";
 import * as marks from "./marks.ts";
 import {
   applyCarryOver,
@@ -435,6 +437,8 @@ import {
   isThemePref,
   parsePrApiPath,
   type IdentityTone,
+  type OpCommentProjectionPayload,
+  type ScopeOpsListPayload,
   type ThemePref,
 } from "@purr/api-types";
 
@@ -3132,6 +3136,8 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET dependencies": ["query.scope"],
   "GET line-history": ["query.scope"],
   "GET marks": ["query.scope"],
+  "GET ops": ["query.scope", "query.commit"],
+  "GET ops/comment-projection": ["query.scope", "query.commit"],
   "GET search": ["query.scope"],
   "GET definition": ["query.scope"],
   "GET rabbit-hole": ["query.scope"],
@@ -7686,6 +7692,8 @@ export const startServer = async ({
       review.commitChecksPayload(entry.session, ctxOf(entry.session).account.generation()),
 
     "GET diff": async ({ session }, ref, url, body, scopes) => {
+      const stepParam = url.searchParams.get("step");
+      const opsParam = url.searchParams.get("ops");
       const diff = await review.diffFor(session, {
         scope: scopeFor(session, scopes, "query.commit"),
         path: url.searchParams.get("path")
@@ -7693,9 +7701,60 @@ export const startServer = async ({
           : undefined,
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
+        ...(stepParam ? { step: stepParam } : {}),
+        ...(opsParam === "hide" ? { hideVerifiedOps: true } : {}),
       });
       rememberDiffResponses(session.dir, [diff], session);
       return diff;
+    },
+
+    "GET ops": async (entry, _ref, _url, _body, scopes): Promise<ScopeOpsListPayload> => {
+      const resolved =
+        scopes.resolved["query.scope"] ??
+        scopes.resolved["query.commit"] ??
+        scopeFor(entry.session, scopes, "query.scope");
+      const { value } = await entry.session.ledger.read(async (s) =>
+        resolveScopeOps(s, resolved.scope, {
+          isBlobPairReviewed: (path, oldBlob, newBlob) => {
+            const oldKey = oldBlob ?? store.ABSENT_BLOB;
+            const newKey = newBlob ?? store.ABSENT_BLOB;
+            return s.state.marks.some(
+              (m) => m.path === path && m.oldBlob === oldKey && m.newBlob === newKey,
+            );
+          },
+        }),
+      );
+      return value;
+    },
+
+    "GET ops/comment-projection": async (
+      entry,
+      _ref,
+      url,
+      _body,
+      scopes,
+    ): Promise<OpCommentProjectionPayload> => {
+      const resolved =
+        scopes.resolved["query.scope"] ??
+        scopes.resolved["query.commit"] ??
+        scopeFor(entry.session, scopes, "query.scope");
+      const stepId = requireString(url.searchParams.get("step"), "step");
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const rawSide = url.searchParams.get("side");
+      if (rawSide !== "LEFT" && rawSide !== "RIGHT") {
+        throw new BadRequest("side must be LEFT or RIGHT");
+      }
+      const rawLine = url.searchParams.get("line");
+      const line = rawLine === null ? NaN : Number(rawLine);
+      if (!Number.isInteger(line) || line < 1) {
+        throw new BadRequest("line must be a positive integer");
+      }
+      return await projectOpLineToScope(entry.session, resolved.scope, {
+        stepId,
+        path,
+        side: rawSide,
+        line,
+      });
     },
 
     "GET patch": async ({ session }, ref, url, body, scopes): Promise<PatchPayload> => {
@@ -7727,11 +7786,15 @@ export const startServer = async ({
         throw new BadRequest("context must be a non-negative integer");
       }
       const context = requireContext(body.context === undefined ? null : String(body.context));
+      const stepParam = typeof body.step === "string" && body.step ? body.step : undefined;
+      const hideVerifiedOps = body.ops === "hide";
       const diffs = await review.diffsFor(entry.session, {
         scope: scopeFor(entry.session, scopes, "body.commit"),
         paths,
         context,
         ignoreWhitespace: body.ws === "hide",
+        ...(stepParam ? { step: stepParam } : {}),
+        ...(hideVerifiedOps ? { hideVerifiedOps: true } : {}),
       });
       rememberDiffResponses(entry.session.dir, diffs, entry.session);
       return { diffs };

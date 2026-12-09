@@ -58,6 +58,8 @@ import { changedSinceReview } from "./changedSinceReview.ts";
 import { coverageCounts, scopeCoverage, scopeTally, type FileCoverage } from "./coverage.ts";
 import * as marks from "./marks.ts";
 import { unplacedReviewCount } from "./marks.ts";
+import { resolveScopeOpsInternal } from "./ops.ts";
+import { deriveResidualFilesFromShown, diffsForOpStep } from "./opsView.ts";
 import { diffPosition } from "./commitAnchor.ts";
 import { baseChangedSince, type BaseChangeDeps } from "./baseChange.ts";
 
@@ -395,6 +397,10 @@ export interface DiffForOptions {
   context?: number;
   /** Hides whitespace-only changes (`git diff -w`); cached separately from the default. */
   ignoreWhitespace?: boolean;
+  /** Optional op step id (`op-...` or `"residual"`) to isolate within this scope. */
+  step?: string | null;
+  /** Hides verified 0-residual op lines from the scope's shown diff with fixed anchors. */
+  hideVerifiedOps?: boolean;
 }
 
 /**
@@ -2702,14 +2708,34 @@ const diffFiles = async (
  */
 export const diffFor = async (
   session: Session,
-  { scope, path, context, ignoreWhitespace }: DiffForOptions,
+  { scope, path, context = 3, ignoreWhitespace = false, step, hideVerifiedOps }: DiffForOptions,
 ): Promise<DiffResponse> => {
   const span = spanOf(scope);
   // One file's diff is the one-path case of `diffsFor`; only the whole PR's
   // (no path) is its own: nothing to tell whitespace-only apart for.
   if (path !== undefined) {
-    const [own] = await diffsFor(session, { scope, paths: [path], context, ignoreWhitespace });
+    const [own] = await diffsFor(session, {
+      scope,
+      paths: [path],
+      context,
+      ignoreWhitespace,
+      step,
+      hideVerifiedOps,
+    });
     return own ?? { revs: revsOf(spanOf(scope)), files: [], whitespaceOnly: false };
+  }
+  if (step && step !== "residual") {
+    const resolvedOps = await resolveScopeOpsInternal(session, scope.scope);
+    const [res] = await diffsForOpStep(
+      session,
+      scope,
+      resolvedOps,
+      step,
+      undefined,
+      context,
+      ignoreWhitespace,
+    );
+    return res ?? { revs: revsOf(span), files: [], whitespaceOnly: false };
   }
   const files = await withSideBlobs(
     await diffFiles(
@@ -2721,7 +2747,24 @@ export const diffFor = async (
     span,
     session.dir,
   );
-  return { revs: revsOf(span), files: withLeftCommits(files, scope), whitespaceOnly: false };
+  const withCommits = withLeftCommits(files, scope);
+  if (step === "residual" || hideVerifiedOps) {
+    const resolvedOps = await resolveScopeOpsInternal(session, scope.scope);
+    const derived = await deriveResidualFilesFromShown(
+      session,
+      scope,
+      resolvedOps,
+      withCommits,
+      context,
+    );
+    return {
+      revs: revsOf(span),
+      files: derived.files,
+      whitespaceOnly: false,
+      ...(derived.emptiedPaths.size > 0 && derived.files.length === 0 ? { opsOnly: true } : {}),
+    };
+  }
+  return { revs: revsOf(span), files: withCommits, whitespaceOnly: false };
 };
 
 export interface PatchForOptions {
@@ -2917,23 +2960,35 @@ export const diffsFor = async (
   {
     scope,
     paths,
-    context,
-    ignoreWhitespace,
+    context = 3,
+    ignoreWhitespace = false,
+    step,
+    hideVerifiedOps,
   }: Omit<DiffForOptions, "path"> & {
     paths: string[];
   },
 ): Promise<DiffResponse[]> => {
   if (paths.length === 0) return [];
+  if (step && step !== "residual") {
+    const resolvedOps = await resolveScopeOpsInternal(session, scope.scope);
+    return diffsForOpStep(session, scope, resolvedOps, step, paths, context, ignoreWhitespace);
+  }
   const span = spanOf(scope);
   const spans: string[][] = [];
   for (const path of paths) spans.push((await resolveDiffPaths(session, span, path)) ?? [path]);
   const parse = (groups: string[][], hide: boolean | undefined): Promise<DiffFile[]> =>
     diffFiles({ base: span[0], head: span[1], context, dir: session.dir }, groups, hide);
   const files = await withSideBlobs(await parse(spans, ignoreWhitespace), span, session.dir);
-  const named = withLeftCommits(files, scope);
+  let named = withLeftCommits(files, scope);
+  let opsEmptied = new Set<string>();
+  if (step === "residual" || hideVerifiedOps) {
+    const resolvedOps = await resolveScopeOpsInternal(session, scope.scope);
+    const derived = await deriveResidualFilesFromShown(session, scope, resolvedOps, named, context);
+    named = derived.files;
+    opsEmptied = derived.emptiedPaths;
+  }
   const perPath = spans.map((names) => touching(named, names));
-  const hasEmptied =
-    ignoreWhitespace === true && spans.some((_, index) => perPath[index]?.length === 0);
+  const hasEmptied = ignoreWhitespace && spans.some((_, index) => perPath[index]?.length === 0);
   const revs = { base: span[0], head: span[1] };
   let overlayFiles: marks.DiffFileInput[] = [];
   let realFiles: marks.DiffFileInput[] = [];
@@ -2949,15 +3004,18 @@ export const diffsFor = async (
     const own = perPath[index] ?? [];
     const overlayFile = touching(overlayFiles, names)[0];
     const realFile = touching(realFiles, names)[0];
+    const isOpsEmptied = own.length === 0 && names.some((n) => opsEmptied.has(n));
     return {
       revs: revsOf(span),
       files: own,
       whitespaceOnly:
         own.length === 0 &&
+        !isOpsEmptied &&
         overlayFile !== undefined &&
         overlayFile.hunks.length === 0 &&
         realFile !== undefined &&
         realFile.hunks.length > 0,
+      ...(isOpsEmptied ? { opsOnly: true } : {}),
       base: span[0],
       head: span[1],
     };

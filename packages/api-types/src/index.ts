@@ -139,6 +139,11 @@ export interface FileView {
    * (e.g. rename, file mode change, or binary change).
    */
   lineless?: true;
+  /**
+   * Set in hidden-verified-ops / residual mode when all changes in this file
+   * were claimed by verified ops with 0 residual.
+   */
+  opsOnly?: true;
 }
 
 /**
@@ -374,6 +379,7 @@ export interface DiffResponse {
   revs: { left: string; right: string };
   files: DiffFile[];
   whitespaceOnly: boolean;
+  opsOnly?: boolean;
 }
 
 /** The GET .../patch response: a file's unified git diff patch across a scope. */
@@ -4990,6 +4996,8 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET notes",
   "GET annotations",
   "GET dependencies",
+  "GET ops",
+  "GET ops/comment-projection",
 ]);
 
 /**
