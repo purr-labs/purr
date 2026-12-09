@@ -241,10 +241,21 @@ void test("images on a surface that reads for no change are judged with no accou
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
   assert.deepEqual(((await res.json()) as AssetUrlsPayload).urls, [
     { kind: "direct" },
+    // An attachment is read with an account's token: with no change, none is chosen.
     { kind: "blocked" },
-    { kind: "blocked" },
+    // GitHub's public user content is read with no token: loaded as written, as before.
+    { kind: "direct" },
     { kind: "blocked" },
     { kind: "blocked" },
   ]);
   assert.equal(s.gh.requests().length, before, "GitHub is asked nothing");
+
+  // Refused for its origin before anything is read, it names no account either.
+  const foreign = await fetch(`${origin}/api/asset-urls`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://evil.example" },
+    body: JSON.stringify({ urls: [] }),
+  });
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.headers.get("x-purr-account"), null, "a refusal stamps no account");
 });

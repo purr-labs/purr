@@ -13,7 +13,7 @@ import { GLOBAL_READ_SCOPE, prReadScope } from "../lib/prRef.ts";
 import { markdown, markdownFile } from "../markdown.ts";
 import { fixtureRef, makeAuth, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
-import { resetAccountRevisionForTests } from "../api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { assetUrlsQuery } from "./assetUrls.ts";
 import { authKey, resolvePrKey } from "./keys.ts";
@@ -32,6 +32,8 @@ interface Minting {
 const server = (dispose: (url: string) => AssetUrlDisposition) => {
   const requests: string[] = [];
   const mints: Minting[] = [];
+  /** The account each judging request named. */
+  const accounts: (string | null)[] = [];
   let minted = 0;
   vi.stubGlobal(
     "fetch",
@@ -46,6 +48,7 @@ const server = (dispose: (url: string) => AssetUrlDisposition) => {
           urls: string[];
         };
         mints.push({ path, ...body });
+        accounts.push(new Headers(init?.headers).get("x-purr-account"));
         minted++;
         const urls = body.urls.map((url) => {
           const answer = dispose(url);
@@ -64,7 +67,7 @@ const server = (dispose: (url: string) => AssetUrlDisposition) => {
       return Promise.resolve(new Response("{}", { status: 404 }));
     }),
   );
-  return { requests, mints };
+  return { requests, mints, accounts };
 };
 
 const byKind = (url: string): AssetUrlDisposition => {
@@ -198,6 +201,8 @@ describe("a comment's images", () => {
   });
 
   it("on a surface that reads for no change are judged with no account, never minted", async () => {
+    // The window holds an account, which this judge is never told.
+    await setAccountRevision("rev-default");
     const net = server((url) => (url === EXTERNAL ? { kind: "direct" } : { kind: "blocked" }));
     renderWithData(
       <ReadScopeProvider scope={GLOBAL_READ_SCOPE}>
@@ -210,6 +215,8 @@ describe("a comment's images", () => {
     // An attachment is read only through a change: with none, it stays unloaded.
     expect(images()[1]?.hasAttribute("src")).toBe(false);
     expect(net.mints).toEqual([{ path: "/api/asset-urls", urls: [EXTERNAL, ATTACHMENT] }]);
+    // Judged with no account, it names none.
+    expect(net.accounts).toEqual([null]);
   });
 
   it("are not asked for while the content's incarnation is unknown", () => {

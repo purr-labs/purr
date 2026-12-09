@@ -9,6 +9,7 @@
 import { useCallback, useMemo, type DependencyList } from "react";
 import { useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import {
+  GLOBAL_ASSET_URLS_ROUTE,
   MAX_ASSET_URLS,
   prApiPath,
   type AssetUrlDisposition,
@@ -92,7 +93,7 @@ export const globalAssetUrlsQuery = (urls: readonly string[]): QueryDef<AssetUrl
       const dispositions: AssetUrlDisposition[] = [];
       for (let at = 0; at < urls.length; at += MAX_ASSET_URLS) {
         const body: GlobalAssetUrlsBody = { urls: urls.slice(at, at + MAX_ASSET_URLS) };
-        const answer = await api<AssetUrlsPayload>("/api/asset-urls", {
+        const answer = await api<AssetUrlsPayload>(GLOBAL_ASSET_URLS_ROUTE, {
           method: "POST",
           body: JSON.stringify(body),
           signal,

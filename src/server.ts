@@ -3222,16 +3222,19 @@ const classifyAssetUrl = (
 const GLOBAL_ASSET_URLS_PATH = /^\/api\/asset-urls$/;
 
 /**
- * An image URL on a surface that reads for no change: `direct` only when any change would load
- * it as written. An asset a change reads through its account (an attachment, GitHub's user
- * content, judged for its own host as a change on that host would) is `blocked`: with no change
- * there is no identity to read it as, and none is chosen.
+ * An image URL on a surface that reads for no change: `direct` when any change would load it as
+ * written, with no token (GitHub's public user content among them: `assetEntry` sends it none).
+ * An asset read with an account's token (an attachment, judged for its own host as a change on
+ * that host would) is `blocked`: with no change there is no identity to read it as, and none is
+ * chosen.
  */
 const accountFreeAssetUrl = (text: string, hostHeader: string | undefined): AssetUrlDisposition => {
   const judged = classifyAssetUrl(text, hostHeader);
   if (judged.kind !== "direct") return judged;
   const target = new URL(text);
-  return assetProxyEntry(target, target.hostname) === null ? judged : { kind: "blocked" };
+  return assetProxyEntry(target, target.hostname)?.sendToken === true
+    ? { kind: "blocked" }
+    : judged;
 };
 
 /** `POST /api/asset-urls`' body: at most `MAX_ASSET_URLS` URLs. */
@@ -12453,6 +12456,8 @@ export const startServer = async ({
       !isSameOrigin(req.headers.origin, req.headers.host) ||
       isCrossSiteApiFetch(secFetchSite, url.pathname)
     ) {
+      // Refused before anything is read: it names no account either.
+      answerWithoutAccount(res);
       return sendJson(res, 403, { error: "cross-origin request rejected" });
     }
     // `close` fires on every request, successful or not; only a close with

@@ -81,8 +81,11 @@ const RULES: Readonly<Record<string, Rule>> = {
     },
   },
   "the account-free image judge": {
-    pattern: /\/api\/asset-urls\b/,
-    allowed: { "queries/assetUrls.ts": "globalAssetUrlsQuery, the judge for no change" },
+    pattern: /\/api\/asset-urls\b|\bGLOBAL_ASSET_URLS_ROUTE\b/,
+    allowed: {
+      "queries/assetUrls.ts": "globalAssetUrlsQuery, the judge for no change",
+      "api.ts": "names no account on it",
+    },
   },
   "a raw image route": {
     pattern: /\/raw[?"'`]/,

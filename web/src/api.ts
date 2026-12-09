@@ -1,4 +1,9 @@
-import { BINDING_INCARNATION_HEADER, parsePrApiPath, type PrLocated } from "@purr/api-types";
+import {
+  BINDING_INCARNATION_HEADER,
+  GLOBAL_ASSET_URLS_ROUTE,
+  parsePrApiPath,
+  type PrLocated,
+} from "@purr/api-types";
 
 import { clientFetch, withClientHeaders } from "./lib/clientFetch.ts";
 import { recordRequest } from "./perfInstrumentation.ts";
@@ -618,7 +623,8 @@ const executeFetch = async (
   if (identity !== null) {
     headers["X-Purr-Identity"] = identity;
   }
-  if (isNonGet && accountHeader !== null) {
+  // A route that takes no account is never told one.
+  if (isNonGet && accountHeader !== null && pathnameOf(path) !== GLOBAL_ASSET_URLS_ROUTE) {
     headers["X-Purr-Account"] = accountHeader;
   }
 
