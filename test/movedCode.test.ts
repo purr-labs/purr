@@ -4361,6 +4361,67 @@ void test("detectMoves does not join code that stayed in its file onto a move ac
   );
 });
 
+void test("detectMoves does not join code that stayed in its file in a run too short to be a move", () => {
+  // As above, but only two audit calls stayed in a.ts: a run below minLines still counts as a
+  // place they match.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const audit = ["audit0(item0);", "audit1(item1);"];
+  const oldA = [...init, "apply(", "item,", ");", ...audit];
+  const newA = audit.map((l) => `  ${l}`);
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [...init, "apply(item);", ...audit]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 9, endColumn: 5 },
+        { path: "src/b.ts", startLine: 1, endLine: 9, endColumn: 5 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves does not take a line that matches elsewhere into a reflowed gap", () => {
+  // `auditState()` stayed in a.ts, so it cannot be an island; nor can a wider gap through it,
+  // the reflowed `apply` call plus `auditState()` on both sides, reach `finalizeExtract()`.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const oldA = [...init, "apply(", "item,", ");", "auditState();", "finalizeExtract();"];
+  const newA = ["openFile();", "  auditState();", "closeFile();"];
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [...init, "apply(item);", "auditState();", "finalizeExtract();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 9, endColumn: 5 },
+        { path: "src/b.ts", startLine: 1, endLine: 9, endColumn: 5 },
+      ],
+    ],
+  );
+});
+
 void test("detectMoves does not join a block two files deleted onto either, whatever the file order", () => {
   // a.ts and b.ts both deleted the dispatch calls, and c.ts gained them between a.ts's init calls
   // and b.ts's finish calls, each across a reflowed call. Which file they came from is ambiguous,

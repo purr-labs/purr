@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "38659cd19ef8bad244404bca7fd558d556c7ae552b7771f8621581885fbd34d9";
+  "287bea5ea55fd2811147d542bacc84c50a402949e1d62cf79c8b6606f25354ab";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -2380,6 +2380,15 @@ function proposeJoins(
       }
       const gapD = dRun.lines.slice(gapD0, gapD1);
       const gapA = aRun.lines.slice(gapA0, gapA1);
+      // A gap is where the two sides differ: a matching pair at either end of it belongs to the
+      // island beside it, and is taken or not by the island's rules
+      if (
+        gapD.length > 0 &&
+        gapA.length > 0 &&
+        (gapD[0]!.trimmed === gapA[0]!.trimmed || gapD.at(-1)!.trimmed === gapA.at(-1)!.trimmed)
+      ) {
+        continue;
+      }
       const unit = (dir === 1 ? startsAt : endsAt).get(at(nd, na));
       if (unit) {
         if (reflow && !isReflowGap(gapD, gapA)) continue;
@@ -2571,6 +2580,8 @@ function joinAcrossReflows(
   moves: CodeMove[],
   delRuns: LineRun[],
   addRuns: LineRun[],
+  shortRunDels: IndexedLine[],
+  shortRunAdds: IndexedLine[],
   minSimilarity: number,
   inTime: () => boolean,
 ): void {
@@ -2666,8 +2677,9 @@ function joinAcrossReflows(
 
   // An island a join takes must match only within its own pair of runs. Lines the passes left
   // unclaimed because they also match elsewhere (code that stayed in its file, re-indented, or a
-  // block two files deleted) are not attributed by position alone.
-  const runOfText = (runs: LineRun[]): Map<string, number> => {
+  // block two files deleted) are not attributed by position alone. A line in a run too short to
+  // be a move is always such a place.
+  const runOfText = (runs: LineRun[], shortRunLines: IndexedLine[]): Map<string, number> => {
     const runOf = new Map<string, number>();
     runs.forEach((run, runIdx) => {
       run.lines.forEach((line, i) => {
@@ -2676,10 +2688,11 @@ function joinAcrossReflows(
         runOf.set(line.trimmed, seen === undefined || seen === runIdx ? runIdx : -1);
       });
     });
+    for (const line of shortRunLines) runOf.set(line.trimmed, -1);
     return runOf;
   };
-  const delRunOfText = runOfText(delRuns);
-  const addRunOfText = runOfText(addRuns);
+  const delRunOfText = runOfText(delRuns, shortRunDels);
+  const addRunOfText = runOfText(addRuns, shortRunAdds);
 
   const proposals: Array<JoinExtent & { dRunIdx: number; aRunIdx: number }> = [];
   for (const { dRunIdx, aRunIdx, units } of unitsByPair.values()) {
@@ -2851,6 +2864,9 @@ export function detectMoves(
 
   const delRuns: LineRun[] = [];
   const addRuns: LineRun[] = [];
+  // Changed lines in runs too short to be moves: places a line could also come from or go to
+  const shortRunDels: IndexedLine[] = [];
+  const shortRunAdds: IndexedLine[] = [];
   const contextRuns: string[][] = [];
   const fileChanges: FileChangedLines[] = [];
 
@@ -2938,6 +2954,8 @@ export function detectMoves(
             lines: currentDel,
             claimed: Array.from({ length: currentDel.length }, () => false),
           });
+        } else {
+          shortRunDels.push(...currentDel);
         }
         currentDel = [];
       };
@@ -2958,6 +2976,8 @@ export function detectMoves(
             lines: currentAdd,
             claimed: Array.from({ length: currentAdd.length }, () => false),
           });
+        } else {
+          shortRunAdds.push(...currentAdd);
         }
         currentAdd = [];
       };
@@ -3536,7 +3556,15 @@ export function detectMoves(
   }
 
   if (checkWallClock()) {
-    joinAcrossReflows(moves, delRuns, addRuns, minSimilarity, checkWallClock);
+    joinAcrossReflows(
+      moves,
+      delRuns,
+      addRuns,
+      shortRunDels,
+      shortRunAdds,
+      minSimilarity,
+      checkWallClock,
+    );
   }
 
   // Deterministic ordering of moves
