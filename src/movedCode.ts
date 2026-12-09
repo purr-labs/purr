@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "24ffc931236a45fe0e502dd4bd35aab28599a8b7622f647e737f3c01837f1cdb";
+  "4b3e6bf59f9ecdd40ec637d1e1b15927d6038f7987e511a91087841d43b0082d";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -324,13 +324,15 @@ export function isGroupMove(move: CodeMove): boolean {
   return getMoveGroup(move) !== null;
 }
 
+const COMMENT_LINE = /^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/;
+
 function isSubstantive(trimmed: string): boolean {
   if (trimmed.length < 2) return false;
   // Punctuation and brackets only
   if (/^[{}()[\];,.<>:=+\-*/%&|^!~?]+$/.test(trimmed)) return false;
   // Pure control or comment keywords with optional trailing punctuation
   if (/^(break|continue|return|else|default|pass|nil|null)[;:]?$/.test(trimmed)) return false;
-  if (/^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/.test(trimmed)) return false;
+  if (COMMENT_LINE.test(trimmed)) return false;
   // Must contain some identifier / alphanumeric chars
   return /[a-zA-Z0-9_]{2,}/.test(trimmed);
 }
@@ -353,9 +355,14 @@ function hasMeaningfulContent(lines: IndexedLine[]): boolean {
  * Counts distinct identifier tokens in the given lines, excluding stoplisted keywords.
  */
 export function countDistinctIdentifiers(lines: IndexedLine[]): number {
+  return identifiersIn(lines.map((line) => line.text)).size;
+}
+
+/** Distinct identifier tokens in the given texts, excluding stoplisted keywords. */
+function identifiersIn(texts: string[]): Set<string> {
   const distinct = new Set<string>();
-  for (const line of lines) {
-    const tokens = line.text.match(/[a-zA-Z_$][a-zA-Z0-9_$]*/g);
+  for (const text of texts) {
+    const tokens = text.match(/[a-zA-Z_$][a-zA-Z0-9_$]*/g);
     if (tokens) {
       for (const token of tokens) {
         if (!IDENTIFIER_STOPLIST.has(token)) {
@@ -364,7 +371,7 @@ export function countDistinctIdentifiers(lines: IndexedLine[]): number {
       }
     }
   }
-  return distinct.size;
+  return distinct;
 }
 
 /**
@@ -565,7 +572,7 @@ export function qualifiesBoundaryAffix(
 
 function claimCandidateWithBoundaries(
   dRun: LineRun,
-  cand: MatchCandidate,
+  cand: Pick<MatchCandidate, "delStart" | "delEnd" | "addStart" | "addEnd" | "kind">,
   aRun: LineRun,
 ): CodeMove {
   for (let i = cand.delStart; i <= cand.delEnd; i++) dRun.claimed[i] = true;
@@ -2176,6 +2183,606 @@ function expandSingleGroupsWithInternalEdits(
   return combinedGroups;
 }
 
+// -------------------------------------------------------------
+// Joining moves across reflowed code
+// -------------------------------------------------------------
+
+/** Most lines on either side of a gap that a join can still cross as a reflow (`isReflowGap`). */
+const MAX_REFLOW_GAP_LINES = 4;
+
+/**
+ * The steps a join's walk takes from an edge, tried in order: across a 1-line insertion,
+ * deletion or replacement, then across a gap of up to `MAX_REFLOW_GAP_LINES`
+ * lines on each side, more than one on at least one, which must be a reflow, smallest first.
+ * Each is the distance to the nearest line beyond the gap in the deleted and in the added run,
+ * and whether the gap must be a reflow.
+ */
+const JOIN_STEPS: ReadonlyArray<readonly [number, number, boolean]> = (() => {
+  const reflows: Array<readonly [number, number, boolean]> = [];
+  for (let dGap = 1; dGap <= MAX_REFLOW_GAP_LINES; dGap++) {
+    for (let aGap = 1; aGap <= MAX_REFLOW_GAP_LINES; aGap++) {
+      if (dGap === 1 && aGap === 1) continue;
+      reflows.push([dGap + 1, aGap + 1, true]);
+    }
+  }
+  reflows.sort((a, b) => a[0] + a[1] - (b[0] + b[1]) || a[0] - b[0]);
+  return [[1, 2, false], [2, 1, false], [2, 2, false], ...reflows];
+})();
+
+/**
+ * The line without its trailing line and block comments, in one pass. Quoted strings are skipped,
+ * so a `//` or `/*` inside one (a URL, a pattern) is not taken for a comment, and so is an escaped
+ * character outside one (the `\\/` of a regex literal).
+ */
+function withoutTrailingComment(text: string): string {
+  let quote = "";
+  // The end of the last code (not comment or whitespace) seen
+  let codeEnd = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "\\") {
+      i++;
+      codeEnd = Math.min(i + 1, text.length);
+    } else if (quote) {
+      if (ch === quote) quote = "";
+      codeEnd = i + 1;
+    } else if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      codeEnd = i + 1;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      break;
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      if (close === -1) return text;
+      i = close + 1;
+    } else if (ch !== " " && ch !== "\t") {
+      codeEnd = i + 1;
+    }
+  }
+  return text.slice(0, codeEnd);
+}
+
+/**
+ * Whether a gap of more than one line inside a moved block is the same code re-wrapped, such as
+ * a call joined onto one line or split across several. Comments are ignored (comment-only
+ * lines and trailing comments); what remains must be on both sides, end the same number of
+ * `;` statements, and every identifier on the side with fewer of them (at least two) must be
+ * on the other side. Unrelated code removed and added between two matching stretches fails,
+ * so they stay separate moves.
+ */
+function isReflowGap(dGapLines: IndexedLine[], aGapLines: IndexedLine[]): boolean {
+  const codeOf = (lines: IndexedLine[]): string[] =>
+    lines
+      .filter((l) => !COMMENT_LINE.test(l.trimmed))
+      .map((l) => withoutTrailingComment(l.trimmed));
+  const dGap = codeOf(dGapLines);
+  const aGap = codeOf(aGapLines);
+  if (dGap.length === 0 || aGap.length === 0) return false;
+  const statementEnds = (code: string[]) => code.filter((c) => c.endsWith(";")).length;
+  if (statementEnds(dGap) !== statementEnds(aGap)) return false;
+  const dIds = identifiersIn(dGap);
+  const aIds = identifiersIn(aGap);
+  const [fewer, more] = dIds.size <= aIds.size ? [dIds, aIds] : [aIds, dIds];
+  if (fewer.size < 2) return false;
+  for (const id of fewer) {
+    if (!more.has(id)) return false;
+  }
+  return true;
+}
+
+/**
+ * When a walk that crossed reflows falls short of `minSimilarity` as a whole, the farthest
+ * extent that does not is searched for within this many steps past its first reflow on each
+ * side, so each move in a long reflowed chain searches only its own neighbourhood.
+ */
+const MAX_FALLBACK_REFLOW_STEPS = 16;
+
+/** A move a join may take whole: a plain 1 -> 1 move, as the run lines its whole lines span. */
+interface JoinUnit {
+  dStart: number;
+  dEnd: number;
+  aStart: number;
+  aEnd: number;
+  exact: boolean;
+}
+
+/** One step of a join's walk: a gap crossed, and the move or island of matching lines beyond it. */
+interface JoinStep {
+  dStart: number;
+  dEnd: number;
+  aStart: number;
+  aEnd: number;
+  /** Line pairs the step aligns: those of what lies beyond the gap, plus the gap's LCS. */
+  aligned: number;
+  /** Whether the gap was crossed as a reflow. */
+  reflow: boolean;
+}
+
+/** Where a join's walk goes from an edge in one direction, in total. */
+interface WalkSummary {
+  /** The edge it ends at: the first lines of the farthest step going back, the last going forward. */
+  endD: number;
+  endA: number;
+  steps: number;
+  /** Line pairs its steps align, together. */
+  aligned: number;
+  /** The index of its first reflow step, or -1. */
+  firstReflow: number;
+  /** The edge its first reflow step starts from (its end when it has none). */
+  preD: number;
+  preA: number;
+  /** Line pairs its steps before the first reflow align. */
+  preAligned: number;
+}
+
+/** An extent a join would take: run line indices, and the line pairs it aligns. */
+interface JoinExtent {
+  dStart: number;
+  dEnd: number;
+  aStart: number;
+  aEnd: number;
+  aligned: number;
+}
+
+/**
+ * The extents joins could take between one deleted and one added run, walking from each of the
+ * moves between them (see `joinAcrossReflows`), or null when time runs out.
+ */
+function proposeJoins(
+  dRun: LineRun,
+  aRun: LineRun,
+  units: JoinUnit[],
+  minSimilarity: number,
+  inTime: () => boolean,
+): JoinExtent[] | null {
+  const proposals: JoinExtent[] = [];
+  const proposed = new Set<string>();
+  const stride = aRun.lines.length + 1;
+  const at = (d: number, a: number): number => d * stride + a;
+  const startsAt = new Map<number, JoinUnit>();
+  const endsAt = new Map<number, JoinUnit>();
+  for (const unit of units) {
+    startsAt.set(at(unit.dStart, unit.aStart), unit);
+    endsAt.set(at(unit.dEnd, unit.aEnd), unit);
+  }
+  /** Line pairs a move aligns, computed once per move. */
+  const alignedByUnit = new Map<JoinUnit, number>();
+  const unitAligned = (unit: JoinUnit): number => {
+    let aligned = alignedByUnit.get(unit);
+    if (aligned === undefined) {
+      aligned = unit.exact
+        ? unit.dEnd - unit.dStart + 1
+        : computeLcs(
+            dRun.lines.slice(unit.dStart, unit.dEnd + 1),
+            aRun.lines.slice(unit.aStart, unit.aEnd + 1),
+          );
+      alignedByUnit.set(unit, aligned);
+    }
+    return aligned;
+  };
+
+  /** The step outward from an edge (`dir` -1 from first lines, 1 from last), or null. */
+  const findStep = (edgeD: number, edgeA: number, dir: 1 | -1): JoinStep | null => {
+    for (const [dStep, aStep, reflow] of JOIN_STEPS) {
+      // The nearest line beyond the gap
+      const nd = edgeD + dir * dStep;
+      const na = edgeA + dir * aStep;
+      if (nd < 0 || na < 0 || nd >= dRun.lines.length || na >= aRun.lines.length) continue;
+      const [gapD0, gapD1] = dir === 1 ? [edgeD + 1, nd] : [nd + 1, edgeD];
+      const [gapA0, gapA1] = dir === 1 ? [edgeA + 1, na] : [na + 1, edgeA];
+      if (
+        !isRangeUnclaimed(dRun.claimed, gapD0, gapD1 - 1) ||
+        !isRangeUnclaimed(aRun.claimed, gapA0, gapA1 - 1)
+      ) {
+        continue;
+      }
+      const gapD = dRun.lines.slice(gapD0, gapD1);
+      const gapA = aRun.lines.slice(gapA0, gapA1);
+      const unit = (dir === 1 ? startsAt : endsAt).get(at(nd, na));
+      if (unit) {
+        if (reflow && !isReflowGap(gapD, gapA)) continue;
+        return { ...unit, aligned: unitAligned(unit) + computeLcs(gapD, gapA), reflow };
+      }
+      // Otherwise an island of matching lines no move holds, with a substantive line
+      if (dRun.claimed[nd] || aRun.claimed[na]) continue;
+      if (dRun.lines[nd]!.trimmed !== aRun.lines[na]!.trimmed) continue;
+      if (reflow && !isReflowGap(gapD, gapA)) continue;
+      let fd = nd;
+      let fa = na;
+      while (
+        fd + dir >= 0 &&
+        fa + dir >= 0 &&
+        fd + dir < dRun.lines.length &&
+        fa + dir < aRun.lines.length &&
+        !dRun.claimed[fd + dir] &&
+        !aRun.claimed[fa + dir] &&
+        dRun.lines[fd + dir]!.trimmed === aRun.lines[fa + dir]!.trimmed
+      ) {
+        fd += dir;
+        fa += dir;
+      }
+      const dStart = Math.min(nd, fd);
+      const dEnd = Math.max(nd, fd);
+      if (!hasSubstantiveLine(dRun.lines, dStart, dEnd)) continue;
+      return {
+        dStart,
+        dEnd,
+        aStart: Math.min(na, fa),
+        aEnd: Math.max(na, fa),
+        aligned: dEnd - dStart + 1 + computeLcs(gapD, gapA),
+        reflow,
+      };
+    }
+    return null;
+  };
+
+  // Moves in one chain walk the same steps. Each step, and where a walk goes from each edge in
+  // total, is computed once per edge, so a long chain is walked once rather than once per move.
+  const steps = new Map<number, JoinStep | null>();
+  const summaries = new Map<number, WalkSummary>();
+  const edgeKey = (d: number, a: number, dir: 1 | -1): number => at(d, a) * 2 + (dir === 1 ? 1 : 0);
+  const step = (d: number, a: number, dir: 1 | -1): JoinStep | null => {
+    const key = edgeKey(d, a, dir);
+    let cached = steps.get(key);
+    if (cached === undefined) {
+      cached = findStep(d, a, dir);
+      steps.set(key, cached);
+    }
+    return cached;
+  };
+  const nextEdge = (s: JoinStep, dir: 1 | -1): [number, number] =>
+    dir === 1 ? [s.dEnd, s.aEnd] : [s.dStart, s.aStart];
+  const summarize = (edgeD: number, edgeA: number, dir: 1 | -1): WalkSummary => {
+    const path: Array<[number, number, JoinStep]> = [];
+    let d = edgeD;
+    let a = edgeA;
+    let tail: WalkSummary;
+    while (true) {
+      const cached = summaries.get(edgeKey(d, a, dir));
+      if (cached) {
+        tail = cached;
+        break;
+      }
+      const s = step(d, a, dir);
+      if (!s) {
+        tail = {
+          endD: d,
+          endA: a,
+          steps: 0,
+          aligned: 0,
+          firstReflow: -1,
+          preD: d,
+          preA: a,
+          preAligned: 0,
+        };
+        summaries.set(edgeKey(d, a, dir), tail);
+        break;
+      }
+      path.push([d, a, s]);
+      [d, a] = nextEdge(s, dir);
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      const [pd, pa, s] = path[i]!;
+      tail = {
+        endD: tail.endD,
+        endA: tail.endA,
+        steps: tail.steps + 1,
+        aligned: tail.aligned + s.aligned,
+        firstReflow: s.reflow ? 0 : tail.firstReflow === -1 ? -1 : tail.firstReflow + 1,
+        preD: s.reflow ? pd : tail.preD,
+        preA: s.reflow ? pa : tail.preA,
+        preAligned: s.reflow ? 0 : tail.preAligned + s.aligned,
+      };
+      summaries.set(edgeKey(pd, pa, dir), tail);
+    }
+    return tail;
+  };
+  const walkSteps = (edgeD: number, edgeA: number, dir: 1 | -1, count: number): JoinStep[] => {
+    const out: JoinStep[] = [];
+    let d = edgeD;
+    let a = edgeA;
+    while (out.length < count) {
+      const s = step(d, a, dir)!;
+      out.push(s);
+      [d, a] = nextEdge(s, dir);
+    }
+    return out;
+  };
+  const passes = (e: JoinExtent): boolean =>
+    2 * e.aligned >= minSimilarity * (e.dEnd - e.dStart + 1 + (e.aEnd - e.aStart + 1));
+
+  for (const seed of units) {
+    if (!inTime()) return null;
+    const backward = summarize(seed.dStart, seed.aStart, -1);
+    const forward = summarize(seed.dEnd, seed.aEnd, 1);
+    if (backward.firstReflow === -1 && forward.firstReflow === -1) continue;
+
+    let extent: JoinExtent = {
+      dStart: backward.endD,
+      dEnd: forward.endD,
+      aStart: backward.endA,
+      aEnd: forward.endA,
+      aligned: unitAligned(seed) + backward.aligned + forward.aligned,
+    };
+    if (!passes(extent)) {
+      // The farthest extent past the first reflows that passes, from the part of the walk
+      // before them, which the summary gives without walking it
+      const bPre = backward.firstReflow === -1 ? backward.steps : backward.firstReflow;
+      const fPre = forward.firstReflow === -1 ? forward.steps : forward.firstReflow;
+      const back = walkSteps(
+        backward.preD,
+        backward.preA,
+        -1,
+        Math.min(backward.steps - bPre, MAX_FALLBACK_REFLOW_STEPS),
+      );
+      const fwd = walkSteps(
+        forward.preD,
+        forward.preA,
+        1,
+        Math.min(forward.steps - fPre, MAX_FALLBACK_REFLOW_STEPS),
+      );
+      const backAligned = [0];
+      for (const s of back) backAligned.push(backAligned.at(-1)! + s.aligned);
+      const fwdAligned = [0];
+      for (const s of fwd) fwdAligned.push(fwdAligned.at(-1)! + s.aligned);
+      const preAligned = unitAligned(seed) + backward.preAligned + forward.preAligned;
+      // The extent after `b` steps back and `f` forward past the first reflows
+      const at2 = (b: number, f: number): JoinExtent => ({
+        dStart: b > 0 ? back[b - 1]!.dStart : backward.preD,
+        dEnd: f > 0 ? fwd[f - 1]!.dEnd : forward.preD,
+        aStart: b > 0 ? back[b - 1]!.aStart : backward.preA,
+        aEnd: f > 0 ? fwd[f - 1]!.aEnd : forward.preA,
+        aligned: preAligned + backAligned[b]! + fwdAligned[f]!,
+      });
+      let b = back.length;
+      let f = fwd.length;
+      while (b > 0 && !passes(at2(b, 0))) b--;
+      while (f > 0 && !passes(at2(b, f))) f--;
+      if (b === 0 && f === 0) continue;
+      extent = at2(b, f);
+    }
+    const key = `${extent.dStart}-${extent.dEnd}:${extent.aStart}-${extent.aEnd}`;
+    if (proposed.has(key)) continue;
+    proposed.add(key);
+    proposals.push(extent);
+  }
+  return proposals;
+}
+
+/**
+ * Joins moves across reflowed code, after every pass. A call joined onto one line or split
+ * across several (`isReflowGap`) ends a move in every pass, so a block moved with one shows as
+ * several moves. From each plain 1 -> 1 move, a walk crosses such gaps and 1-line edits, taking
+ * whole each move between the same two runs it reaches and each island of matching lines no
+ * move holds. An extent that crossed a reflow and whose line pairs are `minSimilarity` of it
+ * becomes one move in place of the moves inside it; when the whole walk falls short, the
+ * farthest extent within `MAX_FALLBACK_REFLOW_STEPS` steps of its first reflow that does not.
+ *
+ * Joins only ever join or extend moves: one that would shorten any move, by as little as part of
+ * a line, or take a line another move holds, is not applied, so every line the passes found
+ * moved stays moved.
+ */
+function joinAcrossReflows(
+  moves: CodeMove[],
+  delRuns: LineRun[],
+  addRuns: LineRun[],
+  minSimilarity: number,
+  inTime: () => boolean,
+): void {
+  // Where each changed line sits in the runs, per file, so a move finds its lines directly
+  type Slots = Map<string, Map<number, Array<{ runIdx: number; idx: number }>>>;
+  const slotsOf = (runs: LineRun[]): Slots => {
+    const byPath: Slots = new Map();
+    runs.forEach((run, runIdx) => {
+      let byLine = byPath.get(run.path);
+      if (!byLine) {
+        byLine = new Map();
+        byPath.set(run.path, byLine);
+      }
+      for (let idx = 0; idx < run.lines.length; idx++) {
+        const line = run.lines[idx]!.lineNumber;
+        const slots = byLine.get(line);
+        if (slots) slots.push({ runIdx, idx });
+        else byLine.set(line, [{ runIdx, idx }]);
+      }
+    });
+    return byPath;
+  };
+  const delSlots = slotsOf(delRuns);
+  const addSlots = slotsOf(addRuns);
+  /** Sets `claimed` for a location's lines in the runs of its file. */
+  const setClaimed = (runs: LineRun[], slots: Slots, loc: MoveLocation, value: boolean): void => {
+    const byLine = slots.get(loc.path);
+    if (!byLine) return;
+    for (let line = loc.startLine; line <= loc.endLine; line++) {
+      for (const { runIdx, idx } of byLine.get(line) ?? []) runs[runIdx]!.claimed[idx] = value;
+    }
+  };
+  // Every line a move holds counts as claimed, including those of moves found outside the runs
+  // (the symbol post-pass)
+  const claimMoves = (): void => {
+    for (const move of moves) {
+      setClaimed(delRuns, delSlots, move.source, true);
+      setClaimed(addRuns, addSlots, move.target, true);
+    }
+  };
+  claimMoves();
+
+  // The lines a location covers in full (a boundary line it takes only part of does not count)
+  const fullStart = (loc: MoveLocation) => loc.startLine + (loc.startColumn === undefined ? 0 : 1);
+  const fullEnd = (loc: MoveLocation) => loc.endLine - (loc.endColumn === undefined ? 0 : 1);
+  /** The run and indices a location's whole lines span, when they lie in one run. */
+  const spanOf = (runs: LineRun[], slots: Slots, loc: MoveLocation) => {
+    const first = fullStart(loc);
+    const last = fullEnd(loc);
+    if (first > last) return null;
+    for (const { runIdx, idx } of slots.get(loc.path)?.get(first) ?? []) {
+      const end = idx + (last - first);
+      if (runs[runIdx]!.lines[end]?.lineNumber === last) return { runIdx, start: idx, end };
+    }
+    return null;
+  };
+
+  // A line a move takes only part of is, to a walk, part of the gap beside the move: a reflowed
+  // call's last piece is often absorbed onto the next move's first line. A join that crosses it
+  // takes the whole line; one that would leave part of a move behind is not applied (below).
+  const releaseBoundaries = (runs: LineRun[], slots: Slots, loc: MoveLocation): void => {
+    if (loc.startColumn !== undefined) {
+      setClaimed(runs, slots, { ...loc, endLine: loc.startLine }, false);
+    }
+    if (loc.endColumn !== undefined) {
+      setClaimed(runs, slots, { ...loc, startLine: loc.endLine }, false);
+    }
+  };
+
+  // The moves a join may take whole, per pair of runs
+  const unitsByPair = new Map<string, { dRunIdx: number; aRunIdx: number; units: JoinUnit[] }>();
+  for (const move of moves) {
+    if (isGroupMove(move) || move.symbol) continue;
+    const src = spanOf(delRuns, delSlots, move.source);
+    const tgt = spanOf(addRuns, addSlots, move.target);
+    if (!src || !tgt) continue;
+    const pairKey = `${src.runIdx}:${tgt.runIdx}`;
+    let pair = unitsByPair.get(pairKey);
+    if (!pair) {
+      pair = { dRunIdx: src.runIdx, aRunIdx: tgt.runIdx, units: [] };
+      unitsByPair.set(pairKey, pair);
+    }
+    pair.units.push({
+      dStart: src.start,
+      dEnd: src.end,
+      aStart: tgt.start,
+      aEnd: tgt.end,
+      exact: move.kind === "exact",
+    });
+    releaseBoundaries(delRuns, delSlots, move.source);
+    releaseBoundaries(addRuns, addSlots, move.target);
+  }
+
+  const proposals: Array<JoinExtent & { dRunIdx: number; aRunIdx: number }> = [];
+  for (const { dRunIdx, aRunIdx, units } of unitsByPair.values()) {
+    const found = proposeJoins(delRuns[dRunIdx]!, addRuns[aRunIdx]!, units, minSimilarity, inTime);
+    if (!found) return;
+    for (const extent of found) proposals.push({ ...extent, dRunIdx, aRunIdx });
+  }
+  if (proposals.length === 0) return;
+  claimMoves();
+
+  // The moves holding each line, per file and side, so a join looks only at its own lines
+  type Owners = Map<string, Map<number, Set<CodeMove>>>;
+  const oldOwners: Owners = new Map();
+  const newOwners: Owners = new Map();
+  const own = (owners: Owners, loc: MoveLocation, move: CodeMove, holds: boolean): void => {
+    let byLine = owners.get(loc.path);
+    if (!byLine) {
+      byLine = new Map();
+      owners.set(loc.path, byLine);
+    }
+    for (let line = loc.startLine; line <= loc.endLine; line++) {
+      let held = byLine.get(line);
+      if (!held) {
+        held = new Set();
+        byLine.set(line, held);
+      }
+      if (holds) held.add(move);
+      else held.delete(move);
+    }
+  };
+  const ownersOf = (owners: Owners, path: string, from: number, to: number, out: Set<CodeMove>) => {
+    const byLine = owners.get(path);
+    if (!byLine) return;
+    for (let line = from; line <= to; line++) {
+      for (const move of byLine.get(line) ?? []) out.add(move);
+    }
+  };
+  for (const move of moves) {
+    own(oldOwners, move.source, move, true);
+    own(newOwners, move.target, move, true);
+  }
+  /** Whether `outer` holds every character of `inner` (same path), partial lines included. */
+  const covers = (outer: MoveLocation, inner: MoveLocation): boolean =>
+    (outer.startLine < inner.startLine ||
+      (outer.startLine === inner.startLine &&
+        (outer.startColumn ?? 1) <= (inner.startColumn ?? 1))) &&
+    (outer.endLine > inner.endLine ||
+      (outer.endLine === inner.endLine &&
+        (outer.endColumn === undefined ||
+          (inner.endColumn !== undefined && outer.endColumn >= inner.endColumn))));
+
+  // Where extents overlap, the one starting last first: that fits the most joins into a chain,
+  // and an extent wholly containing an applied join still replaces it
+  proposals.sort(
+    (a, b) =>
+      b.dRunIdx - a.dRunIdx || b.dStart - a.dStart || b.aRunIdx - a.aRunIdx || b.aStart - a.aStart,
+  );
+  const removed = new Set<CodeMove>();
+  for (const cand of proposals) {
+    const dRun = delRuns[cand.dRunIdx]!;
+    const aRun = addRuns[cand.aRunIdx]!;
+    const srcStart = dRun.lines[cand.dStart]!.lineNumber;
+    const srcEnd = dRun.lines[cand.dEnd]!.lineNumber;
+    const tgtStart = aRun.lines[cand.aStart]!.lineNumber;
+    const tgtEnd = aRun.lines[cand.aEnd]!.lineNumber;
+
+    // It replaces every move it overlaps (some may be earlier joins), so each must be a plain
+    // move between the same two files that the joined move covers, to the character
+    const overlapping = new Set<CodeMove>();
+    ownersOf(oldOwners, dRun.path, srcStart, srcEnd, overlapping);
+    ownersOf(newOwners, aRun.path, tgtStart, tgtEnd, overlapping);
+    const inside = [...overlapping];
+    const replaceable = inside.every(
+      (move) =>
+        !isGroupMove(move) &&
+        !move.symbol &&
+        move.source.path === dRun.path &&
+        move.target.path === aRun.path,
+    );
+    if (!replaceable) continue;
+
+    for (const move of inside) {
+      setClaimed(delRuns, delSlots, move.source, false);
+      setClaimed(addRuns, addSlots, move.target, false);
+    }
+    const joined = claimCandidateWithBoundaries(
+      dRun,
+      {
+        delStart: cand.dStart,
+        delEnd: cand.dEnd,
+        addStart: cand.aStart,
+        addEnd: cand.aEnd,
+        kind: "edited",
+      },
+      aRun,
+    );
+    if (
+      !inside.every(
+        (move) => covers(joined.source, move.source) && covers(joined.target, move.target),
+      )
+    ) {
+      setClaimed(delRuns, delSlots, joined.source, false);
+      setClaimed(addRuns, addSlots, joined.target, false);
+      for (const move of inside) {
+        setClaimed(delRuns, delSlots, move.source, true);
+        setClaimed(addRuns, addSlots, move.target, true);
+      }
+      continue;
+    }
+    for (const move of inside) {
+      own(oldOwners, move.source, move, false);
+      own(newOwners, move.target, move, false);
+      removed.add(move);
+    }
+    own(oldOwners, joined.source, joined, true);
+    own(newOwners, joined.target, joined, true);
+    moves.push(joined);
+  }
+  if (removed.size > 0) {
+    const kept = moves.filter((move) => !removed.has(move));
+    moves.length = 0;
+    moves.push(...kept);
+  }
+}
+
 export function detectMoves(
   files: DiffFile[],
   options?: MoveDetectionOptions,
@@ -2895,6 +3502,10 @@ export function detectMoves(
 
       moves.push(move);
     }
+  }
+
+  if (checkWallClock()) {
+    joinAcrossReflows(moves, delRuns, addRuns, minSimilarity, checkWallClock);
   }
 
   // Deterministic ordering of moves
