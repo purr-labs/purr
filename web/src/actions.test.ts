@@ -6628,7 +6628,12 @@ describe("review inbox actions", () => {
 
   it("Done while offline saves the reply but SKIPS the resolve, with one honest toast", async () => {
     const spy = fakeFetchSpy({
-      "/review/replies": { ...makeReview({ threads: [threadA, threadB, threadC] }), offline: true },
+      // The server's outbox answer: queued, and merged offline.
+      "/review/replies": {
+        ...makeReview({ threads: [threadA, threadB, threadC] }),
+        offline: true,
+        outboxWrite: true,
+      },
     });
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "Done", { resolve: true });

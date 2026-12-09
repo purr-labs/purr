@@ -239,6 +239,30 @@ describe("review writes carry operation ids", () => {
     }
   });
 
+  it("a reply the server queued, its answer lost, skips the resolve that needs GitHub", async () => {
+    const calls = stubFetch((url, init) => {
+      if (init?.method === "POST" && url.includes("/review/replies")) {
+        throw new TypeError("Failed to fetch");
+      }
+      if (url.includes("/review/ops/")) {
+        return ok({
+          status: "committed",
+          committed: 2,
+          queued: true,
+          ack: { epoch: 7, revision: 2 },
+        });
+      }
+      return undefined;
+    });
+
+    await replyAndResolveThread(makeThread({ id: "PRRT_1" }), "Done");
+
+    expect(writesTo(calls, "/review/resolve")).toHaveLength(0);
+    expect(useUi.getState().toast?.message).toBe(
+      "Reply saved locally — resolve skipped, it needs GitHub",
+    );
+  });
+
   it("a changed review body saved while one is out is sent on its own, never folded into the first", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => {

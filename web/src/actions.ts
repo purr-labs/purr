@@ -3571,7 +3571,9 @@ const replyWithOptionalResolveOn = async (
   const review = await replyToThreadOn(pr, thread.id, body, options.showFailedReply, binding);
   if (!review) return false;
   if (!options.resolve) return true;
-  if (reviewOfWrite(review)?.offline) {
+  // Queued to the outbox (its answer, or its receipt once the answer was lost, says so): the
+  // resolve needs GitHub, so it is skipped.
+  if (queuedWrite(review)) {
     toast("Reply saved locally — resolve skipped, it needs GitHub", options.offlineAction);
     return true;
   }
