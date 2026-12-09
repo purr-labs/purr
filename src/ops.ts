@@ -42,6 +42,7 @@ import {
   type SessionOwner,
 } from "./cache.ts";
 import * as git from "./git.ts";
+import { resolveGrammarsDir } from "./highlightWorker.ts";
 import { parseSinceScope } from "./range.ts";
 import { BadRequest } from "./scope.ts";
 import {
@@ -82,8 +83,18 @@ export interface ResolvedScopeOps {
 
 let sharedGrammarPromise: Promise<GrammarProvider> | null = null;
 
+/**
+ * Same grammars directory the highlighter uses (env, desktop sidecar `./grammars`, repo
+ * `grammars/dist`), so ops verification works wherever highlighting does. A failed load is
+ * not memoized: the next request retries instead of answering 500 for the server's lifetime.
+ */
 const getOpsGrammars = (): Promise<GrammarProvider> => {
-  sharedGrammarPromise ??= createWasmGrammarProvider();
+  sharedGrammarPromise ??= Promise.resolve()
+    .then(() => createWasmGrammarProvider(resolveGrammarsDir()))
+    .catch((error: unknown) => {
+      sharedGrammarPromise = null;
+      throw error;
+    });
   return sharedGrammarPromise;
 };
 

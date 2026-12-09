@@ -501,8 +501,6 @@ const RESERVED_KEYWORDS: Readonly<Record<SupportedOpsLanguage, ReadonlySet<strin
   ]),
 };
 
-const PREBUILT_FALLBACK_DIR = "/home/dev/purr-grammars-dist";
-
 /** Maps a repository-relative path to a supported Tree-sitter language id, or null. */
 export const opsLanguageForPath = (path: string): SupportedOpsLanguage | null => {
   const base = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
@@ -517,7 +515,6 @@ export const opsLanguageForPath = (path: string): SupportedOpsLanguage | null =>
  * 1. Explicit `grammarsDir` argument
  * 2. `PURR_GRAMMARS_DIR` environment variable
  * 3. Repo-local `grammars/dist` (relative to package or cwd)
- * 4. `/home/dev/purr-grammars-dist` fallback if present
  */
 export const resolveOpsGrammarsDir = (explicitDir?: string): string => {
   if (explicitDir) {
@@ -542,7 +539,6 @@ export const resolveOpsGrammarsDir = (explicitDir?: string): string => {
     resolve(here, "../../../grammars/dist"),
     resolve(here, "../../grammars/dist"),
     resolve(process.cwd(), "grammars/dist"),
-    PREBUILT_FALLBACK_DIR,
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
