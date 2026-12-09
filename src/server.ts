@@ -10706,16 +10706,18 @@ export const startServer = async ({
     // The batch is one removal: checked whole first, so a refusal removes nothing, and persisted
     // once, so its answer and its lookup agree.
     "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) => {
-      let checked = false;
       try {
         requireCurrent(entry, lease!);
         const { entryIds } = asEntryIdsBody(body);
-        checked = true;
         outbox.removeEntries(outboxChangeOf(entry.session), entryIds, hostStateDir(entry.session));
       } catch (error) {
-        // Refused before anything was removed; a failed write of the removal is not known.
-        if (!checked || error instanceof outbox.OutboxSendingError) op?.ops.refuse(op.id);
-        else op?.ops.unknown(op.id);
+        // A failed write of the removal is not known, and answers so; anything else refused it
+        // before anything was removed.
+        if (error instanceof outbox.OutboxPersistError) {
+          op?.ops.unknown(op.id);
+          throw new OutcomeUnknownError(error);
+        }
+        op?.ops.refuse(op.id);
         throw error;
       }
       op?.ops.commit(op.id, entry.session.ledger.revision);

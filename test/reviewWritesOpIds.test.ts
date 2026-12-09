@@ -3,6 +3,8 @@
 // unknown outcomes, outbox gating, late-request refusal, and handler-scoped admission.
 
 import { execFileSync } from "node:child_process";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -13,6 +15,7 @@ import { createGitHub } from "../src/github.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { fetchGitHubTransport } from "../src/githubTransport.ts";
 import { loadOutbox, saveOutbox } from "../src/outbox.ts";
+import { outboxFile } from "../src/prFiles.ts";
 import { createPrOwners } from "../src/prOwners.ts";
 import { startServer } from "../src/server.ts";
 import { createIdentityContexts } from "../src/identityContexts.ts";
@@ -935,6 +938,40 @@ void test("a batch outbox discard that meets an entry being sent removes nothing
     entryIds: [queued, sending],
   });
   assert.notEqual((await parseJson(again)).code, "outcome-unknown");
+});
+
+void test("an outbox discard of an unreadable outbox is refused and removes nothing", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  const res = await sendWrite("POST", "review/conversation", "op-q1", { body: "queued" });
+  assert.equal(res.status, 200, await res.clone().text());
+  const id = loadOutbox("octo/smoke", 1, server.stateDirectory)!.entries[0]!.id;
+  const file = outboxFile(server.stateDirectory, "octo/smoke", 1);
+  writeFileSync(file, "{ not json");
+
+  const discard = await sendWrite("POST", "outbox/discard", "op-unreadable", { entryIds: [id] });
+  assert.notEqual(discard.status, 200);
+  assert.equal((await lookup("op-unreadable")).status, "refused");
+  assert.equal(readFileSync(file, "utf8"), "{ not json", "the file is left as it was");
+});
+
+void test("an outbox discard whose removal cannot be saved answers outcome-unknown, as its lookup does", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  for (const op of ["op-q1", "op-q2"]) {
+    const res = await sendWrite("POST", "review/conversation", op, { body: `queued ${op}` });
+    assert.equal(res.status, 200, await res.clone().text());
+  }
+  const id = loadOutbox("octo/smoke", 1, server.stateDirectory)!.entries[0]!.id;
+  const dir = dirname(outboxFile(server.stateDirectory, "octo/smoke", 1));
+  chmodSync(dir, 0o500);
+  try {
+    const discard = await sendWrite("POST", "outbox/discard", "op-unsaved", { entryIds: [id] });
+    assert.equal((await parseJson(discard)).code, "outcome-unknown");
+    assert.equal((await lookup("op-unsaved")).status, "unknown");
+  } finally {
+    chmodSync(dir, 0o700);
+  }
 });
 
 void test("late POST arriving after lookup is refused with zero GitHub calls", async (t) => {

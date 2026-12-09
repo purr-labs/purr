@@ -250,15 +250,40 @@ const fileFor = (
   store: string = storageRoot("state", "github.com"),
 ): string => outboxFile(store, repo, number);
 
+/** An outbox file that exists but cannot be read: a change to it is refused, nothing done. */
+export class OutboxUnreadableError extends Error {
+  constructor(cause: unknown) {
+    super("The local outbox couldn't be read; nothing was changed", { cause });
+    this.name = "OutboxUnreadableError";
+  }
+}
+
+/** A change to the outbox whose write failed: it may or may not be on disk. */
+export class OutboxPersistError extends Error {
+  constructor(cause: unknown) {
+    super("The local outbox couldn't be saved", { cause });
+    this.name = "OutboxPersistError";
+  }
+}
+
+/** The PR's outbox file as it is on disk: null when there is none; throws when unreadable. */
+const readOutbox = (repo: string, number: number, store: string): Outbox | null => {
+  const path = fileFor(repo, number, store);
+  if (!existsSync(path)) return null;
+  try {
+    return outboxFromDisk(JSON.parse(readFileSync(path, "utf8")));
+  } catch (error) {
+    throw new OutboxUnreadableError(error);
+  }
+};
+
 export const loadOutbox = (
   repo: string,
   number: number,
   store: string = stateDir(),
 ): Outbox | null => {
-  const path = fileFor(repo, number, store);
-  if (!existsSync(path)) return null;
   try {
-    return outboxFromDisk(JSON.parse(readFileSync(path, "utf8")));
+    return readOutbox(repo, number, store);
   } catch {
     // An unreadable outbox must not sink the review payload; it stays on
     // disk for manual inspection but is treated as empty.
@@ -445,15 +470,16 @@ export const removeEntry = (
 
 /**
  * Removes the entries `entryIds` names as one change: every one is checked first, and nothing is
- * removed while a replay is posting any of them (`OutboxSendingError`). Persisted once. Returns
- * how many it removed.
+ * removed while a replay is posting any of them (`OutboxSendingError`) or the outbox cannot be
+ * read (`OutboxUnreadableError`). Persisted once; a failed write throws `OutboxPersistError`.
+ * Returns how many it removed.
  */
 export const removeEntries = (
   change: OutboxChange,
   entryIds: readonly string[],
   store: string = stateDir(),
 ): number => {
-  const outbox = loadOutbox(change.repo, change.number, store);
+  const outbox = readOutbox(change.repo, change.number, store);
   if (!outbox) return 0;
   const named = new Set(entryIds);
   const removed = outbox.entries.filter(
@@ -462,7 +488,11 @@ export const removeEntries = (
   if (removed.some((entry) => entry.dispatch === "maybe-sent")) throw new OutboxSendingError();
   if (removed.length === 0) return 0;
   outbox.entries = outbox.entries.filter((entry) => !removed.includes(entry));
-  saveOutbox(outbox, store);
+  try {
+    saveOutbox(outbox, store);
+  } catch (error) {
+    throw new OutboxPersistError(error);
+  }
   return removed.length;
 };
 
