@@ -17,6 +17,7 @@ import { reviewPayload } from "../src/server.ts";
 import { splitReviewPayload } from "../src/prLayers.ts";
 import { refKey } from "../src/processStamps.ts";
 import type { Session } from "../src/review.ts";
+import { scopeDiffLoad } from "../src/marks.ts";
 import {
   commitShapes,
   invalidateCommitShapes,
@@ -28,7 +29,6 @@ import {
   blobLinesFor,
   historyFor,
   resolveDiffPaths,
-  hiddenScopeFiles,
   shapeFor,
   unlistedGenerated,
 } from "../src/review.ts";
@@ -1022,8 +1022,8 @@ void test("resolveDiffPaths: product path caches rename lookup", async (t) => {
   assert.equal(launches.length, count1, "subsequent resolveDiffPaths served from cache");
 });
 
-// hiddenScopeFiles
-void test("hiddenScopeFiles: product path caches diff files and does not cache failure", async (t) => {
+// scopeDiffLoad, hidden
+void test("the hidden scope load caches its files and does not cache failure", async (t) => {
   const dir = initRepo(t, "purr-hidden-diff-");
   const c1 = commitFile(dir, "f.txt", "1\n", "c1");
   const c2 = commitFile(dir, "f.txt", "2\n", "c2");
@@ -1045,21 +1045,21 @@ void test("hiddenScopeFiles: product path caches diff files and does not cache f
   };
 
   const launches = recordLaunches(t);
-  const r1 = await hiddenScopeFiles(session, { base: c1.oid, head: c2.oid });
-  assert.ok(r1 && r1.length > 0);
+  const r1 = await scopeDiffLoad(session, { base: c1.oid, head: c2.oid }, "hidden");
+  assert.ok(r1.cached && r1.files.length > 0);
   const count1 = launches.length;
   assert.ok(count1 > 0);
 
-  const r2 = await hiddenScopeFiles(session, { base: c1.oid, head: c2.oid });
-  assert.deepEqual(r1, r2);
-  assert.equal(launches.length, count1, "second hiddenScopeFiles served from cache");
+  const r2 = await scopeDiffLoad(session, { base: c1.oid, head: c2.oid }, "hidden");
+  assert.equal(r2.files, r1.files);
+  assert.equal(launches.length, count1, "second hidden load served from cache");
 
-  // Invalid revisions return null and do not cache
-  const invalid = await hiddenScopeFiles(session, { base: "bad1", head: "bad2" });
-  assert.equal(invalid, null, "failure returns null");
+  // Invalid revisions load nothing and do not cache
+  const invalid = await scopeDiffLoad(session, { base: "bad1", head: "bad2" }, "hidden");
+  assert.deepEqual(invalid, { files: [], cached: false }, "failure loads nothing");
   const countBefore = launches.length;
-  const invalid2 = await hiddenScopeFiles(session, { base: "bad1", head: "bad2" });
-  assert.equal(invalid2, null, "repeated failure also returns null");
+  const invalid2 = await scopeDiffLoad(session, { base: "bad1", head: "bad2" }, "hidden");
+  assert.deepEqual(invalid2, { files: [], cached: false }, "repeated failure loads nothing");
   assert.ok(launches.length > countBefore, "uncached failure re-queries git");
 });
 

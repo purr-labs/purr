@@ -11,6 +11,7 @@ import type { DiffFile, DiffHunk } from "@purr/api-types";
 import * as git from "../src/git.ts";
 import { comparisonKey, hideWhitespace, type WhitespacePolicy } from "../src/hideWhitespace.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { EXTRACTION_AFTER, EXTRACTION_BEFORE } from "./helpers/extractionFixture.ts";
 
 const sh = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -93,58 +94,8 @@ void test("comparison keys follow git's whitespace, not JavaScript's", () => {
 });
 
 void test("a loop extracted into a helper above its caller keeps the shown alignment", async (t) => {
-  const before = lines([
-    "const run = (",
-    "  req,",
-    "  res",
-    ") => {",
-    "  const body = parse(req);",
-    "  return wrap({",
-    "    req,",
-    "    res,",
-    "    handler: async () => {",
-    "      const ids = await resolve(body);",
-    "      const done = [];",
-    "      for (const id of ids) {",
-    "        try {",
-    "          done.push(await work(id));",
-    "        } catch (error) {",
-    "          report(id, error);",
-    "        }",
-    "      }",
-    "      return done;",
-    "    },",
-    "  });",
-    "};",
-  ]);
-  const after = lines([
-    "const each = async (",
-    "  ids,",
-    "  fn",
-    ") => {",
-    "  const done = [];",
-    "  for (const id of ids) {",
-    "    try {",
-    "      done.push(await fn(id));",
-    "    } catch (error) {",
-    "      report(id, error);",
-    "    }",
-    "  }",
-    "  return done;",
-    "};",
-    "",
-    "const run = (",
-    "  req,",
-    "  res",
-    ") => {",
-    "  const body = parse(req);",
-    "  return wrap({",
-    "    req,",
-    "    res,",
-    "    handler: async () => each(await resolve(body), work),",
-    "  });",
-    "};",
-  ]);
+  const before = lines(EXTRACTION_BEFORE);
+  const after = lines(EXTRACTION_AFTER);
   const shown = await shownFile(t, before, after);
   const hidden = hide(shown);
   assert.deepEqual(changed(hidden.file), changed(shown));

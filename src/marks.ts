@@ -26,6 +26,7 @@ import {
   type RelationTarget,
 } from "./incarnations.ts";
 import * as review from "./review.ts";
+import { diffEntryFor, overlayFilesOf } from "./whitespace.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
 import { resolvedScope, type ResolvedScope } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
@@ -1006,34 +1007,6 @@ export function changedLinesOf(file: DiffFileInput): { add: Set<number>; del: Se
 export const fileKeyOf = (f: { oldPath: string | null; path: string | null }): string =>
   `${f.oldPath}\0${f.path}`;
 
-/**
- * The real files with each one's hunks and churn replaced by the hidden
- * diff's, empty when the hidden diff leaves it out (spec §4.1): both modes
- * see the same files with the same identity and blobs.
- */
-export const overlayHidden = (
-  real: DiffFileInput[],
-  hidden: readonly DiffFile[],
-): DiffFileInput[] => {
-  const realByKey = new Set(real.map(fileKeyOf));
-  for (const h of hidden) {
-    if (!realByKey.has(fileKeyOf(h))) {
-      throw new Error(`no whitespace-sensitive diff for ${h.path ?? h.oldPath}`);
-    }
-  }
-  const byKey = new Map(hidden.map((f) => [fileKeyOf(f), f]));
-  return real.map((file) => {
-    const h = byKey.get(fileKeyOf(file));
-    return {
-      ...file,
-      hunks: h?.hunks ?? [],
-      additions: h?.additions ?? 0,
-      deletions: h?.deletions ?? 0,
-      whitespace: h?.whitespace ?? file.whitespace,
-    };
-  });
-};
-
 // oxlint-disable-next-line purr/no-adhoc-state -- controller: prefetch in-flight map
 const inFlightPrefetch = new WeakMap<Session, Map<string, Promise<void>>>();
 
@@ -1104,14 +1077,10 @@ export const scopeDiffLoad = async (
   if (hit) return { files: hit, cached: true };
 
   if (mode === "hidden") {
-    const [real, hidden] = await Promise.all([
-      scopeDiffLoad(session, revs, "shown"),
-      review.hiddenScopeFiles(session, revs),
-    ]);
-    const files = hidden === null ? real.files : overlayHidden(real.files, hidden);
-    const cached = real.cached && hidden !== null;
-    if (cached) cache.put(session, key, { kind: "ok", value: files });
-    return { files, cached };
+    const shown = await scopeDiffLoad(session, revs, "shown");
+    const files = overlayFilesOf(shown.files.map((f) => diffEntryFor(f, 1, true)));
+    if (shown.cached) cache.put(session, key, { kind: "ok", value: files });
+    return { files, cached: shown.cached };
   }
 
   const raw = await git.rawDiffOrNull({

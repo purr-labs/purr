@@ -95,7 +95,6 @@ export interface ReviewCaches {
   historyCache: PartitionedCache<Session, string, HistoryResult>;
   unlistedGeneratedCache: PartitionedCache<Session, string, boolean>;
   renameLookupCache: PartitionedCache<Session, string, ReadonlyMap<string, RenameEntry>>;
-  hiddenScopeCache: PartitionedCache<Session, string, DiffFile[]>;
   shapeCache: PartitionedCache<Session, string, DiffShapePayload>;
 }
 
@@ -205,20 +204,6 @@ const reviewCachesOf = createWeakOwnerMemo<DisposerScope, ReviewCaches>((scope) 
       invalidation: {
         on: "never",
         why: "rename maps between immutable revisions",
-      },
-      okTtlMs: Infinity,
-      failureTtlMs: 0,
-      maxEntries: 1000,
-    },
-    { scope },
-    (k) => k,
-  ),
-  hiddenScopeCache: createPartitionedCache<Session, string, DiffFile[]>(
-    {
-      name: "review-hidden-scope",
-      invalidation: {
-        on: "never",
-        why: "diff between immutable revisions",
       },
       okTtlMs: Infinity,
       failureTtlMs: 0,
@@ -2731,35 +2716,6 @@ const spanOf = (scope: ResolvedScope): [string, string] => [scope.left, scope.ri
 const revsOf = ([left, right]: [string, string]): DiffResponse["revs"] => ({ left, right });
 
 /**
- * The scope's whole hidden `-U1` diff, as `shapeFor` reads it. Null when git
- * fails. Always whole-scope: a per-path run would split a rename into an add
- * (spec §4.1).
- */
-export const hiddenScopeFiles = async (
-  session: Session,
-  revs: { base: string; head: string },
-): Promise<DiffFile[] | null> => {
-  const key = `${revs.base}..${revs.head}`;
-  const scope = sessionScopeOf(session);
-  const cache = reviewCachesOf(scope).hiddenScopeCache;
-  try {
-    const answer = await cache.get(session, key, async () => {
-      const files = hiddenFilesOf(
-        await diffFiles(
-          { base: revs.base, head: revs.head, context: 1, dir: session.dir },
-          undefined,
-          true,
-        ),
-      );
-      return { kind: "ok", value: files };
-    });
-    return answer.value;
-  } catch {
-    return null;
-  }
-};
-
-/**
  * Every file's change regions and changed-line lengths across a scope, from
  * one `git diff -U1` (see `DiffShapeFile`). Kept per session and span: the
  * span's revs are commits or trees, so the answer never changes.
@@ -2773,19 +2729,12 @@ export const shapeFor = async (
   const scope = sessionScopeOf(session);
   const cache = reviewCachesOf(scope).shapeCache;
   const answer = await cache.get(session, key, async () => {
-    const files = ignoreWhitespace
-      ? await (async () => {
-          const f = await hiddenScopeFiles(session, { base: span[0], head: span[1] });
-          if (f === null) throw new Error(`git diff failed for ${span[0]}..${span[1]}`);
-          return f;
-        })()
-      : shownFilesOf(
-          await diffFiles(
-            { base: span[0], head: span[1], context: 1, dir: session.dir },
-            undefined,
-            false,
-          ),
-        );
+    const entries = await diffFiles(
+      { base: span[0], head: span[1], context: 1, dir: session.dir },
+      undefined,
+      ignoreWhitespace === true,
+    );
+    const files = ignoreWhitespace ? hiddenFilesOf(entries) : shownFilesOf(entries);
     return { kind: "ok", value: { files: files.map(shapeOf) } };
   });
   return answer.value;

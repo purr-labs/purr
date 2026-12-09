@@ -116,8 +116,8 @@ export const policyFor = (file: Pick<DiffFile, "oldPath" | "path">): WhitespaceP
     : "all";
 
 /** One file of a shown diff, with its hidden view when whitespace is hidden. */
-export interface DiffEntry {
-  shown: DiffFile;
+export interface DiffEntry<F extends DiffFile = DiffFile> {
+  shown: F;
   /** The derivation's answer; null when whitespace is shown. */
   hidden: HiddenFile | null;
 }
@@ -126,7 +126,11 @@ export interface DiffEntry {
  * A shown file's entry at the context it was diffed with: the one place the
  * hidden view is derived for display and review (design 2026-12-09 §4.1).
  */
-export const diffEntryFor = (shown: DiffFile, context: number, hide: boolean): DiffEntry => ({
+export const diffEntryFor = <F extends DiffFile>(
+  shown: F,
+  context: number,
+  hide: boolean,
+): DiffEntry<F> => ({
   shown,
   hidden: hide ? hideWhitespace(shown, policyFor(shown), context) : null,
 });
@@ -150,9 +154,7 @@ export const hiddenFilesOf = (entries: readonly DiffEntry[]): DiffFile[] =>
  * the hidden view's hunks and counts, or none for a suppressed file. Both
  * modes see the same files with the same identity and blobs.
  */
-export const overlayFilesOf = <F extends DiffFile>(
-  entries: readonly { shown: F; hidden: HiddenFile | null }[],
-): F[] =>
+export const overlayFilesOf = <F extends DiffFile>(entries: readonly DiffEntry<F>[]): F[] =>
   entries.map(({ shown, hidden }) => {
     if (hidden === null) return shown;
     const file = hidden.file;
