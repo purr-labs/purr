@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "302fb72261b4ec49214b3d1a33d5ab9ea77a72d0ebf6a1ba8f2aeb6f1c797457";
+  "c29019357b6379f217147efaf1f634c7d41c3c659a520055c8fe6dd95be394db";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -3277,32 +3277,33 @@ export function detectMoves(
   // other overlap (a group, a symbol move, another file's move, a move reaching past it) leaves
   // it out, so a reflow never loses or shortens a move found without it.
   if (deferredReflow.length > 0 && checkBudget()) {
-    const runsByPath = (runs: LineRun[]) => {
-      const byPath = new Map<string, LineRun[]>();
+    /** Where each changed line sits in the runs, per file, so a move finds its lines directly. */
+    type LineSlots = Map<string, Map<number, { run: LineRun; idx: number }[]>>;
+    const slotsOf = (runs: LineRun[]): LineSlots => {
+      const byPath: LineSlots = new Map();
       for (const run of runs) {
-        const list = byPath.get(run.path);
-        if (list) list.push(run);
-        else byPath.set(run.path, [run]);
+        let byLine = byPath.get(run.path);
+        if (!byLine) {
+          byLine = new Map();
+          byPath.set(run.path, byLine);
+        }
+        for (let idx = 0; idx < run.lines.length; idx++) {
+          const line = run.lines[idx]!.lineNumber;
+          const slots = byLine.get(line);
+          if (slots) slots.push({ run, idx });
+          else byLine.set(line, [{ run, idx }]);
+        }
       }
       return byPath;
     };
-    const delByPath = runsByPath(delRuns);
-    const addByPath = runsByPath(addRuns);
+    const delByPath = slotsOf(delRuns);
+    const addByPath = slotsOf(addRuns);
     /** Sets `claimed` for a move's lines (file line numbers) in the runs of its file. */
-    const setClaimed = (
-      byPath: Map<string, LineRun[]>,
-      loc: MoveLocation,
-      value: boolean,
-    ): void => {
-      for (const run of byPath.get(loc.path) ?? []) {
-        const first = run.lines[0]?.lineNumber;
-        if (first === undefined) continue;
-        for (let line = loc.startLine; line <= loc.endLine; line++) {
-          const idx = line - first;
-          if (idx >= 0 && idx < run.lines.length && run.lines[idx]!.lineNumber === line) {
-            run.claimed[idx] = value;
-          }
-        }
+    const setClaimed = (byPath: LineSlots, loc: MoveLocation, value: boolean): void => {
+      const byLine = byPath.get(loc.path);
+      if (!byLine) return;
+      for (let line = loc.startLine; line <= loc.endLine; line++) {
+        for (const { run, idx } of byLine.get(line) ?? []) run.claimed[idx] = value;
       }
     };
     // Every line any move holds, including those of moves claimed outside the runs (the symbol
@@ -3325,6 +3326,15 @@ export function detectMoves(
     const fullStart = (loc: MoveLocation) =>
       loc.startLine + (loc.startColumn === undefined ? 0 : 1);
     const fullEnd = (loc: MoveLocation) => loc.endLine - (loc.endColumn === undefined ? 0 : 1);
+    /** Whether `outer` holds every character of `inner` (same path), partial lines included. */
+    const covers = (outer: MoveLocation, inner: MoveLocation): boolean =>
+      (outer.startLine < inner.startLine ||
+        (outer.startLine === inner.startLine &&
+          (outer.startColumn ?? 1) <= (inner.startColumn ?? 1))) &&
+      (outer.endLine > inner.endLine ||
+        (outer.endLine === inner.endLine &&
+          (outer.endColumn === undefined ||
+            (inner.endColumn !== undefined && outer.endColumn >= inner.endColumn))));
     // The moves holding each line, per file and side, so a reflowed extent looks only at its own
     // lines rather than at every move
     type Owners = Map<string, Map<number, Set<CodeMove>>>;
@@ -3423,6 +3433,21 @@ export function detectMoves(
         continue;
       }
       const joined = claimCandidateWithBoundaries(dRun, cand, aRun);
+      // Whole lines alone do not settle it: a move ending partway into a line the joined move
+      // does not reach (its affix absorbed where the extent can absorb none) would lose that part.
+      if (
+        !inside.every(
+          (move) => covers(joined.source, move.source) && covers(joined.target, move.target),
+        )
+      ) {
+        setClaimed(delByPath, joined.source, false);
+        setClaimed(addByPath, joined.target, false);
+        for (const move of inside) {
+          setClaimed(delByPath, move.source, true);
+          setClaimed(addByPath, move.target, true);
+        }
+        continue;
+      }
       for (const move of inside) {
         own(oldOwners, move.source, move, false);
         own(newOwners, move.target, move, false);

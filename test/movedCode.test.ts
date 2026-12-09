@@ -4571,6 +4571,57 @@ void test("detectMoves still bridges a range a rejected reflowed extent also cov
   );
 });
 
+void test("detectMoves keeps a moved line's partial end a reflowed join would drop", () => {
+  // Found without crossing the reflowed `apply` call, the second move ends in the `read` of the
+  // last target line. The extent across the reflow contains both moves' whole lines but ends a
+  // line earlier, at the end of the deleted run, so joining them would lose that `read`: the
+  // moves stand as they are.
+  const prefix = Array.from({ length: 6 }, (_, i) => `init${i}(item${i});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...prefix,
+      "apply(",
+      "item,",
+      ");",
+      "work(log);",
+      "read(beta);",
+      "flush(log);",
+      "read(alpha);",
+      "read(alpha);",
+      "read(alpha);",
+    ]),
+    ...newFile("src/b.ts", [
+      ...prefix,
+      "apply(item);",
+      "work(log);",
+      "read(beta);",
+      "step(state);",
+      "read(alpha);",
+      "flush(log);",
+      "read(alpha);",
+      "read(alpha);",
+      "read(beta);",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 7, endColumn: 5 },
+        { path: "src/b.ts", startLine: 1, endLine: 7, endColumn: 5 },
+      ],
+      [
+        { path: "src/a.ts", startLine: 12, endLine: 15, endColumn: 4 },
+        { path: "src/b.ts", startLine: 12, endLine: 15, endColumn: 4 },
+      ],
+    ],
+  );
+});
+
 void test("detectMoves claims the later of two equal-scoring reflowed extents first", () => {
   // Islands of 3, 5, 2, 5 and 5 lines with a call joined onto one line between each pair. Two
   // overlapping extents score the same; which is claimed first no longer depends on which seed
