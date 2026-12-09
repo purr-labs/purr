@@ -1153,6 +1153,28 @@ describe("unanswered guesses and remembered choices", () => {
   });
 });
 
+describe("a stream reconnect's re-read of a guess is a forced rebind", () => {
+  it("a re-routed answer refuses the writes not yet sent and leaves the one out its own outcome", async () => {
+    let answer = guessed();
+    callServer((_method, path) =>
+      path === `${PR}/acting` ? json(answer, answer.revision) : json({}, answer.revision),
+    );
+    await ensureActing(testPr);
+    // The first is out (its send never answers); the second waits behind it.
+    const out = queueIntent(testPr);
+    const waiting = queueIntent(testPr);
+    await flush();
+
+    // The restarted server routed the PR to another identity.
+    answer = guessed({ identityKey: "u-home", login: "home", revision: "rev-home" });
+    handleEventsOpen(true);
+    await vi.waitFor(() =>
+      expect(waiting.outcome()).toMatchObject({ kind: "refused", code: "account-changed" }),
+    );
+    expect(out.outcome()).toBeNull();
+  });
+});
+
 describe("a guessed tab's requests", () => {
   it("its reads name no identity, and its writes, switch and forget name it", async () => {
     const remembered = { scope: "repo" as const, identityKey: "u-work", login: "work" };
