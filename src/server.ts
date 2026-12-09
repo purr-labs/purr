@@ -65,12 +65,14 @@ import {
 import type { ProducerSession } from "./lineHistoryProducer.ts";
 import type { Session } from "./review.ts";
 import { ensureSignalScopes } from "./changedSinceReview.ts";
-import { resolveScopeOps } from "./ops.ts";
+import { resolveScopeOpsInternal } from "./ops.ts";
 import { projectOpLineToScope } from "./opsView.ts";
 import * as marks from "./marks.ts";
 import {
   applyCarryOver,
   applyReviewWrite,
+  hydrateOpsListReviewed,
+  markOpStepReviewed,
   prefetchWriteDiffs,
   reviewKey,
   undoReviewWrite,
@@ -80,7 +82,12 @@ import {
   type ReviewWrite,
 } from "./reviewWrites.ts";
 import type { OperationRegistry } from "./operations.ts";
-import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
+import {
+  carryOverVerifiedOps,
+  planCarryOver,
+  strandedRevisions,
+  type CarryOverEnv,
+} from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { deriveLifecycle, deriveReviewState } from "./reviewState.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
@@ -438,6 +445,8 @@ import {
   parsePrApiPath,
   type IdentityTone,
   type OpCommentProjectionPayload,
+  type OpStepReviewRequest,
+  type OpStepReviewResponse,
   type ScopeOpsListPayload,
   type ThemePref,
 } from "@purr/api-types";
@@ -1188,6 +1197,25 @@ const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
     paths: requireStringArray(body.paths, "paths").map((p) => requireRepoPath(p, "paths")),
     commit: optionalString(body.commit, "commit"),
     reviewed: requireBoolean(body.reviewed, "reviewed"),
+    expectedHead: requireExpectedHead(body.expectedHead),
+    mode: requireMode(body.mode),
+  };
+};
+
+const asOpStepReviewBody = (body: unknown): OpStepReviewRequest => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const scope = optionalString(body.scope, "scope");
+  const expectedBase = optionalString(body.expectedBase, "expectedBase");
+  const paths =
+    body.paths !== undefined
+      ? requireStringArray(body.paths, "paths").map((p) => requireRepoPath(p, "paths"))
+      : undefined;
+  return {
+    ...(scope !== undefined ? { scope } : {}),
+    stepId: requireString(body.stepId, "stepId"),
+    reviewed: requireBoolean(body.reviewed, "reviewed"),
+    ...(paths !== undefined ? { paths } : {}),
+    ...(expectedBase !== undefined ? { expectedBase } : {}),
     expectedHead: requireExpectedHead(body.expectedHead),
     mode: requireMode(body.mode),
   };
@@ -2663,11 +2691,12 @@ const MUTATION_ROUTES = new Set([
   "DELETE review/reviewers",
   "POST review/assignees",
   "DELETE review/assignees",
+  "POST ops/review",
 ]);
 
 // Purely local PR mutations in MUTATION_ROUTES that do not post to GitHub (spec §8.2).
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: local-only mutation routes
-const LOCAL_MUTATION_ROUTES = new Set(["POST outbox/discard"]);
+const LOCAL_MUTATION_ROUTES = new Set(["POST outbox/discard", "POST ops/review"]);
 
 /**
  * Every GitHub-mutating PR write (spec §8.2): comments, edits, deletes, replies,
@@ -3145,6 +3174,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "POST marks/batch": ["body.scope"],
   "POST reviewed": ["body.commit"],
   "POST reviewed/bulk": ["body.commit"],
+  "POST ops/review": ["body.scope"],
 };
 
 export const routeScopeParams = (route: string): readonly ScopeParam[] => ROUTE_SCOPES[route] ?? [];
@@ -5775,14 +5805,17 @@ export const startServer = async ({
     const lane = (carryOverLanes.get(dir) ?? Promise.resolve())
       .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
       .then(async () => {
-        // Nothing stranded (the common case): no carry-over to plan.
-        if ((await strandedRevisions(session)).length === 0) return;
-        const env: CarryOverEnv = {
-          online: connectivity.isOnline(),
-          shallow: await git.isShallowRepository(dir),
-          retryFetch,
-        };
-        await runCarryOver(ref, session, env, gen);
+        if ((await strandedRevisions(session)).length > 0) {
+          const env: CarryOverEnv = {
+            online: connectivity.isOnline(),
+            shallow: await git.isShallowRepository(dir),
+            retryFetch,
+          };
+          await runCarryOver(ref, session, env, gen);
+        }
+        if ((session.state.marks?.length ?? 0) > 0 && ctxAccount.generation() === gen) {
+          await carryOverVerifiedOps(session);
+        }
       })
       .catch((error: unknown) => {
         console.error(`purr: carrying review across the rewrite of ${refKey(ref)} failed`, error);
@@ -7708,22 +7741,18 @@ export const startServer = async ({
       return diff;
     },
 
-    "GET ops": async (entry, _ref, _url, _body, scopes): Promise<ScopeOpsListPayload> => {
+    "GET ops": async (entry, _ref, url, _body, scopes): Promise<ScopeOpsListPayload> => {
       const resolved =
         scopes.resolved["query.scope"] ??
         scopes.resolved["query.commit"] ??
         scopeFor(entry.session, scopes, "query.scope");
-      const { value } = await entry.session.ledger.read(async (s) =>
-        resolveScopeOps(s, resolved.scope, {
-          isBlobPairReviewed: (path, oldBlob, newBlob) => {
-            const oldKey = oldBlob ?? store.ABSENT_BLOB;
-            const newKey = newBlob ?? store.ABSENT_BLOB;
-            return s.state.marks.some(
-              (m) => m.path === path && m.oldBlob === oldKey && m.newBlob === newKey,
-            );
-          },
-        }),
-      );
+      const mode: WhitespaceMode = isWhitespaceHidden(url.searchParams.get("ws"))
+        ? "hidden"
+        : "shown";
+      const { value } = await entry.session.ledger.read(async (s) => {
+        const resolvedOps = await resolveScopeOpsInternal(s, resolved.scope);
+        return hydrateOpsListReviewed(s, resolved, resolvedOps, mode);
+      });
       return value;
     },
 
@@ -8209,6 +8238,34 @@ export const startServer = async ({
       );
       rememberSearchBlobs(session.dir, response);
       return response;
+    },
+
+    "POST ops/review": async (
+      entry,
+      ref,
+      _url,
+      body,
+      _scopes,
+      op,
+    ): Promise<OpStepReviewResponse> => {
+      return runWithOp(op, async () => {
+        const parsed = asOpStepReviewBody(body);
+        const result = await markOpStepReviewed(entry.session, {
+          scope: parsed.scope,
+          stepId: parsed.stepId,
+          reviewed: parsed.reviewed,
+          paths: parsed.paths,
+          expectedBase: parsed.expectedBase,
+          expectedHead: parsed.expectedHead,
+          mode: parsed.mode,
+        });
+        eventBroker.publishReviewRecordsUpdated({
+          owner: ref.owner,
+          repo: ref.repo,
+          number: ref.number,
+        });
+        return result;
+      });
     },
 
     "POST reviewed": async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {

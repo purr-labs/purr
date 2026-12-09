@@ -25,6 +25,7 @@ import {
   type RelatableRecord,
   type RelationTarget,
 } from "./incarnations.ts";
+import { resolveOpBlobLineMap } from "./ops.ts";
 import * as review from "./review.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
 import { resolvedScope, type ResolvedScope } from "./scopeResolver.ts";
@@ -456,7 +457,9 @@ export const getBlobLineMap = async (
   let promise: Promise<LineMapPayload>;
   promise = (async () => {
     const forcedText = path ? await checkAttrForcesText(session, path) : false;
-    const result = await git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);
+    const result =
+      (await resolveOpBlobLineMap(session, fromBlob, toBlob, path, forcedText)) ??
+      (await git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText));
     const currentGen = historyGeneration(session);
     if (currentGen === gen || result.status !== "absent") {
       cache.put(session, key, {

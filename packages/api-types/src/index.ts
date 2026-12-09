@@ -4998,6 +4998,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET dependencies",
   "GET ops",
   "GET ops/comment-projection",
+  "POST ops/review",
 ]);
 
 /**
@@ -5113,4 +5114,29 @@ export interface OpCommentProjectionPayload {
   projectedLine: number | null;
   commitOid: string | null;
   supersededByResidual: boolean;
+}
+
+export interface OpStepReviewRequest {
+  scope?: string;
+  stepId: string;
+  reviewed: boolean;
+  paths?: string[];
+  expectedBase?: string;
+  expectedHead: string;
+  mode: WhitespaceMode;
+}
+
+export interface OpStepReviewResponse {
+  snapshotId: string;
+  scope: string;
+  stepId: string;
+  reviewed: boolean;
+  committed: number;
+  at: number;
+  epoch: number;
+  ops: ScopeOpsListPayload;
+  summary: ReviewSummary;
+  views: FileViewUpdate[];
+  undoTop: UndoTop | null;
+  mode: WhitespaceMode;
 }

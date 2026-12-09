@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 
 import type {
   FileStatus,
+  LineMapHunk,
+  LineMapPayload,
   ResidualStepPayload,
   ScopeOpsListPayload,
   ScopeStepPayload,
@@ -71,6 +73,7 @@ export interface ResolvedScopeOps {
   readonly opsRefOid: string | null;
   readonly ops: readonly ResolvedVerifiedOp[];
   readonly residuals: readonly ResidualTransition[];
+  readonly commitResiduals: readonly ResidualTransition[];
   readonly residualFiles: readonly VerifiedOpStepFilePayload[];
   readonly residualAdditions: number;
   readonly residualDeletions: number;
@@ -389,6 +392,7 @@ const computeScopeOps = async (
       opsRefOid: null,
       ops: [],
       residuals: fallbackResiduals,
+      commitResiduals: [],
       ...resSummary,
     };
   }
@@ -406,6 +410,7 @@ const computeScopeOps = async (
 
   const collected: CollectedRawStep[] = [];
   const allResiduals: ResidualTransition[] = [];
+  const commitResiduals: ResidualTransition[] = [];
   let budgetExceeded: string | undefined;
 
   if (commits.length === 1) {
@@ -426,6 +431,7 @@ const computeScopeOps = async (
       });
     }
     allResiduals.push(...res.residuals);
+    commitResiduals.push(...res.residuals);
   } else if (commits.length > 1) {
     for (const commitOid of commits) {
       const parent = await resolveFirstParentOid(session.dir, commitOid);
@@ -442,6 +448,7 @@ const computeScopeOps = async (
           summary: v.summary,
         });
       }
+      commitResiduals.push(...res.residuals);
     }
     // Also check span-level stitch when per-commit found nothing (e.g., squashed span) and isolate net residuals.
     if (collected.length === 0 && scopeDiff.length > 0 && !budgetExceeded) {
@@ -519,6 +526,7 @@ const computeScopeOps = async (
       opsRefOid,
       ops: [],
       residuals: fallbackResiduals,
+      commitResiduals: [],
       ...resSummary,
       budgetExceeded,
     };
@@ -557,11 +565,12 @@ const computeScopeOps = async (
     opsRefOid,
     ops,
     residuals: allResiduals,
+    commitResiduals,
     ...resSummary,
   };
 };
 
-const parseScopeArg = (raw: Scope | string | null | undefined): Scope => {
+export const parseScopeArg = (raw: Scope | string | null | undefined): Scope => {
   if (raw === null || raw === undefined || raw === "") return { kind: "head" };
   if (typeof raw !== "string") return raw;
   const parsed = parseScope(raw);
@@ -613,12 +622,19 @@ export const resolveScopeOpsInternal = async (
 /** Converts an internal ResolvedScopeOps into the wire `ScopeOpsListPayload` (hydrating reviewed status from marks). */
 export const toScopeOpsListPayload = (
   resolved: ResolvedScopeOps,
-  isBlobPairReviewed?: (path: string, oldBlob: string | null, newBlob: string | null) => boolean,
+  isBlobPairReviewed?: (
+    path: string,
+    oldBlob: string | null,
+    newBlob: string | null,
+    stepId?: string,
+  ) => boolean,
 ): ScopeOpsListPayload => {
   const steps: ScopeStepPayload[] = resolved.ops.map((op): VerifiedOpStepPayload => {
     const files = op.files.map((f) => ({
       ...f,
-      reviewed: isBlobPairReviewed ? isBlobPairReviewed(f.path, f.oldBlob, f.newBlob) : f.reviewed,
+      reviewed: isBlobPairReviewed
+        ? isBlobPairReviewed(f.path, f.oldBlob, f.newBlob, op.stepId)
+        : f.reviewed,
     }));
     const reviewedCount = files.filter((f) => f.reviewed).length;
     return {
@@ -644,7 +660,9 @@ export const toScopeOpsListPayload = (
   if (hasResidual) {
     const files = resolved.residualFiles.map((f) => ({
       ...f,
-      reviewed: isBlobPairReviewed ? isBlobPairReviewed(f.path, f.oldBlob, f.newBlob) : f.reviewed,
+      reviewed: isBlobPairReviewed
+        ? isBlobPairReviewed(f.path, f.oldBlob, f.newBlob, "residual")
+        : f.reviewed,
     }));
     const residualStep: ResidualStepPayload = {
       kind: "residual",
@@ -676,9 +694,220 @@ export const resolveScopeOps = async (
   rawScope?: Scope | string | null,
   options?: {
     onCompute?: () => void;
-    isBlobPairReviewed?: (path: string, oldBlob: string | null, newBlob: string | null) => boolean;
+    isBlobPairReviewed?: (
+      path: string,
+      oldBlob: string | null,
+      newBlob: string | null,
+      stepId?: string,
+    ) => boolean;
   },
 ): Promise<ScopeOpsListPayload> => {
   const internal = await resolveScopeOpsInternal(session, rawScope, options);
   return toScopeOpsListPayload(internal, options?.isBlobPairReviewed);
+};
+
+interface BlobGraphEdge {
+  readonly from: string;
+  readonly to: string;
+  readonly kind: "same" | "git";
+}
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: path-indexed blob graph derived from cached ResolvedScopeOps
+const blobGraphMemo = new WeakMap<ResolvedScopeOps, Map<string, BlobGraphEdge[]>>();
+
+const blobGraphOf = (resolvedOps: ResolvedScopeOps): Map<string, BlobGraphEdge[]> => {
+  const cached = blobGraphMemo.get(resolvedOps);
+  if (cached) return cached;
+  const byPath = new Map<string, BlobGraphEdge[]>();
+  const addBi = (path: string, a: string, b: string, kind: "same" | "git"): void => {
+    if (a === b || a === ABSENT_BLOB_OID || b === ABSENT_BLOB_OID) return;
+    let list = byPath.get(path);
+    if (!list) {
+      list = [];
+      byPath.set(path, list);
+    }
+    list.push({ from: a, to: b, kind }, { from: b, to: a, kind });
+  };
+
+  for (const op of resolvedOps.ops) {
+    if (op.opKind === "rename_id") {
+      for (const [p, outOid] of Object.entries(op.step.outputs)) {
+        const inOid = op.step.inputs[p];
+        if (inOid && outOid) addBi(p, inOid, outOid, "same");
+      }
+    } else if (op.opKind === "move_span" && op.step.op.kind === "move_span") {
+      if (op.step.op.srcPath === op.step.op.dstPath) {
+        const p = op.step.op.srcPath;
+        const inOid = op.step.inputs[p];
+        const outOid = op.step.outputs[p];
+        if (inOid && outOid) addBi(p, inOid, outOid, "git");
+      }
+    }
+  }
+  for (const r of [...resolvedOps.commitResiduals, ...resolvedOps.residuals]) {
+    addBi(r.path, r.beforeOid, r.afterOid, "git");
+  }
+  blobGraphMemo.set(resolvedOps, byPath);
+  return byPath;
+};
+
+const applyHunksToLine = (hunks: readonly LineMapHunk[], line: number): number | null => {
+  let delta = 0;
+  for (const h of hunks) {
+    if (h.fromCount === 0) {
+      if (line <= h.fromStart) return line + delta;
+    } else {
+      if (line < h.fromStart) return line + delta;
+      if (line < h.fromStart + h.fromCount) return null;
+    }
+    delta += h.toCount - h.fromCount;
+  }
+  return line + delta;
+};
+
+const pairsToLineMapPayload = (
+  fromCountTotal: number,
+  toCountTotal: number,
+  pairs: readonly { fromLine: number; toLine: number }[],
+): LineMapPayload => {
+  const hunks: LineMapHunk[] = [];
+  let prevFrom = 0;
+  let prevTo = 0;
+  for (const p of pairs) {
+    const fCount = p.fromLine - prevFrom - 1;
+    const tCount = p.toLine - prevTo - 1;
+    if (fCount > 0 || tCount > 0) {
+      hunks.push({
+        fromStart: fCount === 0 ? prevFrom : prevFrom + 1,
+        fromCount: fCount,
+        toStart: tCount === 0 ? prevTo : prevTo + 1,
+        toCount: tCount,
+      });
+    }
+    prevFrom = p.fromLine;
+    prevTo = p.toLine;
+  }
+  const tailFrom = fromCountTotal - prevFrom;
+  const tailTo = toCountTotal - prevTo;
+  if (tailFrom > 0 || tailTo > 0) {
+    hunks.push({
+      fromStart: tailFrom === 0 ? prevFrom : prevFrom + 1,
+      fromCount: tailFrom,
+      toStart: tailTo === 0 ? prevTo : prevTo + 1,
+      toCount: tailTo,
+    });
+  }
+  return hunks.length === 0 ? { status: "same", hunks: [] } : { status: "mapped", hunks };
+};
+
+/**
+ * Resolves a composite `LineMapPayload` across verified `RenameIdentifier`
+ * steps (and surrounding residuals) when `fromBlob` -> `toBlob` spans at least
+ * one `rename_id` transition. Returns `null` to defer to standard `git.lineMapBlobs`.
+ */
+export const resolveOpBlobLineMap = async (
+  session: Session,
+  fromBlob: string,
+  toBlob: string,
+  path: string | undefined,
+  forcedText = false,
+): Promise<LineMapPayload | null> => {
+  if (!path || fromBlob === "absent" || toBlob === "absent") return null;
+  if (fromBlob === toBlob) return { status: "same", hunks: [] };
+
+  const opsRef = await resolveRefOid(session.dir, OPS_NOTES_REF).catch(() => null);
+  if (!opsRef) return null;
+
+  let resolvedOps: ResolvedScopeOps;
+  try {
+    resolvedOps = await resolveScopeOpsInternal(session, { kind: "head" });
+  } catch {
+    return null;
+  }
+
+  const edges = blobGraphOf(resolvedOps).get(path);
+  if (!edges || edges.length === 0) return null;
+
+  const adj = new Map<string, BlobGraphEdge[]>();
+  for (const e of edges) {
+    let list = adj.get(e.from);
+    if (!list) {
+      list = [];
+      adj.set(e.from, list);
+    }
+    list.push(e);
+  }
+  if (!adj.has(fromBlob) || !adj.has(toBlob)) return null;
+
+  const parentEdge = new Map<string, BlobGraphEdge | null>();
+  parentEdge.set(fromBlob, null);
+  const queue: string[] = [fromBlob];
+  let found = false;
+  while (queue.length > 0 && !found) {
+    const cur = queue.shift()!;
+    for (const e of adj.get(cur) ?? []) {
+      if (parentEdge.has(e.to)) continue;
+      parentEdge.set(e.to, e);
+      if (e.to === toBlob) {
+        found = true;
+        break;
+      }
+      queue.push(e.to);
+    }
+  }
+  if (!found) return null;
+
+  const chain: BlobGraphEdge[] = [];
+  let cursor = toBlob;
+  while (cursor !== fromBlob) {
+    const e = parentEdge.get(cursor);
+    if (!e) return null;
+    chain.push(e);
+    cursor = e.from;
+  }
+  chain.reverse();
+
+  // Only intercept when at least one `rename_id` edge participates; pure git transitions
+  // already behave identically through `git.lineMapBlobs(fromBlob, toBlob)`.
+  if (!chain.some((e) => e.kind === "same")) return null;
+
+  const gitHops = chain.filter((e) => e.kind === "git");
+  if (gitHops.length === 0) {
+    return { status: "same", hunks: [] };
+  }
+  if (gitHops.length === 1) {
+    const hop = gitHops[0]!;
+    return git.lineMapBlobs(hop.from, hop.to, session.dir, forcedText);
+  }
+
+  const hopMaps = await Promise.all(
+    gitHops.map((hop) => git.lineMapBlobs(hop.from, hop.to, session.dir, forcedText)),
+  );
+  for (const hm of hopMaps) {
+    if (hm.status === "absent") return { status: "absent", hunks: [] };
+  }
+
+  const blobStore = createRepoBlobStore(session.dir);
+  const endpoints = await blobStore.getBlobs([fromBlob, toBlob]);
+  const fromBytes = endpoints.get(fromBlob);
+  const toBytes = endpoints.get(toBlob);
+  if (!fromBytes || !toBytes) return null;
+
+  const fromCount = splitLinesBytes(fromBytes).length;
+  const toCount = splitLinesBytes(toBytes).length;
+  const pairs: { fromLine: number; toLine: number }[] = [];
+
+  for (let line = 1; line <= fromCount; line++) {
+    let cur: number | null = line;
+    for (const hm of hopMaps) {
+      if (hm.status === "same") continue;
+      cur = applyHunksToLine(hm.hunks, cur);
+      if (cur === null) break;
+    }
+    if (cur !== null && cur >= 1 && cur <= toCount) {
+      pairs.push({ fromLine: line, toLine: cur });
+    }
+  }
+
+  return pairsToLineMapPayload(fromCount, toCount, pairs);
 };

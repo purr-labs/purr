@@ -7,12 +7,14 @@
 // (src/reviewWrites.ts) writes the plan in one synchronous step.
 
 import { randomUUID } from "node:crypto";
-import type { FileAck, Mark } from "@purr/api-types";
+import type { FileAck, LineMapPayload, Mark, VerifiedOpKind } from "@purr/api-types";
+import { ABSENT_BLOB_OID, OPS_NOTES_REF, resolveRefOid } from "@purr/ops";
 import { ALL_CONTEXT, formatContext, parseContext, type ViewContext } from "@purr/scope";
 import * as git from "./git.ts";
 import {
   claimedPaths,
   identityRevOf,
+  recordRelates,
   relationTarget,
   sessionIncarnations,
   type RelationTarget,
@@ -20,11 +22,12 @@ import {
 import { mapBounded } from "./mapBounded.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput } from "./marks.ts";
+import { resolveScopeOpsInternal } from "./ops.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import type { Session } from "./review.ts";
 import { pathOf } from "./reviewWrites.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
-import { ABSENT_BLOB } from "./state.ts";
+import { ABSENT_BLOB, type ReviewState } from "./state.ts";
 
 /** What planning may do to reach old commits the clone no longer has. */
 export interface CarryOverEnv {
@@ -866,4 +869,284 @@ export const planCarryOver = async (
     sources,
     names: namePlans,
   };
+};
+
+/**
+ * Only non-destructive op kinds auto-carry reviewed marks across pushed commits.
+ * `delete_span` is intentionally excluded: deleted lines must be explicitly reviewed.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: non-destructive ops eligible for auto-carry-over
+export const CARRYOVER_ELIGIBLE_OP_KINDS = new Set<VerifiedOpKind>(["rename_id", "move_span"]);
+
+/**
+ * Carries existing reviewed marks forward across verified `RenameIdentifier`
+ * and `MoveSpan` operations (including partial-residual edits, keeping only
+ * 0-residual lines reviewed and leaving residual edits unreviewed). Never
+ * auto-carries across `DeleteSpan`.
+ */
+export const carryOverVerifiedOps = async (session: Session): Promise<void> => {
+  const existingMarks = session.state.marks ?? [];
+  if (existingMarks.length === 0 || !session.dir) return;
+
+  const opsRef = await resolveRefOid(session.dir, OPS_NOTES_REF).catch(() => null);
+  if (!opsRef) return;
+
+  const commits = session.pr.commits.map((c) => c.oid);
+  if (commits.length === 0) return;
+
+  const inc = await sessionIncarnations(session);
+  const draft: ReviewState = {
+    ...session.state,
+    marks: [...existingMarks],
+  };
+  let anyChanged = false;
+  const lineMapMemo = new Map<string, LineMapPayload>();
+
+  const lineMapCached = async (
+    fromBlob: string,
+    toBlob: string,
+    path: string,
+  ): Promise<LineMapPayload> => {
+    if (fromBlob === toBlob) return { status: "same", hunks: [] };
+    if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
+    const key = `${fromBlob}\x1f${toBlob}\x1f${path}`;
+    const hit = lineMapMemo.get(key);
+    if (hit) return hit;
+    const lm = await marks.getBlobLineMap(session, fromBlob, toBlob, path);
+    lineMapMemo.set(key, lm);
+    return lm;
+  };
+
+  const mapLineAcross = (lm: LineMapPayload, line: number): number | null => {
+    if (lm.status === "same") return line;
+    if (lm.status === "mapped") return marks.mapLine(lm.hunks, line);
+    return null;
+  };
+
+  for (const commitOid of commits) {
+    const commitOps = await resolveScopeOpsInternal(session, { kind: "commit", oid: commitOid });
+    if (commitOps.ops.length === 0) continue;
+
+    const preCommitOid = commitOps.base;
+    const touchedPaths = new Set<string>();
+    for (const op of commitOps.ops) {
+      for (const p of Object.keys(op.step.inputs)) touchedPaths.add(p);
+      for (const p of Object.keys(op.step.outputs)) touchedPaths.add(p);
+    }
+    if (touchedPaths.size === 0) continue;
+
+    const [preBlobsRaw, postBlobsRaw] = await Promise.all([
+      preCommitOid
+        ? git.blobsAtChecked(preCommitOid, [...touchedPaths], session.dir)
+        : Promise.resolve<Record<string, string> | null>({}),
+      git.blobsAtChecked(commitOid, [...touchedPaths], session.dir),
+    ]);
+    const preBlobs = preBlobsRaw ?? {};
+    const postBlobs = postBlobsRaw ?? {};
+
+    const commitFiles: DiffFileInput[] = [...touchedPaths].map((p) => {
+      const oldB = preBlobs[p];
+      const newB = postBlobs[p];
+      const oldBlob = oldB && oldB !== ABSENT_BLOB ? oldB : null;
+      const newBlob = newB && newB !== ABSENT_BLOB ? newB : null;
+      return {
+        path: newBlob ? p : null,
+        oldPath: oldBlob ? p : null,
+        oldBlob,
+        newBlob,
+        blob: newBlob ?? undefined,
+        status: oldBlob === null ? "added" : newBlob === null ? "removed" : "modified",
+        binary: false,
+        displayPath: p,
+        additions: 0,
+        deletions: 0,
+        hunks: [],
+      };
+    });
+    const claimed = claimedPaths(commitFiles);
+    const commitRevs = { base: preCommitOid, head: commitOid };
+    const commitFileByPath = new Map(commitFiles.map((f) => [(f.path ?? f.oldPath)!, f]));
+
+    const coveredLinesInBlob = async (path: string, targetBlob: string): Promise<Set<number>> => {
+      const covered = new Set<number>();
+      const targetFile = commitFileByPath.get(path);
+      const targetRel = targetFile ? relationTarget(inc, targetFile, commitRevs, claimed) : null;
+      const postB = postBlobs[path];
+      for (const m of draft.marks ?? []) {
+        if (m.newRange === null || m.newBlob === ABSENT_BLOB) continue;
+        if (m.markedAt === commitOid && postB && m.newBlob === postB) continue;
+        const relates = m.path === path || (targetRel !== null && recordRelates(inc, m, targetRel));
+        if (!relates) continue;
+
+        if (m.newBlob === targetBlob) {
+          for (let l = m.newRange[0]; l <= m.newRange[1]; l++) covered.add(l);
+        } else {
+          const lm = await lineMapCached(m.newBlob, targetBlob, m.path ?? path);
+          if (lm.status === "same") {
+            for (let l = m.newRange[0]; l <= m.newRange[1]; l++) covered.add(l);
+          } else if (lm.status === "mapped") {
+            for (const l of marks.mapRange(lm.hunks, m.newRange)) covered.add(l);
+          }
+        }
+      }
+      return covered;
+    };
+
+    for (const op of commitOps.ops) {
+      if (!CARRYOVER_ELIGIBLE_OP_KINDS.has(op.opKind)) continue;
+
+      if (op.opKind === "rename_id") {
+        for (const [p, rawOutOid] of Object.entries(op.step.outputs)) {
+          const inBlob = op.step.inputs[p];
+          if (!inBlob || inBlob === ABSENT_BLOB_OID || rawOutOid === ABSENT_BLOB_OID) continue;
+
+          const coveredIn = await coveredLinesInBlob(p, inBlob);
+          if (coveredIn.size === 0) continue;
+
+          const postB = postBlobs[p];
+          const postBlob = postB && postB !== ABSENT_BLOB ? postB : rawOutOid;
+          const preB = preBlobs[p];
+          const preBlob = preB && preB !== ABSENT_BLOB ? preB : ABSENT_BLOB;
+
+          const lmPost = await lineMapCached(rawOutOid, postBlob, p);
+          const surviving = new Set<number>();
+          for (const l of coveredIn) {
+            const mapped = mapLineAcross(lmPost, l);
+            if (mapped !== null) surviving.add(mapped);
+          }
+          if (surviving.size === 0) continue;
+
+          const file = commitFileByPath.get(p);
+          if (!file) continue;
+          const target = relationTarget(inc, file, commitRevs, claimed);
+          await marks.updateMarksForBlobPair(
+            draft,
+            {
+              oldBlob: preBlob,
+              newBlob: postBlob,
+              changes: marks
+                .setToIntervals(surviving)
+                .map(([start, end]) => ({ side: "RIGHT", start, end, on: true })),
+              markedAt: commitOid,
+              path: p,
+              context: "",
+              target,
+              identityAt: identityRevOf(file, commitRevs),
+            },
+            session,
+          );
+          anyChanged = true;
+        }
+      } else if (op.opKind === "move_span" && op.step.op.kind === "move_span") {
+        const { srcPath, dstPath } = op.step.op;
+        const srcInBlob = op.step.inputs[srcPath];
+        const dstOutBlob = op.step.outputs[dstPath];
+        if (
+          !srcInBlob ||
+          srcInBlob === ABSENT_BLOB_OID ||
+          !dstOutBlob ||
+          dstOutBlob === ABSENT_BLOB_OID
+        ) {
+          continue;
+        }
+
+        const coveredSrc = await coveredLinesInBlob(srcPath, srcInBlob);
+        if (coveredSrc.size === 0) continue;
+
+        const opDstLines = new Set<number>();
+        for (const lm of op.lineMaps) {
+          if (lm.srcPath !== srcPath || lm.dstPath !== dstPath) continue;
+          for (const pair of lm.pairs) {
+            if (pair.kind !== "moved" && (srcPath !== dstPath || pair.kind !== "preserved")) {
+              continue;
+            }
+            if (coveredSrc.has(pair.srcLine)) {
+              opDstLines.add(pair.dstLine);
+            }
+          }
+        }
+        if (opDstLines.size === 0) continue;
+
+        const dstPostB = postBlobs[dstPath];
+        const dstPostBlob = dstPostB && dstPostB !== ABSENT_BLOB ? dstPostB : dstOutBlob;
+        const dstPreB = preBlobs[dstPath];
+        const dstPreBlob = dstPreB && dstPreB !== ABSENT_BLOB ? dstPreB : ABSENT_BLOB;
+
+        const lmPost = await lineMapCached(dstOutBlob, dstPostBlob, dstPath);
+        const survivingDst = new Set<number>();
+        for (const l of opDstLines) {
+          const mapped = mapLineAcross(lmPost, l);
+          if (mapped !== null) survivingDst.add(mapped);
+        }
+        if (survivingDst.size === 0) continue;
+
+        const dstFile = commitFileByPath.get(dstPath);
+        if (!dstFile) continue;
+        const target = relationTarget(inc, dstFile, commitRevs, claimed);
+        await marks.updateMarksForBlobPair(
+          draft,
+          {
+            oldBlob: dstPreBlob,
+            newBlob: dstPostBlob,
+            changes: marks
+              .setToIntervals(survivingDst)
+              .map(([start, end]) => ({ side: "RIGHT", start, end, on: true })),
+            markedAt: commitOid,
+            path: dstPath,
+            context: "",
+            target,
+            identityAt: identityRevOf(dstFile, commitRevs),
+          },
+          session,
+        );
+        anyChanged = true;
+      } else if (op.opKind === "delete_span" && op.step.op.kind === "delete_span") {
+        // Reached only if CARRYOVER_ELIGIBLE_OP_KINDS were altered to permit delete_span.
+        const delPath = op.step.op.path;
+        const inBlob = op.step.inputs[delPath];
+        if (!inBlob || inBlob === ABSENT_BLOB_OID) continue;
+
+        const coveredIn = await coveredLinesInBlob(delPath, inBlob);
+        const [delStart, delEnd] = op.step.op.range;
+        const deletedCovered: number[] = [];
+        for (let l = delStart; l <= delEnd; l++) {
+          if (coveredIn.has(l)) deletedCovered.push(l);
+        }
+        if (deletedCovered.length === 0) continue;
+
+        const preB = preBlobs[delPath];
+        const preBlob = preB && preB !== ABSENT_BLOB ? preB : ABSENT_BLOB;
+        const postB = postBlobs[delPath];
+        const postBlob = postB && postB !== ABSENT_BLOB ? postB : ABSENT_BLOB;
+        const delFile = commitFileByPath.get(delPath);
+        if (!delFile) continue;
+        const target = relationTarget(inc, delFile, commitRevs, claimed);
+        await marks.updateMarksForBlobPair(
+          draft,
+          {
+            oldBlob: preBlob,
+            newBlob: postBlob,
+            changes: marks
+              .setToIntervals(deletedCovered)
+              .map(([start, end]) => ({ side: "LEFT", start, end, on: true })),
+            markedAt: commitOid,
+            path: delPath,
+            context: "",
+            target,
+            identityAt: identityRevOf(delFile, commitRevs),
+          },
+          session,
+        );
+        anyChanged = true;
+      }
+    }
+  }
+
+  if (anyChanged) {
+    await session.ledger.publish({
+      fields: { marks: draft.marks },
+      interaction: false,
+      expectCurrent: session,
+    });
+  }
 };
