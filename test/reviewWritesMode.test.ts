@@ -4,9 +4,15 @@ import { scenario } from "./helpers/reviewScenario.ts";
 import { sessionFor } from "./helpers/prServer.ts";
 import { applyReviewWrite, pushViewedForModeFlip } from "../src/reviewWrites.ts";
 
+// `-w` aligned `b` across the moved, re-indented lines; the shown diff adds
+// c and d (new 2–3) and removes the indented pair (old 3–4), and the hidden
+// view keeps that alignment (design 2026-12-09 §7).
 const BEFORE = "x\nb\n  c\n  d\n";
 const AFTER = "x\nc\nd\nb\n";
+/** `b`: a row `-w` showed as added, context in the shown diff. */
 const ROW = 4;
+/** `c`: a row both views add. */
+const ADDED = 2;
 
 const viewedRequestsOf = (gh: { requests: () => { endpoint: string; body?: unknown }[] }) =>
   gh.requests().filter((r) => {
@@ -22,7 +28,7 @@ const viewedRequestsOf = (gh: { requests: () => { endpoint: string; body?: unkno
     return q.includes("markFileAsViewed") || q.includes("unmarkFileAsViewed");
   });
 
-void test("a hidden-mode tick on a row the real diff calls unchanged is kept and counts only while hidden", async (t) => {
+void test("a hidden-mode tick on a row the shown diff leaves as context writes nothing", async (t) => {
   const s = await scenario(t, [{ "a.ts": BEFORE }, { "a.ts": AFTER }]);
   await s.setMode("hidden");
   const res = await s.lines("head", "a.ts", "RIGHT", ROW, ROW, true, "hidden");
@@ -30,10 +36,8 @@ void test("a hidden-mode tick on a row the real diff calls unchanged is kept and
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await res.json()) as { mode: string };
   assert.equal(body.mode, "hidden");
-  assert.deepEqual((await s.coverage("head", "a.ts", "hidden")).newLines, [ROW]);
-  await s.setMode("shown");
-  assert.deepEqual((await s.coverage("head", "a.ts", "shown")).newLines, []);
-  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 1);
+  assert.deepEqual((await s.coverage("head", "a.ts", "hidden")).newLines, []);
+  assert.deepEqual(s.records().marks, []);
 });
 
 void test("a hidden-mode tick on a line both diffs change is ordinary", async (t) => {
@@ -90,14 +94,14 @@ void test("a file entry for a file with nothing to review in hidden mode is a no
   assert.equal(s.records().marks.length, beforeMarks);
 });
 
-void test("Undo round-trip on a hidden-only mark clears and restores the record", async (t) => {
+void test("Undo round-trip on a mark written with whitespace hidden clears and restores the record", async (t) => {
   const s = await scenario(t, [{ "a.ts": BEFORE }, { "a.ts": AFTER }]);
   await s.setMode("hidden");
-  const res = await s.lines("head", "a.ts", "RIGHT", ROW, ROW, true, "hidden");
+  const res = await s.lines("head", "a.ts", "RIGHT", ADDED, ADDED, true, "hidden");
   assert.equal(res.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const data = (await res.json()) as { transactionId: string };
-  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 1);
+  assert.equal(s.records().marks.length, 1);
 
   const undoRes = await s.write("review/undo", { transactionId: data.transactionId }, "hidden");
   assert.equal(undoRes.status, 200);
@@ -105,13 +109,13 @@ void test("Undo round-trip on a hidden-only mark clears and restores the record"
   const undoData = (await undoRes.json()) as { undone: boolean; mode: string };
   assert.equal(undoData.undone, true);
   assert.equal(undoData.mode, "hidden");
-  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 0);
+  assert.equal(s.records().marks.length, 0);
 
-  const againRes = await s.lines("head", "a.ts", "RIGHT", ROW, ROW, true, "hidden");
+  const againRes = await s.lines("head", "a.ts", "RIGHT", ADDED, ADDED, true, "hidden");
   assert.equal(againRes.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const againData = (await againRes.json()) as { transactionId: string };
-  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 1);
+  assert.equal(s.records().marks.length, 1);
 
   const undoRes2 = await s.write(
     "review/undo",
@@ -119,7 +123,7 @@ void test("Undo round-trip on a hidden-only mark clears and restores the record"
     "hidden",
   );
   assert.equal(undoRes2.status, 200);
-  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 0);
+  assert.equal(s.records().marks.length, 0);
 });
 
 void test("whitespace toggle to hidden pushes Viewed true exactly for files it completes, and dedupes on flip back/forth", async (t) => {
@@ -354,9 +358,11 @@ void test("a stale Undo after a mode toggle is rejected without withdrawing View
 });
 
 void test("pushViewedForModeFlip excludes nothingToReview files and includes completed real files", async (t) => {
+  // real.ts: one real change and one re-indent in the same block; only the
+  // real change is ticked, so the file completes once whitespace is hidden.
   const s = await scenario(t, [
-    { "ws.ts": "a\n  b\n", "real.ts": BEFORE },
-    { "ws.ts": "a\n    b\n", "real.ts": AFTER },
+    { "ws.ts": "a\n  b\n", "real.ts": "one\n  two\nthree\n" },
+    { "ws.ts": "a\n    b\n", "real.ts": "ONE\n    two\nthree\n" },
   ]);
   const session = sessionFor(s.root, s.oids, {
     collapsed: [],
@@ -367,22 +373,14 @@ void test("pushViewedForModeFlip excludes nothingToReview files and includes com
 
   await applyReviewWrite(session, {
     scope: "head",
-    changes: [],
-    files: [
-      { path: "ws.ts", reviewed: true },
-      { path: "real.ts", reviewed: true },
+    changes: [
+      { path: "real.ts", side: "LEFT", start: 1, end: 1, on: true },
+      { path: "real.ts", side: "RIGHT", start: 1, end: 1, on: true },
     ],
+    files: [{ path: "ws.ts", reviewed: true }],
     mode: "shown",
   });
 
-  const flips = await pushViewedForModeFlip(session, "hidden", "shown");
-  assert.equal(
-    flips.some((f) => f.path === "ws.ts"),
-    false,
-  );
-  assert.equal(
-    flips.some((f) => f.path === "real.ts"),
-    true,
-  );
+  const flips = await pushViewedForModeFlip(session, "shown", "hidden");
   assert.deepEqual(flips, [{ path: "real.ts", reviewed: true }]);
 });

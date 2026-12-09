@@ -1451,7 +1451,12 @@ void test("importViewedStates checks files marked VIEWED on GitHub in All change
   assert.ok(persisted.marks.every((m) => m.path === "stable.ts" && m.context === "all"));
 });
 
-void test("importViewedStates does not import a file finished only in hidden mode when whitespace is shown", async (t) => {
+// The upgrade case of design 2026-12-09 §7: records an earlier purr wrote
+// finished hidden.ts under `-w`'s hidden set, which put `b` at old 2 and
+// new 4. They are hidden-only, so they are dropped where records load; the
+// file reads reviewed in neither mode, and GitHub's Viewed checks it in the
+// current mode.
+void test("importViewedStates checks, in the current mode, a file legacy hidden-only records had finished", async (t) => {
   isolateState(t);
   const gh = fakeGitHub(t);
   t.after(async () => {
@@ -1477,29 +1482,24 @@ void test("importViewedStates does not import a file finished only in hidden mod
     github: gh.github,
     connectivity: gh.connectivity,
   });
-
-  // Finish hidden.ts ONLY in hidden mode with hidden-only ticks covering every hidden changed line
-  await setWhitespaceMode("hidden");
-  await applyReviewWrite(session, {
-    scope: "head",
-    expectedHead: head,
-    mode: "hidden",
-    changes: [
-      { path: "hidden.ts", side: "LEFT", start: 2, end: 2, on: true },
-      { path: "hidden.ts", side: "RIGHT", start: 4, end: 4, on: true },
+  const legacy = {
+    oldBlob: shell(root, `git rev-parse ${base}:hidden.ts`).trim(),
+    newBlob: shell(root, `git rev-parse ${head}:hidden.ts`).trim(),
+    markedAt: head,
+    identityAt: head,
+    path: "hidden.ts",
+    context: "head",
+    hiddenOnly: true as const,
+  };
+  save(session.repo, session.pr.number, {
+    ...session.state,
+    marks: [
+      { ...legacy, id: "legacy-left", oldRange: [2, 2], newRange: null },
+      { ...legacy, id: "legacy-right", oldRange: null, newRange: [4, 4] },
     ],
   });
 
-  assert.equal(await fileReviewedAt(session, undefined, "hidden.ts", "hidden"), true);
-  assert.equal(await fileReviewedAt(session, undefined, "hidden.ts", "shown"), false);
-  const hiddenMarksBefore = session.state.marks.filter((m) => m.path === "hidden.ts");
-  assert.equal(hiddenMarksBefore.length, 2);
-  assert.ok(hiddenMarksBefore.every((m) => m.hiddenOnly));
-  assert.equal(session.state.acks.length, 0);
-
-  // Whitespace is SHOWN when the session reopens / the import runs
-  await setWhitespaceMode("shown");
-
+  await setWhitespaceMode("hidden");
   gh.respondWhen(
     "viewerViewedState",
     JSON.stringify({
@@ -1526,27 +1526,20 @@ void test("importViewedStates does not import a file finished only in hidden mod
       number: session.pr.number,
     }),
   };
+  assert.equal(reopened.state.marks.length, 0, "legacy records are dropped where they load");
+  assert.equal(await fileReviewedAt(reopened, undefined, "hidden.ts", "hidden"), false);
 
   await importViewedStates(reopened);
 
-  // hidden.ts: import makes no write (no new mark records, no ack), and reads unreviewed in shown mode
-  const hiddenMarksAfter = reopened.state.marks.filter((m) => m.path === "hidden.ts");
-  assert.deepEqual(hiddenMarksAfter, hiddenMarksBefore, "no new mark records for hidden.ts");
-  assert.equal(reopened.state.acks.length, 0, "no ack records created");
-  assert.equal(
-    await fileReviewedAt(reopened, undefined, "hidden.ts", "shown"),
-    false,
-    "hidden.ts reads unreviewed in shown mode",
-  );
-
-  // Plain case still imports: a file reviewed in neither mode with GitHub VIEWED -> imported
-  assert.equal(
-    await fileReviewedAt(reopened, undefined, "plain.ts", "shown"),
-    true,
-    "plain.ts is imported",
-  );
-  assert.ok(reopened.state.marks.some((m) => m.path === "plain.ts"));
-  assert.equal((await summary(reopened, "shown")).reviewed, 1);
+  for (const path of ["hidden.ts", "plain.ts"]) {
+    assert.equal(await fileReviewedAt(reopened, undefined, path, "hidden"), true, path);
+    assert.ok(
+      reopened.state.marks.some((m) => m.path === path),
+      path,
+    );
+  }
+  assert.ok(reopened.state.marks.every((m) => m.hiddenOnly === undefined));
+  assert.equal((await summary(reopened, "hidden")).reviewed, 2);
 });
 
 void test("importViewedStates is a background write: it leaves the reviewer's Undo in place", async (t) => {

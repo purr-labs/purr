@@ -536,7 +536,6 @@ const updateMarksSync = (
     target,
     identityAt,
     nameId,
-    hiddenOnly,
   }: {
     oldBlob: string;
     newBlob: string;
@@ -547,23 +546,20 @@ const updateMarksSync = (
     target: RelationTarget;
     identityAt?: string | null;
     nameId?: string | null;
-    hiddenOnly?: boolean;
   },
   inc: Incarnations,
   lineMapOf: ((from: string, to: string) => LineMapPayload) | null,
 ): void => {
   state.marks ??= [];
 
-  const flag = hiddenOnly === true;
-  // Match only marks belonging to THIS file target AND this view context AND this hiddenOnly flag.
-  // A mark from a different context or visibility mode is a different owner's coverage record;
+  // Match only marks belonging to THIS file target AND this view context.
+  // A mark from a different context is a different owner's coverage record;
   // normalizing it into this write would merge checklists that must stay
   // independent (§4).
   const isMatch = (m: Mark): boolean =>
     m.context === context &&
     m.oldBlob === oldBlob &&
     m.newBlob === newBlob &&
-    (m.hiddenOnly === true) === flag &&
     recordRelates(inc, m, target);
 
   const matchingMarks = state.marks.filter(isMatch);
@@ -719,7 +715,6 @@ const updateMarksSync = (
         context,
         ...(identityAt ? { identityAt } : {}),
         ...(markNameId ? { nameId: markNameId } : {}),
-        ...(flag ? { hiddenOnly: true as const } : {}),
       });
     }
   }
@@ -754,7 +749,6 @@ const updateMarksSync = (
         context,
         ...(identityAt ? { identityAt } : {}),
         ...(markNameId ? { nameId: markNameId } : {}),
-        ...(flag ? { hiddenOnly: true as const } : {}),
       });
     }
   }
@@ -1361,8 +1355,7 @@ export const projectMarks = async (
   options?: ProjectMarksOptions,
 ): Promise<Map<string, ProjectedFile>> => {
   const marksRef = session.state.marks;
-  const rawMarks = marksRef ?? [];
-  const marks = mode === "shown" ? rawMarks.filter((m) => m.hiddenOnly !== true) : rawMarks;
+  const marks = marksRef ?? [];
   if (marks.length === 0) {
     return new Map();
   }

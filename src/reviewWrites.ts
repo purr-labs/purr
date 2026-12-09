@@ -140,7 +140,6 @@ interface Endpoint {
   identityAt: string;
   lines: { add: Set<number>; del: Set<number> };
   sideChanges: SideChange[];
-  hiddenOnlyChanges: SideChange[];
 }
 
 /**
@@ -351,10 +350,6 @@ const transactionMeta = (
       lines += ch.end - ch.start + 1;
       first ??= { ep, side: ch.side, line: ch.start };
     }
-    for (const ch of ep.hiddenOnlyChanges) {
-      lines += ch.end - ch.start + 1;
-      first ??= { ep, side: ch.side, line: ch.start };
-    }
   }
   if (lines > 0) {
     const verb = write.changes[0]?.on === false ? "unreviewed" : "reviewed";
@@ -468,7 +463,6 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
           markedAt: revs.head,
           identityAt: identityRevOf(file, revs),
           context,
-          ...(mode === "hidden" ? { hiddenOnly: true as const } : {}),
         });
       }
     }
@@ -867,11 +861,6 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       }
     }
 
-    const realLinesOf = (file: DiffFileInput): { add: Set<number>; del: Set<number> } => {
-      const real = realByKey?.get(marks.fileKeyOf(file));
-      return marks.changedLinesOf(real ?? file);
-    };
-
     const endpoints = new Map<string, Endpoint>();
     for (const ch of lineChanges) {
       const file = findFile(diffFiles, ch.path);
@@ -891,26 +880,12 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           identityAt,
           lines: marks.changedLinesOf(file),
           sideChanges: [],
-          hiddenOnlyChanges: [],
         };
         endpoints.set(key, ep);
       }
-      const clipped = marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del);
-      if (mode === "shown" || !ch.on) {
-        ep.sideChanges.push(...clipped);
-      } else {
-        const real = realLinesOf(file);
-        for (const piece of clipped) {
-          const set = piece.side === "RIGHT" ? real.add : real.del;
-          const inReal: number[] = [];
-          const notReal: number[] = [];
-          for (let l = piece.start; l <= piece.end; l++) (set.has(l) ? inReal : notReal).push(l);
-          for (const [start, end] of marks.setToIntervals(inReal))
-            ep.sideChanges.push({ ...piece, start, end });
-          for (const [start, end] of marks.setToIntervals(notReal))
-            ep.hiddenOnlyChanges.push({ ...piece, start, end });
-        }
-      }
+      // The hidden set lies inside the real one (design 2026-12-09 §7): a
+      // hidden-mode write clips to it and writes ordinary marks.
+      ep.sideChanges.push(...marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del));
     }
 
     // The records are rewritten on a draft, and replace the state's in one
@@ -919,47 +894,24 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const draft: store.ReviewState = { ...state };
     for (const ep of endpoints.values()) {
       // A gesture that clips to nothing (context lines only) changes no record.
-      if (ep.sideChanges.length === 0 && ep.hiddenOnlyChanges.length === 0) continue;
+      if (ep.sideChanges.length === 0) continue;
       const file = findFile(diffFiles, ep.path)!;
-      let nameId: string | null = null;
-      if (ep.sideChanges.some((c) => c.on) || ep.hiddenOnlyChanges.some((c) => c.on)) {
-        nameId = getFileObs(file).id;
-      }
-      if (ep.sideChanges.length > 0) {
-        await marks.updateMarksForBlobPair(
-          draft,
-          {
-            oldBlob: ep.oldBlob,
-            newBlob: ep.newBlob,
-            changes: ep.sideChanges,
-            markedAt: revs.head,
-            path: ep.path,
-            context,
-            target: ep.target,
-            identityAt: ep.identityAt,
-            nameId,
-          },
-          session,
-        );
-      }
-      if (ep.hiddenOnlyChanges.length > 0) {
-        await marks.updateMarksForBlobPair(
-          draft,
-          {
-            oldBlob: ep.oldBlob,
-            newBlob: ep.newBlob,
-            changes: ep.hiddenOnlyChanges,
-            markedAt: revs.head,
-            path: ep.path,
-            context,
-            target: ep.target,
-            identityAt: ep.identityAt,
-            nameId,
-            hiddenOnly: true,
-          },
-          session,
-        );
-      }
+      const nameId = ep.sideChanges.some((c) => c.on) ? getFileObs(file).id : null;
+      await marks.updateMarksForBlobPair(
+        draft,
+        {
+          oldBlob: ep.oldBlob,
+          newBlob: ep.newBlob,
+          changes: ep.sideChanges,
+          markedAt: revs.head,
+          path: ep.path,
+          context,
+          target: ep.target,
+          identityAt: ep.identityAt,
+          nameId,
+        },
+        session,
+      );
     }
     if (forgotten.length > 0) {
       const relatesToForgotten = (record: {
@@ -1588,7 +1540,6 @@ const applyCarryOverNow = async (
           piece.path,
           piece.markedAt,
           piece.nameId ?? "",
-          piece.hiddenOnly ? "hiddenOnly" : "",
         ].join("\x1f");
         let group = groups.get(key);
         if (!group) {
@@ -1619,7 +1570,6 @@ const applyCarryOverNow = async (
             target: piece.target,
             identityAt: piece.identityAt,
             nameId: piece.nameId,
-            ...(piece.hiddenOnly ? { hiddenOnly: true } : {}),
           },
           session,
         );

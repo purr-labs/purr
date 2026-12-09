@@ -50,7 +50,6 @@ export interface CarryPiece {
   /** New-side lines of `newBlob`, each one of the target view's added lines. */
   right: number[];
   nameId?: string;
-  hiddenOnly?: true;
 }
 
 export interface CarryNamePlan {
@@ -229,18 +228,12 @@ interface Place {
   revs: ResolvedScopeOids;
   context: ViewContext;
   file: DiffFileInput;
-  hiddenFile: DiffFileInput;
   files: readonly DiffFileInput[];
 }
 
 interface ViewDiffs {
   real: DiffFileInput[];
-  hidden: DiffFileInput[];
-  hiddenByKey: Map<string, DiffFileInput>;
 }
-
-const hiddenOf = (diff: ViewDiffs, file: DiffFileInput): DiffFileInput =>
-  diff.hiddenByKey.get(marks.fileKeyOf(file)) ?? file;
 
 /**
  * Plans carrying every stranded record onto the session's chain; null when
@@ -474,23 +467,13 @@ export const planCarryOver = async (
     const key = `${revs.base}\x1f${revs.head}`;
     let files = diffs.get(key);
     if (!files) {
-      files = Promise.all([
-        marks.prefetchScopeDiff(session, revs, "shown").then(
-          () => marks.cachedScopeDiff(session, revs, "shown"),
-          () => null,
-        ),
-        marks.prefetchScopeDiff(session, revs, "hidden").then(
-          () => marks.cachedScopeDiff(session, revs, "hidden"),
-          () => null,
-        ),
-      ]).then(([real, hidden]) => {
-        if (!real || !hidden) return null;
-        return {
-          real,
-          hidden,
-          hiddenByKey: new Map(hidden.map((f) => [marks.fileKeyOf(f), f])),
-        };
-      });
+      files = marks.prefetchScopeDiff(session, revs, "shown").then(
+        () => {
+          const real = marks.cachedScopeDiff(session, revs, "shown");
+          return real ? { real } : null;
+        },
+        () => null,
+      );
       diffs.set(key, files);
     }
     return files;
@@ -540,13 +523,7 @@ export const planCarryOver = async (
       if (files === null) return gitFailed();
       const file = placeFile(files.real, path);
       if (!file) return "stranded";
-      return {
-        revs: headRevs,
-        context,
-        file,
-        hiddenFile: hiddenOf(files, file),
-        files: files.real,
-      };
+      return { revs: headRevs, context, file, files: files.real };
     }
 
     const target = targetOf(markedAt, context);
@@ -560,7 +537,7 @@ export const planCarryOver = async (
       if (files === null) return gitFailed();
       const file = pick(files.real, p);
       if (!file) return "lost";
-      return { ...target, file, hiddenFile: hiddenOf(files, file), files: files.real };
+      return { ...target, file, files: files.real };
     }
 
     // No counterpart view: follow the path along the old chain to its tip,
@@ -578,21 +555,20 @@ export const planCarryOver = async (
     if (files === null) return gitFailed();
     const file = pick(files.real, p);
     if (!file) return "lost";
-    return { revs: headRevs, context, file, hiddenFile: hiddenOf(files, file), files: files.real };
+    return { revs: headRevs, context, file, files: files.real };
   };
 
   /**
    * A mark's lines carried onto `file`: each side's lines that map through
    * the blob line map onto one of the file's changed lines, plus the keys of
-   * every line the mark covered and of every line kept.
+   * every line the mark covered and of every line kept. The changed lines
+   * are the real set: the hidden set lies inside it (design 2026-12-09 §7).
    */
   const project = async (
     record: Mark,
     file: DiffFileInput,
-    hiddenFile: DiffFileInput,
   ): Promise<{ left: number[]; right: number[]; counted: string[]; kept: string[] }> => {
     const realLines = marks.changedLinesOf(file);
-    const hiddenLines = marks.changedLinesOf(hiddenFile);
     const counted: string[] = [];
     const kept: string[] = [];
     const side = async (
@@ -601,18 +577,13 @@ export const planCarryOver = async (
       range: readonly [number, number] | null,
       to: string,
       path: string,
-      changedReal: ReadonlySet<number>,
-      changedHidden: ReadonlySet<number>,
+      changed: ReadonlySet<number>,
     ): Promise<number[]> => {
       if (range === null) return [];
       counted.push(...rangeKeys(tag, from, range));
       const carried: number[] = [];
       const keep = (line: number, mapped: number): void => {
-        const ok =
-          record.hiddenOnly === true
-            ? changedHidden.has(mapped)
-            : changedReal.has(mapped) || changedHidden.has(mapped);
-        if (!ok) return;
+        if (!changed.has(mapped)) return;
         carried.push(mapped);
         kept.push(`${tag}:${from}:${line}`);
       };
@@ -631,7 +602,6 @@ export const planCarryOver = async (
       file.blob ?? ABSENT_BLOB,
       pathOf(file),
       realLines.add,
-      hiddenLines.add,
     );
     const left = await side(
       "L",
@@ -640,7 +610,6 @@ export const planCarryOver = async (
       file.oldBlob ?? ABSENT_BLOB,
       file.oldPath ?? pathOf(file),
       realLines.del,
-      hiddenLines.del,
     );
     return { left, right, counted, kept };
   };
@@ -667,8 +636,8 @@ export const planCarryOver = async (
         ];
         return { kind: "mark", id: m.id, pieces: [], acks: [], counted, kept: [] };
       }
-      const { file, hiddenFile, files } = place;
-      const { left, right, counted, kept } = await project(m, file, hiddenFile);
+      const { file, files } = place;
+      const { left, right, counted, kept } = await project(m, file);
       const piece: CarryPiece = {
         oldBlob: file.oldBlob ?? ABSENT_BLOB,
         newBlob: file.blob ?? ABSENT_BLOB,
@@ -680,7 +649,6 @@ export const planCarryOver = async (
         left,
         right,
         ...(m.nameId ? { nameId: m.nameId } : {}),
-        ...(m.hiddenOnly ? { hiddenOnly: true as const } : {}),
       };
       const pieces = left.length + right.length > 0 ? [piece] : [];
       return { kind: "mark", id: m.id, pieces, acks: [], counted, kept };

@@ -90,6 +90,11 @@ export interface Scenario {
     names: NameObservation[];
     carryOvers: CarryOverLogEntry[];
   };
+  /**
+   * Rewrites the records on disk with `edit` and restarts the server on
+   * them, as a newer purr reading a file an older one wrote.
+   */
+  editRecords: (edit: (marks: Mark[]) => Mark[]) => Promise<void>;
   push: (files: Commit) => Promise<void>;
   /** A push the running server learns of by Refresh (what it keeps in memory stays). */
   pushInPlace: (files: Commit) => Promise<Response>;
@@ -207,6 +212,14 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
         names: state.names ?? [],
         carryOvers: state.carryOvers ?? [],
       };
+    },
+    editRecords: async (edit) => {
+      await server.close();
+      const file = join(server.stateDirectory, "octo__smoke__1.json");
+      // oxlint-disable-next-line no-unsafe-type-assertion -- test state file
+      const state = JSON.parse(readFileSync(file, "utf8")) as { marks?: Mark[] };
+      writeFileSync(file, JSON.stringify({ ...state, marks: edit(state.marks ?? []) }));
+      server = await boot(server.stateDirectory);
     },
     push: async (files) => {
       oids.push(commitTree(root, files, `c${oids.length}`));

@@ -7,10 +7,11 @@ import { scopeCoverage } from "../src/coverage.ts";
 import { sessionFor, initRepo, blobAt } from "./helpers/prServer.ts";
 import { commitTree } from "./helpers/reviewScenario.ts";
 
-void test("hidden-only marks count only while whitespace is hidden", async (t) => {
+void test("a reorder the shown diff does not pair counts the same rows in both modes", async (t) => {
   const root = initRepo(t, "purr-covmode-");
-  // -w shows `b` removed at old 2 and added at new 4 (the moved, re-indented
-  // block pairs as context); the real diff keeps `b` unchanged.
+  // `-w` aligned `b` across the moved, re-indented lines; the shown diff
+  // adds c and d (new 2–3) and removes the indented pair (old 3–4), with
+  // `b` between, so the hidden view keeps every row (design 2026-12-09 §7).
   const base = commitTree(root, { "a.ts": "x\nb\n  c\n  d\n" }, "base");
   const head = commitTree(root, { "a.ts": "x\nc\nd\nb\n" }, "c1");
   const newBlob = blobAt(root, head, "a.ts");
@@ -21,7 +22,7 @@ void test("hidden-only marks count only while whitespace is hidden", async (t) =
     acks: [],
     marks: [
       {
-        id: "h",
+        id: "m",
         oldBlob,
         newBlob,
         oldRange: null,
@@ -30,19 +31,16 @@ void test("hidden-only marks count only while whitespace is hidden", async (t) =
         path: "a.ts",
         context: "head",
         identityAt: head,
-        hiddenOnly: true as const,
       },
     ],
   };
   const session = sessionFor(root, [base, head], state);
-  const hidden = (await scopeCoverage(session, "head", "hidden")).get("a.ts")!;
-  const shown = (await scopeCoverage(session, "head", "shown")).get("a.ts")!;
-  assert.equal(hidden.covered, 1);
-  assert.equal(hidden.total, 2);
-  assert.equal(hidden.reviewed, false);
-  assert.equal(shown.covered, 0);
-  assert.equal(shown.total, 4);
-  assert.equal(shown.reviewed, false);
+  for (const mode of ["hidden", "shown"] as const) {
+    const cov = (await scopeCoverage(session, "head", mode)).get("a.ts")!;
+    assert.equal(cov.covered, 2, mode);
+    assert.equal(cov.total, 4, mode);
+    assert.equal(cov.reviewed, false, mode);
+  }
 });
 
 void test("whitespace-only file has nothing to review in hidden mode", async (t) => {
