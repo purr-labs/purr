@@ -78,3 +78,65 @@ for (const { islands, islandLines, boundMs } of CASES) {
     assert.ok(median < boundMs, `median ${median.toFixed(0)} ms CPU exceeds ${boundMs} ms`);
   });
 }
+
+// A long block moved with one line in every five edited, as when a file moves and a name used
+// throughout it changes. Each island is a move of its own, and the bridge chains them across the
+// edits; every chain that stays similar is a candidate, so that one losing to a competing match
+// leaves a shorter one. 400 islands make 80,000 such chains. Measured when written (CPU, median
+// of 3): 0.57 s. Re-aligning the whole chain at each step took 31 s and was curtailed; scanning
+// every other chain for competitors, 66 s; aligning each candidate before checking whether it
+// stayed in place, 15 s. Weighing each widened extent once saves only about 2x at this size.
+function editedChain(islands: number): string {
+  const before: string[] = [];
+  const after: string[] = [];
+  for (let i = 0; i < islands; i++) {
+    for (let k = 0; k < 4; k++) {
+      const line = `  const v${i}_${k} = step${i}_${k}(input${i});`;
+      before.push(line);
+      after.push(line);
+    }
+    before.push(`  oldCall${i}(alpha${i});`);
+    after.push(`  newCall${i}(beta${i});`);
+  }
+  return [
+    "diff --git a/src/old.ts b/src/old.ts",
+    "--- a/src/old.ts",
+    "+++ b/src/old.ts",
+    `@@ -1,${before.length + 1} +1,1 @@`,
+    ...before.map((l) => `-${l}`),
+    " context",
+    "diff --git a/src/new.ts b/src/new.ts",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/src/new.ts",
+    `@@ -0,0 +1,${after.length} @@`,
+    ...after.map((l) => `+${l}`),
+    "",
+  ].join("\n");
+}
+
+void test("detectMoves bridges 400 islands across one-line edits as one move without growing cubically", (t) => {
+  const files = parseDiff(editedChain(400));
+  const runs: number[] = [];
+  for (let run = 0; run < 3; run++) {
+    const start = cpuMs();
+    const result = detectMoves(files, PHASE_B_OPTIONS);
+    runs.push(cpuMs() - start);
+    assert.equal(result.curtailed, false);
+    assert.deepEqual(
+      result.moves.map((m) => [
+        m.kind,
+        m.source.startLine,
+        m.source.endLine,
+        m.target.startLine,
+        m.target.endLine,
+      ]),
+      [["edited", 1, 1999, 1, 1999]],
+    );
+  }
+  const median = runs.toSorted((a, b) => a - b)[1]!;
+  t.diagnostic(
+    `median ${median.toFixed(0)} ms CPU (runs ${runs.map((ms) => ms.toFixed(0)).join(", ")})`,
+  );
+  assert.ok(median < 1500, `median ${median.toFixed(0)} ms CPU exceeds 1500 ms`);
+});
