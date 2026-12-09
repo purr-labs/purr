@@ -3663,6 +3663,27 @@ for (const blockLine of [
   });
 }
 
+void test("detectMoves finds an exact move whose block keywords stand alone on their lines", () => {
+  // Braces on their own lines leave `try` and `catch` alone too. The run is identical, so it is
+  // a move even though only one of its lines names anything.
+  const block = ["try", "{", "    FlushPendingReceipts();", "}", "catch", "{", "}"];
+  const diff = [...deletedHunk("src/A.cs", 10, block), ...newFile("src/B.cs", block), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => ({ source: m.source, target: m.target })),
+    [
+      {
+        source: { path: "src/A.cs", startLine: 10, endLine: 16 },
+        target: { path: "src/B.cs", startLine: 1, endLine: 7 },
+      },
+    ],
+  );
+});
+
 for (const seedLine of ["$try();", '"catch";', "dodo()", "trycatch()"]) {
   void test(`detectMoves seeds a lightly edited move from \`${seedLine}\`, which only contains a block keyword`, () => {
     // Both call lines change their argument, so the middle line is the move's only exact line.

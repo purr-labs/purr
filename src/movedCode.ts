@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v22";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "7793630f6eefb82e1c62ab4fb567ecb1c28a7bc2bce892757de6a0c0dad60b70";
+  "2e6d798f0806d916fa8c8d85d528260270c90a2379070bfc944fe9cd86d3788b";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -326,16 +326,16 @@ export function isGroupMove(move: CodeMove): boolean {
 
 const COMMENT_LINE = /^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/;
 
-// Keywords that shape control flow or stand for no value but name nothing in the code.
-const NAMELESS_KEYWORDS = "break|continue|return|else|default|pass|nil|null|try|catch|finally|do";
-
-// One nameless keyword, alone on its line but for a trailing `;` or `:`.
+// Keywords that name nothing in the code. Alone on a line (but for a trailing `;` or `:`), one
+// is not substantive.
+const NAMELESS_KEYWORDS = "break|continue|return|else|default|pass|nil|null";
 const LONE_KEYWORD_LINE = new RegExp(`^(?:${NAMELESS_KEYWORDS})[;:]?$`);
 
-// Nameless keywords with only brackets and separators around them, such as `} else {`,
-// `return (` or `default: {`.
+// A line of only nameless or block keywords, brackets, `:` and `;`, such as `} else {`,
+// `return (` or `default: {`. It still counts within an identical run, where braces on their own
+// lines can leave `try` or `catch` alone, but cannot seed a lightly edited match.
 const KEYWORD_LINE = new RegExp(
-  `^[\\s{}()[\\]:;]*(?:(?:${NAMELESS_KEYWORDS})\\b[\\s{}()[\\]:;]*)+$`,
+  `^[\\s{}()[\\]:;]*(?:(?:${NAMELESS_KEYWORDS}|try|catch|finally|do)\\b[\\s{}()[\\]:;]*)+$`,
 );
 
 function isSubstantive(trimmed: string): boolean {
