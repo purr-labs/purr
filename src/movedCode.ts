@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v22";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "c563b90c4396d97c3fcef92f6d100fb88ac44c23105f28c2da355d27a939c3a0";
+  "7635f1f0179cb81e47d065d541c6ad0abc20c38cc4840fe42fbd041b630d8237";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -337,17 +337,17 @@ function isSubstantive(trimmed: string): boolean {
   return /[a-zA-Z0-9_]{2,}/.test(trimmed);
 }
 
-// Keywords that shape a block but name nothing.
-const BLOCK_KEYWORD = /\b(else|try|catch|finally|do)\b/g;
+// A line made only of block keywords, braces, parentheses and colons, such as `} else {`,
+// `try {` or `finally:`: it shapes a block but names nothing.
+const BLOCK_LINE = /^[\s{}():]*(?:(?:else|try|catch|finally|do)[\s{}():]*)+$/;
 
 /**
- * A line that is still substantive once block keywords are removed, so
- * `} else {` or `} catch {` is not one. A lightly edited match grows from one exact line by
- * similar ones, so that seed line is its only exact evidence and must identify the code;
- * a run of exact lines is evidence as a whole and needs no such line.
+ * A substantive line that is not a block line. A lightly edited match grows from one exact line
+ * by similar ones, so that seed line is its only exact evidence and must identify the code; a
+ * run of exact lines is evidence as a whole and needs no such line.
  */
 function isIdentifyingLine(trimmed: string): boolean {
-  return isSubstantive(trimmed.replace(BLOCK_KEYWORD, "").trim());
+  return isSubstantive(trimmed) && !BLOCK_LINE.test(trimmed);
 }
 
 function hasMeaningfulContent(lines: IndexedLine[]): boolean {

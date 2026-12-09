@@ -3652,6 +3652,38 @@ for (const blockLine of ["} else {", "} catch {", "} finally {", "try {", "do {"
   });
 }
 
+for (const seedLine of ["$try();", '"catch";']) {
+  void test(`detectMoves seeds a lightly edited move from \`${seedLine}\`, which only contains a block keyword`, () => {
+    // Both call lines change their argument, so the middle line is the move's only exact line.
+    // It names something, so it may seed the move even though a block keyword appears in it.
+    const diff = [
+      ...deletedHunk("src/a.ts", 10, [
+        "    sendReceipt(order, legacyClient);",
+        `    ${seedLine}`,
+        "    queueReceipt(order, legacyClient);",
+      ]),
+      ...newFile("src/b.ts", [
+        "    sendReceipt(order, mailClient);",
+        `    ${seedLine}`,
+        "    queueReceipt(order, mailClient);",
+      ]),
+      "",
+    ].join("\n");
+
+    const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+    assert.deepEqual(
+      result.moves.map((m) => ({ source: m.source, target: m.target })),
+      [
+        {
+          source: { path: "src/a.ts", startLine: 10, endLine: 12 },
+          target: { path: "src/b.ts", startLine: 1, endLine: 3 },
+        },
+      ],
+    );
+  });
+}
+
 void test("detectMoves keeps an edited 1 -> 1 move whole when a second file deleted only a fragment of it", () => {
   // a.ts's branch moves into a helper with `archived: true` → `archived` on two lines. c.ts
   // deletes a different branch that shares only its 4-line `} else {` middle with the helper.
