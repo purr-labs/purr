@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "d0e3fef86d6d07548a95e84f43f881f3f9699e9b5e7150673e94b4efaaa3acf6";
+  "ab9e178b9d79bd813f989d705d63b611897c27261c4138639ff52c8f380ea6c5";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -241,13 +241,6 @@ interface LineRun {
   claimed: boolean[];
 }
 
-interface LineExtent {
-  dStart: number;
-  dEnd: number;
-  aStart: number;
-  aEnd: number;
-}
-
 interface MatchCandidate {
   delRunIdx: number;
   delStart: number;
@@ -366,9 +359,13 @@ export function countDistinctIdentifiers(lines: IndexedLine[]): number {
 }
 
 function distinctIdentifiers(lines: IndexedLine[]): Set<string> {
+  return identifiersIn(lines.map((line) => line.text));
+}
+
+function identifiersIn(texts: string[]): Set<string> {
   const distinct = new Set<string>();
-  for (const line of lines) {
-    const tokens = line.text.match(/[a-zA-Z_$][a-zA-Z0-9_$]*/g);
+  for (const text of texts) {
+    const tokens = text.match(/[a-zA-Z_$][a-zA-Z0-9_$]*/g);
     if (tokens) {
       for (const token of tokens) {
         if (!IDENTIFIER_STOPLIST.has(token)) {
@@ -1720,22 +1717,29 @@ const REFLOW_GAP_STEPS: ReadonlyArray<readonly [number, number]> = (() => {
   return steps.toSorted((a, b) => a[0] + a[1] - (b[0] + b[1]) || a[0] - b[0]);
 })();
 
+/** A trailing line or block comment, after whitespace (so the `//` of a URL is not one). */
+const TRAILING_COMMENT = /\s+(\/\/.*|\/\*.*\*\/)$/;
+
 /**
  * Whether a gap of more than one line inside a move is the same code re-wrapped, such as
- * a call joined onto one line or split across several. Comment-only lines are ignored; what
- * remains must be on both sides, end the same number of `;` statements, and every identifier
- * on the side with fewer of them (at least two) must be on the other side. Unrelated code
- * removed and added between two matching stretches fails, so they stay separate moves.
+ * a call joined onto one line or split across several. Comments are ignored (comment-only
+ * lines and trailing comments); what remains must be on both sides, end the same number of
+ * `;` statements, and every identifier on the side with fewer of them (at least two) must be
+ * on the other side. Unrelated code removed and added between two matching stretches fails,
+ * so they stay separate moves.
  */
 function isReflowGap(dGapLines: IndexedLine[], aGapLines: IndexedLine[]): boolean {
-  const dGap = dGapLines.filter((l) => !COMMENT_LINE.test(l.trimmed));
-  const aGap = aGapLines.filter((l) => !COMMENT_LINE.test(l.trimmed));
+  const codeOf = (lines: IndexedLine[]): string[] =>
+    lines
+      .filter((l) => !COMMENT_LINE.test(l.trimmed))
+      .map((l) => l.trimmed.replace(TRAILING_COMMENT, ""));
+  const dGap = codeOf(dGapLines);
+  const aGap = codeOf(aGapLines);
   if (dGap.length === 0 || aGap.length === 0) return false;
-  const statementEnds = (lines: IndexedLine[]) =>
-    lines.filter((l) => l.trimmed.endsWith(";")).length;
+  const statementEnds = (code: string[]) => code.filter((c) => c.endsWith(";")).length;
   if (statementEnds(dGap) !== statementEnds(aGap)) return false;
-  const dIds = distinctIdentifiers(dGap);
-  const aIds = distinctIdentifiers(aGap);
+  const dIds = identifiersIn(dGap);
+  const aIds = identifiersIn(aGap);
   const [fewer, more] = dIds.size <= aIds.size ? [dIds, aIds] : [aIds, dIds];
   if (fewer.size < 2) return false;
   for (const id of fewer) {
@@ -1744,171 +1748,107 @@ function isReflowGap(dGapLines: IndexedLine[], aGapLines: IndexedLine[]): boolea
   return true;
 }
 
+/**
+ * When a walk that crossed reflows falls short of `minSimilarity` as a whole, the farthest
+ * extent that does not is searched for within this many steps past its last reflow-free one on
+ * each side, so a seed in a long reflowed chain does not scan the whole chain.
+ */
+const MAX_FALLBACK_REFLOW_STEPS = 16;
+
 const GAP_WALK_STEPS: ReadonlyArray<readonly [number, number, boolean]> = [
   ...INTERNAL_GAP_STEPS.map(([dStep, aStep]) => [dStep, aStep, false] as const),
   ...REFLOW_GAP_STEPS.map(([dStep, aStep]) => [dStep, aStep, true] as const),
 ];
 
-function extendInternalGaps(
-  dRun: LineRun,
-  dStart: number,
-  dEnd: number,
-  aRun: LineRun,
-  aStart: number,
-  aEnd: number,
-  getKey: (line: IndexedLine) => string,
-  minSimilarity: number,
-  walked: ReadonlyArray<LineExtent>,
-): {
+/** One step of the internal-gap walk: a gap crossed and the island of matching lines beyond it. */
+interface GapStep {
+  /** The island's lines in the deleted and the added run (inclusive indices). */
   dStart: number;
   dEnd: number;
   aStart: number;
   aEnd: number;
-  hasInternalGap: boolean;
-  alignedLines: number;
-  crossedReflow: boolean;
-} {
-  let ds = dStart;
-  let de = dEnd;
-  let as = aStart;
-  let ae = aEnd;
-  let hasGap = false;
-  let crossedReflow = false;
-  // Line pairs the walk itself aligned (islands, plus the LCS inside each gap it crossed):
-  // a valid monotonic alignment, so a lower bound on the extent's LCS.
-  let aligned = dEnd - dStart + 1;
+  /** Line pairs the step aligns: the island's, plus the LCS of the gap it crossed. */
+  aligned: number;
+  /** Whether the gap was wider than one line on a side, crossed as a reflow. */
+  reflow: boolean;
+}
 
-  // A reflow step widens the extent only while the walk's own matches keep it at
-  // `minSimilarity`, so crossing reflows never turns a passing extent into a failing one.
-  const keepsSimilarity = (stepLines: number, dLen: number, aLen: number): boolean =>
-    2 * (aligned + stepLines) >= minSimilarity * (dLen + aLen);
-  // An island an earlier walk already covered has been considered from there; stepping onto
-  // it again would only rebuild an overlapping extent.
-  const alreadyWalked = (d0: number, d1: number, a0: number, a1: number): boolean =>
-    walked.some((e) => e.dStart <= d0 && d1 <= e.dEnd && e.aStart <= a0 && a1 <= e.aEnd);
+/** Where the internal-gap walk goes from an edge in one direction, in total. */
+interface WalkSummary {
+  /** The edge it ends at: the farthest island's first lines going back, last going forward. */
+  endD: number;
+  endA: number;
+  steps: number;
+  /** Line pairs its steps align, together. */
+  aligned: number;
+  /** The index of its first reflow step, or -1. */
+  firstReflow: number;
+}
 
-  // Walk backward across 1-line insertions, deletions, or replacements, or wider
-  // reflowed gaps, when the outer island beyond the gap contains at least one
-  // substantive match.
-  while (true) {
-    let nextDs = -1;
-    let nextAs = -1;
-
-    for (const [dStep, aStep, reflow] of GAP_WALK_STEPS) {
-      if (ds < dStep || as < aStep) continue;
-      if (
-        !isRangeUnclaimed(dRun.claimed, ds - dStep, ds - 1) ||
-        !isRangeUnclaimed(aRun.claimed, as - aStep, as - 1)
-      ) {
-        continue;
-      }
-      if (getKey(dRun.lines[ds - dStep]!) !== getKey(aRun.lines[as - aStep]!)) continue;
-      if (
-        reflow &&
-        !isReflowGap(dRun.lines.slice(ds - dStep + 1, ds), aRun.lines.slice(as - aStep + 1, as))
-      ) {
-        continue;
-      }
-
-      let cd = ds - dStep;
-      let ca = as - aStep;
-      while (
-        cd > 0 &&
-        ca > 0 &&
-        !dRun.claimed[cd - 1] &&
-        !aRun.claimed[ca - 1] &&
-        getKey(dRun.lines[cd - 1]!) === getKey(aRun.lines[ca - 1]!)
-      ) {
-        cd--;
-        ca--;
-      }
-      if (!hasSubstantiveLine(dRun.lines, cd, ds - dStep)) continue;
-      if (alreadyWalked(cd, ds - dStep, ca, as - aStep)) continue;
-      const stepLines =
-        ds -
-        dStep -
-        cd +
-        1 +
-        computeLcs(dRun.lines.slice(ds - dStep + 1, ds), aRun.lines.slice(as - aStep + 1, as));
-      if (reflow && !keepsSimilarity(stepLines, de - cd + 1, ae - ca + 1)) continue;
-      nextDs = cd;
-      nextAs = ca;
-      aligned += stepLines;
-      if (reflow) crossedReflow = true;
-      break;
+/**
+ * The step the internal-gap walk takes outward from an extent's edge (`dir` -1 from its first
+ * lines, 1 from its last): across a 1-line insertion, deletion or replacement, or a wider
+ * reflowed gap (`isReflowGap`), onto the island of matching lines beyond it, when that island
+ * has at least one substantive line. `null` when no step applies.
+ *
+ * It depends only on the edge, so a walk's steps can be cached and shared between seeds without
+ * changing where any walk goes.
+ */
+function gapWalkStep(
+  dRun: LineRun,
+  aRun: LineRun,
+  getKey: (line: IndexedLine) => string,
+  edgeD: number,
+  edgeA: number,
+  dir: 1 | -1,
+): GapStep | null {
+  for (const [dStep, aStep, reflow] of GAP_WALK_STEPS) {
+    // The island's nearest line, beyond the gap
+    const nd = edgeD + dir * dStep;
+    const na = edgeA + dir * aStep;
+    if (nd < 0 || na < 0 || nd >= dRun.lines.length || na >= aRun.lines.length) continue;
+    const [gapD0, gapD1] = dir === 1 ? [edgeD + 1, nd] : [nd + 1, edgeD];
+    const [gapA0, gapA1] = dir === 1 ? [edgeA + 1, na] : [na + 1, edgeA];
+    if (
+      !isRangeUnclaimed(dRun.claimed, Math.min(gapD0, nd), Math.max(gapD1 - 1, nd)) ||
+      !isRangeUnclaimed(aRun.claimed, Math.min(gapA0, na), Math.max(gapA1 - 1, na))
+    ) {
+      continue;
     }
+    if (getKey(dRun.lines[nd]!) !== getKey(aRun.lines[na]!)) continue;
+    const gapD = dRun.lines.slice(gapD0, gapD1);
+    const gapA = aRun.lines.slice(gapA0, gapA1);
+    if (reflow && !isReflowGap(gapD, gapA)) continue;
 
-    if (nextDs === -1) break;
-    ds = nextDs;
-    as = nextAs;
-    hasGap = true;
-  }
-
-  // Walk forward across 1-line insertions, deletions, or replacements, or wider
-  // reflowed gaps, when the outer island beyond the gap contains at least one
-  // substantive match.
-  while (true) {
-    let nextDe = -1;
-    let nextAe = -1;
-
-    for (const [dStep, aStep, reflow] of GAP_WALK_STEPS) {
-      if (de + dStep >= dRun.lines.length || ae + aStep >= aRun.lines.length) continue;
-      if (
-        !isRangeUnclaimed(dRun.claimed, de + 1, de + dStep) ||
-        !isRangeUnclaimed(aRun.claimed, ae + 1, ae + aStep)
-      ) {
-        continue;
-      }
-      if (getKey(dRun.lines[de + dStep]!) !== getKey(aRun.lines[ae + aStep]!)) continue;
-      if (
-        reflow &&
-        !isReflowGap(dRun.lines.slice(de + 1, de + dStep), aRun.lines.slice(ae + 1, ae + aStep))
-      ) {
-        continue;
-      }
-
-      let cd = de + dStep;
-      let ca = ae + aStep;
-      while (
-        cd + 1 < dRun.lines.length &&
-        ca + 1 < aRun.lines.length &&
-        !dRun.claimed[cd + 1] &&
-        !aRun.claimed[ca + 1] &&
-        getKey(dRun.lines[cd + 1]!) === getKey(aRun.lines[ca + 1]!)
-      ) {
-        cd++;
-        ca++;
-      }
-      if (!hasSubstantiveLine(dRun.lines, de + dStep, cd)) continue;
-      if (alreadyWalked(de + dStep, cd, ae + aStep, ca)) continue;
-      const stepLines =
-        cd -
-        (de + dStep) +
-        1 +
-        computeLcs(dRun.lines.slice(de + 1, de + dStep), aRun.lines.slice(ae + 1, ae + aStep));
-      if (reflow && !keepsSimilarity(stepLines, cd - ds + 1, ca - as + 1)) continue;
-      nextDe = cd;
-      nextAe = ca;
-      aligned += stepLines;
-      if (reflow) crossedReflow = true;
-      break;
+    // The island's farthest line
+    let fd = nd;
+    let fa = na;
+    while (
+      fd + dir >= 0 &&
+      fa + dir >= 0 &&
+      fd + dir < dRun.lines.length &&
+      fa + dir < aRun.lines.length &&
+      !dRun.claimed[fd + dir] &&
+      !aRun.claimed[fa + dir] &&
+      getKey(dRun.lines[fd + dir]!) === getKey(aRun.lines[fa + dir]!)
+    ) {
+      fd += dir;
+      fa += dir;
     }
+    const dStart = Math.min(nd, fd);
+    const dEnd = Math.max(nd, fd);
+    if (!hasSubstantiveLine(dRun.lines, dStart, dEnd)) continue;
 
-    if (nextDe === -1) break;
-    de = nextDe;
-    ae = nextAe;
-    hasGap = true;
+    return {
+      dStart,
+      dEnd,
+      aStart: Math.min(na, fa),
+      aEnd: Math.max(na, fa),
+      aligned: dEnd - dStart + 1 + computeLcs(gapD, gapA),
+      reflow,
+    };
   }
-
-  return {
-    dStart: ds,
-    dEnd: de,
-    aStart: as,
-    aEnd: ae,
-    hasInternalGap: hasGap,
-    alignedLines: aligned,
-    crossedReflow,
-  };
+  return null;
 }
 
 function expandOutwardSimilar(
@@ -2017,62 +1957,192 @@ function expandSingleGroupsWithInternalEdits(
   const expandedCandidates: MatchCandidate[] = [];
   const seenExpanded = new Set<string>();
 
-  // Each region of a pair of runs is walked once: a seed inside an extent already walked is
-  // skipped, and a walk does not step onto an island inside one. Otherwise every seed in a long
-  // chain of islands walks (and aligns) an overlapping window of the same chain.
-  const walkedExtents = new Map<string, LineExtent[]>();
+  // Seeds in one chain of islands walk the same gaps. Each step, and where a walk goes from each
+  // edge in total, is cached per pair of runs and direction, so a long chain is walked once
+  // rather than once per seed. Both are pure functions of the edge, so caching changes nothing.
+  const stepCaches = new Map<string, Map<number, GapStep | null>>();
+  const summaryCaches = new Map<string, Map<number, WalkSummary>>();
   const triedExtents = new Set<string>();
+  // Islands (by first deleted line) inside extents that walks across a reflow fell back to
+  // (below), per pair of runs
+  const fallbackIslands = new Map<string, Set<number>>();
 
   for (const seed of singleSeeds) {
     const dRun = delRuns[seed.delRunIdx]!;
     const aRun = addRuns[seed.addRunIdx]!;
     const pairKey = `${seed.delRunIdx}:${seed.addRunIdx}`;
-    let walked = walkedExtents.get(pairKey);
-    if (
-      walked?.some(
-        (e) =>
-          e.dStart <= seed.delStart &&
-          seed.delEnd <= e.dEnd &&
-          e.aStart <= seed.addStart &&
-          seed.addEnd <= e.aEnd,
-      )
-    ) {
-      continue;
+    let stepCache = stepCaches.get(pairKey);
+    let summaryCache = summaryCaches.get(pairKey);
+    if (!stepCache || !summaryCache) {
+      stepCache = new Map();
+      summaryCache = new Map();
+      stepCaches.set(pairKey, stepCache);
+      summaryCaches.set(pairKey, summaryCache);
     }
-    const withGaps = extendInternalGaps(
-      dRun,
-      seed.delStart,
-      seed.delEnd,
-      aRun,
-      seed.addStart,
-      seed.addEnd,
-      getKey,
-      minSimilarity,
-      walked ?? [],
-    );
-    if (!walked) {
-      walked = [];
-      walkedExtents.set(pairKey, walked);
-    }
-    walked.push(withGaps);
-    if (!withGaps.hasInternalGap) continue;
+    const steps = stepCache;
+    const summaries = summaryCache;
+    const edgeStride = aRun.lines.length + 1;
+    const edgeKey = (edgeD: number, edgeA: number, dir: 1 | -1): number =>
+      (edgeD * edgeStride + edgeA) * 2 + (dir === 1 ? 1 : 0);
+    const step = (edgeD: number, edgeA: number, dir: 1 | -1): GapStep | null => {
+      const key = edgeKey(edgeD, edgeA, dir);
+      let cached = steps.get(key);
+      if (cached === undefined) {
+        cached = gapWalkStep(dRun, aRun, getKey, edgeD, edgeA, dir);
+        steps.set(key, cached);
+      }
+      return cached;
+    };
+    const nextEdge = (s: GapStep, dir: 1 | -1): [number, number] =>
+      dir === 1 ? [s.dEnd, s.aEnd] : [s.dStart, s.aStart];
+    const summarize = (edgeD: number, edgeA: number, dir: 1 | -1): WalkSummary => {
+      const path: Array<[number, number, GapStep]> = [];
+      let d = edgeD;
+      let a = edgeA;
+      let tail: WalkSummary;
+      while (true) {
+        const cached = summaries.get(edgeKey(d, a, dir));
+        if (cached) {
+          tail = cached;
+          break;
+        }
+        const s = step(d, a, dir);
+        if (!s) {
+          tail = { endD: d, endA: a, steps: 0, aligned: 0, firstReflow: -1 };
+          summaries.set(edgeKey(d, a, dir), tail);
+          break;
+        }
+        path.push([d, a, s]);
+        [d, a] = nextEdge(s, dir);
+      }
+      for (let i = path.length - 1; i >= 0; i--) {
+        const [pd, pa, s] = path[i]!;
+        tail = {
+          endD: tail.endD,
+          endA: tail.endA,
+          steps: tail.steps + 1,
+          aligned: tail.aligned + s.aligned,
+          firstReflow: s.reflow ? 0 : tail.firstReflow === -1 ? -1 : tail.firstReflow + 1,
+        };
+        summaries.set(edgeKey(pd, pa, dir), tail);
+      }
+      return tail;
+    };
+    const walkSteps = (edgeD: number, edgeA: number, dir: 1 | -1, count: number): GapStep[] => {
+      const out: GapStep[] = [];
+      let d = edgeD;
+      let a = edgeA;
+      while (out.length < count) {
+        const s = step(d, a, dir)!;
+        out.push(s);
+        [d, a] = nextEdge(s, dir);
+      }
+      return out;
+    };
 
-    const gapKey = `${seed.delRunIdx}:${withGaps.dStart}-${withGaps.dEnd}->${seed.addRunIdx}:${withGaps.aStart}-${withGaps.aEnd}`;
+    const backward = summarize(seed.delStart, seed.addStart, -1);
+    const forward = summarize(seed.delEnd, seed.addEnd, 1);
+    if (backward.steps === 0 && forward.steps === 0) continue;
+
+    const seedLines = seed.delEnd - seed.delStart + 1;
+    const walkPasses = (e: {
+      dStart: number;
+      dEnd: number;
+      aStart: number;
+      aEnd: number;
+      aligned: number;
+    }) => 2 * e.aligned >= minSimilarity * (e.dEnd - e.dStart + 1 + (e.aEnd - e.aStart + 1));
+    let extent = {
+      dStart: backward.endD,
+      dEnd: forward.endD,
+      aStart: backward.endA,
+      aEnd: forward.endA,
+      aligned: seedLines + backward.aligned + forward.aligned,
+    };
+
+    // Without a reflow, the whole walk is judged on its LCS, as it always was. A walk that
+    // crossed a reflow is judged on its own alignment (a whole-extent LCS cannot pair a call
+    // joined onto one line with its pieces), and when the whole of it falls short, it keeps the
+    // farthest extent that does not, but never less than the part before its first reflow.
+    let byAlignment = false;
+    if (backward.firstReflow !== -1 || forward.firstReflow !== -1) {
+      if (walkPasses(extent)) {
+        byAlignment = true;
+      } else {
+        // Each seed in a long reflowed chain would fall back to its own window of the chain,
+        // overlapping its neighbours'. A seed already inside a window adds nothing, and a window
+        // stops short of one already taken, so the windows tile the chain.
+        let covered = fallbackIslands.get(pairKey);
+        if (!covered) {
+          covered = new Set();
+          fallbackIslands.set(pairKey, covered);
+        }
+        if (covered.has(seed.delStart)) continue;
+        const bPre = backward.firstReflow === -1 ? backward.steps : backward.firstReflow;
+        const fPre = forward.firstReflow === -1 ? forward.steps : forward.firstReflow;
+        const back = walkSteps(
+          seed.delStart,
+          seed.addStart,
+          -1,
+          Math.min(backward.steps, bPre + MAX_FALLBACK_REFLOW_STEPS),
+        );
+        const firstCovered = back.findIndex((s) => covered.has(s.dStart));
+        if (firstCovered !== -1) back.length = Math.max(firstCovered, bPre);
+        const fwd = walkSteps(
+          seed.delEnd,
+          seed.addEnd,
+          1,
+          Math.min(forward.steps, fPre + MAX_FALLBACK_REFLOW_STEPS),
+        );
+        const backAligned = [0];
+        for (const s of back) backAligned.push(backAligned.at(-1)! + s.aligned);
+        const fwdAligned = [0];
+        for (const s of fwd) fwdAligned.push(fwdAligned.at(-1)! + s.aligned);
+        // The extent after `b` steps back and `f` forward
+        const dFrom = (b: number) => (b > 0 ? back[b - 1]!.dStart : seed.delStart);
+        const aFrom = (b: number) => (b > 0 ? back[b - 1]!.aStart : seed.addStart);
+        const dTo = (f: number) => (f > 0 ? fwd[f - 1]!.dEnd : seed.delEnd);
+        const aTo = (f: number) => (f > 0 ? fwd[f - 1]!.aEnd : seed.addEnd);
+        const passesAt = (b: number, f: number): boolean =>
+          2 * (seedLines + backAligned[b]! + fwdAligned[f]!) >=
+          minSimilarity * (dTo(f) - dFrom(b) + 1 + (aTo(f) - aFrom(b) + 1));
+        let b = back.length;
+        let f = fwd.length;
+        while (b > bPre && !passesAt(b, fPre)) b--;
+        while (f > fPre && !passesAt(b, f)) f--;
+        byAlignment = b > bPre || f > fPre;
+        if (!byAlignment && bPre === 0 && fPre === 0) continue;
+        extent = {
+          dStart: dFrom(b),
+          dEnd: dTo(f),
+          aStart: aFrom(b),
+          aEnd: aTo(f),
+          aligned: seedLines + backAligned[b]! + fwdAligned[f]!,
+        };
+        if (byAlignment) {
+          covered.add(seed.delStart);
+          for (let i = 0; i < b; i++) covered.add(back[i]!.dStart);
+          for (let i = 0; i < f; i++) covered.add(fwd[i]!.dStart);
+        }
+      }
+    }
+
+    const gapKey = `${seed.delRunIdx}:${extent.dStart}-${extent.dEnd}->${seed.addRunIdx}:${extent.aStart}-${extent.aEnd}`;
     if (triedExtents.has(gapKey)) continue;
     triedExtents.add(gapKey);
 
-    const subD = dRun.lines.slice(withGaps.dStart, withGaps.dEnd + 1);
-    const subA = aRun.lines.slice(withGaps.aStart, withGaps.aEnd + 1);
+    const subD = dRun.lines.slice(extent.dStart, extent.dEnd + 1);
+    const subA = aRun.lines.slice(extent.aStart, extent.aEnd + 1);
     if (!hasMeaningfulContent(subD) || !hasMeaningfulContent(subA)) continue;
 
     if (
       isSameHunkReplacement(
         dRun,
-        withGaps.dStart,
-        withGaps.dEnd,
+        extent.dStart,
+        extent.dEnd,
         aRun,
-        withGaps.aStart,
-        withGaps.aEnd,
+        extent.aStart,
+        extent.aEnd,
         minLines,
         minSimilarity,
       )
@@ -2082,12 +2152,7 @@ function expandSingleGroupsWithInternalEdits(
 
     const dLen = subD.length;
     const aLen = subA.length;
-    // The walk's own alignment is a valid one, so it floors the LCS. An extent that crossed a
-    // reflow is scored on it alone: a whole-extent LCS cannot pair a call joined onto one line
-    // with its pieces anyway, and over a long reflowed block it is the dominant cost.
-    const lcs = withGaps.crossedReflow
-      ? withGaps.alignedLines
-      : Math.max(computeLcs(subD, subA), withGaps.alignedLines);
+    const lcs = byAlignment ? extent.aligned : computeLcs(subD, subA);
     const sim = (2 * lcs) / (dLen + aLen);
     if (sim < minSimilarity) continue;
 
@@ -2096,11 +2161,11 @@ function expandSingleGroupsWithInternalEdits(
     const gLen = Math.max(dLen, aLen);
     expandedCandidates.push({
       delRunIdx: seed.delRunIdx,
-      delStart: withGaps.dStart,
-      delEnd: withGaps.dEnd,
+      delStart: extent.dStart,
+      delEnd: extent.dEnd,
       addRunIdx: seed.addRunIdx,
-      addStart: withGaps.aStart,
-      addEnd: withGaps.aEnd,
+      addStart: extent.aStart,
+      addEnd: extent.aEnd,
       length: gLen,
       kind: "edited",
       text: subD.map(getKey).join("\n"),
@@ -2223,13 +2288,13 @@ function expandSingleGroupsWithInternalEdits(
   for (const cand of baseCandidates) indexCandidate(cand);
   for (const cand of expandedCandidates) indexCandidate(cand);
 
-  // A candidate does not compete with an expansion for a block that the expansion already
-  // matches from its own side: when another candidate for the same target block (or from the
-  // same source block) lies wholly inside the expansion, and that block is at most half of the
-  // expansion on its side, the expansion is that match with at least as much context of its
-  // own around it and explains the block better. Without this, a short block that another file
-  // also deleted (fan-in) or also gained (fan-out) splits a longer 1 -> 1 move. A shared block
-  // that is most of the expansion stays a consolidation or copy: the context is the lesser part.
+  // A candidate from another run does not compete with an expansion for a block the expansion
+  // already matches from its own side: another candidate for the same target block (or from the
+  // same source block) lies wholly inside the expansion, which is that match with context of its
+  // own around it. Without this, a short block that another file also deleted (fan-in) or also
+  // gained (fan-out) splits a longer 1 -> 1 move. The blocks waived this way must together be at
+  // most half of the expansion on their side; when shared blocks are most of it, they stay
+  // consolidations or copies, since the expansion's own context is the lesser part.
   const byTargetBlock = new Map<string, MatchCandidate[]>();
   const bySourceBlock = new Map<string, MatchCandidate[]>();
   const targetBlockKey = (c: MatchCandidate): string => `${c.addRunIdx}:${c.addStart}-${c.addEnd}`;
@@ -2254,39 +2319,41 @@ function expandSingleGroupsWithInternalEdits(
     peers: MatchCandidate[] | undefined,
     other: MatchCandidate,
     exp: MatchCandidate,
-    blockLines: number,
-    expLines: number,
-  ): boolean =>
-    2 * blockLines <= expLines &&
-    (peers?.some((peer) => peer !== other && liesInside(peer, exp)) ?? false);
+  ): boolean => peers?.some((peer) => peer !== other && liesInside(peer, exp)) ?? false;
+  /** Lines covered by the union of the inclusive ranges. */
+  const unionLines = (ranges: Array<readonly [number, number]>): number => {
+    if (ranges.length === 0) return 0;
+    let total = 0;
+    let reach = -1;
+    for (const [start, end] of ranges.toSorted((x, y) => x[0] - y[0])) {
+      if (end <= reach) continue;
+      total += end - Math.max(start, reach + 1) + 1;
+      reach = end;
+    }
+    return total;
+  };
 
   const combinedGroups = baseGroups.slice();
   for (const exp of expandedCandidates) {
     let ambiguous = false;
+    const waivedTargets: Array<readonly [number, number]> = [];
+    const waivedSources: Array<readonly [number, number]> = [];
 
     const sameAdd = byAddRun.get(exp.addRunIdx) ?? [];
     for (const other of sameAdd) {
       if (other === exp) continue;
       if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
-        if (
-          matchedInside(
-            byTargetBlock.get(targetBlockKey(other)),
-            other,
-            exp,
-            other.addEnd - other.addStart + 1,
-            exp.addEnd - exp.addStart + 1,
-          )
-        ) {
+        const competes =
+          other.delRunIdx !== exp.delRunIdx ||
+          other.delEnd < exp.delStart ||
+          exp.delEnd < other.delStart;
+        if (!competes) continue;
+        if (matchedInside(byTargetBlock.get(targetBlockKey(other)), other, exp)) {
+          waivedTargets.push([other.addStart, other.addEnd]);
           continue;
         }
-        if (other.delRunIdx !== exp.delRunIdx) {
-          ambiguous = true;
-          break;
-        }
-        if (other.delEnd < exp.delStart || exp.delEnd < other.delStart) {
-          ambiguous = true;
-          break;
-        }
+        ambiguous = true;
+        break;
       }
     }
     if (ambiguous) continue;
@@ -2295,28 +2362,27 @@ function expandSingleGroupsWithInternalEdits(
     for (const other of sameDel) {
       if (other === exp) continue;
       if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
-        if (
-          matchedInside(
-            bySourceBlock.get(sourceBlockKey(other)),
-            other,
-            exp,
-            other.delEnd - other.delStart + 1,
-            exp.delEnd - exp.delStart + 1,
-          )
-        ) {
+        const competes =
+          other.addRunIdx !== exp.addRunIdx ||
+          other.addEnd < exp.addStart ||
+          exp.addEnd < other.addStart;
+        if (!competes) continue;
+        if (matchedInside(bySourceBlock.get(sourceBlockKey(other)), other, exp)) {
+          waivedSources.push([other.delStart, other.delEnd]);
           continue;
         }
-        if (other.addRunIdx !== exp.addRunIdx) {
-          ambiguous = true;
-          break;
-        }
-        if (other.addEnd < exp.addStart || exp.addEnd < other.addStart) {
-          ambiguous = true;
-          break;
-        }
+        ambiguous = true;
+        break;
       }
     }
     if (ambiguous) continue;
+
+    if (
+      2 * unionLines(waivedTargets) > exp.addEnd - exp.addStart + 1 ||
+      2 * unionLines(waivedSources) > exp.delEnd - exp.delStart + 1
+    ) {
+      continue;
+    }
 
     combinedGroups.push({
       type: "single",

@@ -4065,3 +4065,145 @@ void test("detectMoves does not take a reflowed call with a deleted statement be
     [[1, 10, 1, 10]], // through the `  cleanup` both line 10s start with
   );
 });
+
+void test("detectMoves keeps a move whole when walks from different seeds align repeated lines differently", () => {
+  // No reflow here. The suffix seed's walk back pairs the repeated `delta()` calls one way and
+  // the prefix seed's walk forward another; the prefix walk still reaches the suffix.
+  const prefix = Array.from({ length: 4 }, (_, i) => `  prefix${i + 1}();`);
+  const suffix = Array.from({ length: 6 }, (_, i) => `  suffix${i + 1}();`);
+  const diff = [
+    ...deletedHunk("src/old.ts", 1, [
+      ...prefix,
+      "  charlie();",
+      "  bravo();",
+      "  delta();",
+      "  delta();",
+      ...suffix,
+    ]),
+    ...newFile("src/new.ts", [
+      ...prefix,
+      "  delta();",
+      "  charlie();",
+      "  alpha();",
+      "  delta();",
+      ...suffix,
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 14, 1, 14]],
+  );
+});
+
+void test("detectMoves keeps a reflowed move's passing part when later edits dilute the whole walk", () => {
+  // After the reflowed `apply(item)`, six replaced lines each sit between unchanged audits: the
+  // whole walk falls short, so the move keeps the farthest extent that does not.
+  const calls = (n: number, from: number) =>
+    Array.from({ length: n }, (_, i) => `  callStep${i + from}(state);`);
+  const before = [
+    ...calls(6, 1),
+    "  legacyWrite(root);",
+    ...calls(2, 7),
+    "  apply(",
+    "    item,",
+    "  );",
+    "  finish();",
+  ];
+  const after = [
+    ...calls(6, 1),
+    "  newCall(item);",
+    ...calls(2, 7),
+    "  apply(item);",
+    "  finish();",
+  ];
+  for (let r = 1; r <= 6; r++) {
+    before.push(`  oldThing${r}(x);`, `  audit${r}();`);
+    after.push(`  newThing${r}(y, z);`, `  audit${r}();`);
+  }
+  const diff = [...deletedHunk("src/old.ts", 1, before), ...newFile("src/new.ts", after), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 13, 1, 11]],
+  );
+});
+
+void test("detectMoves keeps two consolidations whose shared blocks are together most of a longer match", () => {
+  // c.ts shares a.ts's dispatch block and d.ts its audit block: each is under half of a.ts's
+  // 25-line match, but together they are 20 of its 25 lines.
+  const dispatch = Array.from({ length: 10 }, (_, i) => `  dispatch${i + 1}(item${i + 1});`);
+  const audit = Array.from({ length: 10 }, (_, i) => `  audit${i + 1}(entry${i + 1});`);
+  const prepare = [1, 2, 3].map((n) => `  prepare${n}(item${n});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...dispatch,
+      "  mode = 'old';",
+      ...prepare,
+      "  level = 1;",
+      ...audit,
+    ]),
+    ...deletedHunk("src/c.ts", 1, dispatch),
+    ...deletedHunk("src/d.ts", 1, audit),
+    ...newFile("src/b.ts", [...dispatch, "  mode = 'new';", ...prepare, "  level = 2;", ...audit]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source.path, m.source.startLine, m.source.endLine, m.groupRole]),
+    [
+      ["src/a.ts", 1, 10, "target"],
+      ["src/a.ts", 12, 15, undefined],
+      ["src/a.ts", 16, 25, "target"],
+      ["src/c.ts", 1, 10, "target"],
+      ["src/d.ts", 1, 10, "target"],
+    ],
+  );
+});
+
+void test("detectMoves does not let a trailing comment hide a deleted statement from the reflow check", () => {
+  const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  const diff = [
+    ...deletedHunk("src/old.ts", 1, [
+      ...setup,
+      "  cleanup(",
+      "    accounts,",
+      "  );",
+      "  purge(tokens); // obsolete",
+      "  return result;",
+    ]),
+    ...newFile("src/new.ts", [...setup, "  cleanup(accounts);", "  return result;"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [[1, 10, 1, 10]], // through the `  cleanup` both line 10s start with
+  );
+});

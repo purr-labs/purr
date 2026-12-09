@@ -1,9 +1,10 @@
 // Move detection on a long moved block whose calls were reflowed: islands of
 // unchanged lines, each followed by a call joined from three lines onto one.
-// The gap walk crosses those reflows, so without care every seed walks (and
-// aligns) the same chain again: ~1 s of CPU here for 640 ten-line islands, or
-// ~300 ms for 640 five-line islands scored with a whole-extent LCS, against
-// ~50 ms each now and ~50-65 ms for the detector before reflows were crossed.
+// The gap walk crosses those reflows, and every island seeds a walk of the
+// same chain. Caching each edge's whole walk keeps a chain that passes
+// linear in its length. On a chain that falls short, caching each step and
+// bounding how far a seed searches for a passing extent each keep the search
+// linear; without both it grows quadratically.
 // Timings are CPU time, not wall-clock: the suite runs test files in
 // parallel, which stretches wall-clock time and CPU time barely.
 import { test } from "node:test";
@@ -11,13 +12,10 @@ import assert from "node:assert/strict";
 import { parseDiff } from "../src/git.ts";
 import { detectMoves, PHASE_B_OPTIONS } from "../src/movedCode.ts";
 
-const ISLANDS = 640;
-const BOUND_MS = 150;
-
-function reflowedChain(islandLines: number): string {
+function reflowedChain(islands: number, islandLines: number): string {
   const before: string[] = [];
   const after: string[] = [];
-  for (let i = 0; i < ISLANDS; i++) {
+  for (let i = 0; i < islands; i++) {
     for (let k = 0; k < islandLines; k++) {
       const line = `  const v${i}_${k} = step${i}_${k}(input${i});`;
       before.push(line);
@@ -48,9 +46,23 @@ const cpuMs = (): number => {
   return (user + system) / 1000;
 };
 
-for (const islandLines of [5, 10]) {
-  void test(`detectMoves stays fast across ${ISLANDS} reflowed calls between ${islandLines}-line islands`, (t) => {
-    const files = parseDiff(reflowedChain(islandLines));
+// All three stay under the 25,000 diff lines a file may have before detection skips it.
+// Each bound sits at least twice this code's time. Measured when written:
+// without the walk cache the first and last cases took 1.0 s and 0.7 s;
+// without both the step cache and the search bound the first two took 3.4 s
+// and 7.1 s.
+const CASES = [
+  // The whole chain falls short of minSimilarity, so seeds search for passing extents
+  { islands: 2400, islandLines: 5, boundMs: 800 },
+  // No extent past a seed's own island passes, so every seed searches and finds nothing
+  { islands: 1950, islandLines: 3, boundMs: 800 },
+  // The whole chain passes, so each seed's walk is the whole chain
+  { islands: 2400, islandLines: 7, boundMs: 500 },
+];
+
+for (const { islands, islandLines, boundMs } of CASES) {
+  void test(`detectMoves stays linear across ${islands} reflowed calls between ${islandLines}-line islands`, (t) => {
+    const files = parseDiff(reflowedChain(islands, islandLines));
     const runs: number[] = [];
     for (let run = 0; run < 3; run++) {
       const start = cpuMs();
@@ -62,6 +74,6 @@ for (const islandLines of [5, 10]) {
     t.diagnostic(
       `median ${median.toFixed(0)} ms CPU (runs ${runs.map((ms) => ms.toFixed(0)).join(", ")})`,
     );
-    assert.ok(median < BOUND_MS, `median ${median.toFixed(0)} ms CPU exceeds ${BOUND_MS} ms`);
+    assert.ok(median < boundMs, `median ${median.toFixed(0)} ms CPU exceeds ${boundMs} ms`);
   });
 }
