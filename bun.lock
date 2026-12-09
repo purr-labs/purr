@@ -12,6 +12,7 @@
         "@purr/diff": "workspace:*",
         "@purr/github-refs": "workspace:*",
         "@purr/highlight": "workspace:*",
+        "@purr/ops": "workspace:*",
         "@purr/scope": "workspace:*",
         "@purr/search-query": "workspace:*",
         "@purr/symbols": "workspace:*",
@@ -84,6 +85,14 @@
     "packages/highlight": {
       "name": "@purr/highlight",
       "version": "0.1.0",
+    },
+    "packages/ops": {
+      "name": "@purr/ops",
+      "version": "0.1.0",
+      "dependencies": {
+        "web-tree-sitter": "0.27.2",
+        "zod": "^4.6.7",
+      },
     },
     "packages/scope": {
       "name": "@purr/scope",
@@ -493,6 +502,8 @@
     "@purr/github-refs": ["@purr/github-refs@workspace:packages/github-refs"],
 
     "@purr/highlight": ["@purr/highlight@workspace:packages/highlight"],
+
+    "@purr/ops": ["@purr/ops@workspace:packages/ops"],
 
     "@purr/scope": ["@purr/scope@workspace:packages/scope"],
 

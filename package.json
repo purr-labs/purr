@@ -48,6 +48,7 @@
     "@purr/diff": "workspace:*",
     "@purr/github-refs": "workspace:*",
     "@purr/highlight": "workspace:*",
+    "@purr/ops": "workspace:*",
     "@purr/scope": "workspace:*",
     "@purr/search-query": "workspace:*",
     "@purr/symbols": "workspace:*",
