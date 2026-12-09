@@ -4422,6 +4422,73 @@ void test("detectMoves does not take a line that matches elsewhere into a reflow
   );
 });
 
+void test("detectMoves does not take a line that stayed in its file as a replaced line in a join", () => {
+  // Past the reflowed `apply` call and `afterApply()`, `auditState()` is replaced by
+  // `emitTelemetry()`; but `auditState()` stayed in a.ts, so the join stops before it.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const oldA = [
+    ...init,
+    "apply(",
+    "item,",
+    ");",
+    "afterApply();",
+    "auditState();",
+    "finalizeExtract();",
+  ];
+  const newA = ["  auditState();"];
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${oldA.length} +1,${newA.length} @@`,
+    ...oldA.map((l) => `-${l}`),
+    ...newA.map((l) => `+${l}`),
+    ...newFile("src/b.ts", [
+      ...init,
+      "apply(item);",
+      "afterApply();",
+      "emitTelemetry();",
+      "finalizeExtract();",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 12 },
+        { path: "src/b.ts", startLine: 1, endLine: 10 },
+      ],
+    ],
+  );
+});
+
+void test("detectMoves joins across a reflow whose first line matches on both sides", () => {
+  // `wrap(` opens the call on both sides; only its arguments were re-wrapped. Nothing else
+  // matches it, so the join takes the whole call and `notify()`.
+  const init = Array.from({ length: 8 }, (_, i) => `init${i}(item${i});`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [...init, "  wrap(", "    alpha,", "    beta);", "notify();"]),
+    ...newFile("src/b.ts", [...init, "wrap(", "  alpha, beta);", "notify();"]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [m.source, m.target]),
+    [
+      [
+        { path: "src/a.ts", startLine: 1, endLine: 12 },
+        { path: "src/b.ts", startLine: 1, endLine: 11 },
+      ],
+    ],
+  );
+});
+
 void test("detectMoves does not join a block two files deleted onto either, whatever the file order", () => {
   // a.ts and b.ts both deleted the dispatch calls, and c.ts gained them between a.ts's init calls
   // and b.ts's finish calls, each across a reflowed call. Which file they came from is ambiguous,

@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "287bea5ea55fd2811147d542bacc84c50a402949e1d62cf79c8b6606f25354ab";
+  "10158a9c799f96b06b21536ed8e972c7a531d787535b35fae58cc7738e1cd085";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -2315,6 +2315,12 @@ interface WalkSummary {
   preAligned: number;
 }
 
+/** Whether a join between one pair of runs may take a deleted or an added line, by its text. */
+interface JoinTakes {
+  deleted: (text: string) => boolean;
+  added: (text: string) => boolean;
+}
+
 /** An extent a join would take: run line indices, and the line pairs it aligns. */
 interface JoinExtent {
   dStart: number;
@@ -2326,14 +2332,14 @@ interface JoinExtent {
 
 /**
  * The extents joins could take between one deleted and one added run, walking from each of the
- * moves between them (see `joinAcrossReflows`), or null when time runs out. An island's lines
- * must be `onlyHere`: matched by no unclaimed line outside these two runs.
+ * moves between them (see `joinAcrossReflows`), or null when time runs out. Every gap and island
+ * line a join takes must be one the run pair `mayTake`.
  */
 function proposeJoins(
   dRun: LineRun,
   aRun: LineRun,
   units: JoinUnit[],
-  onlyHere: (text: string) => boolean,
+  mayTake: JoinTakes,
   minSimilarity: number,
   inTime: () => boolean,
 ): JoinExtent[] | null {
@@ -2380,12 +2386,9 @@ function proposeJoins(
       }
       const gapD = dRun.lines.slice(gapD0, gapD1);
       const gapA = aRun.lines.slice(gapA0, gapA1);
-      // A gap is where the two sides differ: a matching pair at either end of it belongs to the
-      // island beside it, and is taken or not by the island's rules
       if (
-        gapD.length > 0 &&
-        gapA.length > 0 &&
-        (gapD[0]!.trimmed === gapA[0]!.trimmed || gapD.at(-1)!.trimmed === gapA.at(-1)!.trimmed)
+        !gapD.every((l) => mayTake.deleted(l.trimmed)) ||
+        !gapA.every((l) => mayTake.added(l.trimmed))
       ) {
         continue;
       }
@@ -2394,11 +2397,18 @@ function proposeJoins(
         if (reflow && !isReflowGap(gapD, gapA)) continue;
         return { ...unit, aligned: unitAligned(unit) + computeLcs(gapD, gapA), reflow };
       }
-      // Otherwise an island of matching lines no move holds and nothing elsewhere matches, with a
-      // substantive line
-      if (dRun.claimed[nd] || aRun.claimed[na]) continue;
-      if (dRun.lines[nd]!.trimmed !== aRun.lines[na]!.trimmed) continue;
-      if (!onlyHere(dRun.lines[nd]!.trimmed)) continue;
+      // Otherwise an island of matching lines no move holds, with a substantive line
+      const pairs = (d: number, a: number): boolean => {
+        const text = dRun.lines[d]!.trimmed;
+        return (
+          !dRun.claimed[d] &&
+          !aRun.claimed[a] &&
+          text === aRun.lines[a]!.trimmed &&
+          mayTake.deleted(text) &&
+          mayTake.added(text)
+        );
+      };
+      if (!pairs(nd, na)) continue;
       if (reflow && !isReflowGap(gapD, gapA)) continue;
       let fd = nd;
       let fa = na;
@@ -2407,10 +2417,7 @@ function proposeJoins(
         fa + dir >= 0 &&
         fd + dir < dRun.lines.length &&
         fa + dir < aRun.lines.length &&
-        !dRun.claimed[fd + dir] &&
-        !aRun.claimed[fa + dir] &&
-        dRun.lines[fd + dir]!.trimmed === aRun.lines[fa + dir]!.trimmed &&
-        onlyHere(dRun.lines[fd + dir]!.trimmed)
+        pairs(fd + dir, fa + dir)
       ) {
         fd += dir;
         fa += dir;
@@ -2675,9 +2682,10 @@ function joinAcrossReflows(
     }
   }
 
-  // An island a join takes must match only within its own pair of runs. Lines the passes left
-  // unclaimed because they also match elsewhere (code that stayed in its file, re-indented, or a
-  // block two files deleted) are not attributed by position alone. A line in a run too short to
+  // A join takes a deleted line only if no unclaimed added line outside its pair of runs matches
+  // it, and an added line only if no unclaimed deleted line outside the pair does. Lines the passes
+  // left unclaimed because they also match elsewhere (code that stayed in its file, re-indented, or
+  // a block two files deleted) are not attributed by position alone. A line in a run too short to
   // be a move is always such a place.
   const runOfText = (runs: LineRun[], shortRunLines: IndexedLine[]): Map<string, number> => {
     const runOf = new Map<string, number>();
@@ -2696,13 +2704,17 @@ function joinAcrossReflows(
 
   const proposals: Array<JoinExtent & { dRunIdx: number; aRunIdx: number }> = [];
   for (const { dRunIdx, aRunIdx, units } of unitsByPair.values()) {
-    const onlyHere = (text: string): boolean =>
-      delRunOfText.get(text) === dRunIdx && addRunOfText.get(text) === aRunIdx;
+    const inPair = (runOf: number | undefined, runIdx: number) =>
+      runOf === undefined || runOf === runIdx;
+    const mayTake: JoinTakes = {
+      deleted: (text) => inPair(addRunOfText.get(text), aRunIdx),
+      added: (text) => inPair(delRunOfText.get(text), dRunIdx),
+    };
     const found = proposeJoins(
       delRuns[dRunIdx]!,
       addRuns[aRunIdx]!,
       units,
-      onlyHere,
+      mayTake,
       minSimilarity,
       inTime,
     );
