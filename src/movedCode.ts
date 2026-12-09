@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "c6fc6ff9a53b4c5b7ffef63777aec552f315f6ffa2ee2cc9e08602ab08fc259c";
+  "29621c76b88c2423f3ff42288e0685ef4b3c9b9ab17c7947d1555d6a2f55fd6b";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -1718,10 +1718,29 @@ const REFLOW_GAP_STEPS: ReadonlyArray<readonly [number, number]> = (() => {
 })();
 
 /**
- * A trailing line or block comment, after whitespace or punctuation that ends code (so the `//`
- * of a URL, after `:`, is not one).
+ * The line without a trailing line or block comment. Quoted strings are skipped, so a `//` or
+ * `/*` inside one (a URL, a pattern) is not taken for a comment.
  */
-const TRAILING_COMMENT = /(?<=[\s;,)}\]])\s*(\/\/.*|\/\*.*\*\/)$/;
+function withoutTrailingComment(text: string): string {
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      return text.slice(0, i).trimEnd();
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      if (close === text.length - 2) return text.slice(0, i).trimEnd();
+      if (close === -1) return text;
+      i = close + 1;
+    }
+  }
+  return text;
+}
 
 /**
  * Whether a gap of more than one line inside a move is the same code re-wrapped, such as
@@ -1735,7 +1754,7 @@ function isReflowGap(dGapLines: IndexedLine[], aGapLines: IndexedLine[]): boolea
   const codeOf = (lines: IndexedLine[]): string[] =>
     lines
       .filter((l) => !COMMENT_LINE.test(l.trimmed))
-      .map((l) => l.trimmed.replace(TRAILING_COMMENT, ""));
+      .map((l) => withoutTrailingComment(l.trimmed));
   const dGap = codeOf(dGapLines);
   const aGap = codeOf(aGapLines);
   if (dGap.length === 0 || aGap.length === 0) return false;
@@ -2293,29 +2312,39 @@ function expandSingleGroupsWithInternalEdits(
 
   for (const cand of baseCandidates) indexCandidate(cand);
   for (const cand of expandedCandidates) indexCandidate(cand);
-  // Each run's candidates sorted by where they start on that side, so an expansion looks only at
-  // those that start within the run's longest candidate before it, not the whole run: a long
-  // reflowed chain gives every seed its own expansion, and scanning the run for each would be
-  // quadratic in the chain.
-  const sortedRun = (
+  // Each run's candidates, grouped by length class (a power of two) and sorted by where they
+  // start on that side, so an expansion looks only at those that start within reach of it: at
+  // most its class's longest length before it. A long reflowed chain gives every seed its own
+  // expansion, and scanning the whole run for each would be quadratic in the chain; the classes
+  // keep one long candidate from widening the reach of every short one.
+  type Bucket = { items: MatchCandidate[]; starts: number[]; maxLen: number };
+  const bucketRun = (
     list: MatchCandidate[],
     start: (c: MatchCandidate) => number,
     end: (c: MatchCandidate) => number,
-  ) => {
-    const items = list.toSorted((x, y) => start(x) - start(y));
-    return {
-      items,
-      starts: items.map(start),
-      maxLen: items.reduce((m, c) => Math.max(m, end(c) - start(c) + 1), 0),
-    };
+  ): Bucket[] => {
+    const byClass = new Map<number, MatchCandidate[]>();
+    for (const c of list) {
+      const lengthClass = Math.floor(Math.log2(end(c) - start(c) + 1));
+      const members = byClass.get(lengthClass);
+      if (members) members.push(c);
+      else byClass.set(lengthClass, [c]);
+    }
+    return [...byClass.values()].map((members) => {
+      const items = members.toSorted((x, y) => start(x) - start(y));
+      return {
+        items,
+        starts: items.map(start),
+        maxLen: items.reduce((m, c) => Math.max(m, end(c) - start(c) + 1), 0),
+      };
+    });
   };
-  type SortedRun = ReturnType<typeof sortedRun>;
-  const addSorted = new Map<number, SortedRun>();
-  const delSorted = new Map<number, SortedRun>();
+  const addBuckets = new Map<number, Bucket[]>();
+  const delBuckets = new Map<number, Bucket[]>();
   for (const [run, list] of byAddRun) {
-    addSorted.set(
+    addBuckets.set(
       run,
-      sortedRun(
+      bucketRun(
         list,
         (c) => c.addStart,
         (c) => c.addEnd,
@@ -2323,9 +2352,9 @@ function expandSingleGroupsWithInternalEdits(
     );
   }
   for (const [run, list] of byDelRun) {
-    delSorted.set(
+    delBuckets.set(
       run,
-      sortedRun(
+      bucketRun(
         list,
         (c) => c.delStart,
         (c) => c.delEnd,
@@ -2333,19 +2362,23 @@ function expandSingleGroupsWithInternalEdits(
     );
   }
   /** The run's candidates that may overlap lines `from`..`to`: those starting in reach of them. */
-  const nearby = (run: SortedRun | undefined, from: number, to: number): MatchCandidate[] => {
-    if (!run) return [];
-    const lowerBound = (value: number): number => {
-      let lo = 0;
-      let hi = run.starts.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (run.starts[mid]! < value) lo = mid + 1;
-        else hi = mid;
-      }
-      return lo;
-    };
-    return run.items.slice(lowerBound(from - run.maxLen + 1), lowerBound(to + 1));
+  const nearby = (buckets: Bucket[] | undefined, from: number, to: number): MatchCandidate[] => {
+    const out: MatchCandidate[] = [];
+    for (const bucket of buckets ?? []) {
+      const lowerBound = (value: number): number => {
+        let lo = 0;
+        let hi = bucket.starts.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (bucket.starts[mid]! < value) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo;
+      };
+      const last = lowerBound(to + 1);
+      for (let n = lowerBound(from - bucket.maxLen + 1); n < last; n++) out.push(bucket.items[n]!);
+    }
+    return out;
   };
 
   // A candidate from another run does not compete with an expansion for a block the expansion
@@ -2400,7 +2433,7 @@ function expandSingleGroupsWithInternalEdits(
     const waivedTargets: Array<readonly [number, number]> = [];
     const waivedSources: Array<readonly [number, number]> = [];
 
-    const sameAdd = nearby(addSorted.get(exp.addRunIdx), exp.addStart, exp.addEnd);
+    const sameAdd = nearby(addBuckets.get(exp.addRunIdx), exp.addStart, exp.addEnd);
     for (const other of sameAdd) {
       if (other === exp) continue;
       if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
@@ -2419,7 +2452,7 @@ function expandSingleGroupsWithInternalEdits(
     }
     if (ambiguous) continue;
 
-    const sameDel = nearby(delSorted.get(exp.delRunIdx), exp.delStart, exp.delEnd);
+    const sameDel = nearby(delBuckets.get(exp.delRunIdx), exp.delStart, exp.delEnd);
     for (const other of sameDel) {
       if (other === exp) continue;
       if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
@@ -2456,7 +2489,18 @@ function expandSingleGroupsWithInternalEdits(
     });
   }
 
-  combinedGroups.sort((a, b) => b.score - a.score);
+  // Ties go to the later group, so which of two equal overlapping extents is claimed does not
+  // depend on the order their seeds were visited in. Later rather than earlier because a search
+  // widens an extent backward before forward, so the later one leaves the earlier its own start:
+  // over 19,500 patterns of reflowed islands it left the fewest moves short of the best coverage.
+  combinedGroups.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.delRunIdx - a.delRunIdx ||
+      b.delStart - a.delStart ||
+      b.addRunIdx - a.addRunIdx ||
+      b.addStart - a.addStart,
+  );
   return combinedGroups;
 }
 

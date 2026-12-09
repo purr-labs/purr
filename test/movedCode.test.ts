@@ -4182,8 +4182,12 @@ void test("detectMoves keeps two consolidations whose shared blocks are together
 
 void test("detectMoves does not let a trailing comment hide a deleted statement from the reflow check", () => {
   const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
-  // With and without whitespace before the comment
-  for (const purge of ["  purge(tokens); // obsolete", "  purge(tokens);// obsolete"]) {
+  // With and without whitespace before the comment, and a `//` inside a string that is no comment
+  for (const purge of [
+    "  purge(tokens); // obsolete",
+    "  purge(tokens);// obsolete",
+    '  purge("tags,// active");',
+  ]) {
     const diff = [
       ...deletedHunk("src/old.ts", 1, [
         ...setup,
@@ -4286,6 +4290,43 @@ void test("detectMoves chooses between reflowed extents by score, not by which s
     [
       [1, 10, 1, 8],
       [13, 23, 9, 17],
+    ],
+  );
+});
+
+void test("detectMoves claims the later of two equal-scoring reflowed extents first", () => {
+  // Islands of 3, 5, 2, 5 and 5 lines with a call joined onto one line between each pair. Two
+  // overlapping extents score the same; which is claimed first no longer depends on which seed
+  // was visited first, and the later one leaves the earlier its own start.
+  const before: string[] = [];
+  const after: string[] = [];
+  [3, 5, 2, 5, 5].forEach((size, i) => {
+    for (let k = 0; k < size; k++) {
+      const line = `  const r${i}_${k} = compute${i}_${k}(state);`;
+      before.push(line);
+      after.push(line);
+    }
+    if (i < 4) {
+      before.push(`  apply${i}(`, `    item${i},`, "  );");
+      after.push(`  apply${i}(item${i});`);
+    }
+  });
+  const diff = [...deletedHunk("src/a.ts", 1, before), ...newFile("src/b.ts", after), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      [1, 12, 1, 10],
+      [15, 32, 11, 24],
     ],
   );
 });
