@@ -807,6 +807,13 @@ export const useStripViewerLogin = (
  * dashboard is visible re-renders this too), through disabled observers that
  * initiate no fetches of their own.
  */
+export {
+  opCommentProjectionQuery,
+  scopeOpsQuery,
+  useOpCommentProjection,
+  useScopeOps,
+} from "./queries/ops.ts";
+
 export const useOpenTabCourtVerdicts = (
   refs: readonly PrRefPayload[],
   /** The logins that count as you (`useYou`): the same stable array across renders. */

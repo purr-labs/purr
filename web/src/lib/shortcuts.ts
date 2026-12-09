@@ -404,6 +404,25 @@ export const SHORTCUTS = {
       order: 21,
     },
   },
+  "pr.nextStep": {
+    scope: "pr",
+    chords: [{ alt: true, key: "]" }],
+    help: {
+      section: "Navigation",
+      description: "next / previous verified operation or residual step in the active scope",
+      order: 25,
+    },
+  },
+  "pr.prevStep": {
+    scope: "pr",
+    chords: [{ alt: true, key: "[" }],
+    help: {
+      section: "Navigation",
+      pairAfter: "pr.nextStep",
+      description: "next / previous verified operation or residual step in the active scope",
+      order: 26,
+    },
+  },
   "sessions.moveUp": {
     scope: "sessionsMenu",
     chords: [{ alt: true, shift: true, key: "ArrowUp" }],
@@ -543,6 +562,15 @@ export const SHORTCUTS = {
       section: "Files & diff",
       description: "unified / split",
       order: 40,
+    },
+  },
+  "view.toggleVerifiedOps": {
+    scope: "pr",
+    chords: [{ alt: true, key: "o" }],
+    help: {
+      section: "Files & diff",
+      description: "toggle Hide Verified Ops (residual changes only)",
+      order: 45,
     },
   },
   "pr.toggleFolderView": {

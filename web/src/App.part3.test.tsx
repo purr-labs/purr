@@ -16,6 +16,7 @@ import type {
 import { openPr, openPrBackground } from "./actions.ts";
 import {
   emptyReview,
+  emptyScopeOps,
   fixtureRef,
   makeAuth,
   makeChecksPayload,
@@ -320,6 +321,9 @@ describe("a restored tab never costs a PR-scoped request", () => {
         if (path.endsWith("/checks")) {
           return Promise.resolve(new Response(JSON.stringify(makeChecksPayload())));
         }
+        if (/\/ops\?/.test(path)) {
+          return Promise.resolve(new Response(JSON.stringify(emptyScopeOps)));
+        }
         return Promise.resolve(new Response("{}"));
       }),
     );
@@ -459,6 +463,9 @@ describe("a restored tab never costs a PR-scoped request", () => {
         }
         if (path.endsWith("/checks")) {
           return Promise.resolve(new Response(JSON.stringify(makeChecksPayload())));
+        }
+        if (/\/ops\?/.test(path)) {
+          return Promise.resolve(new Response(JSON.stringify(emptyScopeOps)));
         }
         return Promise.resolve(new Response("{}"));
       }),
@@ -983,6 +990,9 @@ describe("composer submit keyboard flow", () => {
                 blocked: [],
               }),
           });
+        }
+        if (/\/ops\?/.test(url)) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyScopeOps) });
         }
         return Promise.resolve({
           ok: true,

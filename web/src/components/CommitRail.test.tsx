@@ -5,6 +5,7 @@ import type { ChecksRollupPayload, CommitChecksPayload, RangeViewPayload } from 
 
 import {
   emptyChurn,
+  emptyScopeOps,
   fixtureRef,
   makeCheckStatus,
   makeCommit,
@@ -848,6 +849,9 @@ describe("CommitRail per-commit checks glyph", () => {
           commitChecksCalls++;
           return Promise.resolve({ ok: true, json: () => Promise.resolve(currentChecks) });
         }
+        if (/\/ops\?/.test(url)) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyScopeOps) });
+        }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
       }),
     );
@@ -916,6 +920,9 @@ describe("CommitRail per-commit checks glyph", () => {
       vi.fn((url: string) => {
         if (url.includes("/commit-checks")) {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(currentChecks) });
+        }
+        if (/\/ops\?/.test(url)) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyScopeOps) });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
       }),

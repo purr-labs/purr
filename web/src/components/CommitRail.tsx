@@ -1,4 +1,11 @@
-import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { Copy, X } from "lucide-react";
 import { css, cva } from "styled-system/css";
 
@@ -25,6 +32,7 @@ import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { HistoryIcon } from "./icons.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
+import { ScopeOpsSublist } from "./ScopeOpsSublist.tsx";
 import { shallowNoteOf, ShallowNoteText, useShallowNote } from "./BaselineNote.tsx";
 import {
   sbDirLabelClass,
@@ -376,67 +384,72 @@ const SinceReviewEntry = ({
       ? ` — ${BASELINE_REASON_TEXT[last.baselineReason]}`
       : "";
   return (
-    <Tooltip
-      // `by` names another of your identities whose review is the baseline
-      // (spec §4), as the server sent it: it need not be in today's set (a
-      // removed identity's review persists until the next lookup).
-      content={`Your last review${last.by ? `, as @${last.by},` : ""} (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}${reasonSuffix}`}
-    >
-      <li
-        data-sb-row=""
-        data-row-two="true"
-        data-commit-row=""
-        data-inert={inert ? "true" : undefined}
-        data-selected={isSelected ? "true" : undefined}
-        className={commitRowRecipe({ inert, selected: isSelected })}
-        tabIndex={inert ? undefined : 0}
-        // Unselectable states stay in the rail (they explain themselves) but
-        // are not buttons: no click, no pointer.
-        {...(inert
-          ? {}
-          : {
-              onClick: retry ?? (() => switchScope(selectable)),
-              onKeyDown: (event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  (retry ?? (() => switchScope(selectable)))();
-                }
-              },
-            })}
+    <>
+      <Tooltip
+        // `by` names another of your identities whose review is the baseline
+        // (spec §4), as the server sent it: it need not be in today's set (a
+        // removed identity's review persists until the next lookup).
+        content={`Your last review${last.by ? `, as @${last.by},` : ""} (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}${reasonSuffix}`}
       >
-        <span data-sb-lead="" className={sbLeadClass}>
-          <HistoryIcon />
-        </span>
-        <span data-sb-name="" className={`${sbNameClass} ${commitSubjectClass}`}>
-          <strong>Since my review</strong> · <span className={sinceMonoClass}>{short}</span>
-          {last.baseline === "replayed" && <PrRelativeIcon baseRefName={session.pr.baseRefName} />}
-        </span>
-        {(view || shallowNote?.spinning) && (
-          <span data-sb-meta="" className={sbMetaClass}>
-            {view && (
-              <>
-                <ChurnWidget
-                  additions={view.churn.handwritten.additions + view.churn.generated.additions}
-                  deletions={view.churn.handwritten.deletions + view.churn.generated.deletions}
-                  breakdown={view.churn}
-                />
-                <span
-                  data-sb-count=""
-                  data-commit-badge=""
-                  data-done={done ? "true" : undefined}
-                  className={commitCountRecipe({ done })}
-                >
-                  {reviewed}/{total}
-                </span>
-              </>
-            )}
-            {shallowNote?.spinning && <Spinner size="sm" />}
+        <li
+          data-sb-row=""
+          data-row-two="true"
+          data-commit-row=""
+          data-inert={inert ? "true" : undefined}
+          data-selected={isSelected ? "true" : undefined}
+          className={commitRowRecipe({ inert, selected: isSelected })}
+          tabIndex={inert ? undefined : 0}
+          // Unselectable states stay in the rail (they explain themselves) but
+          // are not buttons: no click, no pointer.
+          {...(inert
+            ? {}
+            : {
+                onClick: retry ?? (() => switchScope(selectable)),
+                onKeyDown: (event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    (retry ?? (() => switchScope(selectable)))();
+                  }
+                },
+              })}
+        >
+          <span data-sb-lead="" className={sbLeadClass}>
+            <HistoryIcon />
           </span>
-        )}
-        <span data-sb-sub="" className={sbSubClass}>
-          {retry ? "couldn’t load these changes — click to retry" : sinceSubLine(last)}
-        </span>
-      </li>
-    </Tooltip>
+          <span data-sb-name="" className={`${sbNameClass} ${commitSubjectClass}`}>
+            <strong>Since my review</strong> · <span className={sinceMonoClass}>{short}</span>
+            {last.baseline === "replayed" && (
+              <PrRelativeIcon baseRefName={session.pr.baseRefName} />
+            )}
+          </span>
+          {(view || shallowNote?.spinning) && (
+            <span data-sb-meta="" className={sbMetaClass}>
+              {view && (
+                <>
+                  <ChurnWidget
+                    additions={view.churn.handwritten.additions + view.churn.generated.additions}
+                    deletions={view.churn.handwritten.deletions + view.churn.generated.deletions}
+                    breakdown={view.churn}
+                  />
+                  <span
+                    data-sb-count=""
+                    data-commit-badge=""
+                    data-done={done ? "true" : undefined}
+                    className={commitCountRecipe({ done })}
+                  >
+                    {reviewed}/{total}
+                  </span>
+                </>
+              )}
+              {shallowNote?.spinning && <Spinner size="sm" />}
+            </span>
+          )}
+          <span data-sb-sub="" className={sbSubClass}>
+            {retry ? "couldn’t load these changes — click to retry" : sinceSubLine(last)}
+          </span>
+        </li>
+      </Tooltip>
+      {isSelected && selectable !== null && <ScopeOpsSublist scope={selectable} />}
+    </>
   );
 };
 
@@ -524,6 +537,7 @@ export const CommitRail = (): ReactNode => {
           cumulative diff at head
         </span>
       </li>
+      {scope === "head" && <ScopeOpsSublist scope="head" />}
       <SinceReviewEntry session={session} scope={scope} />
       <li data-sb-group="" className={sbGroupClass}>
         Commits
@@ -587,147 +601,156 @@ export const CommitRail = (): ReactNode => {
         const isSelected = scope === commit.oid || inRange;
         const commitTime = commit.date ? relativeTime(commit.date) : "";
         const commitExactTime = commit.date ? exactTime(commit.date) : "";
+        const showCommitOps =
+          scope === commit.oid ||
+          (parseScope(scope)?.kind === "range" && span !== null && index === span.to);
         return (
-          <li
-            key={commit.oid}
-            data-sb-row=""
-            data-row-two="true"
-            data-commit-row=""
-            data-expanded={isExpanded ? "true" : undefined}
-            data-selected={isSelected ? "true" : undefined}
-            className={commitRowRecipe({ expanded: isExpanded, selected: isSelected })}
-            tabIndex={0}
-            // Shift-click extends the selection; suppress the browser's own
-            // shift-click text selection so the range gesture stays clean.
-            onMouseDown={(event) => {
-              if (event.shiftKey) event.preventDefault();
-            }}
-            onClick={(event) => selectCommit(commit.oid, event.shiftKey)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                selectCommit(commit.oid, event.shiftKey);
-              }
-            }}
-          >
-            <span data-sb-lead="" className={sbLeadClass}>
-              <i data-sb-commit-dot="" className={commitDotClass} />
-            </span>
-            <span data-sb-name="" className={`${sbNameClass} ${commitSubjectRowClass}`}>
-              <Tooltip content={fullMessage}>
-                <span data-commit-subject="" className={commitSubjectClass}>
-                  {commit.subject}
-                </span>
-              </Tooltip>
-              {commit.baseline === "replayed" && (
-                <PrRelativeIcon baseRefName={session.pr.baseRefName} />
-              )}
-              {hasBody && (
-                <Tooltip content={isExpanded ? "Collapse commit message" : "Expand commit message"}>
-                  <button
-                    type="button"
-                    data-commit-expand=""
-                    className={commitExpandClass}
-                    aria-expanded={isExpanded}
-                    aria-label={isExpanded ? "Collapse commit message" : "Expand commit message"}
-                    onClick={(event) => toggleExpanded(commit.oid, event)}
-                  >
-                    {"…"}
-                  </button>
+          <Fragment key={commit.oid}>
+            <li
+              data-sb-row=""
+              data-row-two="true"
+              data-commit-row=""
+              data-expanded={isExpanded ? "true" : undefined}
+              data-selected={isSelected ? "true" : undefined}
+              className={commitRowRecipe({ expanded: isExpanded, selected: isSelected })}
+              tabIndex={0}
+              // Shift-click extends the selection; suppress the browser's own
+              // shift-click text selection so the range gesture stays clean.
+              onMouseDown={(event) => {
+                if (event.shiftKey) event.preventDefault();
+              }}
+              onClick={(event) => selectCommit(commit.oid, event.shiftKey)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  selectCommit(commit.oid, event.shiftKey);
+                }
+              }}
+            >
+              <span data-sb-lead="" className={sbLeadClass}>
+                <i data-sb-commit-dot="" className={commitDotClass} />
+              </span>
+              <span data-sb-name="" className={`${sbNameClass} ${commitSubjectRowClass}`}>
+                <Tooltip content={fullMessage}>
+                  <span data-commit-subject="" className={commitSubjectClass}>
+                    {commit.subject}
+                  </span>
                 </Tooltip>
-              )}
-            </span>
-            {/* Grouped so the grid's second (`auto`) column still holds one
+                {commit.baseline === "replayed" && (
+                  <PrRelativeIcon baseRefName={session.pr.baseRefName} />
+                )}
+                {hasBody && (
+                  <Tooltip
+                    content={isExpanded ? "Collapse commit message" : "Expand commit message"}
+                  >
+                    <button
+                      type="button"
+                      data-commit-expand=""
+                      className={commitExpandClass}
+                      aria-expanded={isExpanded}
+                      aria-label={isExpanded ? "Collapse commit message" : "Expand commit message"}
+                      onClick={(event) => toggleExpanded(commit.oid, event)}
+                    >
+                      {"…"}
+                    </button>
+                  </Tooltip>
+                )}
+              </span>
+              {/* Grouped so the grid's second (`auto`) column still holds one
                 item, same as before the churn widget was added. */}
-            <span data-sb-meta="" className={sbMetaClass}>
-              <ChurnWidget
-                additions={commit.churn.handwritten.additions + commit.churn.generated.additions}
-                deletions={commit.churn.handwritten.deletions + commit.churn.generated.deletions}
-                breakdown={commit.churn}
-              />
-              {/* This commit's own CI-checks rollup — ✓/✗/●, reusing the
+              <span data-sb-meta="" className={sbMetaClass}>
+                <ChurnWidget
+                  additions={commit.churn.handwritten.additions + commit.churn.generated.additions}
+                  deletions={commit.churn.handwritten.deletions + commit.churn.generated.deletions}
+                  breakdown={commit.churn}
+                />
+                {/* This commit's own CI-checks rollup — ✓/✗/●, reusing the
                   header chip's exact component (and its rich, link-out
                   popover) so a reviewer can see precisely which commit
                   broke which check. Renders nothing for `null` (no checks at
                   all, or the lookup never resolved — see `CommitView.checks`'s
                   doc), same as the header chip does for an empty rollup. */}
-              <ChecksIndicator
-                rollup={commitChecks?.[commit.oid] ?? commit.checks ?? NO_COMMIT_CHECKS}
-              />
-              <span
-                data-sb-count=""
-                data-commit-badge=""
-                data-done={done ? "true" : undefined}
-                className={commitCountRecipe({ done })}
-              >
-                {commit.reviewedCount}/{commit.fileCount}
-              </span>
-            </span>
-            <span data-sb-sub="" className={sbSubClass}>
-              {index + 1}. {commit.short}{" "}
-              <Tooltip content="Copy commit hash">
-                <button
-                  type="button"
-                  data-commit-copy=""
-                  className={commitCopyClass}
-                  aria-label="Copy commit hash"
-                  onClick={(event) => {
-                    void copyCommitHash(commit.oid, event);
-                  }}
-                  onMouseDown={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      void copyCommitHash(commit.oid, event);
-                    }
-                  }}
+                <ChecksIndicator
+                  rollup={commitChecks?.[commit.oid] ?? commit.checks ?? NO_COMMIT_CHECKS}
+                />
+                <span
+                  data-sb-count=""
+                  data-commit-badge=""
+                  data-done={done ? "true" : undefined}
+                  className={commitCountRecipe({ done })}
                 >
-                  <Copy size={11} aria-hidden="true" />
-                </button>
-              </Tooltip>
-              {commit.author && <> · {commit.author}</>}
-              {commitTime && (
-                <>
-                  {" · "}
-                  <Tooltip content={commitExactTime}>
-                    <span data-commit-time="">{commitTime}</span>
-                  </Tooltip>
-                </>
-              )}
-              {commit.baseline === "approximate" && (
-                <>
-                  {" · "}
-                  {shallow ? (
-                    <span data-commit-approximate-note="">
-                      <ShallowNoteText note={shallow} />
-                    </span>
-                  ) : (
-                    <Tooltip
-                      content={
-                        commit.baselineReason
-                          ? BASELINE_REASON_TEXT[commit.baselineReason]
-                          : undefined
+                  {commit.reviewedCount}/{commit.fileCount}
+                </span>
+              </span>
+              <span data-sb-sub="" className={sbSubClass}>
+                {index + 1}. {commit.short}{" "}
+                <Tooltip content="Copy commit hash">
+                  <button
+                    type="button"
+                    data-commit-copy=""
+                    className={commitCopyClass}
+                    aria-label="Copy commit hash"
+                    onClick={(event) => {
+                      void copyCommitHash(commit.oid, event);
+                    }}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void copyCommitHash(commit.oid, event);
                       }
-                    >
-                      <span data-commit-approximate-note="">may include changes from the base</span>
+                    }}
+                  >
+                    <Copy size={11} aria-hidden="true" />
+                  </button>
+                </Tooltip>
+                {commit.author && <> · {commit.author}</>}
+                {commitTime && (
+                  <>
+                    {" · "}
+                    <Tooltip content={commitExactTime}>
+                      <span data-commit-time="">{commitTime}</span>
                     </Tooltip>
-                  )}
-                </>
+                  </>
+                )}
+                {commit.baseline === "approximate" && (
+                  <>
+                    {" · "}
+                    {shallow ? (
+                      <span data-commit-approximate-note="">
+                        <ShallowNoteText note={shallow} />
+                      </span>
+                    ) : (
+                      <Tooltip
+                        content={
+                          commit.baselineReason
+                            ? BASELINE_REASON_TEXT[commit.baselineReason]
+                            : undefined
+                        }
+                      >
+                        <span data-commit-approximate-note="">
+                          may include changes from the base
+                        </span>
+                      </Tooltip>
+                    )}
+                  </>
+                )}
+              </span>
+              {hasBody && isExpanded && (
+                // Selecting/copying text inside the expanded body must not bubble
+                // to the row's own onClick and change the commit selection.
+                <pre
+                  data-commit-body=""
+                  className={commitBodyClass}
+                  onClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
+                >
+                  {commit.body}
+                </pre>
               )}
-            </span>
-            {hasBody && isExpanded && (
-              // Selecting/copying text inside the expanded body must not bubble
-              // to the row's own onClick and change the commit selection.
-              <pre
-                data-commit-body=""
-                className={commitBodyClass}
-                onClick={(event) => event.stopPropagation()}
-                onKeyDown={(event) => event.stopPropagation()}
-              >
-                {commit.body}
-              </pre>
-            )}
-          </li>
+            </li>
+            {showCommitOps && <ScopeOpsSublist scope={scope} />}
+          </Fragment>
         );
       })}
     </ul>

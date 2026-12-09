@@ -3,6 +3,7 @@ import {
   moveCommit,
   moveFile,
   refresh,
+  stepScopeOp,
   toggleCurrentHunkReviewed,
   toggleFocusedHunkSymbol,
   toggleFolderView,
@@ -32,6 +33,7 @@ import {
   toggleCommentsCollapsed,
   toggleConversation,
   toggleHideReviewed,
+  toggleHideVerifiedOps,
   toggleInbox,
   toggleSessionsMenu,
   toggleSidebar,
@@ -349,6 +351,16 @@ export const COMMAND_HANDLERS = {
     keywords: ["commit", "scope", "since", "rebase", "previous"],
     run: () => moveCommit(-1),
   },
+  "pr.nextStep": {
+    title: "Next operation or residual step",
+    keywords: ["op", "operation", "step", "residual", "next"],
+    run: () => stepScopeOp(1),
+  },
+  "pr.prevStep": {
+    title: "Previous operation or residual step",
+    keywords: ["op", "operation", "step", "residual", "previous", "prev"],
+    run: () => stepScopeOp(-1),
+  },
   "pr.nextUnreviewed": {
     title: "Next unreviewed change",
     keywords: ["unreviewed", "next", "jump", "unread"],
@@ -388,6 +400,11 @@ export const COMMAND_HANDLERS = {
     title: "Toggle split / unified diff view",
     keywords: ["split", "unified", "side-by-side", "diff", "view"],
     run: toggleView,
+  },
+  "view.toggleVerifiedOps": {
+    title: "Toggle Hide Verified Ops",
+    keywords: ["verified", "ops", "operations", "residual", "hide"],
+    run: toggleHideVerifiedOps,
   },
   "pr.toggleFolderView": {
     title: "Toggle folder document view",

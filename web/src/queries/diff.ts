@@ -66,11 +66,15 @@ export const diffUrl = (
   path: string | null,
   context: number,
   hideWhitespace: boolean,
+  step: string | null = null,
+  hideVerifiedOps = false,
 ): string => {
   const params = new URLSearchParams({ context: String(context) });
   if (path !== null) params.set("path", path);
   if (scope !== "head") params.set("commit", scope);
   if (hideWhitespace) params.set("ws", "hide");
+  if (step) params.set("step", step);
+  else if (hideVerifiedOps) params.set("ops", "hide");
   return `${prApiPath(pr)}/diff?${params}`;
 };
 
@@ -81,30 +85,57 @@ export const diffQuery = (
   path: string,
   context: number,
   hideWhitespace: boolean,
+  step: string | null = null,
+  hideVerifiedOps = false,
 ): QueryDef<DiffResponse, DefaultError, ReturnType<typeof diffKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
     route: "GET diff",
     snapshotId,
-    queryKey: diffKey(pr, snapshotId, scope, path, context, hideWhitespace),
+    queryKey: diffKey(pr, snapshotId, scope, path, context, hideWhitespace, step, hideVerifiedOps),
     retry: diffRetry,
     terminal: (error: unknown) => !isOwnerChanged(error) && isTerminalError(error),
     queryFn: async ({ client, signal }): Promise<DiffResponse> => {
-      const key = diffKey(pr, snapshotId, scope, path, context, hideWhitespace);
+      const key = diffKey(
+        pr,
+        snapshotId,
+        scope,
+        path,
+        context,
+        hideWhitespace,
+        step,
+        hideVerifiedOps,
+      );
       const bulk = client.getQueryCache().findAll({
         queryKey: diffBulkPrefix(pr, snapshotId),
         fetchStatus: "fetching",
         predicate: (query) =>
-          diffBulkKeyPaths(query.queryKey, scope, context, hideWhitespace)?.includes(path) ?? false,
+          diffBulkKeyPaths(
+            query.queryKey,
+            scope,
+            context,
+            hideWhitespace,
+            step,
+            hideVerifiedOps,
+          )?.includes(path) ?? false,
       })[0];
       const bulkPaths = bulk
-        ? diffBulkKeyPaths(bulk.queryKey, scope, context, hideWhitespace)
+        ? diffBulkKeyPaths(bulk.queryKey, scope, context, hideWhitespace, step, hideVerifiedOps)
         : null;
       if (bulkPaths) {
         try {
           await client.fetchQuery(
-            diffBulkQuery(pr, snapshotId, scope, bulkPaths, context, hideWhitespace),
+            diffBulkQuery(
+              pr,
+              snapshotId,
+              scope,
+              bulkPaths,
+              context,
+              hideWhitespace,
+              step,
+              hideVerifiedOps,
+            ),
           );
           const seeded = client.getQueryData<DiffResponse>(key);
           if (seeded !== undefined && !client.getQueryState(key)?.isInvalidated) return seeded;
@@ -114,7 +145,7 @@ export const diffQuery = (
       }
       return snapshotApi<DiffResponse>(
         pr,
-        diffUrl(pr, scope, path, context, hideWhitespace),
+        diffUrl(pr, scope, path, context, hideWhitespace, step, hideVerifiedOps),
         snapshotId,
         { signal },
       );
@@ -226,13 +257,24 @@ export const diffBulkQuery = (
   paths: readonly string[],
   context: number,
   hideWhitespace: boolean,
+  step: string | null = null,
+  hideVerifiedOps = false,
 ): QueryDef<readonly string[], DefaultError, ReturnType<typeof diffBulkKey>> =>
   defineQuery({
     class: "resolution",
     account: "local",
     route: "POST diff/bulk",
     snapshotId,
-    queryKey: diffBulkKey(pr, snapshotId, scope, paths, context, hideWhitespace),
+    queryKey: diffBulkKey(
+      pr,
+      snapshotId,
+      scope,
+      paths,
+      context,
+      hideWhitespace,
+      step,
+      hideVerifiedOps,
+    ),
     staleTime: 0,
     retry: false,
     queryFn: async ({ client, signal }): Promise<readonly string[]> => {
@@ -249,13 +291,23 @@ export const diffBulkQuery = (
             context,
             ...(hideWhitespace ? { ws: "hide" } : {}),
             ...(scope === "head" ? {} : { commit: scope }),
+            ...(step ? { step } : hideVerifiedOps ? { ops: "hide" } : {}),
           }),
           signal,
         },
       );
       if (!current()) return [];
       for (const [index, path] of paths.entries()) {
-        const key = diffKey(pr, snapshotId, scope, path, context, hideWhitespace);
+        const key = diffKey(
+          pr,
+          snapshotId,
+          scope,
+          path,
+          context,
+          hideWhitespace,
+          step,
+          hideVerifiedOps,
+        );
         const state = client.getQueryState(key);
         if (state?.data !== undefined && !state.isInvalidated) continue;
         client.setQueryData(key, extractFileDiff(answer, path, index, hideWhitespace));
@@ -271,10 +323,12 @@ export const prefetchDiffs = async (
   paths: readonly string[],
   context: number,
   hideWhitespace: boolean,
+  step: string | null = null,
+  hideVerifiedOps = false,
 ): Promise<void> => {
   const isMissing = (path: string): boolean => {
     const state = queryClient.getQueryState(
-      diffKey(pr, snapshotId, scope, path, context, hideWhitespace),
+      diffKey(pr, snapshotId, scope, path, context, hideWhitespace, step, hideVerifiedOps),
     );
     return (state?.data === undefined || state.isInvalidated) && state?.fetchStatus !== "fetching";
   };
@@ -283,7 +337,9 @@ export const prefetchDiffs = async (
     const chunk = missing.slice(start, start + MAX_DIFF_BULK_PATHS).filter(isMissing);
     if (chunk.length === 0) continue;
     await queryClient
-      .fetchQuery(diffBulkQuery(pr, snapshotId, scope, chunk, context, hideWhitespace))
+      .fetchQuery(
+        diffBulkQuery(pr, snapshotId, scope, chunk, context, hideWhitespace, step, hideVerifiedOps),
+      )
       .catch(() => {});
   }
 };
@@ -326,13 +382,17 @@ export const fetchBulkDiff = async (
 export const useDiff = (
   path: string | null,
   snapshotIdProp?: string,
-  overrides?: { scope?: string; context?: number },
+  overrides?: { scope?: string; context?: number; step?: string | null; hideVerifiedOps?: boolean },
 ): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
   const uiScope = useUi((state) => state.scope);
   const uiContext = useUi(effectiveContext);
+  const uiStep = useUi((state) => state.activeStep);
+  const uiHideVerifiedOps = useUi((state) => state.hideVerifiedOps);
   const scope = overrides?.scope ?? uiScope;
   const context = overrides?.context ?? uiContext;
+  const step = overrides?.step !== undefined ? overrides.step : uiStep;
+  const hideVerifiedOps = step !== null ? false : (overrides?.hideVerifiedOps ?? uiHideVerifiedOps);
   const booted = useUi((state) => state.booted);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const snapshotIdFromHook = useSnapshotId(snapshotIdProp !== undefined ? null : pr);
@@ -344,17 +404,46 @@ export const useDiff = (
     () =>
       isEnabled
         ? {
-            ...diffQuery(pr, snapshotId, scope, path, context, hideWhitespace),
+            ...diffQuery(
+              pr,
+              snapshotId,
+              scope,
+              path,
+              context,
+              hideWhitespace,
+              step,
+              hideVerifiedOps,
+            ),
             enabled: true,
             placeholderData: keepPreviousData,
           }
         : {
-            queryKey: diffDisabledKey(snapshotId, scope, path, context, hideWhitespace),
+            queryKey: diffDisabledKey(
+              snapshotId,
+              scope,
+              path,
+              context,
+              hideWhitespace,
+              step,
+              hideVerifiedOps,
+            ),
             queryFn: (): Promise<DiffResponse> => Promise.reject(new Error("no file open")),
             enabled: false,
             placeholderData: keepPreviousData,
           },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, scope, path, context, hideWhitespace, isEnabled],
+    [
+      pr?.owner,
+      pr?.repo,
+      pr?.number,
+      snapshotId,
+      scope,
+      path,
+      context,
+      hideWhitespace,
+      step,
+      hideVerifiedOps,
+      isEnabled,
+    ],
   );
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion

@@ -24,6 +24,8 @@ export interface LayoutPrefs {
   commentsMode: CommentsMode;
   showCiAnnotations: boolean;
   showDependencyInsights: boolean;
+  hideVerifiedOps: boolean;
+  activeStep: string | null;
   markdownDiffMode: RenderedDiffViewMode;
   svgDiffMode: RenderedDiffViewMode;
   imageZoom: ImageZoomMode;
@@ -47,6 +49,8 @@ export const prefsKey = (prefs: Omit<LayoutPrefs, "width">): string =>
     prefs.commentsMode,
     prefs.showCiAnnotations,
     prefs.showDependencyInsights,
+    prefs.hideVerifiedOps,
+    prefs.activeStep ?? "",
     prefs.markdownDiffMode,
     prefs.svgDiffMode,
     prefs.imageZoom,

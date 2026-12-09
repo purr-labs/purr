@@ -27,6 +27,8 @@ import type {
   DiffResponse,
   MarksPayload,
   RecentPr,
+  ScopeOpsListPayload,
+  ScopeStepPayload,
 } from "@purr/api-types";
 
 import {
@@ -57,6 +59,7 @@ import {
 import { symbolsQuery } from "../queries/symbols.ts";
 import { actingKey, installPrScope } from "../queries/acting.ts";
 import { queryClient } from "../queryClient.ts";
+import { scopeOpsKey } from "../queries/keys.ts";
 import { DISCOVERY_HINTS, GUIDE_CARDS, RELEASES, visibleReleases } from "../lib/discovery.ts";
 import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
@@ -405,6 +408,59 @@ describe("Navigation bindings", () => {
     expect(second).not.toBe(first);
     fireEvent.keyDown(document.body, { key: "k" });
     expect(useUi.getState().path).toBe(first);
+  });
+
+  it("⌥] / ⌥[ step through the active scope's verified operations and residual", async () => {
+    covers("⌥] / ⌥[");
+    const opStep: ScopeStepPayload = {
+      kind: "op",
+      stepId: "op-1",
+      opKind: "move_span",
+      title: "op-1",
+      commitOid: "c1",
+      superseded: false,
+      additions: 1,
+      deletions: 1,
+      files: [],
+      fileCount: 0,
+      reviewedCount: 0,
+    };
+    const residualStep: ScopeStepPayload = {
+      kind: "residual",
+      stepId: "residual",
+      title: "Residual changes",
+      additions: 0,
+      deletions: 0,
+      files: [],
+      fileCount: 0,
+      reviewedCount: 0,
+    };
+    await bootApp(undefined, (client) =>
+      client.setQueryData(scopeOpsKey(fixtureRef, "unbound", "head", "shown"), {
+        scope: "head",
+        base: "b",
+        head: "h",
+        verifiedOpsCount: 1,
+        hasResidual: true,
+        steps: [opStep, residualStep],
+      } satisfies ScopeOpsListPayload),
+    );
+    useUi.setState({ scope: "head" });
+    expect(useUi.getState().activeStep).toBeNull();
+    fireEvent.keyDown(document.body, { key: "]", code: "BracketRight", altKey: true });
+    expect(useUi.getState().activeStep).toBe("op-1");
+    fireEvent.keyDown(document.body, { key: "]", code: "BracketRight", altKey: true });
+    expect(useUi.getState().activeStep).toBe("residual");
+    fireEvent.keyDown(document.body, { key: "[", code: "BracketLeft", altKey: true });
+    expect(useUi.getState().activeStep).toBe("op-1");
+  });
+
+  it("⌥O toggles Hide Verified Ops", async () => {
+    covers("⌥O");
+    await bootApp();
+    expect(useUi.getState().hideVerifiedOps).toBe(false);
+    fireEvent.keyDown(document.body, { key: "o", code: "KeyO", altKey: true });
+    expect(useUi.getState().hideVerifiedOps).toBe(true);
   });
 
   it("n / p in the diff land on the next and previous unreviewed change", async () => {

@@ -436,6 +436,8 @@ const FolderDiffInner = ({
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const hideVerifiedOps = useUi((state) => state.hideVerifiedOps);
+  const activeStep = useUi((state) => state.activeStep);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
   const imageZoom = useUi((state) => state.imageZoom);
@@ -451,6 +453,8 @@ const FolderDiffInner = ({
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    hideVerifiedOps,
+    activeStep,
     markdownDiffMode,
     svgDiffMode,
     imageZoom,
@@ -465,6 +469,8 @@ const FolderDiffInner = ({
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    hideVerifiedOps,
+    activeStep,
     markdownDiffMode,
     svgDiffMode,
     imageZoom,

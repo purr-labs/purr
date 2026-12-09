@@ -1044,6 +1044,7 @@ import {
   useMoves,
   useMovedSinceReview,
   useNotes,
+  useOpCommentProjection,
   useReview,
   useConsumerSession,
   useSession,
@@ -2817,8 +2818,20 @@ export const Composer = ({
     [diffFile, path, effectiveOldPath],
   );
   const commentAnchor = useCommentAnchor(pr, scope, anchorFile, anchored);
-  const reviewRefusal = commentRefusal(commentAnchor, "review", hasPendingReview);
-  const singleRefusal = commentRefusal(commentAnchor, "single", hasPendingReview);
+  const activeStep = useUi((state) => state.activeStep);
+  const opProjection = useOpCommentProjection(
+    activeStep !== null && activeStep !== "residual"
+      ? { stepId: activeStep, path, side: target.side, line: target.line }
+      : null,
+    scope,
+  );
+  const opSupersededNote = opProjection.data?.supersededByResidual
+    ? "This intermediate op line was superseded by a later edit — comment on Residual changes or All changes instead."
+    : null;
+  const reviewRefusal =
+    opSupersededNote ?? commentRefusal(commentAnchor, "review", hasPendingReview);
+  const singleRefusal =
+    opSupersededNote ?? commentRefusal(commentAnchor, "single", hasPendingReview);
   /** Why the last submit didn't post — shown where the text is, until the next try. */
   const [failure, setFailure] = useState<string | null>(null);
   const draftKey =
@@ -6208,6 +6221,8 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const hideVerifiedOps = useUi((state) => state.hideVerifiedOps);
+  const activeStep = useUi((state) => state.activeStep);
   const markdownDiffMode = useUi((state) => state.markdownDiffMode);
   const svgDiffMode = useUi((state) => state.svgDiffMode);
   const imageZoom = useUi((state) => state.imageZoom);
@@ -6220,6 +6235,8 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    hideVerifiedOps,
+    activeStep,
     markdownDiffMode,
     svgDiffMode,
     imageZoom,

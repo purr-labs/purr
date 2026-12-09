@@ -203,6 +203,8 @@ export type { InspectorState, InspectorTab, TabGroupColor, TabGroupRecord };
  */
 export interface PrSnapshot {
   scope: string; // 'head', a commit oid, or a range 'from..to' (lib/scope.ts)
+  /** Active proof-carrying operation stepId or "residual" inside the active scope, or null for the full scope view. */
+  activeStep: string | null;
   /** The ACTIVE panel's file — kept in lockstep with `panels` by the actions below. */
   path: string | null;
   /** The ACTIVE panel's folder-view root ("" = whole scope; null = single-file
@@ -414,6 +416,7 @@ export const freshSnapshot = (): PrSnapshot => {
   const inspector = inspectorDefault();
   return {
     scope: "head",
+    activeStep: null,
     path: null,
     dir: null,
     panels: initialLayout(),
@@ -455,6 +458,7 @@ export const freshSnapshot = (): PrSnapshot => {
 
 const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   scope: state.scope,
+  activeStep: state.activeStep,
   path: state.path,
   dir: state.dir,
   panels: state.panels,
@@ -749,6 +753,8 @@ export interface UiState extends PrSnapshot {
   showCiAnnotations: boolean;
   /** Whether to show dependency insights in the diff; persisted, default true. */
   showDependencyInsights: boolean;
+  /** Hide verified operations (show residual-only hunks); persisted globally via GlobalUiState, default false. */
+  hideVerifiedOps: boolean;
   /** Rendered vs raw diff mode for Markdown files; persisted, applies globally. */
   markdownDiffMode: RenderedDiffViewMode;
   /** Rendered vs raw diff mode for SVG files; persisted, applies globally. */
@@ -1160,6 +1166,7 @@ export const useUi = create<UiState>(() => ({
   toast: null,
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
   showDependencyInsights: readGlobal().showDependencyInsights ?? true,
+  hideVerifiedOps: readGlobal().hideVerifiedOps ?? false,
   markdownDiffMode: initialMarkdownDiffMode(),
   svgDiffMode: initialSvgDiffMode(),
   imageDiffMode: initialImageDiffMode(),
@@ -3504,6 +3511,19 @@ export const setShowCiAnnotations = (showCiAnnotations: boolean): void => {
 export const setShowDependencyInsights = (showDependencyInsights: boolean): void => {
   useUi.setState({ showDependencyInsights });
   persistGlobal({ showDependencyInsights });
+};
+
+export const setHideVerifiedOps = (hideVerifiedOps: boolean): void => {
+  useUi.setState({ hideVerifiedOps });
+  persistGlobal({ hideVerifiedOps });
+};
+
+export const toggleHideVerifiedOps = (): void => {
+  setHideVerifiedOps(!useUi.getState().hideVerifiedOps);
+};
+
+export const setActiveStep = (activeStep: string | null): void => {
+  useUi.setState({ activeStep });
 };
 
 export const setWrap = (wrap: boolean): void => {

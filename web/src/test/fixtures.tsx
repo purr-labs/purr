@@ -40,6 +40,7 @@ import type {
   TimelineEventPayload,
   DiffResponse,
   DependencyChangesPayload,
+  ScopeOpsListPayload,
 } from "@purr/api-types";
 
 import { defaultSortDirection, EMPTY_FILE_FILTER } from "../lib/files.ts";
@@ -730,6 +731,16 @@ export const mergePrContext = { owner: "octo", repo: "purr", number: 7, commitCo
 /** The ref matching `makeSession()`'s repo and PR number. */
 export const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 
+/** What `GET .../ops` answers for a scope with no verified operations. */
+export const emptyScopeOps: ScopeOpsListPayload = {
+  scope: "head",
+  base: "",
+  head: "",
+  steps: [],
+  verifiedOpsCount: 0,
+  hasResidual: false,
+};
+
 const initialUi = (): Partial<UiState> => ({
   pr: fixtureRef,
   tabs: [fixtureRef],
@@ -800,8 +811,10 @@ const initialUi = (): Partial<UiState> => ({
   toast: null,
   lightboxImage: null,
   booted: true,
+  activeStep: null,
   showCiAnnotations: true,
   showDependencyInsights: true,
+  hideVerifiedOps: false,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
   imageDiffMode: "2-up",

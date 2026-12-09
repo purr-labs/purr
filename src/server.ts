@@ -7810,15 +7810,26 @@ export const startServer = async ({
       if (paths.length > MAX_DIFF_BULK_PATHS) {
         throw new BadRequest(`at most ${MAX_DIFF_BULK_PATHS} paths per request`);
       }
-      for (const path of paths) await requireKnownPath(entry, path);
       if (body.context !== undefined && typeof body.context !== "number") {
         throw new BadRequest("context must be a non-negative integer");
       }
       const context = requireContext(body.context === undefined ? null : String(body.context));
       const stepParam = typeof body.step === "string" && body.step ? body.step : undefined;
       const hideVerifiedOps = body.ops === "hide";
+      const scopeObj = scopeFor(entry.session, scopes, "body.commit");
+      const opsPaths = stepParam
+        ? new Set(
+            (await resolveScopeOpsInternal(entry.session, scopeObj.scope)).ops.flatMap((op) =>
+              op.files.map((f) => f.path),
+            ),
+          )
+        : null;
+      for (const path of paths) {
+        if (opsPaths?.has(path)) continue;
+        await requireKnownPath(entry, path);
+      }
       const diffs = await review.diffsFor(entry.session, {
-        scope: scopeFor(entry.session, scopes, "body.commit"),
+        scope: scopeObj,
         paths,
         context,
         ignoreWhitespace: body.ws === "hide",

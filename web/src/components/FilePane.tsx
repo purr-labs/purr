@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { css, cva, sva } from "styled-system/css";
 
+import type { FileView } from "@purr/api-types";
 import {
   bulkSetReviewed,
   openFolderView,
@@ -16,6 +17,7 @@ import {
   resetFileReview,
   selectFile,
   setReviewed,
+  toggleOpStepReviewed,
 } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { groupResolvedDraftsByPath, resolveDrafts, type ResolvedDraft } from "../lib/drafts.ts";
@@ -46,13 +48,14 @@ import {
   type FileNode,
   type TreeRow,
 } from "../lib/tree.ts";
-import { useReview, useSession } from "../queries.ts";
+import { useReview, useScopeOps, useSession } from "../queries.ts";
 import {
   setFileSort,
   setGroupByDirectory,
   setTreeView,
   toggleDir,
   toggleHideReviewed,
+  toggleHideVerifiedOps,
   useUi,
 } from "../store.ts";
 import { Menu, Tooltip } from "@/ui";
@@ -488,6 +491,11 @@ export const FileToolsRow = (): ReactNode => {
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
   const hideReviewed = useUi((state) => state.hideReviewed);
+  const hideVerifiedOps = useUi((state) => state.hideVerifiedOps);
+  const activeStep = useUi((state) => state.activeStep);
+  const scope = useUi((state) => state.scope);
+  const scopeOps = useScopeOps(scope).data;
+  const hasVerifiedOps = (scopeOps?.verifiedOpsCount ?? 0) > 0;
   const segStyles = miniSegRecipe();
 
   /** Each sort option's own name plus, only while it's the active one, its current
@@ -585,6 +593,33 @@ export const FileToolsRow = (): ReactNode => {
           Hide reviewed
         </button>
       </Tooltip>
+      {activeStep === null && hasVerifiedOps && (
+        <Tooltip content="Hide changes explained by verified operations (residual only)">
+          <button
+            type="button"
+            data-hide-verified-ops=""
+            className={toolBtnRecipe({ size: "md" })}
+            aria-pressed={hideVerifiedOps}
+            onClick={toggleHideVerifiedOps}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="2" y="2" width="12" height="12" rx="2.5" />
+              {hideVerifiedOps && <polyline points="4.8 8.3 7 10.5 11.2 5.6" strokeWidth="2" />}
+            </svg>
+            Hide Verified Ops
+          </button>
+        </Tooltip>
+      )}
       <Tooltip content="View every file in this scope as one document">
         <button
           type="button"
@@ -731,6 +766,9 @@ export const FileList = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
   const scope = useUi((state) => state.scope);
+  const activeStep = useUi((state) => state.activeStep);
+  const hideVerifiedOps = useUi((state) => state.hideVerifiedOps);
+  const scopeOps = useScopeOps(scope).data;
   const path = useUi((state) => state.path);
   const filter = useUi((state) => state.filter);
   const hideReviewed = useUi((state) => state.hideReviewed);
@@ -757,10 +795,41 @@ export const FileList = (): ReactNode => {
     [draftsByPath],
   );
 
-  const allFilesInScope = useMemo(
-    () => (session ? filesInScope(session, scope) : []),
-    [session, scope],
+  const selectedStep = useMemo(
+    () => (activeStep ? (scopeOps?.steps.find((s) => s.stepId === activeStep) ?? null) : null),
+    [activeStep, scopeOps],
   );
+
+  const allFilesInScope = useMemo((): FileView[] => {
+    if (!session) return [];
+    if (selectedStep !== null) {
+      return selectedStep.files.map((f) => ({
+        path: f.path,
+        oldPath: f.oldPath ?? f.path,
+        status: f.status,
+        additions: f.additions,
+        deletions: f.deletions,
+        reviewed: f.reviewed,
+        blob: f.newBlob ?? "absent",
+        generated: false,
+      }));
+    }
+    const base = filesInScope(session, scope);
+    if (!hideVerifiedOps || !scopeOps || scopeOps.verifiedOpsCount === 0) return base;
+    const residualStep = scopeOps.steps.find((s) => s.kind === "residual");
+    if (!residualStep) return [];
+    const residualByPath = new Map(residualStep.files.map((f) => [f.path, f]));
+    return base
+      .filter((f) => residualByPath.has(f.path))
+      .map((f) => {
+        const resFile = residualByPath.get(f.path)!;
+        return {
+          ...f,
+          additions: resFile.additions,
+          deletions: resFile.deletions,
+        };
+      });
+  }, [session, scope, selectedStep, hideVerifiedOps, scopeOps]);
   const matchingFiles = useMemo(
     () =>
       compiledFilter.active
@@ -893,9 +962,15 @@ export const FileList = (): ReactNode => {
                     }
                   }}
                   onClick={(event) => event.stopPropagation()}
-                  onChange={(event) =>
-                    void setReviewed(file.path, event.target.checked, { advance: true })
-                  }
+                  onChange={(event) => {
+                    if (activeStep !== null) {
+                      void toggleOpStepReviewed(scope, activeStep, event.target.checked, [
+                        file.path,
+                      ]);
+                      return;
+                    }
+                    void setReviewed(file.path, event.target.checked, { advance: true });
+                  }}
                 />
               </Tooltip>
             )}

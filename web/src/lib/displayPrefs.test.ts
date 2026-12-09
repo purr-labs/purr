@@ -16,6 +16,7 @@ const base: DisplayPrefs = {
   commentsMode: "open",
   showCiAnnotations: true,
   showDependencyInsights: true,
+  hideVerifiedOps: false,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
   imageZoom: "fit",
@@ -38,6 +39,8 @@ const flipped = (name: keyof DisplayPrefs): DisplayPrefs => {
       return { ...base, showCiAnnotations: false };
     case "showDependencyInsights":
       return { ...base, showDependencyInsights: false };
+    case "hideVerifiedOps":
+      return { ...base, hideVerifiedOps: true };
     case "markdownDiffMode":
       return { ...base, markdownDiffMode: "raw" };
     case "svgDiffMode":

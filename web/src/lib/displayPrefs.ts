@@ -32,6 +32,8 @@ export interface DisplayPrefs {
   readonly showCiAnnotations: boolean;
   /** Dependency insight rows shown. */
   readonly showDependencyInsights: boolean;
+  /** Verified operations hidden (residual-only view). */
+  readonly hideVerifiedOps: boolean;
   /** Rendered vs Raw mode for Markdown files. */
   readonly markdownDiffMode: RenderedDiffViewMode;
   /** Rendered vs Raw mode for SVG files. */
@@ -61,6 +63,7 @@ const SETTLING: {
   // this view's; hidden ones just go.
   showCiAnnotations: (_prev, next) => (next.showCiAnnotations ? "arrives" : "relayout"),
   showDependencyInsights: (_prev, next) => (next.showDependencyInsights ? "arrives" : "relayout"),
+  hideVerifiedOps: () => "refetch",
   markdownDiffMode: () => "relayout",
   svgDiffMode: () => "relayout",
   imageZoom: () => "relayout",
@@ -74,6 +77,7 @@ const NAMES = [
   "commentsMode",
   "showCiAnnotations",
   "showDependencyInsights",
+  "hideVerifiedOps",
   "markdownDiffMode",
   "svgDiffMode",
   "imageZoom",
@@ -93,6 +97,7 @@ export const selectDisplayPrefs = (state: UiState): DisplayPrefs => ({
   commentsMode: state.commentsMode,
   showCiAnnotations: state.showCiAnnotations,
   showDependencyInsights: state.showDependencyInsights,
+  hideVerifiedOps: state.hideVerifiedOps,
   markdownDiffMode: state.markdownDiffMode,
   svgDiffMode: state.svgDiffMode,
   imageZoom: state.imageZoom,

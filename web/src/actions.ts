@@ -1,4 +1,10 @@
-import { diffPrefix, identityPrefix } from "./queries/keys.ts";
+import {
+  diffPrefix,
+  identityPrefix,
+  rangeViewsKey,
+  scopeOpsKey,
+  scopeOpsPrefix,
+} from "./queries/keys.ts";
 // The imperative flows of the app: every server mutation, plus the selection
 // logic that ties them together. Ported behavior-for-behavior from the
 // pre-React app; server data lives in the react-query cache and UI state in
@@ -20,6 +26,7 @@ import type {
   EnableAutoMergeResultPayload,
   NotePayload,
   NotesPayload,
+  OpStepReviewResponse,
   MergeOperationView,
   MergeBoxPayload,
   MergeRequestBody,
@@ -204,6 +211,7 @@ import { reviewQuery } from "./queries/review.ts";
 import { projectReview, runReviewMutation } from "./queries/reviewMutations.ts";
 import type { ReviewEdit } from "./lib/reviewEdits.ts";
 import { marksQuery } from "./queries/marks.ts";
+import { scopeOpsQuery } from "./queries/ops.ts";
 import { mutateNotesQuery } from "./queries/notes.ts";
 import { checksQuery } from "./queries/checks.ts";
 import { adoptRefreshChecks, runChecksMutation } from "./queries/checksMutations.ts";
@@ -304,6 +312,7 @@ import {
   saveDraftFor,
   setActivePanelLocation,
   setActivePanelPath,
+  setActiveStep,
   setCommitActiveSurface,
   setPanelLocation,
   setInboxCursor,
@@ -1352,6 +1361,7 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
         state.fileComposerPath,
       ) !== null);
   return {
+    activeStep: null,
     composer: keepLine ? composer : null,
     fileComposerPath: keepFile ? state.fileComposerPath : null,
     lineSelection: null,
@@ -1426,9 +1436,12 @@ export const switchScope = (
 ): void => {
   flushActiveDrafts();
   const state = useUi.getState();
-  // Selecting the scope you are already in is a no-op, not a re-pick: it must
-  // not shuffle inactive panels (or the active file) under the user.
-  if (state.scope === scope) return;
+  // Selecting the scope you are already in is a no-op unless an op step is
+  // active, in which case clicking the parent scope row returns to full scope.
+  if (state.scope === scope) {
+    if (state.activeStep !== null) selectScopeStep(null);
+    return;
+  }
   // Before the first file pick there is nothing to remember and nothing to
   // resolve against — `useFileBoot` owns the initial selection, including a
   // deep link's own `file=`/`dir=`, and re-resolving here would throw away the
@@ -1471,6 +1484,86 @@ export const selectCommit = (oid: string, extend = false): void => {
   }
   const session = getSession();
   switchScope(session ? extendScopeTo(session.commits, useUi.getState().scope, oid) : oid);
+};
+
+/** Selects (or clears when `null`) a verified-op / residual step within the active scope. */
+export const selectScopeStep = (stepId: string | null): void => {
+  const state = useUi.getState();
+  setActiveStep(stepId);
+  if (stepId === null || !state.pr) return;
+  const session = cachedSession(queryClient, state.pr);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const ws: WhitespaceMode = state.hideWhitespace ? "hidden" : "shown";
+  const ops = queryClient.getQueryData(
+    scopeOpsQuery(state.pr, snapshotId, state.scope, ws).queryKey,
+  );
+  const step = ops?.steps.find((s) => s.stepId === stepId);
+  if (!step || step.files.length === 0) return;
+  if (!step.files.some((f) => f.path === state.path)) {
+    setActivePanelPath(step.files[0]!.path);
+  }
+};
+
+/** Toggles an op/residual step: clicking the active step clears back to full-scope view. */
+export const toggleScopeStep = (stepId: string): void => {
+  selectScopeStep(useUi.getState().activeStep === stepId ? null : stepId);
+};
+
+/** Steps forward (`1`) or backward (`-1`) across visible ops and residual in the active scope. */
+export const stepScopeOp = (direction: 1 | -1): void => {
+  const state = useUi.getState();
+  if (!state.pr) return;
+  const session = cachedSession(queryClient, state.pr);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const ws: WhitespaceMode = state.hideWhitespace ? "hidden" : "shown";
+  const ops = queryClient.getQueryData(
+    scopeOpsQuery(state.pr, snapshotId, state.scope, ws).queryKey,
+  );
+  if (!ops) return;
+  const visible = ops.steps.filter((s) => !(s.kind === "op" && s.superseded));
+  if (visible.length === 0) return;
+  const sequence: (string | null)[] = [null, ...visible.map((s) => s.stepId)];
+  const currentIdx =
+    state.activeStep === null ? 0 : Math.max(0, sequence.indexOf(state.activeStep));
+  const nextIdx = (currentIdx + direction + sequence.length) % sequence.length;
+  selectScopeStep(sequence[nextIdx] ?? null);
+};
+
+/** Marks a single verified op step, residual step, or subset of its files reviewed/unreviewed. */
+export const toggleOpStepReviewed = async (
+  scope: string,
+  stepId: string,
+  reviewed: boolean,
+  paths?: string[],
+): Promise<void> => {
+  const pr = activePr();
+  const cached = getSessionFor(pr);
+  if (!cached) {
+    toast(REVIEW_NOT_READY_TOAST);
+    return;
+  }
+  const snapshotId = cached.snapshotId ?? "unbound";
+  const ws = modeOf(useUi.getState());
+  const expectedHead = expectedHeadFor(cached, scope);
+
+  const result = await runPrWrite(pr, () =>
+    post<OpStepReviewResponse>(
+      `${prUrl(pr, "/ops/review")}?snapshot=${encodeURIComponent(snapshotId)}`,
+      {
+        scope,
+        stepId,
+        reviewed,
+        ...(paths ? { paths } : {}),
+        expectedHead,
+        mode: ws,
+      },
+    ),
+  );
+  queryClient.setQueryData(scopeOpsKey(pr, snapshotId, scope, ws), result.ops);
+  void queryClient.invalidateQueries({ queryKey: scopeOpsPrefix(pr, snapshotId) });
+  void queryClient.invalidateQueries({ queryKey: rangeViewsKey(pr, snapshotId) });
+  void queryClient.invalidateQueries({ queryKey: sessionQuery(pr).queryKey });
+  invalidateMarks(pr);
 };
 
 /**

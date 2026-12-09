@@ -60,6 +60,7 @@ const ALLOWED_CURRENT_WHITESPACE_MODE: Record<string, Set<string>> = {
     "fn:prepareReviewWrite",
     "fn:undoReviewWriteNow",
     "fn:applyCarryOverNow",
+    "fn:markOpStepReviewedNow",
   ]),
   "src/server.ts": new Set([
     "route:GET session",
@@ -80,6 +81,7 @@ const ALLOWED_LOAD_WHITESPACE_MODE: Record<string, Set<string>> = {
 const FRESHNESS_CHECKS = new Set([
   "fn:prepareReviewWrite",
   "fn:undoReviewWriteNow",
+  "fn:markOpStepReviewedNow",
   "route:PUT /api/whitespace-mode",
 ]);
 

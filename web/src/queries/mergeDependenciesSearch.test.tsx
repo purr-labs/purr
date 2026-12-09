@@ -31,6 +31,7 @@ import { FileAnnotationsProvider } from "../components/FileAnnotations.tsx";
 // Bound definitions from earlier areas
 import { bulkDiffQuery, diffQuery, diffShapeQuery, excerptQuery } from "./diff.ts";
 import { patchQuery } from "./patch.ts";
+import { opCommentProjectionQuery, scopeOpsQuery } from "./ops.ts";
 import { symbolsQuery } from "./symbols.ts";
 import {
   moveComparisonQuery,
@@ -340,6 +341,24 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         def: patchQuery(fixtureRef, "snap-1", "head", "src/file.ts"),
       },
       {
+        name: "scopeOpsQuery",
+        route: "GET ops",
+        def: scopeOpsQuery(fixtureRef, "snap-1", "head", "shown"),
+      },
+      {
+        name: "opCommentProjectionQuery",
+        route: "GET ops/comment-projection",
+        def: opCommentProjectionQuery(
+          fixtureRef,
+          "snap-1",
+          "head",
+          "op-1",
+          "src/file.ts",
+          "RIGHT",
+          1,
+        ),
+      },
+      {
         name: "symbolsQuery",
         route: "GET symbols",
         def: symbolsQuery(fixtureRef, "snap-1", "head", "src/file.ts", "shown"),
@@ -391,6 +410,8 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       coveredRoutes.add(highlightQuery(fixtureRef, "b", "r", "p").meta?.route ?? "");
       coveredRoutes.add("POST highlight/bulk");
       coveredRoutes.add("GET raw");
+      // A write, not a query: sent by `toggleOpStepReviewed` with `?snapshot=` (ScopeOpsSublist.test.tsx).
+      coveredRoutes.add("POST ops/review");
 
       for (const route of SNAPSHOT_BINDING_ROUTES) {
         expect(coveredRoutes.has(route), `missing binding route in coverage: ${route}`).toBe(true);

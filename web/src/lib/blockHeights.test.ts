@@ -19,6 +19,8 @@ const base: LayoutPrefs = {
   commentsMode: "open",
   showCiAnnotations: true,
   showDependencyInsights: true,
+  hideVerifiedOps: false,
+  activeStep: null,
   markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
   imageZoom: "fit",

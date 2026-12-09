@@ -147,6 +147,8 @@ export type KeyArea =
   | "highlight"
   | "symbols"
   | "comment-anchor"
+  | "ops"
+  | "ops-comment-projection"
   | "raw"
   | "patch";
 
@@ -214,6 +216,8 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   highlight: "highlight",
   symbols: "symbols",
   "comment-anchor": "comment-anchor",
+  ops: "ops",
+  "ops-comment-projection": "ops-comment-projection",
   raw: "raw",
   patch: "patch",
 };
@@ -336,6 +340,8 @@ export const keyScope = (queryKey: readonly unknown[]): string | null => {
     case "moves":
     case "annotations":
     case "comment-anchor":
+    case "ops":
+    case "ops-comment-projection":
     case "symbols":
     case "definition":
     case "rabbit-hole":
@@ -398,6 +404,8 @@ export const keySnapshotId = (queryKey: readonly unknown[]): string | null => {
     case "commitDetail":
     case "commitDiff":
     case "comment-anchor":
+    case "ops":
+    case "ops-comment-projection":
     case "commit-checks":
     case "annotations":
     case "search":
@@ -417,7 +425,7 @@ export const keyWhitespace = (queryKey: readonly unknown[]): "shown" | "hidden" 
   if (!queryKey || queryKey.length < 5) return null;
   if (queryKey[0] !== "pr" || queryKey[1] === "none") return null;
   const area = keyArea(queryKey);
-  if (area === "range" || area === "marks" || area === "moves") {
+  if (area === "range" || area === "marks" || area === "moves" || area === "ops") {
     const candidate = queryKey[5];
     return candidate === "hidden" ? "hidden" : candidate === "shown" ? "shown" : null;
   }
@@ -900,17 +908,32 @@ export const diffKey = (
   path: string,
   context: number,
   hideWhitespace: boolean,
+  step: string | null = null,
+  hideVerifiedOps = false,
 ) =>
-  [
-    "pr",
-    typeof pr === "string" ? pr : prKey(pr),
-    "diff",
-    snapshotId,
-    scope,
-    path,
-    context,
-    hideWhitespace,
-  ] as const;
+  step !== null || hideVerifiedOps
+    ? ([
+        "pr",
+        typeof pr === "string" ? pr : prKey(pr),
+        "diff",
+        snapshotId,
+        scope,
+        path,
+        context,
+        hideWhitespace,
+        step ?? "",
+        hideVerifiedOps,
+      ] as const)
+    : ([
+        "pr",
+        typeof pr === "string" ? pr : prKey(pr),
+        "diff",
+        snapshotId,
+        scope,
+        path,
+        context,
+        hideWhitespace,
+      ] as const);
 export const diffKeyPath = (key: ReturnType<typeof diffKey>): string => key[5];
 export const diffPrefix = (pr: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -925,24 +948,46 @@ export const diffBulkKey = (
   paths: readonly string[],
   context: number,
   hideWhitespace: boolean,
+  step: string | null = null,
+  hideVerifiedOps = false,
 ) =>
-  accountKey([
-    "pr",
-    typeof pr === "string" ? pr : prKey(pr),
-    "diff",
-    snapshotId,
-    "bulk",
-    scope,
-    context,
-    hideWhitespace,
-    paths,
-  ] as const);
+  accountKey(
+    step !== null || hideVerifiedOps
+      ? ([
+          "pr",
+          typeof pr === "string" ? pr : prKey(pr),
+          "diff",
+          snapshotId,
+          "bulk",
+          scope,
+          context,
+          hideWhitespace,
+          paths,
+          step ?? "",
+          hideVerifiedOps,
+        ] as const)
+      : ([
+          "pr",
+          typeof pr === "string" ? pr : prKey(pr),
+          "diff",
+          snapshotId,
+          "bulk",
+          scope,
+          context,
+          hideWhitespace,
+          paths,
+        ] as const),
+  );
 export const diffBulkKeyPaths = (
   queryKey: readonly unknown[],
   scope: string,
   context: number,
   hideWhitespace: boolean,
+  step: string | null = null,
+  hideVerifiedOps = false,
 ): readonly string[] | null => {
+  const hasModeTail = step !== null || hideVerifiedOps;
+  const expectedStep = step ?? "";
   if (
     queryKey[4] !== "bulk" ||
     queryKey[5] !== scope ||
@@ -950,8 +995,14 @@ export const diffBulkKeyPaths = (
     queryKey[7] !== hideWhitespace ||
     !Array.isArray(queryKey[8]) ||
     accountOfKey(queryKey) !== revisionOfKey(queryKey)
-  )
+  ) {
     return null;
+  }
+  if (hasModeTail) {
+    if (queryKey[9] !== expectedStep || queryKey[10] !== hideVerifiedOps) return null;
+  } else if (queryKey.length > 10) {
+    return null;
+  }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- diffBulkKey stores readonly string[] at index 8
   return queryKey[8] as readonly string[];
 };
@@ -1642,23 +1693,97 @@ export const commentAnchorKey = (
   base: string | null,
   anchorFile: CommentAnchorFile,
   anchorTarget: CommentAnchorTarget,
+  activeStep: string | null = null,
 ) =>
-  [
-    "pr",
-    typeof pr === "string" ? pr : prKey(pr),
-    "comment-anchor",
-    snapshotId,
-    scope,
-    head,
-    base,
-    anchorFile,
-    anchorTarget,
-  ] as const;
+  activeStep !== null
+    ? ([
+        "pr",
+        typeof pr === "string" ? pr : prKey(pr),
+        "comment-anchor",
+        snapshotId,
+        scope,
+        head,
+        base,
+        anchorFile,
+        anchorTarget,
+        activeStep,
+      ] as const)
+    : ([
+        "pr",
+        typeof pr === "string" ? pr : prKey(pr),
+        "comment-anchor",
+        snapshotId,
+        scope,
+        head,
+        base,
+        anchorFile,
+        anchorTarget,
+      ] as const);
 
 export const commentAnchorPrefix = (pr: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof pr === "string" ? pr : prKey(pr), "comment-anchor", snapshotId] as const)
     : (["pr", typeof pr === "string" ? pr : prKey(pr), "comment-anchor"] as const);
+
+export const scopeOpsKey = (
+  pr: PrRefPayload | string,
+  snapshotId: string,
+  scope: string,
+  ws: WhitespaceMode = "shown",
+) =>
+  [
+    "pr",
+    typeof pr === "string" ? pr : prKey(pr),
+    "ops",
+    snapshotId,
+    canonicalScope(scope),
+    ws,
+  ] as const;
+
+export const scopeOpsPrefix = (pr: PrRefPayload | string, snapshotId?: string) =>
+  snapshotId !== undefined
+    ? (["pr", typeof pr === "string" ? pr : prKey(pr), "ops", snapshotId] as const)
+    : (["pr", typeof pr === "string" ? pr : prKey(pr), "ops"] as const);
+
+export const scopeOpsDisabledKey = (
+  snapshotId = "none",
+  scope = "head",
+  ws: WhitespaceMode = "shown",
+) => ["pr", "none", "ops", snapshotId, canonicalScope(scope), ws] as const;
+
+export const opCommentProjectionKey = (
+  pr: PrRefPayload | string,
+  snapshotId: string,
+  scope: string,
+  stepId: string,
+  path: string,
+  side: Side,
+  line: number,
+) =>
+  [
+    "pr",
+    typeof pr === "string" ? pr : prKey(pr),
+    "ops-comment-projection",
+    snapshotId,
+    canonicalScope(scope),
+    stepId,
+    path,
+    side,
+    line,
+  ] as const;
+
+export const opCommentProjectionPrefix = (pr: PrRefPayload | string, snapshotId?: string) =>
+  snapshotId !== undefined
+    ? ([
+        "pr",
+        typeof pr === "string" ? pr : prKey(pr),
+        "ops-comment-projection",
+        snapshotId,
+      ] as const)
+    : (["pr", typeof pr === "string" ? pr : prKey(pr), "ops-comment-projection"] as const);
+
+export const opCommentProjectionDisabledKey = () =>
+  ["pr", "none", "ops-comment-projection"] as const;
 
 // Typed per-family disabled accessors preserving exact Contract 1 prefix hierarchy roots.
 export const sessionDisabledKey = () => accountKey(["pr", "none", "session"] as const);
@@ -1683,13 +1808,28 @@ export const diffDisabledKey = (
   path?: string | null,
   context?: number,
   hideWhitespace?: boolean,
+  step: string | null = null,
+  hideVerifiedOps = false,
 ) =>
   snapshotId !== undefined &&
   scope !== undefined &&
   path !== undefined &&
   context !== undefined &&
   hideWhitespace !== undefined
-    ? (["pr", "none", "diff", snapshotId, scope, path, context, hideWhitespace] as const)
+    ? step !== null || hideVerifiedOps
+      ? ([
+          "pr",
+          "none",
+          "diff",
+          snapshotId,
+          scope,
+          path,
+          context,
+          hideWhitespace,
+          step ?? "",
+          hideVerifiedOps,
+        ] as const)
+      : (["pr", "none", "diff", snapshotId, scope, path, context, hideWhitespace] as const)
     : (["pr", "none", "diff"] as const);
 export const movesDisabledKey = (
   snapshotId?: string,

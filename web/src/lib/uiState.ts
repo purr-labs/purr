@@ -184,6 +184,7 @@ export interface GlobalUiState {
   autoGroupByTitle?: boolean;
   showCiAnnotations?: boolean;
   showDependencyInsights?: boolean;
+  hideVerifiedOps?: boolean;
   markdownDiffMode?: RenderedDiffViewMode;
   svgDiffMode?: RenderedDiffViewMode;
   imageDiffMode?: ImageDiffMode;
@@ -658,6 +659,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
   set(out, "showCiAnnotations", asBoolean(raw.showCiAnnotations));
   set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
+  set(out, "hideVerifiedOps", asBoolean(raw.hideVerifiedOps));
   set(out, "markdownDiffMode", asGuarded(raw.markdownDiffMode, isRenderedDiffViewMode));
   set(out, "svgDiffMode", asGuarded(raw.svgDiffMode, isRenderedDiffViewMode));
   set(out, "imageDiffMode", asGuarded(raw.imageDiffMode, isImageDiffMode));

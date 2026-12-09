@@ -45,6 +45,7 @@ import {
   repoHighlightBulkQuery,
   repoHighlightQuery,
 } from "./highlight.ts";
+import { opCommentProjectionQuery, scopeOpsQuery } from "./ops.ts";
 import { highlightSnippetQuery } from "./highlightSnippets.ts";
 import { historyQuery, repoHistoryQuery } from "./history.ts";
 import { identityQuery } from "./identity.ts";
@@ -122,6 +123,16 @@ const rows: PolicyRow[] = [
     name: "diffBulkQuery",
     route: "POST diff/bulk",
     def: diffBulkQuery(fixtureRef, "snap-1", "head", ["src/file.ts"], 3, false),
+  },
+  {
+    name: "scopeOpsQuery",
+    route: "GET ops",
+    def: scopeOpsQuery(fixtureRef, "snap-1", "head", "shown"),
+  },
+  {
+    name: "opCommentProjectionQuery",
+    route: "GET ops/comment-projection",
+    def: opCommentProjectionQuery(fixtureRef, "snap-1", "head", "op-1", "src/file.ts", "RIGHT", 1),
   },
   {
     name: "excerptQuery",

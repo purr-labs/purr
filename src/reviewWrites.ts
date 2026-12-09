@@ -1853,221 +1853,224 @@ export const markOpStepReviewed = (
   requested: Session,
   input: MarkOpStepReviewedInput,
 ): Promise<OpStepReviewResponse> =>
-  serialized(requested, async () => {
-    const mode = input.mode;
-    if (mode !== currentWhitespaceMode()) {
-      throw new BadRequest(
-        `stale mode: wrote in ${mode}, now ${currentWhitespaceMode()}`,
-        "stale_mode",
+  serialized(requested, () => markOpStepReviewedNow(requested, input));
+
+const markOpStepReviewedNow = async (
+  requested: Session,
+  input: MarkOpStepReviewedInput,
+): Promise<OpStepReviewResponse> => {
+  const mode = input.mode;
+  if (mode !== currentWhitespaceMode()) {
+    throw new BadRequest(
+      `stale mode: wrote in ${mode}, now ${currentWhitespaceMode()}`,
+      "stale_mode",
+    );
+  }
+  const scopeObj = parseOpsScopeArg(input.scope);
+
+  for (let attempt = 0; ; attempt += 1) {
+    const session = currentSession(requested);
+    const attemptRevision = session.ledger.revision;
+    const scopeDeps = createScopeDeps({
+      connectivity: session.deps?.connectivity,
+      account: session.account,
+      scope: ownerOf(session).scope,
+    });
+    const resolved = await ensureScope(session, scopeObj, scopeDeps);
+    if (
+      (input.expectedBase !== undefined && input.expectedBase !== resolved.left) ||
+      (input.expectedHead !== undefined && input.expectedHead !== resolved.right)
+    ) {
+      throw staleRevisions(
+        {
+          scope: formatScope(resolved.scope),
+          expectedBase: input.expectedBase,
+          expectedHead: input.expectedHead,
+          changes: [],
+          mode,
+        },
+        { base: resolved.left, head: resolved.right },
       );
     }
-    const scopeObj = parseOpsScopeArg(input.scope);
 
-    for (let attempt = 0; ; attempt += 1) {
-      const session = currentSession(requested);
-      const attemptRevision = session.ledger.revision;
-      const scopeDeps = createScopeDeps({
-        connectivity: session.deps?.connectivity,
-        account: session.account,
-        scope: ownerOf(session).scope,
-      });
-      const resolved = await ensureScope(session, scopeObj, scopeDeps);
-      if (
-        (input.expectedBase !== undefined && input.expectedBase !== resolved.left) ||
-        (input.expectedHead !== undefined && input.expectedHead !== resolved.right)
-      ) {
-        throw staleRevisions(
-          {
-            scope: formatScope(resolved.scope),
-            expectedBase: input.expectedBase,
-            expectedHead: input.expectedHead,
-            changes: [],
-            mode,
-          },
-          { base: resolved.left, head: resolved.right },
-        );
+    const resolvedOps = await resolveScopeOpsInternal(session, resolved.scope);
+    const pathFilter = input.paths ? new Set(input.paths) : null;
+    let stepDiffFiles: DiffFileInput[];
+    let markedAt: string;
+    let stepRevs: { base: string; head: string };
+
+    if (input.stepId !== "residual") {
+      const op = resolvedOps.ops.find((o) => o.stepId === input.stepId);
+      if (!op) {
+        throw new BadRequest(`unknown operation step: ${input.stepId}`);
       }
-
-      const resolvedOps = await resolveScopeOpsInternal(session, resolved.scope);
-      const pathFilter = input.paths ? new Set(input.paths) : null;
-      let stepDiffFiles: DiffFileInput[];
-      let markedAt: string;
-      let stepRevs: { base: string; head: string };
-
-      if (input.stepId !== "residual") {
-        const op = resolvedOps.ops.find((o) => o.stepId === input.stepId);
-        if (!op) {
-          throw new BadRequest(`unknown operation step: ${input.stepId}`);
-        }
-        const diffs = await diffsForOpStep(
-          session,
-          resolved,
-          resolvedOps,
-          input.stepId,
-          input.paths,
-          0,
-          false,
-        );
-        stepDiffFiles = diffs.flatMap((d) =>
-          d.files.map((f) => ({ ...f, ...(f.newBlob ? { blob: f.newBlob } : {}) })),
-        );
-        markedAt = op.commitOid ?? resolved.right;
-        const opBase = op.commitOid
-          ? ((await resolveFirstParentOid(session.dir, op.commitOid)) ?? resolved.left)
-          : resolved.left;
-        stepRevs = { base: opBase, head: markedAt };
-      } else {
-        const shownFiles = await marks.scopeDiffFiles(
-          session,
-          { base: resolved.left, head: resolved.right },
-          mode,
-        );
-        const derived = await deriveResidualFilesFromShown(
-          session,
-          resolved,
-          resolvedOps,
-          shownFiles,
-          0,
-        );
-        stepDiffFiles = derived.files
-          .filter((f) => !pathFilter || pathFilter.has(pathOf(f)))
-          .map((f) => ({ ...f, ...(f.newBlob ? { blob: f.newBlob } : {}) }));
-        markedAt = resolved.right;
-        stepRevs = { base: resolved.left, head: resolved.right };
-      }
-
-      const inc = await sessionIncarnations(session);
-      const claimed = claimedPaths(stepDiffFiles);
-      const context = await viewContextOf(session, resolved.scope);
-      const headRevs = await marks.scopeRevs(session, undefined);
-      const headFiles = await checkedDiff(session, headRevs, "head", mode);
-      const head: HeadFiles = {
-        revs: headRevs,
-        files: headFiles.map((file) => ({
-          file,
-          incarnation: fileIncarnation(inc, file, headRevs),
-        })),
-      };
-
-      const draft: store.ReviewState = {
-        ...session.state,
-        marks: [...(session.state.marks ?? [])],
-        acks: [...(session.state.acks ?? [])],
-      };
-      let draftAcks = [...(draft.acks ?? [])];
-      const changedPaths = new Set<string>();
-      const affected = new Map<string, Affected>();
-
-      for (const f of stepDiffFiles) {
-        const p = pathOf(f);
-        changedPaths.add(p);
-        const target = relationTarget(inc, f, stepRevs, claimed);
-        const incarnation = target.incarnation;
-        const headPaths =
-          incarnation === null
-            ? [p]
-            : [
-                ...new Set(
-                  head.files
-                    .filter((h) => h.incarnation === incarnation)
-                    .map((h) => pathOf(h.file)),
-                ),
-              ];
-        affected.set(p, {
-          file: f,
-          target,
-          identityAt: identityRevOf(f, stepRevs),
-          headPaths: headPaths.length > 0 ? headPaths : [p],
-        });
-
-        const oldBlob = f.oldBlob ?? store.ABSENT_BLOB;
-        const newBlob = f.blob ?? f.newBlob ?? store.ABSENT_BLOB;
-        const changed = marks.changedLinesOf(f);
-        const sideChanges: SideChange[] = [
-          ...marks
-            .setToIntervals(changed.del)
-            .map(([start, end]): SideChange => ({ side: "LEFT", start, end, on: input.reviewed })),
-          ...marks
-            .setToIntervals(changed.add)
-            .map(([start, end]): SideChange => ({ side: "RIGHT", start, end, on: input.reviewed })),
-        ];
-
-        if (sideChanges.length > 0) {
-          await marks.updateMarksForBlobPair(
-            draft,
-            {
-              oldBlob,
-              newBlob,
-              changes: sideChanges,
-              markedAt,
-              path: p,
-              context,
-              target,
-              identityAt: identityRevOf(f, stepRevs),
-              ...(mode === "hidden" ? { hiddenOnly: true as const } : {}),
-            },
-            session,
-          );
-        } else if (isLineless(f)) {
-          const identity = changeIdentityOf(f, oldBlob, newBlob);
-          if (input.reviewed) {
-            const exists = draftAcks.some(
-              (a) => a.context === context && sameChange(a.change, identity),
-            );
-            if (!exists) {
-              draftAcks.push({
-                id: randomUUID(),
-                context,
-                change: identity,
-                markedAt,
-                identityAt: identityRevOf(f, stepRevs),
-              });
-            }
-          } else {
-            draftAcks = draftAcks.filter(
-              (a) => !(a.context === context && sameChange(a.change, identity)),
-            );
-          }
-        }
-      }
-
-      if (session.ledger.standing(session) !== "current") {
-        if (attempt < 9) continue;
-        throw new BusyError("the review kept changing while this was saved; try again");
-      }
-
-      const outcome = await session.ledger.publish({
-        fields: {
-          marks: draft.marks,
-          acks: draftAcks,
-          heads: withHead(session.state.heads, session.head),
-        },
-        interaction: true,
-        expectRevision: attemptRevision,
-        expectCurrent: session,
-        ...(input.stillCurrent !== undefined ? { stillCurrent: input.stillCurrent } : {}),
-      });
-      if (outcome.moved) {
-        if (attempt < 9) continue;
-        throw new BusyError("the review kept changing while this was saved; try again");
-      }
-
-      const ops = await hydrateOpsListReviewed(session, resolved, resolvedOps, mode);
-      const summary = await review.summary(session, mode);
-      const views = await viewsOf(session, inc, head, affected, changedPaths, mode);
-      return {
-        snapshotId: session.snapshotId,
-        scope: resolvedOps.scope,
-        stepId: input.stepId,
-        reviewed: input.reviewed,
-        committed: outcome.revision,
-        at: outcome.revision,
-        epoch: session.ledger.epoch,
-        ops,
-        summary,
-        views,
-        undoTop: undoTop(reviewKey(session)),
+      const diffs = await diffsForOpStep(
+        session,
+        resolved,
+        resolvedOps,
+        input.stepId,
+        input.paths,
+        0,
+        false,
+      );
+      stepDiffFiles = diffs.flatMap((d) =>
+        d.files.map((f) => ({ ...f, ...(f.newBlob ? { blob: f.newBlob } : {}) })),
+      );
+      markedAt = op.commitOid ?? resolved.right;
+      const opBase = op.commitOid
+        ? ((await resolveFirstParentOid(session.dir, op.commitOid)) ?? resolved.left)
+        : resolved.left;
+      stepRevs = { base: opBase, head: markedAt };
+    } else {
+      const shownFiles = await marks.scopeDiffFiles(
+        session,
+        { base: resolved.left, head: resolved.right },
         mode,
-      };
+      );
+      const derived = await deriveResidualFilesFromShown(
+        session,
+        resolved,
+        resolvedOps,
+        shownFiles,
+        0,
+      );
+      stepDiffFiles = derived.files
+        .filter((f) => !pathFilter || pathFilter.has(pathOf(f)))
+        .map((f) => ({ ...f, ...(f.newBlob ? { blob: f.newBlob } : {}) }));
+      markedAt = resolved.right;
+      stepRevs = { base: resolved.left, head: resolved.right };
     }
-  });
+
+    const inc = await sessionIncarnations(session);
+    const claimed = claimedPaths(stepDiffFiles);
+    const context = await viewContextOf(session, resolved.scope);
+    const headRevs = await marks.scopeRevs(session, undefined);
+    const headFiles = await checkedDiff(session, headRevs, "head", mode);
+    const head: HeadFiles = {
+      revs: headRevs,
+      files: headFiles.map((file) => ({
+        file,
+        incarnation: fileIncarnation(inc, file, headRevs),
+      })),
+    };
+
+    const draft: store.ReviewState = {
+      ...session.state,
+      marks: [...(session.state.marks ?? [])],
+      acks: [...(session.state.acks ?? [])],
+    };
+    let draftAcks = [...(draft.acks ?? [])];
+    const changedPaths = new Set<string>();
+    const affected = new Map<string, Affected>();
+
+    for (const f of stepDiffFiles) {
+      const p = pathOf(f);
+      changedPaths.add(p);
+      const target = relationTarget(inc, f, stepRevs, claimed);
+      const incarnation = target.incarnation;
+      const headPaths =
+        incarnation === null
+          ? [p]
+          : [
+              ...new Set(
+                head.files.filter((h) => h.incarnation === incarnation).map((h) => pathOf(h.file)),
+              ),
+            ];
+      affected.set(p, {
+        file: f,
+        target,
+        identityAt: identityRevOf(f, stepRevs),
+        headPaths: headPaths.length > 0 ? headPaths : [p],
+      });
+
+      const oldBlob = f.oldBlob ?? store.ABSENT_BLOB;
+      const newBlob = f.blob ?? f.newBlob ?? store.ABSENT_BLOB;
+      const changed = marks.changedLinesOf(f);
+      const sideChanges: SideChange[] = [
+        ...marks
+          .setToIntervals(changed.del)
+          .map(([start, end]): SideChange => ({ side: "LEFT", start, end, on: input.reviewed })),
+        ...marks
+          .setToIntervals(changed.add)
+          .map(([start, end]): SideChange => ({ side: "RIGHT", start, end, on: input.reviewed })),
+      ];
+
+      if (sideChanges.length > 0) {
+        await marks.updateMarksForBlobPair(
+          draft,
+          {
+            oldBlob,
+            newBlob,
+            changes: sideChanges,
+            markedAt,
+            path: p,
+            context,
+            target,
+            identityAt: identityRevOf(f, stepRevs),
+            ...(mode === "hidden" ? { hiddenOnly: true as const } : {}),
+          },
+          session,
+        );
+      } else if (isLineless(f)) {
+        const identity = changeIdentityOf(f, oldBlob, newBlob);
+        if (input.reviewed) {
+          const exists = draftAcks.some(
+            (a) => a.context === context && sameChange(a.change, identity),
+          );
+          if (!exists) {
+            draftAcks.push({
+              id: randomUUID(),
+              context,
+              change: identity,
+              markedAt,
+              identityAt: identityRevOf(f, stepRevs),
+            });
+          }
+        } else {
+          draftAcks = draftAcks.filter(
+            (a) => !(a.context === context && sameChange(a.change, identity)),
+          );
+        }
+      }
+    }
+
+    if (session.ledger.standing(session) !== "current") {
+      if (attempt < 9) continue;
+      throw new BusyError("the review kept changing while this was saved; try again");
+    }
+
+    const outcome = await session.ledger.publish({
+      fields: {
+        marks: draft.marks,
+        acks: draftAcks,
+        heads: withHead(session.state.heads, session.head),
+      },
+      interaction: true,
+      expectRevision: attemptRevision,
+      expectCurrent: session,
+      ...(input.stillCurrent !== undefined ? { stillCurrent: input.stillCurrent } : {}),
+    });
+    if (outcome.moved) {
+      if (attempt < 9) continue;
+      throw new BusyError("the review kept changing while this was saved; try again");
+    }
+
+    const ops = await hydrateOpsListReviewed(session, resolved, resolvedOps, mode);
+    const summary = await review.summary(session, mode);
+    const views = await viewsOf(session, inc, head, affected, changedPaths, mode);
+    return {
+      snapshotId: session.snapshotId,
+      scope: resolvedOps.scope,
+      stepId: input.stepId,
+      reviewed: input.reviewed,
+      committed: outcome.revision,
+      at: outcome.revision,
+      epoch: session.ledger.epoch,
+      ops,
+      summary,
+      views,
+      undoTop: undoTop(reviewKey(session)),
+      mode,
+    };
+  }
+};

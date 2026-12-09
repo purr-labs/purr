@@ -17,6 +17,7 @@ import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { commentAnchorDisabledKey, commentAnchorKey, rangeDisabledKey } from "./keys.ts";
 import { lineMapQuery } from "./linemap.ts";
+import { opCommentProjectionQuery } from "./ops.ts";
 import { rangeViewQuery } from "./range.ts";
 import { useCachedSession, useSnapshotId } from "./session.ts";
 
@@ -131,9 +132,51 @@ export const resolveCommentAnchor = (
     rightStartLine?: number;
     revs?: { left: string; right: string; leftCommit: string | null };
   },
-  options?: { snapshotId?: string },
+  options?: { snapshotId?: string; activeStep?: string | null },
 ): CommentAnchor | null | Promise<CommentAnchor | null> => {
   const scopePath = file.displayPath ?? "";
+  const activeStep =
+    options?.activeStep !== undefined ? options.activeStep : useUi.getState().activeStep;
+  if (activeStep !== null && activeStep !== "residual") {
+    if (!session || !scopePath) return null;
+    const snapshotId = options?.snapshotId ?? session.snapshotId ?? "unbound";
+    return queryClient
+      .fetchQuery(
+        opCommentProjectionQuery(
+          pr,
+          snapshotId,
+          scope,
+          activeStep,
+          scopePath,
+          target.side,
+          target.line,
+        ),
+      )
+      .then((proj) => {
+        if (
+          proj.supersededByResidual ||
+          proj.projectedPath === null ||
+          proj.projectedSide === null ||
+          proj.projectedLine === null
+        ) {
+          return null;
+        }
+        const projectedFile: CommentAnchorFile = {
+          path: proj.projectedPath,
+          oldPath: proj.projectedPath,
+          displayPath: proj.projectedPath,
+        };
+        const projectedTarget = {
+          side: proj.projectedSide,
+          line: proj.projectedLine,
+        };
+        return resolveCommentAnchor(pr, session, scope, projectedFile, projectedTarget, {
+          snapshotId,
+          activeStep: null,
+        });
+      })
+      .catch(() => null);
+  }
   const isCrossSide =
     target.startLine !== undefined &&
     target.startSide !== undefined &&
@@ -313,18 +356,29 @@ export const commentAnchorQuery = (
   };
   const head = session?.head ?? null;
   const base = session ? (session.ranges?.[scope]?.left ?? scopeRevs(session, scope).base) : null;
+  const activeStep = useUi.getState().activeStep;
 
   // oxlint-disable-next-line @tanstack/query/exhaustive-deps
   return defineQuery({
     class: "resolution",
     account: "local",
-    queryKey: commentAnchorKey(pr, snapshotId, scope, head, base, anchorFile, anchorTarget),
+    queryKey: commentAnchorKey(
+      pr,
+      snapshotId,
+      scope,
+      head,
+      base,
+      anchorFile,
+      anchorTarget,
+      activeStep,
+    ),
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
     queryFn: (): Promise<CommentAnchor | null> =>
       Promise.resolve(
         resolveCommentAnchor(pr, session, scope, anchorFile, anchorTarget, {
           snapshotId,
+          activeStep,
         }),
       ),
   });
@@ -351,7 +405,9 @@ export const useCommentAnchor = (
   target: CommentAnchorTarget,
 ): CommentAnchor | null | undefined => {
   const session = useCachedSession(pr);
-  const isHead = rowsAtHead(session, scope, target);
+  const activeStep = useUi((state) => state.activeStep);
+  const isIntermediateOp = activeStep !== null && activeStep !== "residual";
+  const isHead = !isIntermediateOp && rowsAtHead(session, scope, target);
   const pending = awaitsSinceBaseline(session, scope, target.side);
   const snapshotId = useSnapshotId(pr, { enabled: false });
 
@@ -399,7 +455,7 @@ export const useCommentAnchor = (
       ...query,
       enabled: hasIdentity,
     };
-  }, [sessionWithRange, pr, scope, file, target, hasIdentity]);
+  }, [sessionWithRange, pr, scope, file, target, hasIdentity, activeStep]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const query = useQuery(options as UseQueryOptions<CommentAnchor | null>);
