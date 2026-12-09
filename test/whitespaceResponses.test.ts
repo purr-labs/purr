@@ -13,8 +13,9 @@ import type {
   SearchResponse,
 } from "@purr/api-types";
 import { shapeOf } from "../src/review.ts";
+import { shapeRows } from "../web/src/lib/sectionEstimate.ts";
 import { json } from "./helpers/mergeRouteFixture.ts";
-import { scenario, type Scenario } from "./helpers/reviewScenario.ts";
+import { scenario, type Commit, type Scenario } from "./helpers/reviewScenario.ts";
 
 const lines = (items: readonly string[]): string => `${items.join("\n")}\n`;
 
@@ -29,18 +30,26 @@ const BASE = {
   "split.ts": lines(["x", " x"]),
   "bin.dat": "a\0b",
   "gone.txt": "",
+  // Renamed unchanged: kept with no hunks.
+  "before.ts": lines(["const kept = 1;", "export { kept };"]),
+  // Mode change alone: kept with no hunks.
+  "run.sh": lines(["echo run"]),
   // Renamed with one line re-indented: kept with no hunks.
   "old.ts": lines([...SIX.slice(0, 5), "  six"]),
   // Renamed across the policy boundary, one line dedented: `eol` keeps it.
   "script.py": lines(["if x:", ...SIX.slice(0, 4), "    y()"]),
 };
 
-const HEAD = {
+const HEAD: Commit = {
   "reduced.ts": lines(["function f() {", "  if (x) {", "    a();", "    b();", "  }", "}"]),
   "emptied.ts": lines(["function g() {", "    a();", "    b();", "}"]),
   "split.ts": lines([" x", "  x"]),
   "bin.dat": "a\0c",
   "gone.txt": null,
+  "born.txt": "",
+  "before.ts": null,
+  "after.ts": lines(["const kept = 1;", "export { kept };"]),
+  "run.sh": { chmod: "+x" },
   "old.ts": null,
   "new.ts": lines(SIX),
   "script.py": null,
@@ -68,6 +77,9 @@ const EXPECTED: Record<string, Expected> = {
   "split.ts": { files: 1, additions: 1, deletions: 1, whitespaceOnly: false, whitespace: "hidden" },
   "bin.dat": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
   "gone.txt": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
+  "born.txt": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
+  "after.ts": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
+  "run.sh": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
   "new.ts": { files: 1, additions: 0, deletions: 0, whitespaceOnly: false, whitespace: "hidden" },
   "script.txt": {
     files: 1,
@@ -127,7 +139,7 @@ void test("the review view has nothing to review exactly where the diff suppress
   assert.deepEqual(nothing, ["emptied.ts"]);
 });
 
-void test("the hidden shape names the change regions the hidden pane shows", async (t) => {
+void test("the hidden shape's folder estimate has the hidden pane's rows and headers", async (t) => {
   const old = Array.from({ length: 5000 }, (_, i) => `  line ${i}`);
   const next = old.map((l, i) => (i === 2500 ? "    CHANGED" : `  ${l}`));
   // A second file whose one shown hunk is whitespace-only: it drops entirely.
@@ -146,6 +158,15 @@ void test("the hidden shape names the change regions the hidden pane shows", asy
     ["big.ts"],
   );
   assert.deepEqual(shape.files[0]!.regions, [2501, 1, 2501, 1]);
+  // The estimate the folder reserves before the diff loads, against the rows
+  // and `@@` headers the pane then renders.
+  shape.files.forEach((file, i) => {
+    const hunks = pane.files[i]!.hunks;
+    assert.deepEqual(shapeRows(file, 3, "unified"), {
+      rows: hunks.reduce((sum, h) => sum + h.lines.length, 0),
+      heads: hunks.length,
+    });
+  });
 });
 
 void test("a hidden context search reaches only the rows around a surviving change", async (t) => {

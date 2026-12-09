@@ -2163,6 +2163,19 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
     marks: [],
     repoPath: repoDir,
   });
+  // The modes cannot be told apart by this fixture's moves, so the routes'
+  // wiring is read off what the service is asked for.
+  const askedModes: string[] = [];
+  const getMoves = service.getMoves.bind(service);
+  const getMoveComparison = service.getMoveComparison.bind(service);
+  service.getMoves = (options) => {
+    askedModes.push(`moves:${options.whitespaceMode ?? "shown"}`);
+    return getMoves(options);
+  };
+  service.getMoveComparison = (options) => {
+    askedModes.push(`compare:${options.whitespaceMode ?? "shown"}`);
+    return getMoveComparison(options);
+  };
   const gh = fakeGitHub(t);
   const server: Server = await startServer({
     initial: null,
@@ -2209,7 +2222,9 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
   const sessRes = await fetch(`${prUrl}/session`);
   assert.equal(sessRes.status, 200);
 
+  askedModes.length = 0;
   const httpHiddenMoves = await json<MovesResponse>(await fetch(`${prUrl}/moves?ws=hide`));
+  assert.deepEqual(askedModes, ["moves:hidden"]);
   const httpRunnerMoves = httpHiddenMoves.moves.filter((m) => m.source.path === "runner.ts");
   assert.equal(httpRunnerMoves.length, 2);
   const firstHiddenMove = httpRunnerMoves[0]!;
@@ -2220,6 +2235,11 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
     `${prUrl}/moves/compare?ws=hide&id=${firstHiddenMove.id}&base=${baseOid}&head=${headOid}`,
   );
   assert.equal(httpCompareRes.status, 200);
+  assert.ok(askedModes.includes("compare:hidden"), askedModes.join());
+  assert.ok(
+    askedModes.every((m) => m.endsWith(":hidden")),
+    askedModes.join(),
+  );
   const httpCompare = await json<MoveComparisonResponse>(httpCompareRes);
   assert.equal(httpCompare.move.id, firstHiddenMove.id);
   // The wrapped block moved one level deeper: the same lines, re-indented.

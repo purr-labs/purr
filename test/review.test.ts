@@ -1468,12 +1468,13 @@ void test("importViewedStates checks, in the current mode, a file legacy hidden-
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
 
   shell(root, "git init -q -b main");
-  writeFileSync(join(root, "hidden.ts"), "x\nb\n  c\n  d\n");
+  // `e`'s re-indent is hidden but shown, so the two modes differ on this file.
+  writeFileSync(join(root, "hidden.ts"), "x\nb\n  c\n  d\nm\n  e\n");
   writeFileSync(join(root, "plain.ts"), "export const plain = 1;\n");
   commit("base");
   const base = shell(root, "git rev-parse HEAD").trim();
 
-  writeFileSync(join(root, "hidden.ts"), "x\nc\nd\nb\n");
+  writeFileSync(join(root, "hidden.ts"), "x\nc\nd\nb\nm\n    e\n");
   writeFileSync(join(root, "plain.ts"), "export const plain = 2;\n");
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
@@ -1539,6 +1540,8 @@ void test("importViewedStates checks, in the current mode, a file legacy hidden-
     );
   }
   assert.ok(reopened.state.marks.every((m) => m.hiddenOnly === undefined));
+  // Checked in the current (hidden) mode: the shown-only re-indent stays open.
+  assert.equal(await fileReviewedAt(reopened, undefined, "hidden.ts", "shown"), false);
   assert.equal((await summary(reopened, "hidden")).reviewed, 2);
 });
 
