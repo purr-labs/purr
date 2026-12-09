@@ -343,9 +343,10 @@ export interface DiffFile {
   leftCommit?: string;
   /**
    * How the whitespace toggle treated this file, when it was on: `hidden`
-   * (every whitespace change hidden, `git diff -w`) or `indentation` (a file
-   * where indentation is syntax, such as Python or YAML: only trailing
-   * whitespace hidden, so indentation changes still show). Absent when
+   * (lines the shown diff changed only in whitespace hidden, within each change
+   * block; src/hideWhitespace.ts) or `indentation` (a file where indentation is
+   * syntax, such as Python or YAML: only trailing whitespace hidden, so
+   * indentation changes still show). Absent when
    * whitespace is shown.
    */
   whitespace?: "hidden" | "indentation";
@@ -4650,9 +4651,10 @@ export interface Mark {
   // (spec §2 "Association"). Kept across cuts and unchanged records; absent on records
   // that predate name observations.
   nameId?: string;
-  // Set when the tick was made while whitespace was hidden, on a line the
-  // whitespace-sensitive diff did not change (spec 2026-10-07 §4.3). It
-  // counts only while whitespace is hidden. Part of the record's match class.
+  // Legacy: set by purr before design 2026-12-09 on a tick made while
+  // whitespace was hidden, on a line the whitespace-sensitive diff did not
+  // change. Hidden-only marks are retired: a record carrying it is dropped
+  // where records are loaded (src/state.ts `load`), and none is written.
   hiddenOnly?: true;
 }
 

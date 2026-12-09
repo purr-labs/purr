@@ -938,47 +938,6 @@ const buildWhitespaceFixture = (t: TestContext) => {
   return { root, base, head };
 };
 
-void test("rawDiffOrNull -w drops a whitespace-only change entirely", async (t) => {
-  const { root, base, head } = buildWhitespaceFixture(t);
-  const cwd = process.cwd();
-  process.chdir(root);
-  t.after(() => process.chdir(cwd));
-
-  const rawWithWhitespace = await rawDiffOrNull({ base, head, path: "a.ts" });
-  assert.notEqual(rawWithWhitespace, null);
-  assert.ok(rawWithWhitespace !== null);
-  const withWhitespace = parseDiff(rawWithWhitespace);
-  assert.equal(withWhitespace.length, 1, "the reindent shows up as a normal change");
-
-  const rawIgnoringWhitespace = await rawDiffOrNull({
-    base,
-    head,
-    path: "a.ts",
-    ignoreWhitespace: true,
-  });
-  assert.notEqual(rawIgnoringWhitespace, null);
-  assert.ok(rawIgnoringWhitespace !== null);
-  const ignoringWhitespace = parseDiff(rawIgnoringWhitespace);
-  assert.deepEqual(ignoringWhitespace, [], "-w hides the file entirely: no textual diff remains");
-});
-
-void test("rawDiffOrNull -w leaves a genuinely unchanged file's empty diff empty", async (t) => {
-  const { root, base, head } = buildWhitespaceFixture(t);
-  const cwd = process.cwd();
-  process.chdir(root);
-  t.after(() => process.chdir(cwd));
-
-  const rawB = await rawDiffOrNull({ base, head, path: "b.ts" });
-  assert.notEqual(rawB, null);
-  assert.ok(rawB !== null);
-  assert.deepEqual(parseDiff(rawB), []);
-
-  const rawBWs = await rawDiffOrNull({ base, head, path: "b.ts", ignoreWhitespace: true });
-  assert.notEqual(rawBWs, null);
-  assert.ok(rawBWs !== null);
-  assert.deepEqual(parseDiff(rawBWs), []);
-});
-
 /* --------------------------------------------- gitOrNull: gone vs. empty */
 
 void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found nothing'", async (t) => {

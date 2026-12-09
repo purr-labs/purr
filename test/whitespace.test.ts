@@ -214,12 +214,12 @@ const changedRows = (files: import("@purr/api-types").DiffFile[]) =>
     ),
   );
 
-void test("with whitespace hidden, git's -w diff shows as is and the shown line is reviewable", async (t) => {
-  // Braces added around an `if` body: git's -w cannot tell the closing braces
-  // apart and calls line 7 added (the third closing brace), while the
-  // whitespace-sensitive diff adds line 5. Under the new contract, the diff
-  // shows git's -w as is (line 7), and with whitespace hidden that line can
-  // be reviewed.
+void test("with whitespace hidden, the shown diff's alignment holds and its line is reviewable", async (t) => {
+  // Braces added around an `if` body. A separate `git diff -w` cannot tell the
+  // closing braces apart and called line 7 added (the third closing brace);
+  // the hidden view is derived from the shown diff (design 2026-12-09), which
+  // adds line 5, so hiding whitespace keeps line 5, and that line can be
+  // reviewed with whitespace hidden.
   const base = "function f() {\n  if (x) {\n    if (!y)\n      z();\n  }\n}\n";
   const braces = "function f() {\n  if (x) {\n    if (!y) {\n      z();\n    }\n  }\n}\n";
   const s = await scenario(t, [{ "a.ts": base }, { "a.ts": braces }]);
@@ -232,13 +232,13 @@ void test("with whitespace hidden, git's -w diff shows as is and the shown line 
   assert.deepEqual(changedRows(diff.files), [
     ["del", 3],
     ["add", 3],
-    ["add", 7],
+    ["add", 5],
   ]);
 
   await s.setMode("hidden");
-  const writeRes = await s.lines("head", "a.ts", "RIGHT", 7, 7, true, "hidden");
+  const writeRes = await s.lines("head", "a.ts", "RIGHT", 5, 5, true, "hidden");
   assert.equal(writeRes.status, 200);
 
   const cov = await s.coverage("head", "a.ts", "hidden");
-  assert.deepEqual(cov.newLines, [7]);
+  assert.deepEqual(cov.newLines, [5]);
 });

@@ -326,7 +326,9 @@ export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewS
   if (!Array.isArray(state.marks)) {
     state.marks = [];
   } else {
-    state.marks = state.marks.filter(isMarkLike);
+    // Hidden-only marks are retired (design 2026-12-09 §7): a legacy record
+    // is dropped here, so no consumer sees it, and the next save omits it.
+    state.marks = state.marks.filter((m) => isMarkLike(m) && m.hiddenOnly !== true);
     for (const m of state.marks) {
       Reflect.deleteProperty(m, "incarnation");
     }

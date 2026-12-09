@@ -26,7 +26,7 @@ void test("GET /diff?path=ind.ts&ws=hide answers whitespaceOnly with no second g
   assert.equal(spy.count(), 1, "sees no second git diff for the emptied path");
 });
 
-void test("diff fails loudly when hidden scope diff cannot be read", async (t: TestContext) => {
+void test("a hidden diff fails loudly when its git diff cannot be read", async (t: TestContext) => {
   const repo = initRepo(t, "purr-diff-ws-flaky-");
   const base = commitFile(repo, "ind.ts", "function f() {\n  return 1;\n}\n", "base");
   const head = commitFile(repo, "ind.ts", "function f() {\n    return 1;\n}\n", "indent");
@@ -37,7 +37,8 @@ void test("diff fails loudly when hidden scope diff cannot be read", async (t: T
     commits: [{ oid: head.oid, headline: "indent" }],
   });
 
-  const gits = flakyGit(t, "diff", undefined, { glob: `*"diff"*"-w"*` });
+  // The hidden view derives from the one shown diff; there is no separate `-w` run.
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
   gits.fail();
 
   const res = await fetch(`${server.pr}/diff?path=ind.ts&ws=hide`);

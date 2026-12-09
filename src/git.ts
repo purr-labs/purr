@@ -148,17 +148,9 @@ export interface RawDiffOptions {
   path?: string;
   /** Caller-supplied paths, always wrapped with literalPathspec. */
   paths?: string[];
-  /** purr's own pathspecs (globs, excludes), passed verbatim. */
-  pathspecs?: string[];
   oldPath?: string;
   context?: number;
   dir?: string;
-  /**
-   * Hides whitespace changes: `true` runs `git diff -w` (every whitespace
-   * change), `"eol"` runs `--ignore-space-at-eol` (trailing whitespace only).
-   * Which files get which is `whitespace.ts`'s rule, applied in review.ts.
-   */
-  ignoreWhitespace?: boolean | "eol";
 }
 
 /**
@@ -2506,10 +2498,8 @@ const rawDiffArgs = ({
   range,
   path,
   paths,
-  pathspecs,
   oldPath,
   context = 3,
-  ignoreWhitespace,
 }: RawDiffOptions): { args: string[]; rootArgs: string[] | null } => {
   const span = range
     ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
@@ -2528,8 +2518,6 @@ const rawDiffArgs = ({
     ...PATCH_OPTIONS,
   ];
   const pins = [...COMPARE_PINS, ...PATCH_PINS];
-  if (ignoreWhitespace === true) flags.push("-w");
-  else if (ignoreWhitespace === "eol") flags.push("--ignore-space-at-eol");
   const callerPaths =
     paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);
   return {
@@ -2537,7 +2525,6 @@ const rawDiffArgs = ({
       pins,
       options: flags,
       revs: span,
-      pathspecs,
       paths: callerPaths,
     }),
     rootArgs: commit
@@ -2545,7 +2532,6 @@ const rawDiffArgs = ({
           pins,
           options: flags,
           revs: [EMPTY_TREE_SHA, commit],
-          pathspecs,
           paths: callerPaths,
         })
       : null,

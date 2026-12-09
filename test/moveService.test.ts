@@ -1897,7 +1897,7 @@ void test("notify: false callers publish nothing, including for progress checkpo
   assert.equal(publishedCount, 0, "No events should be published when notify is false");
 });
 
-void test("whitespaceMode: hidden detects blocks hoisted across re-indented wrappers and isolates caches from shown", async (t) => {
+void test("whitespaceMode: hidden detects moves on the shown alignment and isolates caches from shown", async (t) => {
   isolateMoveCache(t);
   const root = tmpDir(t, "purr-ws-moves-repo-");
   const stateDir = join(root, "state");
@@ -2085,7 +2085,10 @@ void test("whitespaceMode: hidden detects blocks hoisted across re-indented wrap
   assert.ok(shownRunnerMoves.every((m) => m.kind === "edited"));
   assert.equal(shownRunnerMoves[0]!.source.startLine, 2);
 
-  // 2. Hidden mode: git diff -w keeps the wrapped if-blocks as context and detects the hoisted declarations as exact moves!
+  // 2. Hidden mode reads the hidden view derived from the shown diff (design
+  // 2026-12-09 §4.2): the wrapped if-blocks moved past the hoisted
+  // declarations, so the shown diff does not pair them and they stay the
+  // same edited moves; `-w`'s realignment into exact declaration moves is gone.
   let hiddenRes = await service.getMoves({
     repoDir,
     baseRev: baseOid,
@@ -2106,17 +2109,17 @@ void test("whitespaceMode: hidden detects blocks hoisted across re-indented wrap
   assert.equal(hiddenRes.complete, true);
   const hiddenRunnerMoves = hiddenRes.moves.filter((m) => m.source.path === "runner.ts");
   assert.equal(hiddenRunnerMoves.length, 2);
-  assert.deepEqual(
-    hiddenRunnerMoves.map((m) => ({
+  const placed = (moves: typeof hiddenRunnerMoves) =>
+    moves.map((m) => ({
       kind: m.kind,
       source: [m.source.startLine, m.source.endLine],
       target: [m.target.startLine, m.target.endLine],
-    })),
-    [
-      { kind: "exact", source: [12, 16], target: [2, 6] },
-      { kind: "exact", source: [27, 29], target: [7, 9] },
-    ],
-  );
+    }));
+  assert.deepEqual(placed(hiddenRunnerMoves), placed(shownRunnerMoves));
+  assert.deepEqual(placed(hiddenRunnerMoves), [
+    { kind: "edited", source: [2, 11], target: [12, 21] },
+    { kind: "edited", source: [17, 25], target: [22, 30] },
+  ]);
 
   const hiddenPyMoves = hiddenRes.moves.filter((m) => m.source.path === "script.py");
   assert.equal(
@@ -2141,7 +2144,17 @@ void test("whitespaceMode: hidden detects blocks hoisted across re-indented wrap
   const diskHidden = diskCache.read("octo/movesmoke", baseOid, headOid, DETECTOR_VERSION, "hidden");
   assert.ok(diskShown?.complete);
   assert.ok(diskHidden?.complete);
-  assert.notDeepEqual(diskShown.moves, diskHidden.moves);
+  // The modes agree here, so isolation is shown by writing one and reading the other.
+  diskCache.write("octo/movesmoke", baseOid, headOid, DETECTOR_VERSION, {
+    ...diskShown,
+    moves: [],
+  });
+  assert.deepEqual(
+    diskCache.read("octo/movesmoke", baseOid, headOid, DETECTOR_VERSION, "hidden")?.moves,
+    diskHidden.moves,
+  );
+  assert.equal(diskHidden.moves.length, 3);
+  diskCache.write("octo/movesmoke", baseOid, headOid, DETECTOR_VERSION, diskShown);
 
   // HTTP route wiring (?ws=hide on /moves and /moves/compare)
   writeStateFile(stateDir, "octo/movesmoke", 1, {
@@ -2150,6 +2163,19 @@ void test("whitespaceMode: hidden detects blocks hoisted across re-indented wrap
     marks: [],
     repoPath: repoDir,
   });
+  // The modes cannot be told apart by this fixture's moves, so the routes'
+  // wiring is read off what the service is asked for.
+  const askedModes: string[] = [];
+  const getMoves = service.getMoves.bind(service);
+  const getMoveComparison = service.getMoveComparison.bind(service);
+  service.getMoves = (options) => {
+    askedModes.push(`moves:${options.whitespaceMode ?? "shown"}`);
+    return getMoves(options);
+  };
+  service.getMoveComparison = (options) => {
+    askedModes.push(`compare:${options.whitespaceMode ?? "shown"}`);
+    return getMoveComparison(options);
+  };
   const gh = fakeGitHub(t);
   const server: Server = await startServer({
     initial: null,
@@ -2196,18 +2222,29 @@ void test("whitespaceMode: hidden detects blocks hoisted across re-indented wrap
   const sessRes = await fetch(`${prUrl}/session`);
   assert.equal(sessRes.status, 200);
 
+  askedModes.length = 0;
   const httpHiddenMoves = await json<MovesResponse>(await fetch(`${prUrl}/moves?ws=hide`));
+  assert.deepEqual(askedModes, ["moves:hidden"]);
   const httpRunnerMoves = httpHiddenMoves.moves.filter((m) => m.source.path === "runner.ts");
   assert.equal(httpRunnerMoves.length, 2);
   const firstHiddenMove = httpRunnerMoves[0]!;
-  assert.equal(firstHiddenMove.source.startLine, 12);
-  assert.equal(firstHiddenMove.target.startLine, 2);
+  assert.equal(firstHiddenMove.source.startLine, 2);
+  assert.equal(firstHiddenMove.target.startLine, 12);
 
   const httpCompareRes = await fetch(
     `${prUrl}/moves/compare?ws=hide&id=${firstHiddenMove.id}&base=${baseOid}&head=${headOid}`,
   );
   assert.equal(httpCompareRes.status, 200);
+  assert.ok(askedModes.includes("compare:hidden"), askedModes.join());
+  assert.ok(
+    askedModes.every((m) => m.endsWith(":hidden")),
+    askedModes.join(),
+  );
   const httpCompare = await json<MoveComparisonResponse>(httpCompareRes);
   assert.equal(httpCompare.move.id, firstHiddenMove.id);
-  assert.deepEqual(httpCompare.sourceLines, httpCompare.targetLines);
+  // The wrapped block moved one level deeper: the same lines, re-indented.
+  assert.deepEqual(
+    httpCompare.sourceLines.map((l) => l.trim()),
+    httpCompare.targetLines.map((l) => l.trim()),
+  );
 });

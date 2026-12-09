@@ -938,7 +938,7 @@ const requireContext = (raw: string | null): number => {
   return value;
 };
 
-/** The `ws` query param on GET /api/diff: `ws=hide` requests the `-w` variant. */
+/** The `ws` query param: `ws=hide` asks for the hidden view derived from the shown diff. */
 const isWhitespaceHidden = (raw: string | null): boolean => raw === "hide";
 
 export { requireRange, requireSince, requireCommit };
