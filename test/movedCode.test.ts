@@ -3617,6 +3617,8 @@ for (const blockLine of [
   "default: {",
   "return null;",
   ") : null}",
+  "return () => {",
+  "except:",
 ]) {
   void test(`detectMoves does not match two blocks on a shared \`${blockLine}\` alone`, () => {
     // a.ts deletes a `switch` case and b.ts adds an unrelated helper. The only lines they share
@@ -3876,7 +3878,14 @@ void test("detectMoves finds an exact move whose block keywords stand alone on t
   );
 });
 
-for (const seedLine of ["$try();", '"catch";', "dodo()", "trycatch()"]) {
+for (const seedLine of [
+  "$try();",
+  '"catch";',
+  "dodo()",
+  "trycatch()",
+  "except();",
+  "return except;",
+]) {
   void test(`detectMoves seeds a lightly edited move from \`${seedLine}\`, which only contains a block keyword`, () => {
     // Both call lines change their argument, so the middle line is the move's only exact line.
     // It names something, so it may seed the move even though a block keyword appears in it.
@@ -3904,6 +3913,50 @@ for (const seedLine of ["$try();", '"catch";', "dodo()", "trycatch()"]) {
           target: { path: "src/b.ts", startLine: 1, endLine: 3 },
         },
       ],
+    );
+  });
+}
+
+const namedKeywordSeeds: [string, string[], string[]][] = [
+  [
+    "an object property named `except`",
+    ["const legacyConfig = {", "  except: null", "}, legacyDefaults = {};"],
+    ["const modernConfig = {", "  except: null", "}, modernDefaults = {};"],
+  ],
+  [
+    "an arrow function's parameter named `pass`",
+    ["const legacyHandler =", "  (pass) => {", "    return lookupLegacy(pass); };"],
+    ["const modernHandler =", "  (pass) => {", "    return lookupModern(pass); };"],
+  ],
+  [
+    "an arrow function that calls `pass`",
+    ["function legacyHandler(pass) {", "  return () => pass();", "} // legacy handler"],
+    ["function modernHandler(pass) {", "  return () => pass();", "} // modern handler"],
+  ],
+  [
+    "a returned property named `except`",
+    ["function legacyConfig() {", "  return { except:", "    legacyDefault }; }"],
+    ["function modernConfig() {", "  return { except:", "    modernDefault }; }"],
+  ],
+];
+for (const [name, before, after] of namedKeywordSeeds) {
+  void test(`detectMoves seeds a lightly edited move from ${name}`, () => {
+    // The middle line is the move's only exact line. A keyword-like word in it is a name there.
+    const diff = [...deletedHunk("src/a.ts", 1, before), ...newFile("src/b.ts", after), ""].join(
+      "\n",
+    );
+
+    const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+    assert.deepEqual(
+      result.moves.map((m) => [
+        m.kind,
+        m.source.startLine,
+        m.source.endLine,
+        m.target.startLine,
+        m.target.endLine,
+      ]),
+      [["edited", 1, 3, 1, 3]],
     );
   });
 }

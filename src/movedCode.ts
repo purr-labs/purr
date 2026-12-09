@@ -41,7 +41,7 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v24";
+export const DETECTOR_VERSION = "v25";
 
 /**
  * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, `src/outlinesForMoves.ts`, and `src/gitPins.ts`).
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v24";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "f3a7e2ac4cd29b97b03776dc39222e0c0374c621e293fa8b77bbc613be1fc4f6";
+  "289160b37797dde601d078763b9eee1b18a60876a75e4064ab4e2506b7a6eb06";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -336,6 +336,9 @@ const LONE_KEYWORD_LINE = new RegExp(`^(?:${NAMELESS_KEYWORDS})[;:]?$`);
 const KEYWORD_LINE = new RegExp(
   `^[\\s{}()[\\]:;]*(?:(?:${NAMELESS_KEYWORDS}|try|catch|finally|do)\\b[\\s{}()[\\]:;]*)+$`,
 );
+// Two more whole lines that name nothing: Python's bare handler, `except:`, and a returned arrow
+// with no parameters, `return () => {`. Elsewhere `except` and `=>` can sit beside a name.
+const NAMELESS_LINE = /^(?:except\s*:|return\s*\(\s*\)\s*=>\s*[{(]?)$/;
 
 function isSubstantive(trimmed: string): boolean {
   if (trimmed.length < 2) return false;
@@ -353,7 +356,7 @@ function isSubstantive(trimmed: string): boolean {
  * must identify the code; a run of exact lines is evidence as a whole and needs no such line.
  */
 function isIdentifyingLine(trimmed: string): boolean {
-  return isSubstantive(trimmed) && !KEYWORD_LINE.test(trimmed);
+  return isSubstantive(trimmed) && !KEYWORD_LINE.test(trimmed) && !NAMELESS_LINE.test(trimmed);
 }
 
 function hasMeaningfulContent(lines: IndexedLine[]): boolean {
