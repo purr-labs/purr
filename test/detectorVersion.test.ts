@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DETECTOR_VERSION, DETECTOR_SOURCE_HASH, detectMoves } from "../src/movedCode.ts";
-import { parseDiff } from "../src/git.ts";
+import { HIDE_WHITESPACE_FLAGS, parseDiff } from "../src/git.ts";
 
 /**
  * Computes the canonical SHA-256 hash of the detector source files.
@@ -35,6 +35,9 @@ export function computeCurrentDetectorSourceHash(root = process.cwd()): string {
   hasher.update(symbolMovesRaw);
   hasher.update("\nsrc/outlinesForMoves.ts:\n");
   hasher.update(outlinesForMovesRaw);
+  // The worker's hidden-whitespace diff flags live in git.ts; they decide its output too.
+  hasher.update("\nsrc/git.ts HIDE_WHITESPACE_FLAGS:\n");
+  hasher.update(JSON.stringify(HIDE_WHITESPACE_FLAGS));
   return hasher.digest("hex");
 }
 
@@ -47,7 +50,8 @@ void test("detector source hash matches DETECTOR_SOURCE_HASH (version bump guard
 DETECTOR SOURCE CODE HAS CHANGED WITHOUT UPDATING VERSION / HASH
 ======================================================================
 The cryptographic hash of src/movedCode.ts, src/moveWorker.ts,
-src/symbolMoves.ts, and/or src/outlinesForMoves.ts
+src/symbolMoves.ts, src/outlinesForMoves.ts, and/or git.ts's
+HIDE_WHITESPACE_FLAGS
 does not match DETECTOR_SOURCE_HASH in src/movedCode.ts.
 
 Expected: "${DETECTOR_SOURCE_HASH}"

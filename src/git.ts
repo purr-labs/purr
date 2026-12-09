@@ -169,11 +169,14 @@ const NO_DRIVERS = ["--no-ext-diff", "--no-textconv"] as const;
 /**
  * `git diff`'s flags for hiding every whitespace change. Histogram, not git's
  * default Myers: once indentation is ignored, code moved out of a block into
- * a new, less-indented helper often matches as well as the code that stayed,
- * and Myers breaks that tie by aligning the moved lines, marking the
- * unchanged caller deleted and re-added. Histogram anchors on the longest
- * run of lines rare on both sides, which keeps the alignment the
- * whitespace-shown diff has. Only this mode: the shown diff stays on git's
+ * a new, less-indented helper matches as well as, or slightly better than,
+ * the code that stayed, and Myers, minimising the edit, aligns the moved
+ * lines, marking the unchanged caller deleted and re-added. Histogram anchors
+ * on the longest run of lines rare on both sides, which usually keeps the
+ * alignment the whitespace-shown diff has, sometimes for a line or two more
+ * of edit; a moved block longer than what stayed still wins. Moved-code
+ * detection diffs with these flags too, so `test/detectorVersion.test.ts`
+ * hashes them. Only this mode: the shown diff stays on git's
  * default, the algorithm GitHub numbers comment positions by
  * (src/commitAnchor.ts).
  */

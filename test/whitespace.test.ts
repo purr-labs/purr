@@ -245,11 +245,11 @@ void test("with whitespace hidden, git's -w diff shows as is and the shown line 
 
 void test("with whitespace hidden, a loop extracted into a helper above its caller keeps the caller aligned", async (t) => {
   // The loop moves out of `run`'s handler into `each`, which is new, sits
-  // above `run`, and is indented less. Once indentation is ignored, aligning
-  // the moved loop and aligning `run`'s header cost the same 9 deletions and
-  // 15 additions; Myers takes the loop, which marks `run`'s unchanged header
-  // as deleted and re-added below `each`. Histogram anchors on the longer
-  // unique run (`run`'s header), as the whitespace-shown diff does.
+  // above `run`, and is indented less. Once indentation is ignored, Myers
+  // aligns the moved loop (11 deletions, 15 additions), which marks `run`'s
+  // unchanged header as deleted and re-added below `each`. Histogram anchors
+  // on the longer unique run, `run`'s header, as the whitespace-shown diff
+  // does, at the price of one more deleted and one more added line (12, 16).
   const before = [
     "const run = (",
     "  req,",
