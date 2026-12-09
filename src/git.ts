@@ -167,6 +167,8 @@ export const literalPathspec = (path: string): string => `:(literal)${path}`;
 const NO_DRIVERS = ["--no-ext-diff", "--no-textconv"] as const;
 
 export interface GitArgv {
+  /** Global `-c key=value` pairs from `gitPins.ts`, placed before the subcommand. */
+  pins?: readonly string[];
   /** The subcommand and its options, e.g. ["diff", "--name-status", "-z"]. */
   options: readonly string[];
   /** Revisions (and rev:path specs); preceded by --end-of-options when present. */
@@ -185,7 +187,14 @@ export interface GitArgv {
  * Raw argv arrays are fine only when no argument comes from outside git.ts (purr's
  * own constants and oids it just produced); anything else goes through gitArgv.
  */
-export const gitArgv = ({ options, revs = [], pathspecs = [], paths = [] }: GitArgv): string[] => [
+export const gitArgv = ({
+  pins = [],
+  options,
+  revs = [],
+  pathspecs = [],
+  paths = [],
+}: GitArgv): string[] => [
+  ...pins,
   ...options,
   ...(revs.length > 0 ? ["--end-of-options", ...revs] : []),
   ...(pathspecs.length + paths.length > 0
