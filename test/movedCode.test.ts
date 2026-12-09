@@ -4182,18 +4182,97 @@ void test("detectMoves keeps two consolidations whose shared blocks are together
 
 void test("detectMoves does not let a trailing comment hide a deleted statement from the reflow check", () => {
   const setup = Array.from({ length: 9 }, (_, i) => `  setupStep${i + 1}(config);`);
+  // With and without whitespace before the comment
+  for (const purge of ["  purge(tokens); // obsolete", "  purge(tokens);// obsolete"]) {
+    const diff = [
+      ...deletedHunk("src/old.ts", 1, [
+        ...setup,
+        "  cleanup(",
+        "    accounts,",
+        "  );",
+        purge,
+        "  return result;",
+      ]),
+      ...newFile("src/new.ts", [...setup, "  cleanup(accounts);", "  return result;"]),
+      "",
+    ].join("\n");
+
+    const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+    assert.deepEqual(
+      result.moves.map((m) => [
+        m.source.startLine,
+        m.source.endLine,
+        m.target.startLine,
+        m.target.endLine,
+      ]),
+      [[1, 10, 1, 10]], // through the `  cleanup` both line 10s start with
+      purge,
+    );
+  }
+});
+
+void test("detectMoves keeps a consolidation and a copy whose shared blocks are together most of a longer match", () => {
+  // c.ts also deleted a.ts's dispatch block, and d.ts also gained its audit block: each is
+  // under half of a.ts's 25-line match on its side, but together they are 20 of its 25 lines.
+  const dispatch = Array.from({ length: 10 }, (_, i) => `  dispatch${i + 1}(item${i + 1});`);
+  const audit = Array.from({ length: 10 }, (_, i) => `  audit${i + 1}(entry${i + 1});`);
+  const prepare = [1, 2, 3].map((n) => `  prepare${n}(item${n});`);
   const diff = [
-    ...deletedHunk("src/old.ts", 1, [
-      ...setup,
-      "  cleanup(",
-      "    accounts,",
-      "  );",
-      "  purge(tokens); // obsolete",
-      "  return result;",
+    ...deletedHunk("src/a.ts", 1, [
+      ...dispatch,
+      "  mode = 'old';",
+      ...prepare,
+      "  level = 1;",
+      ...audit,
     ]),
-    ...newFile("src/new.ts", [...setup, "  cleanup(accounts);", "  return result;"]),
+    ...deletedHunk("src/c.ts", 1, dispatch),
+    ...newFile("src/d.ts", audit),
+    ...newFile("src/b.ts", [...dispatch, "  mode = 'new';", ...prepare, "  level = 2;", ...audit]),
     "",
   ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.path,
+      m.source.startLine,
+      m.source.endLine,
+      m.target.path,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      ["src/a.ts", 1, 10, "src/b.ts", 1, 10],
+      ["src/a.ts", 12, 15, "src/b.ts", 12, 15],
+      ["src/a.ts", 16, 25, "src/b.ts", 16, 25],
+      ["src/a.ts", 16, 25, "src/d.ts", 1, 10],
+      ["src/c.ts", 1, 10, "src/b.ts", 1, 10],
+    ],
+  );
+});
+
+void test("detectMoves chooses between reflowed extents by score, not by which seed walks first", () => {
+  // Islands of 3, 3, 4 and 4 lines with a call joined onto one line between each pair. The
+  // whole chain falls short, and different seeds' passing extents overlap. Each extent depends
+  // only on its seed, and claiming by score picks among them, so the visit order does not matter.
+  const before: string[] = [];
+  const after: string[] = [];
+  [3, 3, 4, 4].forEach((size, i) => {
+    for (let k = 0; k < size; k++) {
+      const line = `  const r${i}_${k} = compute${i}_${k}(state);`;
+      before.push(line);
+      after.push(line);
+    }
+    if (i < 3) {
+      before.push(`  apply${i}(`, `    item${i},`, "  );");
+      after.push(`  apply${i}(item${i});`);
+    }
+  });
+  const diff = [...deletedHunk("src/a.ts", 1, before), ...newFile("src/b.ts", after), ""].join(
+    "\n",
+  );
 
   const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
 
@@ -4204,6 +4283,9 @@ void test("detectMoves does not let a trailing comment hide a deleted statement 
       m.target.startLine,
       m.target.endLine,
     ]),
-    [[1, 10, 1, 10]], // through the `  cleanup` both line 10s start with
+    [
+      [1, 10, 1, 8],
+      [13, 23, 9, 17],
+    ],
   );
 });

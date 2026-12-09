@@ -4,7 +4,8 @@
 // same chain. Caching each edge's whole walk keeps a chain that passes
 // linear in its length. On a chain that falls short, caching each step and
 // bounding how far a seed searches for a passing extent each keep the search
-// linear; without both it grows quadratically.
+// linear; without both it grows quadratically. There every seed proposes its
+// own extent, and the ambiguity check looks only at candidates near each one.
 // Timings are CPU time, not wall-clock: the suite runs test files in
 // parallel, which stretches wall-clock time and CPU time barely.
 import { test } from "node:test";
@@ -47,17 +48,19 @@ const cpuMs = (): number => {
 };
 
 // All three stay under the 25,000 diff lines a file may have before detection skips it.
-// Each bound sits at least twice this code's time. Measured when written:
-// without the walk cache the first and last cases took 1.0 s and 0.7 s;
-// without both the step cache and the search bound the first two took 3.4 s
-// and 7.1 s.
+// Each bound sits at least twice this code's time (0.42 s, 0.09-0.17 s and
+// 0.16 s when written). Without both the step cache and the search bound, the
+// first two cases took 21 s and 16 s; without the walk cache, all three took
+// 0.5-1.05 s. The step cache, the search bound and the nearby-candidate lookup
+// each save less than that alone (about 2x at most at this size), too little to
+// gate reliably on a shared machine.
 const CASES = [
   // The whole chain falls short of minSimilarity, so seeds search for passing extents
-  { islands: 2400, islandLines: 5, boundMs: 800 },
+  { islands: 2400, islandLines: 5, boundMs: 900 },
   // No extent past a seed's own island passes, so every seed searches and finds nothing
-  { islands: 1950, islandLines: 3, boundMs: 800 },
+  { islands: 1950, islandLines: 3, boundMs: 400 },
   // The whole chain passes, so each seed's walk is the whole chain
-  { islands: 2400, islandLines: 7, boundMs: 500 },
+  { islands: 2400, islandLines: 7, boundMs: 350 },
 ];
 
 for (const { islands, islandLines, boundMs } of CASES) {
