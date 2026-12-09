@@ -21,7 +21,7 @@ import {
   updatePrDescription,
   SAVED_OFFLINE_TOAST,
 } from "./actions.ts";
-import { replyDraftKey } from "./lib/drafts.ts";
+import { replyDraftKey, reviewBodyDraftKey } from "./lib/drafts.ts";
 import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
 import { reviewKey } from "./queries/keys.ts";
@@ -291,6 +291,36 @@ describe("review writes carry operation ids", () => {
     release();
     await expect(Promise.all([first, second, again])).resolves.toEqual([true, true, true]);
     expect(bodies).toEqual(["first", "second"]);
+  });
+
+  it("a body save that fails behind a later one of the same writer leaves no stale unsaved body", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/body")) {
+          posts += 1;
+          if (posts === 1) {
+            await held;
+            return failed(422, { error: "refused" });
+          }
+        }
+        return ok(emptyReview);
+      }),
+    );
+
+    const first = setReviewBody("first");
+    const second = setReviewBody("second");
+    await vi.waitFor(() => expect(posts).toBe(1));
+    release();
+    await Promise.all([first, second]);
+
+    expect(posts).toBe(2);
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBeUndefined();
   });
 
   it("a description update answered after the tab is bound to another account still succeeds", async () => {

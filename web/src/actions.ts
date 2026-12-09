@@ -6387,6 +6387,15 @@ export const retryThreadPlacement = (): Promise<void> => {
  * the review drawer shows when that user acts again; a save that lands drops
  * the writer's copy. Resolves whether the save was attempted.
  */
+/**
+ * The latest review-body save asked for each PR's writer (`<pr>\0<draft key>` → its number). A
+ * failed save keeps its text as the writer's unsaved body only while no later save of theirs was
+ * asked for: the later one carries the newer text, and keeps it itself if it fails too.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body save per PR writer
+const latestBodySave = new Map<string, number>();
+let bodySaveSeq = 0;
+
 export const setReviewBody = (
   body: string,
   ref?: PrRefPayload,
@@ -6396,28 +6405,37 @@ export const setReviewBody = (
   // The identity it is saved as is the one acting when it was asked for (a live save's), never
   // whoever acts once a save ahead of it settles.
   const sentAs = author === undefined ? (actingOf(pr)?.identityKey ?? null) : author;
+  const saveKey = `${pr.locator}\0${reviewBodyDraftKey(sentAs)}`;
+  const seq = ++bodySaveSeq;
+  latestBodySave.set(saveKey, seq);
   return runExclusiveFor(reviewBodyKey(pr), JSON.stringify([sentAs, body]), async () => {
-    const actingNow = actingOf(pr)?.identityKey ?? null;
-    if (sentAs !== null && actingNow !== sentAs) {
-      saveDraftFor(pr, reviewBodyDraftKey(sentAs), body);
-      return false;
-    }
-    const writer = sentAs ?? actingNow;
     try {
-      await mutateReview(
-        pr,
-        (operation) =>
-          post<ReviewPayload>(withOperation(prUrl(pr, "/review/body"), operation), { body }),
-        undefined,
-        undefined,
-        { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
-      );
-      forgetSentDraft(pr, reviewBodyDraftKey(writer), body);
-    } catch (error) {
-      saveDraftFor(pr, reviewBodyDraftKey(writer), body);
-      failureToast("Saving the review body failed", error);
+      const actingNow = actingOf(pr)?.identityKey ?? null;
+      if (sentAs !== null && actingNow !== sentAs) {
+        saveDraftFor(pr, reviewBodyDraftKey(sentAs), body);
+        return false;
+      }
+      const writer = sentAs ?? actingNow;
+      try {
+        await mutateReview(
+          pr,
+          (operation) =>
+            post<ReviewPayload>(withOperation(prUrl(pr, "/review/body"), operation), { body }),
+          undefined,
+          undefined,
+          { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
+        );
+        forgetSentDraft(pr, reviewBodyDraftKey(writer), body);
+      } catch (error) {
+        if (latestBodySave.get(saveKey) === seq) {
+          saveDraftFor(pr, reviewBodyDraftKey(writer), body);
+        }
+        failureToast("Saving the review body failed", error);
+      }
+      return true;
+    } finally {
+      if (latestBodySave.get(saveKey) === seq) latestBodySave.delete(saveKey);
     }
-    return true;
   });
 };
 
