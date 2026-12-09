@@ -691,12 +691,15 @@ const settledReviewWrite = async <R, C>(
   throw new WriteNotSettledError(MAY_NOT_BE_POSTED_TEXT);
 };
 
+/** A write gesture's binding: at once, or once the PR's acting answer is read. */
+type GestureStart = WriteBinding | Promise<WriteBinding>;
+
 /**
  * Starts a write gesture on `pr`: the binding every write of it goes under, captured once (after
  * the PR's acting answer, when it has none yet). A gesture's follow-on writes (the resolve after
  * a reply) take this same binding, never the PR's binding of the moment.
  */
-const beginWriteGesture = (pr: PrLocated): WriteBinding | Promise<WriteBinding> =>
+const beginWriteGesture = (pr: PrLocated): GestureStart =>
   // The write's keys and its account check go under the PR's revision. Only a
   // PR with no acting answer yet waits: a write on an open tab starts at once.
   needsActing(pr)
@@ -714,7 +717,7 @@ const mutateReview = (
   edit?: ReviewEdit,
   scopeId?: string,
   temporary?: ReviewEdit,
-  binding?: WriteBinding,
+  binding?: GestureStart,
 ): Promise<ReviewWriteResult> =>
   projectReviewWrite(
     pr,
@@ -735,7 +738,7 @@ const projectReviewWrite = async (
   edit?: ReviewEdit,
   scopeId?: string,
   temporary?: ReviewEdit,
-  gesture?: WriteBinding,
+  gesture?: GestureStart,
 ): Promise<ReviewWriteResult> => {
   const client = queryClient;
   const started = gesture ?? beginWriteGesture(pr);
@@ -2911,6 +2914,7 @@ const addCommentTo = async (
     commit,
     scope = "head",
     target,
+    gesture,
   }: {
     side: Side;
     line: number;
@@ -2918,6 +2922,8 @@ const addCommentTo = async (
     startSide?: Side;
     body: string;
     mode?: CommentMode;
+    /** The binding of the gesture it posts for, captured at its click. */
+    gesture?: GestureStart;
     /** An earlier PR commit to anchor at — see `CommentAnchor.commit`. */
     commit?: string;
     scope?: string;
@@ -2966,6 +2972,7 @@ const addCommentTo = async (
         commit: commit ?? null,
         pending: mode !== "single",
       }),
+      gesture,
     );
     // Clear the draft it sent for this anchor across all surfaces (e.g. when posted from
     // ReviewBar or InboxPanel while DiffPane is mounted).
@@ -3162,6 +3169,8 @@ export const addCommentAt = (
   const targetPath = target.path ?? file?.displayPath ?? file?.path ?? path ?? "";
   const anchorFile = file ?? { path: targetPath, oldPath: targetPath, displayPath: targetPath };
   return runExclusive(commentKey(pr, targetPath, target.side, target.line), () => {
+    // The binding it posts under is the one at the click, before any anchor is resolved.
+    const gesture = beginWriteGesture(pr);
     const postAt = (anchor: CommentAnchor | null): Promise<CommentOutcome> => {
       const refusal = commentRefusal(anchor, mode, hasPendingReview(pr));
       if (refusal !== null || anchor === null) return refuse(refusal ?? NOT_AT_HEAD_TOAST);
@@ -3174,6 +3183,7 @@ export const addCommentAt = (
         mode,
         ...(anchor.commit === undefined ? {} : { commit: anchor.commit }),
         scope,
+        gesture,
         target: {
           path: targetPath,
           side: target.side,
@@ -3697,6 +3707,9 @@ const resolveThreadWithUndo = (
     const runUndo = async (): Promise<void> => {
       undoTriggered = true;
       const myUndoToken = bumpUndoIntentToken();
+      // Captured at the Undo, not once the resolve ahead of it settles: it is sent only as the
+      // identity it was asked as.
+      const binding = captureWriteBinding(pr.locator);
       const queuedUnresolve = runQueued(resolveKey(threadId), async () => {
         const didResolveOnServer = await resolveSettled;
         if (!didResolveOnServer) throw SKIP_UNRESOLVE;
@@ -3707,6 +3720,7 @@ const resolveThreadWithUndo = (
               threadId,
             }),
           acknowledgedReview,
+          binding,
         );
       });
       queuedUnresolve.catch(() => undefined);
@@ -3714,11 +3728,14 @@ const resolveThreadWithUndo = (
       // Start the optimistic `{ resolved: false }` mutation BEFORE restoring
       // Inbox/Diff focus so `getReviewFor(pr)` already reads `isResolved: false`
       // (keeping `inboxFilter: "unresolved"` intact).
-      const mutationPromise = projectReviewWrite(pr, () => queuedUnresolve, {
-        kind: "resolve",
-        threadId,
-        resolved: false,
-      });
+      const mutationPromise = projectReviewWrite(
+        pr,
+        () => queuedUnresolve,
+        { kind: "resolve", threadId, resolved: false },
+        undefined,
+        undefined,
+        binding,
+      );
 
       if (inboxThread) {
         showInInbox(pr, threadId);

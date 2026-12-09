@@ -141,6 +141,7 @@ const adoptServerSession = (_client: unknown, pr: PrRefPayload, payload: Session
   queryClient.setQueryData(def.queryKey, payload);
 };
 import { queryClient } from "./queryClient.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { actingKey, hasPendingWrites, installPrScope } from "./queries/acting.ts";
 import { resetMergeOperationsForTests } from "./lib/mergeOperations.ts";
 import {
@@ -6730,6 +6731,54 @@ describe("review inbox actions", () => {
     expect(postUrls.filter((u) => u.includes("/review/unresolve"))).toHaveLength(1);
     expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(false);
     expect(useUi.getState().toast?.message).toBe("Undone: thread resolved");
+  });
+
+  it("an Undo pressed while the resolve is out is sent only as the account it was pressed under", async () => {
+    let releaseResolve!: () => void;
+    const resolveHeld = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    const resolvedB = { ...threadB, isResolved: true };
+    const spy = vi.fn<FakeFetch>((url) => {
+      if (url.includes("/review/resolve")) {
+        return resolveHeld.then(() => ({
+          ok: true,
+          json: () => Promise.resolve(makeReview({ threads: [threadA, resolvedB, threadC] })),
+        }));
+      }
+      // The resolve's answer, read under the old binding, is dropped: its lookup says it ran.
+      if (url.includes("/review/ops/")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ status: "committed", committed: 2 }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ threads: [threadA, threadB, threadC] })),
+      });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    try {
+      const resolving = resolveThreadFromInbox(threadB);
+      const undoing = undoLastReview();
+      await vi.waitFor(() =>
+        expect(spy.mock.calls.some(([url]) => url.includes("/review/resolve"))).toBe(true),
+      );
+      // The tab is bound to another account before the resolve ahead of the Undo lands.
+      await setAccountRevision("after");
+      releaseResolve();
+      await Promise.allSettled([resolving, undoing]);
+
+      const posts = spy.mock.calls
+        .filter(([, init]) => (init?.method ?? "GET") === "POST")
+        .map(([url]) => url);
+      expect(posts.filter((u) => u.includes("/review/resolve"))).toHaveLength(1);
+      expect(posts.filter((u) => u.includes("/review/unresolve"))).toHaveLength(0);
+    } finally {
+      resetAccountRevisionForTests();
+    }
   });
 
   it("skips /review/unresolve cleanly if an in-flight /review/resolve fails after the user already pressed `u`", async () => {

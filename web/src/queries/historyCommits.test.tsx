@@ -62,6 +62,8 @@ import {
 } from "./commits.ts";
 import { commentAnchorQuery, resolveCommentAnchor, useCommentAnchor } from "./commentAnchor.ts";
 import { elsewhere } from "./snapshot.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
+import { seeEpoch } from "../lib/reviewOwners.ts";
 import { addCommentAt, NOT_AT_HEAD_TOAST, refreshPr, SESSION_LOADING_TOAST } from "../actions.ts";
 
 const wrapper = ({ children }: { children: ReactNode }) =>
@@ -1010,6 +1012,32 @@ describe("history, blame, blob, lines, linemap, and commit query definitions", (
     probeNetwork();
     await addCommentAt(probeFile, { side: "LEFT", line: 3 }, "note");
     expect(probeUrls.some((u) => u.includes("/linemap"))).toBe(true);
+  });
+
+  it("a comment is sent only as the account of its click, never one bound while its anchor resolves", async () => {
+    seedProbe();
+    resetUi({ pr: fixtureRef, scope: C2, path: "new.ts", booted: true, hideWhitespace: true });
+    seeEpoch(fixtureRef, 3);
+    const posts: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") posts.push(url);
+        if (url.includes("/linemap")) {
+          // The tab is bound to another account while the anchor is resolved.
+          await setAccountRevision("after");
+          return new Response(JSON.stringify({ status: "same", hunks: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify(emptyReview), { status: 200 });
+      }),
+    );
+    try {
+      const outcome = await addCommentAt(probeFile, { side: "LEFT", line: 3 }, "note");
+      expect(outcome.posted).toBe(false);
+      expect(posts.filter((url) => url.includes("/review/comments"))).toEqual([]);
+    } finally {
+      resetAccountRevisionForTests();
+    }
   });
 
   it("session resolution retains rename traversal after the viewed commit", async () => {
