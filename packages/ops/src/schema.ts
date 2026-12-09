@@ -171,6 +171,7 @@ export interface OpReject {
 export interface GrammarProvider {
   languageForPath(path: string): string | null;
   identifierNodeTypes(language: string): ReadonlySet<string> | null;
+  reservedKeywords?(language: string): ReadonlySet<string> | null;
   parse(path: string, source: string): Tree | null;
   warm(paths: readonly string[]): Promise<void>;
 }

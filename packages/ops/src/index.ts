@@ -1,3 +1,7 @@
+import { applyRenameIdentifier, applyRenameIdentifierAsync } from "./renameOp.ts";
+import { applyDeleteSpan, applyMoveSpan } from "./spanOps.ts";
+import type { GrammarProvider, OpApplyResult, OpPrimitive, OpReject, RepoPath } from "./schema.ts";
+
 export {
   ABSENT_BLOB,
   ABSENT_BLOB_OID,
@@ -45,3 +49,51 @@ export {
   isIndentationSignificant,
   splitLinesBytes,
 } from "./spanOps.ts";
+
+export {
+  createWasmGrammarProvider,
+  opsLanguageForPath,
+  resolveOpsGrammarsDir,
+  type SupportedOpsLanguage,
+} from "./grammars.ts";
+
+export { applyRenameIdentifier, applyRenameIdentifierAsync } from "./renameOp.ts";
+
+/** Synchronous unified dispatcher for all operation primitives (requires warmed grammars for rename_id). */
+export const applyOp = (
+  inputs: ReadonlyMap<RepoPath, Uint8Array | null>,
+  op: OpPrimitive,
+  grammars?: GrammarProvider,
+): OpApplyResult | OpReject => {
+  if (op.kind === "move_span") {
+    return applyMoveSpan(inputs, op, grammars);
+  }
+  if (op.kind === "delete_span") {
+    return applyDeleteSpan(inputs, op);
+  }
+  if (!grammars) {
+    return { ok: false, reason: "GrammarProvider is required for rename_id" };
+  }
+  return applyRenameIdentifier(inputs, op, grammars);
+};
+
+/** Async unified dispatcher that warms needed grammars before applying an operation primitive. */
+export const applyOpAsync = async (
+  inputs: ReadonlyMap<RepoPath, Uint8Array | null>,
+  op: OpPrimitive,
+  grammars?: GrammarProvider,
+): Promise<OpApplyResult | OpReject> => {
+  if (op.kind === "move_span") {
+    if (op.reindent && grammars) {
+      await grammars.warm([op.dstPath]);
+    }
+    return applyMoveSpan(inputs, op, grammars);
+  }
+  if (op.kind === "delete_span") {
+    return applyDeleteSpan(inputs, op);
+  }
+  if (!grammars) {
+    return { ok: false, reason: "GrammarProvider is required for rename_id" };
+  }
+  return applyRenameIdentifierAsync(inputs, op, grammars);
+};
