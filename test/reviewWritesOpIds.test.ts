@@ -720,6 +720,52 @@ void test("an id the registry let go is never run again, however many ids pass t
   assert.equal((await lookup(posted)).status, "unknown");
 });
 
+void test("a submit counts as committed only once GitHub accepts the submit itself", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  let submits = 0;
+  server.gh.respondAlways("submitPullRequestReview(", () => {
+    submits += 1;
+    return JSON.stringify({
+      data: null,
+      errors: [
+        {
+          message:
+            "Could not comment for pull request review. You need to leave a comment indicating the requested changes.",
+        },
+      ],
+    });
+  });
+  // GitHub starts no pending review: nothing to submit, and nothing is submitted.
+  server.gh.respondWhen(
+    "addPullRequestReview(",
+    JSON.stringify({ data: { addPullRequestReview: { pullRequestReview: null } } }),
+  );
+  const none = await sendWrite("POST", "review/submit", "op-submit-none", {
+    event: "COMMENT",
+    body: "",
+  });
+  assert.notEqual(none.status, 200);
+  assert.notEqual((await parseJson(none)).code, "outcome-unknown");
+  assert.equal(submits, 0);
+  assert.equal((await lookup("op-submit-none")).status, "refused");
+
+  // A pending review is started, and GitHub refuses the empty submit outright: refused, since
+  // starting a pending review is not submitting it.
+  server.gh.respondWhen(
+    "addPullRequestReview(",
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "REV_2", body: "" } } },
+    }),
+  );
+  const empty = await sendWrite("POST", "review/submit", "op-submit-empty", {
+    event: "COMMENT",
+    body: "",
+  });
+  assert.equal(empty.status, 400, await empty.clone().text());
+  assert.equal(submits, 1);
+  assert.equal((await lookup("op-submit-empty")).status, "refused");
+});
+
 void test("late POST arriving after lookup is refused with zero GitHub calls", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   let mutationCalls = 0;

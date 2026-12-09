@@ -10471,11 +10471,10 @@ export const startServer = async ({
         if (blocked !== null) throw new BadRequest(blocked);
         // Submitting with no pending review (e.g. a plain Approve) still goes
         // through a pending review — created and submitted in one request.
-        const reviewId = await ensurePendingReview(
-          session.repo,
-          session.pr.number,
-          change,
-          gh!.account,
+        // Starting it is not submitting it: its mutation is settled apart, so
+        // this write's outcome is the submit's alone.
+        const reviewId = await runWithMutationAttempt(createMutationAttempt(), () =>
+          ensurePendingReview(session.repo, session.pr.number, change, gh!.account),
         );
         const result = await withOwnMutation(ref, async () => {
           const submitted = await change
