@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v20";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "f6dc2eb6787bb10f673b0b71034e1ca8155287c8e9b9d578878e360b891b527c";
+  "302fb72261b4ec49214b3d1a33d5ab9ea77a72d0ebf6a1ba8f2aeb6f1c797457";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -1978,6 +1978,7 @@ function expandSingleGroupsWithInternalEdits(
   baseWeight: number,
   minLines: number,
   minSimilarity: number,
+  deferredReflow: MatchCandidate[],
 ): CandidateGroup[] {
   const singleSeeds: MatchCandidate[] = [];
   for (const group of baseGroups) {
@@ -2000,8 +2001,6 @@ function expandSingleGroupsWithInternalEdits(
   const stepCaches = new Map<string, Map<number, GapStep | null>>();
   const summaryCaches = new Map<string, Map<number, WalkSummary>>();
   const triedExtents = new Set<string>();
-  // The score of each extent proposed, by its key
-  const proposedScores = new Map<string, number>();
 
   for (const seed of singleSeeds) {
     const dRun = delRuns[seed.delRunIdx]!;
@@ -2167,10 +2166,9 @@ function expandSingleGroupsWithInternalEdits(
     const propose = (
       ext: { dStart: number; dEnd: number; aStart: number; aEnd: number; aligned: number },
       scoredByAlignment: boolean,
-      minScore = -Infinity,
-    ): number | undefined => {
+    ): void => {
       const gapKey = `${seed.delRunIdx}:${ext.dStart}-${ext.dEnd}->${seed.addRunIdx}:${ext.aStart}-${ext.aEnd}`;
-      if (triedExtents.has(gapKey)) return proposedScores.get(gapKey);
+      if (triedExtents.has(gapKey)) return;
       triedExtents.add(gapKey);
 
       const subD = dRun.lines.slice(ext.dStart, ext.dEnd + 1);
@@ -2198,7 +2196,9 @@ function expandSingleGroupsWithInternalEdits(
       const sim = (2 * lcs) / (dLen + aLen);
       if (sim < minSimilarity) return undefined;
 
-      seenExpanded.add(gapKey);
+      // A reflowed extent does not keep the bridge from proposing the same range: it may yet be
+      // rejected, and the bridged candidate is the one the detector had without crossing reflows.
+      if (!scoredByAlignment) seenExpanded.add(gapKey);
 
       const gLen = Math.max(dLen, aLen);
       const expansion: MatchCandidate = {
@@ -2211,20 +2211,16 @@ function expandSingleGroupsWithInternalEdits(
         length: gLen,
         kind: "edited",
         text: subD.map(getKey).join("\n"),
-        score: Math.max(seed.score + 1, lcs * baseWeight - 1, minScore),
+        score: Math.max(seed.score + 1, lcs * baseWeight - 1),
       };
       expandedCandidates.push(expansion);
       if (scoredByAlignment) reflowExpansions.add(expansion);
-      proposedScores.set(gapKey, expansion.score);
-      return expansion.score;
     };
 
     // An extent that crossed a reflow is proposed alongside the part of its walk before the first
-    // reflow, which is the extent the walk had before reflows were crossed: if the wider one is
-    // later rejected (as ambiguous, or for a shared block) or is kept from the bridge, that one
-    // still stands, as it always did. The wider one contains it, so it scores at least one more,
-    // as an expansion does over its seed, and is claimed first when both stand.
-    let preScore: number | undefined;
+    // reflow, which is the extent the walk had before reflows were crossed, so the detector's own
+    // candidates are exactly those it had without crossing reflows. The wider one is applied only
+    // after every pass, where it can join or extend the moves they gave (see detectMoves).
     if (byAlignment) {
       const pre = {
         dStart: backward.preD,
@@ -2238,33 +2234,10 @@ function expandSingleGroupsWithInternalEdits(
         pre.dEnd !== seed.delEnd ||
         pre.aStart !== seed.addStart ||
         pre.aEnd !== seed.addEnd;
-      if (preWalked) preScore = propose(pre, false);
+      if (preWalked) propose(pre, false);
     }
-    propose(extent, byAlignment, preScore === undefined ? -Infinity : preScore + 1);
+    propose(extent, byAlignment);
   }
-
-  // Each seed in a reflowed chain proposes its own extent, and those of neighbouring seeds overlap.
-  // Of two that score the same, the later is claimed first (the final sort is stable), so the
-  // choice does not depend on the order seeds were visited in. Later rather than earlier because a
-  // search widens an extent backward before forward, so the later one leaves the earlier its own
-  // start: over 19,500 patterns of reflowed islands it left the fewest moves short of the best
-  // coverage. Only these extents are reordered; every other candidate keeps its place.
-  const reflowSlots: number[] = [];
-  expandedCandidates.forEach((c, i) => {
-    if (reflowExpansions.has(c)) reflowSlots.push(i);
-  });
-  const reflowByPosition = reflowSlots
-    .map((i) => expandedCandidates[i]!)
-    .toSorted(
-      (a, b) =>
-        b.delRunIdx - a.delRunIdx ||
-        b.delStart - a.delStart ||
-        b.addRunIdx - a.addRunIdx ||
-        b.addStart - a.addStart,
-    );
-  reflowSlots.forEach((slot, n) => {
-    expandedCandidates[slot] = reflowByPosition[n]!;
-  });
 
   // Bridge adjacent 1->1 fragments in the same (delRun, addRun) separated by <= 2 edited/inserted/deleted lines.
   const pairBuckets = new Map<string, MatchCandidate[]>();
@@ -2500,8 +2473,8 @@ function expandSingleGroupsWithInternalEdits(
   };
 
   // An extent that crossed a reflow is an addition to what the detector found without crossing
-  // reflows: it competes with other such extents, but does not make any other candidate ambiguous,
-  // so it never removes a move found without it, even when it is itself rejected.
+  // reflows: it competes with other such extents, but does not make any other candidate ambiguous.
+  // Those that stand are not claimed here but deferred until every pass is done.
   const combinedGroups = baseGroups.slice();
   for (const exp of expandedCandidates) {
     let ambiguous = false;
@@ -2551,6 +2524,10 @@ function expandSingleGroupsWithInternalEdits(
       unionLines(waivedSources) / (exp.delEnd - exp.delStart + 1);
     if (2 * sharedShare > 1) continue;
 
+    if (reflowExpansions.has(exp)) {
+      deferredReflow.push(exp);
+      continue;
+    }
     combinedGroups.push({
       type: "single",
       delRunIdx: exp.delRunIdx,
@@ -2590,6 +2567,8 @@ export function detectMoves(
   let candidateEvaluations = 0;
 
   const moves: CodeMove[] = [];
+  // Extents that crossed a reflow, applied after every pass (below)
+  const deferredReflow: MatchCandidate[] = [];
 
   const emitProgress = (pass: 1 | 2 | 3): void => {
     if (!onProgress) return;
@@ -3021,6 +3000,7 @@ export function detectMoves(
       baseWeight,
       minLines,
       minSimilarity,
+      deferredReflow,
     );
   };
 
@@ -3286,6 +3266,176 @@ export function detectMoves(
       }
 
       moves.push(move);
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Reflowed extents: each joins or extends the moves found without crossing reflows
+  // -------------------------------------------------------------
+  // An extent that crossed a reflow is applied only where every move it overlaps is a plain
+  // 1 -> 1 move between the same two runs lying wholly inside it: those moves become one. Any
+  // other overlap (a group, a symbol move, another file's move, a move reaching past it) leaves
+  // it out, so a reflow never loses or shortens a move found without it.
+  if (deferredReflow.length > 0 && checkBudget()) {
+    const runsByPath = (runs: LineRun[]) => {
+      const byPath = new Map<string, LineRun[]>();
+      for (const run of runs) {
+        const list = byPath.get(run.path);
+        if (list) list.push(run);
+        else byPath.set(run.path, [run]);
+      }
+      return byPath;
+    };
+    const delByPath = runsByPath(delRuns);
+    const addByPath = runsByPath(addRuns);
+    /** Sets `claimed` for a move's lines (file line numbers) in the runs of its file. */
+    const setClaimed = (
+      byPath: Map<string, LineRun[]>,
+      loc: MoveLocation,
+      value: boolean,
+    ): void => {
+      for (const run of byPath.get(loc.path) ?? []) {
+        const first = run.lines[0]?.lineNumber;
+        if (first === undefined) continue;
+        for (let line = loc.startLine; line <= loc.endLine; line++) {
+          const idx = line - first;
+          if (idx >= 0 && idx < run.lines.length && run.lines[idx]!.lineNumber === line) {
+            run.claimed[idx] = value;
+          }
+        }
+      }
+    };
+    // Every line any move holds, including those of moves claimed outside the runs (the symbol
+    // pre-pass and the below-floor post-pass), counts as claimed.
+    for (const move of moves) {
+      setClaimed(delByPath, move.source, true);
+      setClaimed(addByPath, move.target, true);
+    }
+    if (symbolPrepass) {
+      for (const run of delRuns) {
+        const held = symbolPrepass.claimedOld.get(run.fileId);
+        if (held) run.lines.forEach((l, i) => held.has(l.lineNumber) && (run.claimed[i] = true));
+      }
+      for (const run of addRuns) {
+        const held = symbolPrepass.claimedNew.get(run.fileId);
+        if (held) run.lines.forEach((l, i) => held.has(l.lineNumber) && (run.claimed[i] = true));
+      }
+    }
+    // The lines a move covers in full (a boundary line it takes only part of does not count)
+    const fullStart = (loc: MoveLocation) =>
+      loc.startLine + (loc.startColumn === undefined ? 0 : 1);
+    const fullEnd = (loc: MoveLocation) => loc.endLine - (loc.endColumn === undefined ? 0 : 1);
+    // The moves holding each line, per file and side, so a reflowed extent looks only at its own
+    // lines rather than at every move
+    type Owners = Map<string, Map<number, Set<CodeMove>>>;
+    const oldOwners: Owners = new Map();
+    const newOwners: Owners = new Map();
+    const own = (owners: Owners, loc: MoveLocation, move: CodeMove, holds: boolean): void => {
+      let byLine = owners.get(loc.path);
+      if (!byLine) {
+        byLine = new Map();
+        owners.set(loc.path, byLine);
+      }
+      for (let line = loc.startLine; line <= loc.endLine; line++) {
+        let held = byLine.get(line);
+        if (!held) {
+          held = new Set();
+          byLine.set(line, held);
+        }
+        if (holds) held.add(move);
+        else held.delete(move);
+      }
+    };
+    const ownersOf = (
+      owners: Owners,
+      path: string,
+      from: number,
+      to: number,
+      out: Set<CodeMove>,
+    ): void => {
+      const byLine = owners.get(path);
+      if (!byLine) return;
+      for (let line = from; line <= to; line++) {
+        for (const move of byLine.get(line) ?? []) out.add(move);
+      }
+    };
+    for (const move of moves) {
+      own(oldOwners, move.source, move, true);
+      own(newOwners, move.target, move, true);
+    }
+    const removed = new Set<CodeMove>();
+
+    const ordered = deferredReflow.toSorted(
+      (a, b) =>
+        b.score - a.score ||
+        b.delRunIdx - a.delRunIdx ||
+        b.delStart - a.delStart ||
+        b.addRunIdx - a.addRunIdx ||
+        b.addStart - a.addStart,
+    );
+    for (const cand of ordered) {
+      const dRun = delRuns[cand.delRunIdx]!;
+      const aRun = addRuns[cand.addRunIdx]!;
+      const srcStart = dRun.lines[cand.delStart]!.lineNumber;
+      const srcEnd = dRun.lines[cand.delEnd]!.lineNumber;
+      const tgtStart = aRun.lines[cand.addStart]!.lineNumber;
+      const tgtEnd = aRun.lines[cand.addEnd]!.lineNumber;
+
+      const overlapping = new Set<CodeMove>();
+      ownersOf(oldOwners, dRun.path, srcStart, srcEnd, overlapping);
+      ownersOf(newOwners, aRun.path, tgtStart, tgtEnd, overlapping);
+      const inside: CodeMove[] = [];
+      let blocked = false;
+      for (const move of overlapping) {
+        const contained =
+          !isGroupMove(move) &&
+          !move.symbol &&
+          move.source.path === dRun.path &&
+          move.target.path === aRun.path &&
+          srcStart <= fullStart(move.source) &&
+          fullEnd(move.source) <= srcEnd &&
+          tgtStart <= fullStart(move.target) &&
+          fullEnd(move.target) <= tgtEnd;
+        if (!contained) {
+          blocked = true;
+          break;
+        }
+        inside.push(move);
+      }
+      if (blocked) continue;
+      if (inside.length === 0 && moves.length - removed.size >= maxMoves) {
+        curtailed = true;
+        break;
+      }
+
+      for (const move of inside) {
+        setClaimed(delByPath, move.source, false);
+        setClaimed(addByPath, move.target, false);
+      }
+      if (
+        !isRangeUnclaimed(dRun.claimed, cand.delStart, cand.delEnd) ||
+        !isRangeUnclaimed(aRun.claimed, cand.addStart, cand.addEnd)
+      ) {
+        for (const move of inside) {
+          setClaimed(delByPath, move.source, true);
+          setClaimed(addByPath, move.target, true);
+        }
+        continue;
+      }
+      const joined = claimCandidateWithBoundaries(dRun, cand, aRun);
+      for (const move of inside) {
+        own(oldOwners, move.source, move, false);
+        own(newOwners, move.target, move, false);
+        removed.add(move);
+      }
+      own(oldOwners, joined.source, joined, true);
+      own(newOwners, joined.target, joined, true);
+      moves.push(joined);
+    }
+    if (removed.size > 0) {
+      const kept = moves.filter((move) => !removed.has(move));
+      moves.length = 0;
+      moves.push(...kept);
     }
   }
 

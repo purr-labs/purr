@@ -4482,6 +4482,95 @@ void test("detectMoves claims a reflowed extent before the extent before its ref
   );
 });
 
+void test("detectMoves applies a reflowed extent only where it joins moves wholly inside it", () => {
+  // Without crossing the reflowed `apply` call, the moves are prepare-through-dispatch (bridged
+  // across two replaced lines) and the finish calls. The extent across the reflow would take the
+  // dispatch calls from the first move without containing it, so it is not applied: both moves
+  // stand as they are found without it.
+  const calls = (tag: string, n: number) => Array.from({ length: n }, (_, i) => `  ${tag}${i}();`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...calls("prepare", 4),
+      "  legacyOne(old);",
+      "  legacyTwo(old);",
+      ...calls("dispatch", 4),
+      "  apply(",
+      "    item,",
+      "  );",
+      ...calls("finish", 10),
+    ]),
+    ...newFile("src/b.ts", [
+      ...calls("prepare", 4),
+      "  modernOne.run(fresh);",
+      "  modernTwo.run(fresh);",
+      ...calls("dispatch", 4),
+      "  apply(item);",
+      ...calls("finish", 10),
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      [1, 11, 1, 11],
+      [14, 23, 12, 21],
+    ],
+  );
+});
+
+void test("detectMoves still bridges a range a rejected reflowed extent also covers", () => {
+  // a.ts's reflowed extent reaches c.ts's line 9 and is rejected as ambiguous; b.ts's bridge
+  // across its own `report` call covers the same range and must still be proposed.
+  const calls = (tag: string, n: number) => Array.from({ length: n }, (_, i) => `  ${tag}${i}();`);
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      ...calls("prepare", 7),
+      "  apply(",
+      "    item,",
+      "  );",
+      "  dispatch0();",
+    ]),
+    ...deletedHunk("src/b.ts", 1, [
+      ...calls("dispatch", 5),
+      "  report(",
+      "  value);",
+      ...calls("audit", 5),
+    ]),
+    ...newFile("src/c.ts", [
+      ...calls("prepare", 7),
+      "  apply(item);",
+      ...calls("dispatch", 5),
+      "  report(value);",
+      ...calls("audit", 5),
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.path,
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      ["src/a.ts", 1, 8, 1, 8],
+      ["src/b.ts", 1, 12, 9, 19],
+    ],
+  );
+});
+
 void test("detectMoves claims the later of two equal-scoring reflowed extents first", () => {
   // Islands of 3, 5, 2, 5 and 5 lines with a call joined onto one line between each pair. Two
   // overlapping extents score the same; which is claimed first no longer depends on which seed
