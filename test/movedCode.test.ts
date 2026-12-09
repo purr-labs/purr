@@ -3601,7 +3601,18 @@ function newFile(path: string, lines: string[]): string[] {
   ];
 }
 
-for (const blockLine of ["} else {", "} catch {", "} finally {", "try {", "do {"]) {
+for (const blockLine of [
+  "} else {",
+  "} catch {",
+  "} finally {",
+  "try {",
+  "do {",
+  "return (",
+  "return [",
+  "default: {",
+  "return null;",
+  ") : null}",
+]) {
   void test(`detectMoves does not match two blocks on a shared \`${blockLine}\` alone`, () => {
     // a.ts deletes a `switch` case and b.ts adds an unrelated helper. The only lines they share
     // are a closing `});`, a line of block keywords and the opening of a call to the same

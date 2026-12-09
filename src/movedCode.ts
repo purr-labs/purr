@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v22";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "6e4204e18734fef2ac259d7172dcc2d703bd5bce4a5685735746d663302bac4e";
+  "7793630f6eefb82e1c62ab4fb567ecb1c28a7bc2bce892757de6a0c0dad60b70";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -326,28 +326,35 @@ export function isGroupMove(move: CodeMove): boolean {
 
 const COMMENT_LINE = /^(\/\/.*|\/\*.*\*\/|\*.*|#.*|--.*)$/;
 
+// Keywords that shape control flow or stand for no value but name nothing in the code.
+const NAMELESS_KEYWORDS = "break|continue|return|else|default|pass|nil|null|try|catch|finally|do";
+
+// One nameless keyword, alone on its line but for a trailing `;` or `:`.
+const LONE_KEYWORD_LINE = new RegExp(`^(?:${NAMELESS_KEYWORDS})[;:]?$`);
+
+// Nameless keywords with only brackets and separators around them, such as `} else {`,
+// `return (` or `default: {`.
+const KEYWORD_LINE = new RegExp(
+  `^[\\s{}()[\\]:;]*(?:(?:${NAMELESS_KEYWORDS})\\b[\\s{}()[\\]:;]*)+$`,
+);
+
 function isSubstantive(trimmed: string): boolean {
   if (trimmed.length < 2) return false;
   // Punctuation and brackets only
   if (/^[{}()[\];,.<>:=+\-*/%&|^!~?]+$/.test(trimmed)) return false;
-  // Pure control or comment keywords with optional trailing punctuation
-  if (/^(break|continue|return|else|default|pass|nil|null)[;:]?$/.test(trimmed)) return false;
+  if (LONE_KEYWORD_LINE.test(trimmed)) return false;
   if (COMMENT_LINE.test(trimmed)) return false;
   // Must contain some identifier / alphanumeric chars
   return /[a-zA-Z0-9_]{2,}/.test(trimmed);
 }
 
-// A line made only of block keywords, braces, parentheses and colons, such as `} else {`,
-// `try {` or `finally:`: it shapes a block but names nothing.
-const BLOCK_LINE = /^[\s{}():]*(?:(?:else|try|catch|finally|do)\b[\s{}():]*)+$/;
-
 /**
- * A substantive line that is not a block line. A lightly edited match grows from one exact line
- * by similar ones, so that seed line is its only exact evidence and must identify the code; a
- * run of exact lines is evidence as a whole and needs no such line.
+ * A substantive line that is more than nameless keywords and brackets. A lightly edited match
+ * grows from one exact line by similar ones, so that seed line is its only exact evidence and
+ * must identify the code; a run of exact lines is evidence as a whole and needs no such line.
  */
 function isIdentifyingLine(trimmed: string): boolean {
-  return isSubstantive(trimmed) && !BLOCK_LINE.test(trimmed);
+  return isSubstantive(trimmed) && !KEYWORD_LINE.test(trimmed);
 }
 
 function hasMeaningfulContent(lines: IndexedLine[]): boolean {
