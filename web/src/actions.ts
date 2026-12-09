@@ -203,7 +203,13 @@ import {
 } from "./queries/acting.ts";
 import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMutations.ts";
 import { reviewQuery } from "./queries/review.ts";
-import { projectReview, runReviewMutation } from "./queries/reviewMutations.ts";
+import {
+  projectReview,
+  reviewOfWrite,
+  runReviewMutation,
+  type ReviewWriteAck,
+  type ReviewWriteResult,
+} from "./queries/reviewMutations.ts";
 import type { ReviewEdit } from "./lib/reviewEdits.ts";
 import { marksQuery } from "./queries/marks.ts";
 import { mutateNotesQuery } from "./queries/notes.ts";
@@ -548,7 +554,7 @@ export const updatePrDescription = async (
               payload,
             ),
           // Committed with its answer lost: what it wrote is what GitHub now has.
-          () => Promise.resolve({ ok: true, body }),
+          () => ({ ok: true, body }),
         );
       } catch (error) {
         if (error instanceof ApiError && error.code === "description-changed") {
@@ -594,27 +600,13 @@ const MAY_NOT_BE_POSTED_TEXT =
 const MAY_NOT_BE_SAVED_TEXT = "May not have been saved. Check the review, then send it again.";
 
 /**
- * The review a write confirmed committed answers, its own answer lost: read again from the
- * server, past anything cached. The write stands whatever that read does: when it fails, the
- * answer is the review as cached, marked unconfirmed (as the server marks a write whose
- * follow-up read failed), and the review query is read again on its own.
+ * A review write its lookup confirmed committed, its own answer lost: acknowledged at the
+ * revision it committed, with no review. Its edit shows until the review, read again on its own,
+ * includes it.
  */
-const rereadReview = async (pr: PrLocated): Promise<ReviewPayload> => {
-  const queryKey = reviewQuery(pr).queryKey;
-  await queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
-  try {
-    return await queryClient.fetchQuery(reviewQuery(pr));
-  } catch {
-    void queryClient.invalidateQueries({ queryKey, exact: true });
-    const cached = queryClient.getQueryData(queryKey) ?? {
-      pending: null,
-      threads: [],
-      conversation: [],
-      timeline: [],
-    };
-    return { ...cached, writeUnconfirmed: true };
-  }
-};
+const acknowledgedReview = (committed: number, epoch: number): ReviewWriteAck => ({
+  acknowledged: { epoch, revision: committed },
+});
 
 /**
  * Opens `pr`'s session for a write, which acquires the PR, and sees the epoch it names: from
@@ -636,23 +628,23 @@ const openForWrite = async (pr: PrLocated, again: boolean): Promise<void> => {
 
 /**
  * Sends a review write under its operation id (`sendReviewWrite`) and answers what it settled
- * as: its answer, or, committed with its answer lost, `reread()` (never sent again), which must
- * not fail: a write confirmed committed succeeds, whatever its refresh does. A refusal
+ * as: its answer, or, committed with its answer lost, `committed(revision, epoch)` (never sent
+ * again): a write its outcome confirmed committed succeeds, with nothing read for it. A refusal
  * throws the server's own error; a write that may have run, or that another owner took over,
  * throws `WriteNotSettledError` and is offered again by its caller, which keeps the draft.
  */
-const settledReviewWrite = async <R>(
+const settledReviewWrite = async <R, C>(
   pr: PrLocated,
   request: (operation: Operation) => Promise<R>,
-  reread: () => Promise<R>,
-): Promise<R> => {
+  committed: (revision: number, epoch: number) => C,
+): Promise<R | C> => {
   const outcome = await sendReviewWrite(
     pr,
     (op, epoch) => request({ op, epoch }),
     (again) => openForWrite(pr, again),
   );
   if (outcome.kind === "answered") return outcome.answer;
-  if (outcome.kind === "committed") return reread();
+  if (outcome.kind === "committed") return committed(outcome.committed, outcome.epoch);
   if (outcome.kind === "refused") {
     if (outcome.error !== undefined) throw outcome.error;
     throw new WriteNotSettledError(outcome.reason);
@@ -675,10 +667,10 @@ const mutateReview = (
   edit?: ReviewEdit,
   scopeId?: string,
   temporary?: ReviewEdit,
-): Promise<ReviewPayload> =>
+): Promise<ReviewWriteResult> =>
   projectReviewWrite(
     pr,
-    () => settledReviewWrite(pr, fn, () => rereadReview(pr)),
+    () => settledReviewWrite(pr, fn, acknowledgedReview),
     edit,
     scopeId,
     temporary,
@@ -687,11 +679,11 @@ const mutateReview = (
 /** Runs `fn`, a review write already settled, and projects its pending edit over server data. */
 const projectReviewWrite = async (
   pr: PrLocated,
-  fn: () => Promise<ReviewPayload>,
+  fn: () => Promise<ReviewWriteResult>,
   edit?: ReviewEdit,
   scopeId?: string,
   temporary?: ReviewEdit,
-): Promise<ReviewPayload> => {
+): Promise<ReviewWriteResult> => {
   const client = queryClient;
   // The write's keys and its account check go under the PR's revision. Only a
   // PR with no acting answer yet waits: a write on an open tab starts at once.
@@ -705,7 +697,8 @@ const projectReviewWrite = async (
     temporary || scopeId?.startsWith("comment:") ? "outbox-capable" : scopeId,
     temporary,
   );
-  if (before) expandCreatedThreads(pr, before, review);
+  const answered = reviewOfWrite(review);
+  if (before && answered) expandCreatedThreads(pr, before, answered);
   return review;
 };
 
@@ -2942,7 +2935,7 @@ const addCommentTo = async (
     dismissToastFor(targetKey);
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
-    if (review.outboxWrite) toast(SAVED_OFFLINE_TOAST);
+    if (reviewOfWrite(review)?.outboxWrite) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return POSTED;
   } catch (error) {
@@ -3244,7 +3237,7 @@ const addFileCommentTo = async (
       );
     }
     dismissToastFor(targetKey);
-    if (review.outboxWrite) toast(SAVED_OFFLINE_TOAST);
+    if (reviewOfWrite(review)?.outboxWrite) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return POSTED;
   } catch (error) {
@@ -3374,7 +3367,7 @@ export const deleteComment = (id: string): Promise<void> => {
 export const adoptOutbox = async (
   entryIds: string[],
   targetPr?: PrRefPayload,
-): Promise<ReviewPayload | null> => {
+): Promise<ReviewWriteResult | null> => {
   const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
     const review = await mutateReview(pr, (operation) =>
@@ -3390,7 +3383,7 @@ export const adoptOutbox = async (
 export const discardOutbox = async (
   entryIds: string[],
   targetPr?: PrRefPayload,
-): Promise<ReviewPayload | null> => {
+): Promise<ReviewWriteResult | null> => {
   const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
     const review = await mutateReview(pr, (operation) =>
@@ -3407,7 +3400,7 @@ export const discardOutbox = async (
  * Post again: outbox entries whose replay may have reached GitHub go back to the queue and are
  * replayed at once, by the user's choice alone.
  */
-export const requeueOutbox = async (entryIds: string[]): Promise<ReviewPayload | null> => {
+export const requeueOutbox = async (entryIds: string[]): Promise<ReviewWriteResult | null> => {
   const pr = activePr();
   try {
     return await mutateReview(pr, (operation) =>
@@ -3430,7 +3423,7 @@ const replyToThreadOn = async (
   threadId: string,
   body: string,
   show: () => void,
-): Promise<ReviewPayload | null> => {
+): Promise<ReviewWriteResult | null> => {
   const targetKey = replyDraftKey(threadId);
   try {
     const review = await mutateReview(
@@ -3459,8 +3452,8 @@ const replyToThreadOn = async (
       useUi.setState((state) => (state.replyTo === threadId ? { replyTo: null } : {}));
     }
     dismissToastFor(targetKey);
-    if (review.outboxWrite) toast(SAVED_OFFLINE_TOAST);
-    else toast(review.pending ? "Reply added to pending review" : "Reply posted");
+    if (reviewOfWrite(review)?.outboxWrite) toast(SAVED_OFFLINE_TOAST);
+    else toast(reviewOfWrite(review)?.pending ? "Reply added to pending review" : "Reply posted");
     return review;
   } catch (error) {
     failureToast("Reply failed", error, { label: "Show", key: targetKey, run: show });
@@ -3505,7 +3498,7 @@ const replyWithOptionalResolveOn = async (
   const review = await replyToThreadOn(pr, thread.id, body, options.showFailedReply);
   if (!review) return false;
   if (!options.resolve) return true;
-  if (review.offline) {
+  if (reviewOfWrite(review)?.offline) {
     toast("Reply saved locally — resolve skipped, it needs GitHub", options.offlineAction);
     return true;
   }
@@ -3519,7 +3512,10 @@ const replyWithOptionalResolveOn = async (
  * at a time — which is exactly the duplicate the user hit ("I clicked Done,
  * nothing happened, I clicked again, I got two Done comments").
  */
-export const replyToThread = (threadId: string, body: string): Promise<ReviewPayload | null> => {
+export const replyToThread = (
+  threadId: string,
+  body: string,
+): Promise<ReviewWriteResult | null> => {
   const pr = activePr();
   const fallback = threadFallbackLocation(getReviewFor(pr)?.threads.find((t) => t.id === threadId));
   return runExclusive(replyKey(threadId), () =>
@@ -3563,7 +3559,7 @@ const setThreadResolvedFor = async (
     suppressFailureToast?: () => boolean;
     onBeforeFailureToast?: () => void;
   },
-): Promise<ReviewPayload | null> => {
+): Promise<ReviewWriteResult | null> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
   try {
     return await mutateReview(
@@ -3627,7 +3623,7 @@ const resolveThreadWithUndo = (
             post<ReviewPayload>(withOperation(prUrl(pr, "/review/unresolve"), operation), {
               threadId,
             }),
-          () => rereadReview(pr),
+          acknowledgedReview,
         );
       });
       queuedUnresolve.catch(() => undefined);
@@ -4261,7 +4257,7 @@ const toggleReactionOn = async (
             );
             return { ...base, stamp: ack.stamp };
           },
-          () => rereadReview(pr),
+          acknowledgedReview,
         ),
       `reaction:${subjectId}:${content}`,
     );
@@ -4314,7 +4310,7 @@ export const addConversationComment = (body: string): Promise<boolean> => {
         temporaryComment(body, { type: "conversation" }),
       );
       dismissToastFor(conversationDraftKey());
-      toast(review.outboxWrite ? SAVED_OFFLINE_TOAST : "Comment posted");
+      toast(reviewOfWrite(review)?.outboxWrite ? SAVED_OFFLINE_TOAST : "Comment posted");
       return true;
     } catch (error) {
       failureToast("Comment failed", error, {
@@ -6369,7 +6365,7 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
             );
             return { ...base, stamp: result.stamp };
           },
-          () => rereadReview(pr),
+          acknowledgedReview,
         ),
       "review:submit",
     );
@@ -6397,7 +6393,13 @@ export const discardReview = (): Promise<void> => {
     saveDraftFor(pr, reviewBodyDraftKey(sentAs), "");
     if (isActive(pr) && sentAs === (actingOf(pr)?.identityKey ?? null)) {
       const { drafts, draftMeta } = useUi.getState();
-      const orphans = draftUpkeep(drafts, draftMeta, review, sentAs).orphaned;
+      // Acknowledged with no review, nothing judges the drafts here: the review read next does.
+      const orphans = draftUpkeep(
+        drafts,
+        draftMeta,
+        reviewOfWrite(review) ?? undefined,
+        sentAs,
+      ).orphaned;
       for (const key of orphans) clearMountedDraftDom(key, pr.locator);
       if (orphans.length > 0) clearDrafts(orphans);
     }

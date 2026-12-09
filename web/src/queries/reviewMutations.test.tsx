@@ -13,7 +13,12 @@ import {
 } from "../test/fixtures.tsx";
 import { reviewQuery } from "./review.ts";
 import { sessionQuery } from "./session.ts";
-import { projectReview, runReviewMutation, useReviewProjection } from "./reviewMutations.ts";
+import {
+  projectReview,
+  runReviewMutation,
+  useReviewProjection,
+  type ReviewWriteResult,
+} from "./reviewMutations.ts";
 
 it("projects overlapping mutations and drops only the failed edit until a stamped read confirms the other", async () => {
   const client = new QueryClient({
@@ -39,8 +44,8 @@ it("projects overlapping mutations and drops only the failed edit until a stampe
   );
   const first = Promise.withResolvers<typeof base>();
   const second = Promise.withResolvers<typeof base>();
-  let firstWrite: Promise<typeof base>;
-  let secondWrite: Promise<typeof base>;
+  let firstWrite: Promise<ReviewWriteResult>;
+  let secondWrite: Promise<ReviewWriteResult>;
   act(() => {
     firstWrite = runReviewMutation(
       client,
@@ -77,7 +82,7 @@ it("projects overlapping mutations and drops only the failed edit until a stampe
 
 afterEach(() => resetAccountRevisionForTests());
 
-it("rejects a review response after an account change", async () => {
+it("succeeds a write answered after an account change, and drops the review it carried", async () => {
   await setAccountRevision("old");
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -97,7 +102,9 @@ it("rejects a review response after an account change", async () => {
   await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
   await setAccountRevision("new");
   response.resolve({ ...base, stamp: { epoch: 1, revision: 2 } });
-  await expect(write).rejects.toThrow("no longer matches");
+  // The write ran as the binding it was sent as: it succeeded, acknowledged at its stamp. The
+  // review it carried is that binding's and is never adopted.
+  await expect(write).resolves.toEqual({ acknowledged: { epoch: 1, revision: 2 } });
   expect(client.getQueryData(oldKey)).toEqual(base);
   expect(client.getQueryData(reviewQuery(fixtureRef).queryKey)).toBeUndefined();
   client.clear();

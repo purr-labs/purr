@@ -17,7 +17,13 @@ import {
   resetAccountRevisionForTests,
 } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
-import { actingKey, adoptActing, ensureActing, installPrScope } from "./queries/acting.ts";
+import {
+  actingKey,
+  adoptActing,
+  ensureActing,
+  installPrScope,
+  staleActing,
+} from "./queries/acting.ts";
 import { defineQuery } from "./queries/define.ts";
 import { assetUrlsKey, prKey, resolvePrKey, userProfileKey } from "./queries/keys.ts";
 import { prReadScope } from "./lib/prRef.ts";
@@ -192,6 +198,25 @@ describe("binding incarnation adoption", () => {
     await expect(post(`${PR}/review/comments`, { body: "x" })).rejects.toBeInstanceOf(
       IncarnationEndedError,
     );
+  });
+
+  it("sends no write whose binding moved while it waited for the PR's acting answer", async () => {
+    let actingReads = 0;
+    const rebound = Promise.withResolvers<void>();
+    const net = server(async (path) => {
+      if (path !== `${PR}/acting`) return json({ threads: [] }, "i2");
+      actingReads += 1;
+      if (actingReads === 1) return json(acting(), "i1");
+      await rebound.promise;
+      return json(acting(), "i2");
+    });
+    await ensureActing(ref);
+    // The acting answer is read again (a rebind in flight); the write issued now waits for it.
+    staleActing(prKey(ref));
+    const write = post(`${PR}/review/comments`, { body: "x" });
+    rebound.resolve();
+    await expect(write).rejects.toMatchObject({ code: "account-changed" });
+    expect(net.to("review/comments")).toEqual([]);
   });
 
   it("a query whose answer was dropped reads again under the current incarnation", async () => {

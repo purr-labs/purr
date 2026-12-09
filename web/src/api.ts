@@ -547,6 +547,8 @@ const executeFetch = async (
   // wait: its keys and account checks were built with it. A change that needs
   // no account was issued under none.
   let issued = pr !== null && pr.needsAccount !== false ? pr.resolver.revisionOf(pr.key) : null;
+  // And the binding incarnation it was issued under: the binding it is sent as.
+  const issuedIncarnation = pr !== null ? pr.resolver.incarnationOf(pr.key) : null;
 
   // If auth resync is running and this is not boot/auth read, wait for it
   if (inFlightAuth !== null && pathKind !== "boot" && pathKind !== "auth") {
@@ -562,11 +564,16 @@ const executeFetch = async (
     }
     if (pr.needsAccount) {
       await pr.resolver.ensure(pr.ref);
-      // A request never goes out under a revision it did not start with: the
-      // PR's acting answer moved while it waited (AGENTS.md §6). A read is
-      // discarded (its views re-key and ask again); a write fails visibly, as
+      // A request never goes out under a revision or a binding it did not start
+      // with: the PR's acting answer moved while it waited (AGENTS.md §6). A read
+      // is discarded (its views re-key and ask again); a write fails visibly, as
       // the server refuses a write from a revision that is no longer current.
-      if (issued !== null && pr.resolver.revisionOf(pr.key) !== issued) {
+      // Checked here, after the last wait, right before it is sent.
+      const incarnation = pr.resolver.incarnationOf(pr.key);
+      if (
+        (issued !== null && pr.resolver.revisionOf(pr.key) !== issued) ||
+        (issuedIncarnation !== null && incarnation !== null && incarnation !== issuedIncarnation)
+      ) {
         if (isNonGet)
           throw new ApiError(
             "The tab's account changed before this was sent",

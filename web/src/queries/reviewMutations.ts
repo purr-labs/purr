@@ -6,7 +6,7 @@ import {
   type QueryClient,
   type Mutation,
 } from "@tanstack/react-query";
-import type { PrLocated, ReviewPayload } from "@purr/api-types";
+import type { PrLocated, ProcessStamp, ReviewPayload } from "@purr/api-types";
 import { DiscardedResponseError, incarnationOfPr, revisionOfPr } from "../api.ts";
 import {
   applyPendingReviewEdits,
@@ -17,6 +17,34 @@ import {
 } from "../lib/reviewEdits.ts";
 import { reviewKey, reviewPrefix, prKey } from "./keys.ts";
 import { reviewQuery } from "./review.ts";
+
+/**
+ * A review write its own operation outcome confirmed committed, read with no review: its
+ * acknowledgement (the ledger stamp it committed at) when known. Whether a write succeeded is
+ * its outcome's to say; the review shown is a separate read, never made up from a cached one.
+ */
+export interface ReviewWriteAck {
+  readonly acknowledged: ProcessStamp | undefined;
+}
+
+/** What a review write answers: the review its answer carried, or only its acknowledgement. */
+export type ReviewWriteResult = ReviewPayload | ReviewWriteAck;
+
+/** The review a write's answer carried; null when it was acknowledged with none. */
+export const reviewOfWrite = (result: ReviewWriteResult): ReviewPayload | null =>
+  "acknowledged" in result ? null : result;
+
+/** The stamp a write's answer acknowledges. */
+const ackOf = (result: ReviewWriteResult | undefined): ProcessStamp | undefined =>
+  result === undefined
+    ? undefined
+    : "acknowledged" in result
+      ? result.acknowledged
+      : (result.ackStamp ?? result.stamp);
+
+/** Whether a write answered without the review it wrote, which shows its edit until read. */
+const withoutReview = (result: ReviewWriteResult | undefined): boolean =>
+  result !== undefined && ("acknowledged" in result || result.writeUnconfirmed === true);
 
 interface ReviewVariables {
   edit?: ReviewEdit;
@@ -34,7 +62,7 @@ const selectMutation = (mutation: Mutation) => ({
   variables: mutation.state.variables as ReviewVariables | undefined,
   status: mutation.state.status,
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- review writes return review payloads
-  result: mutation.state.data as ReviewPayload | undefined,
+  result: mutation.state.data as ReviewWriteResult | undefined,
 });
 
 function pendingEdits(
@@ -46,22 +74,14 @@ function pendingEdits(
   for (const state of states) {
     const variables = state.variables;
     if (!variables || variables.closed || variables.account !== account) continue;
-    if (state.status === "success" && state.result?.writeUnconfirmed && variables.temporary)
-      accepted.push({
-        edit: variables.temporary,
-        ack: state.result.ackStamp ?? state.result.stamp,
-      });
+    const ack = ackOf(state.result);
+    if (state.status === "success" && withoutReview(state.result) && variables.temporary)
+      accepted.push({ edit: variables.temporary, ack });
     if (state.status === "success" && variables.responseEdit)
-      accepted.push({
-        edit: variables.responseEdit,
-        ack: state.result?.ackStamp ?? state.result?.stamp,
-      });
+      accepted.push({ edit: variables.responseEdit, ack });
     if (variables.edit && state.status === "pending") optimistic.push({ edit: variables.edit });
     if (variables.edit && state.status === "success")
-      optimistic.push({
-        edit: variables.edit,
-        ack: state.result?.ackStamp ?? state.result?.stamp,
-      });
+      optimistic.push({ edit: variables.edit, ack });
   }
   accepted.sort((a, b) =>
     a.ack && b.ack && a.ack.epoch === b.ack.epoch ? a.ack.revision - b.ack.revision : 0,
@@ -115,18 +135,15 @@ export function useReviewProjection(
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the key identifies review writes
       const variables = mutation.state.variables as ReviewVariables | undefined;
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- review writes return review payloads
-      const result = mutation.state.data as ReviewPayload | undefined;
+      const result = mutation.state.data as ReviewWriteResult | undefined;
       const edit =
         variables?.responseEdit ??
         variables?.edit ??
-        (result?.writeUnconfirmed ? variables?.temporary : undefined);
+        (withoutReview(result) ? variables?.temporary : undefined);
       if (
         mutation.state.status === "success" &&
         edit &&
-        isReviewEditConfirmed(authoritative, {
-          edit,
-          ack: result?.ackStamp ?? result?.stamp,
-        })
+        isReviewEditConfirmed(authoritative, { edit, ack: ackOf(result) })
       ) {
         variables?.dispose();
         client.getMutationCache().remove(mutation);
@@ -143,10 +160,10 @@ export function runReviewMutation(
   client: QueryClient,
   ref: PrLocated,
   edit: ReviewEdit | undefined,
-  fn: () => Promise<ReviewPayload>,
+  fn: () => Promise<ReviewWriteResult>,
   scopeId?: string,
   temporary?: ReviewEdit,
-): Promise<ReviewPayload> {
+): Promise<ReviewWriteResult> {
   const account = revisionOfPr(prKey(ref));
   const incarnation = incarnationOfPr(prKey(ref));
   const matchesBinding = (): boolean =>
@@ -171,22 +188,27 @@ export function runReviewMutation(
         throw new DiscardedResponseError("Review write no longer matches its binding");
       }
       const result = await fn();
-      if (!matchesBinding()) {
-        throw new DiscardedResponseError("Review response no longer matches its binding");
-      }
-      if (before && !result.outboxWrite && !result.writeUnconfirmed)
-        variables.responseEdit = { kind: "response", patch: reviewResponsePatch(before, result) };
+      // Answered, the write ran under the binding it was sent as: it succeeded. A review it
+      // carried is that binding's, so it is dropped once the tab is bound otherwise, and read
+      // again under the current binding (`onSettled`).
+      if (!matchesBinding()) return { acknowledged: ackOf(result) };
+      const review = reviewOfWrite(result);
+      if (before && review && !review.outboxWrite && !review.writeUnconfirmed)
+        variables.responseEdit = { kind: "response", patch: reviewResponsePatch(before, review) };
       return result;
     },
     onSuccess: async (result) => {
-      if (!result.outboxWrite) return;
+      if ("acknowledged" in result || !result.outboxWrite) return;
       await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
       if (matchesBinding() && lifetime.canPublish()) {
         client.setQueryData(reviewKey(ref), result);
       }
     },
     onSettled: () => {
-      if (!matchesBinding()) return;
+      if (!matchesBinding()) {
+        void client.invalidateQueries({ queryKey: reviewPrefix(ref) });
+        return;
+      }
       const last = client.isMutating({ mutationKey: writeKey(ref), exact: true }) === 1;
       void client
         .invalidateQueries({ queryKey: reviewKey(ref), exact: true, refetchType: "none" })
@@ -225,7 +247,7 @@ export function runReviewMutation(
     .execute(variables)
     .then((result) => {
       if (
-        (!edit && !variables.responseEdit && !(result.writeUnconfirmed && temporary)) ||
+        (!edit && !variables.responseEdit && !(withoutReview(result) && temporary)) ||
         !matchesBinding()
       )
         remove();

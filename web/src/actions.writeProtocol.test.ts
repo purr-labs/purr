@@ -17,8 +17,10 @@ import {
   submitReview,
   updateComment,
 } from "./actions.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
 import { reviewKey } from "./queries/keys.ts";
+import { projectReview } from "./queries/reviewMutations.ts";
 import { CHANGE_STALE_TEXT, REOPENED_TEXT } from "./lib/reviewQueue.ts";
 import {
   emptyReview,
@@ -174,6 +176,61 @@ describe("review writes carry operation ids", () => {
 
     expect(writesTo(calls, "/review/conversation")).toHaveLength(1);
     expect(useUi.getState().toast?.message).toBe("Comment posted");
+  });
+
+  it("a comment posted while the tab is bound to another account succeeds, its answer unadopted", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/conversation")) {
+          // Accepted as the account it was sent as; the tab is rebound before the answer lands.
+          await setAccountRevision("after");
+          return ok({ ...emptyReview, conversation: [makeComment({ body: "hello" })] });
+        }
+        // Its answer, read under the old binding, is dropped; its outcome is looked up.
+        if (url.includes("/review/ops/")) return ok({ status: "committed", committed: 2 });
+        return ok(emptyReview);
+      }),
+    );
+
+    try {
+      const posted = await addConversationComment("hello");
+      expect(useUi.getState().toast?.message).toBe("Comment posted");
+      expect(posted).toBe(true);
+    } finally {
+      resetAccountRevisionForTests();
+    }
+  });
+
+  it("a comment confirmed committed with no review to read shows the review as read, never a made-up one", async () => {
+    // The review as last read: one comment, and an answer the offline outbox gave earlier.
+    const earlier = makeComment({ id: "IC_1", body: "earlier" });
+    queryClient.setQueryData(reviewKey(fixtureRef), {
+      ...emptyReview,
+      conversation: [earlier],
+      outboxWrite: true,
+      stamp: { epoch: 3, revision: 1 },
+    });
+    stubFetch((url, init) => {
+      if (init?.method === "POST" && url.includes("/review/conversation")) {
+        throw new TypeError("Failed to fetch");
+      }
+      if (url.includes("/review/ops/")) return ok({ status: "committed", committed: 2 });
+      if ((init?.method ?? "GET") === "GET" && url.split("?")[0]!.endsWith("/review")) {
+        return failed(400, { error: "review unreadable" });
+      }
+      return undefined;
+    });
+
+    await expect(addConversationComment("hello")).resolves.toBe(true);
+
+    // Posted, not saved locally: the earlier outbox answer says nothing of this write.
+    expect(useUi.getState().toast?.message).toBe("Comment posted");
+    // The review is the one read; the new comment shows over it until a read includes it.
+    const cached = queryClient.getQueryData<ReviewPayload>(reviewKey(fixtureRef));
+    expect(cached?.conversation.map((comment) => comment.body)).toEqual(["earlier"]);
+    const shown = projectReview(queryClient, fixtureRef, cached!);
+    expect(shown.conversation.map((comment) => comment.body)).toEqual(["earlier", "hello"]);
   });
 
   it("a comment whose PR was reopened by another owner is offered again, not resent", async () => {
