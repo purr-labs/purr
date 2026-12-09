@@ -3,6 +3,7 @@
 // to the user, never to a silent resend.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload, ReviewPayload } from "@purr/api-types";
+import { operationIssuedAt } from "@purr/api-types";
 
 import {
   addComment,
@@ -111,7 +112,11 @@ describe("review writes carry operation ids", () => {
     );
     for (const { url } of writes) {
       const params = new URLSearchParams(url.split("?")[1] ?? "");
-      expect(params.get("op"), url).toMatch(/^[0-9a-f-]{36}$/);
+      // Issued now, so the server can fence it once it may have forgotten it.
+      expect(params.get("op"), url).toMatch(/^[0-9a-z]+\.[0-9a-f-]{36}$/);
+      expect(Math.abs(operationIssuedAt(params.get("op") ?? "") - Date.now()), url).toBeLessThan(
+        60_000,
+      );
       expect(params.get("epoch"), url).toBe("3");
     }
     // One id per write.

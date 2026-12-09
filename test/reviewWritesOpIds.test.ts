@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER } from "@purr/api-types";
+import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, newOperationId } from "@purr/api-types";
 import { createDisposerScope } from "../src/cache.ts";
 import { createConnectivity } from "../src/connectivity.ts";
 import { createGitHub } from "../src/github.ts";
@@ -680,6 +680,44 @@ void test("a committed id the registry evicted is answered from its receipt at t
   const again = await sendWrite("POST", "reviewed", "op-evicted", mark);
   assert.equal(again.status, 409);
   assert.equal((await parseJson(again)).code, "outcome-unknown");
+});
+
+void test("an id the registry let go is never run again, however many ids pass through", async (t) => {
+  // The smallest registry: every settled id is evicted as soon as two more arrive.
+  const owners = createPrOwners({ operations: { limit: 2, maxAgeMs: 0 } });
+  const { server, sendWrite, lookup } = await setupPr(t, { owners });
+  let posts = 0;
+  server.gh.respondAlways("addComment(", () => {
+    posts += 1;
+    return JSON.stringify({
+      data: { addComment: { commentEdge: { node: { id: `CC${posts}` } } } },
+    });
+  });
+  const start = Date.now();
+  const posted = newOperationId(start);
+  const late = newOperationId(start + 1);
+  const first = await sendWrite("POST", "review/conversation", posted, { body: "once" });
+  assert.equal(first.status, 200, await first.clone().text());
+  // A lookup that finds nothing refuses its id, so the request it stands for never runs.
+  assert.equal((await lookup(late)).status, "refused");
+  for (let i = 0; i < 6; i++) {
+    const res = await sendWrite("POST", "review/conversation", newOperationId(start + 10 + i), {
+      body: `filler ${i}`,
+    });
+    assert.equal(res.status, 200);
+  }
+  assert.equal(posts, 7);
+
+  const again = await sendWrite("POST", "review/conversation", posted, { body: "once" });
+  assert.equal(again.status, 409);
+  assert.equal((await parseJson(again)).code, "outcome-unknown");
+  const delayed = await sendWrite("POST", "review/conversation", late, { body: "late" });
+  assert.equal(delayed.status, 409);
+  assert.equal((await parseJson(delayed)).code, "outcome-unknown");
+  assert.equal(posts, 7, "neither id was posted again");
+  // Neither is said not to have run: unknown.
+  assert.equal((await lookup(late)).status, "unknown");
+  assert.equal((await lookup(posted)).status, "unknown");
 });
 
 void test("late POST arriving after lookup is refused with zero GitHub calls", async (t) => {

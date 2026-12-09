@@ -13,7 +13,11 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
-import { createOperationRegistry, type OperationRegistry } from "./operations.ts";
+import {
+  createOperationRegistry,
+  type OperationRegistry,
+  type OperationRegistryOptions,
+} from "./operations.ts";
 import type { Session } from "./review.ts";
 import { applyUndoChange, type UndoChange } from "./reviewUndo.ts";
 import { legacyKeyOfSlug } from "./providers/github/prKeys.ts";
@@ -157,6 +161,8 @@ export interface LedgerInit {
    * to `ledgerKey(repo, number)`, GitHub's.
    */
   key?: string;
+  /** The operation registry's bounds (defaults: `createOperationRegistry`'s). */
+  operations?: OperationRegistryOptions;
 }
 
 export const ledgerKey = (repo: string, number: number): string => legacyKeyOfSlug(repo, number);
@@ -169,6 +175,7 @@ export const createLedger = ({
   save = store.save,
   onAdmit,
   key = ledgerKey(repo, number),
+  operations,
 }: LedgerInit): Ledger => {
   let closing = false;
   let admitted = 0;
@@ -186,7 +193,7 @@ export const createLedger = ({
   let waited = Promise.withResolvers<void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: ledger transaction listeners
   const listeners = new Set<(stamp: Stamp) => void>();
-  const ops = createOperationRegistry();
+  const ops = createOperationRegistry(operations);
   const sessionNow = (): Session => {
     if (!current) throw new Error(`${key} has no session yet`);
     return current;

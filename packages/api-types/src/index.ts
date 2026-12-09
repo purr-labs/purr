@@ -2033,6 +2033,22 @@ export type PrLocated = Pick<PrRefPayload, "locator">;
 export const prApiPath = ({ locator }: Pick<PrRefPayload, "locator">): string =>
   `/api/pr/${encodeURIComponent(locator)}`;
 
+/**
+ * A review write's operation id (`?op=`): the time it was issued, in base-36 milliseconds, and a
+ * random part. The server fences an id it may have forgotten by when it was issued, never by
+ * remembering every id it saw.
+ */
+export const newOperationId = (now: number = Date.now()): string =>
+  `${now.toString(36)}.${crypto.randomUUID()}`;
+
+/** When operation `id` was issued (`newOperationId`); 0 for an id that does not say. */
+export const operationIssuedAt = (id: string): number => {
+  const issued = /^([0-9a-z]{1,11})\./.exec(id)?.[1];
+  if (issued === undefined) return 0;
+  const at = Number.parseInt(issued, 36);
+  return Number.isSafeInteger(at) ? at : 0;
+};
+
 const PR_API_PATH = /^\/api\/pr\/([^/]+)\/(.+)$/;
 
 /**

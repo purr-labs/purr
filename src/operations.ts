@@ -1,6 +1,7 @@
 // Operation registry for idempotency, deduplication, and lookup (review-revision spec §2.4).
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { operationIssuedAt } from "@purr/api-types";
 
 export type OperationOutcome =
   | { status: "pending" }
@@ -9,7 +10,10 @@ export type OperationOutcome =
   | { status: "unknown" };
 
 export interface OperationRegistry {
-  /** Registers `id` pending; answers the recorded outcome when it was registered before (a duplicate). */
+  /**
+   * Registers `id` pending; answers the recorded outcome when it was registered before (a
+   * duplicate), and `unknown` for an id the registry may have forgotten (`fenced`).
+   */
   register(id: string): OperationOutcome | null;
   commit(id: string, committed: number): void;
   refuse(id: string): void;
@@ -20,7 +24,7 @@ export interface OperationRegistry {
   recent(count: number): [string, OperationOutcome][];
   /**
    * The outcome; an id never registered is recorded refused now (a late request is then
-   * refused). An id whose outcome was evicted answers `unknown`: it may have run.
+   * refused). An id the registry may have forgotten answers `unknown`: it may have run.
    */
   lookup(id: string): OperationOutcome;
 }
@@ -29,8 +33,6 @@ export interface OperationRegistryOptions {
   limit?: number;
   maxAgeMs?: number;
   now?: () => number;
-  /** How many evicted ids are remembered as such (default: `limit`). */
-  evictedLimit?: number;
 }
 
 interface OperationEntry {
@@ -41,6 +43,13 @@ interface OperationEntry {
 const DEFAULT_LIMIT = 10_000;
 const DEFAULT_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutes
 
+/**
+ * One ownership's operation ids. A settled outcome is evicted only by age, once the registry is
+ * full. The ids are not remembered past that: an evicted id raises the fence to the time it was
+ * issued (`operationIssuedAt`), and any id issued at or before the fence is one the registry may
+ * have forgotten, so it is never registered as new nor recorded refused: it answers `unknown`.
+ * The fence never runs out, however many ids pass through.
+ */
 export const createOperationRegistry = (
   limitOrOptions?: number | OperationRegistryOptions,
   clock?: () => number,
@@ -52,24 +61,13 @@ export const createOperationRegistry = (
   const limit = options.limit ?? DEFAULT_LIMIT;
   const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
   const now = options.now ?? clock ?? Date.now;
-  const evictedLimit = options.evictedLimit ?? limit;
 
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: mutation operation idempotency registry
   const entries = new Map<string, OperationEntry>();
-  // An evicted id's outcome is gone, not "never registered": it may have run, so it answers
-  // `unknown` and is never run again. Bounded, oldest forgotten first.
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: the ids whose outcomes were evicted
-  const evicted = new Set<string>();
+  /** The latest issue time of an evicted id; null while none was evicted. */
+  let fence: number | null = null;
   const UNKNOWN: OperationOutcome = { status: "unknown" };
-
-  const forget = (id: string): void => {
-    entries.delete(id);
-    evicted.add(id);
-    if (evicted.size > evictedLimit) {
-      const oldest = evicted.values().next();
-      if (!oldest.done) evicted.delete(oldest.value);
-    }
-  };
+  const fenced = (id: string): boolean => fence !== null && operationIssuedAt(id) <= fence;
 
   const evictIfNeeded = (): void => {
     if (entries.size < limit) return;
@@ -85,72 +83,51 @@ export const createOperationRegistry = (
     candidates.sort((a, b) => a.settledAt - b.settledAt);
     for (const cand of candidates) {
       if (entries.size < limit) break;
-      forget(cand.id);
+      entries.delete(cand.id);
+      fence = Math.max(fence ?? 0, operationIssuedAt(cand.id));
+    }
+  };
+
+  /** Records `outcome` for `id`, settled now, unless it is settled already. */
+  const settle = (id: string, outcome: OperationOutcome, overwrite: boolean): void => {
+    const existing = entries.get(id);
+    if (existing && !overwrite && existing.outcome.status !== "pending") return;
+    if (existing) {
+      existing.outcome = outcome;
+      existing.settledAt = now();
+    } else {
+      evictIfNeeded();
+      entries.set(id, { outcome, settledAt: now() });
     }
   };
 
   return {
     register: (id: string): OperationOutcome | null => {
       const existing = entries.get(id);
-      if (existing) {
-        return existing.outcome;
-      }
-      if (evicted.has(id)) return UNKNOWN;
+      if (existing) return existing.outcome;
+      if (fenced(id)) return UNKNOWN;
       evictIfNeeded();
       entries.set(id, { outcome: { status: "pending" } });
       return null;
     },
 
-    commit: (id: string, committed: number): void => {
-      const outcome: OperationOutcome = { status: "committed", committed };
-      const existing = entries.get(id);
-      if (existing) {
-        existing.outcome = outcome;
-        existing.settledAt = now();
-      } else {
-        evictIfNeeded();
-        entries.set(id, { outcome, settledAt: now() });
-      }
-    },
+    commit: (id: string, committed: number): void =>
+      settle(id, { status: "committed", committed }, true),
 
-    refuse: (id: string): void => {
-      const existing = entries.get(id);
-      if (existing && existing.outcome.status !== "pending") return;
-      const outcome: OperationOutcome = { status: "refused" };
-      if (existing) {
-        existing.outcome = outcome;
-        existing.settledAt = now();
-      } else {
-        evictIfNeeded();
-        entries.set(id, { outcome, settledAt: now() });
-      }
-    },
+    refuse: (id: string): void => settle(id, { status: "refused" }, false),
 
-    unknown: (id: string): void => {
-      const existing = entries.get(id);
-      if (existing && existing.outcome.status !== "pending") return;
-      const outcome: OperationOutcome = { status: "unknown" };
-      if (existing) {
-        existing.outcome = outcome;
-        existing.settledAt = now();
-      } else {
-        evictIfNeeded();
-        entries.set(id, { outcome, settledAt: now() });
-      }
-    },
+    unknown: (id: string): void => settle(id, UNKNOWN, false),
 
     peek: (id: string): OperationOutcome | undefined =>
-      entries.get(id)?.outcome ?? (evicted.has(id) ? UNKNOWN : undefined),
+      entries.get(id)?.outcome ?? (fenced(id) ? UNKNOWN : undefined),
 
     recent: (count: number): [string, OperationOutcome][] =>
       [...entries].slice(-count).map(([id, entry]) => [id, entry.outcome]),
 
     lookup: (id: string): OperationOutcome => {
       const existing = entries.get(id);
-      if (existing) {
-        return existing.outcome;
-      }
-      if (evicted.has(id)) return UNKNOWN;
+      if (existing) return existing.outcome;
+      if (fenced(id)) return UNKNOWN;
       evictIfNeeded();
       const outcome: OperationOutcome = { status: "refused" };
       entries.set(id, { outcome, settledAt: now() });

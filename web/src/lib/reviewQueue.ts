@@ -1,4 +1,4 @@
-import { prApiPath } from "@purr/api-types";
+import { newOperationId, prApiPath } from "@purr/api-types";
 import { create } from "zustand";
 import type { PrLocated } from "@purr/api-types";
 import type { LedgerStamp } from "@purr/api-types";
@@ -255,7 +255,7 @@ const attemptWrite = async <R>(
   staleEpoch?: (epoch: number | null) => Promise<boolean>,
   beforeSend: () => void = () => {},
 ): Promise<WriteOutcome<R>> => {
-  let op = crypto.randomUUID();
+  let op = newOperationId();
   let staleResends = 0;
   for (;;) {
     const epoch = epochOf(pr);
@@ -293,7 +293,7 @@ const attemptWrite = async <R>(
         setWaitingForServer(pr, true);
         await sleep(wait);
         stillCurrent();
-        op = crypto.randomUUID();
+        op = newOperationId();
         continue;
       }
       if (staleResends > 0) setWaitingForServer(pr, false);

@@ -10,6 +10,7 @@ import { hostname } from "node:os";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createLedger, ledgerKey, NotOwnerError, type Ledger } from "./ledger.ts";
 import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
+import type { OperationRegistryOptions } from "./operations.ts";
 import { changeKey, githubChangeRef, type ChangeRef } from "./providers/dispatch.ts";
 import {
   ensureLocalChangeDir,
@@ -62,6 +63,8 @@ export interface PrOwnersOptions {
   /** After a ledger's lock is acquired and held: notified with the new ledger and its host. */
   onAcquire?: (ledger: Ledger, host: string, change: ChangeRef) => void;
   host?: string | (() => string);
+  /** Each ledger's operation registry bounds (defaults: `createOperationRegistry`'s). */
+  operations?: OperationRegistryOptions;
 }
 
 /** How `acquireChange` acquires. */
@@ -252,6 +255,7 @@ export const createPrOwners = ({
   onRelease,
   onAcquire,
   host: hostOption,
+  operations,
 }: PrOwnersOptions = {}): PrOwners => {
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: held PR locks
   const held = new Map<string, Held>();
@@ -424,6 +428,7 @@ export const createPrOwners = ({
           else lastUsed = now();
         },
         key,
+        ...(operations === undefined ? {} : { operations }),
       });
       await prepare?.(ledger);
       if (closed) throw new NotOwnerError(key);

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { newOperationId } from "@purr/api-types";
 import { createOperationRegistry, createReleasedOperations } from "../src/operations.ts";
 
 void test("register marks new id pending; lookup answers pending", () => {
@@ -96,23 +97,29 @@ void test("unknown settles terminally without being overwritten by refuse, and p
   assert.deepEqual(ops.register("op-u"), { status: "unknown" });
 });
 
-void test("evicted ids are remembered as such up to a bound, oldest forgotten first", () => {
+void test("an evicted id is fenced by when it was issued, however many ids pass through", () => {
   let currentTime = 0;
-  const ops = createOperationRegistry({
-    limit: 2,
-    maxAgeMs: 10,
-    evictedLimit: 2,
-    now: () => currentTime,
-  });
-  for (const id of ["a", "b", "c", "d", "e"]) {
+  const ops = createOperationRegistry({ limit: 2, maxAgeMs: 10, now: () => currentTime });
+  const issued: string[] = [];
+  // A lookup that finds nothing refuses the id; it must stay refused (or at least never run)
+  // once its record is evicted.
+  const lateId = newOperationId(1);
+  assert.deepEqual(ops.lookup(lateId), { status: "refused" });
+  for (let at = 2; at < 50; at++) {
+    const id = newOperationId(at);
+    issued.push(id);
     assert.equal(ops.register(id), null);
     ops.commit(id, 1);
     currentTime += 20;
   }
-  // a, b and c were evicted in turn; only the two latest stay remembered.
-  assert.deepEqual(ops.peek("a"), undefined);
-  assert.deepEqual(ops.peek("b"), { status: "unknown" });
-  assert.deepEqual(ops.peek("c"), { status: "unknown" });
+  // Every evicted id, the first included, answers unknown and is never registered as new.
+  for (const id of [lateId, ...issued.slice(0, -2)]) {
+    assert.deepEqual(ops.register(id), { status: "unknown" }, id);
+    assert.deepEqual(ops.lookup(id), { status: "unknown" }, id);
+    assert.deepEqual(ops.peek(id), { status: "unknown" }, id);
+  }
+  // An id issued after the fence is a new one.
+  assert.equal(ops.register(newOperationId(1000)), null);
 });
 
 void test("released ownerships keep only their outcomes and receipts, bounded by count, size and age", () => {
