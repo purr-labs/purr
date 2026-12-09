@@ -92,3 +92,5 @@ export const parseDiffHunk = (text: string): DiffLine[] => {
   }
   return lines;
 };
+
+export { matchSequences, type Match, type MatchLimits } from "./match.ts";
