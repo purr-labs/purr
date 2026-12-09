@@ -207,38 +207,80 @@ export const stitchOpsForSpan = async (
     }
   }
 
-  // Also walk forward from baseBlobs in case trailing manual edits obscured headOid.
-  const fwdQueue: BlobOid[] = [...baseStopSet];
-  while (fwdQueue.length > 0 && discovered.size < MAX_CHAIN_STEPS) {
+  // Also walk forward from baseBlobs ONLY for paths not already bridged from base -> head by backQueue.
+  const backBridgedPaths = new Set<RepoPath>();
+  const backFrontierInOids = new Set<BlobOid>();
+  for (const bundle of discovered.values()) {
+    for (const [p, bOid] of Object.entries(bundle.boundary.baseBlobs)) {
+      if (bOid === baseBlobs[p]) backBridgedPaths.add(p);
+      else if (bOid !== ABSENT_BLOB_OID) backFrontierInOids.add(bOid);
+    }
+    for (const step of bundle.steps) {
+      for (const [p, inOid] of Object.entries(step.inputs)) {
+        if (inOid === baseBlobs[p]) backBridgedPaths.add(p);
+        else if (inOid !== ABSENT_BLOB_OID) backFrontierInOids.add(inOid);
+      }
+    }
+  }
+
+  const fwdStartOids = diffEntries
+    .filter((e) => !backBridgedPaths.has(e.path) && e.baseOid !== ABSENT_BLOB_OID)
+    .map((e) => e.baseOid);
+
+  const fwdDiscovered = new Map<BlobOid, OpBundleV1>();
+  const fwdQueue: BlobOid[] = [...fwdStartOids];
+  while (fwdQueue.length > 0 && discovered.size + fwdDiscovered.size < MAX_CHAIN_STEPS) {
     const inOid = fwdQueue.shift()!;
     if (visitedInOids.has(inOid)) continue;
     visitedInOids.add(inOid);
 
     const candidateOids = await listBundlesForInBlob(repoDir, notesRef, inOid);
-    const missingOids = candidateOids.filter((oid) => !discovered.has(oid));
+    const missingOids = candidateOids.filter(
+      (oid) => !discovered.has(oid) && !fwdDiscovered.has(oid),
+    );
     if (missingOids.length === 0) continue;
 
     const loaded = await readBundlesBatch(repoDir, missingOids);
     for (const [bundleOid, bundle] of loaded) {
-      if (discovered.size >= MAX_CHAIN_STEPS) break;
-      discovered.set(bundleOid, bundle);
-
+      if (discovered.size + fwdDiscovered.size >= MAX_CHAIN_STEPS) break;
+      const outOids: BlobOid[] = [];
+      let loopsBackToBase = false;
       for (const step of bundle.steps) {
         for (const outOid of Object.values(step.outputs)) {
-          if (
-            outOid !== ABSENT_BLOB_OID &&
-            !headStopSet.has(outOid) &&
-            !visitedInOids.has(outOid)
-          ) {
-            fwdQueue.push(outOid);
-          }
+          if (outOid === ABSENT_BLOB_OID) continue;
+          if (baseStopSet.has(outOid)) loopsBackToBase = true;
+          outOids.push(outOid);
         }
       }
-      for (const hOid of Object.values(bundle.boundary.headBlobs)) {
-        if (hOid !== ABSENT_BLOB_OID && !headStopSet.has(hOid) && !visitedInOids.has(hOid)) {
-          fwdQueue.push(hOid);
+      if (loopsBackToBase) continue;
+
+      fwdDiscovered.set(bundleOid, bundle);
+      for (const outOid of outOids) {
+        if (
+          !headStopSet.has(outOid) &&
+          !backFrontierInOids.has(outOid) &&
+          !visitedInOids.has(outOid)
+        ) {
+          fwdQueue.push(outOid);
         }
       }
+    }
+  }
+
+  // Only retain forward-discovered bundles that advance an unbridged path without colliding with backQueue paths.
+  const backPaths = new Set<RepoPath>();
+  for (const bundle of discovered.values()) {
+    for (const p of Object.keys(bundle.boundary.headBlobs)) backPaths.add(p);
+  }
+  for (const [bundleOid, bundle] of fwdDiscovered) {
+    const connectsToBack = Object.values(bundle.boundary.headBlobs).some(
+      (o) => headStopSet.has(o) || backFrontierInOids.has(o),
+    );
+    const touchesUnclaimedTrailingPath = Object.keys(bundle.boundary.headBlobs).some(
+      (p) => !backPaths.has(p) && diffEntries.some((d) => d.path === p),
+    );
+    if (connectsToBack || touchesUnclaimedTrailingPath) {
+      discovered.set(bundleOid, bundle);
     }
   }
 

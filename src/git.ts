@@ -1282,6 +1282,116 @@ const prCommitsOf = (
  * head, purr diffs from `<firstCommit>^` instead and says so, because a
  * non-ancestor base silently attributes other people's commits to this PR.
  */
+const OPS_NOTES_REF = "refs/notes/ops";
+const OPS_NOTES_FETCHED_REF = "refs/notes/ops-fetched";
+
+const OID_HEX_RE = /^[0-9a-f]{40}$/;
+
+/**
+ * Best-effort sync of `refs/notes/ops` AFTER the primary PR fetch succeeds.
+ * Never touches `FETCH_HEAD`, never combines onto `pull/N/head`, and never fails
+ * when the remote does not carry `refs/notes/ops`.
+ * Checks `ls-remote` via `effectiveRunner` first so repos without `refs/notes/ops`
+ * incur zero extra `fetch` calls.
+ */
+const fetchOpsNotesBestEffort = async (
+  dir: string | undefined,
+  effectiveRunner: GitRunner,
+  fetchTarget: string,
+  localRunner: GitRunner,
+): Promise<void> => {
+  try {
+    const lsOut = await effectiveRunner.tryRun(
+      inDir(dir, ["ls-remote", "--quiet", fetchTarget, OPS_NOTES_REF]),
+    );
+    const remoteOid = lsOut?.trim().split(/\s+/)[0] ?? "";
+    if (!OID_HEX_RE.test(remoteOid)) return;
+
+    const localOid = (
+      await localRunner.tryRun(inDir(dir, ["rev-parse", "--verify", "--quiet", OPS_NOTES_REF]))
+    )?.trim();
+    if (localOid === remoteOid) return;
+
+    const fetched = await effectiveRunner.tryRun(
+      inDir(dir, [
+        "fetch",
+        "--quiet",
+        "--no-write-fetch-head",
+        fetchTarget,
+        `${OPS_NOTES_REF}:${OPS_NOTES_FETCHED_REF}`,
+      ]),
+    );
+    if (fetched === null) return;
+
+    const fetchedOid = (
+      await localRunner.tryRun(
+        inDir(dir, ["rev-parse", "--verify", "--quiet", OPS_NOTES_FETCHED_REF]),
+      )
+    )?.trim();
+    if (!fetchedOid || !OID_HEX_RE.test(fetchedOid)) return;
+
+    try {
+      if (!localOid || !OID_HEX_RE.test(localOid)) {
+        await localRunner.tryRun(inDir(dir, ["update-ref", OPS_NOTES_REF, fetchedOid]));
+        return;
+      }
+      if (localOid === fetchedOid) return;
+
+      const isFetchedAncestor = await localRunner.tryRun(
+        inDir(dir, ["merge-base", "--is-ancestor", fetchedOid, localOid]),
+      );
+      if (isFetchedAncestor !== null) return;
+
+      const isLocalAncestor = await localRunner.tryRun(
+        inDir(dir, ["merge-base", "--is-ancestor", localOid, fetchedOid]),
+      );
+      if (isLocalAncestor !== null) {
+        await localRunner.tryRun(inDir(dir, ["update-ref", OPS_NOTES_REF, fetchedOid, localOid]));
+        return;
+      }
+
+      const mergeOut = await localRunner.tryRun(
+        inDir(dir, [
+          "merge-tree",
+          "--write-tree",
+          "--allow-unrelated-histories",
+          localOid,
+          fetchedOid,
+        ]),
+      );
+      const treeOid = mergeOut?.split("\n")[0]?.trim() ?? "";
+      if (!OID_HEX_RE.test(treeOid)) return;
+
+      const mergedCommit = (
+        await localRunner.tryRun(
+          inDir(dir, [
+            "-c",
+            "user.name=purr-ops",
+            "-c",
+            "user.email=purr-ops@local",
+            "commit-tree",
+            treeOid,
+            "-p",
+            localOid,
+            "-p",
+            fetchedOid,
+            "-m",
+            "purr-ops: union",
+          ]),
+        )
+      )?.trim();
+      if (mergedCommit && OID_HEX_RE.test(mergedCommit)) {
+        await localRunner.tryRun(inDir(dir, ["update-ref", OPS_NOTES_REF, mergedCommit, localOid]));
+      }
+    } finally {
+      await localRunner.tryRun(inDir(dir, ["update-ref", "-d", OPS_NOTES_FETCHED_REF]));
+    }
+  } catch (error) {
+    // Preserve AccountChangedError / cancellation; swallow best-effort notes failures.
+    if (error instanceof AccountChangedError || error instanceof StaleFetchWork) throw error;
+  }
+};
+
 const fetchPullRequestShallow = async (
   { number, commits, totalCommits, headRefOid }: PullRequestRef,
   dir: string | undefined,
@@ -1289,6 +1399,7 @@ const fetchPullRequestShallow = async (
   mergeBase: string | null,
   fetchTarget = "origin",
   onSkip?: () => Promise<void>,
+  localRunner: GitRunner = runner,
 ): Promise<PullRequestRange> => {
   if (!number) throw new Error("pull request summary missing number");
   const [firstCommit] = commits;
@@ -1402,6 +1513,9 @@ const fetchPullRequestShallow = async (
       : (await commitsInRange(resolvedBase, head, dir, runner)).filter(
           (commit) => !finalRoots.has(commit.oid),
         );
+  if (!skip) {
+    await fetchOpsNotesBestEffort(dir, runner, fetchTarget, localRunner);
+  }
   return {
     head,
     base: resolvedBase,
@@ -1419,6 +1533,7 @@ const fetchPullRequestFull = async (
   fetchTarget = "origin",
   onSkip?: () => Promise<void>,
   forceFetch = false,
+  localRunner: GitRunner = runner,
 ): Promise<PullRequestRange> => {
   const { number, baseRefName, commits } = pr;
   if (!number) throw new Error("pull request summary missing number");
@@ -1491,6 +1606,7 @@ const fetchPullRequestFull = async (
   const resolvedBase =
     mergeBase?.trim() ||
     (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] }))));
+  await fetchOpsNotesBestEffort(dir, runner, fetchTarget, localRunner);
   return {
     head,
     base: resolvedBase,
@@ -1733,8 +1849,8 @@ export async function fetchPullRequest(
       }
       const onSkip = managed && dir ? () => touchFetchHead(dir) : undefined;
       return managed && (await depthLimited(dir))
-        ? fetchPullRequestShallow(pr, dir, effectiveRunner, mergeBase, fetchTarget, onSkip)
-        : fetchPullRequestFull(pr, dir, effectiveRunner, fetchTarget, onSkip, forceFetch);
+        ? fetchPullRequestShallow(pr, dir, effectiveRunner, mergeBase, fetchTarget, onSkip, runner)
+        : fetchPullRequestFull(pr, dir, effectiveRunner, fetchTarget, onSkip, forceFetch, runner);
     },
   );
   return result.catch((error: unknown) => {

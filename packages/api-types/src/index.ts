@@ -5040,3 +5040,69 @@ export interface UsagePayload {
   notice: string;
   privacyUrl: string;
 }
+
+/* ---------------------------------------------------------- proof-carrying ops */
+
+export type VerifiedOpKind = "move_span" | "rename_id" | "delete_span";
+
+export interface VerifiedOpStepFilePayload {
+  path: string;
+  oldPath: string | null;
+  status: FileStatus;
+  oldBlob: string | null;
+  newBlob: string | null;
+  additions: number;
+  deletions: number;
+  reviewed: boolean;
+}
+
+export interface VerifiedOpStepPayload {
+  kind: "op";
+  stepId: string;
+  opKind: VerifiedOpKind;
+  title: string;
+  commitOid: string | null;
+  superseded: boolean;
+  additions: number;
+  deletions: number;
+  sitesRenamed?: number;
+  preExistingTargetCount?: number;
+  files: VerifiedOpStepFilePayload[];
+  fileCount: number;
+  reviewedCount: number;
+}
+
+export interface ResidualStepPayload {
+  kind: "residual";
+  stepId: "residual";
+  title: string;
+  additions: number;
+  deletions: number;
+  files: VerifiedOpStepFilePayload[];
+  fileCount: number;
+  reviewedCount: number;
+}
+
+export type ScopeStepPayload = VerifiedOpStepPayload | ResidualStepPayload;
+
+export interface ScopeOpsListPayload {
+  scope: string;
+  base: string;
+  head: string;
+  steps: ScopeStepPayload[];
+  verifiedOpsCount: number;
+  hasResidual: boolean;
+  budgetExceeded?: string;
+}
+
+export interface OpCommentProjectionPayload {
+  stepId: string;
+  path: string;
+  side: "LEFT" | "RIGHT";
+  line: number;
+  projectedSide: "LEFT" | "RIGHT" | null;
+  projectedPath: string | null;
+  projectedLine: number | null;
+  commitOid: string | null;
+  supersededByResidual: boolean;
+}
