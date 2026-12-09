@@ -3652,7 +3652,7 @@ for (const blockLine of ["} else {", "} catch {", "} finally {", "try {", "do {"
   });
 }
 
-for (const seedLine of ["$try();", '"catch";']) {
+for (const seedLine of ["$try();", '"catch";', "dodo()", "trycatch()"]) {
   void test(`detectMoves seeds a lightly edited move from \`${seedLine}\`, which only contains a block keyword`, () => {
     // Both call lines change their argument, so the middle line is the move's only exact line.
     // It names something, so it may seed the move even though a block keyword appears in it.

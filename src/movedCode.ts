@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v22";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "7635f1f0179cb81e47d065d541c6ad0abc20c38cc4840fe42fbd041b630d8237";
+  "6e4204e18734fef2ac259d7172dcc2d703bd5bce4a5685735746d663302bac4e";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -339,7 +339,7 @@ function isSubstantive(trimmed: string): boolean {
 
 // A line made only of block keywords, braces, parentheses and colons, such as `} else {`,
 // `try {` or `finally:`: it shapes a block but names nothing.
-const BLOCK_LINE = /^[\s{}():]*(?:(?:else|try|catch|finally|do)[\s{}():]*)+$/;
+const BLOCK_LINE = /^[\s{}():]*(?:(?:else|try|catch|finally|do)\b[\s{}():]*)+$/;
 
 /**
  * A substantive line that is not a block line. A lightly edited match grows from one exact line
