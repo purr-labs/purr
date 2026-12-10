@@ -743,6 +743,31 @@ describe("review writes carry operation ids", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(writesTo(calls, "/reviewed")).toHaveLength(5);
   });
+
+  it("a check whose PR was reopened by another owner is offered again with the comment's text, not resent", async () => {
+    seedSession(
+      queryClient,
+      fixtureRef,
+      makeSession({
+        stamp: { epoch: 3, revision: 1 },
+        headFiles: [makeFile("src/widget.ts", { reviewed: false })],
+      }),
+    );
+    const calls = stubFetch((url, init) =>
+      init?.method === "POST" && url.includes("/reviewed")
+        ? failed(409, { error: "moved", code: "owner_changed" })
+        : undefined,
+    );
+    await setReviewed("src/widget.ts", true);
+
+    expect(writesTo(calls, "/reviewed")).toHaveLength(1);
+    const toast = useUi.getState().toast;
+    expect(toast?.message).toBe(REOPENED_TEXT);
+    expect(toast?.action?.label).toBe("Send again");
+
+    toast?.action?.run();
+    await vi.waitFor(() => expect(writesTo(calls, "/reviewed")).toHaveLength(2));
+  });
 });
 
 describe("a write to a PR with no epoch yet", () => {

@@ -2026,27 +2026,77 @@ const checkFamilyBSnapshot = (
   return true;
 };
 
-/**
- * A queued review write whose outcome is the user's to decide: it may have been saved
- * (`indeterminate`), or its change could not be read again (`change_stale`). Its optimism is
- * already dropped; the review is read again, and `again` sends it anew, by the user's choice only.
- */
-const offerAgain = (
-  pr: PrLocated,
-  kind: "indeterminate" | "change_stale",
-  again: () => Promise<unknown>,
-): void => {
-  needAll(pr, "fresh");
-  toast(kind === "indeterminate" ? MAY_NOT_BE_SAVED_TEXT : CHANGE_STALE_TEXT, {
-    label: kind === "indeterminate" ? "Send again" : "Try again",
-    run: () => void again().catch(() => {}),
-  });
-};
-
-/** Whether a queued write's outcome is offered again (`offerAgain`) rather than failed. */
+/** Whether a queued write's outcome is offered again (`landQueuedReviewWrite`) rather than failed. */
 const offeredAgain = (outcome: { kind: string; code?: string }): boolean =>
   outcome.kind === "indeterminate" ||
+  outcome.kind === "owner" ||
   (outcome.kind === "refused" && outcome.code === "change_stale");
+
+type RefusedOutcome = Extract<LandedOutcome<unknown>, { kind: "refused" }>;
+
+/** A queued mark or check refused: stale marks are read again, any other refusal is named. */
+const markFailed = ({ code, reason }: RefusedOutcome): void => {
+  if (code !== "stale_mode" && code !== "stale_revisions") failureToast("Mark failed", reason);
+};
+
+/**
+ * Lands a queued review write's outcome other than its answer (`entry` its optimism, `identities`
+ * what it was drawn against). Committed with its answer lost, it is acknowledged at its receipt.
+ * Otherwise its optimism is dropped. Refused, stale marks are read again and `refused` tells why.
+ * Any other outcome is the user's to decide: it may have been saved (`indeterminate`), its change
+ * could not be read again (`change_stale`), or another owner reopened the change before it was
+ * registered (`owner`). The review is read again and `again` sends it anew, by the user's choice
+ * only; with no `again`, the outcome is named (unless `quiet`).
+ * A write outside the queue whose change was reopened is sent once more by itself, as nothing of
+ * it ran and it adds to the review; a queued one never is: it toggles review state the user saw
+ * before the change was reopened, which its new owner may have moved since.
+ */
+const landQueuedReviewWrite = (
+  pr: PrLocated,
+  entry: PendingReview,
+  outcome: Exclude<LandedOutcome<unknown>, { kind: "answered" }>,
+  identities: Record<string, string>,
+  {
+    again,
+    quiet = false,
+    refused,
+  }: {
+    again?: () => Promise<unknown>;
+    quiet?: boolean;
+    refused: (outcome: RefusedOutcome) => void;
+  },
+): void => {
+  if (outcome.kind === "committed") {
+    acknowledge(pr, entry, { at: outcome.receipt.committed, epoch: outcome.epoch, identities });
+    needAll(pr, outcome.epoch !== epochOf(pr) ? "fresh" : outcome.receipt.committed);
+    toast("Saved");
+    return;
+  }
+  removePending(pr, entry);
+  if (outcome.kind === "refused" && !offeredAgain(outcome)) {
+    if (outcome.code === "stale_mode" || outcome.code === "stale_revisions") {
+      invalidateMarks(pr);
+      needAll(pr, "fresh");
+    }
+    refused(outcome);
+    return;
+  }
+  needAll(pr, "fresh");
+  const text =
+    outcome.kind === "indeterminate"
+      ? MAY_NOT_BE_SAVED_TEXT
+      : outcome.kind === "owner"
+        ? REOPENED_TEXT
+        : CHANGE_STALE_TEXT;
+  if (again) {
+    toast(text, {
+      label: outcome.kind === "refused" ? "Try again" : "Send again",
+      run: () => void again().catch(() => {}),
+    });
+  } else if (!quiet) {
+    toast(text);
+  }
+};
 
 const queueCheck = <
   R extends {
@@ -2125,49 +2175,18 @@ const queueCheck = <
           }
         }
         landed(answer, writeToken);
-      } else if (outcome.kind === "committed") {
-        acknowledge(pr, entry, {
-          at: outcome.receipt.committed,
-          epoch: outcome.epoch,
-          identities,
+      } else {
+        if (outcome.kind !== "committed") settleServerUndoWrite(stackEntry, null);
+        landQueuedReviewWrite(pr, entry, outcome, identities, {
+          again: () =>
+            queueCheck(pr, getSessionFor(pr) ?? cached, scope, verdicts, request, landed),
+          refused: markFailed,
         });
-        if (outcome.epoch !== epochOf(pr)) {
-          needAll(pr, "fresh");
-        } else {
-          needAll(pr, outcome.receipt.committed);
-        }
-        toast("Saved");
-      } else if (offeredAgain(outcome)) {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        offerAgain(pr, outcome.kind === "indeterminate" ? "indeterminate" : "change_stale", () =>
-          queueCheck(pr, getSessionFor(pr) ?? cached, scope, verdicts, request, landed),
-        );
-      } else if (outcome.kind === "refused") {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        if (outcome.code === "stale_mode" || outcome.code === "stale_revisions") {
-          invalidateMarks(pr);
-          needAll(pr, "fresh");
-        } else {
-          failureToast("Mark failed", outcome.reason);
-        }
-      } else if (outcome.kind === "owner") {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        needAll(pr, "fresh");
-        toast("Your change wasn't saved: purr restarted. Try again.");
       }
     },
   }).then((outcome) => {
     // Offered again by its toast: not a failure.
-    if (offeredAgain(outcome)) return;
-    if (outcome.kind === "refused") {
-      throw new Error(outcome.reason);
-    }
-    if (outcome.kind === "owner") {
-      throw new Error("purr restarted");
-    }
+    if (outcome.kind === "refused" && !offeredAgain(outcome)) throw new Error(outcome.reason);
   });
 };
 
@@ -2710,51 +2729,26 @@ export const undoLastReview = async (
             jumpToUndoLocation(pr, answer.location);
           }
         }
-      } else if (out.kind === "committed") {
-        acknowledge(pr, intent, {
-          at: out.receipt.committed,
-          epoch: out.epoch,
-          identities: captureIdentities(cached, "head"),
+      } else {
+        landQueuedReviewWrite(pr, intent, out, captureIdentities(cached, "head"), {
+          // An Undo with no transaction of its own would undo whatever is on top now: it is
+          // offered again only when it names its transaction.
+          ...(targetTransactionId === undefined
+            ? {}
+            : { again: () => undoLastReview(targetTransactionId, pr) }),
+          quiet,
+          refused: ({ reason }) => {
+            if (quiet || reason === "Undo cancelled") return;
+            if (targetTransactionId === undefined) {
+              if (poppedServer) restoreServerUndoEntry(poppedServer);
+              failureToast("Undo failed", reason);
+            } else {
+              offerUndo(pr, failureText("Undo failed", reason), targetTransactionId, {
+                token: myToken,
+              });
+            }
+          },
         });
-        if (out.epoch !== epochOf(pr)) {
-          needAll(pr, "fresh");
-        } else {
-          needAll(pr, out.receipt.committed);
-        }
-        toast("Saved");
-      } else if (offeredAgain(out)) {
-        removePending(pr, intent);
-        // An Undo with no transaction of its own would undo whatever is on top now: it is
-        // offered again only when it names its transaction.
-        if (targetTransactionId === undefined) {
-          needAll(pr, "fresh");
-          if (!quiet)
-            toast(out.kind === "indeterminate" ? MAY_NOT_BE_SAVED_TEXT : CHANGE_STALE_TEXT);
-        } else {
-          offerAgain(pr, out.kind === "indeterminate" ? "indeterminate" : "change_stale", () =>
-            undoLastReview(targetTransactionId, pr),
-          );
-        }
-      } else if (out.kind === "refused") {
-        removePending(pr, intent);
-        if (out.code === "stale_mode" || out.code === "stale_revisions") {
-          invalidateMarks(pr);
-          needAll(pr, "fresh");
-        }
-        if (!quiet && out.reason !== "Undo cancelled") {
-          if (targetTransactionId === undefined) {
-            if (poppedServer) restoreServerUndoEntry(poppedServer);
-            failureToast("Undo failed", out.reason);
-          } else {
-            offerUndo(pr, failureText("Undo failed", out.reason), targetTransactionId, {
-              token: myToken,
-            });
-          }
-        }
-      } else if (out.kind === "owner") {
-        removePending(pr, intent);
-        needAll(pr, "fresh");
-        toast("Your change wasn't saved: purr restarted. Try again.");
       }
     },
   });
@@ -4781,51 +4775,19 @@ export const batchSetMarks = async (
             needAll(pr, at);
           }
         }
-      } else if (out.kind === "committed") {
-        acknowledge(pr, entry, {
-          at: out.receipt.committed,
-          epoch: out.epoch,
-          identities,
+      } else {
+        if (out.kind !== "committed") settleServerUndoWrite(stackEntry, null);
+        landQueuedReviewWrite(pr, entry, out, identities, {
+          // Sent again only to the PR it was written to, while it is the one on screen.
+          again: () => (isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve()),
+          refused: markFailed,
         });
-        if (out.epoch !== epochOf(pr)) {
-          needAll(pr, "fresh");
-        } else {
-          needAll(pr, out.receipt.committed);
-        }
-        toast("Saved");
-      } else if (offeredAgain(out)) {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        // Sent again only to the PR it was written to, while it is the one on screen.
-        offerAgain(pr, out.kind === "indeterminate" ? "indeterminate" : "change_stale", () =>
-          isActive(pr) ? batchSetMarks(changes, options) : Promise.resolve(),
-        );
-      } else if (out.kind === "refused") {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        if (out.code === "stale_mode" || out.code === "stale_revisions") {
-          invalidateMarks(pr);
-          needAll(pr, "fresh");
-        } else {
-          failureToast("Mark failed", out.reason);
-        }
-      } else if (out.kind === "owner") {
-        settleServerUndoWrite(stackEntry, null);
-        removePending(pr, entry);
-        needAll(pr, "fresh");
-        toast("Your change wasn't saved: purr restarted. Try again.");
       }
     },
   });
 
   // Offered again by its toast: not a failure.
-  if (offeredAgain(outcome)) return undefined;
-  if (outcome.kind === "refused") {
-    throw new Error(outcome.reason);
-  }
-  if (outcome.kind === "owner") {
-    throw new Error("purr restarted");
-  }
+  if (outcome.kind === "refused" && !offeredAgain(outcome)) throw new Error(outcome.reason);
 
   return outcome.kind === "answered" ? outcome.answer : undefined;
 };
