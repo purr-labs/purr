@@ -211,6 +211,55 @@ void test("a write naming a binding incarnation its PR no longer has is refused 
   assert.ok(gh.requests().slice(before).some(isMutation), "the comment was posted");
 });
 
+void test("an Undo naming a binding incarnation its PR no longer has is refused as rebound and changes nothing", async (t) => {
+  const { pr, gh, ref, hook, hubotCtx, head, server } = await start(t, "purr-writes-undo-rebound-");
+  gh.respondAlways(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { clientMutationId: null } } }),
+  );
+  const ended = hook.incarnationOf(ref)?.incarnation;
+  assert.ok(ended);
+  const write = (path: string, incarnation: string, body: unknown): Promise<Response> =>
+    fetch(`${pr}/${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Purr-Account": hubotCtx.account.revision(),
+        [BINDING_INCARNATION_HEADER]: incarnation,
+      },
+      body: JSON.stringify(body),
+    });
+  const checked = await write("reviewed", ended, {
+    path: "file.txt",
+    commit: "head",
+    reviewed: true,
+    expectedHead: head.oid,
+    mode: "shown",
+  });
+  assert.equal(checked.status, 200, await checked.clone().text());
+  // Rebound away and back: the same identity and revision, under a new incarnation.
+  await hook.rebind(ref, { userId: "U_octocat" });
+  await hook.rebind(ref, asHubot);
+  const live = hook.incarnationOf(ref)?.incarnation;
+  assert.ok(live && live !== ended);
+  answerBuildAs(gh, 1, head.oid, hubot.login);
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  const records = (): unknown[] => {
+    const state = sessionsOf(server)?.peek?.(ref)?.state;
+    return [...(state?.marks ?? []), ...(state?.acks ?? [])];
+  };
+  const before = structuredClone(records());
+  assert.ok(before.length > 0, "the check is recorded");
+  const refused = await write("review/undo", ended, { mode: "shown" });
+  assert.equal(refused.status, 409, await refused.clone().text());
+  assert.equal(await codeOf(refused), "rebound");
+  assert.deepEqual(records(), before, "the check still stands");
+  // Named under the live incarnation, the same Undo is admitted.
+  const admitted = await write("review/undo", live, { mode: "shown" });
+  assert.equal(admitted.status, 200, await admitted.clone().text());
+  assert.equal((await jsonOf<{ undone: boolean }>(admitted)).undone, true);
+});
+
 void test("responses for a bound session carry its identity's revision", async (t) => {
   const { pr, gh, hubotCtx } = await start(t, "purr-writes-stamp-");
   assert.notEqual(hubotCtx.account.revision(), gh.account.revision());

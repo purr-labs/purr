@@ -4376,9 +4376,19 @@ const namedIncarnationOf = (req: IncomingMessage): string | undefined => {
 };
 
 /**
+ * Admits a PR write at the binding incarnation it names (`X-Purr-Incarnation`), which must be the
+ * PR's live one (`live`) or it is refused as `rebound`. A write naming none (its tab knew none)
+ * passes. Every PR write is held to it, a local one (a mark, a check, an Undo) included; a
+ * GitHub or account write through `admitMutation`.
+ */
+const admitIncarnation = (req: IncomingMessage, live: BindingIncarnation | null): void => {
+  const incarnation = namedIncarnationOf(req);
+  if (incarnation !== undefined && incarnation !== live?.incarnation) throw new ReboundError();
+};
+
+/**
  * Admits a PR write as `acct`, the PR's bound identity's account: at the revision it names
- * (`X-Purr-Account`), and, when it names one, at the binding incarnation it names
- * (`X-Purr-Incarnation`), which must be the PR's live one (`live`) or it is refused as `rebound`.
+ * (`X-Purr-Account`), and at the binding incarnation it names (`admitIncarnation`).
  * A write naming no incarnation (its tab knew none) is held to its revision alone.
  */
 export const admitMutation = async (
@@ -4393,8 +4403,7 @@ export const admitMutation = async (
   }
   const lease = await acct.lease();
   checkRevision(acct, revision);
-  const incarnation = namedIncarnationOf(req);
-  if (incarnation !== undefined && incarnation !== live?.incarnation) throw new ReboundError();
+  admitIncarnation(req, live);
   // Spec §13: nothing posts on an unconfirmed source; reads are untouched. The transport's
   // rule: a current lease with a principal is unwritable only while unconfirmed.
   if (lease.kind === "current" && lease.principal !== null && !lease.writable) {
@@ -12792,6 +12801,9 @@ export const startServer = async ({
               bindings.incarnationOf(scoped.ref),
             )
           : undefined;
+        // A local review write (a mark, a check, an Undo) needs no writable account, but runs
+        // only under the binding its gesture started under, as every PR write does.
+        if (isWritePrRoute && !writeCtx) admitIncarnation(req, bindings.incarnationOf(scoped.ref));
         preAdmitted = { writeCtx, admission };
         if (isWritePrRoute && op !== null && epochParam !== null) {
           const held = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
