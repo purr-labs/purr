@@ -4228,30 +4228,14 @@ class OutcomeUnknownError extends Error {
   }
 }
 
-const committedRevisionOf = (result: unknown, fallback: number): number => {
-  if (typeof result === "object" && result !== null) {
-    if ("committed" in result && typeof result.committed === "number") return result.committed;
-    if (
-      "ackStamp" in result &&
-      typeof result.ackStamp === "object" &&
-      result.ackStamp !== null &&
-      "revision" in result.ackStamp &&
-      typeof result.ackStamp.revision === "number"
-    ) {
-      return result.ackStamp.revision;
-    }
-    if (
-      "stamp" in result &&
-      typeof result.stamp === "object" &&
-      result.stamp !== null &&
-      "revision" in result.stamp &&
-      typeof result.stamp.revision === "number"
-    ) {
-      return result.stamp.revision;
-    }
-  }
-  return fallback;
-};
+/** The ledger revision a write's answer names (`committed`), else the change's own revision. */
+const committedRevisionOf = (result: unknown, fallback: number): number =>
+  typeof result === "object" &&
+  result !== null &&
+  "committed" in result &&
+  typeof result.committed === "number"
+    ? result.committed
+    : fallback;
 
 /** A stamp-shaped field of a write's answer. */
 const stampField = (value: unknown): ProcessStamp | undefined =>
@@ -6485,19 +6469,20 @@ export const startServer = async ({
     committed,
   });
   /**
-   * The revision a local write committed at, taken once its change is made and before anything
-   * acknowledges it: what its operation id records, whatever then fails.
+   * The review revision a local write is acknowledged at (the review's process domain), taken
+   * once its change is made and before anything acknowledges it.
    */
-  const localCommit = (session: LocalSession): number => nextReviewRevision(session.change);
+  const localAck = (session: LocalSession): number => nextReviewRevision(session.change);
   /**
-   * `acknowledge` for a local write that committed at `committed`: its failure is the write's
-   * `CommittedError`, so the operation id stays committed and a retry is not run again.
+   * `acknowledge` for a local write that committed: its failure is the write's `CommittedError`,
+   * at the change's ledger revision, so the operation id stays committed and a retry is not run
+   * again.
    */
-  const afterLocalCommit = async <T>(committed: number, acknowledge: () => Promise<T>) => {
+  const afterLocalCommit = async <T>(session: LocalSession, acknowledge: () => Promise<T>) => {
     try {
       return await acknowledge();
     } catch (error) {
-      throw new CommittedError(committed, error);
+      throw new CommittedError(session.ledger.revision, error);
     }
   };
   /**
@@ -6511,25 +6496,20 @@ export const startServer = async ({
       if (error instanceof CommittedError || !committedInLocalState(error)) throw error;
       // Other tabs of the change read it again.
       eventBroker.publishReviewChanged(session.change);
-      throw new CommittedError(localCommit(session), error);
+      throw new CommittedError(session.ledger.revision, error);
     }
   };
-  /**
-   * A local change's review after a write that committed at `committed`: re-read, stamped with
-   * that revision.
-   */
-  const acknowledgeLocalWrite = (
-    session: LocalSession,
-    committed = localCommit(session),
-  ): Promise<LocalWritten> => {
+  /** A local change's review after a write that committed: re-read, acknowledged (`localAck`). */
+  const acknowledgeLocalWrite = (session: LocalSession): Promise<LocalWritten> => {
+    const ack = localAck(session);
     // Other tabs of the change read it again.
     eventBroker.publishReviewChanged(session.change);
-    return afterLocalCommit(committed, async () => ({
+    return afterLocalCommit(session, async () => ({
       answer: {
         ...(await localReviewPayload(session)),
-        ackStamp: { epoch: processEpoch, revision: committed },
+        ackStamp: { epoch: processEpoch, revision: ack },
       },
-      committed,
+      committed: session.ledger.revision,
     }));
   };
   /**
@@ -6623,7 +6603,7 @@ export const startServer = async ({
     "POST review/submit": async (session, body) => {
       const { event, body: text } = asSubmitBody(body);
       const ops = session.source.operations;
-      const { result, committed } = await localSessions.write(session, async () => {
+      const { result, ack } = await localSessions.write(session, async () => {
         // The change made current first: a session that cannot be refuses the submit before
         // anything is posted, and the anchor below moves on the session served now.
         const live = await localSessions.fresh(session.change);
@@ -6642,25 +6622,25 @@ export const startServer = async ({
             if (error instanceof EmptyReviewError) throw new BadRequest(error.message);
             throw error;
           });
-        const at = localCommit(session);
+        const at = localAck(session);
         // The review just submitted is the viewer's last one now: the anchor moves with it.
-        await afterLocalCommit(at, async () => {
+        await afterLocalCommit(session, async () => {
           if (await review.rereadLastReview(live)) {
             eventBroker.publishLastReviewChanged(live.change, {
               anchor: live.lastReview?.anchor ?? null,
             });
           }
         });
-        return { result: submitted, committed: at };
+        return { result: submitted, ack: at };
       });
       // Other tabs of the change read it again.
       eventBroker.publishReviewChanged(session.change);
       const answer: SubmitResult = {
         state: result.state,
         ...(result.url === undefined ? {} : { url: result.url }),
-        stamp: { epoch: processEpoch, revision: committed },
+        stamp: { epoch: processEpoch, revision: ack },
       };
-      return { answer, committed };
+      return { answer, committed: session.ledger.revision };
     },
     "DELETE review": async (session) => {
       await localSessions.write(session, () => session.source.reviewWrites.discardPending());
@@ -6989,7 +6969,7 @@ export const startServer = async ({
   ): Promise<LocalWritten> => {
     const run = session.source.declared?.[name];
     if (!run) throw new UnservedOperationError(`POST ${session.change.provider}/${name}`);
-    const committed = await localSessions.write(session, async () => {
+    await localSessions.write(session, async () => {
       // An operation its state store reports committed moved the change even though it failed
       // after: what it moved is served first, then it answers as committed.
       const ran = await run(body).then(
@@ -6999,16 +6979,14 @@ export const startServer = async ({
           throw error;
         },
       );
-      const at = localCommit(session);
       try {
-        await afterLocalCommit(at, () => localSessions.refresh(session.change));
+        await afterLocalCommit(session, () => localSessions.refresh(session.change));
       } finally {
         eventBroker.publishReviewChanged(session.change);
       }
-      if (ran !== null) throw new CommittedError(at, ran.error);
-      return at;
+      if (ran !== null) throw new CommittedError(session.ledger.revision, ran.error);
     });
-    return { answer: { ok: true }, committed };
+    return { answer: { ok: true }, committed: session.ledger.revision };
   };
   /**
    * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A

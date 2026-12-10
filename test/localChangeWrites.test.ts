@@ -492,6 +492,8 @@ void test("a write retried under its operation id after a lost answer runs once"
   const retried = await answer(await send(base, comment, "POST", body));
   assert.equal(retried.duplicate, true);
   assert.equal(retried.status, "committed");
+  // At the change's ledger revision, never the review read counter its answer was stamped with.
+  assert.equal(retried.committed, (await sessionOf(base)).stamp?.revision);
   assert.equal((await review(base)).threads?.length, 1);
   // A declared operation is admitted the same way.
   const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;

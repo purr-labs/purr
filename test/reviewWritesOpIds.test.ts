@@ -386,6 +386,30 @@ void test("proven offline refusal before dispatch queues eligible comment and se
   assert.equal(box?.entries.length, 1);
 });
 
+void test("a posted comment's lookup names the ledger revision it committed at, and its review stamp only as its ack", async (t) => {
+  const owners = createPrOwners();
+  const { server, sendWrite, lookup } = await setupPr(t, { owners });
+  server.gh.respondAlways(
+    "addComment(",
+    JSON.stringify({ data: { addComment: { commentEdge: { node: { id: "CC1" } } } } }),
+  );
+  // Review reads move the review's own counter, never the ledger's.
+  for (let i = 0; i < 3; i++) await fetch(`${server.pr}/review?refresh=1`);
+  const ledger = owners.get("octo/smoke", 1);
+  assert.ok(ledger);
+
+  const res = await sendWrite("POST", "review/conversation", "op-domains", { body: "posted" });
+  assert.equal(res.status, 200, await res.clone().text());
+  const body = await parseJson(res);
+  const found = await lookup("op-domains");
+  assert.equal(found.status, "committed");
+  assert.equal(found.committed, ledger.revision);
+  assert.deepEqual(found.ack, body.ackStamp);
+  const ack = found.ack;
+  assert.ok(typeof ack === "object" && ack !== null && "revision" in ack);
+  assert.notEqual(found.committed, ack.revision);
+});
+
 void test("GraphQL 200 carrying errors is never settled committed and never queued", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   // 1) Ambiguous GraphQL 200 with payload + errors -> unknown, never committed, never queued.
