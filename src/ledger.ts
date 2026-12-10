@@ -11,6 +11,7 @@
 // synchronous step; a read is computed against one revision, restarting when
 // a publish interleaves it.
 
+import type { WriteRefusalCode } from "@purr/api-types";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -26,7 +27,7 @@ import type { ReviewState } from "./state.ts";
 
 /** This process no longer owns the PR (it is releasing it): the request is answered as for another owner. */
 export class NotOwnerError extends Error {
-  readonly code = "owner_changed";
+  readonly code = "owner_changed" satisfies WriteRefusalCode;
   constructor(key: string) {
     super(`this purr process is no longer serving ${key}; read it again`);
   }

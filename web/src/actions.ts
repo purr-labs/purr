@@ -43,6 +43,7 @@ import type {
   Side,
   SubmitEvent,
   SubmitResult,
+  WriteReceipt,
   SyncStatusPayload,
   UndoLocation,
   UndoResult,
@@ -215,7 +216,6 @@ import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMuta
 import { reviewQuery } from "./queries/review.ts";
 import {
   projectReview,
-  queuedWrite,
   reviewOfWrite,
   runReviewMutation,
   type ReviewWriteAck,
@@ -636,9 +636,9 @@ type CommittedOutcome = Extract<LandedOutcome<unknown>, { kind: "committed" }>;
  * queued when it went to the outbox. Its edit shows until a review read includes it; with no
  * stamp known, nothing projects it and the review read again shows it.
  */
-const acknowledgedReview = ({ ack, queued }: CommittedOutcome): ReviewWriteAck => ({
-  acknowledged: ack,
-  ...(queued === true ? { queued: true } : {}),
+const acknowledgedReview = ({ receipt }: CommittedOutcome): ReviewWriteAck => ({
+  reviewless: true,
+  receipt,
 });
 
 /**
@@ -2154,14 +2154,14 @@ const queueCheck = <
         landed(answer, writeToken);
       } else if (outcome.kind === "committed") {
         acknowledge(pr, entry, {
-          at: outcome.committed,
+          at: outcome.receipt.committed,
           epoch: outcome.epoch,
           identities,
         });
         if (outcome.epoch !== epochOf(pr)) {
           needAll(pr, "fresh");
         } else {
-          needAll(pr, outcome.committed);
+          needAll(pr, outcome.receipt.committed);
         }
         toast("Saved");
       } else if (offeredAgain(outcome)) {
@@ -2736,14 +2736,14 @@ export const undoLastReview = async (
         }
       } else if (out.kind === "committed") {
         acknowledge(pr, intent, {
-          at: out.committed,
+          at: out.receipt.committed,
           epoch: out.epoch,
           identities: captureIdentities(cached, "head"),
         });
         if (out.epoch !== epochOf(pr)) {
           needAll(pr, "fresh");
         } else {
-          needAll(pr, out.committed);
+          needAll(pr, out.receipt.committed);
         }
         toast("Saved");
       } else if (offeredAgain(out)) {
@@ -2998,7 +2998,7 @@ const addCommentTo = async (
     dismissToastFor(targetKey);
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
-    if (queuedWrite(review)) toast(SAVED_OFFLINE_TOAST);
+    if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return POSTED;
   } catch (error) {
@@ -3313,7 +3313,7 @@ const addFileCommentTo = async (
     const closes = clearSentDraft(pr, targetKey, body) && isActive(pr);
     if (closes) closeFileComposer(composerPath);
     dismissToastFor(targetKey);
-    if (queuedWrite(review)) toast(SAVED_OFFLINE_TOAST);
+    if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return { posted: true, closes };
   } catch (error) {
@@ -3548,7 +3548,7 @@ const replyToThreadOn = async (
       useUi.setState((state) => (state.replyTo === threadId ? { replyTo: null } : {}));
     }
     dismissToastFor(targetKey);
-    if (queuedWrite(review)) toast(SAVED_OFFLINE_TOAST);
+    if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
     else toast(reviewOfWrite(review)?.pending ? "Reply added to pending review" : "Reply posted");
     return review;
   } catch (error) {
@@ -3599,7 +3599,7 @@ const replyWithOptionalResolveOn = async (
   if (!options.resolve) return true;
   // Queued to the outbox (its answer, or its receipt once the answer was lost, says so): the
   // resolve needs GitHub, so it is skipped.
-  if (queuedWrite(review)) {
+  if (review.receipt?.queued === true) {
     toast("Reply saved locally — resolve skipped, it needs GitHub", options.offlineAction);
     return true;
   }
@@ -4366,11 +4366,11 @@ const toggleReactionOn = async (
         settledReviewWrite(
           pr,
           async (operation) => {
-            const ack = await post<{ stamp: NonNullable<ReviewPayload["stamp"]> }>(
+            const { receipt } = await post<{ receipt: WriteReceipt }>(
               withOperation(prUrl(pr, "/review/reactions"), operation),
               { subjectId, content, remove },
             );
-            return { ...base, stamp: ack.stamp };
+            return { ...base, receipt };
           },
           acknowledgedReview,
         ),
@@ -4425,7 +4425,7 @@ export const addConversationComment = (body: string): Promise<boolean> => {
         temporaryComment(body, { type: "conversation" }),
       );
       dismissToastFor(conversationDraftKey());
-      toast(queuedWrite(review) ? SAVED_OFFLINE_TOAST : "Comment posted");
+      toast(review.receipt?.queued === true ? SAVED_OFFLINE_TOAST : "Comment posted");
       return true;
     } catch (error) {
       failureToast("Comment failed", error, {
@@ -4736,14 +4736,14 @@ export const batchSetMarks = async (
         }
       } else if (out.kind === "committed") {
         acknowledge(pr, entry, {
-          at: out.committed,
+          at: out.receipt.committed,
           epoch: out.epoch,
           identities,
         });
         if (out.epoch !== epochOf(pr)) {
           needAll(pr, "fresh");
         } else {
-          needAll(pr, out.committed);
+          needAll(pr, out.receipt.committed);
         }
         toast("Saved");
       } else if (offeredAgain(out)) {
@@ -6500,7 +6500,7 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
               withOperation(prUrl(pr, "/review/submit"), operation),
               { event, body },
             );
-            return { ...base, stamp: result.stamp };
+            return { ...base, ...(result.receipt ? { receipt: result.receipt } : {}) };
           },
           acknowledgedReview,
         ),

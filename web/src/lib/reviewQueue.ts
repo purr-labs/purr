@@ -1,7 +1,7 @@
-import { newOperationId, prApiPath } from "@purr/api-types";
+import { isWriteRefusalCode, newOperationId, prApiPath } from "@purr/api-types";
 import { create } from "zustand";
 import type { PrLocated } from "@purr/api-types";
-import type { LedgerStamp, ProcessStamp } from "@purr/api-types";
+import type { LedgerStamp, OperationStatus, WriteReceipt, WriteRefusalCode } from "@purr/api-types";
 import {
   ApiError,
   OfflineError,
@@ -31,10 +31,8 @@ export interface QueuedWrite<R> {
 
 export type WriteOutcome<R> =
   | { kind: "answered"; answer: R } // has committed, at, epoch
-  // A committed error or lookup: `committed` and `epoch` in the ownership's ledger domain; `ack`
-  // the review read stamp its answer acknowledged (the review's process domain), when known, and
-  // `queued` whether it went to the outbox rather than being posted.
-  | { kind: "committed"; committed: number; epoch: number; ack?: ProcessStamp; queued?: boolean }
+  // A committed error or lookup: `epoch` the ownership's, `receipt` what it recorded.
+  | { kind: "committed"; epoch: number; receipt: WriteReceipt }
   // Stale, blocked, invalid, refused id; `error` is the server's own answer, when there was one.
   | { kind: "refused"; reason: string; code?: string; error?: unknown }
   | { kind: "owner"; epoch: number | null } // stale_epoch / owner_changed
@@ -84,22 +82,6 @@ interface QueueItem<R> {
   /** Whether it was handed to fetch: an account reset then leaves it its own outcome. */
   dispatched: boolean;
 }
-
-interface LookupResponse {
-  status: "pending" | "refused" | "committed" | "unknown" | "unknown-owner" | "recovery-required";
-  committed?: number;
-  ack?: ProcessStamp;
-  queued?: boolean;
-}
-
-/** A committed answer (a lookup's, a duplicate's) as the outcome it proves. */
-const committedOutcome = (answer: LookupResponse, epoch: number): WriteOutcome<never> => ({
-  kind: "committed",
-  committed: answer.committed ?? 0,
-  epoch,
-  ...(answer.ack === undefined ? {} : { ack: answer.ack }),
-  ...(answer.queued === true ? { queued: true } : {}),
-});
 
 const BACKOFF = [1000, 2000, 5000, 10000, 30000];
 /** The waits before each resend of a write the change refused as stale; three resends in all. */
@@ -182,6 +164,34 @@ export const busy = (pr: PrLocated): boolean => {
 };
 
 /**
+ * What a lookup's answer proves: `pending` to ask again; undefined for an answer that names no
+ * known status, which is no answer.
+ */
+const lookedUp = (
+  res: OperationStatus,
+  op: string,
+  epoch: number,
+): WriteOutcome<never> | "pending" | undefined => {
+  switch (res.status) {
+    case "pending":
+      return "pending";
+    case "committed":
+      return { kind: "committed", epoch, receipt: res.receipt };
+    case "refused":
+      return { kind: "refused", reason: "refused by server" };
+    // `unknown-owner`: another owner, and no receipt of the operation. That is not knowing,
+    // never "it did not run", as an expired receipt reads the same.
+    case "unknown":
+    case "unknown-owner":
+      return { kind: "indeterminate" };
+    case "recovery-required":
+      return { kind: "recovering", op, epoch };
+    default:
+      return undefined;
+  }
+};
+
+/**
  * Looks a sent operation up until its receipt settles it. Its answer stands whatever happens to
  * the PR meanwhile: an account reset of the PR (`dropQueuedIntents`) never drops a write already
  * sent, so only a reset of every queue stops the lookup.
@@ -197,38 +207,25 @@ const lookupOperation = async (
   };
   let failures = 0;
   for (;;) {
-    let res: LookupResponse | undefined;
+    let res: OperationStatus | undefined;
     try {
       const url = `${prApiPath(pr)}/review/ops/${encodeURIComponent(op)}?epoch=${epoch}`;
-      res = await api<LookupResponse>(url);
+      res = await api<OperationStatus>(url);
     } catch {
       res = undefined;
     }
     stillCurrent();
-    if (res?.status === "pending") {
+    const settled = res === undefined ? undefined : lookedUp(res, op, epoch);
+    if (settled === "pending") {
       setWaitingForServer(pr, false);
       failures = 0;
       await sleep(1000);
       stillCurrent();
       continue;
     }
-    if (res?.status === "committed") {
+    if (settled !== undefined) {
       setWaitingForServer(pr, false);
-      return committedOutcome(res, epoch);
-    }
-    if (res?.status === "refused") {
-      setWaitingForServer(pr, false);
-      return { kind: "refused", reason: "refused by server" };
-    }
-    // `unknown-owner`: another owner, and no receipt of the operation. That is not knowing,
-    // never "it did not run", as an expired receipt reads the same.
-    if (res?.status === "unknown" || res?.status === "unknown-owner") {
-      setWaitingForServer(pr, false);
-      return { kind: "indeterminate" };
-    }
-    if (res?.status === "recovery-required") {
-      setWaitingForServer(pr, false);
-      return { kind: "recovering", op, epoch };
+      return settled;
     }
     // A failed request, or an answer that names no known status, which is
     // no answer: ask again after the backoff. Looping straight back would
@@ -244,22 +241,33 @@ const lookupOperation = async (
 const settleRefusal = (
   pr: PrLocated,
   err: ApiError,
+  code: WriteRefusalCode | undefined,
   op: string,
   epoch: number,
 ): WriteOutcome<never> | Promise<WriteOutcome<never>> => {
-  if (err.status === 409 && err.code === "pending") return lookupOperation(pr, op, epoch);
-  if (err.code === "outcome-unknown") return { kind: "indeterminate" };
-  if (err.status === 503 && err.code === "change_needs_recovery") {
-    return { kind: "recovering", op, epoch };
-  }
-  if (
-    err.status === 409 &&
-    (err.code === "stale_epoch" || err.code === "owner_changed" || err.code === "unknown-owner")
-  ) {
-    return { kind: "owner", epoch: err.epoch ?? null };
+  switch (code) {
+    case "pending":
+      return lookupOperation(pr, op, epoch);
+    case "outcome-unknown":
+      return { kind: "indeterminate" };
+    case "change_needs_recovery":
+      return { kind: "recovering", op, epoch };
+    case "stale_epoch":
+    case "owner_changed":
+      return { kind: "owner", epoch: err.epoch ?? null };
+    // Nothing ran under the id: refused as the server says.
+    case "refused":
+    case "op_issued_ahead":
+    case "change_stale":
+    case undefined:
+      break;
+    default: {
+      const unhandled: never = code;
+      return unhandled;
+    }
   }
   if (err.status >= 500 && typeof err.committed === "number") {
-    return { kind: "committed", committed: err.committed, epoch };
+    return { kind: "committed", epoch, receipt: { committed: err.committed } };
   }
   return {
     kind: "refused",
@@ -272,8 +280,10 @@ const settleRefusal = (
 /**
  * Sends one write and settles what its answer proves. It is sent again only when the answer
  * proves nothing ran: a `change_stale` refusal under a fresh operation id, after 1 s, 2 s, then
- * 5 s; a `stale_epoch` refusal (answered before its id was registered) under the same id, when
- * `staleEpoch` says so. Any other answer that does not settle it is looked up, never resent.
+ * 5 s; an `op_issued_ahead` refusal (the server's clock was behind the id's, nothing registered)
+ * once, at once, under a fresh id; a `stale_epoch` refusal (answered before its id was
+ * registered) under the same id, when `staleEpoch` says so. Any other answer that does not
+ * settle it is looked up, never resent.
  * `beforeSend` runs right before every send, a resend included, and throws to send nothing.
  */
 const attemptWrite = async <R>(
@@ -285,6 +295,7 @@ const attemptWrite = async <R>(
 ): Promise<WriteOutcome<R>> => {
   let op = newOperationId();
   let staleResends = 0;
+  let reissued = false;
   for (;;) {
     const epoch = epochOf(pr);
     beforeSend();
@@ -300,7 +311,8 @@ const attemptWrite = async <R>(
       ) {
         needAll(pr, "fresh");
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a duplicate answers its lookup's shape
-        return committedOutcome(answer as unknown as LookupResponse, epoch);
+        const { receipt } = answer as unknown as { receipt: WriteReceipt };
+        return { kind: "committed", epoch, receipt };
       }
       return { kind: "answered", answer };
     } catch (err: unknown) {
@@ -310,7 +322,13 @@ const attemptWrite = async <R>(
       if (err instanceof OfflineError) return { kind: "refused", reason: err.message, error: err };
       // Network failure, abort, non-JSON body: an unknown outcome.
       if (!(err instanceof ApiError)) return lookupOperation(pr, op, epoch);
-      if (err.status === 503 && err.code === "change_stale") {
+      const code = isWriteRefusalCode(err.code) ? err.code : undefined;
+      if (code === "op_issued_ahead" && !reissued) {
+        reissued = true;
+        op = newOperationId();
+        continue;
+      }
+      if (code === "change_stale") {
         const wait = STALE_RESENDS[staleResends];
         if (wait === undefined) {
           setWaitingForServer(pr, false);
@@ -324,7 +342,7 @@ const attemptWrite = async <R>(
         continue;
       }
       if (staleResends > 0) setWaitingForServer(pr, false);
-      if (err.status === 409 && err.code === "stale_epoch" && staleEpoch) {
+      if (code === "stale_epoch" && staleEpoch) {
         const current = typeof err.payload.epoch === "number" ? err.payload.epoch : null;
         if (await staleEpoch(current)) {
           stillCurrent();
@@ -334,7 +352,7 @@ const attemptWrite = async <R>(
           return { kind: "refused", reason: OWNED_ELSEWHERE_TEXT, code: "stale_epoch", error: err };
         }
       }
-      return settleRefusal(pr, err, op, epoch);
+      return settleRefusal(pr, err, code, op, epoch);
     }
   }
 };

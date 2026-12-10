@@ -13,8 +13,8 @@ void test("register marks new id pending; lookup answers pending", () => {
 void test("commit records committed outcome with committed number", () => {
   const ops = createOperationRegistry();
   assert.equal(ops.register("op1"), null);
-  ops.commit("op1", 42);
-  assert.deepEqual(ops.lookup("op1"), { status: "committed", committed: 42 });
+  ops.commit("op1", { committed: 42 });
+  assert.deepEqual(ops.lookup("op1"), { status: "committed", receipt: { committed: 42 } });
 });
 
 void test("duplicate register answers recorded outcome for pending, committed, and refused", () => {
@@ -24,8 +24,8 @@ void test("duplicate register answers recorded outcome for pending, committed, a
   assert.deepEqual(ops.register("op1"), { status: "pending" });
 
   // committed
-  ops.commit("op1", 10);
-  assert.deepEqual(ops.register("op1"), { status: "committed", committed: 10 });
+  ops.commit("op1", { committed: 10 });
+  assert.deepEqual(ops.register("op1"), { status: "committed", receipt: { committed: 10 } });
 
   // refused
   assert.equal(ops.register("op2"), null);
@@ -52,7 +52,7 @@ void test("eviction keeps pending and evicts only settled ids past 10 minutes, o
 
   // op2: committed at t=1,000,000
   assert.equal(ops.register("op2"), null);
-  ops.commit("op2", 1);
+  ops.commit("op2", { committed: 1 });
 
   // op3: refused at t=1,000,100
   currentTime += 100;
@@ -63,7 +63,7 @@ void test("eviction keeps pending and evicts only settled ids past 10 minutes, o
   // Adding op4 when time has not advanced: nothing is older than 10 minutes, so nothing evicted.
   assert.equal(ops.register("op4"), null);
   assert.deepEqual(ops.lookup("op1"), { status: "pending" });
-  assert.deepEqual(ops.lookup("op2"), { status: "committed", committed: 1 });
+  assert.deepEqual(ops.lookup("op2"), { status: "committed", receipt: { committed: 1 } });
   assert.deepEqual(ops.lookup("op3"), { status: "refused" });
   assert.deepEqual(ops.lookup("op4"), { status: "pending" });
 
@@ -109,7 +109,7 @@ void test("an evicted id is fenced by when it was issued, however many ids pass 
     const id = newOperationId(at);
     issued.push(id);
     assert.equal(ops.register(id), null);
-    ops.commit(id, 1);
+    ops.commit(id, { committed: 1 });
     currentTime += 20;
   }
   // Every evicted id, the first included, answers unknown and is never registered as new.
@@ -134,7 +134,7 @@ void test("an id issued ahead of the clock never moves the fence past writers wh
   for (let i = 0; i < 6; i++) {
     const id = newOperationId(currentTime);
     assert.equal(ops.register(id), null);
-    ops.commit(id, 1);
+    ops.commit(id, { committed: 1 });
     currentTime += 20;
   }
   // A writer issuing ids by the right clock is admitted, never answered unknown.
@@ -154,7 +154,7 @@ void test("released ownerships keep only their outcomes and receipts, bounded by
     const ops = createOperationRegistry();
     for (const id of ["x", "y", "z"]) {
       ops.register(id);
-      ops.commit(id, epoch);
+      ops.commit(id, { committed: epoch });
     }
     return { epoch, ops, recentOps: [{ id: "m", committed: 7 }], unresolved: false };
   };

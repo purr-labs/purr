@@ -8,7 +8,12 @@ import { dirname } from "node:path";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, newOperationId } from "@purr/api-types";
+import {
+  CLIENT_PROTOCOL,
+  CLIENT_PROTOCOL_HEADER,
+  newOperationId,
+  type WriteReceipt,
+} from "@purr/api-types";
 import { createDisposerScope } from "../src/cache.ts";
 import { createConnectivity } from "../src/connectivity.ts";
 import { createGitHub } from "../src/github.ts";
@@ -46,6 +51,15 @@ const parseJson = async (res: Response): Promise<Record<string, unknown>> => {
   assert.ok(typeof parsed === "object" && parsed !== null);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated object JSON response
   return parsed as Record<string, unknown>;
+};
+
+/** The receipt a write's answer, or a committed lookup, carries. */
+const receiptIn = (body: Record<string, unknown>): WriteReceipt => {
+  const receipt = body.receipt;
+  assert.ok(typeof receipt === "object" && receipt !== null && "committed" in receipt);
+  const { committed, ...rest } = receipt;
+  assert.ok(typeof committed === "number");
+  return { committed, ...rest };
 };
 
 const epochFrom = (body: Record<string, unknown>): number => {
@@ -335,7 +349,7 @@ void test("comment accepted by GitHub whose follow-up review read fails settles 
   assert.equal(res.status, 200);
   const body = await parseJson(res);
   assert.equal(body.writeUnconfirmed, true);
-  assert.notEqual(body.outboxWrite, true);
+  assert.notEqual(receiptIn(body).queued, true);
   assert.equal((await lookup("op-followup-fail")).status, "committed");
   assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory), null);
 });
@@ -371,17 +385,16 @@ void test("proven offline refusal before dispatch queues eligible comment and se
   });
   assert.equal(res.status, 200);
   const body = await parseJson(res);
-  assert.equal(body.outboxWrite, true);
+  assert.equal(receiptIn(body).queued, true);
   // Its lookup says it was queued, not posted, and acknowledges the review read its answer
   // carried: the review's process stamp, never the ownership's epoch.
   const found = await lookup("op-offline");
   assert.equal(found.status, "committed");
-  assert.equal(found.queued, true);
-  assert.deepEqual(found.ack, body.ackStamp ?? body.stamp);
-  assert.ok(found.ack !== undefined);
+  assert.deepEqual(receiptIn(found), receiptIn(body));
+  assert.ok(receiptIn(found).ack !== undefined);
   // A review read that merges the outbox says it includes that write.
   const review = await parseJson(await fetch(`${server.pr}/review`));
-  assert.deepEqual(review.outboxStamp, found.ack);
+  assert.deepEqual(review.outboxStamp, receiptIn(found).ack);
   const box = loadOutbox("octo/smoke", 1, server.stateDirectory);
   assert.equal(box?.entries.length, 1);
 });
@@ -403,11 +416,11 @@ void test("a posted comment's lookup names the ledger revision it committed at, 
   const body = await parseJson(res);
   const found = await lookup("op-domains");
   assert.equal(found.status, "committed");
-  assert.equal(found.committed, ledger.revision);
-  assert.deepEqual(found.ack, body.ackStamp);
-  const ack = found.ack;
-  assert.ok(typeof ack === "object" && ack !== null && "revision" in ack);
-  assert.notEqual(found.committed, ack.revision);
+  const receipt = receiptIn(found);
+  assert.equal(receipt.committed, ledger.revision);
+  assert.deepEqual(receipt, receiptIn(body));
+  assert.ok(receipt.ack);
+  assert.notEqual(receipt.committed, receipt.ack.revision);
 });
 
 void test("GraphQL 200 carrying errors is never settled committed and never queued", async (t) => {
@@ -682,7 +695,7 @@ void test("injected fetch rejecting with DNS or ECONNREFUSED after hand-over set
   assert.equal(ackFailRes.status, 200);
   const ackFailBody = await parseJson(ackFailRes);
   assert.equal(ackFailBody.writeUnconfirmed, true);
-  assert.notEqual(ackFailBody.outboxWrite, true);
+  assert.notEqual(receiptIn(ackFailBody).queued, true);
   assert.equal(
     (await parseJson(await fetch(`${pr}/review/ops/op-accept-dns-ack?epoch=${epoch}`))).status,
     "committed",
@@ -709,10 +722,10 @@ void test("a committed id the registry evicted is answered from its receipt at t
   t.after(() => setSystemTime());
   for (let i = 0; ledger.ops.peek("op-evicted")?.status === "committed"; i++) {
     ledger.ops.register(`filler-${i}`);
-    ledger.ops.commit(`filler-${i}`, 0);
+    ledger.ops.commit(`filler-${i}`, { committed: 0 });
   }
 
-  assert.deepEqual(await lookup("op-evicted"), { status: "committed", committed });
+  assert.deepEqual(await lookup("op-evicted"), { status: "committed", receipt: { committed } });
   const again = await sendWrite("POST", "reviewed", "op-evicted", mark);
   assert.equal(again.status, 409);
   assert.equal((await parseJson(again)).code, "outcome-unknown");
@@ -866,7 +879,7 @@ void test("a queued file comment whose replay starts no usable pending review st
     mode: "review",
   });
   assert.equal(queued.status, 200, await queued.clone().text());
-  assert.equal((await parseJson(queued)).outboxWrite, true);
+  assert.equal(receiptIn(await parseJson(queued)).queued, true);
   let threads = 0;
   server.gh.respondAlways("addPullRequestReviewThread(", () => {
     threads += 1;
@@ -916,7 +929,7 @@ void test("an outbox discard settles at the removal, whatever the review read af
   assert.equal(refusedRead.status, 200, await refusedRead.clone().text());
   const afterRefused = await lookup("op-discard-1");
   assert.equal(afterRefused.status, "committed");
-  assert.equal(afterRefused.queued, undefined);
+  assert.equal(receiptIn(afterRefused).queued, undefined);
 
   // The read succeeds: a completed deletion is never reported queued.
   server.gh.respondAlways("reviewThreads(", emptyConn("reviewThreads"));
@@ -924,12 +937,12 @@ void test("an outbox discard settles at the removal, whatever the review read af
   assert.equal(res.status, 200, await res.clone().text());
   const found = await lookup("op-discard-2");
   assert.equal(found.status, "committed");
-  assert.equal(found.queued, undefined);
+  assert.equal(receiptIn(found).queued, undefined);
   const again = await parseJson(
     await sendWrite("POST", "outbox/discard", "op-discard-2", { entryIds: [second] }),
   );
   assert.equal(again.status, "committed");
-  assert.equal(again.queued, undefined);
+  assert.equal(receiptIn(again).queued, undefined);
   assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries.length ?? 0, 0);
 });
 

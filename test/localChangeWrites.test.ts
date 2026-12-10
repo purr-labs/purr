@@ -172,7 +172,7 @@ interface Answer {
   state?: string;
   summary?: { reviewed: number };
   stamp?: { epoch: number; revision: number };
-  ackStamp?: { epoch: number; revision: number };
+  receipt?: { committed: number; ack?: { epoch: number; revision: number }; queued?: true };
   duplicate?: boolean;
   status?: string;
   lastReview?: { anchor: string; reviewedOid: string; baseChanged: boolean } | null;
@@ -493,7 +493,7 @@ void test("a write retried under its operation id after a lost answer runs once"
   assert.equal(retried.duplicate, true);
   assert.equal(retried.status, "committed");
   // At the change's ledger revision, never the review read counter its answer was stamped with.
-  assert.equal(retried.committed, (await sessionOf(base)).stamp?.revision);
+  assert.equal(retried.receipt?.committed, (await sessionOf(base)).stamp?.revision);
   assert.equal((await review(base)).threads?.length, 1);
   // A declared operation is admitted the same way.
   const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
@@ -563,11 +563,12 @@ void test("a local write's acknowledgement is confirmed by the next review read'
   const written = await answer(
     await send(base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
   );
-  assert.ok(written.ackStamp);
+  const ack = written.receipt?.ack;
+  assert.ok(ack);
   const read = await review(base);
   assert.ok(read.stamp);
-  assert.equal(read.stamp.epoch, written.ackStamp.epoch);
-  assert.ok(read.stamp.revision >= written.ackStamp.revision);
+  assert.equal(read.stamp.epoch, ack.epoch);
+  assert.ok(read.stamp.revision >= ack.revision);
 });
 
 void test("submitting a local review moves the change's since-my-review anchor", async (t) => {

@@ -90,7 +90,6 @@ import {
 import {
   createReleasedOperations,
   runAsOperation,
-  type CommittedReceipt,
   type OperationOutcome,
   type OperationRegistry,
 } from "./operations.ts";
@@ -445,10 +444,12 @@ import type {
   RabbitHolePayload,
   RabbitHoleReturnContext,
   PrActingBody,
-  ProcessStamp,
   PrForgetRememberedBody,
   ProviderCapabilities,
   ProviderCapability,
+  OperationStatus,
+  WriteReceipt,
+  WriteRefusalCode,
 } from "@purr/api-types";
 import {
   ChangeRefusedError,
@@ -4213,7 +4214,7 @@ export const serverControllersOf = (server: Server): ServerControllersHook | und
   serverControllerHooks.get(server);
 
 class OutcomeUnknownError extends Error {
-  readonly code = "outcome-unknown";
+  readonly code = "outcome-unknown" satisfies WriteRefusalCode;
   override readonly cause: unknown;
   constructor(cause?: unknown) {
     // A misplaced comment purr could not take back says where it stands and what to do.
@@ -4228,44 +4229,19 @@ class OutcomeUnknownError extends Error {
   }
 }
 
-/** The ledger revision a write's answer names (`committed`), else the change's own revision. */
-const committedRevisionOf = (result: unknown, fallback: number): number =>
-  typeof result === "object" &&
-  result !== null &&
-  "committed" in result &&
-  typeof result.committed === "number"
-    ? result.committed
-    : fallback;
+/** A ledger write's receipt: the revision its answer names. */
+const ledgerReceipt = ({ committed }: { committed: number }): WriteReceipt => ({ committed });
 
-/** A stamp-shaped field of a write's answer. */
-const stampField = (value: unknown): ProcessStamp | undefined =>
-  typeof value === "object" &&
-  value !== null &&
-  "epoch" in value &&
-  typeof value.epoch === "number" &&
-  "revision" in value &&
-  typeof value.revision === "number"
-    ? { epoch: value.epoch, revision: value.revision }
-    : undefined;
+/** A review write's receipt: the one its answer carries. */
+const carriedReceipt = ({ receipt }: { receipt: WriteReceipt }): WriteReceipt => receipt;
 
-/**
- * What a committed write's answer says of itself, kept for a lookup after the answer is lost:
- * the review read it acknowledged (as the client takes it from the answer: `ackStamp`, else
- * `stamp`) and whether it went to the outbox rather than to GitHub.
- */
-const committedReceiptOf = (result: unknown): CommittedReceipt => {
-  if (typeof result !== "object" || result === null) return {};
-  const ack =
-    ("ackStamp" in result ? stampField(result.ackStamp) : undefined) ??
-    ("stamp" in result ? stampField(result.stamp) : undefined);
-  const queued = "outboxWrite" in result && result.outboxWrite === true;
-  return { ...(ack ? { ack } : {}), ...(queued ? { queued: true as const } : {}) };
-};
+/** A review write's answer: the review read after it, and what it committed. */
+type ReviewWriteAnswer = ReviewPayload & { receipt: WriteReceipt };
 
 /**
  * Runs write `fn` as operation `op` (`runAsOperation`, its durable write records the id) and
- * settles the id on its outcome. Its answer commits it, at the revision and with the receipt the
- * answer names (else the change's revision); a `CommittedError` commits what it names; a failure
+ * settles the id on its outcome. Its answer commits it with the receipt `receiptOf` reads from
+ * it; a `CommittedError` commits what it names; a failure
  * once GitHub accepted the mutation commits the change's revision (`CommittedError`); a failure
  * once it may have been sent, or an outbox change whose save failed, is not known
  * (`OutcomeUnknownError`); a local change's write left unresolved on disk stays pending, so a
@@ -4275,6 +4251,7 @@ const committedReceiptOf = (result: unknown): CommittedReceipt => {
 const settleOperation = async <T>(
   op: { ops: OperationRegistry; id: string } | undefined,
   change: { readonly session: { readonly ledger: { readonly revision: number } } },
+  receiptOf: (result: T) => WriteReceipt,
   fn: (attempt: MutationAttempt) => Promise<T>,
 ): Promise<T> => {
   const attempt = createMutationAttempt();
@@ -4282,20 +4259,16 @@ const settleOperation = async <T>(
     const result = await runAsOperation(op?.id, () =>
       runWithMutationAttempt(attempt, () => fn(attempt)),
     );
-    op?.ops.commit(
-      op.id,
-      committedRevisionOf(result, change.session.ledger.revision),
-      committedReceiptOf(result),
-    );
+    op?.ops.commit(op.id, receiptOf(result));
     return result;
   } catch (error) {
     if (error instanceof CommittedError) {
-      op?.ops.commit(op.id, error.committed);
+      op?.ops.commit(op.id, { committed: error.committed });
       throw error;
     }
     if (attempt.phase === "accepted") {
       const committed = change.session.ledger.revision;
-      op?.ops.commit(op.id, committed);
+      op?.ops.commit(op.id, { committed });
       throw new CommittedError(committed, error);
     }
     if (attempt.phase === "maybe-sent" || error instanceof outbox.OutboxPersistError) {
@@ -4311,7 +4284,7 @@ const settleOperation = async <T>(
 const sendStaleEpoch = (res: ServerResponse, epoch: number | null): void =>
   sendJson(res, 409, {
     error: responseError("this PR has another owner now; read it again").message,
-    code: "stale_epoch",
+    code: "stale_epoch" satisfies WriteRefusalCode,
     epoch,
   });
 
@@ -6461,12 +6434,12 @@ export const startServer = async ({
       stamp,
     };
   };
-  /** A local write's response, and the revision its operation id records as committed. */
-  type LocalWritten = { answer: unknown; committed: number };
+  /** A local write's response, and the receipt its operation id records. */
+  type LocalWritten = { answer: unknown; receipt: WriteReceipt };
   /** A mark write's response, recorded at the ledger revision it committed. */
   const markWritten = ({ response, committed }: ReviewWriteResult): LocalWritten => ({
     answer: response,
-    committed,
+    receipt: { committed },
   });
   /**
    * The review revision a local write is acknowledged at (the review's process domain), taken
@@ -6504,13 +6477,14 @@ export const startServer = async ({
     const ack = localAck(session);
     // Other tabs of the change read it again.
     eventBroker.publishReviewChanged(session.change);
-    return afterLocalCommit(session, async () => ({
-      answer: {
-        ...(await localReviewPayload(session)),
-        ackStamp: { epoch: processEpoch, revision: ack },
-      },
-      committed: session.ledger.revision,
-    }));
+    return afterLocalCommit(session, async () => {
+      const receipt = {
+        committed: session.ledger.revision,
+        ack: { epoch: processEpoch, revision: ack },
+      };
+      const answer: ReviewWriteAnswer = { ...(await localReviewPayload(session)), receipt };
+      return { answer, receipt };
+    });
   };
   /**
    * A local change's review writes, by route: each through its change's own operations, in the
@@ -6635,12 +6609,16 @@ export const startServer = async ({
       });
       // Other tabs of the change read it again.
       eventBroker.publishReviewChanged(session.change);
+      const receipt = {
+        committed: session.ledger.revision,
+        ack: { epoch: processEpoch, revision: ack },
+      };
       const answer: SubmitResult = {
         state: result.state,
         ...(result.url === undefined ? {} : { url: result.url }),
-        stamp: { epoch: processEpoch, revision: ack },
+        receipt,
       };
-      return { answer, committed: session.ledger.revision };
+      return { answer, receipt };
     },
     "DELETE review": async (session) => {
       await localSessions.write(session, () => session.source.reviewWrites.discardPending());
@@ -6675,7 +6653,7 @@ export const startServer = async ({
         },
         () => localSessions.fresh(session.change),
       );
-      return { answer: reviewedAnswer(response, path, false), committed };
+      return { answer: reviewedAnswer(response, path, false), receipt: { committed } };
     },
     "POST reviewed/bulk": async (session, body) => {
       const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
@@ -6690,7 +6668,7 @@ export const startServer = async ({
         },
         () => localSessions.fresh(session.change),
       );
-      return { answer: reviewedBulkAnswer(response, false), committed };
+      return { answer: reviewedBulkAnswer(response, false), receipt: { committed } };
     },
     "POST review/undo": async (session, body) => {
       const { transactionId, mode } = asUndoBody(body);
@@ -6701,7 +6679,7 @@ export const startServer = async ({
         () => localSessions.fresh(session.change),
       );
       const answer: UndoResult = outcome;
-      return { answer, committed: outcome.committed };
+      return { answer, receipt: { committed: outcome.committed } };
     },
   };
   /** `GET …/review/ops/<id>`: a write operation's recorded outcome. */
@@ -6718,11 +6696,6 @@ export const startServer = async ({
     });
   });
   serverDisposerScope.add(stopKeepingReleased);
-  /** How a write operation stands, as `GET …/review/ops/<id>?epoch=<n>` answers it. */
-  type OperationStatus =
-    | OperationOutcome
-    | { status: "unknown-owner" }
-    | { status: "recovery-required" };
   /**
    * A write operation's outcome (`GET …/review/ops/<id>?epoch=<n>`) for the change whose ledger key
    * is `key`. At the epoch of `ledger`, the ownership this process holds, its registry answers; a
@@ -6747,9 +6720,11 @@ export const startServer = async ({
       const recent = ledger
         ? ledger.state.recentOps?.find((op) => op.id === id)?.committed
         : released?.receipts.get(id);
-      if (recent !== undefined) return { status: "committed", committed: recent };
+      if (recent !== undefined) return { status: "committed", receipt: { committed: recent } };
       const local = localReceipt?.();
-      if (local === "committed") return { status: "committed", committed: ledger?.revision ?? 0 };
+      if (local === "committed") {
+        return { status: "committed", receipt: { committed: ledger?.revision ?? 0 } };
+      }
       if (local === "refused") return { status: "refused" };
       return undefined;
     };
@@ -6800,24 +6775,24 @@ export const startServer = async ({
     if (prior) {
       if (prior.status === "pending") {
         sendJson(res, 409, {
-          code: "pending",
+          code: "pending" satisfies WriteRefusalCode,
           error: responseError("this change is still being saved").message,
         });
       } else if (prior.status === "refused") {
         sendJson(res, 409, {
-          code: "refused",
+          code: "refused" satisfies WriteRefusalCode,
           error: responseError("this change was not saved").message,
         });
       } else if (prior.status === "ahead") {
         // Nothing was registered: the client sends again under an id its clock issues later.
         sendJson(res, 409, {
-          code: "op_issued_ahead",
+          code: "op_issued_ahead" satisfies WriteRefusalCode,
           error: responseError("this computer's clock is ahead of purr's; nothing was saved")
             .message,
         });
       } else if (prior.status === "unknown") {
         sendJson(res, 409, {
-          code: "outcome-unknown",
+          code: "outcome-unknown" satisfies WriteRefusalCode,
           error: responseError("this change may or may not have been saved").message,
         });
       } else {
@@ -6947,7 +6922,7 @@ export const startServer = async ({
       // The operation id settles on the write's own outcome (a `CommittedError` included),
       // before a provider's failure is attributed to it.
       const { answer } = await fromProvider(id.provider, () =>
-        settleOperation(op, { session }, () =>
+        settleOperation(op, { session }, carriedReceipt, () =>
           storeCommitted(session, () =>
             declared === null ? write!(session, body) : runDeclared(session, declared.name, body),
           ),
@@ -6986,7 +6961,7 @@ export const startServer = async ({
       }
       if (ran !== null) throw new CommittedError(session.ledger.revision, ran.error);
     });
-    return { answer: { ok: true }, committed: session.ledger.revision };
+    return { answer: { ok: true }, receipt: { committed: session.ledger.revision } };
   };
   /**
    * `?prs=` dispatched locator by locator, in request order: GitHub's PRs and local changes. A
@@ -8636,7 +8611,7 @@ export const startServer = async ({
     ownerEntry: SessionEntry,
     ref: PrRef,
     entry: outbox.OutboxEntryInput,
-  ): ReviewPayload => {
+  ): ReviewWriteAnswer => {
     const session = ownerEntry.session;
     const curState = (session.account ?? account).state();
     const owner = curState.kind === "signed-in" ? curState.principal : undefined;
@@ -8650,12 +8625,11 @@ export const startServer = async ({
     );
     // Acknowledged like a posted write, in the review's own stamp domain: a review answer that
     // merges the outbox from now on includes it (`outboxStamp`).
-    const ackStamp = acknowledgeReviewWrite(ownerEntry, ref);
-    ownerEntry.outboxAck = ackStamp;
+    const ack = acknowledgeReviewWrite(ownerEntry, ref);
+    ownerEntry.outboxAck = ack;
     return {
       ...getOfflineReviewPayload(ownerEntry),
-      ackStamp,
-      outboxWrite: true,
+      receipt: { committed: session.ledger.revision, ack, queued: true },
     };
   };
 
@@ -9205,18 +9179,19 @@ export const startServer = async ({
     ref: PrRef,
     lease: Lease,
     reconcile = false,
-  ): Promise<ReviewPayload> => {
+  ): Promise<ReviewWriteAnswer> => {
     requireCurrent(entry, lease);
     const entryCtx = ctxOf(entry.session);
     const peeked = sessions.peekEntry(ref);
     const current = peeked && ctxOf(peeked.session) === entryCtx ? peeked : entry;
-    const stamp = acknowledgeReviewWrite(current, ref);
+    const ack = acknowledgeReviewWrite(current, ref);
+    const receipt = (): WriteReceipt => ({ committed: entry.session.ledger.revision, ack });
     try {
       const payload = await updateReviewPayload(current, ref, reconcile);
       requireCurrent(entry, lease);
       return {
         ...payload,
-        ackStamp: stamp,
+        receipt: receipt(),
         ...(payload.offline ? { writeUnconfirmed: true } : {}),
       };
     } catch (error) {
@@ -9227,21 +9202,29 @@ export const startServer = async ({
         error instanceof DisposedError
       )
         throw error;
-      return { ...getOfflineReviewPayload(current), ackStamp: stamp, writeUnconfirmed: true };
+      return { ...getOfflineReviewPayload(current), receipt: receipt(), writeUnconfirmed: true };
     }
   };
 
+  /** An outbox write's answer: `payload`, the review read after it, its receipt queued. */
+  const queuedAnswer = (entry: SessionEntry, payload: ReviewPayload): ReviewWriteAnswer => ({
+    ...payload,
+    receipt: {
+      committed: entry.session.ledger.revision,
+      ...(payload.stamp === undefined ? {} : { ack: payload.stamp }),
+      queued: true,
+    },
+  });
+
   /**
    * The answer to a change of the outbox alone: the review read after it, best-effort (the
-   * last-known review with the outbox merged when the read fails), marked an outbox write.
+   * last-known review with the outbox merged when the read fails), as an outbox write's.
    */
-  const answerOutboxWrite = async (
-    entry: SessionEntry,
-    ref: PrRef,
-  ): Promise<ReviewPayload & { outboxWrite: true }> => ({
-    ...(await updateReviewPayload(entry, ref).catch(() => getOfflineReviewPayload(entry))),
-    outboxWrite: true,
-  });
+  const answerOutboxWrite = async (entry: SessionEntry, ref: PrRef): Promise<ReviewWriteAnswer> =>
+    queuedAnswer(
+      entry,
+      await updateReviewPayload(entry, ref).catch(() => getOfflineReviewPayload(entry)),
+    );
 
   /**
    * Edits or deletes a local (unsynced) comment, `local:<entry id>`: an outbox write with no
@@ -9254,7 +9237,7 @@ export const startServer = async ({
     lease: Lease,
     id: string,
     edit: { kind: "edit"; body: string } | { kind: "delete" },
-  ): Promise<ReviewPayload & { outboxWrite: true }> => {
+  ): Promise<ReviewWriteAnswer> => {
     requireCurrent(entry, lease);
     const entryId = outbox.fromLocalId(id);
     const stateDirectory = hostStateDir(entry.session);
@@ -10161,7 +10144,7 @@ export const startServer = async ({
     },
 
     "POST reviewed": async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {
-      return settleOperation(op, entry, async () => {
+      return settleOperation(op, entry, ledgerReceipt, async () => {
         const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
         const response = await runReviewWrite(entry, ref, {
           scope: commit ?? HEAD_SCOPE,
@@ -10182,7 +10165,7 @@ export const startServer = async ({
       scopes,
       op,
     ): Promise<ReviewedBulkResult> => {
-      return settleOperation(op, entry, async () => {
+      return settleOperation(op, entry, ledgerReceipt, async () => {
         const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
         const response = await runReviewWrite(entry, ref, {
           scope: commit ?? HEAD_SCOPE,
@@ -10196,7 +10179,7 @@ export const startServer = async ({
     },
 
     "POST review/undo": async (entry, ref, url, body, scopes, op): Promise<UndoResult> => {
-      return settleOperation(op, entry, async () => {
+      return settleOperation(op, entry, ledgerReceipt, async () => {
         const { transactionId, mode } = asUndoBody(body);
         const { headChanges, ...outcome } = await undoReviewWrite(
           entry.session,
@@ -10235,7 +10218,7 @@ export const startServer = async ({
     },
 
     "POST review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async (attempt) => {
+      settleOperation(op, entry, carriedReceipt, async (attempt) => {
         const session = entry.session;
         const comment = asReviewCommentBody(body);
         // A review-mode comment was refused before the open where the provider has no pending
@@ -10314,7 +10297,7 @@ export const startServer = async ({
       }),
 
     "PATCH review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         const session = entry.session;
         const { id, body: text } = asCommentEditBody(body);
         // A local (unsynced) comment's edit is an outbox write — no GitHub
@@ -10336,7 +10319,7 @@ export const startServer = async ({
       }),
 
     "DELETE review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         const session = entry.session;
         const { id } = asCommentDeleteBody(body);
         // Deleting a local comment (a stuck syncError entry included) just
@@ -10353,7 +10336,7 @@ export const startServer = async ({
       }),
 
     "POST review/replies": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async (attempt) => {
+      settleOperation(op, entry, carriedReceipt, async (attempt) => {
         const { threadId, body: text } = asThreadReplyBody(body);
         // A local thread has no GitHub node id to anchor a reply to until its
         // own replay lands — replaying a reply before/without its thread would
@@ -10393,7 +10376,7 @@ export const startServer = async ({
       }),
 
     "POST review/resolve": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         requireOnline();
         await withOwnMutation(ref, async () => {
           await changeOperationsOf(entry.session, gh!, hostCapabilities()).resolveThread(
@@ -10405,7 +10388,7 @@ export const startServer = async ({
       }),
 
     "POST review/unresolve": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         requireOnline();
         await withOwnMutation(ref, async () => {
           await changeOperationsOf(entry.session, gh!, hostCapabilities()).unresolveThread(
@@ -10417,7 +10400,7 @@ export const startServer = async ({
       }),
 
     "POST review/reactions": async (entry, ref, url, body, _scopes, op, req, gh) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         requireOnline();
         const { subjectId, content, remove } = asReactionBody(body);
         // The own-mutation window is needed because a reaction bumps the
@@ -10432,11 +10415,15 @@ export const startServer = async ({
           );
           await acknowledgeOwnUpdate(ref, { ctx: ctxOf(entry.session) });
         });
-        return { ok: true, stamp: acknowledgeReviewWrite(entry, ref) };
+        const receipt = {
+          committed: entry.session.ledger.revision,
+          ack: acknowledgeReviewWrite(entry, ref),
+        };
+        return { ok: true, receipt };
       }),
 
     "POST review/body": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         const session = entry.session;
         requireOnline();
         const text = asReviewBodyBody(body).body ?? "";
@@ -10478,7 +10465,7 @@ export const startServer = async ({
       _lease,
       opts,
     ): Promise<SubmitResult> =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         const { session } = entry;
         requireOnline();
         const { event, body: text } = asSubmitBody(body);
@@ -10543,12 +10530,15 @@ export const startServer = async ({
         return {
           state: result.state,
           ...(result.url === undefined ? {} : { url: result.url }),
-          stamp: acknowledgeReviewWrite(entry, ref),
+          receipt: {
+            committed: entry.session.ledger.revision,
+            ack: acknowledgeReviewWrite(entry, ref),
+          },
         };
       }),
 
     "DELETE review": async (entry, ref, _url, _body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         const session = entry.session;
         requireOnline();
         const change = changeOperationsOf(session, gh!, hostCapabilities());
@@ -10564,7 +10554,7 @@ export const startServer = async ({
       }),
 
     "POST review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async (attempt) => {
+      settleOperation(op, entry, carriedReceipt, async (attempt) => {
         const session = entry.session;
         const { body: text } = asConversationBody(body);
         if (!connectivity.isOnline()) {
@@ -10592,7 +10582,7 @@ export const startServer = async ({
       }),
 
     "PATCH review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         const session = entry.session;
         const { id, body: text } = asCommentEditBody(body);
         // Local (unsynced) conversation comments edit in the outbox, same as
@@ -10615,7 +10605,7 @@ export const startServer = async ({
       }),
 
     "DELETE review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         const session = entry.session;
         const { id } = asCommentDeleteBody(body);
         if (outbox.isLocalId(id)) {
@@ -10630,7 +10620,7 @@ export const startServer = async ({
       }),
 
     "PATCH review/reviews": async (entry, ref, _url, body, _scopes, op, _req, gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         const { id, body: text } = asCommentEditBody(body);
         requireOnline();
         await withOwnMutation(ref, async () => {
@@ -10641,7 +10631,7 @@ export const startServer = async ({
       }),
 
     "POST outbox/adopt": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         requireCurrent(entry, lease!);
         // Adopted entries become the session identity's: the one this write was admitted as.
         const { account: ownerAccount } = ctxOf(entry.session);
@@ -10661,7 +10651,7 @@ export const startServer = async ({
           throw new OutboxConflictError("cannot adopt entries that already have an owner");
         }
         void runReplayFor(ctxOf(entry.session));
-        return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
+        return queuedAnswer(entry, await updateReviewPayload(entry, ref));
       }),
 
     // Settled at the durable removal, by its own disposition: committed, never queued, whatever
@@ -10669,7 +10659,7 @@ export const startServer = async ({
     // The batch is one removal: checked whole first, so a refusal removes nothing, and persisted
     // once, so its answer and its lookup agree.
     "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) => {
-      await settleOperation(op, entry, async () => {
+      await settleOperation(op, entry, ledgerReceipt, async () => {
         requireCurrent(entry, lease!);
         const { entryIds } = asEntryIdsBody(body);
         outbox.removeEntries(outboxChangeOf(entry.session), entryIds, hostStateDir(entry.session));
@@ -10679,7 +10669,7 @@ export const startServer = async ({
     },
 
     "POST outbox/requeue": async (entry, ref, _url, body, _scopes, op, _req, _gh, lease) =>
-      settleOperation(op, entry, async () => {
+      settleOperation(op, entry, carriedReceipt, async () => {
         requireCurrent(entry, lease!);
         const { entryIds } = asEntryIdsBody(body);
         const requeued = outbox.requeueEntries(
@@ -10721,26 +10711,31 @@ export const startServer = async ({
       req,
       gh,
     ): Promise<DescriptionPatchResult> =>
-      settleOperation(op, entry, async () => {
-        const { session } = entry;
-        const { body: text, base } = asDescriptionBody(body);
-        // The generation adoptDescription compares against: the session identity's.
-        const generation = ctxOf(session).account.generation();
-        requireOnline();
-        const change = changeOperationsOf(session, gh!, hostCapabilities());
-        const current = await change.description();
-        if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
-          const stamp = await adoptDescription(session, ref, current, generation);
-          throw new DescriptionConflictError(current, stamp);
-        }
-        const stamp = await withOwnMutation(ref, async () => {
-          await change.setDescription(text);
-          const adoptedStamp = await adoptDescription(session, ref, text, generation);
-          await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
-          return adoptedStamp;
-        });
-        return { ok: true, body: text, stamp };
-      }),
+      settleOperation(
+        op,
+        entry,
+        () => ({ committed: entry.session.ledger.revision }),
+        async () => {
+          const { session } = entry;
+          const { body: text, base } = asDescriptionBody(body);
+          // The generation adoptDescription compares against: the session identity's.
+          const generation = ctxOf(session).account.generation();
+          requireOnline();
+          const change = changeOperationsOf(session, gh!, hostCapabilities());
+          const current = await change.description();
+          if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
+            const stamp = await adoptDescription(session, ref, current, generation);
+            throw new DescriptionConflictError(current, stamp);
+          }
+          const stamp = await withOwnMutation(ref, async () => {
+            await change.setDescription(text);
+            const adoptedStamp = await adoptDescription(session, ref, text, generation);
+            await acknowledgeOwnUpdate(ref, { ctx: ctxOf(session) });
+            return adoptedStamp;
+          });
+          return { ok: true, body: text, stamp };
+        },
+      ),
 
     "POST refresh": async (entry, ref, _url, _body, _scopes, _op, _req, _gh, _lease, opts) => {
       const mode = currentWhitespaceMode();
@@ -11431,14 +11426,14 @@ export const startServer = async ({
     },
 
     "POST marks/batch": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
-      return settleOperation(op, entry, async () => {
+      return settleOperation(op, entry, ledgerReceipt, async () => {
         const batch = asMarkBatchBody(body);
         return await handleMarksBatch(entry, ref, batch);
       });
     },
 
     "POST marks": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
-      return settleOperation(op, entry, async () => {
+      return settleOperation(op, entry, ledgerReceipt, async () => {
         return await handleMarksBatch(entry, ref, batchOfMark(asMarkBody(body)));
       });
     },
@@ -13583,7 +13578,10 @@ export const startServer = async ({
       // A local change's write that is on disk neither committed nor refused: its operation id
       // stays pending, and the change is recovered when it is next owned.
       if (unresolvedInLocalState(error)) {
-        return sendJson(res, 503, { error: message, code: "change_needs_recovery" });
+        return sendJson(res, 503, {
+          error: message,
+          code: "change_needs_recovery" satisfies WriteRefusalCode,
+        });
       }
       // A later write of that change, refused (nothing ran) until the change is recovered.
       if (error instanceof LocalChangeNeedsRecoveryError) {

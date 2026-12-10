@@ -235,7 +235,7 @@ describe("OfflineIndicator reconnect refresh", () => {
         if (init?.method === "POST") posts.push(url);
         const body = url.endsWith("/recover")
           ? { stamp: { epoch: 9, revision: 1 } }
-          : { status: "committed", committed: 1 };
+          : { status: "committed", receipt: { committed: 1 } };
         return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
       }),
     );

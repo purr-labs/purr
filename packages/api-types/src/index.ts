@@ -1778,15 +1778,13 @@ export interface ReviewPayload {
    * a write acknowledgement includes it. Epochs are compared only for equality.
    */
   stamp?: ProcessStamp;
-  /** The server sequence allocated after an accepted write. */
-  ackStamp?: ProcessStamp;
   /**
    * The latest write queued to the outbox that this answer's merged outbox includes: a queued
    * write is shown in it at or below this stamp, whatever GitHub data `stamp` names.
    */
   outboxStamp?: ProcessStamp;
-  /** This response is the server's merged result of an outbox write. */
-  outboxWrite?: boolean;
+  /** A write's answer: what it committed (an outbox write's is `queued`). */
+  receipt?: WriteReceipt;
   /** GitHub accepted the write, but its follow-up review read failed. */
   writeUnconfirmed?: boolean;
   pending: PendingReviewPayload | null;
@@ -1944,7 +1942,7 @@ export interface SyncStatusPayload {
 
 /** The POST /api/pr/.../review/submit response. */
 export interface SubmitResult {
-  stamp?: ProcessStamp;
+  receipt?: WriteReceipt;
   url?: string;
   state?: string;
   ok?: boolean;
@@ -4673,10 +4671,52 @@ export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.obj
   stamp: stampSchema,
 });
 
-export type OperationLookup =
-  | { status: "pending" | "refused" }
-  | { status: "committed"; committed: number }
-  | { status: "unknown-owner" };
+/**
+ * What a committed write recorded of itself, kept for a lookup after its answer was lost: the
+ * change's ledger revision it committed at (`committed`), the review read stamp its answer
+ * acknowledged (`ack`, in the review's process domain, never the ledger's), and whether it was
+ * queued to the outbox rather than sent (`queued`). A write answered with a review carries it.
+ */
+export interface WriteReceipt {
+  committed: number;
+  ack?: ProcessStamp;
+  queued?: true;
+}
+
+/**
+ * How a write operation stands, as `GET …/review/ops/<id>?epoch=<n>` answers it (and a duplicate
+ * send of a committed id, with `duplicate: true`). `unknown` and `unknown-owner` are not knowing,
+ * never "did not run"; `recovery-required` waits on the change being recovered.
+ */
+export type OperationStatus =
+  | { status: "pending" }
+  | { status: "committed"; receipt: WriteReceipt }
+  | { status: "refused" }
+  | { status: "unknown" }
+  | { status: "unknown-owner" }
+  | { status: "recovery-required" };
+
+/**
+ * The codes a write sent under an operation id is refused with, before or instead of its answer:
+ * the id is still being saved (`pending`) or was refused (`refused`); it was issued ahead of the
+ * server's clock and nothing was registered (`op_issued_ahead`); it may or may not have run
+ * (`outcome-unknown`); the change has another owner (`stale_epoch`, `owner_changed`); its state
+ * awaits recovery (`change_needs_recovery`) or moved while it was read (`change_stale`).
+ */
+export const WRITE_REFUSAL_CODES = [
+  "pending",
+  "refused",
+  "op_issued_ahead",
+  "outcome-unknown",
+  "stale_epoch",
+  "owner_changed",
+  "change_needs_recovery",
+  "change_stale",
+] as const;
+export type WriteRefusalCode = (typeof WRITE_REFUSAL_CODES)[number];
+
+export const isWriteRefusalCode = (code: unknown): code is WriteRefusalCode =>
+  WRITE_REFUSAL_CODES.some((known) => known === code);
 
 /**
  * Payload of `last-review-changed`: the viewer's last review moved (purr

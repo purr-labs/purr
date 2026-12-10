@@ -106,7 +106,7 @@ it("does not recreate a collected review query after an outbox write", async () 
   const write = runReviewMutation(client, fixtureRef, undefined, () => response.promise);
   await vi.advanceTimersByTimeAsync(25);
   expect(client.getQueryData(def.queryKey)).toBeUndefined();
-  const result = { ...emptyReview, outboxWrite: true };
+  const result = { ...emptyReview, receipt: { committed: 1, queued: true as const } };
   response.resolve(result);
   expect(await write).toEqual(result);
   await vi.advanceTimersByTimeAsync(0);

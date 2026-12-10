@@ -6,7 +6,7 @@ import {
   type QueryClient,
   type Mutation,
 } from "@tanstack/react-query";
-import type { PrLocated, ProcessStamp, ReviewPayload } from "@purr/api-types";
+import type { PrLocated, ReviewPayload, WriteReceipt } from "@purr/api-types";
 import {
   DiscardedResponseError,
   captureWriteBinding,
@@ -24,39 +24,25 @@ import { reviewKey, reviewPrefix, prKey } from "./keys.ts";
 import { reviewQuery } from "./review.ts";
 
 /**
- * A review write its own operation outcome confirmed committed, read with no review: its
- * acknowledgement (the ledger stamp it committed at) when known. Whether a write succeeded is
- * its outcome's to say; the review shown is a separate read, never made up from a cached one.
+ * A review write its own operation outcome confirmed committed, read with no review: its receipt
+ * when known. Whether a write succeeded is its outcome's to say; the review shown is a separate
+ * read, never made up from a cached one.
  */
 export interface ReviewWriteAck {
-  readonly acknowledged: ProcessStamp | undefined;
-  /** Queued to the outbox rather than posted. */
-  readonly queued?: boolean;
+  readonly reviewless: true;
+  readonly receipt: WriteReceipt | undefined;
 }
 
-/** What a review write answers: the review its answer carried, or only its acknowledgement. */
+/** What a review write answers: the review its answer carried, or only its receipt. */
 export type ReviewWriteResult = ReviewPayload | ReviewWriteAck;
 
 /** The review a write's answer carried; null when it was acknowledged with none. */
 export const reviewOfWrite = (result: ReviewWriteResult): ReviewPayload | null =>
-  "acknowledged" in result ? null : result;
-
-/** The stamp a write's answer acknowledges. */
-const ackOf = (result: ReviewWriteResult | undefined): ProcessStamp | undefined =>
-  result === undefined
-    ? undefined
-    : "acknowledged" in result
-      ? result.acknowledged
-      : (result.ackStamp ?? result.stamp);
-
-/** Whether a write went to the outbox rather than being posted (it syncs when back online). */
-export const queuedWrite = (result: ReviewWriteResult | undefined): boolean =>
-  result !== undefined &&
-  ("acknowledged" in result ? result.queued === true : result.outboxWrite === true);
+  "reviewless" in result ? null : result;
 
 /** Whether a write answered without the review it wrote, which shows its edit until read. */
 const withoutReview = (result: ReviewWriteResult | undefined): boolean =>
-  result !== undefined && ("acknowledged" in result || result.writeUnconfirmed === true);
+  result !== undefined && ("reviewless" in result || result.writeUnconfirmed === true);
 
 interface ReviewVariables {
   edit?: ReviewEdit;
@@ -86,8 +72,8 @@ function pendingEdits(
   for (const state of states) {
     const variables = state.variables;
     if (!variables || variables.closed || variables.account !== account) continue;
-    const ack = ackOf(state.result);
-    const queued = queuedWrite(state.result);
+    const ack = state.result?.receipt?.ack;
+    const queued = state.result?.receipt?.queued === true;
     if (state.status === "success" && withoutReview(state.result) && variables.temporary)
       accepted.push({ edit: variables.temporary, ack, queued });
     if (state.status === "success" && variables.responseEdit)
@@ -158,8 +144,8 @@ export function useReviewProjection(
         edit &&
         isReviewEditConfirmed(authoritative, {
           edit,
-          ack: ackOf(result),
-          queued: queuedWrite(result),
+          ack: result?.receipt?.ack,
+          queued: result?.receipt?.queued === true,
         })
       ) {
         variables?.dispose();
@@ -206,15 +192,16 @@ export function runReviewMutation(
       // carried is that binding's, so it is dropped once the tab is bound otherwise, and read
       // again under the current binding (`onSettled`).
       if (!matchesBinding()) {
-        return { acknowledged: ackOf(result), ...(queuedWrite(result) ? { queued: true } : {}) };
+        const ack: ReviewWriteAck = { reviewless: true, receipt: result.receipt };
+        return ack;
       }
       const review = reviewOfWrite(result);
-      if (before && review && !review.outboxWrite && !review.writeUnconfirmed)
+      if (before && review && review.receipt?.queued !== true && !review.writeUnconfirmed)
         variables.responseEdit = { kind: "response", patch: reviewResponsePatch(before, review) };
       return result;
     },
     onSuccess: async (result) => {
-      if ("acknowledged" in result || !result.outboxWrite) return;
+      if ("reviewless" in result || result.receipt?.queued !== true) return;
       await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
       if (matchesBinding() && lifetime.canPublish()) {
         client.setQueryData(reviewKey(ref), result);

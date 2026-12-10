@@ -191,8 +191,7 @@ void test("meta keys are carried through", () => {
   const base = payload();
   roundTrip({
     stamp: { epoch: 1, revision: 2 },
-    ackStamp: { epoch: 1, revision: 1 },
-    outboxWrite: true,
+    receipt: { committed: 3, ack: { epoch: 1, revision: 1 }, queued: true },
     pending: base.pending,
     threads: base.threads,
     conversation: base.conversation,

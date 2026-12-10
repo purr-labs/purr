@@ -683,7 +683,7 @@ describe("ReviewBar", () => {
         method === "PATCH"
           ? {
               ...review,
-              outboxWrite: true,
+              receipt: { committed: 1, queued: true },
               threads: review.threads.map((thread) => ({
                 ...thread,
                 comments: thread.comments.map((comment) => ({
@@ -693,7 +693,7 @@ describe("ReviewBar", () => {
               })),
             }
           : method === "DELETE"
-            ? { ...makeReview(), outboxWrite: true }
+            ? { ...makeReview(), receipt: { committed: 1, queued: true } }
             : (queryClient.getQueryData(reviewKey(fixtureRef)) ?? review);
       return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
     });

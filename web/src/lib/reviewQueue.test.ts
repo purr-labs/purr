@@ -119,7 +119,7 @@ describe("reviewQueue", () => {
           lookupCalls++;
           return Promise.resolve({
             ok: true,
-            json: () => Promise.resolve({ status: "committed", committed: 5 }),
+            json: () => Promise.resolve({ status: "committed", receipt: { committed: 5 } }),
           });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
@@ -130,7 +130,7 @@ describe("reviewQueue", () => {
     await vi.advanceTimersByTimeAsync(10);
 
     const outcome = await outcomePromise;
-    expect(outcome).toEqual({ kind: "committed", committed: 5, epoch: 1 });
+    expect(outcome).toEqual({ kind: "committed", epoch: 1, receipt: { committed: 5 } });
     expect(sendCalls).toBe(1); // Never resent!
     expect(lookupCalls).toBe(1);
     expect(write.landed).toHaveBeenCalledWith(outcome);
@@ -190,7 +190,7 @@ describe("reviewQueue", () => {
           }
           return Promise.resolve({
             ok: true,
-            json: () => Promise.resolve({ status: "committed", committed: 3 }),
+            json: () => Promise.resolve({ status: "committed", receipt: { committed: 3 } }),
           });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
@@ -213,7 +213,7 @@ describe("reviewQueue", () => {
     const [out1, out2] = await Promise.all([p1, p2]);
     expect(isWaitingForServer(pr)).toBe(false);
     expect(hookResult.current).toBe(false);
-    expect(out1).toEqual({ kind: "committed", committed: 3, epoch: 1 });
+    expect(out1).toEqual({ kind: "committed", epoch: 1, receipt: { committed: 3 } });
     expect(out2).toEqual({ kind: "answered", answer: { second: true } });
     expect(sendCalls2).toBe(1);
   });
@@ -233,7 +233,7 @@ describe("reviewQueue", () => {
           lookupCalled = true;
           return Promise.resolve({
             ok: true,
-            json: () => Promise.resolve({ status: "committed", committed: 4 }),
+            json: () => Promise.resolve({ status: "committed", receipt: { committed: 4 } }),
           });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
@@ -242,7 +242,7 @@ describe("reviewQueue", () => {
 
     const outcome = await enqueue(pr, write);
     expect(lookupCalled).toBe(true);
-    expect(outcome).toEqual({ kind: "committed", committed: 4, epoch: 1 });
+    expect(outcome).toEqual({ kind: "committed", epoch: 1, receipt: { committed: 4 } });
   });
 
   it("a pending lookup is asked again after one second without backoff", async () => {
@@ -266,7 +266,7 @@ describe("reviewQueue", () => {
           }
           return Promise.resolve({
             ok: true,
-            json: () => Promise.resolve({ status: "committed", committed: 7 }),
+            json: () => Promise.resolve({ status: "committed", receipt: { committed: 7 } }),
           });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
@@ -282,7 +282,7 @@ describe("reviewQueue", () => {
     expect(lookups).toBe(2);
 
     const outcome = await outcomePromise;
-    expect(outcome).toEqual({ kind: "committed", committed: 7, epoch: 1 });
+    expect(outcome).toEqual({ kind: "committed", epoch: 1, receipt: { committed: 7 } });
   });
 
   it("a lookup answer with an unrecognised status is retried with backoff, never in a tight loop", async () => {
@@ -300,7 +300,8 @@ describe("reviewQueue", () => {
           lookups++;
           // A runaway loop must fail the test rather than hang it.
           if (lookups > 50) throw new Error("lookup retried without waiting");
-          const body = lookups === 1 ? { files: [] } : { status: "committed", committed: 3 };
+          const body =
+            lookups === 1 ? { files: [] } : { status: "committed", receipt: { committed: 3 } };
           return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
@@ -315,7 +316,11 @@ describe("reviewQueue", () => {
     // The first backoff step is one second.
     await vi.advanceTimersByTimeAsync(1050);
     expect(lookups).toBe(2);
-    expect(await outcomePromise).toEqual({ kind: "committed", committed: 3, epoch: 1 });
+    expect(await outcomePromise).toEqual({
+      kind: "committed",
+      epoch: 1,
+      receipt: { committed: 3 },
+    });
   });
 
   it("a reset stops a running drain: a send answered after it lands nothing, and the dropped queue is not drained further", async () => {
@@ -389,7 +394,7 @@ describe("reviewQueue", () => {
         if (url.includes("/review/ops/")) {
           return Promise.resolve({
             ok: true,
-            json: () => Promise.resolve({ status: "committed", committed: 2 }),
+            json: () => Promise.resolve({ status: "committed", receipt: { committed: 2 } }),
           });
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
@@ -397,7 +402,7 @@ describe("reviewQueue", () => {
     );
 
     const outcome = await enqueue(pr, write);
-    expect(outcome).toEqual({ kind: "committed", committed: 2, epoch: 1 });
+    expect(outcome).toEqual({ kind: "committed", epoch: 1, receipt: { committed: 2 } });
   });
 
   it("a 409 stale_epoch outcome resolves to owner outcome", async () => {
@@ -593,7 +598,7 @@ describe("reviewQueue", () => {
       type DuplicateAnswer = {
         duplicate: boolean;
         status: string;
-        committed: number;
+        receipt: { committed: number };
       };
 
       const write1: QueuedWrite<DuplicateAnswer> = {
@@ -602,7 +607,7 @@ describe("reviewQueue", () => {
           Promise.resolve({
             duplicate: true,
             status: "committed",
-            committed: 5,
+            receipt: { committed: 5 },
           }),
         landed: (outcome) => {
           landedOutcome = outcome;
@@ -614,7 +619,7 @@ describe("reviewQueue", () => {
             });
           } else if (outcome.kind === "committed") {
             acknowledge(pr, fakeIntent, {
-              at: outcome.committed,
+              at: outcome.receipt.committed,
               epoch: outcome.epoch,
               identities: {},
             });
@@ -636,8 +641,8 @@ describe("reviewQueue", () => {
 
       const [out1, out2] = await Promise.all([p1, p2]);
 
-      expect(landedOutcome).toEqual({ kind: "committed", committed: 5, epoch: 1 });
-      expect(out1).toEqual({ kind: "committed", committed: 5, epoch: 1 });
+      expect(landedOutcome).toEqual({ kind: "committed", epoch: 1, receipt: { committed: 5 } });
+      expect(out1).toEqual({ kind: "committed", epoch: 1, receipt: { committed: 5 } });
       expect(out2).toEqual({ kind: "answered", answer: { ok: true } });
       expect(needAllSpy).toHaveBeenCalledWith(pr, "fresh");
       expect(write2Sent).toBe(true);
@@ -682,7 +687,7 @@ describe("reviewQueue", () => {
     });
 
     it("change_needs_recovery holds the PR's queue without polling, and one lookup after the epoch moves resumes it", async () => {
-      const { lookups } = stubLookups({ status: "committed", committed: 4 });
+      const { lookups } = stubLookups({ status: "committed", receipt: { committed: 4 } });
       const landed1 = vi.fn();
       const sent2: number[] = [];
       const write1: QueuedWrite<unknown> = {
@@ -715,7 +720,7 @@ describe("reviewQueue", () => {
       expect(lookups).toHaveLength(1);
       // Looked up under the epoch it was sent at.
       expect(lookups[0]).toContain("epoch=1");
-      expect(out1).toEqual({ kind: "committed", committed: 4, epoch: 1 });
+      expect(out1).toEqual({ kind: "committed", epoch: 1, receipt: { committed: 4 } });
       expect(landed1).toHaveBeenCalledWith(out1);
       expect(out2).toEqual({ kind: "answered", answer: { id: 2 } });
       expect(sent2).toEqual([2]);
@@ -723,7 +728,7 @@ describe("reviewQueue", () => {
     });
 
     it("a write refused for recovery after its epoch already moved is looked up at once", async () => {
-      const { lookups } = stubLookups({ status: "committed", committed: 5 });
+      const { lookups } = stubLookups({ status: "committed", receipt: { committed: 5 } });
       const p = enqueue(pr, {
         intent: fakeIntent,
         send: async () => {
@@ -735,7 +740,7 @@ describe("reviewQueue", () => {
       });
       await vi.advanceTimersByTimeAsync(10);
 
-      await expect(p).resolves.toEqual({ kind: "committed", committed: 5, epoch: 1 });
+      await expect(p).resolves.toEqual({ kind: "committed", epoch: 1, receipt: { committed: 5 } });
       expect(lookups).toHaveLength(1);
       expect(lookups[0]).toContain("epoch=1");
     });
@@ -806,7 +811,7 @@ describe("reviewQueue", () => {
     it("a lookup answering recovery-required holds as the 503 does, until the epoch moves", async () => {
       const { lookups } = stubLookups(
         { status: "recovery-required" },
-        { status: "committed", committed: 9 },
+        { status: "committed", receipt: { committed: 9 } },
       );
       const landed = vi.fn();
       const p = enqueue(pr, {
@@ -820,7 +825,7 @@ describe("reviewQueue", () => {
       expect(busy(pr)).toBe(true);
 
       seeEpoch(pr, 2);
-      await expect(p).resolves.toEqual({ kind: "committed", committed: 9, epoch: 1 });
+      await expect(p).resolves.toEqual({ kind: "committed", epoch: 1, receipt: { committed: 9 } });
       expect(lookups).toHaveLength(2);
     });
 
@@ -841,7 +846,7 @@ describe("reviewQueue", () => {
     });
 
     it("a held write whose PR now acts as another identity is offered again, never sent", async () => {
-      stubLookups({ status: "committed", committed: 2 });
+      stubLookups({ status: "committed", receipt: { committed: 2 } });
       const { setAccountRevision } = await import("../api.ts");
       await setAccountRevision("rev-a");
       const p1 = enqueue(pr, {
@@ -866,6 +871,43 @@ describe("reviewQueue", () => {
       await expect(p2).resolves.toMatchObject({ kind: "refused", code: "rebound" });
       expect(sent).toBe(0);
       await setAccountRevision(null);
+    });
+
+    it("op_issued_ahead is sent again once, at once, under a fresh id: nothing was registered", async () => {
+      const ops: string[] = [];
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: (op) => {
+          ops.push(op);
+          if (ops.length === 1) {
+            return Promise.reject(new ApiError("clock ahead", 409, "op_issued_ahead"));
+          }
+          return Promise.resolve({ ok: true });
+        },
+        landed: vi.fn(),
+      });
+      await expect(p).resolves.toEqual({ kind: "answered", answer: { ok: true } });
+      expect(ops).toHaveLength(2);
+      expect(new Set(ops).size).toBe(2);
+    });
+
+    it("op_issued_ahead twice lands refused as the server said, sent no more", async () => {
+      const ops: string[] = [];
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: (op) => {
+          ops.push(op);
+          return Promise.reject(new ApiError("clock ahead", 409, "op_issued_ahead"));
+        },
+        landed: vi.fn(),
+      });
+      await expect(p).resolves.toMatchObject({
+        kind: "refused",
+        reason: "clock ahead",
+        code: "op_issued_ahead",
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ops).toHaveLength(2);
     });
 
     it("change_stale is sent again under a fresh id after 1 s, 2 s and 5 s, then lands refused", async () => {
@@ -919,7 +961,7 @@ describe("reviewQueue", () => {
     });
 
     it("outcome-unknown lands indeterminate at once: no lookup, no resend", async () => {
-      const { lookups } = stubLookups({ status: "committed", committed: 1 });
+      const { lookups } = stubLookups({ status: "committed", receipt: { committed: 1 } });
       let sends = 0;
       const p = enqueue(pr, {
         intent: fakeIntent,
@@ -1033,7 +1075,7 @@ describe("reviewQueue", () => {
     });
 
     it("waits on the PR's hold before it is sent", async () => {
-      stubLookups({ status: "committed", committed: 1 });
+      stubLookups({ status: "committed", receipt: { committed: 1 } });
       void enqueue(pr, {
         intent: fakeIntent,
         send: () => Promise.reject(recoveryRefusalFor()),

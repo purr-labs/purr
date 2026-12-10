@@ -6688,7 +6688,7 @@ describe("review inbox actions", () => {
       "/review/replies": {
         ...makeReview({ threads: [threadA, threadB, threadC] }),
         offline: true,
-        outboxWrite: true,
+        receipt: { committed: 1, queued: true },
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -6805,7 +6805,7 @@ describe("review inbox actions", () => {
       if (url.includes("/review/ops/")) {
         return Promise.resolve({
           ok: true,
-          json: () => Promise.resolve({ status: "committed", committed: 2 }),
+          json: () => Promise.resolve({ status: "committed", receipt: { committed: 2 } }),
         });
       }
       return Promise.resolve({
@@ -7554,7 +7554,11 @@ describe("offline behavior", () => {
   });
 
   it("an outboxed comment adopts the offline payload and toasts 'saved locally'", async () => {
-    const offlineReview = { ...emptyReview, offline: true, outboxWrite: true };
+    const offlineReview = {
+      ...emptyReview,
+      offline: true,
+      receipt: { committed: 1, queued: true },
+    };
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({

@@ -2,6 +2,7 @@
 // its ownership is acquired, keyed by `changeKey`. They live beside GitHub's session manager,
 // never in it, and nothing here chooses an identity, takes a lease or reads an account.
 
+import type { WriteRefusalCode } from "@purr/api-types";
 import type { DisposerScope } from "../cache.ts";
 import { NotOwnerError, type Ledger, type Stamp } from "../ledger.ts";
 import type { PrOwners } from "../prOwners.ts";
@@ -52,7 +53,7 @@ export interface LocalSessions {
 
 /** A change moved and its session could not be rebuilt yet: the request may be retried. */
 export class LocalSessionStaleError extends Error {
-  readonly code = "change_stale";
+  readonly code = "change_stale" satisfies WriteRefusalCode;
   override readonly cause: unknown;
   constructor(locator: string, cause: unknown) {
     super(`${locator} changed and could not be read again yet; try again`, { cause });
@@ -63,7 +64,7 @@ export class LocalSessionStaleError extends Error {
 
 /** An earlier write left the change's state unresolved: no write runs until it is recovered. */
 export class LocalChangeNeedsRecoveryError extends Error {
-  readonly code = "change_needs_recovery";
+  readonly code = "change_needs_recovery" satisfies WriteRefusalCode;
   constructor(locator: string) {
     super(`${locator} has a write that could not be settled; it is recovered when next opened`);
     this.name = "LocalChangeNeedsRecoveryError";

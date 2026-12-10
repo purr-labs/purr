@@ -2,23 +2,13 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { operationIssuedAt } from "@purr/api-types";
-import type { ProcessStamp } from "@purr/api-types";
+import type { OperationStatus, WriteReceipt } from "@purr/api-types";
 
-/**
- * What a committed write's answer said of itself, for a lookup after that answer was lost: the
- * review read stamp it acknowledged (`ack`, in the review's process domain, never the ownership
- * epoch's), and whether it was queued to the outbox rather than posted (`queued`).
- */
-export interface CommittedReceipt {
-  ack?: ProcessStamp;
-  queued?: true;
-}
-
-export type OperationOutcome =
-  | { status: "pending" }
-  | ({ status: "committed"; committed: number } & CommittedReceipt)
-  | { status: "refused" }
-  | { status: "unknown" };
+/** What one ownership's registry records of an operation id. */
+export type OperationOutcome = Exclude<
+  OperationStatus,
+  { status: "unknown-owner" | "recovery-required" }
+>;
 
 /** An id issued further ahead of this process's clock than `ISSUE_SKEW_MS`: never admitted. */
 export interface IssuedAhead {
@@ -35,7 +25,7 @@ export interface OperationRegistry {
    * nothing recorded, for an id issued more than `ISSUE_SKEW_MS` after now.
    */
   register(id: string): OperationOutcome | IssuedAhead | null;
-  commit(id: string, committed: number, receipt?: CommittedReceipt): void;
+  commit(id: string, receipt: WriteReceipt): void;
   refuse(id: string): void;
   unknown(id: string): void;
   /** Reads the recorded outcome without registering or refusing an unseen id. */
@@ -142,8 +132,8 @@ export const createOperationRegistry = (
       return null;
     },
 
-    commit: (id: string, committed: number, receipt: CommittedReceipt = {}): void =>
-      settle(id, { status: "committed", committed, ...receipt }, true),
+    commit: (id: string, receipt: WriteReceipt): void =>
+      settle(id, { status: "committed", receipt }, true),
 
     refuse: (id: string): void => settle(id, { status: "refused" }, false),
 

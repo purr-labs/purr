@@ -184,7 +184,7 @@ describe("review writes carry operation ids", () => {
         if (url.includes("/review/ops/")) {
           lookedUp = true;
           return new Promise((resolve) => {
-            answerLookup = () => resolve(ok({ status: "committed", committed: 2 }));
+            answerLookup = () => resolve(ok({ status: "committed", receipt: { committed: 2 } }));
           });
         }
         return Promise.resolve(ok(emptyReview));
@@ -211,7 +211,7 @@ describe("review writes carry operation ids", () => {
           return Promise.reject(new TypeError("Failed to fetch"));
         }
         if (url.includes("/review/ops/")) {
-          return Promise.resolve(ok({ status: "committed", committed: 2 }));
+          return Promise.resolve(ok({ status: "committed", receipt: { committed: 2 } }));
         }
         if (method === "GET" && url.split("?")[0]!.endsWith("/review")) {
           return Promise.resolve(failed(400, { error: "review unreadable" }));
@@ -236,7 +236,8 @@ describe("review writes carry operation ids", () => {
           return ok({ ...emptyReview, conversation: [makeComment({ body: "hello" })] });
         }
         // Its answer, read under the old binding, is dropped; its outcome is looked up.
-        if (url.includes("/review/ops/")) return ok({ status: "committed", committed: 2 });
+        if (url.includes("/review/ops/"))
+          return ok({ status: "committed", receipt: { committed: 2 } });
         return ok(emptyReview);
       }),
     );
@@ -264,7 +265,10 @@ describe("review writes carry operation ids", () => {
           return ok(emptyReview);
         }
         if (url.includes("/review/ops/")) {
-          return ok({ status: "committed", committed: 2, ack: { epoch: 7, revision: 2 } });
+          return ok({
+            status: "committed",
+            receipt: { committed: 2, ack: { epoch: 7, revision: 2 } },
+          });
         }
         return ok(emptyReview);
       }),
@@ -290,9 +294,7 @@ describe("review writes carry operation ids", () => {
       if (url.includes("/review/ops/")) {
         return ok({
           status: "committed",
-          committed: 2,
-          queued: true,
-          ack: { epoch: 7, revision: 2 },
+          receipt: { committed: 2, queued: true, ack: { epoch: 7, revision: 2 } },
         });
       }
       return undefined;
@@ -587,7 +589,8 @@ describe("review writes carry operation ids", () => {
           await setAccountRevision("after");
           return ok({ ok: true, body: "new text", stamp: { epoch: 3, revision: 2 } });
         }
-        if (url.includes("/review/ops/")) return ok({ status: "committed", committed: 2 });
+        if (url.includes("/review/ops/"))
+          return ok({ status: "committed", receipt: { committed: 2 } });
         if (url.split("?")[0]!.endsWith("/session")) return ok(session);
         return ok(emptyReview);
       }),
@@ -608,7 +611,7 @@ describe("review writes carry operation ids", () => {
     queryClient.setQueryData(reviewKey(fixtureRef), {
       ...emptyReview,
       conversation: [earlier],
-      outboxWrite: true,
+      receipt: { committed: 1, queued: true },
       stamp: { epoch: 7, revision: 1 },
     });
     stubFetch((url, init) => {
@@ -616,7 +619,10 @@ describe("review writes carry operation ids", () => {
         throw new TypeError("Failed to fetch");
       }
       if (url.includes("/review/ops/")) {
-        return ok({ status: "committed", committed: 2, ack: { epoch: 7, revision: 2 } });
+        return ok({
+          status: "committed",
+          receipt: { committed: 2, ack: { epoch: 7, revision: 2 } },
+        });
       }
       if ((init?.method ?? "GET") === "GET" && url.split("?")[0]!.endsWith("/review")) {
         return failed(400, { error: "review unreadable" });
@@ -648,9 +654,7 @@ describe("review writes carry operation ids", () => {
       if (url.includes("/review/ops/")) {
         return ok({
           status: "committed",
-          committed: 5,
-          queued: true,
-          ack: { epoch: 7, revision: 5 },
+          receipt: { committed: 5, queued: true, ack: { epoch: 7, revision: 5 } },
         });
       }
       if ((init?.method ?? "GET") === "GET" && url.split("?")[0]!.endsWith("/review")) {
