@@ -1,8 +1,15 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-// @ts-expect-error — a plain .mjs module without types
-import { budgetDecided, compareToBase, compareToBudgets, median } from "../perf/perf.mjs";
+import {
+  baseBuildSteps,
+  budgetDecided,
+  compareToBase,
+  compareToBudgets,
+  headGrammarsProblem,
+  median,
+  // @ts-expect-error — a plain .mjs module without types
+} from "../perf/perf.mjs";
 
 void test("median of an odd and an even sample", () => {
   assert.equal(median([5, 1, 3]), 3);
@@ -57,4 +64,79 @@ void test("an even run count is decided only when its middle pair is", () => {
 
 void test("a metric a scenario never reported is decided: the check fails it", () => {
   assert.equal(budgetDecided(undefined, 50, 5), true);
+});
+
+// `--base` installs with lifecycle scripts off, which skips `prepare` and with
+// it Panda's codegen: the web build then failed on a missing `styled-system`.
+// The base must also be built as this checkout is (`build:web:perf`, which
+// installs the probe scenarios wait on) and highlight with grammars built from
+// its own sources, or the comparison measures the setup, not the change.
+void test("a base checkout is built like this one before it is measured", () => {
+  const scripts = {
+    codegen: "panda codegen",
+    "build:web:perf": "vite build",
+    "build:grammars": "x",
+  };
+  const base = { ref: "main", scripts, headHasGrammars: true, headGrammarsFitBase: true };
+  assert.deepEqual(baseBuildSteps(base), ["install", "codegen", "build:web:perf", "copy-grammars"]);
+  // Same manifest but another compiler or build script: the base builds its own.
+  assert.deepEqual(baseBuildSteps({ ...base, headGrammarsFitBase: false }), [
+    "install",
+    "codegen",
+    "build:web:perf",
+    "build:grammars",
+  ]);
+  // Without grammars here, neither side highlights; a base before Panda has no
+  // codegen to run.
+  assert.deepEqual(baseBuildSteps({ ...base, headHasGrammars: false }), [
+    "install",
+    "codegen",
+    "build:web:perf",
+  ]);
+  assert.deepEqual(
+    baseBuildSteps({
+      ...base,
+      scripts: { "build:web:perf": "vite build" },
+      headHasGrammars: false,
+    }),
+    ["install", "build:web:perf"],
+  );
+  // Grammars that don't fit a base that can't build its own: one side would highlight
+  // and the other not, so it isn't measured at all.
+  assert.throws(
+    () =>
+      baseBuildSteps({
+        ...base,
+        headGrammarsFitBase: false,
+        scripts: { "build:web:perf": "vite build" },
+      }),
+    /main has no build:grammars/,
+  );
+  // A base that can't build the probe isn't measured at all.
+  assert.throws(
+    () => baseBuildSteps({ ...base, scripts: { "build:web": "vite build" } }),
+    /main has no build:web:perf/,
+  );
+});
+
+// A dist left from another ref (gitignored, so it survives a branch switch)
+// that matches the base's sources would be copied to the base: both sides
+// would run the same old grammars and hide the branch's change.
+void test("--base refuses grammars not built from this checkout", () => {
+  assert.equal(
+    headGrammarsProblem({ headHasGrammars: false, fitsHead: false, verified: false }),
+    null,
+  );
+  assert.equal(
+    headGrammarsProblem({ headHasGrammars: true, fitsHead: true, verified: true }),
+    null,
+  );
+  assert.match(
+    headGrammarsProblem({ headHasGrammars: true, fitsHead: false, verified: true }) ?? "",
+    /wasn't built from this checkout's grammar sources/,
+  );
+  assert.match(
+    headGrammarsProblem({ headHasGrammars: true, fitsHead: true, verified: false }) ?? "",
+    /fails verification/,
+  );
 });
