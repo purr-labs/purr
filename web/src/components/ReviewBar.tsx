@@ -54,9 +54,9 @@ import { ActivePrActingContext } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { useActingLogin } from "../queries/auth.ts";
 import {
-  clearDraft,
   clearDrafts,
   recordDraftOwner,
+  saveDraft,
   selectDescribedPr,
   toast,
   useUi,
@@ -897,7 +897,7 @@ const ReviewSheet = (): ReactNode => {
             savedBody.current = value;
             void setReviewBody(value, describedPr);
           } else if (bodyDraft !== undefined) {
-            clearDraft(bodyDraftKey);
+            saveDraft(bodyDraftKey, "");
           }
         }}
       />

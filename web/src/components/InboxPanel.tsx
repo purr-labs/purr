@@ -553,10 +553,8 @@ const InboxReplyBox = ({
       return;
     }
     draft.submitting(body);
-    if (await replyToThreadFromInbox(thread, body, { resolve })) {
-      draft.sent(body);
-      onClose();
-    }
+    const outcome = await replyToThreadFromInbox(thread, body, { resolve });
+    if (outcome.posted && outcome.closes) onClose();
   };
   const hasSavedDraft = draft.initial !== "";
   const copyLiveDraft = (): void => {

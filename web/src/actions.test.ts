@@ -6611,7 +6611,7 @@ describe("review inbox actions", () => {
     );
     useUi.setState({ drafts: { [replyDraftKey("T_b")]: "fixed in abc123" } });
     const ok = await replyToThreadFromInbox(threadB, "fixed in abc123", { resolve: true });
-    expect(ok).toBe(false);
+    expect(ok.posted).toBe(false);
     expect(useUi.getState().inboxCursor).toBe("T_c");
     expect(useUi.getState().toast?.message).toMatch(/^Reply failed/);
     useUi.setState({ inboxOpen: false });
@@ -6678,7 +6678,7 @@ describe("review inbox actions", () => {
     });
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "fixed in abc123", { resolve: true });
-    expect(ok).toBe(true);
+    expect(ok.posted).toBe(true);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/replies"))).toBe(true);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(true);
@@ -6696,7 +6696,7 @@ describe("review inbox actions", () => {
     });
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "Done", { resolve: true });
-    expect(ok).toBe(true);
+    expect(ok.posted).toBe(true);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
     expect(useUi.getState().toast?.message).toMatch(/resolve skipped/i);
@@ -7098,7 +7098,7 @@ describe("review inbox actions", () => {
     const spy = fakeFetchSpy({});
     vi.stubGlobal("fetch", spy);
     const ok = await replyToThreadFromInbox(threadB, "nope", { resolve: true });
-    expect(ok).toBe(false);
+    expect(ok.posted).toBe(false);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
   });

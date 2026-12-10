@@ -780,7 +780,6 @@ import {
   jumpToAnnotation,
   jumpToDependencyItem,
   activateBlamedCommit,
-  clearSentDraft,
   openBlame,
   openLineBeforeSnapshot,
   goToFileLine,
@@ -1707,9 +1706,7 @@ export const CommentEditor = ({
   const save = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     draft.submitting(body);
-    void onSave(body).then((saved) => {
-      if (saved) draft.sent(body);
-    });
+    void onSave(body);
   };
   const cancel = (): void => {
     draft.discard();
@@ -2021,7 +2018,7 @@ const ReplyBox = ({
       return;
     }
     draft.submitting(body);
-    if (await replyToThread(threadId, body)) draft.sent(body);
+    await replyToThread(threadId, body);
   };
   const hasSavedDraft = draft.initial !== "";
   const copyLiveDraft = (): void => {
@@ -2497,8 +2494,11 @@ export const useComposerDraft = (
   onSettled: (value: string) => void;
   bindUpload: (upload: { uploading: boolean; noteValue: (value: string) => void }) => void;
   submitting: (body: string) => void;
-  /** The post of `body` went up: drops the draft, unless it was written over since. */
-  sent: (body: string) => void;
+  /**
+   * Its post went up and the action cleared the draft it sent: a composer that stays open saves
+   * what is typed next.
+   */
+  sent: () => void;
   cancel: () => void;
   discard: () => void;
 } => {
@@ -2674,18 +2674,7 @@ export const useComposerDraft = (
       textareaRef.current?.blur();
       saveText(body);
     },
-    // Only the text sent is dropped: a draft written there while the post was out (another
-    // reply, the same key under another account) is kept, as `clearSentDraft` keeps it.
-    sent: (body: string) => {
-      if (!prRef.current) {
-        finish();
-        return;
-      }
-      if (!clearSentDraft(prRef.current, key, body)) return;
-      if (textareaRef.current) {
-        textareaRef.current.value = "";
-        mountedValueRef.current = "";
-      }
+    sent: () => {
       done.current = false;
     },
     cancel,
@@ -2956,12 +2945,9 @@ export const Composer = ({
     try {
       draft.submitting(body);
       const outcome = await addCommentAt(anchorFile, anchored, body, chosen, scope);
-      if (outcome.posted) {
-        draft.sent(body);
-        onDone?.();
-      } else {
-        setFailure(outcome.reason);
-      }
+      // The action closes the composer it was written in when its own draft was still here.
+      if (!outcome.posted) setFailure(outcome.reason);
+      else if (outcome.closes) onDone?.();
     } finally {
       setMode(null);
     }
@@ -3200,14 +3186,9 @@ export const FileComposer = ({
     try {
       draft.submitting(body);
       const outcome = await addFileComment(path, body, chosen, effectiveDraftKey, scope);
+      // The action closes the composer it was written in when its own draft was still here.
       if (!outcome.posted) setFailure(outcome.reason);
-      // Closed only when the comment's PR is still active and its own draft was still here: a
-      // switch to another PR, or text written in this composer since (another account's, say),
-      // keeps it open.
-      else if (outcome.closes) {
-        draft.sent(body);
-        finishClose();
-      }
+      else if (outcome.closes) onDone?.();
     } finally {
       setMode(null);
     }

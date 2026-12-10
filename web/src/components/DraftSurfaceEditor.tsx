@@ -166,14 +166,11 @@ const ReplySurfaceDraftEditor = ({
       return;
     }
     draft.submitting(body);
-    const ok =
+    const outcome =
       thread && (fromInbox || resolve)
         ? await replyToThreadFromInbox(thread, body, { resolve })
         : await replyToThread(entry.threadId, body);
-    if (ok) {
-      draft.sent(body);
-      onClose();
-    }
+    if (outcome.posted && outcome.closes) onClose();
   };
 
   const cancel = (): void => {
@@ -291,10 +288,7 @@ const EditSurfaceDraftEditor = ({
           : target.kind === "conversation"
             ? await updateConversationComment(entry.commentId, body)
             : await updateSubmittedReview(entry.commentId, body);
-    if (saved) {
-      draft.sent(body);
-      onClose();
-    }
+    if (saved) onClose();
   };
 
   const cancel = (): void => {
@@ -384,10 +378,7 @@ const ConversationSurfaceDraftEditor = ({
       return;
     }
     draft.submitting(body);
-    if (await addConversationComment(body)) {
-      draft.sent(body);
-      onClose();
-    }
+    if (await addConversationComment(body)) onClose();
   };
 
   const cancel = (): void => {

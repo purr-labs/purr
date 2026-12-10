@@ -2683,7 +2683,10 @@ export const adoptPanelLayout = (panels: PanelLayout): void => {
 /** Opens the whole-file comment composer for `path` (closing the line composer, if any). */
 export { conversationDraftKey, editDraftKey, fileDraftKey, lineDraftKey, replyDraftKey };
 
-/** Records unsent composer text (blur, unmount) with exact whitespace; blank text clears the entry. */
+/**
+ * Records unsent composer text (blur, unmount) with exact whitespace; blank text drops the entry
+ * and its metadata — the one way to clear a draft.
+ */
 export const saveDraft = (key: string, text: string, meta?: DraftMeta): void => {
   useUi.setState((state) => {
     const isEmpty = text.trim().length === 0;
@@ -2756,19 +2759,6 @@ export const saveDraftFor = (pr: PrLocated, key: string, text: string, meta?: Dr
     return { stash: { ...current.stash, [tab]: { ...snapshot, drafts, draftMeta } } };
   });
   if (persistedPatch !== null) persistPr(pr, persistedPatch);
-};
-
-/** Drops a draft (and its companion metadata) — an explicit dismissal, or a body that has been posted. */
-export const clearDraft = (key: string): void => {
-  useUi.setState((state) => {
-    if (state.drafts[key] === undefined && state.draftMeta[key] === undefined) return state;
-    const drafts = { ...state.drafts };
-    delete drafts[key];
-    if (state.draftMeta[key] === undefined) return { drafts };
-    const draftMeta = { ...state.draftMeta };
-    delete draftMeta[key];
-    return { drafts, draftMeta };
-  });
 };
 
 /** Drops multiple draft keys in one batch (e.g. orphan pruning after a comment/review delete). */

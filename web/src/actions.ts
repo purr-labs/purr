@@ -307,7 +307,6 @@ import {
 import {
   adoptPanelLayout,
   beginLineSelection,
-  clearDraft,
   clearDrafts,
   clearLineSelection,
   closeNoteForm,
@@ -332,6 +331,7 @@ import {
   openTabBackground,
   replyDraftKey,
   draftOf,
+  saveDraft,
   saveDraftFor,
   setActivePanelLocation,
   setActivePanelPath,
@@ -471,20 +471,20 @@ const isOutboxSending = (error: unknown): boolean =>
   error instanceof ApiError && error.code === "outbox-sending";
 
 /**
- * An edit of comment `id` the server answered: saved, its refused-while-posting draft is done;
- * refused because the comment is being posted, the text moves from the comment's editor
- * (which the posted comment's refresh will unmount) to a `posting-edit` draft in the
- * unsent-drafts list. Answers whether the refusal was that one.
+ * An edit of comment `id` the server answered: saved, its edit draft (while it still holds `body`)
+ * and its refused-while-posting draft are done; refused because the comment is being posted, the
+ * text moves from the comment's editor (which the posted comment's refresh will unmount) to a
+ * `posting-edit` draft in the unsent-drafts list. Answers whether the refusal was that one.
  */
 const settleCommentEdit = (pr: PrLocated, id: string, body: string, error?: unknown): boolean => {
   if (error === undefined) {
+    clearSentDraft(pr, editDraftKey(id), body);
     saveDraftFor(pr, postingEditDraftKey(id), "");
     return false;
   }
   if (!isOutboxSending(error)) return false;
   saveDraftFor(pr, postingEditDraftKey(id), body);
-  clearMountedDraftDom(editDraftKey(id), pr.locator);
-  saveDraftFor(pr, editDraftKey(id), "");
+  clearEditDraft(pr, id);
   toast(OUTBOX_SENDING_TOAST);
   return true;
 };
@@ -2955,30 +2955,23 @@ const addCommentTo = async (
       }),
       gesture,
     );
-    // Clear the draft it sent for this anchor across all surfaces (e.g. when posted from
-    // ReviewBar or InboxPanel while DiffPane is mounted).
-    clearSentDraft(pr, targetKey, body);
-    // Only success closes the composer — a failure keeps the text in place.
-    // Closes only the composer that posted, leaving another composer open if the user opened one meanwhile.
-    if (isActive(pr)) {
+    // Only the composer that posted closes, leaving one opened on another anchor meanwhile.
+    const closes = settleSentDraft(pr, targetKey, body, () =>
       useUi.setState((state) => {
         const c = state.composer;
-        if (
-          c &&
+        return c &&
           (c.draftKey ?? lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide)) ===
             targetKey
-        ) {
-          return { composer: null, lineSelection: null };
-        }
-        return {};
-      });
-    }
+          ? { composer: null, lineSelection: null }
+          : {};
+      }),
+    );
     dismissToastFor(targetKey);
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
     if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
-    return POSTED;
+    return { posted: true, closes };
   } catch (error) {
     const failedPath = target ? (target.path ?? "") : (path ?? "");
     const failedSide = target ? target.side : side;
@@ -3006,23 +2999,12 @@ const addCommentTo = async (
 };
 
 /**
- * Whether a composer's comment went up — and, when it didn't (a refusal, or
- * a failed post), why, so the composer can keep the draft and say so where
- * the text is rather than only in a passing toast.
+ * Whether a composer's comment (a line or file comment, a reply) went up — and, when it didn't (a
+ * refusal, or a failed post), why, so the composer can keep the draft and say so where the text
+ * is rather than only in a passing toast. Posted, `closes` says whether the composer it was
+ * written in closes (`settleSentDraft`).
  */
-export type CommentOutcome = { posted: true } | { posted: false; reason: string };
-
-/**
- * A whole-file comment's outcome. Posted, `closes` says whether the composer it was written in
- * closes: its PR is still the active one, and the draft it sent was still there and is cleared.
- * A composer on another PR since, or one that holds other text (another account's, say), stays
- * open.
- */
-export type FileCommentOutcome =
-  | { posted: true; closes: boolean }
-  | { posted: false; reason: string };
-
-const POSTED: CommentOutcome = { posted: true };
+export type CommentOutcome = { posted: true; closes: boolean } | { posted: false; reason: string };
 
 /** Refuses a post before it is sent: the toast, and the outcome the composer keeps the draft on. */
 const refuse = (reason: string): Promise<Extract<CommentOutcome, { posted: false }>> => {
@@ -3261,7 +3243,7 @@ const addFileCommentTo = async (
   draftKeyOverride: string | undefined,
   /** The path of the composer it was written in. */
   composerPath: string,
-): Promise<FileCommentOutcome> => {
+): Promise<CommentOutcome> => {
   const targetKey = draftKeyOverride ?? fileDraftKey(path);
   try {
     const review = await mutateReview(
@@ -3289,11 +3271,8 @@ const addFileCommentTo = async (
         pending: mode !== "single",
       }),
     );
-    // Only the composer it was written in closes, while its PR is still the active one and it
-    // still holds what was sent: one opened since (on another PR, another file, or another
-    // draft) stays open.
-    const closes = clearSentDraft(pr, targetKey, body) && isActive(pr);
-    if (closes) closeFileComposer(composerPath);
+    // Only the composer it was written in closes: one opened on another file since stays open.
+    const closes = settleSentDraft(pr, targetKey, body, () => closeFileComposer(composerPath));
     dismissToastFor(targetKey);
     if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
@@ -3329,7 +3308,7 @@ export const addFileComment = (
   mode: CommentMode = "review",
   draftKeyOverride?: string,
   scopeOverride?: string,
-): Promise<FileCommentOutcome> => {
+): Promise<CommentOutcome> => {
   const pr = activePr();
   return runExclusive(fileCommentKey(pr, path), () => {
     const headPath = fileHeadPath(pr, path, scopeOverride);
@@ -3423,8 +3402,7 @@ export const deleteComment = (id: string): Promise<void> => {
         `comment:${id}`,
         { kind: "comment-change", id },
       );
-      clearMountedDraftDom(editDraftKey(id), pr.locator);
-      saveDraftFor(pr, editDraftKey(id), "");
+      clearEditDraft(pr, id);
     } catch (error) {
       if (isOutboxSending(error)) toast(OUTBOX_SENDING_TOAST);
       else failureToast("Delete failed", error);
@@ -3494,28 +3472,50 @@ export const requeueOutbox = async (entryIds: string[]): Promise<ReviewWriteResu
 
 /**
  * A write gesture's draft cleanup: clears the draft `key` it sent, `sent`, across every surface,
- * and only while that draft still holds the text sent (answers whether it did). A draft written there while the write was
- * out (another reply to the same thread, the same key under another account) is kept.
+ * and only while that draft still holds the text sent (answers whether it did). A draft written
+ * there while the write was out (another reply to the same thread, the same key under another
+ * account) is kept.
  */
-export const clearSentDraft = (pr: PrLocated, key: string, sent: string): boolean => {
+const clearSentDraft = (pr: PrLocated, key: string, sent: string): boolean => {
   if (!forgetSentDraft(pr, key, sent)) return false;
   clearMountedDraftDom(key, pr.locator, sent);
   return true;
 };
 
-/** `clearSentDraft`'s stored half: forgets draft `key` while it holds `sent`; whether it did. */
-const forgetSentDraft = (pr: PrLocated, key: string, sent: string): boolean => {
+/**
+ * `clearSentDraft`'s stored half: forgets draft `key` while it holds `sent` (or `alsoIf`, a copy
+ * the write made moot); whether it did.
+ */
+const forgetSentDraft = (pr: PrLocated, key: string, sent: string, alsoIf?: string): boolean => {
   const stored = draftOf(pr, key);
-  if (stored !== undefined && stored.trim() !== sent.trim()) return false;
+  if (stored !== undefined && stored !== alsoIf && stored.trim() !== sent.trim()) return false;
   saveDraftFor(pr, key, "");
   return true;
 };
 
 /**
+ * A posted comment's one cleanup, for every composer: clears the draft `key` it sent
+ * (`clearSentDraft`) and closes its composer (`close`) only when that draft was still there and
+ * its PR is still the active one. A composer on another PR since, or one that holds other text
+ * (another account's, say), stays open. Answers whether it closed.
+ */
+const settleSentDraft = (pr: PrLocated, key: string, sent: string, close: () => void): boolean => {
+  const closes = clearSentDraft(pr, key, sent) && isActive(pr);
+  if (closes) close();
+  return closes;
+};
+
+/** Drops comment `id`'s edit draft on every surface. */
+const clearEditDraft = (pr: PrLocated, id: string): void => {
+  clearMountedDraftDom(editDraftKey(id), pr.locator);
+  saveDraftFor(pr, editDraftKey(id), "");
+};
+
+/**
  * Replies to a thread. GitHub's semantics: the reply joins an open pending
  * review, or posts immediately when there is none — the refetched payload
- * tells which happened. Returns the refetched payload on success (the inbox
- * gates its reply-and-resolve on it) and null on failure.
+ * tells which happened. Posted, `queued` says it landed in the server's
+ * offline outbox (the inbox's reply-and-resolve skips the resolve then).
  */
 const replyToThreadOn = async (
   pr: PrLocated,
@@ -3523,7 +3523,9 @@ const replyToThreadOn = async (
   body: string,
   show: () => void,
   binding?: WriteBinding,
-): Promise<ReviewWriteResult | null> => {
+): Promise<
+  { posted: true; closes: boolean; queued: boolean } | { posted: false; reason: string }
+> => {
   const targetKey = replyDraftKey(threadId);
   try {
     const review = await mutateReview(
@@ -3546,22 +3548,19 @@ const replyToThreadOn = async (
       }),
       binding,
     );
-    // Clear the reply draft it sent for this thread across all surfaces (including when canned
-    // "Done" or an Inbox reply succeeded while DiffPane's ReplyBox was open) BEFORE closing
-    // `replyTo`, so unmount never resurrects it.
-    clearSentDraft(pr, targetKey, body);
-    // Only success closes the reply box — a failure keeps the text in place.
-    // Closes only the reply box that posted, leaving another reply open if the user opened one meanwhile.
-    if (isActive(pr)) {
-      useUi.setState((state) => (state.replyTo === threadId ? { replyTo: null } : {}));
-    }
+    // Also on every other surface (a canned "Done" or an Inbox reply while DiffPane's ReplyBox
+    // was open), and before `replyTo` closes, so unmount never resurrects it.
+    const closes = settleSentDraft(pr, targetKey, body, () =>
+      useUi.setState((state) => (state.replyTo === threadId ? { replyTo: null } : {})),
+    );
     dismissToastFor(targetKey);
-    if (review.receipt?.queued === true) toast(SAVED_OFFLINE_TOAST);
+    const queued = review.receipt?.queued === true;
+    if (queued) toast(SAVED_OFFLINE_TOAST);
     else toast(reviewOfWrite(review)?.pending ? "Reply added to pending review" : "Reply posted");
-    return review;
+    return { posted: true, closes, queued };
   } catch (error) {
     failureToast("Reply failed", error, { label: "Show", key: targetKey, run: show });
-    return null;
+    return { posted: false, reason: failureText("Reply failed", error) };
   }
 };
 
@@ -3598,21 +3597,20 @@ const replyWithOptionalResolveOn = async (
     offlineAction?: ToastAction;
     resolveStep: (binding: WriteBinding) => Promise<void>;
   },
-): Promise<boolean> => {
+): Promise<CommentOutcome> => {
   if (options.resolve) options.onBeforeReply?.();
   const started = beginWriteGesture(pr);
   const binding = started instanceof Promise ? await started : started;
-  const review = await replyToThreadOn(pr, thread.id, body, options.showFailedReply, binding);
-  if (!review) return false;
-  if (!options.resolve) return true;
+  const outcome = await replyToThreadOn(pr, thread.id, body, options.showFailedReply, binding);
+  if (!outcome.posted || !options.resolve) return outcome;
   // Queued to the outbox (its answer, or its receipt once the answer was lost, says so): the
   // resolve needs GitHub, so it is skipped.
-  if (review.receipt?.queued === true) {
+  if (outcome.queued) {
     toast("Reply saved locally — resolve skipped, it needs GitHub", options.offlineAction);
-    return true;
+    return outcome;
   }
   await options.resolveStep(binding);
-  return true;
+  return outcome;
 };
 
 /**
@@ -3621,10 +3619,7 @@ const replyWithOptionalResolveOn = async (
  * at a time — which is exactly the duplicate the user hit ("I clicked Done,
  * nothing happened, I clicked again, I got two Done comments").
  */
-export const replyToThread = (
-  threadId: string,
-  body: string,
-): Promise<ReviewWriteResult | null> => {
+export const replyToThread = (threadId: string, body: string): Promise<CommentOutcome> => {
   const pr = activePr();
   const fallback = threadFallbackLocation(getReviewFor(pr)?.threads.find((t) => t.id === threadId));
   return runExclusive(replyKey(threadId), () =>
@@ -3640,7 +3635,7 @@ export const replyToThread = (
 export const replyAndResolveThread = (
   thread: ReviewThreadPayload,
   body = "Done",
-): Promise<boolean> => {
+): Promise<CommentOutcome> => {
   const pr = activePr();
   const fallback = threadFallbackLocation(thread);
   return runExclusive(replyKey(thread.id), () =>
@@ -4454,6 +4449,7 @@ export const addConversationComment = (body: string): Promise<boolean> => {
         undefined,
         temporaryComment(body, { type: "conversation" }),
       );
+      clearSentDraft(pr, conversationDraftKey(), body);
       dismissToastFor(conversationDraftKey());
       toast(review.receipt?.queued === true ? SAVED_OFFLINE_TOAST : "Comment posted");
       return true;
@@ -4519,6 +4515,7 @@ export const updateSubmittedReview = (id: string, body: string): Promise<boolean
         `review:${id}`,
         { kind: "comment-change", id, body },
       );
+      clearSentDraft(pr, editDraftKey(id), body);
       return true;
     } catch (error) {
       failureToast("Edit failed", error);
@@ -4545,8 +4542,7 @@ export const deleteConversationComment = (id: string): Promise<void> => {
         `comment:${id}`,
         { kind: "comment-change", id },
       );
-      clearMountedDraftDom(editDraftKey(id), pr.locator);
-      saveDraftFor(pr, editDraftKey(id), "");
+      clearEditDraft(pr, id);
     } catch (error) {
       if (isOutboxSending(error)) toast(OUTBOX_SENDING_TOAST);
       else failureToast("Delete failed", error);
@@ -5356,7 +5352,7 @@ export const discardDraft = (key: string, options?: { silent?: boolean }): void 
     parsed?.kind === "reply" && state.inboxReplyTo === parsed.threadId ? state.inboxReplyTo : null;
 
   clearMountedDraftDom(key, prTab);
-  clearDraft(key);
+  saveDraft(key, "");
   if (parsed) {
     useUi.setState((current) => {
       if (parsed.kind === "line") {
@@ -6174,15 +6170,14 @@ const showFailedReplyInInbox = (pr: PrTab, threadId: string): void => {
  * composer reopened on it. Offline, the reply lands in the server's outbox but
  * resolving needs GitHub (no outbox) — it is SKIPPED with one honest toast
  * rather than letting the 503's offline toast stomp the "saved locally" one,
- * which would read as the reply having failed. Returns whether the REPLY
- * succeeded.
+ * which would read as the reply having failed. Answers the REPLY's outcome.
  */
 const replyFromInboxOn = (
   pr: PrTab,
   thread: ReviewThreadPayload,
   body: string,
   options: { resolve?: boolean },
-): Promise<boolean> =>
+): Promise<CommentOutcome> =>
   replyWithOptionalResolveOn(pr, thread, body, {
     resolve: options.resolve,
     onBeforeReply: () => advanceInboxPast(pr, thread),
@@ -6202,7 +6197,7 @@ export const replyToThreadFromInbox = (
   thread: ReviewThreadPayload,
   body: string,
   options: { resolve?: boolean } = {},
-): Promise<boolean> => {
+): Promise<CommentOutcome> => {
   // Captured at entry (house origin-PR pattern): by the time the reply has
   // been awaited the user may have switched tabs, and the follow-up resolve
   // must still target the PR this gesture started on.
@@ -6473,8 +6468,7 @@ export const setReviewBody = (
         { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
         gesture,
       );
-      const now = draftOf(pr, draftKey);
-      if (now === unsavedWhenAsked || now?.trim() === body.trim()) saveDraftFor(pr, draftKey, "");
+      forgetSentDraft(pr, draftKey, body, unsavedWhenAsked);
     } catch (error) {
       if (latestBodyAsked.get(saveKey) === body) saveDraftFor(pr, draftKey, body);
       failureToast("Saving the review body failed", error);

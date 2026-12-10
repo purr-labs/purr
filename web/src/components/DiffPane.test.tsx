@@ -22,7 +22,7 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 
-import { commentKey, fileCommentKey, isInflight } from "../lib/inflight.ts";
+import { commentKey, fileCommentKey, isInflight, replyKey } from "../lib/inflight.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
 import {
   highlightKey,
@@ -83,7 +83,7 @@ import {
   setWrap,
   useUi,
 } from "../store.ts";
-import { fileDraftKey } from "../lib/drafts.ts";
+import { fileDraftKey, lineDraftKey, replyDraftKey } from "../lib/drafts.ts";
 const testMarksKey = (scope: string, ws?: WhitespaceMode) => {
   const mode = ws ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
   return marksKey(fixtureRef, "unbound", scope, mode);
@@ -1958,6 +1958,27 @@ describe("DiffPane thread reply composer", () => {
       ),
     );
     expect(useUi.getState().drawerOpen).toBe(false);
+  });
+
+  it("a reply that lands keeps the reply box open once it holds other text, another account's", async () => {
+    const { spy, release } = heldPost("/review/replies");
+    vi.stubGlobal("fetch", spy);
+    const thread = makeThread({ line: 8, originalLine: 8 });
+    renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [thread] }));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const textarea = screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…");
+    fireEvent.change(textarea, { target: { value: "A's reply" } });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(isInflight(replyKey(thread.id))).toBe(true));
+    // Another account now acts and writes its own reply to the same thread.
+    act(() => saveDraft(replyDraftKey(thread.id), "B's reply"));
+    fireEvent.change(textarea, { target: { value: "B's reply" } });
+    release();
+    await waitFor(() => expect(isInflight(replyKey(thread.id))).toBe(false));
+    await frame();
+
+    expect(useUi.getState().replyTo).toBe(thread.id);
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…").value).toBe("B's reply");
   });
 
   it("Escape closes the reply box and does not also open the review bar", () => {
@@ -3902,15 +3923,15 @@ describe("multi-line gutter range gesture in unified view with deletions", () =>
 
 type FetchSpy = ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>>;
 
-/** Holds the comment POST open so a second click lands mid-request. */
-const heldPost = (): { spy: FetchSpy; release: () => void } => {
+/** Holds the comment (or `route`'s) POST open so a second click lands mid-request. */
+const heldPost = (route = "/review/comments"): { spy: FetchSpy; release: () => void } => {
   // Assigned synchronously by the Promise executor below, hence the assertion.
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   const spy: FetchSpy = vi.fn((url: string, init?: RequestInit) => {
-    if (url.includes("/review/comments")) {
+    if (url.includes(route)) {
       return held.then(() => ({ ok: true, json: () => Promise.resolve(emptyReview) }));
     }
     const isGet = (init?.method ?? "GET") === "GET";
@@ -3990,6 +4011,27 @@ describe("DiffPane composer in-flight guard", () => {
     expect(startReview().hasAttribute("disabled")).toBe(true);
     release();
     await waitFor(() => expect(useUi.getState().composer).toBeNull());
+  });
+
+  it("a line comment that lands keeps the composer open once it holds other text, another account's", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    openWithBody("A's note");
+    fireEvent.click(startReview());
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
+    // Another account now acts and writes its own note on the same line.
+    const key = lineDraftKey("src/widget.ts", "RIGHT", 7);
+    act(() => saveDraft(key, "B's note"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "B's note" },
+    });
+    release();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Posting…" })).toBeNull());
+
+    expect(useUi.getState().composer).not.toBeNull();
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Leave a comment…").value).toBe(
+      "B's note",
+    );
   });
 
   it("⌘↵ rides the same guard as the button — no second comment", async () => {

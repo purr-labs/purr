@@ -871,7 +871,9 @@ describe("RabbitHole M3+M4 UI", () => {
   });
 
   it("offers 2-choice untouched-file comment prompt (private blob note vs prefilled changed-ancestor PR comment)", async () => {
-    const addCommentSpy = vi.spyOn(actions, "addComment").mockResolvedValue({ posted: true });
+    const addCommentSpy = vi
+      .spyOn(actions, "addComment")
+      .mockResolvedValue({ posted: true, closes: true });
     const createNoteSpy = vi.spyOn(actions, "createNote").mockResolvedValue(undefined);
 
     openRabbitHole(BASE_SEED);
