@@ -9253,6 +9253,52 @@ export const startServer = async ({
     }
   };
 
+  /**
+   * The answer to a change of the outbox alone: the review read after it, best-effort (the
+   * last-known review with the outbox merged when the read fails), marked an outbox write.
+   */
+  const answerOutboxWrite = async (
+    entry: SessionEntry,
+    ref: PrRef,
+  ): Promise<ReviewPayload & { outboxWrite: true }> => ({
+    ...(await updateReviewPayload(entry, ref).catch(() => getOfflineReviewPayload(entry))),
+    outboxWrite: true,
+  });
+
+  /**
+   * Edits or deletes a local (unsynced) comment, `local:<entry id>`: an outbox write with no
+   * GitHub round trip, so it works offline and online (a kept syncError entry included). An entry
+   * the session's identity has not, or may not change, is refused (`BadRequest`).
+   */
+  const editLocalComment = async (
+    entry: SessionEntry,
+    ref: PrRef,
+    lease: Lease,
+    id: string,
+    edit: { kind: "edit"; body: string } | { kind: "delete" },
+  ): Promise<ReviewPayload & { outboxWrite: true }> => {
+    requireCurrent(entry, lease);
+    const entryId = outbox.fromLocalId(id);
+    const stateDirectory = hostStateDir(entry.session);
+    const changed =
+      edit.kind === "edit"
+        ? outbox.updateEntryBody(
+            outboxChangeOf(entry.session),
+            entryId,
+            edit.body,
+            stateDirectory,
+            lease.principal,
+          )
+        : outbox.removeEntries(
+            outboxChangeOf(entry.session),
+            [entryId],
+            stateDirectory,
+            lease.principal,
+          ) > 0;
+    if (!changed) throw new BadRequest(`no local comment with id ${id}`);
+    return answerOutboxWrite(entry, ref);
+  };
+
   triggerBackgroundReviewRefresh = (entry: SessionEntry, ref: PrRef): void => {
     if (!connectivity.isOnline()) return;
     const key = refKey(ref);
@@ -10296,19 +10342,7 @@ export const startServer = async ({
         // A local (unsynced) comment's edit is an outbox write — no GitHub
         // round-trip, so it works offline AND online (a kept syncError entry).
         if (outbox.isLocalId(id)) {
-          requireCurrent(entry, lease!);
-          const updated = outbox.updateEntryBody(
-            outboxChangeOf(session),
-            outbox.fromLocalId(id),
-            text,
-            hostStateDir(session),
-            lease!.principal,
-          );
-          if (!updated) throw new BadRequest(`no local comment with id ${id}`);
-          const payload = await updateReviewPayload(entry, ref).catch(() => ({
-            ...getOfflineReviewPayload(entry),
-          }));
-          return { ...payload, outboxWrite: true };
+          return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
         }
         requireOnline();
         // Works on pending AND published comments (verified live) — GitHub
@@ -10330,21 +10364,7 @@ export const startServer = async ({
         // Deleting a local comment (a stuck syncError entry included) just
         // removes it from the outbox — it never existed on GitHub.
         if (outbox.isLocalId(id)) {
-          requireCurrent(entry, lease!);
-          if (
-            !outbox.removeEntry(
-              outboxChangeOf(session),
-              outbox.fromLocalId(id),
-              hostStateDir(session),
-              lease!.principal,
-            )
-          ) {
-            throw new BadRequest(`no local comment with id ${id}`);
-          }
-          const payload = await updateReviewPayload(entry, ref).catch(() => ({
-            ...getOfflineReviewPayload(entry),
-          }));
-          return { ...payload, outboxWrite: true };
+          return editLocalComment(entry, ref, lease!, id, { kind: "delete" });
         }
         requireOnline();
         await withOwnMutation(ref, async () => {
@@ -10600,19 +10620,7 @@ export const startServer = async ({
         // Local (unsynced) conversation comments edit in the outbox, same as
         // local review comments do in PATCH review/comments above.
         if (outbox.isLocalId(id)) {
-          requireCurrent(entry, lease!);
-          const updated = outbox.updateEntryBody(
-            outboxChangeOf(session),
-            outbox.fromLocalId(id),
-            text,
-            hostStateDir(session),
-            lease!.principal,
-          );
-          if (!updated) throw new BadRequest(`no local comment with id ${id}`);
-          const payload = await updateReviewPayload(entry, ref).catch(() => ({
-            ...getOfflineReviewPayload(entry),
-          }));
-          return { ...payload, outboxWrite: true };
+          return editLocalComment(entry, ref, lease!, id, { kind: "edit", body: text });
         }
         requireOnline();
         // Same trust model as PATCH review/comments: GitHub enforces who may
@@ -10633,21 +10641,7 @@ export const startServer = async ({
         const session = entry.session;
         const { id } = asCommentDeleteBody(body);
         if (outbox.isLocalId(id)) {
-          requireCurrent(entry, lease!);
-          if (
-            !outbox.removeEntry(
-              outboxChangeOf(session),
-              outbox.fromLocalId(id),
-              hostStateDir(session),
-              lease!.principal,
-            )
-          ) {
-            throw new BadRequest(`no local comment with id ${id}`);
-          }
-          const payload = await updateReviewPayload(entry, ref).catch(() => ({
-            ...getOfflineReviewPayload(entry),
-          }));
-          return { ...payload, outboxWrite: true };
+          return editLocalComment(entry, ref, lease!, id, { kind: "delete" });
         }
         requireOnline();
         await withOwnMutation(ref, async () => {
@@ -10703,10 +10697,7 @@ export const startServer = async ({
         outbox.removeEntries(outboxChangeOf(entry.session), entryIds, hostStateDir(entry.session));
         return { committed: entry.session.ledger.revision };
       });
-      const payload = await updateReviewPayload(entry, ref).catch(() =>
-        getOfflineReviewPayload(entry),
-      );
-      return { ...payload, outboxWrite: true };
+      return answerOutboxWrite(entry, ref);
     },
 
     "POST outbox/requeue": async (entry, ref, _url, body, _scopes, op, _req, _gh, lease) =>
@@ -10724,10 +10715,7 @@ export const startServer = async ({
           repo: entry.session.repo,
           number: entry.session.pr.number,
         });
-        const payload = await updateReviewPayload(entry, ref).catch(() => ({
-          ...getOfflineReviewPayload(entry),
-        }));
-        return { ...payload, outboxWrite: true };
+        return answerOutboxWrite(entry, ref);
       }),
 
     "GET review/description": async ({ session }, ref): Promise<DescriptionPayload> => {

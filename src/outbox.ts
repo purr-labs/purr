@@ -287,10 +287,14 @@ export class OutboxPersistError extends Error {
  * other failure to read it, or content that is not an outbox, throws `OutboxUnreadableError`.
  * Every change to an outbox reads through it, so a file it cannot read is never overwritten.
  */
-const readOutbox = (repo: string, number: number, store: string): Outbox | null => {
+const readOutbox = (repo: string, number: number, store: string): Outbox | null =>
+  readOutboxFile(fileFor(repo, number, store));
+
+/** The outbox file at `file`, read as `readOutbox` reads it. */
+const readOutboxFile = (file: string): Outbox | null => {
   let text: string;
   try {
-    text = readFileSync(fileFor(repo, number, store), "utf8");
+    text = readFileSync(file, "utf8");
   } catch (error) {
     if (isRecord(error) && error.code === "ENOENT") return null;
     throw new OutboxUnreadableError(error);
@@ -378,17 +382,14 @@ export const listOutboxes = (store: string = stateDir()): Outbox[] => {
     .filter((name) => name.endsWith(OUTBOX_SUFFIX))
     .map((name): Outbox | null => {
       try {
-        return outboxFromDisk(JSON.parse(readFileSync(join(store, name), "utf8")));
+        return readOutboxFile(join(store, name));
       } catch {
         // Same policy as loadOutbox: an unreadable file must not sink the
         // sweep; it stays on disk for inspection.
         return null;
       }
     })
-    .filter(
-      (outbox): outbox is Outbox =>
-        outbox !== null && Array.isArray(outbox.entries) && outbox.entries.length > 0,
-    );
+    .filter((outbox): outbox is Outbox => outbox !== null && outbox.entries.length > 0);
 };
 
 /** An entry owned by a signed-in identity (not an imported copy), regardless of dispatch state. */
@@ -411,6 +412,18 @@ const isOwnedBy = (entry: OutboxEntry, principal: Principal | null): boolean =>
   entry.importedTo === undefined &&
   entry.owner !== undefined &&
   isSamePrincipal(entry.owner, principal);
+
+/**
+ * Whether a change by `principal` is refused for `entry`: another owner's entry, or an owned one
+ * with no one signed in. No principal given (`undefined`) refuses nothing.
+ */
+const refusesOwner = (entry: OutboxEntry, principal: Principal | null | undefined): boolean =>
+  principal !== undefined && entry.owner !== undefined && !isOwnedBy(entry, principal);
+
+/** Throws `OutboxSendingError` while a replay is posting any of `entries`. */
+const assertNotSending = (entries: readonly OutboxEntry[]): void => {
+  if (entries.some((entry) => entry.dispatch === "maybe-sent")) throw new OutboxSendingError();
+};
 
 /** Queued entries across every PR, for the connectivity payload. Held entries never count. */
 export const outboxCount = (store: string, signedIn: SignedInSet): number =>
@@ -479,45 +492,17 @@ export const addEntry = (
 };
 
 /**
- * Removes one entry by its outbox id. When `currentPrincipal` is given, refuses another owner's
- * entry. Throws `OutboxSendingError` while a replay is posting it.
- */
-export const removeEntry = (
-  change: OutboxChange,
-  entryId: string,
-  store: string = stateDir(),
-  currentPrincipal?: Principal | null,
-): boolean => {
-  const outbox = readOutbox(change.repo, change.number, store);
-  if (!outbox) return false;
-  const index = outbox.entries.findIndex(
-    (entry) => entry.id === entryId && entry.changeId === change.changeId,
-  );
-  if (index === -1) return false;
-  const entry = outbox.entries[index]!;
-  if (
-    currentPrincipal !== undefined &&
-    entry.owner &&
-    (!currentPrincipal || !isOwnedBy(entry, currentPrincipal))
-  ) {
-    return false;
-  }
-  if (entry.dispatch === "maybe-sent") throw new OutboxSendingError();
-  outbox.entries.splice(index, 1);
-  saveOutbox(outbox, store);
-  return true;
-};
-
-/**
  * Removes the entries `entryIds` names as one change: every one is checked first, and nothing is
- * removed while a replay is posting any of them (`OutboxSendingError`) or the outbox cannot be
- * read (`OutboxUnreadableError`). Persisted once; a failed write throws `OutboxPersistError`.
+ * removed when `currentPrincipal` (when given) may not change one of them (answers 0), while a
+ * replay is posting any of them (`OutboxSendingError`) or the outbox cannot be read
+ * (`OutboxUnreadableError`). Persisted once; a failed write throws `OutboxPersistError`.
  * Returns how many it removed.
  */
 export const removeEntries = (
   change: OutboxChange,
   entryIds: readonly string[],
   store: string = stateDir(),
+  currentPrincipal?: Principal | null,
 ): number => {
   const outbox = readOutbox(change.repo, change.number, store);
   if (!outbox) return 0;
@@ -525,7 +510,8 @@ export const removeEntries = (
   const removed = outbox.entries.filter(
     (entry) => named.has(entry.id) && entry.changeId === change.changeId,
   );
-  if (removed.some((entry) => entry.dispatch === "maybe-sent")) throw new OutboxSendingError();
+  if (removed.some((entry) => refusesOwner(entry, currentPrincipal))) return 0;
+  assertNotSending(removed);
   if (removed.length === 0) return 0;
   outbox.entries = outbox.entries.filter((entry) => !removed.includes(entry));
   saveOutbox(outbox, store);
@@ -552,15 +538,8 @@ export const updateEntryBody = (
   const entry = outbox?.entries.find(
     (candidate) => candidate.id === entryId && candidate.changeId === change.changeId,
   );
-  if (!outbox || !entry) return false;
-  if (
-    currentPrincipal !== undefined &&
-    entry.owner &&
-    (!currentPrincipal || !isOwnedBy(entry, currentPrincipal))
-  ) {
-    return false;
-  }
-  if (entry.dispatch === "maybe-sent") throw new OutboxSendingError();
+  if (!outbox || !entry || refusesOwner(entry, currentPrincipal)) return false;
+  assertNotSending([entry]);
   if (entry.kind === "comment") entry.comment.body = body;
   else entry.body = body;
   delete entry.syncError;
@@ -624,16 +603,8 @@ export const requeueEntries = (
     (entry) => named.has(entry.id) && entry.changeId === change.changeId,
   );
   if (matched.length === 0) return false;
-  for (const entry of matched) {
-    if (
-      currentPrincipal !== undefined &&
-      entry.owner &&
-      (!currentPrincipal || !isOwnedBy(entry, currentPrincipal))
-    ) {
-      return false;
-    }
-    if (entry.dispatch === "maybe-sent") throw new OutboxSendingError();
-  }
+  if (matched.some((entry) => refusesOwner(entry, currentPrincipal))) return false;
+  assertNotSending(matched);
   for (const entry of matched) {
     entry.dispatch = "queued";
     delete entry.syncError;

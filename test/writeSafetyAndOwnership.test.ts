@@ -13,7 +13,7 @@ import {
   addEntry,
   loadOutbox,
   mergeOutbox,
-  removeEntry,
+  removeEntries,
   replayOutbox,
   toLocalId,
   updateEntryBody,
@@ -526,7 +526,7 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
   assert.equal(mergedAsOcto.conversation[0]!.viewerCanUpdate, true);
   assert.equal(mergedAsOcto.conversation[0]!.viewerCanDelete, true);
 
-  // updateEntryBody & removeEntry refuse when currentPrincipal != owner.
+  // updateEntryBody & removeEntries refuse when currentPrincipal != owner.
   assert.equal(
     updateEntryBody(
       { repo: "octo/smoke", number: 1, changeId: "PR_smoke1" },
@@ -538,8 +538,13 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
     false,
   );
   assert.equal(
-    removeEntry({ repo: "octo/smoke", number: 1, changeId: "PR_smoke1" }, entry.id, storeDir, bot),
-    false,
+    removeEntries(
+      { repo: "octo/smoke", number: 1, changeId: "PR_smoke1" },
+      [entry.id],
+      storeDir,
+      bot,
+    ),
+    0,
   );
   const firstEntry = loadOutbox("octo/smoke", 1, storeDir)?.entries[0];
   assert.equal(firstEntry?.kind === "conversation" ? firstEntry.body : "", "octo offline comment");

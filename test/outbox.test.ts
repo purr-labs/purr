@@ -27,7 +27,6 @@ import {
   loadOutbox,
   mergeOutbox,
   outboxCount,
-  removeEntry,
   replayAllOutboxes,
   replayOutbox,
   resetReplayForTests,
@@ -163,17 +162,17 @@ void test("listOutboxes survives repo names containing '__' (contents, not filen
   const loaded = loadOutbox(repo, 12);
   assert.ok(loaded);
   assert.equal(
-    removeEntry({ repo, number: 12, changeId: "PR_dunder" }, loaded.entries[0]!.id),
-    true,
+    removeEntries({ repo, number: 12, changeId: "PR_dunder" }, [loaded.entries[0]!.id]),
+    1,
   );
   assert.equal(listOutboxes().length, 0);
 });
 
-void test("removeEntry deletes the file once the outbox empties", (t) => {
+void test("removeEntries deletes the file once the outbox empties", (t) => {
   const dir = useTempStateDir(t);
   const entry = queueComment();
-  assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, entry.id), true);
-  assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, entry.id), false);
+  assert.equal(removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [entry.id]), 1);
+  assert.equal(removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [entry.id]), 0);
   assert.equal(existsSync(join(dir, "octo__repo__7.outbox.json")), false);
   assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 0);
 });
@@ -487,7 +486,7 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
   assert.deepEqual(merged.heldOutbox, [], "the other change's held entry is not offered");
 
   assert.equal(updateEntryBody(replacement, mine.id, "rewritten"), false);
-  assert.equal(removeEntry(replacement, mine.id), false);
+  assert.equal(removeEntries(replacement, [mine.id]), 0);
   assert.equal(adoptEntries(replacement, [heldThere.id], TEST_OWNER, store), "adopted");
   assert.deepEqual(
     outboxOf(original)?.entries.map((entry) => [entry.id, entry.owner?.login ?? null]),
@@ -498,7 +497,7 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
   );
   assert.equal(adoptEntries(original, [heldThere.id], TEST_OWNER, store), "adopted");
   assert.equal(outboxOf(original)?.entries[1]?.owner?.login, TEST_OWNER.login);
-  assert.equal(removeEntry(original, mine.id), true);
+  assert.equal(removeEntries(original, [mine.id]), 1);
 });
 
 void test("the server reads and writes the outbox for a change, never by its address alone", () => {
@@ -508,7 +507,7 @@ void test("the server reads and writes the outbox for a change, never by its add
     assert.equal(server.includes(call), false, call);
   }
   for (const call of server.matchAll(
-    /outbox\.(removeEntry|updateEntryBody|adoptEntries)\(\s*([^,]+),/g,
+    /outbox\.(removeEntries|updateEntryBody|adoptEntries|requeueEntries)\(\s*([^,]+),/g,
   )) {
     assert.match(call[2]!, /^outboxChangeOf\(/, call[0]);
   }
@@ -678,11 +677,10 @@ void test("a real API failure keeps the entry with a syncError and continues", a
   assert.match(merged.threads[0]!.comments[0]!.syncError ?? "", /path diff too large/);
   // …and the user can delete the stuck local comment by its local id.
   assert.equal(
-    removeEntry(
-      { repo: REPO, number: PR, changeId: PR_ID },
+    removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [
       fromLocalId(merged.threads[0]!.comments[0]!.id),
-    ),
-    true,
+    ]),
+    1,
   );
   assert.equal(loadOutbox(REPO, PR), null);
 });
@@ -1043,7 +1041,7 @@ void test("every change to an outbox holding an entry purr never writes refuses,
   const changes: Record<string, (store: string, id: string) => unknown> = {
     addEntry: (store) =>
       addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "third" }, TEST_OWNER, store),
-    removeEntry: (store, id) => removeEntry(change, id, store, TEST_OWNER),
+    removeEntries: (store, id) => removeEntries(change, [id], store, TEST_OWNER),
     updateEntryBody: (store, id) => updateEntryBody(change, id, "edited", store, TEST_OWNER),
     adoptEntries: (store, id) => adoptEntries(change, [id], TEST_OWNER, store),
     requeueEntries: (store, id) => requeueEntries(change, [id], store, TEST_OWNER),

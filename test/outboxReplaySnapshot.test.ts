@@ -13,7 +13,7 @@ import {
   settleAbandonedSending,
   loadOutbox,
   OutboxSendingError,
-  removeEntry,
+  removeEntries,
   replayAllOutboxes,
   replayOutbox,
   resetReplayForTests,
@@ -138,8 +138,8 @@ void test("a queued entry deleted during another entry's dispatch is never sent"
   const run = replayOutbox(loadOutbox(REPO, PR)!, recorder, OWNER);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
-    removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, second.id, undefined, OWNER),
-    true,
+    removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [second.id], undefined, OWNER),
+    1,
   );
   gate.resolve();
   const outcome = await run;
@@ -170,7 +170,7 @@ void test("the entry in flight is marked sending on disk and refuses edits and d
     OutboxSendingError,
   );
   assert.throws(
-    () => removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, only.id, undefined, OWNER),
+    () => removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [only.id], undefined, OWNER),
     OutboxSendingError,
   );
   assert.deepEqual(bodies(), ["posting"], "the refused edit left the entry intact");
@@ -257,12 +257,12 @@ void test("settleAbandonedSending turns a crashed process's maybe-sent into inde
   outbox.entries[0]!.dispatch = "maybe-sent";
   saveOutbox(outbox);
   assert.throws(
-    () => removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, only.id),
+    () => removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [only.id]),
     OutboxSendingError,
   );
   settleAbandonedSending(REPO, PR);
   assert.equal(entryOf(only.id)?.dispatch, "indeterminate");
-  assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, only.id), true);
+  assert.equal(removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [only.id]), 1);
 });
 
 void test("a PR whose ownership can't be claimed is not replayed", async (t) => {
