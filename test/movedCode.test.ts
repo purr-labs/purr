@@ -3668,6 +3668,193 @@ for (const blockLine of [
   });
 }
 
+// A block moved whole with an edit every few lines, as islands of `step` lines between edited
+// pairs. `edit(i)` gives island i's edited pair as [source lines, target lines].
+function editedIslands(
+  islands: number,
+  stepLines: (i: number) => string[],
+  edit: (i: number) => [string[], string[]],
+): [string[], string[]] {
+  const source: string[] = [];
+  const target: string[] = [];
+  for (let i = 0; i < islands; i++) {
+    const [from, to] = edit(i);
+    source.push(...stepLines(i), ...from);
+    target.push(...stepLines(i), ...to);
+  }
+  return [source, target];
+}
+
+void test("detectMoves bridges a moved block whose edit reuses a line far away as one move", () => {
+  // `crossAnchor();` replaces island 1's edit in a.ts and island 6's in b.ts. The bridge scores a
+  // chain by its parts, so the far-apart pair of that one line does not misalign the block.
+  const [source, target] = editedIslands(
+    9,
+    (i) => [0, 1, 2, 0, 1, 2].map((j) => `  step${i}_${j}(value);`),
+    (i) => [
+      [i === 1 ? "  crossAnchor();" : `  old${i}();`, `  oldTail${i}();`],
+      [i === 6 ? "  crossAnchor();" : `  new${i}();`, `  newTail${i}();`],
+    ],
+  );
+  const diff = [...deletedHunk("src/a.ts", 1, source), ...newFile("src/b.ts", target), ""].join(
+    "\n",
+  );
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.kind,
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [["edited", 1, 70, 1, 70]],
+  );
+});
+
+void test("detectMoves bridges a moved block of repeated lines as one move", () => {
+  // Every `step` line appears twice in its island, so no line of the block is unique in it.
+  const [source, target] = editedIslands(
+    12,
+    (i) => [0, 1, 1, 0].map((j) => `  step${i}_${j}(value);`),
+    (i) => [
+      [`  report${i}(order, legacy);`, `  finish${i}(order, legacy);`],
+      [`  report${i}(order, modern);`, `  finish${i}(order, modern);`],
+    ],
+  );
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, source.slice(0, 70)),
+    ...newFile("src/b.ts", target.slice(0, 70)),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.kind,
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [["edited", 1, 70, 1, 70]],
+  );
+});
+
+void test("detectMoves does not bridge into a target block that repeats an earlier one", () => {
+  // b.ts repeats `keep0`..`keep5` before the rest of the move, so a chain pairing a.ts 1-8 with
+  // b.ts 6-12 competes with the match of a.ts 1-4 on b.ts 1-4: it stays two moves.
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      "  keep0(arg);",
+      "  call2(item);",
+      "  keep5(arg);",
+      "  keep6(arg);",
+      "  keep11(arg);",
+      "  keep12(arg);",
+      "  keep13(arg);",
+      "  handle14(order, legacy);",
+      "  keep6(arg);",
+      "  keep11(arg);",
+      "  keep12(arg);",
+      "  handle15(order, legacy);",
+    ]),
+    ...newFile("src/b.ts", [
+      "  keep0(arg);",
+      "  call2(item);",
+      "  keep5(arg);",
+      "  keep6(arg);",
+      "  } else {",
+      "  keep0(arg);",
+      "  call2(item);",
+      "  keep5(arg);",
+      "  keep11(arg);",
+      "  keep12(arg);",
+      "  keep13(arg);",
+      "  handle14(order, modern);",
+      "  handle15(order, modern);",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      [1, 4, 1, 4],
+      [5, 8, 9, 12],
+    ],
+  );
+});
+
+void test("detectMoves does not bridge across a source block that repeats later", () => {
+  // a.ts deletes `keep9`..`keep11` twice, and b.ts gains it twice. A chain over a.ts 1-9 ends in
+  // the block's first copy, which also matches b.ts 12-14 from a.ts 11-13, so it is not taken
+  // whole.
+  const diff = [
+    ...deletedHunk("src/a.ts", 1, [
+      "  keep0(arg);",
+      "  keep1(arg);",
+      "  keep2(arg);",
+      "  handle3(order, legacy);",
+      "  keep4(arg);",
+      "  return result;",
+      "  keep9(arg);",
+      "  keep10(arg);",
+      "  keep11(arg);",
+      "  return result;",
+      "  keep9(arg);",
+      "  keep10(arg);",
+      "  keep11(arg);",
+      '  log("x27");',
+    ]),
+    ...newFile("src/b.ts", [
+      "  keep0(arg);",
+      "  keep1(arg);",
+      "  keep2(arg);",
+      "  handle3(order, modern);",
+      "  keep4(arg);",
+      "  return result;",
+      "  keep9(arg);",
+      "  keep10(arg);",
+      "  keep11(arg);",
+      "  call17(item);",
+      '  log("x23");',
+      "  keep9(arg);",
+      "  keep10(arg);",
+      "  keep11(arg);",
+      "  const v28 = step28(ctx);",
+      "  } else {",
+    ]),
+    "",
+  ].join("\n");
+
+  const result = detectMoves(parseDiff(diff), PHASE_B_OPTIONS);
+
+  assert.deepEqual(
+    result.moves.map((m) => [
+      m.source.startLine,
+      m.source.endLine,
+      m.target.startLine,
+      m.target.endLine,
+    ]),
+    [
+      [1, 4, 1, 4],
+      [5, 9, 5, 9],
+      [11, 13, 12, 14],
+    ],
+  );
+});
+
 void test("detectMoves finds an exact move whose block keywords stand alone on their lines", () => {
   // Braces on their own lines leave `try` and `catch` alone too. The run is identical, so it is
   // a move even though only one of its lines names anything.

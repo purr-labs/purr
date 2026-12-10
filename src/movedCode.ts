@@ -41,7 +41,7 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v23";
+export const DETECTOR_VERSION = "v24";
 
 /**
  * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, `src/outlinesForMoves.ts`, and `src/gitPins.ts`).
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v23";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "3a15af7dcae953c45c933963c3dc4218721f78fdfc8c7e3261fc3b9159d9a2ac";
+  "f3a7e2ac4cd29b97b03776dc39222e0c0374c621e293fa8b77bbc613be1fc4f6";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -250,7 +250,6 @@ interface MatchCandidate {
   addEnd: number;
   length: number;
   kind: "exact" | "edited";
-  text: string;
   score: number;
 }
 
@@ -1083,7 +1082,7 @@ function isSliceRetainedInPlace(
   segStart: number,
   segEnd: number,
   isDelSide: boolean,
-  candidateExact: number,
+  candidateExact: () => number,
   minLines: number,
   minSimilarity: number,
 ): boolean {
@@ -1109,7 +1108,7 @@ function isSliceRetainedInPlace(
   // as strong as the remote candidate's verbatim matches.
   const span = maxOther - minOther + 1;
   if ((2 * len) / (len + span) < minSimilarity) return false;
-  if (inPlaceExact / len < minSimilarity || inPlaceExact < candidateExact) return false;
+  if (inPlaceExact / len < minSimilarity || inPlaceExact < candidateExact()) return false;
 
   return !hasSymmetricSwapPartner(
     seg,
@@ -1143,10 +1142,14 @@ function isSameHunkReplacement(
     if (delRun.segment.adds.length === 0 && addRun.segment.dels.length === 0) {
       return false;
     }
-    const candidateExact = countExactTrimStartOverlap(
-      delRun.lines.slice(delStart, delEnd + 1),
-      addRun.lines.slice(addStart, addEnd + 1),
-    );
+    // Aligning the candidate costs its length, so it waits until a side could have stayed in
+    // place: most fail on their first line that has no in-place partner.
+    let exactOverlap: number | undefined;
+    const candidateExact = (): number =>
+      (exactOverlap ??= countExactTrimStartOverlap(
+        delRun.lines.slice(delStart, delEnd + 1),
+        addRun.lines.slice(addStart, addEnd + 1),
+      ));
     const delSeg = delRun.segment;
     const delAlign = delSeg.adds.length > 0 ? getSegmentAlignment(delSeg) : null;
     if (
@@ -1900,6 +1903,140 @@ function expandOutwardSimilar(
   return { dStart, dEnd, aStart, aEnd };
 }
 
+/** One side of a match: its run and its inclusive line range in that run. */
+interface MatchSide {
+  run: (c: MatchCandidate) => number;
+  start: (c: MatchCandidate) => number;
+  end: (c: MatchCandidate) => number;
+}
+
+const ADDED_SIDE: MatchSide = {
+  run: (c) => c.addRunIdx,
+  start: (c) => c.addStart,
+  end: (c) => c.addEnd,
+};
+const DELETED_SIDE: MatchSide = {
+  run: (c) => c.delRunIdx,
+  start: (c) => c.delStart,
+  end: (c) => c.delEnd,
+};
+
+/** Candidates of one run pair, sorted three ways, each with a running bound on side `s`. */
+interface PairCandidates {
+  /** By start on side `s`, with the largest end on side `s` so far. */
+  bySStart: MatchCandidate[];
+  maxSEndBySStart: number[];
+  /** By end on side `t`, with the largest end on side `s` so far. */
+  byTEnd: MatchCandidate[];
+  maxSEndByTEnd: number[];
+  /** By start on side `t`, with the smallest start on side `s` from there on. */
+  byTStart: MatchCandidate[];
+  minSStartByTStart: number[];
+}
+
+/** Last index in `sorted` whose `key` is at most `bound`, or -1. */
+function lastAtMost(
+  sorted: MatchCandidate[],
+  key: (c: MatchCandidate) => number,
+  bound: number,
+): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (key(sorted[mid]!) <= bound) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+/**
+ * Finds the candidates that compete with a match on side `s`: they overlap it there and come
+ * from another run on side `t`, or from a range of the same run on `t` that does not overlap it.
+ * `visit` sees each competitor and returns true to stop; the search returns whether it stopped.
+ * Sorted per run pair with running bounds, a search looks only at candidates near the match on
+ * both sides, so the many chains one long edited move offers do not each scan all the others.
+ */
+function competitorSearch(
+  candidates: MatchCandidate[],
+  s: MatchSide,
+  t: MatchSide,
+): (exp: MatchCandidate, visit: (other: MatchCandidate) => boolean) => boolean {
+  const byRunPair = new Map<number, Map<number, MatchCandidate[]>>();
+  for (const cand of candidates) {
+    let byTRun = byRunPair.get(s.run(cand));
+    if (!byTRun) {
+      byTRun = new Map();
+      byRunPair.set(s.run(cand), byTRun);
+    }
+    const list = byTRun.get(t.run(cand));
+    if (list) list.push(cand);
+    else byTRun.set(t.run(cand), [cand]);
+  }
+  const indexed = new Map<MatchCandidate[], PairCandidates>();
+  const indexOf = (list: MatchCandidate[]): PairCandidates => {
+    let pair = indexed.get(list);
+    if (pair) return pair;
+    const runningMax = (sorted: MatchCandidate[]): number[] => {
+      let max = -1;
+      return sorted.map((c) => (max = Math.max(max, s.end(c))));
+    };
+    const bySStart = list.toSorted((x, y) => s.start(x) - s.start(y));
+    const byTEnd = list.toSorted((x, y) => t.end(x) - t.end(y));
+    const byTStart = list.toSorted((x, y) => t.start(x) - t.start(y));
+    const minSStartByTStart = byTStart.map((c) => s.start(c));
+    for (let i = minSStartByTStart.length - 2; i >= 0; i--) {
+      minSStartByTStart[i] = Math.min(minSStartByTStart[i]!, minSStartByTStart[i + 1]!);
+    }
+    pair = {
+      bySStart,
+      maxSEndBySStart: runningMax(bySStart),
+      byTEnd,
+      maxSEndByTEnd: runningMax(byTEnd),
+      byTStart,
+      minSStartByTStart,
+    };
+    indexed.set(list, pair);
+    return pair;
+  };
+
+  return (exp, visit) => {
+    const byTRun = byRunPair.get(s.run(exp));
+    if (!byTRun) return false;
+    const sStart = s.start(exp);
+    const sEnd = s.end(exp);
+    const overlaps = (c: MatchCandidate): boolean => s.start(c) <= sEnd && sStart <= s.end(c);
+    for (const [tRun, list] of byTRun) {
+      const pair = indexOf(list);
+      if (tRun !== t.run(exp)) {
+        // Another run on side `t`: every candidate overlapping on `s` competes.
+        for (let i = lastAtMost(pair.bySStart, s.start, sEnd); i >= 0; i--) {
+          if (pair.maxSEndBySStart[i]! < sStart) break;
+          const other = pair.bySStart[i]!;
+          if (overlaps(other) && visit(other)) return true;
+        }
+        continue;
+      }
+      // The same run pair: only candidates wholly before or after `exp` on side `t` compete.
+      for (let i = lastAtMost(pair.byTEnd, t.end, t.start(exp) - 1); i >= 0; i--) {
+        if (pair.maxSEndByTEnd[i]! < sStart) break;
+        const other = pair.byTEnd[i]!;
+        if (overlaps(other) && visit(other)) return true;
+      }
+      for (
+        let i = lastAtMost(pair.byTStart, t.start, t.end(exp)) + 1;
+        i < pair.byTStart.length;
+        i++
+      ) {
+        if (pair.minSStartByTStart[i]! > sEnd) break;
+        const other = pair.byTStart[i]!;
+        if (overlaps(other) && visit(other)) return true;
+      }
+    }
+    return false;
+  };
+}
+
 function expandSingleGroupsWithInternalEdits(
   baseCandidates: MatchCandidate[],
   baseGroups: CandidateGroup[],
@@ -1909,6 +2046,7 @@ function expandSingleGroupsWithInternalEdits(
   baseWeight: number,
   minLines: number,
   minSimilarity: number,
+  inTime: () => boolean,
 ): CandidateGroup[] {
   const singleSeeds: MatchCandidate[] = [];
   for (const group of baseGroups) {
@@ -1922,8 +2060,14 @@ function expandSingleGroupsWithInternalEdits(
 
   const expandedCandidates: MatchCandidate[] = [];
   const seenExpanded = new Set<string>();
+  // Paired lines of each expansion this function emits, for the bridge below.
+  const pairedLines = new Map<MatchCandidate, number>();
+  // Seeds of one long edited move often widen to the same extent, and everything decided below
+  // depends on the extent alone, so each extent is weighed once.
+  const triedExtents = new Set<string>();
 
   for (const seed of singleSeeds) {
+    if (!inTime()) break;
     const dRun = delRuns[seed.delRunIdx]!;
     const aRun = addRuns[seed.addRunIdx]!;
     const withGaps = extendInternalGaps(
@@ -1936,6 +2080,10 @@ function expandSingleGroupsWithInternalEdits(
       getKey,
     );
     if (!withGaps.hasInternalGap) continue;
+
+    const gapKey = `${seed.delRunIdx}:${withGaps.dStart}-${withGaps.dEnd}->${seed.addRunIdx}:${withGaps.aStart}-${withGaps.aEnd}`;
+    if (triedExtents.has(gapKey)) continue;
+    triedExtents.add(gapKey);
 
     const subD = dRun.lines.slice(withGaps.dStart, withGaps.dEnd + 1);
     const subA = aRun.lines.slice(withGaps.aStart, withGaps.aEnd + 1);
@@ -1961,27 +2109,30 @@ function expandSingleGroupsWithInternalEdits(
     const lcs = computeLcs(subD, subA);
     const sim = (2 * lcs) / (dLen + aLen);
     if (sim < minSimilarity) continue;
-
-    const gapKey = `${seed.delRunIdx}:${withGaps.dStart}-${withGaps.dEnd}->${seed.addRunIdx}:${withGaps.aStart}-${withGaps.aEnd}`;
-    if (seenExpanded.has(gapKey)) continue;
     seenExpanded.add(gapKey);
 
-    const gLen = Math.max(dLen, aLen);
-    expandedCandidates.push({
+    const expansion: MatchCandidate = {
       delRunIdx: seed.delRunIdx,
       delStart: withGaps.dStart,
       delEnd: withGaps.dEnd,
       addRunIdx: seed.addRunIdx,
       addStart: withGaps.aStart,
       addEnd: withGaps.aEnd,
-      length: gLen,
+      length: Math.max(dLen, aLen),
       kind: "edited",
-      text: subD.map(getKey).join("\n"),
       score: Math.max(seed.score + 1, lcs * baseWeight - 1),
-    });
+    };
+    expandedCandidates.push(expansion);
+    pairedLines.set(expansion, lcs);
   }
 
-  // Bridge adjacent 1->1 fragments in the same (delRun, addRun) separated by <= 2 edited/inserted/deleted lines.
+  // Bridge adjacent 1->1 fragments in the same (delRun, addRun) separated by <= 2
+  // edited/inserted/deleted lines. A chain keeps its fragments paired to each other, so its paired
+  // lines are the fragments' own plus those of the gaps between them, and adding a fragment costs
+  // only its gap rather than aligning the whole chain again. Aligning it again could also pair a
+  // line with a copy far down the chain, or find no line unique in it, and miss pairs the
+  // fragments already hold. Every chain that stays similar enough is a candidate: when a longer
+  // one loses to a competing match, a shorter one remains.
   const pairBuckets = new Map<string, MatchCandidate[]>();
   for (const cand of singleSeeds) {
     const pairKey = `${cand.delRunIdx}:${cand.addRunIdx}`;
@@ -1996,13 +2147,25 @@ function expandSingleGroupsWithInternalEdits(
     const pairKey = `${cand.delRunIdx}:${cand.addRunIdx}`;
     pairBuckets.get(pairKey)?.push(cand);
   }
+  const pairedLinesOf = (cand: MatchCandidate): number => {
+    let paired = pairedLines.get(cand);
+    if (paired === undefined) {
+      paired = computeLcs(
+        delRuns[cand.delRunIdx]!.lines.slice(cand.delStart, cand.delEnd + 1),
+        addRuns[cand.addRunIdx]!.lines.slice(cand.addStart, cand.addEnd + 1),
+      );
+      pairedLines.set(cand, paired);
+    }
+    return paired;
+  };
 
-  for (const bucket of pairBuckets.values()) {
+  bridging: for (const bucket of pairBuckets.values()) {
     if (bucket.length < 2) continue;
     bucket.sort((a, b) => a.delStart - b.delStart || a.addStart - b.addStart);
     const count = bucket.length;
 
     for (let i = 0; i < count; i++) {
+      if (!inTime()) break bridging;
       const start = bucket[i]!;
       const dRun = delRuns[start.delRunIdx]!;
       const aRun = addRuns[start.addRunIdx]!;
@@ -2010,6 +2173,7 @@ function expandSingleGroupsWithInternalEdits(
       const aStart = start.addStart;
       let curEndD = start.delEnd;
       let curEndA = start.addEnd;
+      let paired = pairedLinesOf(start);
       let maxSeedScore = start.score;
 
       for (let k = i + 1; k < count; k++) {
@@ -2037,16 +2201,19 @@ function expandSingleGroupsWithInternalEdits(
           continue;
         }
 
-        const dSlice = dRun.lines.slice(dStart, dEnd + 1);
-        const aSlice = aRun.lines.slice(aStart, aEnd + 1);
-        const dLen = dSlice.length;
-        const aLen = aSlice.length;
-        const lcs = computeLcs(dSlice, aSlice);
-        const sim = (2 * lcs) / (dLen + aLen);
+        const chainPaired =
+          paired +
+          computeLcs(
+            dRun.lines.slice(curEndD + 1, next.delStart),
+            aRun.lines.slice(curEndA + 1, next.addStart),
+          ) +
+          pairedLinesOf(next);
+        const sim = (2 * chainPaired) / (dEnd - dStart + 1 + aEnd - aStart + 1);
         if (sim < minSimilarity) continue;
 
         curEndD = dEnd;
         curEndA = aEnd;
+        paired = chainPaired;
         if (next.score > maxSeedScore) maxSeedScore = next.score;
 
         const bridgeKey = `${start.delRunIdx}:${dStart}-${dEnd}->${start.addRunIdx}:${aStart}-${aEnd}`;
@@ -2060,10 +2227,9 @@ function expandSingleGroupsWithInternalEdits(
           addRunIdx: start.addRunIdx,
           addStart: aStart,
           addEnd: aEnd,
-          length: Math.max(dLen, aLen),
+          length: Math.max(dEnd - dStart + 1, aEnd - aStart + 1),
           kind: "edited",
-          text: dSlice.map(getKey).join("\n"),
-          score: Math.max(maxSeedScore + 1, lcs * baseWeight - 1),
+          score: Math.max(maxSeedScore + 1, chainPaired * baseWeight - 1),
         });
       }
     }
@@ -2075,26 +2241,9 @@ function expandSingleGroupsWithInternalEdits(
 
   // Edited expansions stay strictly 1 -> 1: reject any expansion whose source or target
   // overlaps a candidate from a competing run (or a disjoint competing region in the same run).
-  const byAddRun = new Map<number, MatchCandidate[]>();
-  const byDelRun = new Map<number, MatchCandidate[]>();
-  const indexCandidate = (cand: MatchCandidate): void => {
-    let aList = byAddRun.get(cand.addRunIdx);
-    if (!aList) {
-      aList = [];
-      byAddRun.set(cand.addRunIdx, aList);
-    }
-    aList.push(cand);
-
-    let dList = byDelRun.get(cand.delRunIdx);
-    if (!dList) {
-      dList = [];
-      byDelRun.set(cand.delRunIdx, dList);
-    }
-    dList.push(cand);
-  };
-
-  for (const cand of baseCandidates) indexCandidate(cand);
-  for (const cand of expandedCandidates) indexCandidate(cand);
+  const allCandidates = [...baseCandidates, ...expandedCandidates];
+  const competitorsOnTarget = competitorSearch(allCandidates, ADDED_SIDE, DELETED_SIDE);
+  const competitorsOnSource = competitorSearch(allCandidates, DELETED_SIDE, ADDED_SIDE);
 
   // A candidate from another run does not compete with an expansion for a block the expansion
   // already matches from its own side: another candidate for the same target block (or from the
@@ -2143,47 +2292,23 @@ function expandSingleGroupsWithInternalEdits(
 
   const combinedGroups = baseGroups.slice();
   for (const exp of expandedCandidates) {
-    let ambiguous = false;
     const waivedTargets: Array<readonly [number, number]> = [];
     const waivedSources: Array<readonly [number, number]> = [];
 
-    const sameAdd = byAddRun.get(exp.addRunIdx) ?? [];
-    for (const other of sameAdd) {
-      if (other === exp) continue;
-      if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
-        const competes =
-          other.delRunIdx !== exp.delRunIdx ||
-          other.delEnd < exp.delStart ||
-          exp.delEnd < other.delStart;
-        if (!competes) continue;
-        if (matchedInside(byTargetBlock.get(targetBlockKey(other)), other, exp)) {
-          waivedTargets.push([other.addStart, other.addEnd]);
-          continue;
-        }
-        ambiguous = true;
-        break;
-      }
+    if (
+      competitorsOnTarget(exp, (other) => {
+        if (!matchedInside(byTargetBlock.get(targetBlockKey(other)), other, exp)) return true;
+        waivedTargets.push([other.addStart, other.addEnd]);
+        return false;
+      }) ||
+      competitorsOnSource(exp, (other) => {
+        if (!matchedInside(bySourceBlock.get(sourceBlockKey(other)), other, exp)) return true;
+        waivedSources.push([other.delStart, other.delEnd]);
+        return false;
+      })
+    ) {
+      continue;
     }
-    if (ambiguous) continue;
-
-    const sameDel = byDelRun.get(exp.delRunIdx) ?? [];
-    for (const other of sameDel) {
-      if (other === exp) continue;
-      if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
-        const competes =
-          other.addRunIdx !== exp.addRunIdx ||
-          other.addEnd < exp.addStart ||
-          exp.addEnd < other.addStart;
-        if (!competes) continue;
-        if (matchedInside(bySourceBlock.get(sourceBlockKey(other)), other, exp)) {
-          waivedSources.push([other.delStart, other.delEnd]);
-          continue;
-        }
-        ambiguous = true;
-        break;
-      }
-    }
-    if (ambiguous) continue;
 
     const sharedShare =
       unionLines(waivedTargets) / (exp.addEnd - exp.addStart + 1) +
@@ -3316,7 +3441,6 @@ export function detectMoves(
             addEnd: aEnd,
             length: matchLen,
             kind: baseKind,
-            text: subLines.map(getKey).join("\n"),
             score: matchLen * baseWeight,
           });
         }
@@ -3338,6 +3462,7 @@ export function detectMoves(
       baseWeight,
       minLines,
       minSimilarity,
+      checkWallClock,
     );
   };
 
@@ -3457,7 +3582,6 @@ export function detectMoves(
                 addEnd: aEnd,
                 length: Math.max(dLen, aLen),
                 kind: "edited",
-                text: dSlice.map((l) => l.trimmed).join("\n"),
                 score: Math.round(sim * Math.max(dLen, aLen) * 6),
               });
             }
