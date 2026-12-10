@@ -991,6 +991,28 @@ void test("an outbox discard of an entry whose change id is no string is refused
   assert.equal(readFileSync(file, "utf8"), invalid);
 });
 
+void test("a comment queued onto an outbox holding an entry purr never writes is refused and keeps every entry", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  for (const op of ["op-q1", "op-q2"]) {
+    const res = await sendWrite("POST", "review/conversation", op, { body: `queued ${op}` });
+    assert.equal(res.status, 200, await res.clone().text());
+  }
+  const file = outboxFile(server.stateDirectory, "octo/smoke", 1);
+  const invalid = readFileSync(file, "utf8").replace(
+    /"changeId": ("[^"]*")/,
+    '"changeId": { "id": $1 }',
+  );
+  assert.notEqual(invalid, readFileSync(file, "utf8"));
+  writeFileSync(file, invalid);
+
+  const third = await sendWrite("POST", "review/conversation", "op-q3", { body: "queued op-q3" });
+  assert.equal(third.status, 409);
+  assert.equal((await parseJson(third)).code, "outbox-unreadable");
+  assert.equal((await lookup("op-q3")).status, "refused");
+  assert.equal(readFileSync(file, "utf8"), invalid);
+});
+
 void test("an outbox discard whose removal cannot be saved answers outcome-unknown, as its lookup does", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));

@@ -262,8 +262,12 @@ const fileFor = (
   store: string = storageRoot("state", "github.com"),
 ): string => outboxFile(store, repo, number);
 
-/** An outbox file that exists but cannot be read: a change to it is refused, nothing done. */
+/**
+ * An outbox file that exists but cannot be read, or is no outbox: a change to it is refused and
+ * the file is left as it is. Answered 409 `outbox-unreadable`.
+ */
 export class OutboxUnreadableError extends Error {
+  readonly code = "outbox-unreadable";
   constructor(cause: unknown) {
     super("The local outbox couldn't be read; nothing was changed", { cause });
     this.name = "OutboxUnreadableError";
@@ -281,6 +285,7 @@ export class OutboxPersistError extends Error {
 /**
  * The PR's outbox file as it is on disk. Null only when there is no such file (`ENOENT`); any
  * other failure to read it, or content that is not an outbox, throws `OutboxUnreadableError`.
+ * Every change to an outbox reads through it, so a file it cannot read is never overwritten.
  */
 const readOutbox = (repo: string, number: number, store: string): Outbox | null => {
   let text: string;
@@ -300,6 +305,11 @@ const readOutbox = (repo: string, number: number, store: string): Outbox | null 
   return outbox;
 };
 
+/**
+ * The PR's outbox for display and other read-only uses: a file that cannot be read reads as none,
+ * so it never sinks a review payload, and stays on disk as it is. Never the read behind a change
+ * to the outbox: those read through `readOutbox`, which refuses such a file.
+ */
 export const loadOutbox = (
   repo: string,
   number: number,
@@ -308,8 +318,6 @@ export const loadOutbox = (
   try {
     return readOutbox(repo, number, store);
   } catch {
-    // An unreadable outbox must not sink the review payload; it stays on
-    // disk for manual inspection but is treated as empty.
     return null;
   }
 };
@@ -427,8 +435,9 @@ const ownersOf = (outboxes: readonly Outbox[], signedIn: SignedInSet): Principal
 };
 
 /**
- * Appends an entry to the PR's outbox (creating it if needed) and persists.
- * Returns the stored entry, its fresh id included.
+ * Appends an entry to the PR's outbox (creating it when there is no file) and persists.
+ * Returns the stored entry, its fresh id included. Throws `OutboxUnreadableError`, writing
+ * nothing, when the file exists but cannot be read.
  */
 export const addEntry = (
   repo: string,
@@ -438,7 +447,7 @@ export const addEntry = (
   owner: Principal | undefined,
   store: string = stateDir(),
 ): OutboxEntry => {
-  const outbox = loadOutbox(repo, number, store) ?? {
+  const outbox = readOutbox(repo, number, store) ?? {
     version: OUTBOX_SCHEMA_VERSION,
     repo,
     number,
@@ -471,7 +480,7 @@ export const removeEntry = (
   store: string = stateDir(),
   currentPrincipal?: Principal | null,
 ): boolean => {
-  const outbox = loadOutbox(change.repo, change.number, store);
+  const outbox = readOutbox(change.repo, change.number, store);
   if (!outbox) return false;
   const index = outbox.entries.findIndex(
     (entry) => entry.id === entryId && entry.changeId === change.changeId,
@@ -535,7 +544,7 @@ export const updateEntryBody = (
   store: string = stateDir(),
   currentPrincipal?: Principal | null,
 ): boolean => {
-  const outbox = loadOutbox(change.repo, change.number, store);
+  const outbox = readOutbox(change.repo, change.number, store);
   const entry = outbox?.entries.find(
     (candidate) => candidate.id === entryId && candidate.changeId === change.changeId,
   );
@@ -569,7 +578,7 @@ export const adoptEntries = (
   owner: Principal,
   store: string = stateDir(),
 ): AdoptOutcome => {
-  const outbox = loadOutbox(change.repo, change.number, store);
+  const outbox = readOutbox(change.repo, change.number, store);
   if (!outbox) return "adopted";
   const named = new Set(entryIds);
   const matched = outbox.entries.filter(
@@ -604,7 +613,7 @@ export const requeueEntries = (
   store: string = stateDir(),
   currentPrincipal?: Principal | null,
 ): boolean => {
-  const outbox = loadOutbox(change.repo, change.number, store);
+  const outbox = readOutbox(change.repo, change.number, store);
   if (!outbox) return false;
   const named = new Set(entryIds);
   const matched = outbox.entries.filter(
@@ -639,7 +648,7 @@ export const settleAbandonedSending = (
   number: number,
   store: string = stateDir(),
 ): void => {
-  const outbox = loadOutbox(repo, number, store);
+  const outbox = readOutbox(repo, number, store);
   if (!outbox?.entries.some((entry) => entry.dispatch === "maybe-sent")) return;
   for (const entry of outbox.entries) {
     if (entry.dispatch === "maybe-sent") entry.dispatch = "indeterminate";
@@ -668,7 +677,7 @@ const settleSending = (
   outcome: SettleOutcome,
   store: string,
 ): void => {
-  const outbox = loadOutbox(repo, number, store);
+  const outbox = readOutbox(repo, number, store);
   const index = outbox?.entries.findIndex((candidate) => candidate.id === entryId) ?? -1;
   if (!outbox || index === -1) return;
   const entry = outbox.entries[index]!;
@@ -1066,12 +1075,12 @@ export const replayOutbox = async (
   // Replay runs only for queued entries owned by the current principal while writable.
   // Indeterminate entries, other owners' entries, and legacy (no owner) entries are never
   // auto-replayed.
-  const ids = (loadOutbox(repo, number, store) ?? outbox).entries
-    .filter((entry) => isOwnedBy(entry, currentPrincipal) && dispatchOf(entry) === "queued")
-    .map((entry) => entry.id);
   try {
+    const ids = (readOutbox(repo, number, store) ?? outbox).entries
+      .filter((entry) => isOwnedBy(entry, currentPrincipal) && dispatchOf(entry) === "queued")
+      .map((entry) => entry.id);
     for (const id of ids) {
-      const current = loadOutbox(repo, number, store);
+      const current = readOutbox(repo, number, store);
       const entry = current?.entries.find((candidate) => candidate.id === id);
       if (
         !current ||
@@ -1124,12 +1133,26 @@ export const replayOutbox = async (
       settleSending(repo, number, id, sentBody, { kind: "accepted" }, store);
       outcome.synced += 1;
     }
+  } catch (error) {
+    // A file it cannot read is left as it is and replays nothing more: said once, not retried.
+    if (!(error instanceof OutboxUnreadableError)) throw error;
+    reportUnreadable(fileFor(repo, number, store), error);
   } finally {
     if (outcome.synced > 0 || indeterminate > 0) {
       deps.onPrSynced?.(repo, number, outcome.synced);
     }
   }
   return outcome;
+};
+
+/** The outbox files a replay has found unreadable, each reported once. */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: unreadable outbox files already reported
+const reportedUnreadable = new Set<string>();
+
+const reportUnreadable = (file: string, error: OutboxUnreadableError): void => {
+  if (reportedUnreadable.has(file)) return;
+  reportedUnreadable.add(file);
+  console.error(`purr: the outbox at ${file} couldn't be read; left as it is`, error.cause);
 };
 
 /** The last completed full replay's outcome, for the client's "Synced N" snackbar. */
@@ -1277,6 +1300,7 @@ const replayStore = async (
 };
 /** Test-only: clears the replay bookkeeping between tests. */
 export const resetReplayForTests = (): void => {
+  reportedUnreadable.clear();
   replayingStores.clear();
   storeTails.clear();
   lastSync = null;

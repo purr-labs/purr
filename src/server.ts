@@ -13639,7 +13639,10 @@ export const startServer = async ({
       if (error instanceof OutboxConflictError) {
         return sendJson(res, 409, { error: message, code: "outbox-conflict" });
       }
-      if (error instanceof outbox.OutboxSendingError) {
+      if (
+        error instanceof outbox.OutboxSendingError ||
+        error instanceof outbox.OutboxUnreadableError
+      ) {
         return sendJson(res, 409, { error: message, code: error.code });
       }
       if (error instanceof CommittedError) {

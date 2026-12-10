@@ -37,6 +37,9 @@ import {
   outboxOf,
   OutboxUnreadableError,
   removeEntries,
+  requeueEntries,
+  settleAbandonedSending,
+  type Outbox,
   type ReplayDeps,
 } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
@@ -1008,4 +1011,67 @@ void test("a removal from a file that is JSON but no outbox refuses, leaving it 
   writeFileSync(join(store, file), JSON.stringify({ entries: "not a list" }));
   assert.throws(() => removeEntries(change, [entry.id], store), OutboxUnreadableError);
   assert.equal(readFileSync(join(store, file), "utf8"), JSON.stringify({ entries: "not a list" }));
+});
+
+/**
+ * Two queued entries, the first given an object as its change id: a file purr never writes. Returns
+ * the outbox as queued, the second's id, and the file's path and text.
+ */
+const outboxWithForeignEntry = (
+  store: string,
+): { queued: Outbox; id: string; file: string; text: string } => {
+  for (const body of ["first", "second"]) {
+    addEntry(REPO, PR, PR_ID, { kind: "conversation", body }, TEST_OWNER, store);
+  }
+  const file = join(
+    store,
+    readdirSync(store).find((name) => name.endsWith(".outbox.json"))!,
+  );
+  const queued = loadOutbox(REPO, PR, store)!;
+  const id = queued.entries[1]!.id;
+  const text = readFileSync(file, "utf8").replace(
+    /"changeId": ("[^"]*")/,
+    '"changeId": { "id": $1 }',
+  );
+  assert.notEqual(text, readFileSync(file, "utf8"));
+  writeFileSync(file, text);
+  return { queued, id, file, text };
+};
+
+void test("every change to an outbox holding an entry purr never writes refuses, leaving the file as it is", (t) => {
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  const changes: Record<string, (store: string, id: string) => unknown> = {
+    addEntry: (store) =>
+      addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "third" }, TEST_OWNER, store),
+    removeEntry: (store, id) => removeEntry(change, id, store, TEST_OWNER),
+    updateEntryBody: (store, id) => updateEntryBody(change, id, "edited", store, TEST_OWNER),
+    adoptEntries: (store, id) => adoptEntries(change, [id], TEST_OWNER, store),
+    requeueEntries: (store, id) => requeueEntries(change, [id], store, TEST_OWNER),
+    settleAbandonedSending: (store) => settleAbandonedSending(REPO, PR, store),
+  };
+  for (const [name, run] of Object.entries(changes)) {
+    const store = tmpDir(t, `purr-outbox-foreign-${name}-`);
+    const { id, file, text } = outboxWithForeignEntry(store);
+    assert.throws(() => run(store, id), OutboxUnreadableError, name);
+    assert.equal(readFileSync(file, "utf8"), text, name);
+  }
+});
+
+void test("a replay of an outbox holding an entry purr never writes sends nothing, leaves it, and says so once", async (t) => {
+  const store = tmpDir(t, "purr-outbox-foreign-replay-");
+  resetReplayForTests();
+  const { queued, file, text } = outboxWithForeignEntry(store);
+  const errors: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => {
+    errors.push(args);
+  });
+  const deps = recordingDeps();
+  for (let run = 0; run < 2; run += 1) {
+    const outcome = await replayOutbox(queued, deps, TEST_OWNER, store);
+    assert.deepEqual(outcome, { synced: 0, failed: 0, aborted: false });
+  }
+  assert.deepEqual(deps.log, []);
+  assert.equal(readFileSync(file, "utf8"), text);
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]![0]), /outbox/);
 });
