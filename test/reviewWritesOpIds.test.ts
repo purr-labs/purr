@@ -955,6 +955,22 @@ void test("an outbox discard of an unreadable outbox is refused and removes noth
   assert.equal(readFileSync(file, "utf8"), "{ not json", "the file is left as it was");
 });
 
+void test("an outbox discard of a file that is JSON but no outbox is refused and touches nothing", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  const res = await sendWrite("POST", "review/conversation", "op-q1", { body: "queued" });
+  assert.equal(res.status, 200, await res.clone().text());
+  const id = loadOutbox("octo/smoke", 1, server.stateDirectory)!.entries[0]!.id;
+  const file = outboxFile(server.stateDirectory, "octo/smoke", 1);
+  const invalid = JSON.stringify({ repo: "octo/smoke", number: 1, entries: "not a list" });
+  writeFileSync(file, invalid);
+
+  const discard = await sendWrite("POST", "outbox/discard", "op-invalid", { entryIds: [id] });
+  assert.notEqual(discard.status, 200);
+  assert.equal((await lookup("op-invalid")).status, "refused");
+  assert.equal(readFileSync(file, "utf8"), invalid);
+});
+
 void test("an outbox discard whose removal cannot be saved answers outcome-unknown, as its lookup does", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));

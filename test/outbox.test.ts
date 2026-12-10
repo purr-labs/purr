@@ -5,7 +5,9 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   symlinkSync,
@@ -33,6 +35,8 @@ import {
   updateEntryBody,
   adoptEntries,
   outboxOf,
+  OutboxUnreadableError,
+  removeEntries,
   type ReplayDeps,
 } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
@@ -937,4 +941,46 @@ void test("retargeting a symlink alias while a post is awaiting must not leave t
   const deps2 = recordingDeps();
   await replayAllOutboxes(deps2, { stateDir: dirA, currentPrincipal: TEST_OWNER });
   assert.equal(deps2.log.length, 0, "no second post on the next replay");
+});
+
+void test("a removal from an outbox its directory will not let it read refuses, removing nothing", (t) => {
+  const store = join(tmpDir(t, "purr-outbox-locked-"), "state");
+  mkdirSync(store);
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  const entry = addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "conversation", body: "queued" },
+    TEST_OWNER,
+    store,
+  );
+  // No search permission: the file is there, but cannot be reached.
+  chmodSync(store, 0o600);
+  try {
+    assert.throws(() => removeEntries(change, [entry.id], store), OutboxUnreadableError);
+  } finally {
+    chmodSync(store, 0o700);
+  }
+  assert.deepEqual(
+    loadOutbox(REPO, PR, store)?.entries.map((kept) => kept.id),
+    [entry.id],
+  );
+});
+
+void test("a removal from a file that is JSON but no outbox refuses, leaving it as it is", (t) => {
+  const store = tmpDir(t, "purr-outbox-shape-");
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  const entry = addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "conversation", body: "queued" },
+    TEST_OWNER,
+    store,
+  );
+  const file = readdirSync(store).find((name) => name.endsWith(".outbox.json"))!;
+  writeFileSync(join(store, file), JSON.stringify({ entries: "not a list" }));
+  assert.throws(() => removeEntries(change, [entry.id], store), OutboxUnreadableError);
+  assert.equal(readFileSync(join(store, file), "utf8"), JSON.stringify({ entries: "not a list" }));
 });

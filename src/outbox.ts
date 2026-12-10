@@ -266,15 +266,26 @@ export class OutboxPersistError extends Error {
   }
 }
 
-/** The PR's outbox file as it is on disk: null when there is none; throws when unreadable. */
+/**
+ * The PR's outbox file as it is on disk. Null only when there is no such file (`ENOENT`); any
+ * other failure to read it, or content that is not an outbox, throws `OutboxUnreadableError`.
+ */
 const readOutbox = (repo: string, number: number, store: string): Outbox | null => {
-  const path = fileFor(repo, number, store);
-  if (!existsSync(path)) return null;
+  let text: string;
   try {
-    return outboxFromDisk(JSON.parse(readFileSync(path, "utf8")));
+    text = readFileSync(fileFor(repo, number, store), "utf8");
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") return null;
+    throw new OutboxUnreadableError(error);
+  }
+  let outbox: Outbox | null;
+  try {
+    outbox = outboxFromDisk(JSON.parse(text));
   } catch (error) {
     throw new OutboxUnreadableError(error);
   }
+  if (outbox === null) throw new OutboxUnreadableError(new Error("not an outbox"));
+  return outbox;
 };
 
 export const loadOutbox = (
