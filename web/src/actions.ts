@@ -6433,14 +6433,14 @@ export const setReviewBody = (
   const draftKey = reviewBodyDraftKey(sentAs ?? askedAs);
   const saveKey = `${pr.locator}\0${draftKey}`;
   latestBodyAsked.set(saveKey, body);
+  // The unsaved copy as the save is asked (one restored from storage, or one an earlier failure
+  // left): once this save lands, it is moot. Text stored after this is newer, and stays.
+  const unsavedWhenAsked = draftOf(pr, draftKey);
   return runExclusiveFor(reviewBodyKey(pr), JSON.stringify([sentAs, body]), async () => {
     if (sentAs !== null && (actingOf(pr)?.identityKey ?? null) !== sentAs) {
       saveDraftFor(pr, reviewBodyDraftKey(sentAs), body);
       return false;
     }
-    // The unsaved copy as the save starts (one restored from storage, or one an earlier failure
-    // left): once this save lands, it is moot.
-    const unsavedAtStart = draftOf(pr, draftKey);
     try {
       await mutateReview(
         pr,
@@ -6452,7 +6452,7 @@ export const setReviewBody = (
         gesture,
       );
       const now = draftOf(pr, draftKey);
-      if (now === unsavedAtStart || now?.trim() === body.trim()) saveDraftFor(pr, draftKey, "");
+      if (now === unsavedWhenAsked || now?.trim() === body.trim()) saveDraftFor(pr, draftKey, "");
     } catch (error) {
       if (latestBodyAsked.get(saveKey) === body) saveDraftFor(pr, draftKey, body);
       failureToast("Saving the review body failed", error);

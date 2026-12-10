@@ -472,6 +472,34 @@ describe("review writes carry operation ids", () => {
     }
   });
 
+  it("body text stored while saves wait behind one another outlives them all", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.includes("/review/body")) {
+          posts += 1;
+          if (posts === 1) await held;
+        }
+        return ok(emptyReview);
+      }),
+    );
+
+    const first = setReviewBody("first");
+    const second = setReviewBody("second");
+    // Typed while both wait, saved by neither.
+    saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "third, not saved yet");
+    release();
+    await Promise.all([first, second]);
+
+    expect(posts).toBe(2);
+    expect(useUi.getState().drafts[reviewBodyDraftKey(null)]).toBe("third, not saved yet");
+  });
+
   it("a body save that lands drops the unsaved body restored from storage", async () => {
     stubFetch();
     saveDraftFor(fixtureRef, reviewBodyDraftKey(null), "restored, never saved");
