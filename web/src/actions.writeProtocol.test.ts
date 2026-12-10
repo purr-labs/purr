@@ -24,7 +24,7 @@ import {
   SAVED_OFFLINE_TOAST,
 } from "./actions.ts";
 import { fileDraftKey, replyDraftKey, reviewBodyDraftKey } from "./lib/drafts.ts";
-import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
+import { captureWriteBinding, resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { queryClient } from "./queryClient.ts";
 import { reviewKey } from "./queries/keys.ts";
 import { projectReview } from "./queries/reviewMutations.ts";
@@ -334,7 +334,8 @@ describe("review writes carry operation ids", () => {
     const again = setReviewBody("second");
     await vi.waitFor(() => expect(bodies).toEqual(["first"]));
     release();
-    await expect(Promise.all([first, second, again])).resolves.toEqual([true, true, true]);
+    expect(again).toBe(second);
+    await Promise.all([first, second, again]);
     expect(bodies).toEqual(["first", "second"]);
   });
 
@@ -460,8 +461,12 @@ describe("review writes carry operation ids", () => {
     );
     try {
       const first = setReviewBody("first");
-      // An attachment's replay, asked while the same account acts, nobody named.
-      const attached = setReviewBody("first ![shot](u)", fixtureRef, null);
+      // An attachment's replay, under the binding its paste began.
+      const attached = setReviewBody(
+        "first ![shot](u)",
+        fixtureRef,
+        captureWriteBinding(fixtureRef.locator),
+      );
       await vi.waitFor(() => expect(posts).toBe(1));
       // The tab is bound to another account before the first save lands.
       await setAccountRevision("after");

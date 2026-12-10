@@ -409,6 +409,8 @@ export interface WriteBinding {
   readonly pr: string;
   readonly revision: string | null;
   readonly incarnation: string | null;
+  /** The identity it acts as; null for an unbound PR, or unscoped. */
+  readonly identityKey: string | null;
   /** Whether the PR still acts as this binding. */
   readonly current: () => boolean;
 }
@@ -421,6 +423,7 @@ export const captureWriteBinding = (pr: string): WriteBinding => {
     pr,
     revision,
     incarnation,
+    identityKey: prScope ? prScope.identityOf(pr) : null,
     current: () => revisionOfPr(pr) === revision && incarnationOfPr(pr) === incarnation,
   };
 };

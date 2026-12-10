@@ -135,7 +135,6 @@ import {
   reviewerAddKey,
   reviewerKey,
   runExclusive,
-  runExclusiveFor,
   runQueued,
   submitKey,
   updateBranchKey,
@@ -494,7 +493,7 @@ const settleCommentEdit = (pr: PrLocated, id: string, body: string, error?: unkn
  * (spec §8.3): posted to `…/attachments` of `pr` (the open PR by default),
  * whose repo GitHub requires for a user-attachment upload, as that PR's tab
  * identity at its revision. Sent under the binding the tab acts as when the
- * file was pasted or dropped (`beginWriteGesture`): the write is registered at
+ * file was pasted or dropped (`gesture`, its paste's, else begun now): the write is registered at
  * once (so no switch starts while the file waits in `schedule` or is read), and
  * when the tab was rebound meanwhile anyway (a re-route) the server refuses it
  * rather than upload it as the new identity. `schedule` runs the reading
@@ -506,6 +505,7 @@ export const uploadAttachment = (
   file: File,
   pr?: PrRefPayload | null,
   schedule: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
+  pasted?: GestureStart,
 ): Promise<string> => {
   let target: PrRefPayload;
   try {
@@ -513,7 +513,7 @@ export const uploadAttachment = (
   } catch (error) {
     return Promise.reject(error);
   }
-  const gesture = beginWriteGesture(target);
+  const gesture = pasted ?? beginWriteGesture(target);
   return runPrWrite(target, () =>
     schedule(async () => {
       const data = encodeBase64(await file.arrayBuffer());
@@ -6405,12 +6405,12 @@ export const retryThreadPlacement = (): Promise<void> => {
 };
 
 /**
- * The text of the latest review-body save asked for each PR writer (`<pr>\0<draft key>`). Two
- * identical saves share one request, whose outcome is that text's; a failed save keeps its text
- * as the writer's unsaved body only while it is still the latest asked.
+ * The latest review-body save asked for each PR writer (`<pr>\0<draft key>`), until it settles:
+ * the same text asked again shares its request, whose outcome is that text's; a failed save keeps
+ * its text as the writer's unsaved body only while it is still the latest asked.
  */
-// oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body asked per PR writer
-const latestBodyAsked = new Map<string, string>();
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: the latest body save per PR writer
+const latestBodySave = new Map<string, { body: string; promise: Promise<void> }>();
 
 /**
  * Saves the pending review's overall body (creating the review if needed).
@@ -6422,38 +6422,33 @@ const latestBodyAsked = new Map<string, string>();
  * key is derived from that same resolved PR, so a pinned save and a live one
  * only share a key when they really are the same review.
  *
- * `author` binds such a deferred save to the user who acted for the PR when
- * the decision was made (`actingOf(pr).identityKey` then; undefined for a live save,
- * null when nobody was known to act): the body is written only while that same
- * user still acts for the PR — under the PR's current revision, like any other
- * write, so reauthenticating as the same user does not stop it — and withheld
- * while another user, or nobody, acts. A withheld or failed save keeps the body
- * as that user's unsaved review body for the PR (`reviewBodyDraftKey`), which
- * the review drawer shows when that user acts again; a save that lands drops
- * the writer's copy. Resolves whether the save was attempted.
+ * `binding` sends such a deferred save under the binding its decision was made
+ * under (an attachment's paste: `AttachmentOrigin.binding`), as every write of
+ * that gesture went; a live save begins its own. Rebound since (another user
+ * acting, or the same user re-authenticated: either ends the binding), it is
+ * not sent, and the server refuses it as `rebound` if it was. A refused or
+ * failed save keeps the body as its user's unsaved review body for the PR
+ * (`reviewBodyDraftKey`), which the review drawer shows when that user acts
+ * again; a save that lands drops the writer's copy.
  */
 export const setReviewBody = (
   body: string,
   ref?: PrRefPayload,
-  author?: string | null,
-): Promise<boolean> => {
+  binding?: WriteBinding,
+): Promise<void> => {
   const pr = ref === undefined ? activePr() : writableTarget(ref);
   // Everything about the save is fixed when it is asked for, never once a save ahead of it
-  // settles: who it is saved as, the binding it may be sent under, the unsaved copy it owns.
-  const askedAs = actingOf(pr)?.identityKey ?? null;
-  const sentAs = author === undefined ? askedAs : author;
-  const gesture = beginWriteGesture(pr);
-  const draftKey = reviewBodyDraftKey(sentAs ?? askedAs);
+  // settles: who it is saved as, the binding it is sent under, the unsaved copy it owns.
+  const writer = binding === undefined ? (actingOf(pr)?.identityKey ?? null) : binding.identityKey;
+  const draftKey = reviewBodyDraftKey(writer);
   const saveKey = `${pr.locator}\0${draftKey}`;
-  latestBodyAsked.set(saveKey, body);
+  const latest = latestBodySave.get(saveKey);
+  if (latest?.body === body) return latest.promise;
+  const gesture = binding ?? beginWriteGesture(pr);
   // The unsaved copy as the save is asked (one restored from storage, or one an earlier failure
   // left): once this save lands, it is moot. Text stored after this is newer, and stays.
   const unsavedWhenAsked = draftOf(pr, draftKey);
-  return runExclusiveFor(reviewBodyKey(pr), JSON.stringify([sentAs, body]), async () => {
-    if (sentAs !== null && (actingOf(pr)?.identityKey ?? null) !== sentAs) {
-      saveDraftFor(pr, reviewBodyDraftKey(sentAs), body);
-      return false;
-    }
+  const promise = runQueued(reviewBodyKey(pr), async () => {
     try {
       await mutateReview(
         pr,
@@ -6470,11 +6465,17 @@ export const setReviewBody = (
       );
       forgetSentDraft(pr, draftKey, body, unsavedWhenAsked);
     } catch (error) {
-      if (latestBodyAsked.get(saveKey) === body) saveDraftFor(pr, draftKey, body);
+      if (latestBodySave.get(saveKey)?.body === body) saveDraftFor(pr, draftKey, body);
       failureToast("Saving the review body failed", error);
     }
-    return true;
   });
+  const entry = { body, promise };
+  latestBodySave.set(saveKey, entry);
+  const forget = (): void => {
+    if (latestBodySave.get(saveKey) === entry) latestBodySave.delete(saveKey);
+  };
+  void promise.then(forget, forget);
+  return promise;
 };
 
 /**

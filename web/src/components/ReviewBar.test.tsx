@@ -1027,7 +1027,7 @@ describe("ReviewBar", () => {
     it("saves the swapped body even if the drawer closes mid-upload", async () => {
       const pending = deferredUpload();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
 
       bodyComposer().value = "look at this ";
@@ -1047,14 +1047,15 @@ describe("ReviewBar", () => {
         expect(setBody).toHaveBeenCalledWith(
           "look at this ![s.png](https://x.test/a.png)",
           expect.anything(),
-          null,
+          // The binding the paste began.
+          expect.objectContaining({ pr: fixtureRef.locator }),
         );
       });
     });
 
     it("pins the save to the PR the body was written for", async () => {
       vi.spyOn(actions, "uploadAttachment").mockResolvedValue("https://x.test/a.png");
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
       pastePngIntoBody();
       await waitFor(() => expect(setBody).toHaveBeenCalled());
@@ -1067,7 +1068,7 @@ describe("ReviewBar", () => {
     it("does not persist an in-flight placeholder", async () => {
       const pending = deferredUpload();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
-      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(true);
+      const setBody = vi.spyOn(actions, "setReviewBody").mockResolvedValue(undefined);
       renderWithData(<ReviewBar />, { review: pendingReview() });
       pastePngIntoBody();
       // Cleared here so a still-settling upload from an earlier test (uploads
@@ -1302,7 +1303,7 @@ describe("ReviewBar", () => {
       expect(writes).toEqual([]);
     });
 
-    it("saves the body under the new revision when the same user reauthenticates mid-upload", async () => {
+    it("keeps the body as its user's unsaved body when that user reauthenticates mid-upload", async () => {
       resetUi({ pr: fixtureRef, drawerOpen: true, routeSettled: true });
       uninstall = installPrScope();
       let current = answer("A");
@@ -1310,10 +1311,8 @@ describe("ReviewBar", () => {
       const pending = Promise.withResolvers<string>();
       vi.spyOn(actions, "uploadAttachment").mockReturnValue(pending.promise);
       const writes = bodyServer(() => current);
-      renderWithData(<ReviewBar />, {
-        client: queryClient,
-        review: makeReview({ pending: { id: "review-A", body: "previously saved" } }),
-      });
+      const review = makeReview({ pending: { id: "review-A", body: "previously saved" } });
+      const view = renderWithData(withReview(review), { client: queryClient });
       await typePasteAndClose("newly typed analysis");
       current = { ...answer("A"), revision: "rev-A-reauthenticated" };
       await act(async () => {
@@ -1327,7 +1326,11 @@ describe("ReviewBar", () => {
       await act(async () => {
         await settled.mock.results[0]?.value;
       });
-      expect(writes).toEqual([{ body: "newly typed analysis", revision: "rev-A-reauthenticated" }]);
+      // Re-authenticating ends the binding the paste began: nothing is sent under it.
+      expect(writes).toEqual([]);
+      await act(async () => view.rerender(withReview(review)));
+      act(() => useUi.setState({ drawerOpen: true }));
+      expect(bodyComposer().value).toBe("newly typed analysis");
     });
 
     it("keeps the body for its own user when another user acts as the upload settles", async () => {

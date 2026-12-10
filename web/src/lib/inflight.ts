@@ -145,34 +145,6 @@ export const runQueued = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
   return resultPromise;
 };
 
-/** The latest call queued under each key by `runExclusiveFor`, with what it sends. */
-const latestFor = new Map<string, { payload: string; promise: Promise<unknown> }>();
-
-/**
- * `runExclusive` for a write whose duplicate is the same write only when it sends the same
- * thing as the same writer (`payload`, both of them): it shares the promise of the latest call
- * under `key` only when that call's `payload` is this one's. A call that sends something else (a
- * changed body, the same body as another identity) queues behind it (`runQueued`) and is sent
- * on its own.
- */
-export const runExclusiveFor = <T>(
-  key: string,
-  payload: string,
-  fn: () => Promise<T>,
-): Promise<T> => {
-  const latest = latestFor.get(key);
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the promise kept for `key` and `payload` was produced by the call that sends exactly that, so its value type IS this call's T
-  if (latest?.payload === payload) return latest.promise as Promise<T>;
-  const promise = runQueued(key, fn);
-  const entry = { payload, promise };
-  latestFor.set(key, entry);
-  const forget = (): void => {
-    if (latestFor.get(key) === entry) latestFor.delete(key);
-  };
-  promise.then(forget, forget);
-  return promise;
-};
-
 /**
  * Whether `key` is in flight, re-rendering when that changes. `null` (no key
  * yet — e.g. a per-PR key with no PR open) is never in flight, so callers
@@ -201,7 +173,6 @@ export const resetInflight = (): void => {
   running.clear();
   queues.clear();
   queueCounts.clear();
-  latestFor.clear();
   publish();
 };
 
