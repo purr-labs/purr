@@ -78,10 +78,12 @@ import {
   closePanelById,
   openFileComposer,
   openNoteForm,
+  saveDraft,
   setHideWhitespace,
   setWrap,
   useUi,
 } from "../store.ts";
+import { fileDraftKey } from "../lib/drafts.ts";
 const testMarksKey = (scope: string, ws?: WhitespaceMode) => {
   const mode = ws ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
   return marksKey(fixtureRef, "unbound", scope, mode);
@@ -778,6 +780,31 @@ describe("DiffPane file-level threads", () => {
     release();
     await waitFor(() => expect(useUi.getState().fileComposerPath).toBeNull());
     expect(commentPosts(spy)).toBe(1);
+  });
+
+  it("a file comment that lands keeps the composer open once it holds other text, another account's", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment on the whole file…"), {
+      target: { value: "A's note" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
+    // Another account now acts and writes its own note on the same file.
+    act(() => saveDraft(fileDraftKey("src/widget.ts"), "B's note"));
+    const textarea = screen.getByPlaceholderText<HTMLTextAreaElement>(
+      "Leave a comment on the whole file…",
+    );
+    fireEvent.change(textarea, { target: { value: "B's note" } });
+    release();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Posting…" })).toBeNull());
+
+    expect(useUi.getState().fileComposerPath).toBe("src/widget.ts");
+    expect(
+      screen.getByPlaceholderText<HTMLTextAreaElement>("Leave a comment on the whole file…").value,
+    ).toBe("B's note");
   });
 
   it("spans both submit modes with one key, and shows the clicked one as posting", async () => {

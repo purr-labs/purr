@@ -3200,11 +3200,12 @@ export const FileComposer = ({
     try {
       draft.submitting(body);
       const outcome = await addFileComment(path, body, chosen, effectiveDraftKey, scope);
-      if (outcome.posted) {
+      if (!outcome.posted) setFailure(outcome.reason);
+      // Closed only when the comment's own draft was still here: text written in this composer
+      // since (another account's, say) keeps it open.
+      else if (outcome.closes) {
         draft.sent(body);
         finishClose();
-      } else {
-        setFailure(outcome.reason);
       }
     } finally {
       setMode(null);

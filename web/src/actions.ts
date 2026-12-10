@@ -324,6 +324,7 @@ import {
   loadLargeDiff,
   markSeen,
   onTabClose,
+  closeFileComposer,
   openFileComposer,
   openSinceNotice,
   openSplitPanel,
@@ -3033,10 +3034,19 @@ const addCommentTo = async (
  */
 export type CommentOutcome = { posted: true } | { posted: false; reason: string };
 
+/**
+ * A whole-file comment's outcome. Posted, `closes` says whether the composer it was written in
+ * closes: the draft it sent was still there and is cleared. A composer that holds other text
+ * since (another account's, say) stays open.
+ */
+export type FileCommentOutcome =
+  | { posted: true; closes: boolean }
+  | { posted: false; reason: string };
+
 const POSTED: CommentOutcome = { posted: true };
 
 /** Refuses a post before it is sent: the toast, and the outcome the composer keeps the draft on. */
-const refuse = (reason: string): Promise<CommentOutcome> => {
+const refuse = (reason: string): Promise<Extract<CommentOutcome, { posted: false }>> => {
   toast(reason);
   return Promise.resolve({ posted: false, reason });
 };
@@ -3272,7 +3282,7 @@ const addFileCommentTo = async (
   draftKeyOverride: string | undefined,
   /** The path of the composer it was written in. */
   composerPath: string,
-): Promise<CommentOutcome> => {
+): Promise<FileCommentOutcome> => {
   const targetKey = draftKeyOverride ?? fileDraftKey(path);
   try {
     const review = await mutateReview(
@@ -3298,15 +3308,12 @@ const addFileCommentTo = async (
     );
     // Only the composer it was written in closes, while it still holds what was sent: one opened
     // since (on another file, or another draft) stays open.
-    if (clearSentDraft(pr, targetKey, body) && isActive(pr)) {
-      useUi.setState((state) =>
-        state.fileComposerPath === composerPath ? { fileComposerPath: null } : {},
-      );
-    }
+    const closes = clearSentDraft(pr, targetKey, body);
+    if (closes && isActive(pr)) closeFileComposer(composerPath);
     dismissToastFor(targetKey);
     if (queuedWrite(review)) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
-    return POSTED;
+    return { posted: true, closes };
   } catch (error) {
     failureToast("Comment failed", error, {
       label: "Show",
@@ -3338,7 +3345,7 @@ export const addFileComment = (
   mode: CommentMode = "review",
   draftKeyOverride?: string,
   scopeOverride?: string,
-): Promise<CommentOutcome> => {
+): Promise<FileCommentOutcome> => {
   const pr = activePr();
   return runExclusive(fileCommentKey(pr, path), () => {
     const headPath = fileHeadPath(pr, path, scopeOverride);
