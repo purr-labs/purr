@@ -67,18 +67,11 @@ const DEFAULT_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutes
  * write that never ran (never run twice). An id a lookup records refused while it is ahead stays
  * until its issue time is old enough.
  */
-export const createOperationRegistry = (
-  limitOrOptions?: number | OperationRegistryOptions,
-  clock?: () => number,
-): OperationRegistry => {
-  const options: OperationRegistryOptions =
-    typeof limitOrOptions === "number"
-      ? { limit: limitOrOptions, now: clock }
-      : (limitOrOptions ?? {});
-  const limit = options.limit ?? DEFAULT_LIMIT;
-  const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
-  const now = options.now ?? clock ?? Date.now;
-
+export const createOperationRegistry = ({
+  limit = DEFAULT_LIMIT,
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
+  now = Date.now,
+}: OperationRegistryOptions = {}): OperationRegistry => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: mutation operation idempotency registry
   const entries = new Map<string, OperationEntry>();
   /** The latest issue time of an evicted id; null while none was evicted. */
