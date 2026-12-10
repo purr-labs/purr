@@ -1,4 +1,4 @@
-import { observeMutationQuery } from "./mutationLifetime.ts";
+import { observeMutationQuery, runPrWriteMutation } from "./mutationLifetime.ts";
 import { useEffect, useMemo } from "react";
 import {
   useMutationState,
@@ -198,18 +198,10 @@ export function runChecksMutation(
   const before = client.getQueryData<PrChecksPayload>(checksKey(ref));
   const variables: Variables = { edit, account, closed: false, dispose: () => {} };
   const current = () => !variables.closed && account === revisionOfPr(prKey(ref));
-  let close = () => {
-    variables.closed = true;
-  };
-  const lifetime = observeMutationQuery(client, ref, checksQuery(ref), () => close());
-  const mutation = client.getMutationCache().build(client, {
+  return runPrWriteMutation(client, ref, checksQuery(ref), variables, current, {
     mutationKey: key(ref),
     meta: { checksWrite: true },
-    gcTime: Infinity,
     ...(scopeId ? { scope: { id: JSON.stringify([...key(ref), scopeId]) } } : {}),
-    onMutate: async () => {
-      await client.cancelQueries({ queryKey: checksKey(ref), exact: true });
-    },
     mutationFn: async () => {
       // Sent under its gesture's binding, which the server holds it to.
       if (variables.closed) throw new DiscardedResponseError("Checks write was closed");
@@ -233,52 +225,7 @@ export function runChecksMutation(
       }
       return result;
     },
-    onSettled: () => {
-      if (!current()) return;
-      const last = client.isMutating({ mutationKey: key(ref), exact: true }) === 1;
-      void client
-        .invalidateQueries({ queryKey: checksKey(ref), exact: true, refetchType: "none" })
-        .then(async () => {
-          if (last && current() && lifetime.canPublish()) {
-            try {
-              await client.fetchQuery(checksQuery(ref));
-            } catch {
-              /* later polls can reconcile */
-            }
-          }
-        });
-    },
   });
-  const remove = () => {
-    variables.closed = true;
-    client.getMutationCache().remove(mutation);
-    variables.dispose();
-  };
-  close = remove;
-  const offCache = client.getMutationCache().subscribe((event) => {
-    if (event.type === "removed" && event.mutation === mutation) {
-      variables.closed = true;
-      variables.dispose();
-    }
-  });
-  variables.dispose = () => {
-    lifetime.dispose();
-    offCache();
-  };
-  if (lifetime.closed) {
-    remove();
-    return Promise.reject(new DiscardedResponseError("Write was closed during setup"));
-  }
-  return mutation
-    .execute(variables)
-    .then((result) => {
-      if (!current()) remove();
-      return result;
-    })
-    .catch((error: unknown) => {
-      remove();
-      throw error;
-    });
 }
 
 export async function adoptRefreshChecks(

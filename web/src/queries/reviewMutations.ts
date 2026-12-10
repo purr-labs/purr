@@ -1,4 +1,4 @@
-import { observeMutationQuery } from "./mutationLifetime.ts";
+import { runPrWriteMutation } from "./mutationLifetime.ts";
 import { useEffect, useMemo } from "react";
 import {
   useMutationState,
@@ -169,27 +169,19 @@ export function runReviewMutation(
   binding: WriteBinding = captureWriteBinding(prKey(ref)),
 ): Promise<ReviewWriteResult> {
   const account = binding.revision;
-  const matchesBinding = (): boolean => !variables.closed && binding.current();
   const before = client.getQueryData<ReviewPayload>(reviewKey(ref));
   const variables: ReviewVariables = { edit, temporary, account, closed: false, dispose: () => {} };
-  let close = () => {
-    variables.closed = true;
-  };
-  const lifetime = observeMutationQuery(client, ref, reviewQuery(ref), () => close());
-  const mutation = client.getMutationCache().build(client, {
+  const matchesBinding = (): boolean => !variables.closed && binding.current();
+  return runPrWriteMutation(client, ref, reviewQuery(ref), variables, matchesBinding, {
     mutationKey: writeKey(ref),
     ...(scopeId ? { scope: { id: JSON.stringify([...writeKey(ref), scopeId]) } } : {}),
-    gcTime: Infinity,
-    onMutate: async () => {
-      await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
-    },
     mutationFn: async () => {
       // Sent under its gesture's binding, which the server holds it to.
       if (variables.closed) throw new DiscardedResponseError("Review write was closed");
       const result = await fn(binding);
       // Answered, the write ran under the binding it was sent as: it succeeded. A review it
       // carried is that binding's, so it is dropped once the tab is bound otherwise, and read
-      // again under the current binding (`onSettled`).
+      // again under the current binding (`unbound`).
       if (!matchesBinding()) {
         const ack: ReviewWriteAck = { reviewless: true, receipt: result.receipt };
         return ack;
@@ -199,72 +191,22 @@ export function runReviewMutation(
         variables.responseEdit = { kind: "response", patch: reviewResponsePatch(before, review) };
       return result;
     },
-    onSuccess: async (result) => {
-      if ("reviewless" in result || result.receipt?.queued !== true) return;
-      await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
-      if (matchesBinding() && lifetime.canPublish()) {
-        client.setQueryData(reviewKey(ref), result);
-      }
-    },
-    onSettled: () => {
-      if (!matchesBinding()) {
-        void client.invalidateQueries({ queryKey: reviewPrefix(ref) });
-        return;
-      }
-      const last = client.isMutating({ mutationKey: writeKey(ref), exact: true }) === 1;
-      void client
-        .invalidateQueries({ queryKey: reviewKey(ref), exact: true, refetchType: "none" })
-        .then(async () => {
-          if (last && matchesBinding() && lifetime.canPublish()) {
-            try {
-              await client.fetchQuery(reviewQuery(ref));
-            } catch {
-              // A later read can still reconcile the acknowledged edits.
-            }
-          }
-        });
-    },
-  });
-  const remove = () => {
-    variables.closed = true;
-    client.getMutationCache().remove(mutation);
-    variables.dispose();
-  };
-  close = remove;
-  const offCache = client.getMutationCache().subscribe((event) => {
-    if (event.type === "removed" && event.mutation === mutation) {
-      variables.closed = true;
-      variables.dispose();
-    }
-  });
-  variables.dispose = () => {
-    lifetime.dispose();
-    offCache();
-  };
-  if (lifetime.closed) {
-    remove();
-    return Promise.reject(new DiscardedResponseError("Write was closed during setup"));
-  }
-  return mutation
-    .execute(variables)
-    .then((result) => {
-      if (
-        (!edit && !variables.responseEdit && !(withoutReview(result) && temporary)) ||
-        !matchesBinding() ||
-        // Acknowledged with no stamp, no read can tell it includes the edit: the review read
-        // again shows it, nothing projects it.
-        ("acknowledged" in result && result.acknowledged === undefined)
-      )
-        remove();
-      return result;
-    })
-    .catch((error: unknown) => {
-      remove();
+    publishes: (result) => !("reviewless" in result) && result.receipt?.queued === true,
+    unbound: () => void client.invalidateQueries({ queryKey: reviewPrefix(ref) }),
+    // Acknowledged with no stamp, no read can tell it includes the edit: the review read again
+    // shows it, nothing projects it.
+    keep: (result) =>
+      (edit !== undefined ||
+        variables.responseEdit !== undefined ||
+        (withoutReview(result) && temporary !== undefined)) &&
+      matchesBinding() &&
+      !("acknowledged" in result && result.acknowledged === undefined),
+    failed: (error) => {
       if (error instanceof DiscardedResponseError) {
         // A mutation answer under an ended binding incarnation is never projected
         // into the cache; re-read the review under the current binding instead.
         void client.invalidateQueries({ queryKey: reviewPrefix(ref) });
       }
-      throw error;
-    });
+    },
+  });
 }
