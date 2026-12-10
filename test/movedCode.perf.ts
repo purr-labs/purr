@@ -115,6 +115,58 @@ function editedChain(islands: number): string {
   ].join("\n");
 }
 
+// The same chain re-indented in place, but shown split: git anchors the hunk on one unchanged
+// `);`, with every removed line above it and every added line below.
+function editedChainAcrossAnchor(islands: number): string {
+  const before: string[] = [];
+  const after: string[] = [];
+  for (let i = 0; i < islands; i++) {
+    for (let k = 0; k < 4; k++) {
+      const line = `  const v${i}_${k} = step${i}_${k}(input${i});`;
+      before.push(line);
+      after.push(`  ${line}`);
+    }
+    before.push(`  oldCall${i}(alpha${i});`);
+    after.push(`    newCall${i}(beta${i});`);
+  }
+  return [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    `@@ -1,${before.length + 1} +1,${after.length + 1} @@`,
+    ...before.map((l) => `-${l}`),
+    " );",
+    ...after.map((l) => `+${l}`),
+    "",
+  ].join("\n");
+}
+
+void test("detectMoves bridges 160 islands split around one unchanged row without re-aligning each chain", (t) => {
+  const files = parseDiff(editedChainAcrossAnchor(160));
+  const runs: number[] = [];
+  for (let run = 0; run < 3; run++) {
+    const start = cpuMs();
+    const result = detectMoves(files, PHASE_B_OPTIONS);
+    runs.push(cpuMs() - start);
+    assert.equal(result.curtailed, false);
+    assert.deepEqual(
+      result.moves.map((m) => [
+        m.kind,
+        m.source.startLine,
+        m.source.endLine,
+        m.target.startLine,
+        m.target.endLine,
+      ]),
+      [["edited", 1, 799, 2, 800]],
+    );
+  }
+  const median = runs.toSorted((a, b) => a - b)[1]!;
+  t.diagnostic(
+    `median ${median.toFixed(0)} ms CPU (runs ${runs.map((ms) => ms.toFixed(0)).join(", ")})`,
+  );
+  assert.ok(median < 600, `median ${median.toFixed(0)} ms CPU exceeds 600 ms`);
+});
+
 void test("detectMoves bridges 400 islands across one-line edits as one move without growing cubically", (t) => {
   const files = parseDiff(editedChain(400));
   const runs: number[] = [];

@@ -41,7 +41,7 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v24";
+export const DETECTOR_VERSION = "v25";
 
 /**
  * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, `src/outlinesForMoves.ts`, and `src/gitPins.ts`).
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v24";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "f3a7e2ac4cd29b97b03776dc39222e0c0374c621e293fa8b77bbc613be1fc4f6";
+  "7cb5a8ffc13125cd9c607534c103bed5a49fc345987d4dc652c8c1c461ec47b3";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -225,6 +225,9 @@ interface HunkSegment {
   fileId: number;
   dels: IndexedLine[];
   adds: IndexedLine[];
+  /** The change block of each line in `dels` / `adds` (see `LineRun.blockId`); -1 for context. */
+  delBlocks: number[];
+  addBlocks: number[];
   alignment?: SegmentAlignment;
 }
 
@@ -235,6 +238,12 @@ interface LineRun {
   hunkId: number;
   segment: HunkSegment;
   segmentOffset: number;
+  /**
+   * The change block the run sits in: the removed and added lines between two unchanged rows of
+   * the diff as shown. Lines in one block are shown together; an unchanged row between two
+   * blocks keeps them apart.
+   */
+  blockId: number;
   hunkOldStart: number;
   hunkNewStart: number;
   lines: IndexedLine[];
@@ -1199,18 +1208,58 @@ function isSameHunkReplacement(
   const segAddStart = addRun.segmentOffset + addStart;
   const segAddEnd = addRun.segmentOffset + addEnd;
 
+  const sameBlock = delRun.blockId === addRun.blockId;
   let selfPaired = 0;
   let otherPairedDel = 0;
+  let otherExactDel = 0;
   for (let i = segDelStart; i <= segDelEnd; i++) {
     const mapped = align.dToA[i]!;
     if (mapped >= segAddStart && mapped <= segAddEnd) selfPaired++;
-    else if (mapped !== -1) otherPairedDel++;
+    else if (mapped !== -1) {
+      otherPairedDel++;
+      if (
+        seg.addBlocks[mapped] === delRun.blockId &&
+        seg.dels[i]!.trimStarted === seg.adds[mapped]!.trimStarted
+      ) {
+        otherExactDel++;
+      }
+    }
   }
 
   let otherPairedAdd = 0;
+  let otherExactAdd = 0;
   for (let j = segAddStart; j <= segAddEnd; j++) {
     const mapped = align.aToD[j]!;
-    if (mapped !== -1 && (mapped < segDelStart || mapped > segDelEnd)) otherPairedAdd++;
+    if (mapped !== -1 && (mapped < segDelStart || mapped > segDelEnd)) {
+      otherPairedAdd++;
+      if (
+        seg.delBlocks[mapped] === addRun.blockId &&
+        seg.adds[j]!.trimStarted === seg.dels[mapped]!.trimStarted
+      ) {
+        otherExactAdd++;
+      }
+    }
+  }
+
+  // In place only as the reviewer sees it. An unchanged row of the shown diff between the two
+  // sides (git can anchor on a line as bare as `);`) puts the removed copy above it and the added
+  // copy below, and nothing on screen pairs them, so the added side would read as new code: the
+  // candidate is a move unless a side visibly survives where it stood, verbatim but for
+  // indentation in its own change block, at least as faithfully as the candidate keeps it (as
+  // `isSliceRetainedInPlace` asks of a copy in another file). A similar block there, the side's
+  // lines scattered over other blocks, or a few of its lines kept around a block moved whole, are
+  // not that side.
+  if (!sameBlock) {
+    const delKept = otherExactDel * 2 >= delLen;
+    const addKept = otherExactAdd * 2 >= addLen;
+    if (!delKept && !addKept) return false;
+    const candidateExact = countExactTrimStartOverlap(
+      delRun.lines.slice(delStart, delEnd + 1),
+      addRun.lines.slice(addStart, addEnd + 1),
+    );
+    return (
+      (delKept && otherExactDel >= candidateExact) || (addKept && otherExactAdd >= candidateExact)
+    );
   }
 
   // 1. Suppress cross-matches where either side already survived in place elsewhere
@@ -3049,6 +3098,7 @@ export function detectMoves(
   let fileCounter = 0;
   let hunkCounter = 0;
   let segmentCounter = 0;
+  let blockCounter = 0;
   let runCounter = 0;
 
   let activeFiles = files;
@@ -3102,10 +3152,13 @@ export function detectMoves(
         fileId,
         dels: [],
         adds: [],
+        delBlocks: [],
+        addBlocks: [],
       };
       let currentDel: IndexedLine[] = [];
       let currentAdd: IndexedLine[] = [];
       let currentContext: string[] = [];
+      let blockId = ++blockCounter;
 
       const flushContext = () => {
         if (currentContext.length > 0) {
@@ -3116,7 +3169,10 @@ export function detectMoves(
 
       const flushDel = () => {
         const segmentOffset = hunkSegment.dels.length;
-        for (const l of currentDel) hunkSegment.dels.push(l);
+        for (const l of currentDel) {
+          hunkSegment.dels.push(l);
+          hunkSegment.delBlocks.push(blockId);
+        }
         if (currentDel.length >= minLines) {
           delRuns.push({
             runId: ++runCounter,
@@ -3125,6 +3181,7 @@ export function detectMoves(
             hunkId,
             segment: hunkSegment,
             segmentOffset,
+            blockId,
             hunkOldStart: hunk.oldStart,
             hunkNewStart: hunk.newStart,
             lines: currentDel,
@@ -3138,7 +3195,10 @@ export function detectMoves(
 
       const flushAdd = () => {
         const segmentOffset = hunkSegment.adds.length;
-        for (const l of currentAdd) hunkSegment.adds.push(l);
+        for (const l of currentAdd) {
+          hunkSegment.adds.push(l);
+          hunkSegment.addBlocks.push(blockId);
+        }
         if (currentAdd.length >= minLines) {
           addRuns.push({
             runId: ++runCounter,
@@ -3147,6 +3207,7 @@ export function detectMoves(
             hunkId,
             segment: hunkSegment,
             segmentOffset,
+            blockId,
             hunkOldStart: hunk.oldStart,
             hunkNewStart: hunk.newStart,
             lines: currentAdd,
@@ -3195,6 +3256,7 @@ export function detectMoves(
         } else {
           flushDel();
           flushAdd();
+          blockId = ++blockCounter;
           if (line.type === "context") {
             const trimmed = line.text.trim();
             const trimStarted = line.text.trimStart();
@@ -3202,6 +3264,7 @@ export function detectMoves(
             const bothNull = line.oldNumber == null && line.newNumber == null;
             if (line.oldNumber != null || bothNull) {
               const oldNum = line.oldNumber ?? oldLine;
+              hunkSegment.delBlocks.push(-1);
               hunkSegment.dels.push({
                 lineNumber: oldNum,
                 text: line.text,
@@ -3213,6 +3276,7 @@ export function detectMoves(
             }
             if (line.newNumber != null || bothNull) {
               const newNum = line.newNumber ?? newLine;
+              hunkSegment.addBlocks.push(-1);
               hunkSegment.adds.push({
                 lineNumber: newNum,
                 text: line.text,
@@ -3517,11 +3581,13 @@ export function detectMoves(
         if (!checkBudget()) break pass3;
         const aRun = addRuns[ar]!;
 
-        // Fast skip for same hunk segment when fewer than `minLines` lines on either
-        // side remain unpaired in the monotonic in-place alignment.
+        // Fast skip for one change block when fewer than `minLines` lines on either side remain
+        // unpaired in the monotonic in-place alignment. Across an unchanged row the pairing is not
+        // shown, so the runs still compete (see `isSameHunkReplacement`).
         if (
           (dRun.fileId === aRun.fileId || dRun.path === aRun.path) &&
-          dRun.segment.segmentId === aRun.segment.segmentId
+          dRun.segment.segmentId === aRun.segment.segmentId &&
+          dRun.blockId === aRun.blockId
         ) {
           const seg = dRun.segment;
           const align = getSegmentAlignment(seg);
