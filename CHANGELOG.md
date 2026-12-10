@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.7.0](https://github.com/purr-labs/purr/compare/v0.6.0...v0.7.0) (2026-12-10)
+
+
+### Features
+
+* **diff:** derive the hide-whitespace view from the shown diff ([#51](https://github.com/purr-labs/purr/issues/51)) ([c52ba4c](https://github.com/purr-labs/purr/commit/c52ba4c26786539519b6a5b340796d63f701702d))
+* **moves:** join moves across reflowed calls after every pass ([#53](https://github.com/purr-labs/purr/issues/53)) ([cd1f695](https://github.com/purr-labs/purr/commit/cd1f695a96ac613295479ed90e6ed937cf426d87))
+
+
+### Bug Fixes
+
+* **git:** canonical diffs — pinned git configuration and a context floor of 1 ([#50](https://github.com/purr-labs/purr/issues/50)) ([365f15e](https://github.com/purr-labs/purr/commit/365f15e0729420a2dce2ce29d316de59a7343339))
+* **moves:** keep a move whole when another file shares one of its fragments ([#52](https://github.com/purr-labs/purr/issues/52)) ([de4c8ad](https://github.com/purr-labs/purr/commit/de4c8ad3083fc4c5f8e285915e2fa75c94e51b7a))
+* **moves:** seed a lightly edited match only from a line that names something ([#56](https://github.com/purr-labs/purr/issues/56)) ([357e8dc](https://github.com/purr-labs/purr/commit/357e8dc852800a78c499c844db5707566618dfc4))
+
+
+### Performance Improvements
+
+* **moves:** bridge long edited moves by their fragments' pairs ([#57](https://github.com/purr-labs/purr/issues/57)) ([d4c0f73](https://github.com/purr-labs/purr/commit/d4c0f73cbed872b691b6bd2cfc7a3d75c33b2c46))
+
 ## [0.6.0](https://github.com/purr-labs/purr/compare/v0.5.0...v0.6.0) (2026-12-06)
 
 
