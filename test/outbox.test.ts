@@ -968,6 +968,31 @@ void test("a removal from an outbox its directory will not let it read refuses, 
   );
 });
 
+void test("a removal from an outbox whose entry has no identity purr writes refuses, touching nothing", (t) => {
+  const store = tmpDir(t, "purr-outbox-identity-");
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  const entry = addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "conversation", body: "queued" },
+    TEST_OWNER,
+    store,
+  );
+  const file = join(
+    store,
+    readdirSync(store).find((name) => name.endsWith(".outbox.json"))!,
+  );
+  const text = readFileSync(file, "utf8").replace(
+    /"changeId": ("[^"]*")/,
+    '"changeId": { "id": $1 }',
+  );
+  assert.notEqual(text, readFileSync(file, "utf8"));
+  writeFileSync(file, text);
+  assert.throws(() => removeEntries(change, [entry.id], store), OutboxUnreadableError);
+  assert.equal(readFileSync(file, "utf8"), text);
+});
+
 void test("a removal from a file that is JSON but no outbox refuses, leaving it as it is", (t) => {
   const store = tmpDir(t, "purr-outbox-shape-");
   const change = { repo: REPO, number: PR, changeId: PR_ID };

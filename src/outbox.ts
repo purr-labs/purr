@@ -162,6 +162,16 @@ const isDispatchState = (val: unknown): val is OutboxDispatchState =>
   val === "queued" || val === "maybe-sent" || val === "indeterminate";
 
 /**
+ * Whether a stored entry's identity is one purr writes: a string `id`, and a string `changeId`
+ * unless it is an older entry that takes its outbox's `pullRequestId`. Every lookup selects
+ * entries by these, so an entry with any other value would be one nothing can find or remove.
+ */
+const hasStoredIdentity = (entry: unknown): boolean =>
+  isRecord(entry) &&
+  typeof entry.id === "string" &&
+  (entry.changeId === undefined || typeof entry.changeId === "string");
+
+/**
  * An outbox file's contents in the current shape, or null when they are not an outbox. The
  * only reader of outbox files: migrates older schema versions in place on read (v1 `sending: true`
  * becomes `dispatch: "indeterminate"`, all other v1 entries become `dispatch: "queued"`).
@@ -171,7 +181,9 @@ export const outboxFromDisk = (raw: unknown): Outbox | null => {
     !isRecord(raw) ||
     typeof raw.repo !== "string" ||
     typeof raw.number !== "number" ||
-    !Array.isArray(raw.entries)
+    !Array.isArray(raw.entries) ||
+    !raw.entries.every(hasStoredIdentity) ||
+    (raw.pullRequestId !== undefined && typeof raw.pullRequestId !== "string")
   ) {
     return null;
   }
