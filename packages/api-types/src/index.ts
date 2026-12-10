@@ -4701,7 +4701,8 @@ export type OperationStatus =
  * the id is still being saved (`pending`) or was refused (`refused`); it was issued ahead of the
  * server's clock and nothing was registered (`op_issued_ahead`); it may or may not have run
  * (`outcome-unknown`); the change has another owner (`stale_epoch`, `owner_changed`); its state
- * awaits recovery (`change_needs_recovery`) or moved while it was read (`change_stale`).
+ * awaits recovery (`change_needs_recovery`) or moved while it was read (`change_stale`); its PR
+ * no longer acts as the binding it was sent under (`rebound`, `REBOUND_TEXT`).
  */
 export const WRITE_REFUSAL_CODES = [
   "pending",
@@ -4712,11 +4713,18 @@ export const WRITE_REFUSAL_CODES = [
   "owner_changed",
   "change_needs_recovery",
   "change_stale",
+  "rebound",
 ] as const;
 export type WriteRefusalCode = (typeof WRITE_REFUSAL_CODES)[number];
 
 export const isWriteRefusalCode = (code: unknown): code is WriteRefusalCode =>
   WRITE_REFUSAL_CODES.some((known) => known === code);
+
+/**
+ * What a write refused as `rebound` says: its PR acts as another binding (`X-Purr-Account`,
+ * `X-Purr-Incarnation`) than the one its gesture started under. Nothing was sent as it.
+ */
+export const REBOUND_TEXT = "This change now acts as another account; send it again";
 
 /**
  * Payload of `last-review-changed`: the viewer's last review moved (purr

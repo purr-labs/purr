@@ -17,6 +17,7 @@ import {
   stackBox,
   stackPin,
 } from "./helpers/mergeRouteFixture.ts";
+import { BINDING_INCARNATION_HEADER, REBOUND_TEXT } from "@purr/api-types";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { SignedOutError } from "../src/account/account.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
@@ -162,6 +163,52 @@ void test("a write carrying the default identity's revision is refused and sends
   assert.equal(res.status, 409, await res.clone().text());
   assert.equal(await codeOf(res), "account-changed");
   assert.deepEqual(gh.requests().filter(isMutation), [], "nothing was posted as either login");
+});
+
+void test("a write naming a binding incarnation its PR no longer has is refused as rebound and sends nothing", async (t) => {
+  const { pr, gh, ref, hook, hubotCtx, head } = await start(t, "purr-writes-rebound-");
+  answerCommentMutations(gh);
+  const ended = hook.incarnationOf(ref)?.incarnation;
+  assert.ok(ended);
+  // Rebound away and back: the same identity and revision, under a new incarnation.
+  await hook.rebind(ref, { userId: "U_octocat" });
+  await hook.rebind(ref, asHubot);
+  const live = hook.incarnationOf(ref)?.incarnation;
+  assert.ok(live && live !== ended);
+  const before = gh.requests().length;
+  const refused = await fetch(`${pr}/review/comments?op=op-rebound&epoch=1`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Purr-Account": hubotCtx.account.revision(),
+      [BINDING_INCARNATION_HEADER]: ended,
+    },
+    body: JSON.stringify(FILE_COMMENT),
+  });
+  assert.equal(refused.status, 409, await refused.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  const body = (await refused.json()) as { code?: string; error?: string };
+  assert.equal(body.code, "rebound");
+  assert.equal(body.error, REBOUND_TEXT);
+  assert.equal(refused.headers.get(BINDING_INCARNATION_HEADER), live, "stamped with the live one");
+  assert.deepEqual(gh.requests().slice(before).filter(isMutation), [], "nothing was posted");
+  // Nothing was registered under its operation id either.
+  const op = await fetch(`${pr}/review/ops/op-rebound?epoch=1`);
+  assert.equal(op.status, 200, await op.clone().text());
+  assert.notEqual((await jsonOf<{ status: string }>(op)).status, "committed");
+  // Named under the live incarnation, the same write is admitted (its session built again).
+  answerBuildAs(gh, 1, head.oid, hubot.login);
+  const admitted = await fetch(`${pr}/review/comments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Purr-Account": hubotCtx.account.revision(),
+      [BINDING_INCARNATION_HEADER]: live,
+    },
+    body: JSON.stringify(FILE_COMMENT),
+  });
+  assert.equal(admitted.status, 200, await admitted.clone().text());
+  assert.ok(gh.requests().slice(before).some(isMutation), "the comment was posted");
 });
 
 void test("responses for a bound session carry its identity's revision", async (t) => {

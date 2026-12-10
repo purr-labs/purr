@@ -7,7 +7,12 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { PrChecksPayload, PrLocated } from "@purr/api-types";
-import { DiscardedResponseError, revisionOfPr } from "../api.ts";
+import {
+  DiscardedResponseError,
+  captureWriteBinding,
+  revisionOfPr,
+  type WriteBinding,
+} from "../api.ts";
 import { includesAcknowledgement, isNewerStamp } from "../lib/stamp.ts";
 import { withPatchedReviewers } from "../lib/reviewBuckets.ts";
 import { checksKey, prKey } from "./keys.ts";
@@ -185,10 +190,11 @@ export function runChecksMutation(
   client: QueryClient,
   ref: PrLocated,
   edit: ChecksEdit | undefined,
-  fn: () => Promise<PrChecksPayload>,
+  fn: (binding: WriteBinding) => Promise<PrChecksPayload>,
   scopeId?: string,
 ): Promise<PrChecksPayload> {
-  const account = revisionOfPr(prKey(ref));
+  const binding = captureWriteBinding(prKey(ref));
+  const account = binding.revision;
   const before = client.getQueryData<PrChecksPayload>(checksKey(ref));
   const variables: Variables = { edit, account, closed: false, dispose: () => {} };
   const current = () => !variables.closed && account === revisionOfPr(prKey(ref));
@@ -205,9 +211,9 @@ export function runChecksMutation(
       await client.cancelQueries({ queryKey: checksKey(ref), exact: true });
     },
     mutationFn: async () => {
-      if (!current())
-        throw new DiscardedResponseError("Checks write no longer matches its account");
-      const result = await fn();
+      // Sent under its gesture's binding, which the server holds it to.
+      if (variables.closed) throw new DiscardedResponseError("Checks write was closed");
+      const result = await fn(binding);
       if (!current())
         throw new DiscardedResponseError("Checks response no longer matches its account");
       if (before) {

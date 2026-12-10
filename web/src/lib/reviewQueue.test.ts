@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
-import type { PrRefPayload } from "@purr/api-types";
-import { ApiError } from "../api.ts";
+import { REBOUND_TEXT, type PrRefPayload } from "@purr/api-types";
+import { ApiError, captureWriteBinding } from "../api.ts";
 import { adopts } from "./adoption.ts";
 import { installOwnerListener, seeEpoch, resetReviewOwners } from "./reviewOwners.ts";
 import {
@@ -27,6 +27,7 @@ import {
   useRecovering,
   useWaitingForServer,
   withOperation,
+  type Operation,
   type QueuedWrite,
   type WriteOutcome,
 } from "./reviewQueue.ts";
@@ -68,7 +69,7 @@ describe("reviewQueue", () => {
 
     const write1: QueuedWrite<{ id: number }> = {
       intent: fakeIntent,
-      send: (op, epoch) => {
+      send: ({ op, epoch }) => {
         opsSent.push(op);
         epochsSent.push(epoch);
         return Promise.resolve({ id: 1 });
@@ -78,7 +79,7 @@ describe("reviewQueue", () => {
 
     const write2: QueuedWrite<{ id: number }> = {
       intent: fakeIntent,
-      send: (op, epoch) => {
+      send: ({ op, epoch }) => {
         opsSent.push(op);
         epochsSent.push(epoch);
         return Promise.resolve({ id: 2 });
@@ -104,7 +105,7 @@ describe("reviewQueue", () => {
 
     const write: QueuedWrite<{ ok: boolean }> = {
       intent: fakeIntent,
-      send: (_op, _epoch) => {
+      send: () => {
         sendCalls++;
         return Promise.reject(new TypeError("Failed to fetch")); // network error
       },
@@ -489,7 +490,7 @@ describe("reviewQueue", () => {
       const epochsSent: number[] = [];
       const write1: QueuedWrite<{ id: number }> = {
         intent: fakeIntent,
-        send: (_op, epoch) => {
+        send: ({ epoch }) => {
           epochsSent.push(epoch);
           return Promise.reject(new ApiError("stale epoch", 409, "stale_epoch", undefined, 2));
         },
@@ -498,7 +499,7 @@ describe("reviewQueue", () => {
 
       const write2: QueuedWrite<{ id: number }> = {
         intent: fakeIntent,
-        send: (_op, epoch) => {
+        send: ({ epoch }) => {
           epochsSent.push(epoch);
           return Promise.resolve({ id: 2 });
         },
@@ -697,7 +698,7 @@ describe("reviewQueue", () => {
       };
       const write2: QueuedWrite<{ id: number }> = {
         intent: fakeIntent,
-        send: (_op, epoch) => {
+        send: ({ epoch }) => {
           sent2.push(epoch);
           return Promise.resolve({ id: 2 });
         },
@@ -868,16 +869,51 @@ describe("reviewQueue", () => {
       seeEpoch(pr, 2);
 
       await p1;
-      await expect(p2).resolves.toMatchObject({ kind: "refused", code: "rebound" });
+      await expect(p2).resolves.toEqual({ kind: "refused", reason: REBOUND_TEXT, code: "rebound" });
       expect(sent).toBe(0);
       await setAccountRevision(null);
+    });
+
+    it("a queued write whose PR is rebound before its turn is never sent: one check, one text", async () => {
+      const { setAccountRevision } = await import("../api.ts");
+      await setAccountRevision("rev-a");
+      const first = Promise.withResolvers<{ ok: boolean }>();
+      const p1 = enqueue(pr, { intent: fakeIntent, send: () => first.promise, landed: vi.fn() });
+      let sent = 0;
+      const p2 = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => {
+          sent++;
+          return Promise.resolve({ ok: true });
+        },
+        landed: vi.fn(),
+      });
+      await setAccountRevision("rev-b");
+      first.resolve({ ok: true });
+      await p1;
+      await expect(p2).resolves.toEqual({ kind: "refused", reason: REBOUND_TEXT, code: "rebound" });
+      expect(sent).toBe(0);
+      await setAccountRevision(null);
+    });
+
+    it("a write the server refuses as rebound lands with the same text", async () => {
+      const p = enqueue(pr, {
+        intent: fakeIntent,
+        send: () => Promise.reject(new ApiError(REBOUND_TEXT, 409, "rebound")),
+        landed: vi.fn(),
+      });
+      await expect(p).resolves.toMatchObject({
+        kind: "refused",
+        reason: REBOUND_TEXT,
+        code: "rebound",
+      });
     });
 
     it("op_issued_ahead is sent again once, at once, under a fresh id: nothing was registered", async () => {
       const ops: string[] = [];
       const p = enqueue(pr, {
         intent: fakeIntent,
-        send: (op) => {
+        send: ({ op }) => {
           ops.push(op);
           if (ops.length === 1) {
             return Promise.reject(new ApiError("clock ahead", 409, "op_issued_ahead"));
@@ -895,7 +931,7 @@ describe("reviewQueue", () => {
       const ops: string[] = [];
       const p = enqueue(pr, {
         intent: fakeIntent,
-        send: (op) => {
+        send: ({ op }) => {
           ops.push(op);
           return Promise.reject(new ApiError("clock ahead", 409, "op_issued_ahead"));
         },
@@ -914,7 +950,7 @@ describe("reviewQueue", () => {
       const ops: string[] = [];
       const p = enqueue(pr, {
         intent: fakeIntent,
-        send: (op) => {
+        send: ({ op }) => {
           ops.push(op);
           return Promise.reject(
             new ApiError("stale", 503, "change_stale", undefined, undefined, { retryable: true }),
@@ -984,7 +1020,7 @@ describe("reviewQueue", () => {
       const order: string[] = [];
       const outcome = await sendReviewWrite(
         cold,
-        (_op, epoch) => {
+        ({ epoch }) => {
           order.push(`send@${epoch}`);
           return Promise.resolve({ ok: true });
         },
@@ -993,6 +1029,7 @@ describe("reviewQueue", () => {
           seeEpoch(cold, 4);
           return Promise.resolve();
         },
+        captureWriteBinding(cold.locator),
       );
       expect(outcome).toEqual({ kind: "answered", answer: { ok: true } });
       expect(order).toEqual(["open", "send@4"]);
@@ -1001,7 +1038,12 @@ describe("reviewQueue", () => {
     it("a failed open sends nothing and lands refused with the open's error", async () => {
       const send = vi.fn(() => Promise.resolve({ ok: true }));
       const failure = new ApiError("owned elsewhere", 409, "owned_elsewhere");
-      const outcome = await sendReviewWrite(cold, send, () => Promise.reject(failure));
+      const outcome = await sendReviewWrite(
+        cold,
+        send,
+        () => Promise.reject(failure),
+        captureWriteBinding(cold.locator),
+      );
       expect(send).not.toHaveBeenCalled();
       expect(outcome).toEqual({
         kind: "refused",
@@ -1021,7 +1063,7 @@ describe("reviewQueue", () => {
         seeEpoch(cold, 2);
         return Promise.resolve();
       });
-      const outcome = await sendReviewWrite(cold, send, open);
+      const outcome = await sendReviewWrite(cold, send, open, captureWriteBinding(cold.locator));
       expect(send).toHaveBeenCalledTimes(1);
       expect(open).toHaveBeenCalledTimes(1);
       expect(outcome).toMatchObject({ kind: "refused", reason: OWNED_ELSEWHERE_TEXT });
@@ -1029,13 +1071,18 @@ describe("reviewQueue", () => {
 
     it("stale_epoch naming an epoch is sent once more, under the same id, at that epoch", async () => {
       const sent: [string, number][] = [];
-      const send = vi.fn((op: string, epoch: number) => {
+      const send = vi.fn(({ op, epoch }: Operation) => {
         sent.push([op, epoch]);
         return Promise.reject(
           new ApiError("other owner", 409, "stale_epoch", undefined, 3, { epoch: 3 }),
         );
       });
-      const outcome = await sendReviewWrite(pr, send, () => Promise.resolve());
+      const outcome = await sendReviewWrite(
+        pr,
+        send,
+        () => Promise.resolve(),
+        captureWriteBinding(pr.locator),
+      );
       expect(sent).toHaveLength(2);
       expect(sent[1]).toEqual([sent[0]![0], 3]);
       expect(outcome).toEqual({ kind: "owner", epoch: 3 });
@@ -1045,10 +1092,16 @@ describe("reviewQueue", () => {
       const { setAccountRevision } = await import("../api.ts");
       await setAccountRevision("rev-a");
       const send = vi.fn(() => Promise.resolve({ ok: true }));
-      const outcome = await sendReviewWrite(cold, send, async () => {
-        await setAccountRevision("rev-b");
-        seeEpoch(cold, 4);
-      });
+      const binding = captureWriteBinding(cold.locator);
+      const outcome = await sendReviewWrite(
+        cold,
+        send,
+        async () => {
+          await setAccountRevision("rev-b");
+          seeEpoch(cold, 4);
+        },
+        binding,
+      );
       expect(send).not.toHaveBeenCalled();
       expect(outcome).toMatchObject({ kind: "refused", code: "rebound" });
       await setAccountRevision(null);
@@ -1061,7 +1114,12 @@ describe("reviewQueue", () => {
         await setAccountRevision("rev-b");
         throw new ApiError("other owner", 409, "stale_epoch", undefined, 3, { epoch: 3 });
       });
-      const outcome = await sendReviewWrite(pr, send, () => Promise.resolve());
+      const outcome = await sendReviewWrite(
+        pr,
+        send,
+        () => Promise.resolve(),
+        captureWriteBinding(pr.locator),
+      );
       expect(send).toHaveBeenCalledTimes(1);
       expect(outcome).toMatchObject({ kind: "refused", code: "rebound" });
       await setAccountRevision(null);
@@ -1069,7 +1127,12 @@ describe("reviewQueue", () => {
 
     it("owner_changed is not sent again: it lands as the owner outcome", async () => {
       const send = vi.fn(() => Promise.reject(new ApiError("moved", 409, "owner_changed")));
-      const outcome = await sendReviewWrite(pr, send, () => Promise.resolve());
+      const outcome = await sendReviewWrite(
+        pr,
+        send,
+        () => Promise.resolve(),
+        captureWriteBinding(pr.locator),
+      );
       expect(send).toHaveBeenCalledTimes(1);
       expect(outcome).toEqual({ kind: "owner", epoch: null });
     });
@@ -1083,7 +1146,12 @@ describe("reviewQueue", () => {
       });
       await vi.advanceTimersByTimeAsync(10);
       const send = vi.fn(() => Promise.resolve({ ok: true }));
-      const outcome = sendReviewWrite(pr, send, () => Promise.resolve());
+      const outcome = sendReviewWrite(
+        pr,
+        send,
+        () => Promise.resolve(),
+        captureWriteBinding(pr.locator),
+      );
       await vi.advanceTimersByTimeAsync(60_000);
       expect(send).not.toHaveBeenCalled();
       seeEpoch(pr, 2);

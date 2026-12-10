@@ -1,16 +1,10 @@
-import { isWriteRefusalCode, newOperationId, prApiPath } from "@purr/api-types";
+import { REBOUND_TEXT, isWriteRefusalCode, newOperationId, prApiPath } from "@purr/api-types";
 import { create } from "zustand";
 import type { PrLocated } from "@purr/api-types";
 import type { LedgerStamp, OperationStatus, WriteReceipt, WriteRefusalCode } from "@purr/api-types";
-import {
-  ApiError,
-  OfflineError,
-  api,
-  captureWriteBinding,
-  post,
-  type WriteBinding,
-} from "../api.ts";
+import { ApiError, OfflineError, api, post, type WriteBinding } from "../api.ts";
 import { toast } from "../store.ts";
+import { beginWriteGesture, type GestureStart } from "../queries/acting.ts";
 import { epochOf, onOwnerChange, seeEpoch } from "./reviewOwners.ts";
 import { needAll } from "./reviewDemand.ts";
 
@@ -20,11 +14,10 @@ export interface QueuedWrite<R> {
   /** The intent shown until the write settles. */
   intent: PendingReview;
   /**
-   * The request: POSTs with `?op=<id>&epoch=<n>` and answers the parsed body. A send that
-   * awaits anything before it posts calls `stillBound` after that wait: it throws, and nothing is
-   * sent, once the PR acts as another identity than the one it was queued as.
+   * The request: POSTs with `?op=<id>&epoch=<n>` (`withOperation`), as `operation.binding`, and
+   * answers the parsed body.
    */
-  send: (op: string, epoch: number, stillBound: () => void) => Promise<R>;
+  send: (operation: Operation) => Promise<R>;
   /** The write's answer (or a committed error / lookup) as a layer; called in queue order. */
   landed: (outcome: LandedOutcome<R>) => void | Promise<void>;
 }
@@ -44,15 +37,18 @@ export type WriteOutcome<R> =
 /** What a write lands as: a recovering write is held until its recovery settles it. */
 export type LandedOutcome<R> = Exclude<WriteOutcome<R>, { kind: "recovering" }>;
 
-/** A write's operation id and the owner epoch it is sent under. */
+/** A write's operation id, the owner epoch and the binding (its gesture's) it is sent under. */
 export interface Operation {
   op: string;
   epoch: number;
+  binding: WriteBinding;
 }
 
 /** `url` naming a write's operation: what the server registers, answers duplicates from and looks up. */
-export const withOperation = (url: string, { op, epoch }: Operation): string =>
-  `${url}${url.includes("?") ? "&" : "?"}op=${encodeURIComponent(op)}&epoch=${epoch}`;
+export const withOperation = (
+  url: string,
+  { op, epoch }: Pick<Operation, "op" | "epoch">,
+): string => `${url}${url.includes("?") ? "&" : "?"}op=${encodeURIComponent(op)}&epoch=${epoch}`;
 
 /** What a write that could not be settled says, in place of a failure's "X failed: …". */
 export class WriteNotSettledError extends Error {}
@@ -63,8 +59,6 @@ export const CHANGE_STALE_TEXT = "Couldn't read the change again; try again";
 export const REOPENED_TEXT = "This change was reopened; send again?";
 /** The PR is owned by another purr process: nothing was sent. */
 export const OWNED_ELSEWHERE_TEXT = "This PR is open in another purr window";
-/** A held write whose PR now acts as another identity: offered again, never sent as it. */
-const REBOUND_TEXT = "This change now acts as another account; send it again";
 /** What a write dropped by an account reset lands as. */
 const ACCOUNT_CHANGED_TEXT = "Account changed — pending review actions were dropped";
 /** The write indicator while a change is recovered. */
@@ -75,10 +69,8 @@ interface QueueItem<R> {
   write: QueuedWrite<R>;
   resolve: (outcome: LandedOutcome<R>) => void;
   reject: (error: unknown) => void;
-  /** The PR's binding when it was queued: a held item is sent only under it. */
-  binding: WriteBinding;
-  /** Whether it waited on the PR's hold. */
-  held: boolean;
+  /** Its gesture's binding (`beginWriteGesture`): it is sent only under it. */
+  binding: GestureStart;
   /** Whether it was handed to fetch: an account reset then leaves it its own outcome. */
   dispatched: boolean;
 }
@@ -113,6 +105,13 @@ class QueueReset extends Error {}
 
 /** Thrown before a send whose PR no longer acts as the binding the write started under. */
 class Rebound extends Error {}
+
+/** What a write whose PR was rebound before it was sent lands as. */
+const REBOUND: Extract<WriteOutcome<never>, { kind: "refused" }> = {
+  kind: "refused",
+  reason: REBOUND_TEXT,
+  code: "rebound",
+};
 
 const useWaitingStore = create<{
   waiting: ReadonlySet<string>;
@@ -259,6 +258,7 @@ const settleRefusal = (
     case "refused":
     case "op_issued_ahead":
     case "change_stale":
+    case "rebound":
     case undefined:
       break;
     default: {
@@ -284,11 +284,15 @@ const settleRefusal = (
  * once, at once, under a fresh id; a `stale_epoch` refusal (answered before its id was
  * registered) under the same id, when `staleEpoch` says so. Any other answer that does not
  * settle it is looked up, never resent.
- * `beforeSend` runs right before every send, a resend included, and throws to send nothing.
+ * Every send, a resend included, goes under `binding`, its gesture's, which the server holds it
+ * to. A write that waited (a hold, a session open, a resend's backoff) is not sent at all once
+ * its PR is known to act as another binding: it throws `Rebound`. `beforeSend` runs right before
+ * every send.
  */
 const attemptWrite = async <R>(
   pr: PrLocated,
-  send: (op: string, epoch: number) => Promise<R>,
+  binding: WriteBinding,
+  send: (operation: Operation) => Promise<R>,
   stillCurrent: () => void,
   staleEpoch?: (epoch: number | null) => Promise<boolean>,
   beforeSend: () => void = () => {},
@@ -298,9 +302,10 @@ const attemptWrite = async <R>(
   let reissued = false;
   for (;;) {
     const epoch = epochOf(pr);
+    if (!binding.current()) throw new Rebound();
     beforeSend();
     try {
-      const answer = await send(op, epoch);
+      const answer = await send({ op, epoch, binding });
       stillCurrent();
       if (staleResends > 0) setWaitingForServer(pr, false);
       if (
@@ -468,44 +473,32 @@ const drainQueue = async (pr: PrLocated): Promise<void> => {
       const item = queue[0]!;
       // Later writes would meet the same refusal: none is sent while the change is recovered.
       if (holds.has(key)) {
-        for (const waiting of queue) waiting.held = true;
         await unheld(key);
         stillCurrent();
       }
 
       let outcome: LandedOutcome<unknown>;
-      if (item.held && !item.binding.current()) {
-        // Held, it resumes only as the identity it was queued as.
-        outcome = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
-      } else {
-        let sent: WriteOutcome<unknown>;
-        // A send (a resend included) goes out only as the identity it was queued as.
-        const stillBound = (): void => {
-          if (item.binding.revision !== null && !item.binding.current()) throw new Rebound();
-        };
-        try {
-          sent = await attemptWrite(
-            pr,
-            (op, epoch) => item.write.send(op, epoch, stillBound),
-            stillCurrent,
-            undefined,
-            () => {
-              stillBound();
-              item.dispatched = true;
-            },
-          );
-        } catch (error) {
-          if (!(error instanceof Rebound)) throw error;
-          sent = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
-        }
-        if (sent.kind === "recovering") {
-          for (const waiting of queue) waiting.held = true;
-          outcome = await settleAfterRecovery(pr, sent.op, sent.epoch);
-        } else {
-          outcome = sent;
-        }
+      // Its gesture's binding: awaited only while the gesture still reads its acting answer.
+      let binding = item.binding;
+      if (binding instanceof Promise) {
+        binding = await binding;
         stillCurrent();
       }
+      let sent: WriteOutcome<unknown>;
+      try {
+        sent = await attemptWrite(pr, binding, item.write.send, stillCurrent, undefined, () => {
+          item.dispatched = true;
+        });
+      } catch (error) {
+        if (!(error instanceof Rebound)) throw error;
+        sent = REBOUND;
+      }
+      if (sent.kind === "recovering") {
+        outcome = await settleAfterRecovery(pr, sent.op, sent.epoch);
+      } else {
+        outcome = sent;
+      }
+      stillCurrent();
 
       if (outcome.kind === "owner" && outcome.epoch !== null) {
         seeEpoch(pr, outcome.epoch);
@@ -533,7 +526,9 @@ const drainQueue = async (pr: PrLocated): Promise<void> => {
   }
 };
 
+/** Queues `write` on `pr`: a gesture begun now (`beginWriteGesture`), sent in order under it. */
 export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<LandedOutcome<R>> => {
+  const binding = beginWriteGesture(pr);
   const key = prKeyStr(pr);
   let queue = queues.get(key);
   if (!queue) {
@@ -548,8 +543,7 @@ export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<Landed
       write,
       resolve,
       reject,
-      binding: captureWriteBinding(pr.locator),
-      held: holds.has(key),
+      binding,
       dispatched: false,
     } as QueueItem<unknown>;
     queue.push(item);
@@ -563,22 +557,17 @@ export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<Landed
  * first (`open`), which acquires it and names its epoch. A `stale_epoch` refusal is sent again
  * once: at the epoch it names, or, naming none, after the session is opened again (`open(true)`)
  * when it was not opened for this write already; otherwise the PR is another window's. Every
- * send is made only while the PR still acts as `binding`, the binding its gesture started under
- * (now, by default): rebound meanwhile, nothing is sent and the write lands refused (`rebound`),
- * its draft kept.
+ * send goes under `binding`, the binding its gesture started under: rebound meanwhile, the write
+ * lands refused (`rebound`), its draft kept.
  */
 export const sendReviewWrite = async <R>(
   pr: PrLocated,
-  send: (op: string, epoch: number) => Promise<R>,
+  send: (operation: Operation) => Promise<R>,
   open: (again: boolean) => Promise<void>,
-  binding: WriteBinding = captureWriteBinding(pr.locator),
+  binding: WriteBinding,
 ): Promise<LandedOutcome<R>> => {
   const key = prKeyStr(pr);
-  const rebound: LandedOutcome<R> = { kind: "refused", reason: REBOUND_TEXT, code: "rebound" };
-  if (holds.has(key)) {
-    await unheld(key);
-    if (!binding.current()) return rebound;
-  }
+  if (holds.has(key)) await unheld(key);
   let opened = false;
   let openError: unknown;
   const openSession = async (again: boolean): Promise<boolean> => {
@@ -605,6 +594,7 @@ export const sendReviewWrite = async <R>(
   try {
     const sent = await attemptWrite(
       pr,
+      binding,
       send,
       () => {},
       async (epoch) => {
@@ -614,16 +604,11 @@ export const sendReviewWrite = async <R>(
         resent = true;
         return true;
       },
-      // Sent only as the binding it started under: the PR may have been rebound while its
-      // session was opened, or before a resend.
-      () => {
-        if (!binding.current()) throw new Rebound();
-      },
     );
     if (openError !== undefined) return openRefused();
     return sent.kind === "recovering" ? await settleAfterRecovery(pr, sent.op, sent.epoch) : sent;
   } catch (error) {
-    if (error instanceof Rebound) return rebound;
+    if (error instanceof Rebound) return REBOUND;
     if (!(error instanceof QueueReset)) throw error;
     return { kind: "refused", reason: ACCOUNT_CHANGED_TEXT, code: "account-changed" };
   }

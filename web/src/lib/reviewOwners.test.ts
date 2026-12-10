@@ -126,7 +126,7 @@ describe("reviewOwners", () => {
         change: { kind: "check", verdicts: new Map([["a.ts", true]]) },
         seq: 1,
       },
-      send: async (_op, epoch) => {
+      send: async ({ epoch }) => {
         sent = epoch;
         return {};
       },

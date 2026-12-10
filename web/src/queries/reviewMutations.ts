@@ -163,7 +163,7 @@ export function runReviewMutation(
   client: QueryClient,
   ref: PrLocated,
   edit: ReviewEdit | undefined,
-  fn: () => Promise<ReviewWriteResult>,
+  fn: (binding: WriteBinding) => Promise<ReviewWriteResult>,
   scopeId?: string,
   temporary?: ReviewEdit,
   binding: WriteBinding = captureWriteBinding(prKey(ref)),
@@ -184,10 +184,9 @@ export function runReviewMutation(
       await client.cancelQueries({ queryKey: reviewKey(ref), exact: true });
     },
     mutationFn: async () => {
-      if (!matchesBinding()) {
-        throw new DiscardedResponseError("Review write no longer matches its binding");
-      }
-      const result = await fn();
+      // Sent under its gesture's binding, which the server holds it to.
+      if (variables.closed) throw new DiscardedResponseError("Review write was closed");
+      const result = await fn(binding);
       // Answered, the write ran under the binding it was sent as: it succeeded. A review it
       // carried is that binding's, so it is dropped once the tab is bound otherwise, and read
       // again under the current binding (`onSettled`).

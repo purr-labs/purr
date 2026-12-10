@@ -4935,7 +4935,7 @@ describe("file checks apply the server's per-view updates", () => {
       }
     });
 
-    it("a keyboard Undo waiting for the top it undoes sends nothing once the tab is bound to another account", async () => {
+    it("a keyboard Undo waiting for the top it undoes is sent under the account it was pressed under", async () => {
       unmountReader?.();
       unmountReader = undefined;
       const seeded = cachedSession()!;
@@ -4983,7 +4983,10 @@ describe("file checks apply the server's per-view updates", () => {
         await vi.advanceTimersByTimeAsync(1100);
         await undoing;
 
-        expect(undoPosts(spy)).toHaveLength(0);
+        // The server holds it to that account: it refuses it, never undoes as "after".
+        expect(
+          undoPosts(spy).map(([, init]) => new Headers(init?.headers).get("X-Purr-Account")),
+        ).toEqual(["before"]);
       } finally {
         vi.useRealTimers();
         resetAccountRevisionForTests();
@@ -11167,12 +11170,22 @@ describe("uploadAttachment", () => {
     ]);
   });
 
-  it("is bound to the tab's identity at the paste: registered at once, refused once it moves", async () => {
+  it("is bound to the tab's identity at the paste: registered at once, sent as it once it moves", async () => {
     const uninstall = installPrScope();
     const ref = testRef(9);
+    const { tabs } = useUi.getState();
     try {
-      const posts = vi.fn(() => Promise.resolve(new Response("{}")));
+      // The server admits the upload only at the revision the tab acts as now.
+      const posts = vi.fn((_url: string, init?: RequestInit) =>
+        Promise.resolve(
+          new Headers(init?.headers).get("X-Purr-Account") === "rev-b"
+            ? new Response("{}")
+            : Response.json({ error: "account changed", code: "account-changed" }, { status: 409 }),
+        ),
+      );
       vi.stubGlobal("fetch", posts);
+      // An open tab: its ref says it is opened as an account.
+      useUi.setState({ tabs: [...tabs, ref] });
       queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-a", "rev-a"));
       const read = Promise.withResolvers<ArrayBuffer>();
       const file = new File([new Uint8Array([1])], "a.png", { type: "image/png" });
@@ -11184,9 +11197,12 @@ describe("uploadAttachment", () => {
       queryClient.setQueryData(actingKey(ref), actingAnswerAs("u-b", "rev-b"));
       read.resolve(new Uint8Array([1]).buffer);
       await expect(upload).rejects.toMatchObject({ code: "account-changed" });
-      expect(posts).not.toHaveBeenCalled();
+      expect(
+        posts.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-Purr-Account")),
+      ).toEqual(["rev-a"]);
     } finally {
       queryClient.removeQueries({ queryKey: actingKey(ref) });
+      useUi.setState({ tabs });
       uninstall();
     }
   });

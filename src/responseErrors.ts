@@ -4,6 +4,7 @@
  */
 
 import { basename } from "node:path";
+import type { WriteRefusalCode } from "@purr/api-types";
 
 import { describeGitFailure, GitError, RepoMissingError } from "./git.ts";
 import { LocalCopyGoneError } from "./sessions.ts";
@@ -21,6 +22,7 @@ import {
   IdentityNotSignedInError,
   IdentitySignedOutError,
   IdentityUnansweredError,
+  ReboundError,
   RememberedChangedError,
   UnknownIdentityError,
 } from "./identityContexts.ts";
@@ -169,6 +171,10 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
   // A content write on a tab with an unanswered notice: the client asks who posts (spec §8.2).
   if (error instanceof IdentityUnansweredError) {
     return { message: error.message, code: "identity-unanswered", status: 409 };
+  }
+  // A write sent under a binding incarnation its PR no longer has: nothing of it ran.
+  if (error instanceof ReboundError) {
+    return { message: error.message, code: "rebound" satisfies WriteRefusalCode, status: 409 };
   }
   // A forget from a tab showing another remembered choice than the one stored now.
   if (error instanceof RememberedChangedError) {

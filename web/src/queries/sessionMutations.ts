@@ -138,8 +138,8 @@ export function runDescriptionMutation<T extends DescriptionResult>(
       await client.cancelQueries({ queryKey: sessionKey(ref), exact: true });
     },
     mutationFn: async () => {
-      if (!current())
-        throw new DiscardedResponseError("Description write no longer matches its account");
+      // A write is sent under its gesture's binding, which the server holds it to.
+      if (variables.closed) throw new DiscardedResponseError("Description write was closed");
       const result = await fn();
       if (!current() && body === undefined)
         throw new DiscardedResponseError("Description response no longer matches its account");

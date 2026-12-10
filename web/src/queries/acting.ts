@@ -31,11 +31,13 @@ import {
 import {
   apiWithIncarnation,
   ApiError,
+  captureWriteBinding,
   DiscardedResponseError,
   isPrScoped,
   isTransientError,
   sendWithIncarnation,
   setPrScopeResolver,
+  type WriteBinding,
 } from "../api.ts";
 import { directNeedsAccount, scopePr } from "../lib/prRef.ts";
 import { resolvePr } from "./resolve.ts";
@@ -794,6 +796,21 @@ export const ensureActing = async (ref: PrLocated): Promise<ActingAnswer | null>
  */
 export const needsActing = (ref: PrLocated): boolean =>
   isPrScoped() && needsAccountOfRef(ref) !== false && actingOf(ref) === undefined;
+
+/** A write gesture's binding: at once, or once the PR's acting answer is read. */
+export type GestureStart = WriteBinding | Promise<WriteBinding>;
+
+/**
+ * Starts a write gesture on `pr`: the binding every write of it goes under, captured once (after
+ * the PR's acting answer, when it has none yet). A gesture's follow-on writes (the resolve after
+ * a reply) take this same binding, never the PR's binding of the moment.
+ */
+export const beginWriteGesture = (pr: PrLocated): GestureStart =>
+  // The write's keys and its account check go under the PR's revision. Only a
+  // PR with no acting answer yet waits: a write on an open tab starts at once.
+  needsActing(pr)
+    ? ensureActing(pr).then(() => captureWriteBinding(pr.locator))
+    : captureWriteBinding(pr.locator);
 
 /** Whether `ref` already has a cached acting answer (guess or answered). */
 export const hasActingAnswer = (ref: PrLocated): boolean => actingOf(ref) !== undefined;

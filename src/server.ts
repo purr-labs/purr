@@ -116,6 +116,7 @@ import {
   IdentitySignedOutError,
   IdentityUnansweredError,
   keychainRefused,
+  ReboundError,
   type RememberOutcome,
   type SessionIdentity,
   type SignedInSet,
@@ -4367,10 +4368,24 @@ const checkRevision = (acct: Account, revision: string | undefined): void => {
   }
 };
 
+/** The binding incarnation a write names (`X-Purr-Incarnation`), if any. */
+const namedIncarnationOf = (req: IncomingMessage): string | undefined => {
+  const header = req.headers[BINDING_INCARNATION_HEADER.toLowerCase()];
+  const value = (Array.isArray(header) ? header[0] : header)?.trim();
+  return value || undefined;
+};
+
+/**
+ * Admits a PR write as `acct`, the PR's bound identity's account: at the revision it names
+ * (`X-Purr-Account`), and, when it names one, at the binding incarnation it names
+ * (`X-Purr-Incarnation`), which must be the PR's live one (`live`) or it is refused as `rebound`.
+ * A write naming no incarnation (its tab knew none) is held to its revision alone.
+ */
 export const admitMutation = async (
   acct: Account,
   rootGh: GitHub,
   req: IncomingMessage,
+  live: BindingIncarnation | null,
 ): Promise<{ lease: Lease; github: GitHub }> => {
   const revision = revisionOf(req);
   if (!revision) {
@@ -4378,6 +4393,8 @@ export const admitMutation = async (
   }
   const lease = await acct.lease();
   checkRevision(acct, revision);
+  const incarnation = namedIncarnationOf(req);
+  if (incarnation !== undefined && incarnation !== live?.incarnation) throw new ReboundError();
   // Spec §13: nothing posts on an unconfirmed source; reads are untouched. The transport's
   // rule: a current lease with a principal is unwritable only while unconfirmed.
   if (lease.kind === "current" && lease.principal !== null && !lease.writable) {
@@ -12768,7 +12785,12 @@ export const startServer = async ({
           writeCtx = servedCtx;
         }
         const admission = writeCtx
-          ? await admitMutation(writeCtx.account, writeCtx.github, req)
+          ? await admitMutation(
+              writeCtx.account,
+              writeCtx.github,
+              req,
+              bindings.incarnationOf(scoped.ref),
+            )
           : undefined;
         preAdmitted = { writeCtx, admission };
         if (isWritePrRoute && op !== null && epochParam !== null) {
@@ -13328,7 +13350,12 @@ export const startServer = async ({
       // to the repo.
       if (scoped && req.method === "POST" && scoped.tail === "attachments") {
         const ctx = servedOrRefused();
-        const { github: gh } = await admitMutation(ctx.account, ctx.github, req);
+        const { github: gh } = await admitMutation(
+          ctx.account,
+          ctx.github,
+          req,
+          bindings.incarnationOf(scoped.ref),
+        );
         const file = asAttachmentFileBody(body);
         const repo = `${scoped.ref.owner}/${scoped.ref.repo}`;
         if (

@@ -6,13 +6,20 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { BINDING_INCARNATION_HEADER, prApiPath, type PrActingPayload } from "@purr/api-types";
+import {
+  BINDING_INCARNATION_HEADER,
+  REBOUND_TEXT,
+  prApiPath,
+  type PrActingPayload,
+} from "@purr/api-types";
 import {
   ApiError,
   IncarnationEndedError,
   api,
   apiBytes,
   apiNdjson,
+  captureWriteBinding,
+  incarnationOfPr,
   post,
   resetAccountRevisionForTests,
 } from "./api.ts";
@@ -60,14 +67,25 @@ const urlOf = (input: RequestInfo | URL): string =>
   typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 
 /** A fetch answering by route; `bound` is the server's live incarnation, which acting reports. */
-const server = (route: (path: string, method: string) => Response | Promise<Response>) => {
-  const calls: { path: string; method: string }[] = [];
+const server = (
+  route: (
+    path: string,
+    method: string,
+    headers: Record<string, string>,
+  ) => Response | Promise<Response>,
+) => {
+  const calls: { path: string; method: string; headers: Record<string, string> }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const call = { path: urlOf(input), method: (init?.method ?? "GET").toUpperCase() };
+      const call = {
+        path: urlOf(input),
+        method: (init?.method ?? "GET").toUpperCase(),
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- executeFetch passes a plain record
+        headers: (init?.headers as Record<string, string> | undefined) ?? {},
+      };
       calls.push(call);
-      return Promise.resolve(route(call.path, call.method));
+      return Promise.resolve(route(call.path, call.method, call.headers));
     }),
   );
   return {
@@ -200,11 +218,16 @@ describe("binding incarnation adoption", () => {
     );
   });
 
-  it("sends no write whose binding moved while it waited for the PR's acting answer", async () => {
+  it("a write whose binding moved while it waited goes out under the one it was issued under: the server refuses it", async () => {
     let actingReads = 0;
     const rebound = Promise.withResolvers<void>();
-    const net = server(async (path) => {
-      if (path !== `${PR}/acting`) return json({ threads: [] }, "i2");
+    const net = server(async (path, _method, sent) => {
+      if (path !== `${PR}/acting`) {
+        // The server admits a write only under the PR's live incarnation.
+        if (sent[BINDING_INCARNATION_HEADER] !== "i2")
+          return json({ error: REBOUND_TEXT, code: "rebound" }, "i2", 409);
+        return json({ threads: [] }, "i2");
+      }
       actingReads += 1;
       if (actingReads === 1) return json(acting(), "i1");
       await rebound.promise;
@@ -215,8 +238,26 @@ describe("binding incarnation adoption", () => {
     staleActing(prKey(ref));
     const write = post(`${PR}/review/comments`, { body: "x" });
     rebound.resolve();
-    await expect(write).rejects.toMatchObject({ code: "account-changed" });
-    expect(net.to("review/comments")).toEqual([]);
+    await expect(write).rejects.toMatchObject({ code: "rebound", message: REBOUND_TEXT });
+    expect(net.to("review/comments").map((c) => c.headers[BINDING_INCARNATION_HEADER])).toEqual([
+      "i1",
+    ]);
+  });
+
+  it("a write names the incarnation of the binding its gesture captured, not the PR's at send", async () => {
+    let live = "i1";
+    const net = server((path) => json(path === `${PR}/acting` ? acting() : {}, live));
+    await ensureActing(ref);
+    const gesture = captureWriteBinding(prKey(ref));
+    live = "i2";
+    await ensureActing(ref).then(() => staleActing(prKey(ref)));
+    await vi.waitFor(() => expect(incarnationOfPr(prKey(ref))).toBe("i2"));
+    await post(`${PR}/review/comments`, { body: "x" }, gesture).catch(() => undefined);
+    await post(`${PR}/review/comments`, { body: "y" }).catch(() => undefined);
+    expect(net.to("review/comments").map((c) => c.headers[BINDING_INCARNATION_HEADER])).toEqual([
+      "i1",
+      "i2",
+    ]);
   });
 
   it("a query whose answer was dropped reads again under the current incarnation", async () => {

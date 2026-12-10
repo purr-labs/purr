@@ -12,6 +12,7 @@ import type {
   RememberScope,
   TabNoticeReason,
 } from "@purr/api-types";
+import { REBOUND_TEXT } from "@purr/api-types";
 import type { Account, IdentityStatus } from "./account/account.ts";
 import type { StoredIdentity } from "./account/settings.ts";
 import { randomUUID } from "node:crypto";
@@ -132,6 +133,17 @@ export class IdentityUnansweredError extends Error {
   constructor(message = "Confirm which identity posts on this tab first") {
     super(message);
     this.name = "IdentityUnansweredError";
+  }
+}
+
+/**
+ * A write naming a binding incarnation (`X-Purr-Incarnation`) its PR is no longer bound as: it
+ * started under a binding that has ended, and nothing of it runs.
+ */
+export class ReboundError extends Error {
+  constructor(message = REBOUND_TEXT) {
+    super(message);
+    this.name = "ReboundError";
   }
 }
 

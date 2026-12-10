@@ -206,11 +206,11 @@ import { LINE_BEFORE_NONE_TEXT, retryText } from "./lib/lineHistory.ts";
 import { sessionQuery } from "./queries/session.ts";
 import {
   actingOf,
+  beginWriteGesture,
   ensureActing,
   hasActingAnswer,
-  needsActing,
-  prRevisionOf,
   runPrWrite,
+  type GestureStart,
 } from "./queries/acting.ts";
 import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMutations.ts";
 import { reviewQuery } from "./queries/review.ts";
@@ -493,12 +493,11 @@ const settleCommentEdit = (pr: PrLocated, id: string, body: string, error?: unkn
  * Uploads one pasted/dropped attachment, returning its hosted URL. A PR write
  * (spec §8.3): posted to `…/attachments` of `pr` (the open PR by default),
  * whose repo GitHub requires for a user-attachment upload, as that PR's tab
- * identity at its revision. Bound to the identity the tab acts as when the
- * file was pasted or dropped: the write is registered at once (so no switch
- * starts while the file waits in `schedule` or is read), and when the tab's
- * revision moved meanwhile anyway (a re-route) the upload is refused as
- * `account-changed`, as a write is that waited for an acting answer that
- * moved, rather than sent as the new identity. `schedule` runs the reading
+ * identity at its revision. Sent under the binding the tab acts as when the
+ * file was pasted or dropped (`beginWriteGesture`): the write is registered at
+ * once (so no switch starts while the file waits in `schedule` or is read), and
+ * when the tab was rebound meanwhile anyway (a re-route) the server refuses it
+ * rather than upload it as the new identity. `schedule` runs the reading
  * and the post (the caller's upload queue). Throws — the caller
  * (useAttachmentPaste) owns the placeholder cleanup and the toast, since it
  * must undo its own text edit.
@@ -514,22 +513,15 @@ export const uploadAttachment = (
   } catch (error) {
     return Promise.reject(error);
   }
-  const revision = prRevisionOf(target);
+  const gesture = beginWriteGesture(target);
   return runPrWrite(target, () =>
     schedule(async () => {
       const data = encodeBase64(await file.arrayBuffer());
-      if (revision !== null && prRevisionOf(target) !== revision) {
-        throw new ApiError(
-          "The tab's account changed before this was sent",
-          409,
-          "account-changed",
-        );
-      }
-      return post<AttachmentPayload>(`${prApiPath(target)}/attachments`, {
-        name: file.name,
-        contentType: file.type,
-        data,
-      });
+      return post<AttachmentPayload>(
+        `${prApiPath(target)}/attachments`,
+        { name: file.name, contentType: file.type, data },
+        await gesture,
+      );
     }),
   ).then((payload) => payload.url);
 };
@@ -573,6 +565,7 @@ export const updatePrDescription = async (
                 "PATCH",
                 withOperation(prUrl(pr, "/review/description"), operation),
                 payload,
+                operation.binding,
               ),
             // Committed with its answer lost: what it wrote is what GitHub now has.
             () => ({ ok: true, body }),
@@ -670,14 +663,9 @@ const settledReviewWrite = async <R, C>(
   pr: PrLocated,
   request: (operation: Operation) => Promise<R>,
   committed: (outcome: CommittedOutcome) => C,
-  binding?: WriteBinding,
+  binding: WriteBinding,
 ): Promise<R | C> => {
-  const outcome = await sendReviewWrite(
-    pr,
-    (op, epoch) => request({ op, epoch }),
-    (again) => openForWrite(pr, again),
-    binding,
-  );
+  const outcome = await sendReviewWrite(pr, request, (again) => openForWrite(pr, again), binding);
   if (outcome.kind === "answered") return outcome.answer;
   if (outcome.kind === "committed") return committed(outcome);
   if (outcome.kind === "refused") {
@@ -691,21 +679,6 @@ const settledReviewWrite = async <R, C>(
   }
   throw new WriteNotSettledError(MAY_NOT_BE_POSTED_TEXT);
 };
-
-/** A write gesture's binding: at once, or once the PR's acting answer is read. */
-type GestureStart = WriteBinding | Promise<WriteBinding>;
-
-/**
- * Starts a write gesture on `pr`: the binding every write of it goes under, captured once (after
- * the PR's acting answer, when it has none yet). A gesture's follow-on writes (the resolve after
- * a reply) take this same binding, never the PR's binding of the moment.
- */
-const beginWriteGesture = (pr: PrLocated): GestureStart =>
-  // The write's keys and its account check go under the PR's revision. Only a
-  // PR with no acting answer yet waits: a write on an open tab starts at once.
-  needsActing(pr)
-    ? ensureActing(pr).then(() => captureWriteBinding(pr.locator))
-    : captureWriteBinding(pr.locator);
 
 /**
  * Runs a review write (`fn`, sent as `operation`) and projects its pending edit over server
@@ -750,7 +723,7 @@ const projectReviewWrite = async (
     client,
     pr,
     edit,
-    () => fn(binding),
+    fn,
     temporary || scopeId?.startsWith("comment:") ? "outbox-capable" : scopeId,
     temporary,
     binding,
@@ -2092,7 +2065,7 @@ const queueCheck = <
   cached: SessionWithRanges,
   scope: string,
   verdicts: ReadonlyMap<string, boolean>,
-  request: (expectedHead: string, op: string, epoch: number) => Promise<R>,
+  request: (expectedHead: string, operation: Operation) => Promise<R>,
   landed: (result: R, writeToken: number) => void,
 ): Promise<void> => {
   const identities = captureIdentities(cached, scope);
@@ -2111,7 +2084,7 @@ const queueCheck = <
 
   return enqueue<R>(pr, {
     intent: entry,
-    send: (op, epoch) => request(expectedHead, op, epoch),
+    send: (operation) => request(expectedHead, operation),
     landed: (outcome) => {
       reviewWriteLanded(pr, writeToken);
       if (outcome.kind === "answered") {
@@ -2223,14 +2196,18 @@ const setReviewedFor = (
     cached,
     scope,
     new Map([[path, reviewed]]),
-    (expectedHead, op, epoch) =>
-      post<ReviewedResult>(withOperation(prUrl(pr, "/reviewed"), { op, epoch }), {
-        path,
-        commit: scope,
-        reviewed,
-        expectedHead,
-        mode: modeOf(useUi.getState()),
-      }),
+    (expectedHead, operation) =>
+      post<ReviewedResult>(
+        withOperation(prUrl(pr, "/reviewed"), operation),
+        {
+          path,
+          commit: scope,
+          reviewed,
+          expectedHead,
+          mode: modeOf(useUi.getState()),
+        },
+        operation.binding,
+      ),
     (result, writeToken) => {
       landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
       // A check the optimism kept unchecked advances once its answer
@@ -2664,15 +2641,13 @@ export const undoLastReview = async (
 
   await enqueue<UndoResult>(pr, {
     intent,
-    send: async (op, epoch, stillBound) => {
+    send: async (operation) => {
       let targetId = targetTransactionId;
       if (targetId === undefined) {
         const ok = await waitForUndoTop(pr, intent);
         if (!ok) {
           throw new ApiError("Undo cancelled", 400, "cancelled");
         }
-        // The top it undoes is read, and the Undo sent, only as the identity it was pressed under.
-        stillBound();
         const composed = getSessionFor(pr);
         const top = composed?.undoTop;
         if (top) {
@@ -2680,10 +2655,11 @@ export const undoLastReview = async (
         }
       }
       return post<UndoResult>(
-        withOperation(prUrl(pr, "/review/undo"), { op, epoch }),
+        withOperation(prUrl(pr, "/review/undo"), operation),
         targetId !== undefined
           ? { transactionId: targetId, mode: modeOf(useUi.getState()) }
           : { mode: modeOf(useUi.getState()) },
+        operation.binding,
       );
     },
     landed: (out) => {
@@ -2831,14 +2807,18 @@ const bulkSetReviewedFor = (pr: PrLocated, paths: string[], reviewed: boolean): 
     cached,
     scope,
     new Map(paths.map((path) => [path, reviewed])),
-    (expectedHead, op, epoch) =>
-      post<ReviewedBulkResult>(withOperation(prUrl(pr, "/reviewed/bulk"), { op, epoch }), {
-        paths,
-        commit: scope,
-        reviewed,
-        expectedHead,
-        mode: modeOf(useUi.getState()),
-      }),
+    (expectedHead, operation) =>
+      post<ReviewedBulkResult>(
+        withOperation(prUrl(pr, "/reviewed/bulk"), operation),
+        {
+          paths,
+          commit: scope,
+          reviewed,
+          expectedHead,
+          mode: modeOf(useUi.getState()),
+        },
+        operation.binding,
+      ),
     (result, writeToken) => {
       const undoInfo: OfferedUndoInfo = {
         at: result.at,
@@ -2955,15 +2935,19 @@ const addCommentTo = async (
     const review = await mutateReview(
       pr,
       (operation) =>
-        post<ReviewPayload>(withOperation(prUrl(pr, "/review/comments"), operation), {
-          path,
-          side,
-          line,
-          ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
-          body,
-          mode,
-          ...(commit === undefined ? {} : { commit }),
-        }),
+        post<ReviewPayload>(
+          withOperation(prUrl(pr, "/review/comments"), operation),
+          {
+            path,
+            side,
+            line,
+            ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
+            body,
+            mode,
+            ...(commit === undefined ? {} : { commit }),
+          },
+          operation.binding,
+        ),
       undefined,
       undefined,
       temporaryComment(body, {
@@ -3289,12 +3273,16 @@ const addFileCommentTo = async (
     const review = await mutateReview(
       pr,
       (operation) =>
-        post<ReviewPayload>(withOperation(prUrl(pr, "/review/comments"), operation), {
-          path,
-          subjectType: "FILE",
-          body,
-          mode,
-        }),
+        post<ReviewPayload>(
+          withOperation(prUrl(pr, "/review/comments"), operation),
+          {
+            path,
+            subjectType: "FILE",
+            body,
+            mode,
+          },
+          operation.binding,
+        ),
       undefined,
       undefined,
       temporaryComment(body, {
@@ -3400,10 +3388,15 @@ export const updateComment = (id: string, body: string): Promise<boolean> => {
       await mutateReview(
         pr,
         (operation) =>
-          send<ReviewPayload>("PATCH", withOperation(prUrl(pr, "/review/comments"), operation), {
-            id,
-            body,
-          }),
+          send<ReviewPayload>(
+            "PATCH",
+            withOperation(prUrl(pr, "/review/comments"), operation),
+            {
+              id,
+              body,
+            },
+            operation.binding,
+          ),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id, body },
@@ -3424,9 +3417,14 @@ export const deleteComment = (id: string): Promise<void> => {
       await mutateReview(
         pr,
         (operation) =>
-          send<ReviewPayload>("DELETE", withOperation(prUrl(pr, "/review/comments"), operation), {
-            id,
-          }),
+          send<ReviewPayload>(
+            "DELETE",
+            withOperation(prUrl(pr, "/review/comments"), operation),
+            {
+              id,
+            },
+            operation.binding,
+          ),
         undefined,
         `comment:${id}`,
         { kind: "comment-change", id },
@@ -3447,7 +3445,11 @@ export const adoptOutbox = async (
   const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
     const review = await mutateReview(pr, (operation) =>
-      post<ReviewPayload>(withOperation(prUrl(pr, "/outbox/adopt"), operation), { entryIds }),
+      post<ReviewPayload>(
+        withOperation(prUrl(pr, "/outbox/adopt"), operation),
+        { entryIds },
+        operation.binding,
+      ),
     );
     return review;
   } catch (error) {
@@ -3463,7 +3465,11 @@ export const discardOutbox = async (
   const pr = targetPr === undefined ? activePr() : writableTarget(targetPr);
   try {
     const review = await mutateReview(pr, (operation) =>
-      post<ReviewPayload>(withOperation(prUrl(pr, "/outbox/discard"), operation), { entryIds }),
+      post<ReviewPayload>(
+        withOperation(prUrl(pr, "/outbox/discard"), operation),
+        { entryIds },
+        operation.binding,
+      ),
     );
     return review;
   } catch (error) {
@@ -3480,7 +3486,11 @@ export const requeueOutbox = async (entryIds: string[]): Promise<ReviewWriteResu
   const pr = activePr();
   try {
     return await mutateReview(pr, (operation) =>
-      post<ReviewPayload>(withOperation(prUrl(pr, "/outbox/requeue"), operation), { entryIds }),
+      post<ReviewPayload>(
+        withOperation(prUrl(pr, "/outbox/requeue"), operation),
+        { entryIds },
+        operation.binding,
+      ),
     );
   } catch (error) {
     failureToast("Post again failed", error);
@@ -3525,10 +3535,14 @@ const replyToThreadOn = async (
     const review = await mutateReview(
       pr,
       (operation) =>
-        post<ReviewPayload>(withOperation(prUrl(pr, "/review/replies"), operation), {
-          threadId,
-          body,
-        }),
+        post<ReviewPayload>(
+          withOperation(prUrl(pr, "/review/replies"), operation),
+          {
+            threadId,
+            body,
+          },
+          operation.binding,
+        ),
       undefined,
       undefined,
       temporaryComment(body, {
@@ -3668,7 +3682,12 @@ const setThreadResolvedFor = async (
   try {
     return await mutateReview(
       ref,
-      (operation) => post<ReviewPayload>(withOperation(prUrl(ref, tail), operation), { threadId }),
+      (operation) =>
+        post<ReviewPayload>(
+          withOperation(prUrl(ref, tail), operation),
+          { threadId },
+          operation.binding,
+        ),
       { kind: "resolve", threadId, resolved },
       undefined,
       undefined,
@@ -3730,9 +3749,13 @@ const resolveThreadWithUndo = (
         return settledReviewWrite(
           pr,
           (operation) =>
-            post<ReviewPayload>(withOperation(prUrl(pr, "/review/unresolve"), operation), {
-              threadId,
-            }),
+            post<ReviewPayload>(
+              withOperation(prUrl(pr, "/review/unresolve"), operation),
+              {
+                threadId,
+              },
+              operation.binding,
+            ),
           acknowledgedReview,
           binding,
         );
@@ -3830,7 +3853,8 @@ const requestReviewerOn = async (pr: PrLocated, login: string): Promise<void> =>
       queryClient,
       pr,
       undefined,
-      () => post<PrChecksPayload>(prUrl(pr, "/review/reviewers/request"), { login }),
+      (binding) =>
+        post<PrChecksPayload>(prUrl(pr, "/review/reviewers/request"), { login }, binding),
       `reviewer:${login}`,
     );
     toast(`Review re-requested from ${login}`);
@@ -3883,7 +3907,7 @@ const addReviewerOn = async (pr: PrLocated, login: string): Promise<void> => {
       queryClient,
       pr,
       { kind: "reviewer", login, active: true },
-      () => post<PrChecksPayload>(prUrl(pr, "/review/reviewers"), { login }),
+      (binding) => post<PrChecksPayload>(prUrl(pr, "/review/reviewers"), { login }, binding),
       `reviewer:${login}`,
     );
     toast(`Requested a review from ${login}`);
@@ -3910,7 +3934,8 @@ const removeReviewerOn = async (pr: PrLocated, login: string): Promise<void> => 
       queryClient,
       pr,
       { kind: "reviewer", login, active: false },
-      () => send<PrChecksPayload>("DELETE", prUrl(pr, "/review/reviewers"), { login }),
+      (binding) =>
+        send<PrChecksPayload>("DELETE", prUrl(pr, "/review/reviewers"), { login }, binding),
       `reviewer:${login}`,
     );
     toast(`Removed the review request for ${login}`);
@@ -3936,7 +3961,7 @@ const addAssigneeOn = async (pr: PrLocated, login: string): Promise<void> => {
       queryClient,
       pr,
       { kind: "assignee", login, active: true },
-      () => post<PrChecksPayload>(prUrl(pr, "/review/assignees"), { login }),
+      (binding) => post<PrChecksPayload>(prUrl(pr, "/review/assignees"), { login }, binding),
       `assignee:${login}`,
     );
     toast(`Assigned ${login}`);
@@ -3957,7 +3982,8 @@ const removeAssigneeOn = async (pr: PrLocated, login: string): Promise<void> => 
       queryClient,
       pr,
       { kind: "assignee", login, active: false },
-      () => send<PrChecksPayload>("DELETE", prUrl(pr, "/review/assignees"), { login }),
+      (binding) =>
+        send<PrChecksPayload>("DELETE", prUrl(pr, "/review/assignees"), { login }, binding),
       `assignee:${login}`,
     );
     toast(`Unassigned ${login}`);
@@ -4011,8 +4037,8 @@ const mergePullRequestOn = async (
       queryClient,
       pr,
       undefined,
-      async () => {
-        result = await post<MergeResultPayload>(prUrl(pr, "/merge"), input);
+      async (binding) => {
+        result = await post<MergeResultPayload>(prUrl(pr, "/merge"), input, binding);
         return result.checks;
       },
       "merge",
@@ -4091,8 +4117,12 @@ const deleteHeadBranchOn = async (pr: PrLocated): Promise<void> => {
       queryClient,
       pr,
       undefined,
-      async () => {
-        result = await post<DeleteBranchResultPayload>(prUrl(pr, "/merge/delete-branch"), {});
+      async (binding) => {
+        result = await post<DeleteBranchResultPayload>(
+          prUrl(pr, "/merge/delete-branch"),
+          {},
+          binding,
+        );
         return result.checks;
       },
       "merge",
@@ -4362,17 +4392,19 @@ const toggleReactionOn = async (
       queryClient,
       pr,
       { kind: "reaction", subjectId, content, active: !remove },
-      () =>
+      (binding) =>
         settledReviewWrite(
           pr,
           async (operation) => {
             const { receipt } = await post<{ receipt: WriteReceipt }>(
               withOperation(prUrl(pr, "/review/reactions"), operation),
               { subjectId, content, remove },
+              operation.binding,
             );
             return { ...base, receipt };
           },
           acknowledgedReview,
+          binding,
         ),
       `reaction:${subjectId}:${content}`,
     );
@@ -4417,9 +4449,13 @@ export const addConversationComment = (body: string): Promise<boolean> => {
       const review = await mutateReview(
         pr,
         (operation) =>
-          post<ReviewPayload>(withOperation(prUrl(pr, "/review/conversation"), operation), {
-            body,
-          }),
+          post<ReviewPayload>(
+            withOperation(prUrl(pr, "/review/conversation"), operation),
+            {
+              body,
+            },
+            operation.binding,
+          ),
         undefined,
         undefined,
         temporaryComment(body, { type: "conversation" }),
@@ -4453,6 +4489,7 @@ export const updateConversationComment = (id: string, body: string): Promise<boo
             "PATCH",
             withOperation(prUrl(pr, "/review/conversation"), operation),
             { id, body },
+            operation.binding,
           ),
         undefined,
         `comment:${id}`,
@@ -4475,10 +4512,15 @@ export const updateSubmittedReview = (id: string, body: string): Promise<boolean
       await mutateReview(
         pr,
         (operation) =>
-          send<ReviewPayload>("PATCH", withOperation(prUrl(pr, "/review/reviews"), operation), {
-            id,
-            body,
-          }),
+          send<ReviewPayload>(
+            "PATCH",
+            withOperation(prUrl(pr, "/review/reviews"), operation),
+            {
+              id,
+              body,
+            },
+            operation.binding,
+          ),
         undefined,
         `review:${id}`,
         { kind: "comment-change", id, body },
@@ -4503,6 +4545,7 @@ export const deleteConversationComment = (id: string): Promise<void> => {
             "DELETE",
             withOperation(prUrl(pr, "/review/conversation"), operation),
             { id },
+            operation.binding,
           ),
         undefined,
         `comment:${id}`,
@@ -4681,15 +4724,19 @@ export const batchSetMarks = async (
 
   const outcome = await enqueue<MarkBatchResponse>(pr, {
     intent: entry,
-    send: (op, epoch) =>
-      post<MarkBatchResponse>(withOperation(prUrl(pr, "/marks/batch"), { op, epoch }), {
-        scope,
-        expectedBase,
-        expectedHead,
-        changes,
-        mode: modeOf(useUi.getState()),
-        ...(options?.names ? { names: options.names } : {}),
-      }),
+    send: (operation) =>
+      post<MarkBatchResponse>(
+        withOperation(prUrl(pr, "/marks/batch"), operation),
+        {
+          scope,
+          expectedBase,
+          expectedHead,
+          changes,
+          mode: modeOf(useUi.getState()),
+          ...(options?.names ? { names: options.names } : {}),
+        },
+        operation.binding,
+      ),
     landed: (out) => {
       reviewWriteLanded(pr, writeToken);
       if (out.kind === "answered") {
@@ -6454,7 +6501,11 @@ export const setReviewBody = (
       await mutateReview(
         pr,
         (operation) =>
-          post<ReviewPayload>(withOperation(prUrl(pr, "/review/body"), operation), { body }),
+          post<ReviewPayload>(
+            withOperation(prUrl(pr, "/review/body"), operation),
+            { body },
+            operation.binding,
+          ),
         undefined,
         undefined,
         { kind: "pending-body", id: `temporary-review:${crypto.randomUUID()}`, body },
@@ -6492,17 +6543,19 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
       client,
       pr,
       { kind: "finish-review", discard: false },
-      () =>
+      (binding) =>
         settledReviewWrite(
           pr,
           async (operation) => {
             result = await post<SubmitResult>(
               withOperation(prUrl(pr, "/review/submit"), operation),
               { event, body },
+              operation.binding,
             );
             return { ...base, ...(result.receipt ? { receipt: result.receipt } : {}) };
           },
           acknowledgedReview,
+          binding,
         ),
       "review:submit",
     );
@@ -6526,7 +6579,13 @@ export const discardReview = (body = ""): Promise<void> => {
     const sentAs = actingOf(pr)?.identityKey ?? null;
     const review = await mutateReview(
       pr,
-      (operation) => send<ReviewPayload>("DELETE", withOperation(prUrl(pr, "/review"), operation)),
+      (operation) =>
+        send<ReviewPayload>(
+          "DELETE",
+          withOperation(prUrl(pr, "/review"), operation),
+          undefined,
+          operation.binding,
+        ),
       undefined,
       undefined,
       { kind: "finish-review", discard: true },
