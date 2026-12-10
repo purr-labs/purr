@@ -333,28 +333,36 @@ export const outboxOf = (change: OutboxChange, store: string = stateDir()): Outb
   return own.entries.length === 0 ? null : own;
 };
 
+/**
+ * Persists the PR's outbox (removes its file once it has no entries). A write that fails throws
+ * `OutboxPersistError`: the change may or may not be on disk.
+ */
 export const saveOutbox = (outbox: Outbox, store: string = stateDir()): void => {
   const path = fileFor(outbox.repo, outbox.number, store);
-  if (outbox.entries.length === 0) {
-    rmSync(path, { force: true });
-    return;
+  try {
+    if (outbox.entries.length === 0) {
+      rmSync(path, { force: true });
+      return;
+    }
+    mkdirSync(store, { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    writeFileSync(
+      tmp,
+      JSON.stringify(
+        {
+          ...outbox,
+          version: OUTBOX_SCHEMA_VERSION,
+          entries: outbox.entries.map((entry) => ({ ...entry, dispatch: dispatchOf(entry) })),
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    );
+    renameSync(tmp, path);
+  } catch (error) {
+    throw new OutboxPersistError(error);
   }
-  mkdirSync(store, { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(
-    tmp,
-    JSON.stringify(
-      {
-        ...outbox,
-        version: OUTBOX_SCHEMA_VERSION,
-        entries: outbox.entries.map((entry) => ({ ...entry, dispatch: dispatchOf(entry) })),
-      },
-      null,
-      2,
-    ),
-    { mode: 0o600 },
-  );
-  renameSync(tmp, path);
 };
 
 /**
@@ -520,11 +528,7 @@ export const removeEntries = (
   if (removed.some((entry) => entry.dispatch === "maybe-sent")) throw new OutboxSendingError();
   if (removed.length === 0) return 0;
   outbox.entries = outbox.entries.filter((entry) => !removed.includes(entry));
-  try {
-    saveOutbox(outbox, store);
-  } catch (error) {
-    throw new OutboxPersistError(error);
-  }
+  saveOutbox(outbox, store);
   return removed.length;
 };
 

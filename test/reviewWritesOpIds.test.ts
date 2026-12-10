@@ -1032,6 +1032,26 @@ void test("an outbox discard whose removal cannot be saved answers outcome-unkno
   }
 });
 
+void test("a queued comment edit or delete whose save fails answers outcome-unknown, as its lookup does", async (t) => {
+  const { server, sendWrite, lookup } = await setupPr(t);
+  server.gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
+  const res = await sendWrite("POST", "review/conversation", "op-q1", { body: "queued" });
+  assert.equal(res.status, 200, await res.clone().text());
+  const id = `local:${loadOutbox("octo/smoke", 1, server.stateDirectory)!.entries[0]!.id}`;
+  const dir = dirname(outboxFile(server.stateDirectory, "octo/smoke", 1));
+  chmodSync(dir, 0o500);
+  try {
+    const edit = await sendWrite("PATCH", "review/conversation", "op-edit", { id, body: "new" });
+    assert.equal((await parseJson(edit)).code, "outcome-unknown");
+    assert.equal((await lookup("op-edit")).status, "unknown");
+    const remove = await sendWrite("DELETE", "review/conversation", "op-delete", { id });
+    assert.equal((await parseJson(remove)).code, "outcome-unknown");
+    assert.equal((await lookup("op-delete")).status, "unknown");
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+});
+
 void test("late POST arriving after lookup is refused with zero GitHub calls", async (t) => {
   const { server, sendWrite, lookup } = await setupPr(t);
   let mutationCalls = 0;

@@ -4278,21 +4278,31 @@ const committedReceiptOf = (result: unknown): CommittedReceipt => {
   return { ...(ack ? { ack } : {}), ...(queued ? { queued: true as const } : {}) };
 };
 
-const runGitHubWrite = async <T>(
+/**
+ * Runs write `fn` as operation `op` (`runAsOperation`, its durable write records the id) and
+ * settles the id on its outcome. Its answer commits it, at the revision and with the receipt the
+ * answer names (else the change's revision); a `CommittedError` commits what it names; a failure
+ * once GitHub accepted the mutation commits the change's revision (`CommittedError`); a failure
+ * once it may have been sent, or an outbox change whose save failed, is not known
+ * (`OutcomeUnknownError`); a local change's write left unresolved on disk stays pending, so a
+ * retry under its id is not run again and is never answered as a success; anything else
+ * refuses it.
+ */
+const settleOperation = async <T>(
   op: { ops: OperationRegistry; id: string } | undefined,
-  entry: SessionEntry,
+  change: { readonly session: { readonly ledger: { readonly revision: number } } },
   fn: (attempt: MutationAttempt) => Promise<T>,
 ): Promise<T> => {
   const attempt = createMutationAttempt();
   try {
-    const result = await runWithMutationAttempt(attempt, () => fn(attempt));
-    if (op) {
-      op.ops.commit(
-        op.id,
-        committedRevisionOf(result, entry.session.ledger.revision),
-        committedReceiptOf(result),
-      );
-    }
+    const result = await runAsOperation(op?.id, () =>
+      runWithMutationAttempt(attempt, () => fn(attempt)),
+    );
+    op?.ops.commit(
+      op.id,
+      committedRevisionOf(result, change.session.ledger.revision),
+      committedReceiptOf(result),
+    );
     return result;
   } catch (error) {
     if (error instanceof CommittedError) {
@@ -4300,39 +4310,26 @@ const runGitHubWrite = async <T>(
       throw error;
     }
     if (attempt.phase === "accepted") {
-      const committed = entry.session.ledger.revision;
+      const committed = change.session.ledger.revision;
       op?.ops.commit(op.id, committed);
       throw new CommittedError(committed, error);
     }
-    if (attempt.phase === "maybe-sent") {
+    if (attempt.phase === "maybe-sent" || error instanceof outbox.OutboxPersistError) {
       op?.ops.unknown(op.id);
       throw new OutcomeUnknownError(error);
     }
-    op?.ops.refuse(op.id);
+    if (!unresolvedInLocalState(error)) op?.ops.refuse(op.id);
     throw error;
   }
 };
 
-const runWithOp = async <T extends { committed: number }>(
-  op: { ops: OperationRegistry; id: string } | undefined,
-  fn: () => Promise<T>,
-): Promise<T> => {
-  if (!op) return await fn();
-  try {
-    const result = await runAsOperation(op.id, fn);
-    op.ops.commit(op.id, result.committed);
-    return result;
-  } catch (error) {
-    if (error instanceof CommittedError) {
-      op.ops.commit(op.id, error.committed);
-    } else if (!unresolvedInLocalState(error)) {
-      // A local change's write that is on disk neither committed nor refused stays pending: a
-      // retry under its id is not run again, and is never answered as a success.
-      op.ops.refuse(op.id);
-    }
-    throw error;
-  }
-};
+/** Answers a write whose change has another owner now: 409 `stale_epoch`, naming its epoch. */
+const sendStaleEpoch = (res: ServerResponse, epoch: number | null): void =>
+  sendJson(res, 409, {
+    error: responseError("this PR has another owner now; read it again").message,
+    code: "stale_epoch",
+    epoch,
+  });
 
 const revisionOf = (req: IncomingMessage): string | undefined => {
   const header = req.headers["x-purr-account"];
@@ -6539,8 +6536,8 @@ export const startServer = async ({
    * A local change's review writes, by route: each through its change's own operations, in the
    * change's write lane (`localSessions.write`, entered once; a mark write through
    * `applyReviewWrite`).
-   * Each answers its response and the revision its operation id records (`runWithOp`). GitHub's
-   * write routes are its own, in `prRoutes`.
+   * Each answers its response and the revision its operation id records (`settleOperation`).
+   * GitHub's write routes are its own, in `prRoutes`.
    */
   const localWrites: Readonly<
     Record<string, (session: LocalSession, body: unknown) => Promise<LocalWritten>>
@@ -6804,8 +6801,8 @@ export const startServer = async ({
    * Registers a write's operation id (`?op=<id>&epoch=<n>`) on `ledger`, the change's ledger this
    * process holds. Another owner's epoch (or none held) is refused (409 `stale_epoch`); an id seen
    * before answers its recorded outcome. `admitted` runs once the epoch is current, before the id
-   * is registered. Answers the operation to settle (`runWithOp`), or null once the request has
-   * been answered.
+   * is registered. Answers the operation to settle (`settleOperation`), or null once the request
+   * has been answered.
    */
   const registerOperation = (
     res: ServerResponse,
@@ -6816,11 +6813,7 @@ export const startServer = async ({
   ): { ledger: Ledger; ops: OperationRegistry; id: string } | null => {
     const epoch = Number(epochParam);
     if (!ledger || Number.isNaN(epoch) || ledger.epoch !== epoch) {
-      sendJson(res, 409, {
-        error: responseError("this PR has another owner now; read it again").message,
-        code: "stale_epoch",
-        epoch: ledger?.epoch ?? null,
-      });
+      sendStaleEpoch(res, ledger?.epoch ?? null);
       return null;
     }
     const prior = ledger.ops.register(id);
@@ -6955,6 +6948,8 @@ export const startServer = async ({
         ? registerOperation(res, owners.getChange(id), opId, epochParam)
         : undefined;
     if (op === null) return;
+    // Refused explicitly, never by a sweep of ids left pending: a write left unresolved on disk
+    // keeps its id pending on purpose (`settleOperation`).
     let session: LocalSession;
     try {
       session = await localSessions.open(id);
@@ -6965,18 +6960,14 @@ export const startServer = async ({
     if (op !== undefined && session.ledger !== op.ledger) {
       // The ownership the id was registered under ended before the write was admitted.
       op.ops.refuse(op.id);
-      return sendJson(res, 409, {
-        error: responseError("this PR has another owner now; read it again").message,
-        code: "stale_epoch",
-        epoch: session.ledger.epoch,
-      });
+      return sendStaleEpoch(res, session.ledger.epoch);
     }
     const end = session.ledger.admit();
     try {
       // The operation id settles on the write's own outcome (a `CommittedError` included),
       // before a provider's failure is attributed to it.
       const { answer } = await fromProvider(id.provider, () =>
-        runWithOp(op, () =>
+        settleOperation(op, { session }, () =>
           storeCommitted(session, () =>
             declared === null ? write!(session, body) : runDeclared(session, declared.name, body),
           ),
@@ -10146,7 +10137,7 @@ export const startServer = async ({
     },
 
     "POST reviewed": async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {
-      return runWithOp(op, async () => {
+      return settleOperation(op, entry, async () => {
         const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
         const response = await runReviewWrite(entry, ref, {
           scope: commit ?? HEAD_SCOPE,
@@ -10167,7 +10158,7 @@ export const startServer = async ({
       scopes,
       op,
     ): Promise<ReviewedBulkResult> => {
-      return runWithOp(op, async () => {
+      return settleOperation(op, entry, async () => {
         const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
         const response = await runReviewWrite(entry, ref, {
           scope: commit ?? HEAD_SCOPE,
@@ -10181,7 +10172,7 @@ export const startServer = async ({
     },
 
     "POST review/undo": async (entry, ref, url, body, scopes, op): Promise<UndoResult> => {
-      return runWithOp(op, async () => {
+      return settleOperation(op, entry, async () => {
         const { transactionId, mode } = asUndoBody(body);
         const { headChanges, ...outcome } = await undoReviewWrite(
           entry.session,
@@ -10220,7 +10211,7 @@ export const startServer = async ({
     },
 
     "POST review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async (attempt) => {
+      settleOperation(op, entry, async (attempt) => {
         const session = entry.session;
         const comment = asReviewCommentBody(body);
         // A review-mode comment was refused before the open where the provider has no pending
@@ -10299,7 +10290,7 @@ export const startServer = async ({
       }),
 
     "PATCH review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const session = entry.session;
         const { id, body: text } = asCommentEditBody(body);
         // A local (unsynced) comment's edit is an outbox write — no GitHub
@@ -10333,7 +10324,7 @@ export const startServer = async ({
       }),
 
     "DELETE review/comments": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const session = entry.session;
         const { id } = asCommentDeleteBody(body);
         // Deleting a local comment (a stuck syncError entry included) just
@@ -10364,7 +10355,7 @@ export const startServer = async ({
       }),
 
     "POST review/replies": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async (attempt) => {
+      settleOperation(op, entry, async (attempt) => {
         const { threadId, body: text } = asThreadReplyBody(body);
         // A local thread has no GitHub node id to anchor a reply to until its
         // own replay lands — replaying a reply before/without its thread would
@@ -10404,7 +10395,7 @@ export const startServer = async ({
       }),
 
     "POST review/resolve": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         requireOnline();
         await withOwnMutation(ref, async () => {
           await changeOperationsOf(entry.session, gh!, hostCapabilities()).resolveThread(
@@ -10416,7 +10407,7 @@ export const startServer = async ({
       }),
 
     "POST review/unresolve": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         requireOnline();
         await withOwnMutation(ref, async () => {
           await changeOperationsOf(entry.session, gh!, hostCapabilities()).unresolveThread(
@@ -10428,7 +10419,7 @@ export const startServer = async ({
       }),
 
     "POST review/reactions": async (entry, ref, url, body, _scopes, op, req, gh) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         requireOnline();
         const { subjectId, content, remove } = asReactionBody(body);
         // The own-mutation window is needed because a reaction bumps the
@@ -10447,7 +10438,7 @@ export const startServer = async ({
       }),
 
     "POST review/body": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const session = entry.session;
         requireOnline();
         const text = asReviewBodyBody(body).body ?? "";
@@ -10489,7 +10480,7 @@ export const startServer = async ({
       _lease,
       opts,
     ): Promise<SubmitResult> =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const { session } = entry;
         requireOnline();
         const { event, body: text } = asSubmitBody(body);
@@ -10559,7 +10550,7 @@ export const startServer = async ({
       }),
 
     "DELETE review": async (entry, ref, _url, _body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const session = entry.session;
         requireOnline();
         const change = changeOperationsOf(session, gh!, hostCapabilities());
@@ -10575,7 +10566,7 @@ export const startServer = async ({
       }),
 
     "POST review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async (attempt) => {
+      settleOperation(op, entry, async (attempt) => {
         const session = entry.session;
         const { body: text } = asConversationBody(body);
         if (!connectivity.isOnline()) {
@@ -10603,7 +10594,7 @@ export const startServer = async ({
       }),
 
     "PATCH review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const session = entry.session;
         const { id, body: text } = asCommentEditBody(body);
         // Local (unsynced) conversation comments edit in the outbox, same as
@@ -10638,7 +10629,7 @@ export const startServer = async ({
       }),
 
     "DELETE review/conversation": async (entry, ref, url, body, _scopes, op, req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const session = entry.session;
         const { id } = asCommentDeleteBody(body);
         if (outbox.isLocalId(id)) {
@@ -10667,7 +10658,7 @@ export const startServer = async ({
       }),
 
     "PATCH review/reviews": async (entry, ref, _url, body, _scopes, op, _req, gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const { id, body: text } = asCommentEditBody(body);
         requireOnline();
         await withOwnMutation(ref, async () => {
@@ -10678,7 +10669,7 @@ export const startServer = async ({
       }),
 
     "POST outbox/adopt": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         requireCurrent(entry, lease!);
         // Adopted entries become the session identity's: the one this write was admitted as.
         const { account: ownerAccount } = ctxOf(entry.session);
@@ -10706,21 +10697,12 @@ export const startServer = async ({
     // The batch is one removal: checked whole first, so a refusal removes nothing, and persisted
     // once, so its answer and its lookup agree.
     "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) => {
-      try {
+      await settleOperation(op, entry, async () => {
         requireCurrent(entry, lease!);
         const { entryIds } = asEntryIdsBody(body);
         outbox.removeEntries(outboxChangeOf(entry.session), entryIds, hostStateDir(entry.session));
-      } catch (error) {
-        // A failed write of the removal is not known, and answers so; anything else refused it
-        // before anything was removed.
-        if (error instanceof outbox.OutboxPersistError) {
-          op?.ops.unknown(op.id);
-          throw new OutcomeUnknownError(error);
-        }
-        op?.ops.refuse(op.id);
-        throw error;
-      }
-      op?.ops.commit(op.id, entry.session.ledger.revision);
+        return { committed: entry.session.ledger.revision };
+      });
       const payload = await updateReviewPayload(entry, ref).catch(() =>
         getOfflineReviewPayload(entry),
       );
@@ -10728,7 +10710,7 @@ export const startServer = async ({
     },
 
     "POST outbox/requeue": async (entry, ref, _url, body, _scopes, op, _req, _gh, lease) =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         requireCurrent(entry, lease!);
         const { entryIds } = asEntryIdsBody(body);
         const requeued = outbox.requeueEntries(
@@ -10773,7 +10755,7 @@ export const startServer = async ({
       req,
       gh,
     ): Promise<DescriptionPatchResult> =>
-      runGitHubWrite(op, entry, async () => {
+      settleOperation(op, entry, async () => {
         const { session } = entry;
         const { body: text, base } = asDescriptionBody(body);
         // The generation adoptDescription compares against: the session identity's.
@@ -11483,14 +11465,14 @@ export const startServer = async ({
     },
 
     "POST marks/batch": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
-      return runWithOp(op, async () => {
+      return settleOperation(op, entry, async () => {
         const batch = asMarkBatchBody(body);
         return await handleMarksBatch(entry, ref, batch);
       });
     },
 
     "POST marks": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
-      return runWithOp(op, async () => {
+      return settleOperation(op, entry, async () => {
         return await handleMarksBatch(entry, ref, batchOfMark(asMarkBody(body)));
       });
     },
@@ -12840,14 +12822,7 @@ export const startServer = async ({
       let body: unknown = null;
       if (earlyBody && "error" in earlyBody) throw earlyBody.error;
       if (earlyBody) body = earlyBody.body;
-      else if (hasBody) {
-        try {
-          body = await readBody(req);
-        } catch (error) {
-          writeOpContext?.ops.refuse(writeOpContext.id);
-          throw error;
-        }
-      }
+      else if (hasBody) body = await readBody(req);
       // What the body asks for is refused here, before a session is opened or GitHub is asked
       // anything.
       const bodyNeeds = scoped ? bodyCapability(routeKey, body) : undefined;
@@ -13485,12 +13460,7 @@ export const startServer = async ({
           throw new SnapshotChangedError(entry.session.snapshotId);
         }
         if (writeOpContext && entry.session.ledger !== writeOpContext.ledger) {
-          writeOpContext.ops.refuse(writeOpContext.id);
-          return sendJson(res, 409, {
-            error: responseError("this PR has another owner now; read it again").message,
-            code: "stale_epoch",
-            epoch: entry.session.ledger.epoch,
-          });
+          return sendStaleEpoch(res, entry.session.ledger.epoch);
         }
         try {
           let scopes: RequestScopes;
@@ -13568,19 +13538,12 @@ export const startServer = async ({
         servedCtx.account.state().kind === "signed-out"
           ? new IdentitySignedOutError(storedLoginOf(servedCtx.kind.pinned))
           : answeredError(caught);
-      if (writeOpContext) {
-        writeOpContext.ops.refuse(writeOpContext.id);
-        if (error instanceof NotOwnerError) {
-          const current = owners.get(
-            `${scoped?.ref.owner}/${scoped?.ref.repo}`,
-            scoped?.ref.number ?? 0,
-          );
-          return sendJson(res, 409, {
-            error: responseError("this PR has another owner now; read it again").message,
-            code: "stale_epoch",
-            epoch: current?.epoch ?? null,
-          });
-        }
+      if (writeOpContext && error instanceof NotOwnerError) {
+        const current = owners.get(
+          `${scoped?.ref.owner}/${scoped?.ref.repo}`,
+          scoped?.ref.number ?? 0,
+        );
+        return sendStaleEpoch(res, current?.epoch ?? null);
       }
       const isPrRoute = Boolean(scoped);
       const scope = routeScopeOf(req, url);
@@ -13825,7 +13788,8 @@ export const startServer = async ({
       return sendJson(res, resp.status ?? 500, bodyOf(resp));
     } finally {
       // An ended handler has settled its id: one still pending was refused before its route ran
-      // (its session, scopes or identity), so nothing of it reached GitHub.
+      // (its body, session, scopes or identity, or an ownership that ended), so nothing of it
+      // reached GitHub. The one place such a refusal is recorded.
       if (writeOpContext?.ops.peek(writeOpContext.id)?.status === "pending") {
         writeOpContext.ops.refuse(writeOpContext.id);
       }
