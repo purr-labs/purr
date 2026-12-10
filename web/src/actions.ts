@@ -3036,8 +3036,9 @@ export type CommentOutcome = { posted: true } | { posted: false; reason: string 
 
 /**
  * A whole-file comment's outcome. Posted, `closes` says whether the composer it was written in
- * closes: the draft it sent was still there and is cleared. A composer that holds other text
- * since (another account's, say) stays open.
+ * closes: its PR is still the active one, and the draft it sent was still there and is cleared.
+ * A composer on another PR since, or one that holds other text (another account's, say), stays
+ * open.
  */
 export type FileCommentOutcome =
   | { posted: true; closes: boolean }
@@ -3306,10 +3307,11 @@ const addFileCommentTo = async (
         pending: mode !== "single",
       }),
     );
-    // Only the composer it was written in closes, while it still holds what was sent: one opened
-    // since (on another file, or another draft) stays open.
-    const closes = clearSentDraft(pr, targetKey, body);
-    if (closes && isActive(pr)) closeFileComposer(composerPath);
+    // Only the composer it was written in closes, while its PR is still the active one and it
+    // still holds what was sent: one opened since (on another PR, another file, or another
+    // draft) stays open.
+    const closes = clearSentDraft(pr, targetKey, body) && isActive(pr);
+    if (closes) closeFileComposer(composerPath);
     dismissToastFor(targetKey);
     if (queuedWrite(review)) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");

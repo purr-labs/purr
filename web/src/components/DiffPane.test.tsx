@@ -22,7 +22,7 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 
-import { commentKey, fileCommentKey } from "../lib/inflight.ts";
+import { commentKey, fileCommentKey, isInflight } from "../lib/inflight.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
 import {
   highlightKey,
@@ -805,6 +805,30 @@ describe("DiffPane file-level threads", () => {
     expect(
       screen.getByPlaceholderText<HTMLTextAreaElement>("Leave a comment on the whole file…").value,
     ).toBe("B's note");
+  });
+
+  it("a file comment that lands after a switch leaves the same file's composer on the other PR open", async () => {
+    const { spy, release } = heldPost();
+    vi.stubGlobal("fetch", spy);
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment on the whole file…"), {
+      target: { value: "A's note" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
+    // The reader switches to another PR and opens the same file's composer there.
+    const other = testRef(8);
+    act(() => useUi.setState({ pr: other, tabs: [fixtureRef, other] }));
+    act(() => openFileComposer("src/widget.ts"));
+    release();
+    await waitFor(() =>
+      expect(isInflight(fileCommentKey(fixtureRef, "src/widget.ts"))).toBe(false),
+    );
+    await frame();
+
+    expect(useUi.getState().pr).toBe(other);
+    expect(useUi.getState().fileComposerPath).toBe("src/widget.ts");
   });
 
   it("spans both submit modes with one key, and shows the clicked one as posting", async () => {
