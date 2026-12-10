@@ -84,8 +84,6 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 const prKeyStr = ({ locator }: PrLocated): string => locator;
 
 const queues = new Map<string, QueueItem<unknown>[]>();
-/** Each queue's PR as enqueued, so a reset can ask whether it owns the queue by the PR's key. */
-const queueRefs = new Map<string, PrLocated>();
 const activeDrains = new Set<string>();
 const landedRunningPrs = new Set<string>();
 /**
@@ -121,13 +119,14 @@ const useWaitingStore = create<{
   recovering: new Set(),
 }));
 
-const setRecovering = (key: string, isRecovering: boolean): void => {
+/** Puts `key` in (or takes it out of) one of the store's sets. */
+const setMember = (set: "waiting" | "recovering", key: string, member: boolean): void => {
   useWaitingStore.setState((s) => {
-    if (s.recovering.has(key) === isRecovering) return s;
-    const next = new Set(s.recovering);
-    if (isRecovering) next.add(key);
+    if (s[set].has(key) === member) return s;
+    const next = new Set(s[set]);
+    if (member) next.add(key);
     else next.delete(key);
-    return { recovering: next };
+    return { [set]: next };
   });
 };
 
@@ -135,17 +134,8 @@ const setRecovering = (key: string, isRecovering: boolean): void => {
 export const useRecovering = (pr: PrLocated | null): boolean =>
   useWaitingStore((s) => (pr ? s.recovering.has(prKeyStr(pr)) : false));
 
-export const setWaitingForServer = (pr: PrLocated, isWaiting: boolean): void => {
-  const key = prKeyStr(pr);
-  useWaitingStore.setState((s) => {
-    const has = s.waiting.has(key);
-    if (has === isWaiting) return s;
-    const next = new Set(s.waiting);
-    if (isWaiting) next.add(key);
-    else next.delete(key);
-    return { waiting: next };
-  });
-};
+export const setWaitingForServer = (pr: PrLocated, isWaiting: boolean): void =>
+  setMember("waiting", prKeyStr(pr), isWaiting);
 
 export const isWaitingForServer = (pr: PrLocated | null): boolean =>
   pr ? useWaitingStore.getState().waiting.has(prKeyStr(pr)) : false;
@@ -384,7 +374,7 @@ const holdOf = (key: string): Hold => {
     const { promise, resolve } = Promise.withResolvers<void>();
     hold = { count: 0, released: promise, release: resolve, waits: new Set() };
     holds.set(key, hold);
-    setRecovering(key, true);
+    setMember("recovering", key, true);
   }
   return hold;
 };
@@ -394,7 +384,7 @@ const endHold = (key: string, hold: Hold): void => {
   hold.waits.clear();
   if (holds.get(key) === hold) {
     holds.delete(key);
-    setRecovering(key, false);
+    setMember("recovering", key, false);
   }
   hold.release();
 };
@@ -535,7 +525,6 @@ export const enqueue = <R>(pr: PrLocated, write: QueuedWrite<R>): Promise<Landed
     queue = [];
     queues.set(key, queue);
   }
-  queueRefs.set(key, pr);
 
   return new Promise<LandedOutcome<R>>((resolve, reject) => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -617,7 +606,6 @@ export const sendReviewWrite = async <R>(
 export const resetReviewQueue = (): void => {
   generation++;
   queues.clear();
-  queueRefs.clear();
   activeDrains.clear();
   landedRunningPrs.clear();
   for (const [key, hold] of holds) endHold(key, hold);
@@ -628,15 +616,9 @@ export const resetReviewQueue = (): void => {
 const resetPrQueue = (key: string): void => {
   prGenerations.set(key, (prGenerations.get(key) ?? 0) + 1);
   queues.delete(key);
-  queueRefs.delete(key);
   activeDrains.delete(key);
   landedRunningPrs.delete(key);
-  useWaitingStore.setState((s) => {
-    if (!s.waiting.has(key)) return s;
-    const next = new Set(s.waiting);
-    next.delete(key);
-    return { waiting: next };
-  });
+  setMember("waiting", key, false);
 };
 
 /**
@@ -649,9 +631,8 @@ const resetPrQueue = (key: string): void => {
  */
 export const dropQueuedIntents = (owns: (pr: string) => boolean = () => true): void => {
   let hadItems = false;
-  for (const [key, ref] of queueRefs) {
-    if (!owns(ref.locator)) continue;
-    const queue = queues.get(key) ?? [];
+  for (const [key, queue] of queues) {
+    if (!owns(key)) continue;
     const out = queue[0]?.dispatched === true ? queue[0] : undefined;
     for (const item of queue) {
       if (item === out) continue;
