@@ -23,7 +23,7 @@
 //   {id, op: "requests"}                                             every request so far
 //   {id, op: "exit"}                                                 closes and exits
 
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -169,46 +169,11 @@ const identities: IdentityContexts | undefined = contexts?.createIdentityContext
 });
 
 /**
- * The local providers `config.local` names: the test double over a repository in its own
- * namespace (`main`, and `feature` one commit ahead), built on the first launch and kept for
- * the next. Imported only when asked for, so an older build never loads them.
+ * The local providers `config.local` names (`sandboxProviders`). Imported only when asked for, so
+ * an older build never loads them.
  */
-const localProviders = async (local: NonNullable<ChildConfig["local"]>) => {
-  const { createLocalProvider, localRegistration, TEST_PROVIDER } =
-    await import("./localProvider.ts");
-  const { localOriginDir } = await import("../../src/providers/local/namespace.ts");
-  const { builderGit } = await import("./fixtureGit.ts");
-  const dir = localOriginDir(TEST_PROVIDER, local.name);
-  if (!existsSync(join(dir, ".git"))) {
-    builderGit("init", "-q", "-b", "main", dir);
-    writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
-    builderGit("-C", dir, "add", "a.ts");
-    builderGit("-C", dir, "commit", "-q", "-m", "base");
-    builderGit("-C", dir, "checkout", "-q", "-b", "feature");
-    writeFileSync(join(dir, "a.ts"), "export const a = 2;\n");
-    builderGit("-C", dir, "commit", "-q", "-am", "change a");
-  }
-  const provider = createLocalProvider({
-    repo: dir,
-    name: local.name,
-    viewer: local.viewer,
-    now: () => "2026-12-01T00:00:00Z",
-  });
-  const seed = {
-    number: 1,
-    title: "Local change",
-    body: "",
-    author: local.viewer,
-    baseBranch: "main",
-    headBranch: "feature",
-  };
-  return new Map([
-    [
-      TEST_PROVIDER,
-      localRegistration(provider, { [local.name]: [seed] }, { display: local.display }),
-    ],
-  ]);
-};
+const localProviders = async (local: NonNullable<ChildConfig["local"]>) =>
+  (await import("./localProvider.ts")).sandboxProviders(local);
 
 // The production launcher: the storage janitor (and with it the session cache), the
 // deepener and the highlight service, as `purr` and the desktop app start them.

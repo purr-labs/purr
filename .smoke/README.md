@@ -26,6 +26,10 @@ The fake appends every per-viewer search as `search:<login>[ after=<cursor>]` an
 
 `identity-proof-*` are the browser proofs (no screenshots): `-routing` (a complete one-tag row opens with no routing read; two-tag, incomplete one-tag and Load-more rows are routed by involvement), `-refused` (hubot refused: octocat refreshes, hubot's last good rows stay), `-load` (Load reads one keychain credential, no reload; hubot-only sends one search, as hubot). `landing-identit*` and `sessions-menu-identities` are the design sheet.
 
+## Offline, local changes and routed images
+
+A fixture (or a `fakeState` step) with `offline: true` fails every GitHub request as fetch fails with no network; `dropMutations: true` fails each GraphQL mutation once handed over, so purr cannot tell whether GitHub got it (a replayed comment then may not have been posted). A fixture's `local` (`{ name, viewer, display: { owner, repo } }`) registers the test double's local change beside #42 (`perf/serve.ts` reads `.smoke/run/local.json`); its tab opens at `#pr=testlocal:local:<name>%231`. A scenario's `routes` (`{ urlPrefix: "hang" | "fail" | { svg } }`) answers those requests in Chrome: still loading, failed, or that SVG. `matchColorScheme: true` sets the system colour scheme to the theme's mode, which `<picture>` sources follow. `["assertOpen", selector, ms]` waits up to `ms`.
+
 ## Usage
 
 ```bash

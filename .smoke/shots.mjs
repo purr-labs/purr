@@ -565,6 +565,36 @@ class TargetSession {
     await this.settle();
   }
 
+  /**
+   * Answers the page's requests to each URL prefix in `routes` here, before they leave Chrome:
+   * `"hang"` never answers (an image still loading), `"fail"` fails it as a network error, and
+   * `{ svg }` answers that SVG. Every other request goes on as before.
+   */
+  async routeRequests(routes) {
+    const prefixes = Object.keys(routes);
+    this.client.eventListeners.add((msg) => {
+      if (msg.sessionId !== this.sessionId || msg.method !== "Fetch.requestPaused") return;
+      const { requestId, request } = msg.params;
+      const route = routes[prefixes.find((prefix) => request.url.startsWith(prefix)) ?? ""];
+      if (route === "hang") return;
+      if (route === "fail") {
+        void this.send("Fetch.failRequest", { requestId, errorReason: "ConnectionRefused" });
+      } else if (route?.svg !== undefined) {
+        void this.send("Fetch.fulfillRequest", {
+          requestId,
+          responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: "image/svg+xml" }],
+          body: Buffer.from(route.svg).toString("base64"),
+        });
+      } else {
+        void this.send("Fetch.continueRequest", { requestId });
+      }
+    });
+    await this.send("Fetch.enable", {
+      patterns: prefixes.map((prefix) => ({ urlPattern: `${prefix}*` })),
+    });
+  }
+
   async assertOpen(selector, timeoutMs = 3000) {
     validateSelector(selector);
     const start = Date.now();
@@ -866,6 +896,14 @@ async function runCapture(options) {
         let shotIndex = 1;
 
         try {
+          if (scenario.routes) await session.routeRequests(scenario.routes);
+          // `matchColorScheme`: the system's colour scheme is the theme's mode, as on a machine
+          // whose appearance matches purr's (`<picture>` sources follow the system's).
+          if (scenario.matchColorScheme) {
+            await session.send("Emulation.setEmulatedMedia", {
+              features: [{ name: "prefers-color-scheme", value: variant.theme }],
+            });
+          }
           await session.initialize(themeConfig, port, scenario.path ?? "");
 
           for (let stepIdx = 0; stepIdx < scenario.steps.length; stepIdx++) {
@@ -894,7 +932,7 @@ async function runCapture(options) {
             } else if (op === "settle") {
               await session.settle();
             } else if (op === "assertOpen") {
-              await session.assertOpen(args[0]);
+              await session.assertOpen(args[0], args[1]);
             } else if (op === "assertClosed") {
               await session.assertClosed(args[0]);
             } else if (op === "assertReviewed") {

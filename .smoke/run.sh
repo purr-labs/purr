@@ -249,6 +249,15 @@ if (overrides.tabActing || overrides.dismissedHints || overrides.browseIdentitie
 }
 ' "$SMOKE" "$CLONE" "$OVERRIDES" "$REPO_OWNER" "$REPO_SHORT"
 
+# A fixture's `local` ({ name, viewer, display: { owner, repo } }) registers the test double's
+# local change beside the PR (perf/serve.ts reads local.json); its tab opens at
+# `#pr=testlocal:local:<name>%231`.
+bun -e '
+const fs = require("node:fs");
+const local = JSON.parse(process.argv[2]).local;
+if (local) fs.writeFileSync(process.argv[1], JSON.stringify(local));
+' "$SMOKE/local.json" "$OVERRIDES"
+
 echo "smoke dir: $SMOKE"
 echo "head oid:  $HEAD_OID"
 cd "$CLONE"
