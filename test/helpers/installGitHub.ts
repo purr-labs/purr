@@ -153,7 +153,7 @@ const always = (match: string, payload: string, as?: string): ChildCommand => ({
   ...(as === undefined ? {} : { as }),
 });
 
-/** One answer per value of the request's GraphQL `variable` (step 1 and later). */
+/** One answer per value of the request's GraphQL `variable` (builds with identities). */
 const byVariable = (
   match: string,
   variable: string,
@@ -268,7 +268,10 @@ export const nodeLookups = (opts: { byId: boolean }): ChildCommand[] => {
   ];
 };
 
-/** Routing, reach and list answers for every identity (step 1 and later): octocat requested. */
+/**
+ * Routing, reach and list answers for every identity of a build with identities: octocat
+ * requested.
+ */
 export const routingReads = (): ChildCommand[] => [
   always(
     "PurrPullRequestRouting",

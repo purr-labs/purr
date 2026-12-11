@@ -76,7 +76,7 @@ import {
   REPLY_DRAFT_KEY,
   SECOND_DIR,
   SECOND_STRIP,
-  stepOneGitHub,
+  multiIdentityGitHub,
   UNSAVED_REVIEW_BODY,
 } from "./helpers/installRecordings.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -176,7 +176,7 @@ const launch = async (j: Journey): Promise<InstallServer> => {
     },
   });
   await register(server, [
-    ...stepOneGitHub(j.repo, VIEWERS, { seeded: false }),
+    ...multiIdentityGitHub(j.repo, VIEWERS, { seeded: false }),
     unreachableFor(QUEUED_BODY),
     ...PR_READS.map(unreachableFor),
   ]);
@@ -190,7 +190,7 @@ const launch = async (j: Journey): Promise<InstallServer> => {
 const reachable = async (server: InstallServer, j: Journey): Promise<void> => {
   assertStayedOffline(j);
   originsReachable(j);
-  await register(server, stepOneGitHub(j.repo, VIEWERS, { seeded: false }));
+  await register(server, multiIdentityGitHub(j.repo, VIEWERS, { seeded: false }));
   await call(server, "GET", "/api/prs/browse");
   await eventually(
     async () => (await call<{ online: boolean }>(server, "GET", "/api/connectivity")).online,
@@ -726,7 +726,7 @@ const assertMergeKept = async (server: InstallServer, j: Journey): Promise<void>
   );
 };
 
-void test("a step-1 install with two identities and two instances upgrades (F1)", async (t) => {
+void test("an install with two identities and two instances upgrades (F1)", async (t) => {
   // A CLI instance's key must not come from the environment the tests run in.
   const inherited = process.env.PURR_INSTANCE_KEY;
   process.env.PURR_INSTANCE_KEY = "other";

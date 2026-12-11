@@ -153,7 +153,7 @@ const buildIdentity = (
 const rootScope = createDisposerScope();
 const root = buildIdentity("active", rootScope);
 
-// Step 1 and later: one context per identity. An older build has neither the module
+// A build with identities: one context per identity. An older build has neither the module
 // nor the option, and serves its one account.
 const contexts: typeof import("../../src/identityContexts.ts") | null =
   await import("../../src/identityContexts.ts").catch(() => null);
@@ -198,7 +198,7 @@ const run = async (command: ChildCommand): Promise<unknown> => {
       return null;
     }
     case "respondByVariable": {
-      // Step 1 and later: an answer computed per request (a variable of its query).
+      // A build with identities: an answer computed per request (a variable of its query).
       const { byValue, variable } = command;
       const opts = command.as === undefined ? undefined : { as: command.as };
       engine.respondAlways(

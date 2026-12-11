@@ -260,10 +260,10 @@ export const actingOf = (
 ) => call<Acting>(server, "GET", `${prPath(pr)}/acting`);
 
 /**
- * Step 1's GitHub: every identity reads every PR, comments post. `seeded`: PR 1's
- * viewer-only state is there too (see `reviewerReads`).
+ * The GitHub of a build with identities: every identity reads every PR, comments post.
+ * `seeded`: PR 1's viewer-only state is there too (see `reviewerReads`).
  */
-export const stepOneGitHub = (
+export const multiIdentityGitHub = (
   repo: InstallRepo,
   viewers: readonly Viewer[],
   opts: { seeded: boolean },
@@ -300,10 +300,10 @@ const recordF1: Recording = async ({ root, repo, entry, state, cache }) => {
   });
   try {
     await register(desktop, [
-      ...stepOneGitHub(repo, [OCTOCAT, HUBOT], { seeded: true }),
+      ...multiIdentityGitHub(repo, [OCTOCAT, HUBOT], { seeded: true }),
       ...mergePr3(),
     ]);
-    await register(cli, stepOneGitHub(repo, [GHE_OCTOCAT], { seeded: false }));
+    await register(cli, multiIdentityGitHub(repo, [GHE_OCTOCAT], { seeded: false }));
     let auth = await authWhen(desktop, (a) => a.state === "signed-out");
     auth = await call<AuthPayload>(
       desktop,
@@ -480,7 +480,7 @@ export const FIXTURES: readonly InstallFixture[] = [
     name: "F1",
     commit: "cef5c55",
     contents:
-      "Step 1's main: two identities (octocat through gh, hubot with a token in the file keychain), " +
+      "A build with identities: two identities (octocat through gh, hubot with a token in the file keychain), " +
       "PR 1 marked, with a pending review in its viewer cache (no last review: the pinned build drops those fields " +
       "when it rewrites the viewer file after a review read), PR 2's tab switched to hubot, " +
       "a squash merge of PR 3 submitted and accepted by GitHub, still pending (a merge operation record), " +
