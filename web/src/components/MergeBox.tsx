@@ -1014,6 +1014,7 @@ export const MergeBox = (): ReactNode => {
   // is no longer on offer, so it shuts and says the target changed.
   const confirmStale =
     payload !== undefined &&
+    payload.prState === "OPEN" &&
     ui.expanded &&
     ui.snapshot !== null &&
     !snapshotStillValid(payload, ui.snapshot);

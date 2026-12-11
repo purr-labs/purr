@@ -234,6 +234,12 @@ describe("permission, the kill switch and lifecycle", () => {
     ).toBeNull();
   });
 
+  it("shows no target-changed notice under a merged box", () => {
+    const merged = makeMergeBox({ prState: "MERGED", gate: "merged", canMerge: false });
+    expect(view(merged, { targetChanged: true }).targetChangedNotice).toBeNull();
+    expect(view(makeMergeBox(), { targetChanged: true }).targetChangedNotice).not.toBeNull();
+  });
+
   it("renders a closed PR read-only rather than as a disabled merge button", () => {
     // Offering a greyed-out "Squash and merge" would suggest a gesture purr has
     // none for; reopening is a PR edit, outside the sanctioned scope.
