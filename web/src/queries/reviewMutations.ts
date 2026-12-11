@@ -193,14 +193,14 @@ export function runReviewMutation(
     },
     publishes: (result) => !("reviewless" in result) && result.receipt?.queued === true,
     unbound: () => void client.invalidateQueries({ queryKey: reviewPrefix(ref) }),
-    // Acknowledged with no stamp, no read can tell it includes the edit: the review read again
-    // shows it, nothing projects it.
+    // Committed with no review and no stamp in its receipt, no read can tell it includes the
+    // edit: the review read again shows it, nothing projects it.
     keep: (result) =>
       (edit !== undefined ||
         variables.responseEdit !== undefined ||
         (withoutReview(result) && temporary !== undefined)) &&
       matchesBinding() &&
-      !("acknowledged" in result && result.acknowledged === undefined),
+      !("reviewless" in result && result.receipt?.ack === undefined),
     failed: (error) => {
       if (error instanceof DiscardedResponseError) {
         // A mutation answer under an ended binding incarnation is never projected

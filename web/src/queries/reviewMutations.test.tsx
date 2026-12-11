@@ -432,6 +432,36 @@ it("replaces a temporary accepted comment only after a stamped read and drops it
   vi.unstubAllGlobals();
 });
 
+it("shows a committed comment once when its receipt names no review stamp", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+  const base = makeReview({ stamp: { epoch: 1, revision: 1 } });
+  client.setQueryData(reviewQuery(fixtureRef).queryKey, base);
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("read failed")));
+  // Its answer was lost; its lookup proved it committed, with no review stamp to wait for.
+  await runReviewMutation(
+    client,
+    fixtureRef,
+    undefined,
+    async () => ({ reviewless: true, receipt: { committed: 1 } }),
+    undefined,
+    {
+      kind: "temporary",
+      id: "temporary-review:lost",
+      body: "hello",
+      createdAt: "2026-01-01",
+      target: { type: "conversation" },
+    },
+  );
+  const real = makeConversationComment({ id: "real", body: "hello" });
+  const fresh = { ...base, stamp: { epoch: 1, revision: 3 }, conversation: [real] };
+  expect(projectReview(client, fixtureRef, fresh).conversation.map((c) => c.id)).toEqual(["real"]);
+  client.clear();
+  vi.unstubAllGlobals();
+});
+
 it("retains an accepted comment edit until its stamped read arrives", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
