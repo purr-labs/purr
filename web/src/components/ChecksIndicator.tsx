@@ -20,7 +20,9 @@ import {
 } from "../lib/tooltipNesting.ts";
 import { markdown } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
-import { useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
+import { useMentionUrlResolver } from "../queries.ts";
+import { useMintedRender } from "../queries/assetUrls.ts";
+import { useChecksIncarnation } from "../queries/checks.ts";
 import { Surface } from "@/ui";
 import { positionStyle } from "../ui/surface.ts";
 import { LoadingLine } from "./Spinner.tsx";
@@ -405,12 +407,13 @@ const CheckRunDetails = ({
   const content = [summary, text]
     .filter((part): part is string => part !== null && part.trim() !== "")
     .join("\n\n");
-  const resolveImageUrl = useImageUrlResolver();
   const resolveMentionUrl = useMentionUrlResolver();
   const webUrl = useWebUrl();
-  const rendered = useMemo(
-    () => markdown(content, resolveMentionUrl, resolveImageUrl, undefined, webUrl),
-    [content, resolveMentionUrl, resolveImageUrl, webUrl],
+  const incarnation = useChecksIncarnation();
+  const { rendered } = useMintedRender(
+    (resolveImageUrl) => markdown(content, resolveMentionUrl, resolveImageUrl, undefined, webUrl),
+    [content, resolveMentionUrl, webUrl],
+    incarnation,
   );
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const bodyRef = useRef<HTMLDivElement | null>(null);

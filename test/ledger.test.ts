@@ -353,3 +353,34 @@ void test("publishOn building session honors stillCurrent", async () => {
   );
   assert.equal(installed, false);
 });
+
+void test("a publish for an operation saves its receipt with its change, or alone when nothing changes", async () => {
+  const saved: ReviewState[] = [];
+  const ledger = createLedger({
+    repo: "octo/smoke",
+    number: 1,
+    epoch: 1,
+    state: empty(),
+    save: (_repo, _pr, state) => saved.push(structuredClone(state)),
+  });
+  const mark = sampleMark();
+  await ledger.publish({ fields: { marks: [mark] }, op: "op-mark" });
+  assert.equal(saved.length, 1, "one file write");
+  assert.deepEqual(saved[0]?.marks, [mark]);
+  assert.deepEqual(saved[0]?.recentOps, [{ id: "op-mark", committed: 1 }]);
+  // Nothing to change: the receipt alone, at the revision it stands at.
+  const outcome = await ledger.publish({ fields: { marks: [mark] }, op: "op-same" });
+  assert.equal(outcome.published, false);
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved[1]?.recentOps?.at(-1), { id: "op-same", committed: 1 });
+  assert.deepEqual(
+    ledger.state.recentOps?.map((op) => op.id),
+    ["op-mark", "op-same"],
+  );
+  // A publish for no operation records none.
+  await ledger.publish({ fields: { marks: [] } });
+  assert.deepEqual(
+    saved[2]?.recentOps?.map((op) => op.id),
+    ["op-mark", "op-same"],
+  );
+});

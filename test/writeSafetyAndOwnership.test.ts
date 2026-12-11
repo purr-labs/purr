@@ -13,7 +13,7 @@ import {
   addEntry,
   loadOutbox,
   mergeOutbox,
-  removeEntry,
+  removeEntries,
   replayOutbox,
   toLocalId,
   updateEntryBody,
@@ -526,7 +526,7 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
   assert.equal(mergedAsOcto.conversation[0]!.viewerCanUpdate, true);
   assert.equal(mergedAsOcto.conversation[0]!.viewerCanDelete, true);
 
-  // updateEntryBody & removeEntry refuse when currentPrincipal != owner.
+  // updateEntryBody & removeEntries refuse when currentPrincipal != owner.
   assert.equal(
     updateEntryBody(
       { repo: "octo/smoke", number: 1, changeId: "PR_smoke1" },
@@ -538,8 +538,13 @@ void test("1f: outbox prevents cross-identity edits/deletes, writes 0600, aborts
     false,
   );
   assert.equal(
-    removeEntry({ repo: "octo/smoke", number: 1, changeId: "PR_smoke1" }, entry.id, storeDir, bot),
-    false,
+    removeEntries(
+      { repo: "octo/smoke", number: 1, changeId: "PR_smoke1" },
+      [entry.id],
+      storeDir,
+      bot,
+    ),
+    0,
   );
   const firstEntry = loadOutbox("octo/smoke", 1, storeDir)?.entries[0];
   assert.equal(firstEntry?.kind === "conversation" ? firstEntry.body : "", "octo offline comment");
@@ -712,17 +717,17 @@ void test("1f: server rejects cross-identity outbox edit/delete and invalidates 
 
 /* -------------------------------------------------------------------- 1g */
 
-void test("1g: /api/asset-proxy leases from the PR's pinned identity when pr query param is provided", async (t) => {
+void test("1g: the retired /api/asset-proxy leases from no identity, the PR's pinned one included", async (t) => {
   const { pr } = await startWith(t, "ws-1g-", { others: [hubot] });
   const baseUrl = new URL(pr).origin;
 
   const origFetch = globalThis.fetch;
-  let capturedAuth: string | null = null;
+  const assetFetches: (string | null)[] = [];
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const urlStr =
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (urlStr.startsWith("https://github.com/user-attachments/assets/")) {
-      capturedAuth = new Headers(init?.headers).get("authorization");
+      assetFetches.push(new Headers(init?.headers).get("authorization"));
       return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
         status: 200,
         headers: { "content-type": "image/png" },
@@ -750,16 +755,18 @@ void test("1g: /api/asset-proxy leases from the PR's pinned identity when pr que
     200,
   );
 
-  const assetUrl = "https://github.com/user-attachments/assets/pinned-shot";
-  // The client names the PR by its locator, as it names it everywhere.
+  const asset = encodeURIComponent("https://github.com/user-attachments/assets/pinned-shot");
   const prLocator = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
-  const res = await origFetch(
-    `${baseUrl}/api/asset-proxy?url=${encodeURIComponent(assetUrl)}&pr=${encodeURIComponent(prLocator)}`,
-  );
-  assert.equal(res.status, 200);
-  assert.equal(
-    capturedAuth,
-    "Bearer token_hubot",
-    "asset-proxy must authenticate with the PR's pinned identity token",
-  );
+  // Every form the page once used: the PR's locator, the PR's pinned identity alone, both.
+  for (const [query, headers] of [
+    [`url=${asset}&pr=${encodeURIComponent(prLocator)}`, {}],
+    [`url=${asset}`, { "x-purr-identity": hubotKey }],
+    [`url=${asset}&pr=${encodeURIComponent(prLocator)}`, { "x-purr-identity": hubotKey }],
+  ] as const) {
+    const res = await origFetch(`${baseUrl}/api/asset-proxy?${query}`, { headers });
+    assert.equal(res.status, 410, query);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's own JSON answer
+    assert.equal(((await res.json()) as { code?: string }).code, "retired");
+  }
+  assert.deepEqual(assetFetches, [], "no asset is read, as the pinned identity or any other");
 });

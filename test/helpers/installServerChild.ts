@@ -48,6 +48,12 @@ export interface ChildConfig {
   gh: { accounts: Record<string, string>; active: string | null };
   /** Who each token belongs to, as GitHub's viewer check answers. */
   viewers: Record<string, Viewer>;
+  /**
+   * A local provider's change beside GitHub's PRs, registered through the test double
+   * (`localProvider.ts`): change 1 of `name`, shown as `display`, `viewer` acting. This
+   * checkout only; a recording of an older build never sets it.
+   */
+  local?: { name: string; viewer: string; display: { owner: string; repo: string } };
 }
 
 export type ChildCommand =
@@ -162,6 +168,13 @@ const identities: IdentityContexts | undefined = contexts?.createIdentityContext
   pinned: (userId) => buildIdentity({ userId }, createDisposerScope()),
 });
 
+/**
+ * The local providers `config.local` names (`sandboxProviders`). Imported only when asked for, so
+ * an older build never loads them.
+ */
+const localProviders = async (local: NonNullable<ChildConfig["local"]>) =>
+  (await import("./localProvider.ts")).sandboxProviders(local);
+
 // The production launcher: the storage janitor (and with it the session cache), the
 // deepener and the highlight service, as `purr` and the desktop app start them.
 const { server, stopBackground } = await launchWeb({
@@ -173,6 +186,7 @@ const { server, stopBackground } = await launchWeb({
   account: root.account,
   ...(identities ? { identities } : {}),
   ...(config.shell ? { shell: config.shell } : {}),
+  ...(config.local ? { providers: await localProviders(config.local) } : {}),
 });
 const address = server.address();
 if (address === null || typeof address === "string") throw new Error("no port");

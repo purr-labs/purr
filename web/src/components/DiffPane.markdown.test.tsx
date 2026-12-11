@@ -469,7 +469,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("/review/comments") && init?.method === "POST") {
+      if (url.split("?")[0]!.endsWith("/review/comments") && init?.method === "POST") {
         if (typeof init.body === "string") postedBodies.push(JSON.parse(init.body));
         return new Response(
           JSON.stringify({

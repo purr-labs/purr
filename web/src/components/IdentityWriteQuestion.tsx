@@ -5,6 +5,7 @@
 import { useEffect, type ReactNode } from "react";
 
 import { setUnansweredWriteHandler } from "../api.ts";
+import { needsAccountOfRef } from "../queries/acting.ts";
 import { awaitIdentityAnswer, settleIdentityAnswer, useUi } from "../store.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 
@@ -20,7 +21,8 @@ export const IdentityWriteQuestion = (): ReactNode => {
       settleIdentityAnswer(false);
     };
   }, []);
-  if (!pending) return null;
+  // A change that needs no account has no identity to ask about.
+  if (!pending || needsAccountOfRef(pending.pr) === false) return null;
   const key = pending.pr.locator;
   const lazyUi = getMultiIdentityLazy();
   return (

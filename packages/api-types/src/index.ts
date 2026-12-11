@@ -1367,12 +1367,35 @@ export interface AssetUrlsBody {
 }
 
 /**
- * Its answer: for each asked URL, in order, the PR's URL its asset is read through, or null for
- * a URL purr does not read assets from.
+ * One URL's disposition from `POST /api/pr/<change>/asset-urls`:
+ * - `minted`: an asset purr reads as the PR's identity, through `url`;
+ * - `direct`: an `http(s)` URL on another origin that is no asset; the browser loads it as written;
+ * - `blocked`: unparsable, non-`http(s)`, or on purr's own origin (never loaded).
+ */
+export type AssetUrlDisposition =
+  | { kind: "minted"; url: string }
+  | { kind: "direct" }
+  | { kind: "blocked" };
+
+/**
+ * Its answer: for each asked URL, in order, its disposition.
  */
 export interface AssetUrlsPayload {
-  urls: (string | null)[];
+  urls: AssetUrlDisposition[];
 }
+
+/**
+ * `POST /api/asset-urls`: the image URLs in content on a surface that reads for no change (a
+ * commit tab opened with no PR, browse). Judged with no account and never minted: an asset purr
+ * reads only through an account is `blocked`, so only a URL any change would load as written,
+ * with no token, is `direct`. Answered as `AssetUrlsPayload`; at most `MAX_ASSET_URLS`.
+ */
+export interface GlobalAssetUrlsBody {
+  urls: string[];
+}
+
+/** `GlobalAssetUrlsBody`'s route. It takes no account: the client names none on it. */
+export const GLOBAL_ASSET_URLS_ROUTE = "/api/asset-urls";
 
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
@@ -1477,6 +1500,11 @@ export interface ReviewCommentPayload {
   /** Set when replaying this local comment failed with a real API error (not offline). */
   syncError?: string;
   /**
+   * True when an outbox replay may have reached GitHub and ended ambiguously; never replayed
+   * automatically until the user chooses Post again or Discard.
+   */
+  indeterminate?: boolean;
+  /**
    * On a local comment another signed-in identity than this tab's owns: the login it posts
    * as when its replay lands (spec §8.3). Absent on the tab's own local comments.
    */
@@ -1576,6 +1604,8 @@ export interface ConversationCommentPayload {
   local?: boolean;
   /** Set when replaying this local comment failed with a real API error (not offline). */
   syncError?: string;
+  /** See `ReviewCommentPayload.indeterminate`. */
+  indeterminate?: boolean;
   /** See `ReviewCommentPayload.ownerLogin`. */
   ownerLogin?: string;
 }
@@ -1748,10 +1778,13 @@ export interface ReviewPayload {
    * a write acknowledgement includes it. Epochs are compared only for equality.
    */
   stamp?: ProcessStamp;
-  /** The server sequence allocated after an accepted write. */
-  ackStamp?: ProcessStamp;
-  /** This response is the server's merged result of an outbox write. */
-  outboxWrite?: boolean;
+  /**
+   * The latest write queued to the outbox that this answer's merged outbox includes: a queued
+   * write is shown in it at or below this stamp, whatever GitHub data `stamp` names.
+   */
+  outboxStamp?: ProcessStamp;
+  /** A write's answer: what it committed (an outbox write's is `queued`). */
+  receipt?: WriteReceipt;
   /** GitHub accepted the write, but its follow-up review read failed. */
   writeUnconfirmed?: boolean;
   pending: PendingReviewPayload | null;
@@ -1909,7 +1942,7 @@ export interface SyncStatusPayload {
 
 /** The POST /api/pr/.../review/submit response. */
 export interface SubmitResult {
-  stamp?: ProcessStamp;
+  receipt?: WriteReceipt;
   url?: string;
   state?: string;
   ok?: boolean;
@@ -1975,6 +2008,11 @@ export interface PrRefPayload {
    * requested, an assignee): its provider's. Set on every ref the server sends.
    */
   subjectsKey?: string;
+  /**
+   * Whether the provider has external web pages on the configured host (true for a GitHub PR, false
+   * for a change a local provider serves). Set on every ref the server sends.
+   */
+  webLinks?: boolean;
 }
 
 /**
@@ -2000,6 +2038,22 @@ export type PrLocated = Pick<PrRefPayload, "locator">;
 
 export const prApiPath = ({ locator }: Pick<PrRefPayload, "locator">): string =>
   `/api/pr/${encodeURIComponent(locator)}`;
+
+/**
+ * A review write's operation id (`?op=`): the time it was issued, in base-36 milliseconds, and a
+ * random part. The server fences an id it may have forgotten by when it was issued, never by
+ * remembering every id it saw.
+ */
+export const newOperationId = (now: number = Date.now()): string =>
+  `${now.toString(36)}.${crypto.randomUUID()}`;
+
+/** When operation `id` was issued (`newOperationId`); 0 for an id that does not say. */
+export const operationIssuedAt = (id: string): number => {
+  const issued = /^([0-9a-z]{1,11})\./.exec(id)?.[1];
+  if (issued === undefined) return 0;
+  const at = Number.parseInt(issued, 36);
+  return Number.isSafeInteger(at) ? at : 0;
+};
 
 const PR_API_PATH = /^\/api\/pr\/([^/]+)\/(.+)$/;
 
@@ -2861,7 +2915,7 @@ export interface AuthPayload {
   source: "gh" | "app" | "token" | null;
   /**
    * The configured host as spelled (`ghe.example:443` stays as is): what storage, the keychain,
-   * accounts and the asset proxy key on. Never a link's origin: see `webOrigin`.
+   * accounts and asset reads key on. Never a link's origin: see `webOrigin`.
    */
   host: string;
   /**
@@ -4617,10 +4671,64 @@ export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.obj
   stamp: stampSchema,
 });
 
-export type OperationLookup =
-  | { status: "pending" | "refused" }
-  | { status: "committed"; committed: number }
-  | { status: "unknown-owner" };
+/**
+ * What a committed write recorded of itself, kept for a lookup after its answer was lost: the
+ * change's ledger revision it committed at (`committed`), the review read stamp its answer
+ * acknowledged (`ack`, in the review's process domain, never the ledger's), and whether it was
+ * queued to the outbox rather than sent (`queued`), or changed the outbox alone with nothing
+ * queued to be sent (`outbox`, a discard). A review whose merged outbox is at or past `ack`
+ * (`ReviewPayload.outboxStamp`) includes a write of either kind. A write answered with a review
+ * carries it.
+ */
+export interface WriteReceipt {
+  committed: number;
+  ack?: ProcessStamp;
+  queued?: true;
+  outbox?: true;
+}
+
+/**
+ * How a write operation stands, as `GET …/review/ops/<id>?epoch=<n>` answers it (and a duplicate
+ * send of a committed id, with `duplicate: true`). `unknown` and `unknown-owner` are not knowing,
+ * never "did not run"; `recovery-required` waits on the change being recovered.
+ */
+export type OperationStatus =
+  | { status: "pending" }
+  | { status: "committed"; receipt: WriteReceipt }
+  | { status: "refused" }
+  | { status: "unknown" }
+  | { status: "unknown-owner" }
+  | { status: "recovery-required" };
+
+/**
+ * The codes a write sent under an operation id is refused with, before or instead of its answer:
+ * the id is still being saved (`pending`) or was refused (`refused`); it was issued ahead of the
+ * server's clock and nothing was registered (`op_issued_ahead`); it may or may not have run
+ * (`outcome-unknown`); the change has another owner (`stale_epoch`, `owner_changed`); its state
+ * awaits recovery (`change_needs_recovery`) or moved while it was read (`change_stale`); its PR
+ * no longer acts as the binding it was sent under (`rebound`, `REBOUND_TEXT`).
+ */
+export const WRITE_REFUSAL_CODES = [
+  "pending",
+  "refused",
+  "op_issued_ahead",
+  "outcome-unknown",
+  "stale_epoch",
+  "owner_changed",
+  "change_needs_recovery",
+  "change_stale",
+  "rebound",
+] as const;
+export type WriteRefusalCode = (typeof WRITE_REFUSAL_CODES)[number];
+
+export const isWriteRefusalCode = (code: unknown): code is WriteRefusalCode =>
+  WRITE_REFUSAL_CODES.some((known) => known === code);
+
+/**
+ * What a write refused as `rebound` says: its PR acts as another binding (`X-Purr-Account`,
+ * `X-Purr-Incarnation`) than the one its gesture started under. Nothing was sent as it.
+ */
+export const REBOUND_TEXT = "This change now acts as another account; send it again";
 
 /**
  * Payload of `last-review-changed`: the viewer's last review moved (purr

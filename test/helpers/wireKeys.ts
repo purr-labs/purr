@@ -17,6 +17,7 @@ export const located = <T extends { owner: string; repo: string; number: number 
   repoOwner: string;
   needsAccount: true;
   subjectsKey: "github";
+  webLinks: true;
 } => {
   const { owner, repo, ...rest } = value;
   const repoPath = `${owner}/${repo}`;
@@ -28,6 +29,7 @@ export const located = <T extends { owner: string; repo: string; number: number 
     repoOwner: owner,
     needsAccount: true,
     subjectsKey: "github",
+    webLinks: true,
   };
 };
 

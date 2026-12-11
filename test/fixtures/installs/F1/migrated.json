@@ -378,7 +378,8 @@
         "repoOwner": "octo",
         "number": 1,
         "needsAccount": true,
-        "subjectsKey": "github"
+        "subjectsKey": "github",
+        "webLinks": true
       },
       "stamp": {
         "epoch": 2,

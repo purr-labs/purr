@@ -33,6 +33,8 @@ import {
   useSession,
 } from "../queries.ts";
 import { isSnapshotChangedError } from "../api.ts";
+import { useReadScope } from "../lib/readScope.tsx";
+import { isRepoMismatchError, REPO_MISMATCH_MESSAGE } from "../queries/repoRead.ts";
 import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import {
   closePanelById,
@@ -680,6 +682,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     });
   }, [memoryKey, panelId]);
 
+  const readScope = useReadScope();
   const blame = useRepoFileBlame(repoPath, path, rev, blameOn, !showIgnored);
   const blameByLine = useMemo(
     () => new Map((blame.data?.lines ?? []).map((line) => [line.line, line])),
@@ -693,13 +696,14 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const history = blame.data?.history ?? "full";
   const askFor = useCallback(
     (line: BlameLine): LineBeforeAsk => ({
+      scope: readScope,
       repoPath,
       rev: line.oid,
       path: line.pathAtCommit ?? path ?? "",
       line: line.originalLine ?? line.line,
       history,
     }),
-    [repoPath, path, history],
+    [readScope, repoPath, path, history],
   );
   const openBlamedCommit = useCallback(
     (line: BlameLine, event: ReactMouseEvent<HTMLButtonElement>): void => {
@@ -1148,7 +1152,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             <EmptyState>
               {isSnapshotChangedError(query.error)
                 ? SNAPSHOT_CHANGED_NOTICE
-                : `Failed to load file at ${shortRev}: ${query.error.message}`}
+                : isRepoMismatchError(query.error)
+                  ? REPO_MISMATCH_MESSAGE
+                  : `Failed to load file at ${shortRev}: ${query.error.message}`}
             </EmptyState>
           )}
           {query.data && query.data.binary && (

@@ -8,7 +8,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -54,9 +53,9 @@ import { ActivePrActingContext } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { useActingLogin } from "../queries/auth.ts";
 import {
-  clearDraft,
   clearDrafts,
   recordDraftOwner,
+  saveDraft,
   selectDescribedPr,
   toast,
   useUi,
@@ -663,25 +662,15 @@ const ReviewSheet = (): ReactNode => {
   const savingBody = useInflight(pr ? reviewBodyKey(pr) : null);
   const mention = useMentionAutocomplete();
 
-  /**
-   * The last body we persisted, so the settle replay below can skip a
-   * write that would be a no-op.
-   */
-  const savedBody = useRef<string | null>(null);
   // This composer persists on blur, so a blur skipped because an upload was in
   // flight has to be replayed when that upload settles — including when the
   // drawer has since closed and unmounted the textarea. `onSettled` fires on
-  // every settle for exactly this reason. The replay is bound to the PR and
-  // user the file was pasted under: once another user acts for the PR, the
-  // body is that earlier user's and is kept as their unsaved body instead of
-  // being written as the new one.
+  // every settle for exactly this reason. The replay goes under the binding the
+  // file was pasted under: once the PR is bound otherwise, the body is kept as
+  // that user's unsaved body instead of being written as the new binding.
   const attach = useAttachmentPaste(mention.textareaRef, {
     onSettled: (value, origin) => {
-      if (!origin.pr || savedBody.current === value) return;
-      savedBody.current = value;
-      void setReviewBody(value, origin.pr, origin.identityKey).then((attempted) => {
-        if (!attempted && savedBody.current === value) savedBody.current = null;
-      });
+      if (origin.pr) void setReviewBody(value, origin.pr, origin.binding ?? undefined);
     },
   });
   const resolvedDrafts = useMemo(
@@ -760,8 +749,10 @@ const ReviewSheet = (): ReactNode => {
 
   const discard = async (): Promise<void> => {
     try {
-      await discardReview();
-      if (mention.textareaRef.current) mention.textareaRef.current.value = "";
+      const shown = mention.textareaRef.current?.value ?? "";
+      await discardReview(shown);
+      // Cleared only while it still shows what was discarded.
+      if (mention.textareaRef.current?.value === shown) mention.textareaRef.current.value = "";
     } catch (error) {
       toast(`Discard failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -892,10 +883,9 @@ const ReviewSheet = (): ReactNode => {
           // the saved body. Back to the saved body, an unsaved one is moot.
           if (value !== savedPendingBody) {
             if (describedPr === null) return;
-            savedBody.current = value;
             void setReviewBody(value, describedPr);
           } else if (bodyDraft !== undefined) {
-            clearDraft(bodyDraftKey);
+            saveDraft(bodyDraftKey, "");
           }
         }}
       />

@@ -181,7 +181,9 @@ describe("every exported server write registers an in-flight key", () => {
     // adding a mutation introduces a builder, which fails this until the
     // MUTATIONS list above covers it.
     const guarded = [
-      ...new Set([...source.matchAll(/run(?:Exclusive|Queued)\(\s*(\w+)/g)].map((m) => m[1]!)),
+      ...new Set(
+        [...source.matchAll(/run(?:Exclusive|ExclusiveFor|Queued)\(\s*(\w+)/g)].map((m) => m[1]!),
+      ),
     ];
     expect(guarded.toSorted()).toEqual(
       [

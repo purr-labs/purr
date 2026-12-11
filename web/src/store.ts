@@ -37,7 +37,7 @@ import type {
 import { findUsesQuery } from "@purr/symbols";
 
 import type { LastSeenMark } from "./lib/activity.ts";
-import { hasDetails, type PrTab } from "./lib/prRef.ts";
+import { hasDetails, prReadScope, scopePr, type PrTab, type ReadScope } from "./lib/prRef.ts";
 import { FOCUSABLE } from "./lib/focusTrap.ts";
 import { mergeIdentity } from "./lib/tabIdentity.ts";
 import {
@@ -529,6 +529,11 @@ export interface ToastState {
  */
 export type CommitTab = CommitRefPayload & {
   tab: string;
+  /**
+   * Read scope the commit tab was opened from: the origin PR, carrying the ref fields the client
+   * holds for it (`needsAccount` etc.), or explicit global.
+   */
+  scope?: ReadScope;
   /** Pinned snapshot sidebar open inside this commit tab, isolated from PR panels. */
   blob?: PanelState;
   /** Which surface was active when leaving this commit tab. */
@@ -1397,7 +1402,13 @@ export const openTab = (
   }
   useUi.setState((state) => {
     if (state.pr && sameKey(state.pr, ref)) {
+      const mergedPr = mergeRefFields(state.pr, ref);
+      const tabs = state.tabs.some((tab) => sameKey(tab, ref) && needsRefUpdate(tab, ref))
+        ? state.tabs.map((tab) => (sameKey(tab, ref) ? mergeRefFields(tab, ref) : tab))
+        : state.tabs;
       return {
+        pr: mergedPr,
+        tabs,
         activeCommit: null,
         commitBlobPanelId: null,
         commitActiveSurface: "diff",
@@ -1407,7 +1418,7 @@ export const openTab = (
         helpInitialTab: null,
         modalOpener: null,
         modalOpenerFallback: null,
-        lastReviewRef: ref,
+        lastReviewRef: mergedPr,
         ...identityPatch(state, ref, identity),
         ...routeViaPatch(state, ref, via),
       };
@@ -1418,7 +1429,13 @@ export const openTab = (
     delete stash[key];
     const idPatch = identityPatch(state, ref, identity);
     const identities = { ...state.identities, ...idPatch.identities };
-    let tabs = state.tabs.some((tab) => sameKey(tab, ref)) ? state.tabs : [...state.tabs, ref];
+    const existingTab = state.tabs.find((tab) => sameKey(tab, ref));
+    const nextRef = existingTab ? mergeRefFields(existingTab, ref) : ref;
+    let tabs = existingTab
+      ? needsRefUpdate(existingTab, ref)
+        ? state.tabs.map((tab) => (sameKey(tab, ref) ? nextRef : tab))
+        : state.tabs
+      : [...state.tabs, ref];
     let tabGroups = state.tabGroups;
     if (state.autoGroupByBranch || state.autoGroupByTitle) {
       const applied = runAutoGroupRules({
@@ -1434,14 +1451,14 @@ export const openTab = (
       tabGroups = [...applied.tabGroups];
     }
     return {
-      pr: ref,
+      pr: nextRef,
       activeCommit: null,
       commitBlobPanelId: null,
       commitActiveSurface: "diff",
       tabs,
       tabGroups,
       stash,
-      lastReviewRef: ref,
+      lastReviewRef: nextRef,
       identities,
       ...routeViaPatch(state, ref, via),
       // Opening a PR always closes whatever modal was open — the finder,
@@ -2224,23 +2241,87 @@ export const nextInGroup = (): void => {
 export const selectDescribedPr = (state: UiState): PrRefPayload | null =>
   state.pr !== null && hasDetails(state.pr) ? state.pr : null;
 
+const needsRefUpdate = (tab: PrTab | null, ref: PrTab): boolean =>
+  tab !== null &&
+  tab.locator === ref.locator &&
+  ((hasDetails(ref) &&
+    (!hasDetails(tab) ||
+      tab.repoPath !== ref.repoPath ||
+      tab.repoName !== ref.repoName ||
+      tab.repoOwner !== ref.repoOwner ||
+      tab.number !== ref.number)) ||
+    (ref.needsAccount !== undefined && tab.needsAccount !== ref.needsAccount) ||
+    (ref.subjectsKey !== undefined && tab.subjectsKey !== ref.subjectsKey) ||
+    (ref.webLinks !== undefined && tab.webLinks !== ref.webLinks));
+
+const mergeRefFields = (tab: PrTab, ref: PrTab): PrTab => {
+  if (!needsRefUpdate(tab, ref)) return tab;
+  const details = hasDetails(ref) ? ref : hasDetails(tab) ? tab : null;
+  const needsAccount = ref.needsAccount ?? tab.needsAccount;
+  const subjectsKey = ref.subjectsKey ?? tab.subjectsKey;
+  const webLinks = ref.webLinks ?? tab.webLinks;
+  return {
+    locator: ref.locator,
+    ...(details
+      ? {
+          repoPath: details.repoPath,
+          repoName: details.repoName,
+          repoOwner: details.repoOwner,
+          number: details.number,
+        }
+      : {}),
+    ...(needsAccount === undefined ? {} : { needsAccount }),
+    ...(subjectsKey === undefined ? {} : { subjectsKey }),
+    ...(webLinks === undefined ? {} : { webLinks }),
+  };
+};
+
 /**
- * Gives a tab opened by its locator alone the details its session answered with (the server's
- * own ref for it). A tab whose details are known keeps them.
+ * Gives a tab opened by its locator alone (or restored without provider metadata) the details and
+ * ref metadata the server answered with. No-op when nothing changed.
  */
-export const adoptPrDetails = (ref: PrRefPayload): void =>
+export const adoptPrDetails = (ref: PrRefPayload): void => {
   useUi.setState((state) => {
-    const pending = (tab: PrTab | null): boolean =>
-      tab !== null && tab.locator === ref.locator && !hasDetails(tab);
-    if (!state.tabs.some(pending) && !pending(state.pr) && !pending(state.lastReviewRef)) {
+    const originNeedsUpdate = (commit: CommitTab | null): commit is CommitTab => {
+      const origin = scopePr(commit?.scope);
+      return origin !== undefined && needsRefUpdate(origin, ref);
+    };
+    const withOrigin = (commit: CommitTab): CommitTab => {
+      const origin = scopePr(commit.scope);
+      return origin ? { ...commit, scope: prReadScope(mergeRefFields(origin, ref)) } : commit;
+    };
+    const activeOriginNeedsUpdate = originNeedsUpdate(state.activeCommit);
+    const commitTabsNeedUpdate = state.commitTabs.some(originNeedsUpdate);
+    if (
+      !state.tabs.some((tab) => needsRefUpdate(tab, ref)) &&
+      !needsRefUpdate(state.pr, ref) &&
+      !needsRefUpdate(state.lastReviewRef, ref) &&
+      !activeOriginNeedsUpdate &&
+      !commitTabsNeedUpdate
+    ) {
       return state;
     }
     return {
-      tabs: state.tabs.map((tab) => (pending(tab) ? ref : tab)),
-      pr: pending(state.pr) ? ref : state.pr,
-      lastReviewRef: pending(state.lastReviewRef) ? ref : state.lastReviewRef,
+      tabs: state.tabs.map((tab) => (needsRefUpdate(tab, ref) ? mergeRefFields(tab, ref) : tab)),
+      pr:
+        state.pr !== null && needsRefUpdate(state.pr, ref)
+          ? mergeRefFields(state.pr, ref)
+          : state.pr,
+      lastReviewRef:
+        state.lastReviewRef !== null && needsRefUpdate(state.lastReviewRef, ref)
+          ? mergeRefFields(state.lastReviewRef, ref)
+          : state.lastReviewRef,
+      ...(activeOriginNeedsUpdate && state.activeCommit !== null
+        ? { activeCommit: withOrigin(state.activeCommit) }
+        : {}),
+      ...(commitTabsNeedUpdate
+        ? {
+            commitTabs: state.commitTabs.map((c) => (originNeedsUpdate(c) ? withOrigin(c) : c)),
+          }
+        : {}),
     };
   });
+};
 
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
 export const showLanding = (): void => {
@@ -2602,7 +2683,10 @@ export const adoptPanelLayout = (panels: PanelLayout): void => {
 /** Opens the whole-file comment composer for `path` (closing the line composer, if any). */
 export { conversationDraftKey, editDraftKey, fileDraftKey, lineDraftKey, replyDraftKey };
 
-/** Records unsent composer text (blur, unmount) with exact whitespace; blank text clears the entry. */
+/**
+ * Records unsent composer text (blur, unmount) with exact whitespace; blank text drops the entry
+ * and its metadata — the one way to clear a draft.
+ */
 export const saveDraft = (key: string, text: string, meta?: DraftMeta): void => {
   useUi.setState((state) => {
     const isEmpty = text.trim().length === 0;
@@ -2631,6 +2715,13 @@ export const saveDraft = (key: string, text: string, meta?: DraftMeta): void => 
  * user switched PRs restores into. A PR with no tab any more has nowhere to
  * keep it.
  */
+/** The draft stored under `key` for `pr`: the open PR's, or a background tab's saved one. */
+export const draftOf = (pr: PrLocated, key: string): string | undefined => {
+  const state = useUi.getState();
+  if (state.pr && sameKey(state.pr, pr)) return state.drafts[key];
+  return state.stash[pr.locator]?.drafts[key];
+};
+
 export const saveDraftFor = (pr: PrLocated, key: string, text: string, meta?: DraftMeta): void => {
   const state = useUi.getState();
   if (state.pr && sameKey(state.pr, pr)) {
@@ -2668,19 +2759,6 @@ export const saveDraftFor = (pr: PrLocated, key: string, text: string, meta?: Dr
     return { stash: { ...current.stash, [tab]: { ...snapshot, drafts, draftMeta } } };
   });
   if (persistedPatch !== null) persistPr(pr, persistedPatch);
-};
-
-/** Drops a draft (and its companion metadata) — an explicit dismissal, or a body that has been posted. */
-export const clearDraft = (key: string): void => {
-  useUi.setState((state) => {
-    if (state.drafts[key] === undefined && state.draftMeta[key] === undefined) return state;
-    const drafts = { ...state.drafts };
-    delete drafts[key];
-    if (state.draftMeta[key] === undefined) return { drafts };
-    const draftMeta = { ...state.draftMeta };
-    delete draftMeta[key];
-    return { drafts, draftMeta };
-  });
 };
 
 /** Drops multiple draft keys in one batch (e.g. orphan pruning after a comment/review delete). */

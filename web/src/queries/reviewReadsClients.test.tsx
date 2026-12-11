@@ -70,7 +70,8 @@ describe("review reads lifecycle", () => {
     await vi.advanceTimersByTimeAsync(0);
     queryClient.clear();
     response.resolve({ body: "saved" });
-    await expect(write).rejects.toThrow();
+    // Its answer is its own outcome; nothing it carried revives the cleared cache.
+    await expect(write).resolves.toEqual({ body: "saved" });
     expect(queryClient.getQueryData(sessionQuery(pr).queryKey)).toBeUndefined();
   });
 

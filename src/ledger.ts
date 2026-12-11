@@ -11,9 +11,14 @@
 // synchronous step; a read is computed against one revision, restarting when
 // a publish interleaves it.
 
+import type { WriteRefusalCode } from "@purr/api-types";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
-import { createOperationRegistry, type OperationRegistry } from "./operations.ts";
+import {
+  createOperationRegistry,
+  type OperationRegistry,
+  type OperationRegistryOptions,
+} from "./operations.ts";
 import type { Session } from "./review.ts";
 import { applyUndoChange, type UndoChange } from "./reviewUndo.ts";
 import { legacyKeyOfSlug } from "./providers/github/prKeys.ts";
@@ -22,7 +27,7 @@ import type { ReviewState } from "./state.ts";
 
 /** This process no longer owns the PR (it is releasing it): the request is answered as for another owner. */
 export class NotOwnerError extends Error {
-  readonly code = "owner_changed";
+  readonly code = "owner_changed" satisfies WriteRefusalCode;
   constructor(key: string) {
     super(`this purr process is no longer serving ${key}; read it again`);
   }
@@ -56,6 +61,11 @@ export interface Change {
   expectCurrent?: object;
   /** Guard evaluated after gate wait and expect checks; false abandons publication without writing. */
   stillCurrent?: () => boolean;
+  /**
+   * The write operation this change applies: its receipt (`recentOps`) is saved in the same
+   * file write as the change, or alone when the change publishes nothing.
+   */
+  op?: string;
 }
 
 export interface Published {
@@ -152,6 +162,8 @@ export interface LedgerInit {
    * to `ledgerKey(repo, number)`, GitHub's.
    */
   key?: string;
+  /** The operation registry's bounds (defaults: `createOperationRegistry`'s). */
+  operations?: OperationRegistryOptions;
 }
 
 export const ledgerKey = (repo: string, number: number): string => legacyKeyOfSlug(repo, number);
@@ -164,6 +176,7 @@ export const createLedger = ({
   save = store.save,
   onAdmit,
   key = ledgerKey(repo, number),
+  operations,
 }: LedgerInit): Ledger => {
   let closing = false;
   let admitted = 0;
@@ -181,7 +194,7 @@ export const createLedger = ({
   let waited = Promise.withResolvers<void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: ledger transaction listeners
   const listeners = new Set<(stamp: Stamp) => void>();
-  const ops = createOperationRegistry();
+  const ops = createOperationRegistry(operations);
   const sessionNow = (): Session => {
     if (!current) throw new Error(`${key} has no session yet`);
     return current;
@@ -224,15 +237,28 @@ export const createLedger = ({
       }
     }
     const changesFields = Object.keys(fields).length > 0;
-    if (!changesFields && !change.install && !change.undo) {
+    const publishes = changesFields || change.install !== undefined || change.undo !== undefined;
+    if (!publishes) {
+      // Nothing changes, and the operation is done: its receipt alone is saved.
+      if (change.op !== undefined) {
+        const recentOps = store.withRecentOp(state.recentOps ?? [], change.op, revision);
+        save(repo, number, { ...state, recentOps });
+        state.recentOps = recentOps;
+      }
       return { revision, published: false, moved: false };
     }
-    if (changesFields) {
+    const receipt =
+      change.op === undefined
+        ? {}
+        : { recentOps: store.withRecentOp(state.recentOps ?? [], change.op, revision + 1) };
+    if (changesFields || change.op !== undefined) {
       const stamped =
-        change.interaction === false ? {} : { lastInteractionAt: new Date().toISOString() };
+        changesFields && change.interaction !== false
+          ? { lastInteractionAt: new Date().toISOString() }
+          : {};
       // The commit point: everything after it cannot throw.
-      save(repo, number, { ...state, ...fields, ...stamped });
-      Object.assign(state, stamped, fields);
+      save(repo, number, { ...state, ...fields, ...stamped, ...receipt });
+      Object.assign(state, stamped, fields, receipt);
     }
     // Past the commit point the revision moves whatever happens, so no cache
     // can serve what was read before it under the old revision.

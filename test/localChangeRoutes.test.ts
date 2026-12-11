@@ -57,6 +57,7 @@ const LOCAL_REF = {
   number: 1,
   needsAccount: false,
   subjectsKey: TEST_PROVIDER,
+  webLinks: false,
 };
 
 /** A repository with `main` and a `feature` branch one commit ahead, setting `a` to `value`. */
@@ -163,11 +164,6 @@ const REQUESTS: {
       assert.equal(body.identities?.[LOCATOR]?.state, "OPEN");
       assert.deepEqual(body.identities?.[LOCATOR]?.ref, LOCAL_REF);
     },
-  },
-  {
-    path: `/api/asset-proxy?url=${encodeURIComponent("https://github.com/user-attachments/assets/a")}&pr=${ENCODED}`,
-    status: 404,
-    unsupported: true,
   },
   {
     path: "/api/presence",
@@ -382,23 +378,12 @@ const assertSession = async ({ base, head, capabilities }: World): Promise<void>
   assert.equal(res.headers.get("x-purr-account"), null);
 };
 
-void test("a local change's hovercard and assets are unserved, with no GitHub path, lease or account read", async (t) => {
+void test("a local change's hovercard and asset redemption are unserved, with no GitHub path, lease or account read", async (t) => {
   const w = await world(t);
   await w.mark();
   const reads: [string, RequestInit][] = [
     [`${PATH}/user/octocat`, {}],
     [`${PATH}/asset/e30.e30`, {}],
-    [
-      `${PATH}/asset-urls`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          incarnation: 1,
-          urls: ["https://github.com/user-attachments/assets/x"],
-        }),
-      },
-    ],
   ];
   for (const [tail, init] of reads) {
     const res = await fetch(`${w.base}${tail}`, init);
@@ -406,6 +391,39 @@ void test("a local change's hovercard and assets are unserved, with no GitHub pa
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
     assert.equal(((await res.json()) as { code?: string }).code, "unsupported");
   }
+  await w.assertUntouched();
+});
+
+void test("a local change's asset-urls answers direct or blocked with no account read and never mints", async (t) => {
+  const w = await world(t);
+  await w.mark();
+  const res = await fetch(`${w.base}${PATH}/asset-urls`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      incarnation: "",
+      urls: [
+        "https://github.com/user-attachments/assets/x",
+        "https://example.com/photo.png",
+        `${w.base}/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx`,
+        `${w.base}/api/session`,
+        "javascript:alert(1)",
+        "not a url",
+      ],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(res.headers.get("x-purr-account"), null);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+  const payload = (await res.json()) as { urls: { kind: string }[] };
+  assert.deepEqual(payload.urls, [
+    { kind: "direct" },
+    { kind: "direct" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+    { kind: "blocked" },
+  ]);
   await w.assertUntouched();
 });
 
@@ -902,6 +920,55 @@ void test("an answer naming GitHub's PR, or no change at all, carries the accoun
   }
 });
 
+void test("the retired asset proxy refuses every form before any account is read", async (t) => {
+  const w = await world(t);
+  const asset = encodeURIComponent("https://github.com/user-attachments/assets/a");
+  const github = encodeURIComponent("github:github.com:octo/smoke#1");
+  const forms: [string, RequestInit | undefined][] = [
+    // No `pr`, as the global proxy was first called.
+    [`/api/asset-proxy?url=${asset}`, undefined],
+    // A legacy `pr`, a GitHub locator, and a local change's locator.
+    [`/api/asset-proxy?url=${asset}&pr=${encodeURIComponent("octo/smoke#1")}`, undefined],
+    [`/api/asset-proxy?url=${asset}&pr=${github}`, undefined],
+    [`/api/asset-proxy?url=${asset}&pr=${ENCODED}`, undefined],
+    // An identity header alone, and with a `pr`.
+    [`/api/asset-proxy?url=${asset}`, { headers: { "X-Purr-Identity": "U_octocat" } }],
+    [`/api/asset-proxy?url=${asset}&pr=${github}`, { headers: { "X-Purr-Identity": "U_octocat" } }],
+    // No URL at all.
+    ["/api/asset-proxy", undefined],
+  ];
+  for (const [path, init] of forms) {
+    await w.mark();
+    const res = await fetch(`${w.base}${path}`, init);
+    const text = await res.text();
+    assert.equal(res.status, 410, `${path}: ${text}`);
+    assert.equal(parsed(text).code, "retired", path);
+    assert.equal(res.headers.get("content-type")?.startsWith("application/json"), true, path);
+    assert.equal(res.headers.get("x-purr-account"), null, path);
+    // Nothing reached GitHub, no lease was taken, and the account was not read.
+    await w.assertUntouched();
+  }
+  // A global profile, which reads for no change, is still answered as the account.
+  w.gh.respondWhen(
+    "user(login:",
+    JSON.stringify({
+      data: {
+        user: {
+          login: "octocat",
+          name: null,
+          bio: null,
+          company: null,
+          location: null,
+          avatarUrl: "https://x/o.png",
+        },
+      },
+    }),
+  );
+  const profile = await fetch(`${w.base}/api/user/octocat`);
+  assert.equal(profile.status, 200, await profile.clone().text());
+  assert.notEqual(profile.headers.get("x-purr-account"), null);
+});
+
 void test("a failure answering only local changes reads no account", async (t) => {
   const w = await world(t);
   const BROKEN = encodeURIComponent("testlocal:local:broken#1");
@@ -909,11 +976,6 @@ void test("a failure answering only local changes reads no account", async (t) =
     ["/api/pr/open", json("POST", { ref: "testlocal:local:broken#1" }), 500],
     [`/api/prs/identity?prs=${BROKEN}`, undefined, 500],
     [`/api/prs/identity?prs=${ENCODED},${BROKEN}`, undefined, 500],
-    [
-      `/api/asset-proxy?url=${encodeURIComponent("https://github.com/user-attachments/assets/a")}&pr=${ENCODED}`,
-      undefined,
-      404,
-    ],
   ];
   for (const [path, init, status] of requests) {
     await w.mark();

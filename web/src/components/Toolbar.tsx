@@ -5,7 +5,7 @@ import { css, cva, sva } from "styled-system/css";
 
 import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.ts";
 import { deriveCourt } from "../lib/court.ts";
-import { youOf } from "../lib/you.ts";
+import { subjectsFor } from "../lib/you.ts";
 import { flushActiveDrafts, resolveDrafts } from "../lib/drafts.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
@@ -784,7 +784,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const repoLabel = session?.repo ?? (activeRef ? (activeRef.repoPath ?? PR_LOADING_LABEL) : "");
   // GitHub's own PR URL first (a non-empty one); built on the host's web origin otherwise;
   // null while unknown.
-  const suppliedPrUrl = pr?.url || undefined;
+  const suppliedPrUrl = activeRef?.webLinks === false ? undefined : pr?.url || undefined;
   const repoUrl =
     suppliedPrUrl?.replace(/\/pull\/\d+.*$/, "") ??
     (describedRef ? webUrl?.(`/${describedRef.repoPath}`) : undefined) ??
@@ -798,7 +798,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const viewerLogin = session?.viewerLogin ?? null;
   // Court counts every identity (spec §4); review management, the pill's
   // "(you)" and the self-review block stay on `viewerLogin`, the tab's own.
-  const you = youOf(auth, viewerLogin);
+  const you = subjectsFor(auth, activeRef, viewerLogin);
   const reviewManagementLocked =
     viewerLogin === null || effectivePrState === "MERGED" || effectivePrState === "CLOSED";
   const reviewRequiredApplies =

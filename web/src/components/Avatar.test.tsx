@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { Avatar } from "./Avatar.tsx";
 import { authQuery, CachedAuthContext, WebOriginContext } from "../queries/auth.ts";
+import { GLOBAL_READ_SCOPE } from "../lib/prRef.ts";
 import { userProfileKey } from "../queries/keys.ts";
 import { makeAuth } from "../test/fixtures.tsx";
 
@@ -24,7 +25,7 @@ const renderBot = (ui: ReactNode, profiles: Record<string, string> = {}) => {
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
   for (const [login, avatarUrl] of Object.entries(profiles)) {
-    client.setQueryData(userProfileKey(login), { login, avatarUrl });
+    client.setQueryData(userProfileKey(GLOBAL_READ_SCOPE, login), { login, avatarUrl });
   }
   const auth = makeAuth();
   return rtlRender(ui, {

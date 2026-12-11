@@ -6,14 +6,19 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { PrLocated, SessionPayload, LedgerStamp } from "@purr/api-types";
-import { DiscardedResponseError, revisionOfPr } from "../api.ts";
+import {
+  DiscardedResponseError,
+  captureWriteBinding,
+  revisionOfPr,
+  type WriteBinding,
+} from "../api.ts";
 import { includesLedgerRevision } from "../lib/stamp.ts";
 import { invalidateReviewViews } from "../lib/reviewDemand.ts";
 import { sessionKey, prKey } from "./keys.ts";
 import { previousGithubData } from "./account.ts";
 import { sessionQuery } from "./session.ts";
 import { holdDuring, releaseHeld } from "./snapshot.ts";
-import { observeMutationQuery } from "./mutationLifetime.ts";
+import { observeMutationQuery, runPrWriteMutation } from "./mutationLifetime.ts";
 
 interface DescriptionResult {
   body: string;
@@ -105,73 +110,36 @@ export function useSessionProjection<T extends SessionPayload>(
     [data, enabled, states, account],
   );
 }
+/**
+ * Runs a description read (`body` undefined) or write (`body`, what it writes) under `binding`,
+ * the binding its gesture started under. A write answered after the PR was bound otherwise
+ * succeeds or fails by its own answer: its outcome is the gesture's, and only the content it
+ * carried, the old binding's, is dropped and read again. A read so answered is discarded.
+ */
 export function runDescriptionMutation<T extends DescriptionResult>(
   client: QueryClient,
   ref: PrLocated,
   body: string | undefined,
   fn: () => Promise<T>,
+  binding: WriteBinding = captureWriteBinding(prKey(ref)),
 ): Promise<T> {
-  const account = revisionOfPr(prKey(ref));
+  const account = binding.revision;
   const variables: Variables = { body, account, closed: false, dispose: () => {} };
-  const current = () => !variables.closed && account === revisionOfPr(prKey(ref));
-  let close = () => {
-    variables.closed = true;
-  };
-  const lifetime = observeMutationQuery(client, ref, sessionQuery(ref), () => close());
-  const mutation = client.getMutationCache().build<T, Error, Variables, unknown>(client, {
+  const current = () => !variables.closed && binding.current();
+  return runPrWriteMutation(client, ref, sessionQuery(ref), variables, current, {
     mutationKey: key(ref),
     scope: { id: JSON.stringify(key(ref)) },
-    gcTime: Infinity,
-    onMutate: async () => {
-      await client.cancelQueries({ queryKey: sessionKey(ref), exact: true });
-    },
     mutationFn: async () => {
-      if (!current())
-        throw new DiscardedResponseError("Description write no longer matches its account");
+      // A write is sent under its gesture's binding, which the server holds it to.
+      if (variables.closed) throw new DiscardedResponseError("Description write was closed");
       const result = await fn();
-      if (!current())
+      if (!current() && body === undefined)
         throw new DiscardedResponseError("Description response no longer matches its account");
       return result;
     },
-    onSettled: () => {
-      if (!current()) return;
-      const last = client.isMutating({ mutationKey: key(ref), exact: true }) === 1;
-      void client
-        .invalidateQueries({ queryKey: sessionKey(ref), exact: true, refetchType: "none" })
-        .then(async () => {
-          if (last && current() && lifetime.canPublish()) {
-            try {
-              await client.fetchQuery(sessionQuery(ref));
-            } catch {
-              /* a later read can reconcile */
-            }
-          }
-        });
-    },
-  });
-  const remove = () => {
-    variables.closed = true;
-    client.getMutationCache().remove(mutation);
-    variables.dispose();
-  };
-  close = remove;
-  const offCache = client.getMutationCache().subscribe((event) => {
-    if (event.type === "removed" && event.mutation === mutation) {
-      variables.closed = true;
-      variables.dispose();
-    }
-  });
-  variables.dispose = () => {
-    lifetime.dispose();
-    offCache();
-  };
-  if (lifetime.closed) {
-    remove();
-    return Promise.reject(new DiscardedResponseError("Write was closed during setup"));
-  }
-  return mutation.execute(variables).catch((error: unknown) => {
-    remove();
-    throw error;
+    // Answered under a binding the PR no longer acts as: nothing projects the old binding's
+    // content, which is read again.
+    unbound: () => void client.invalidateQueries({ queryKey: sessionKey(ref), exact: true }),
   });
 }
 

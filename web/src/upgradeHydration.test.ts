@@ -57,6 +57,19 @@ const boot = async (migrated: Migrated) => {
       if (path === "/api/ui-state") {
         return Promise.resolve(new Response(JSON.stringify(migrated.uiState)));
       }
+      // A tab an older build saved carries no provider metadata: the server reads its
+      // locator, as it reads any GitHub PR's.
+      if (path === "/api/prs/resolve") {
+        const body = typeof init?.body === "string" ? init.body : "";
+        const number = Number(/#(\d+)"/.exec(body)?.[1]);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ref: { ...pr(number), needsAccount: true, subjectsKey: "github", webLinks: true },
+            }),
+          ),
+        );
+      }
       const acting = prOfPath(path, /acting$/);
       const answer = acting ? migrated.acting[acting] : undefined;
       if (answer) {

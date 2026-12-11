@@ -172,11 +172,16 @@ interface Answer {
   state?: string;
   summary?: { reviewed: number };
   stamp?: { epoch: number; revision: number };
-  ackStamp?: { epoch: number; revision: number };
+  receipt?: { committed: number; ack?: { epoch: number; revision: number }; queued?: true };
   duplicate?: boolean;
   status?: string;
   lastReview?: { anchor: string; reviewedOid: string; baseChanged: boolean } | null;
   committed?: number;
+  reviewed?: boolean;
+  headChanged?: boolean;
+  transactionId?: string;
+  undone?: boolean;
+  syncPaths?: string[];
 }
 
 const answer = async (res: Response, status = 200): Promise<Answer> => {
@@ -487,6 +492,8 @@ void test("a write retried under its operation id after a lost answer runs once"
   const retried = await answer(await send(base, comment, "POST", body));
   assert.equal(retried.duplicate, true);
   assert.equal(retried.status, "committed");
+  // At the change's ledger revision, never the review read counter its answer was stamped with.
+  assert.equal(retried.receipt?.committed, (await sessionOf(base)).stamp?.revision);
   assert.equal((await review(base)).threads?.length, 1);
   // A declared operation is admitted the same way.
   const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
@@ -556,11 +563,12 @@ void test("a local write's acknowledgement is confirmed by the next review read'
   const written = await answer(
     await send(base, `${PATH}/review/comments`, "POST", { ...FILE_COMMENT, mode: "review" }),
   );
-  assert.ok(written.ackStamp);
+  const ack = written.receipt?.ack;
+  assert.ok(ack);
   const read = await review(base);
   assert.ok(read.stamp);
-  assert.equal(read.stamp.epoch, written.ackStamp.epoch);
-  assert.ok(read.stamp.revision >= written.ackStamp.revision);
+  assert.equal(read.stamp.epoch, ack.epoch);
+  assert.ok(read.stamp.revision >= ack.revision);
 });
 
 void test("submitting a local review moves the change's since-my-review anchor", async (t) => {
@@ -1064,8 +1072,9 @@ void test("a reset refused by a ref conflict whose rollback cannot be written st
   const failed = await answer(await send(base, reset, "POST", {}), 503);
   assert.equal(failed.code, "change_needs_recovery");
   assert.equal(failed.committed, undefined);
+  // Not "still running": the client stops waiting on it until the change is recovered.
   const ops = await answer(await fetch(`${base}${PATH}/review/ops/op-reset?epoch=${epoch}`));
-  assert.equal(ops.status, "pending");
+  assert.equal(ops.status, "recovery-required");
   // A retry under its id is neither run again nor answered as saved.
   const retried = await send(base, reset, "POST", {});
   assert.notEqual(retried.status, 200);
@@ -1177,4 +1186,224 @@ void test("a comment whose rollback cannot be written is committed, and recovere
   // The next owner's recovery finishes it once.
   await owners.release(KEY);
   assert.equal((await review(base)).threads?.length, 1);
+});
+
+void test("local changes serve POST reviewed, reviewed/bulk, and review/undo with op ids", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  const initial = await sessionOf(base);
+  const epoch = initial.stamp?.epoch ?? 0;
+  assert.ok(epoch > 0);
+  assert.equal(initial.summary?.reviewed, 0);
+
+  // POST reviewed marks the file reviewed and returns a transaction id.
+  const reviewed = await answer(
+    await send(base, `${PATH}/reviewed?op=op-rev-1&epoch=${epoch}`, "POST", {
+      path: "a.ts",
+      reviewed: true,
+      expectedHead: initial.head,
+      mode: "shown",
+    }),
+  );
+  assert.equal(reviewed.reviewed, true);
+  assert.equal(reviewed.headChanged, false);
+  assert.ok((reviewed.transactionId ?? "").length > 0);
+  assert.equal(reviewed.summary?.reviewed, 1);
+
+  // Duplicate under the same op id returns committed without running again.
+  const dup = await answer(
+    await send(base, `${PATH}/reviewed?op=op-rev-1&epoch=${epoch}`, "POST", {
+      path: "a.ts",
+      reviewed: false,
+      expectedHead: initial.head,
+      mode: "shown",
+    }),
+  );
+  assert.equal(dup.status, "committed");
+  assert.equal((await sessionOf(base)).summary?.reviewed, 1);
+
+  // POST review/undo reverts the reviewed mark.
+  const undone = await answer(
+    await send(base, `${PATH}/review/undo?op=op-undo-1&epoch=${epoch}`, "POST", {
+      transactionId: reviewed.transactionId,
+      mode: "shown",
+    }),
+  );
+  assert.equal(undone.undone, true);
+  assert.equal(undone.summary?.reviewed, 0);
+
+  // POST reviewed/bulk marks files reviewed and returns empty syncPaths.
+  const bulk = await answer(
+    await send(base, `${PATH}/reviewed/bulk?op=op-bulk-1&epoch=${epoch}`, "POST", {
+      paths: ["a.ts"],
+      reviewed: true,
+      expectedHead: initial.head,
+      mode: "shown",
+    }),
+  );
+  assert.deepEqual(bulk.syncPaths, []);
+  assert.equal(bulk.summary?.reviewed, 1);
+  assert.ok((bulk.transactionId ?? "").length > 0);
+});
+
+void test("after an unresolved reset, POST review/undo is refused with change_needs_recovery", async (t) => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const { base } = await serve(
+    t,
+    durableRegistration({
+      beforeRollback: () =>
+        failing ? Promise.reject(new Error("the rollback write failed")) : Promise.resolve(),
+    }),
+  );
+  const initial = await sessionOf(base);
+  const epoch = initial.stamp?.epoch ?? 0;
+  // Seed an undoable mark first.
+  const marked = await send(base, `${PATH}/reviewed?op=op-seed&epoch=${epoch}`, "POST", {
+    path: "a.ts",
+    reviewed: true,
+    expectedHead: initial.head,
+    mode: "shown",
+  });
+  assert.equal(marked.status, 200);
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  const main = builderGit("-C", dir, "rev-parse", "main");
+  builderGit("-C", dir, "update-ref", HEAD_REF, main);
+  failing = true;
+  await answer(
+    await send(base, `${PATH}/${TEST_PROVIDER}/reset?op=op-r&epoch=${epoch}`, "POST", {}),
+    503,
+  );
+  failing = false;
+  const undoBlocked = await answer(
+    await send(base, `${PATH}/review/undo?op=op-u&epoch=${epoch}`, "POST", { mode: "shown" }),
+    503,
+  );
+  assert.equal(undoBlocked.code, "change_needs_recovery");
+});
+
+/** A change whose reset was left unresolved at `epoch` (op `op-reset`), its ref back in place. */
+const unresolvedReset = async (
+  t: TestContext,
+): Promise<{
+  base: string;
+  owners: PrOwners;
+  epoch: number;
+  lookup: (op: string, at: number) => Promise<Answer>;
+}> => {
+  ownStorage(t);
+  origin();
+  let failing = false;
+  const { base, owners } = await serve(
+    t,
+    durableRegistration({
+      beforeRollback: () =>
+        failing ? Promise.reject(new Error("the rollback write failed")) : Promise.resolve(),
+    }),
+  );
+  const epoch = await epochOf(base);
+  await answer(await send(base, `${PATH}/${TEST_PROVIDER}/push`, "POST", {}));
+  const dir = localOriginDir(TEST_PROVIDER, "sandbox");
+  const pushed = builderGit("-C", dir, "rev-parse", HEAD_REF);
+  builderGit("-C", dir, "update-ref", HEAD_REF, builderGit("-C", dir, "rev-parse", "main"));
+  failing = true;
+  const reset = `${PATH}/${TEST_PROVIDER}/reset?op=op-reset&epoch=${epoch}`;
+  assert.equal(
+    (await answer(await send(base, reset, "POST", {}), 503)).code,
+    "change_needs_recovery",
+  );
+  failing = false;
+  // The ref back where the reset expects it: recovery can finish the reset's intent.
+  builderGit("-C", dir, "update-ref", HEAD_REF, pushed);
+  const lookup = async (op: string, at: number): Promise<Answer> =>
+    answer(await fetch(`${base}${PATH}/review/ops/${op}?epoch=${at}`));
+  return { base, owners, epoch, lookup };
+};
+
+void test("Recover now releases and reacquires an unresolved change; its old ids answer from what was recorded", async (t) => {
+  const { base, epoch, lookup } = await unresolvedReset(t);
+  assert.equal((await lookup("op-reset", epoch)).status, "recovery-required");
+  // A later write is refused on the registry: it ran nothing.
+  const later = await send(base, `${PATH}/review/body?op=op-later&epoch=${epoch}`, "POST", {
+    body: "later",
+  });
+  assert.equal((await answer(later, 503)).code, "change_needs_recovery");
+
+  const recovered = await answer(await send(base, `${PATH}/recover`, "POST", {}));
+  assert.ok(recovered.stamp);
+  assert.notEqual(recovered.stamp.epoch, epoch, "acquired again, at a new epoch");
+  assert.deepEqual((await sessionOf(base)).provider, { [TEST_PROVIDER]: { resets: 1 } });
+  // At the old epoch: the reset recovery finished is committed (its receipt), the later write
+  // is refused (what the released ownership recorded).
+  assert.equal((await lookup("op-reset", epoch)).status, "committed");
+  assert.equal((await lookup("op-later", epoch)).status, "refused");
+  // An id nothing recorded is not known, never "did not run".
+  assert.equal((await lookup("op-never", epoch)).status, "unknown-owner");
+  // Writes are served again.
+  await answer(await send(base, `${PATH}/review/body`, "POST", { body: "after" }));
+});
+
+void test("a restarted process answers an unresolved write's old id from the state store's receipt", async (t) => {
+  const { owners, epoch } = await unresolvedReset(t);
+  // As a process restart: the ownership is released, and this process kept nothing of it.
+  await owners.release(KEY);
+  const fresh = await serve(t, durableRegistration({}));
+  assert.notEqual(await epochOf(fresh.base), epoch);
+  const status = await answer(
+    await fetch(`${fresh.base}${PATH}/review/ops/op-reset?epoch=${epoch}`),
+  );
+  assert.equal(status.status, "committed");
+});
+
+void test("Recover now on a change that needs no recovery keeps its ownership", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base } = await serve(t, durableRegistration({}));
+  const epoch = await epochOf(base);
+  const answered = await answer(await send(base, `${PATH}/recover`, "POST", {}));
+  assert.equal(answered.stamp?.epoch, epoch);
+});
+
+void test("a mark's receipt answers its id at a new epoch, and is unknown once 256 newer ones evict it", async (t) => {
+  ownStorage(t);
+  origin();
+  const { base, owners } = await serve(t, durableRegistration({}));
+  const initial = await sessionOf(base);
+  const epoch = initial.stamp?.epoch ?? 0;
+  const mark = (op: string, reviewed: boolean, at = epoch) =>
+    send(base, `${PATH}/reviewed?op=${op}&epoch=${at}`, "POST", {
+      path: "a.ts",
+      reviewed,
+      expectedHead: initial.head,
+      mode: "shown",
+    });
+  const marked = await answer(await mark("op-mark", true));
+  await answer(
+    await send(base, `${PATH}/review/undo?op=op-undo&epoch=${epoch}`, "POST", {
+      transactionId: marked.transactionId,
+      mode: "shown",
+    }),
+  );
+  // Released twice: the ownership that registered the ids is no longer the last one released,
+  // so only the review state's receipts can answer them.
+  await owners.release(KEY);
+  await epochOf(base);
+  await owners.release(KEY);
+  const next = await epochOf(base);
+  assert.notEqual(next, epoch);
+  const status = async (op: string) =>
+    (await answer(await fetch(`${base}${PATH}/review/ops/${op}?epoch=${epoch}`))).status;
+  assert.equal(await status("op-mark"), "committed");
+  assert.equal(await status("op-undo"), "committed");
+  // 256 newer receipts push the mark's out: it is then unknown, never committed or refused.
+  for (let i = 0; i < 256; i += 1) {
+    // oxlint-disable-next-line no-await-in-loop -- one write after another, as a reviewer makes them
+    await answer(await mark(`op-${String(i)}`, i % 2 === 0, next));
+  }
+  await owners.release(KEY);
+  await epochOf(base);
+  assert.equal(await status("op-mark"), "unknown-owner");
 });

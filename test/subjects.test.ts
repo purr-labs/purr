@@ -94,6 +94,8 @@ void test("two GitHub identities, a requested team and a local row sharing a log
   const local = await resolveRef(origin, LOCAL_LOCATOR);
   assert.equal(github.subjectsKey, "github");
   assert.equal(local.subjectsKey, TEST_PROVIDER);
+  assert.equal(github.webLinks, true);
+  assert.equal(local.webLinks, false);
 
   // GitHub's row: either identity, or a team one of them is in.
   for (const subject of ["octocat", "hubot", "team:acme/backend"]) {

@@ -75,7 +75,7 @@ void test("a write with op registered before its body: GET review/ops/<id> -> pe
   assert.equal(committedRes.status, 200);
   assert.deepEqual(await committedRes.json(), {
     status: "committed",
-    committed: resp.body.committed,
+    receipt: { committed: resp.body.committed },
   });
 });
 
@@ -135,11 +135,11 @@ void test("a duplicate of a committed request -> 200 duplicate: true with same c
   const secondBody = (await secondRes.json()) as {
     duplicate: boolean;
     status: string;
-    committed: number;
+    receipt: { committed: number };
   };
   assert.equal(secondBody.duplicate, true);
   assert.equal(secondBody.status, "committed");
-  assert.equal(secondBody.committed, firstBody.committed);
+  assert.equal(secondBody.receipt.committed, firstBody.committed);
 
   const records = s.records();
   assert.equal(records.marks.length, 1);

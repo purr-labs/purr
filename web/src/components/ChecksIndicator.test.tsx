@@ -190,7 +190,7 @@ describe("ChecksIndicator", () => {
     textarea.remove();
   });
 
-  it("resolves relative images in check summary via useImageUrlResolver rather than hitting /api directly", () => {
+  it("never loads a rooted /api image in a check summary as written", () => {
     const ref = testRef(1, { repoPath: "o/r" });
     useUi.setState({ pr: ref, routeSettled: true });
     // The raw route is snapshot-bound, so the resolver needs the loaded pin.
@@ -225,10 +225,7 @@ describe("ChecksIndicator", () => {
     const img = container.querySelector<HTMLImageElement>("img");
     expect(img).not.toBeNull();
     const src = img?.getAttribute("src");
-    expect(src).not.toBe("/api/pr/o/r/1/history?path=x");
-    expect(src).not.toContain("/api/pr/o/r/1/history");
-    expect(src).toContain(
-      "/api/pr/L1/raw?path=api%2Fpr%2Fo%2Fr%2F1%2Fhistory%3Fpath%3Dx&rev=head&snapshot=snap-1",
-    );
+    // A rooted URL is the server's to judge (purr's own origin: blocked), never loaded as written.
+    expect(src).toBeNull();
   });
 });

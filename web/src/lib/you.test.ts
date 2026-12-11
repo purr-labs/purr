@@ -11,7 +11,7 @@ import { queryClient } from "../queryClient.ts";
 import { authKey } from "../queries/keys.ts";
 import { makeAuth } from "../test/fixtures.tsx";
 import { useYou } from "../queries/auth.ts";
-import { isYou, youOf } from "./you.ts";
+import { isYou, NO_ONE, subjectsFor, youOf } from "./you.ts";
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: queryClient }, children);
@@ -110,5 +110,38 @@ describe("isYou", () => {
     expect(isYou("octocat", [])).toBe(false);
     expect(isYou(null, ["octocat"])).toBe(false);
     expect(isYou(undefined, ["octocat"])).toBe(false);
+  });
+});
+
+describe("subjectsFor", () => {
+  it("classifies by ref.subjectsKey when auth.subjects is present, falling back to NO_ONE for an unknown key", () => {
+    const auth = makeAuth({
+      you: ["octocat", "hubot"],
+      subjects: {
+        github: ["octocat", "hubot", "team:acme/backend"],
+        testlocal: ["octocat"],
+        empty: [],
+      },
+    });
+    const ghRef = { subjectsKey: "github" };
+    const localRef = { subjectsKey: "testlocal" };
+    const emptyRef = { subjectsKey: "empty" };
+    const missingRef = { subjectsKey: "unregistered" };
+
+    expect(subjectsFor(auth, ghRef, "octocat")).toBe(auth.subjects!.github);
+    expect(subjectsFor(auth, localRef, "hubot")).toBe(auth.subjects!.testlocal);
+    expect(subjectsFor(auth, emptyRef, "octocat")).toBe(auth.subjects!.empty);
+    expect(subjectsFor(auth, missingRef, "octocat")).toBe(NO_ONE);
+  });
+
+  it("falls back to youOf when auth.subjects or ref.subjectsKey is absent", () => {
+    const singleAuth = makeAuth({ login: "octocat" });
+    expect(subjectsFor(singleAuth, { subjectsKey: "github" }, "octocat")).toEqual(["octocat"]);
+    expect(subjectsFor(makeAuth({ subjects: { github: ["octocat"] } }), null, "octocat")).toEqual([
+      "octocat",
+    ]);
+    expect(subjectsFor(undefined, { subjectsKey: "testlocal" }, "octocat")).toBe(
+      youOf(undefined, "octocat"),
+    );
   });
 });

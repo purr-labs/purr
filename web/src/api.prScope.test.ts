@@ -4,6 +4,7 @@
 
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUi } from "./store.ts";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { prApiPath, type PrActingPayload } from "@purr/api-types";
@@ -30,7 +31,13 @@ import {
 
 // A PR route is scoped only when its segment names a provider (holds a `:`), so this
 // locator carries one; the client never reads what it names.
-const ref = { locator: "test:L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const ref = {
+  locator: "test:L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  number: 7,
+  needsAccount: true,
+};
 const PR = prApiPath(ref);
 
 const acting = (over: Partial<PrActingPayload> = {}): PrActingPayload => ({
@@ -97,6 +104,8 @@ const server = (route: (call: Call) => Response | Promise<Response>) => {
 
 let uninstall: () => void = () => {};
 beforeEach(() => {
+  // The tab is open, so its ref says it is opened as an account.
+  useUi.setState({ tabs: [ref] });
   uninstall = installPrScope();
 });
 afterEach(() => {
@@ -249,6 +258,9 @@ describe("PR-scoped requests", () => {
       const net = server((call) => {
         if (call.path === `${PR}/acting`)
           return reread ? reread.promise : json(acting(), 200, "rev-work");
+        // The server admits a write only at the revision the PR acts as now.
+        if (call.method !== "GET" && call.headers["X-Purr-Account"] !== "rev-home")
+          return json({ error: "account changed", code: "account-changed" }, 409, "rev-home");
         return json({}, 200, "rev-home");
       });
       await ensureActing(ref);
@@ -262,13 +274,15 @@ describe("PR-scoped requests", () => {
       return { net, move };
     };
 
-    it("a write during a re-read that moves the revision is never sent", async () => {
+    it("a write during a re-read that moves the revision goes out under the one it was issued under: the server refuses it", async () => {
       const { net, move } = await rereadToHome();
       const write = post(`${PR}/review/comments`, { body: "as work" });
       move();
       await expect(write).rejects.toBeInstanceOf(ApiError);
       await expect(write).rejects.toMatchObject({ status: 409, code: "account-changed" });
-      expect(net.to("review/comments")).toHaveLength(0);
+      expect(net.to("review/comments").map((c) => c.headers["X-Purr-Account"])).toEqual([
+        "rev-work",
+      ]);
     });
 
     it("a read during a re-read that moves the revision is discarded unsent", async () => {
@@ -475,7 +489,7 @@ describe("PR-scoped requests", () => {
           headRevs: { base: "base-sha", head: "head-sha" },
           change: { kind: "check", verdicts: new Map([["a", true]]) },
         },
-        send: (op, epoch) => post(`${PR}/reviewed?op=${op}&epoch=${epoch}`, { path: "a" }),
+        send: ({ op, epoch }) => post(`${PR}/reviewed?op=${op}&epoch=${epoch}`, { path: "a" }),
         landed: () => {},
       });
       expect(outcome).toMatchObject({ kind: "refused", code: "identity-changed" });

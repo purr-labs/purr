@@ -13,7 +13,12 @@ import {
 } from "../test/fixtures.tsx";
 import { reviewQuery } from "./review.ts";
 import { sessionQuery } from "./session.ts";
-import { projectReview, runReviewMutation, useReviewProjection } from "./reviewMutations.ts";
+import {
+  projectReview,
+  runReviewMutation,
+  useReviewProjection,
+  type ReviewWriteResult,
+} from "./reviewMutations.ts";
 
 it("projects overlapping mutations and drops only the failed edit until a stamped read confirms the other", async () => {
   const client = new QueryClient({
@@ -39,8 +44,8 @@ it("projects overlapping mutations and drops only the failed edit until a stampe
   );
   const first = Promise.withResolvers<typeof base>();
   const second = Promise.withResolvers<typeof base>();
-  let firstWrite: Promise<typeof base>;
-  let secondWrite: Promise<typeof base>;
+  let firstWrite: Promise<ReviewWriteResult>;
+  let secondWrite: Promise<ReviewWriteResult>;
   act(() => {
     firstWrite = runReviewMutation(
       client,
@@ -65,7 +70,11 @@ it("projects overlapping mutations and drops only the failed edit until a stampe
   });
   await waitFor(() => expect(result.current.threads[0]?.comments[0]?.reactions).toEqual([]));
   await act(async () => {
-    second.resolve({ ...base, stamp: { epoch: 1, revision: 3 } });
+    second.resolve({
+      ...base,
+      stamp: { epoch: 1, revision: 3 },
+      receipt: { committed: 1, ack: { epoch: 1, revision: 3 } },
+    });
     await secondWrite;
   });
   expect(result.current.threads[0]?.isResolved).toBe(true);
@@ -77,7 +86,7 @@ it("projects overlapping mutations and drops only the failed edit until a stampe
 
 afterEach(() => resetAccountRevisionForTests());
 
-it("rejects a review response after an account change", async () => {
+it("succeeds a write answered after an account change, and drops the review it carried", async () => {
   await setAccountRevision("old");
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -96,8 +105,11 @@ it("rejects a review response after an account change", async () => {
   );
   await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
   await setAccountRevision("new");
-  response.resolve({ ...base, stamp: { epoch: 1, revision: 2 } });
-  await expect(write).rejects.toThrow("no longer matches");
+  const receipt = { committed: 1, ack: { epoch: 1, revision: 2 } };
+  response.resolve({ ...base, stamp: { epoch: 1, revision: 2 }, receipt });
+  // The write ran as the binding it was sent as: it succeeded, with its receipt. The review it
+  // carried is that binding's and is never adopted.
+  await expect(write).resolves.toEqual({ reviewless: true, receipt });
   expect(client.getQueryData(oldKey)).toEqual(base);
   expect(client.getQueryData(reviewQuery(fixtureRef).queryKey)).toBeUndefined();
   client.clear();
@@ -172,6 +184,7 @@ it("keeps both comments when a newer acknowledgement arrives before an older one
     newer.resolve({
       ...base,
       stamp: { epoch: 1, revision: 3 },
+      receipt: { committed: 1, ack: { epoch: 1, revision: 3 } },
       threads: [{ ...thread, comments: [commentA, commentB] }],
     });
     await b;
@@ -180,6 +193,7 @@ it("keeps both comments when a newer acknowledgement arrives before an older one
     older.resolve({
       ...base,
       stamp: { epoch: 1, revision: 2 },
+      receipt: { committed: 1, ack: { epoch: 1, revision: 2 } },
       threads: [{ ...thread, comments: [commentA] }],
     });
     await a;
@@ -220,7 +234,11 @@ it("keeps a PR-level review edit through this window's snapshot refresh", async 
   rerender();
   expect(result.current.threads[0]?.isResolved).toBe(true);
   await act(async () => {
-    response.resolve({ ...base, stamp: { epoch: 1, revision: 2 } });
+    response.resolve({
+      ...base,
+      stamp: { epoch: 1, revision: 2 },
+      receipt: { committed: 1, ack: { epoch: 1, revision: 2 } },
+    });
     await write;
   });
   expect(result.current.threads[0]?.isResolved).toBe(true);
@@ -324,7 +342,7 @@ it.each(["edit", "delete"] as const)(
     const base = makeReview({ stamp: { epoch: 1, revision: 1 }, conversation: [comment] });
     const answer = {
       ...base,
-      outboxWrite: true,
+      receipt: { committed: 1, queued: true as const },
       conversation: kind === "edit" ? [{ ...comment, body: "edited" }] : [],
     };
     client.setQueryData(reviewQuery(fixtureRef).queryKey, base);
@@ -391,7 +409,12 @@ it("replaces a temporary accepted comment only after a stamped read and drops it
     client,
     fixtureRef,
     undefined,
-    async () => ({ ...base, stamp: { epoch: 1, revision: 2 }, writeUnconfirmed: true }),
+    async () => ({
+      ...base,
+      stamp: { epoch: 1, revision: 2 },
+      receipt: { committed: 1, ack: { epoch: 1, revision: 2 } },
+      writeUnconfirmed: true,
+    }),
     undefined,
     temporary,
   );
@@ -405,6 +428,67 @@ it("replaces a temporary accepted comment only after a stamped read and drops it
   ]);
   await setAccountRevision("new");
   expect(projectReview(client, fixtureRef, base).conversation).toEqual([]);
+  client.clear();
+  vi.unstubAllGlobals();
+});
+
+it("shows a committed comment once when its receipt names no review stamp", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+  const base = makeReview({ stamp: { epoch: 1, revision: 1 } });
+  client.setQueryData(reviewQuery(fixtureRef).queryKey, base);
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("read failed")));
+  // Its answer was lost; its lookup proved it committed, with no review stamp to wait for.
+  await runReviewMutation(
+    client,
+    fixtureRef,
+    undefined,
+    async () => ({ reviewless: true, receipt: { committed: 1 } }),
+    undefined,
+    {
+      kind: "temporary",
+      id: "temporary-review:lost",
+      body: "hello",
+      createdAt: "2026-01-01",
+      target: { type: "conversation" },
+    },
+  );
+  const real = makeConversationComment({ id: "real", body: "hello" });
+  const fresh = { ...base, stamp: { epoch: 1, revision: 3 }, conversation: [real] };
+  expect(projectReview(client, fixtureRef, fresh).conversation.map((c) => c.id)).toEqual(["real"]);
+  client.clear();
+  vi.unstubAllGlobals();
+});
+
+it("retires an outbox discard once a later outbox snapshot includes it, though nothing was queued", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+  const first = { owner: { login: "alice" }, count: 1, entryIds: ["one"] };
+  const second = { owner: { login: "alice" }, count: 1, entryIds: ["two"] };
+  const base = makeReview({ stamp: { epoch: 1, revision: 3 }, heldOutbox: [first, second] });
+  client.setQueryData(reviewQuery(fixtureRef).queryKey, base);
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("read failed")));
+  // This window discards the first group: its answer still holds the second.
+  await runReviewMutation(client, fixtureRef, undefined, async () => ({
+    ...base,
+    stamp: { epoch: 1, revision: 5 },
+    outboxStamp: { epoch: 1, revision: 4 },
+    heldOutbox: [second],
+    receipt: { committed: 2, ack: { epoch: 1, revision: 4 }, outbox: true },
+  }));
+  // Another window discards the second offline; this one reads the review offline: its GitHub
+  // data is older than the discard, its outbox snapshot is past it.
+  const offline = {
+    ...base,
+    offline: true,
+    outboxStamp: { epoch: 1, revision: 6 },
+    heldOutbox: [],
+  };
+  expect(projectReview(client, fixtureRef, offline).heldOutbox).toEqual([]);
   client.clear();
   vi.unstubAllGlobals();
 });
@@ -424,7 +508,12 @@ it("retains an accepted comment edit until its stamped read arrives", async () =
     client,
     fixtureRef,
     undefined,
-    async () => ({ ...base, stamp: { epoch: 1, revision: 2 }, writeUnconfirmed: true }),
+    async () => ({
+      ...base,
+      stamp: { epoch: 1, revision: 2 },
+      receipt: { committed: 1, ack: { epoch: 1, revision: 2 } },
+      writeUnconfirmed: true,
+    }),
     undefined,
     { kind: "comment-change", id: "c", body: "new" },
   );
@@ -470,7 +559,11 @@ it.each(["reply", "thread"] as const)(
       client,
       fixtureRef,
       undefined,
-      async () => ({ ...base, ackStamp: { epoch: 1, revision: 2 }, writeUnconfirmed: true }),
+      async () => ({
+        ...base,
+        receipt: { committed: 1, ack: { epoch: 1, revision: 2 } },
+        writeUnconfirmed: true,
+      }),
       undefined,
       {
         kind: "temporary",
@@ -519,7 +612,11 @@ it("retains a temporary comment against the baseline epoch until confirmed or su
       client,
       fixtureRef,
       undefined,
-      async () => ({ ...base, ackStamp: { epoch: 10, revision: 6 }, writeUnconfirmed: true }),
+      async () => ({
+        ...base,
+        receipt: { committed: 1, ack: { epoch: 10, revision: 6 } },
+        writeUnconfirmed: true,
+      }),
       undefined,
       {
         kind: "temporary",
@@ -565,7 +662,11 @@ it("retains an accepted review edit when no baseline was cached", async () => {
     client,
     fixtureRef,
     undefined,
-    async () => ({ ...base, ackStamp: { epoch: 20, revision: 2 }, writeUnconfirmed: true }),
+    async () => ({
+      ...base,
+      receipt: { committed: 1, ack: { epoch: 20, revision: 2 } },
+      writeUnconfirmed: true,
+    }),
     undefined,
     {
       kind: "temporary",
@@ -622,7 +723,7 @@ it.each(["resolve", "reaction"] as const)(
         : { kind: "reaction" as const, subjectId: "c", content: "HEART" as const, active: true };
     await runReviewMutation(client, fixtureRef, edit, async () => ({
       ...base,
-      ackStamp: { epoch: 10, revision: 6 },
+      receipt: { committed: 1, ack: { epoch: 10, revision: 6 } },
       writeUnconfirmed: true,
     }));
     const old = projectReview(client, fixtureRef, base);
@@ -689,12 +790,16 @@ it.each([
       : undefined;
     if (b) await waitFor(() => expect(fnB).toHaveBeenCalledTimes(1));
     await act(async () => {
-      answerA.resolve({ ...landed, ackStamp: { epoch: 20, revision: 3 }, writeUnconfirmed: true });
+      answerA.resolve({
+        ...landed,
+        receipt: { committed: 1, ack: { epoch: 20, revision: 3 } },
+        writeUnconfirmed: true,
+      });
       await a;
       if (b) {
         answerB.resolve({
           ...landed,
-          ackStamp: { epoch: 20, revision: 4 },
+          receipt: { committed: 1, ack: { epoch: 20, revision: 4 } },
           writeUnconfirmed: true,
         });
         await b;

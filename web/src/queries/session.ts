@@ -18,7 +18,13 @@ import type {
 import type { PendingReview } from "../lib/pendingReview.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { isFetchedScope, type SessionWithRanges } from "../lib/scope.ts";
-import { DiscardedResponseError, isOwnerChanged, isSnapshotChangedError } from "../api.ts";
+import {
+  DiscardedResponseError,
+  incarnationOf,
+  isOwnerChanged,
+  isSnapshotChangedError,
+  type ContentIncarnation,
+} from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { getClientEpoch } from "./clientEpoch.ts";
 import { SupersededAnswer, adopts } from "../lib/adoption.ts";
@@ -40,7 +46,7 @@ import { adoptPrDetails, useUi } from "../store.ts";
 import { defineQuery, isTerminalError, type QueryDef, type QueryMeta } from "./define.ts";
 import { prKey, rangePrefix, sessionDisabledKey, sessionKey } from "./keys.ts";
 import { rangeViewQuery, getRequestedRangeScopes } from "./range.ts";
-import { snapshotApi } from "./snapshot.ts";
+import { snapshotApiContent } from "./snapshot.ts";
 import { previousGithubData } from "./account.ts";
 import { useActivePrRevision, useActivePrRevisionState } from "./acting.ts";
 import { useSessionProjection } from "./sessionMutations.ts";
@@ -62,7 +68,12 @@ export interface SessionAttempt {
 export const sessionQuery = (
   ref: PrLocated,
   revision?: string | null,
-): QueryDef<SessionPayload, DefaultError, ReturnType<typeof sessionKey>, SessionAttempt> =>
+): QueryDef<
+  SessionPayload & ContentIncarnation,
+  DefaultError,
+  ReturnType<typeof sessionKey>,
+  SessionAttempt
+> =>
   defineQuery({
     class: "snapshot",
     account: "github",
@@ -110,7 +121,7 @@ export const sessionQuery = (
         if (prev !== undefined) invalidateReviewViews(ref);
       }
     },
-    queryFn: async (ctx?: unknown): Promise<SessionPayload> => {
+    queryFn: async (ctx?: unknown): Promise<SessionPayload & ContentIncarnation> => {
       const signal =
         ctx && typeof ctx === "object" && "signal" in ctx && ctx.signal instanceof AbortSignal
           ? ctx.signal
@@ -130,9 +141,9 @@ export const sessionQuery = (
       const query = queryClient
         .getQueryCache()
         .find({ queryKey: definition.queryKey, exact: true });
-      let answer: SessionPayload;
+      let answer: SessionPayload & ContentIncarnation;
       try {
-        const fresh = await snapshotApi<SessionPayload>(
+        const fresh = await snapshotApiContent<SessionPayload>(
           ref,
           `${prApiPath(ref)}/session`,
           cached?.snapshotId,
@@ -175,6 +186,11 @@ export const SessionContext = createContext<SessionContextValue>(undefined);
 
 const selectSnapshotId = (s: SessionPayload): string => s.snapshotId ?? "unbound";
 
+/** The repository and head commit a PR's relative images are read at, joined by a NUL. */
+const selectImageBase = (s: SessionPayload): string => `${s.repo}\u0000${s.head}`;
+
+const selectIncarnation = (s: SessionPayload): string | null | undefined => incarnationOf(s);
+
 const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
 
 export const DISABLED_SESSION_QUERY_OPTIONS = {
@@ -215,6 +231,54 @@ export const useSnapshotId = (
   );
   const { data } = useQuery(queryOptions);
   return isMatch ? (ctxSession?.snapshotId ?? "unbound") : data;
+};
+
+/**
+ * The binding incarnation `pr`'s session (its PR body, say) was read under; undefined until
+ * it is known. Observes the session without fetching it.
+ */
+export const useSessionIncarnation = (pr: PrLocated | null): string | null | undefined => {
+  const account = useActivePrRevision(pr);
+  const queryOptions = useMemo(
+    () =>
+      pr && account !== undefined
+        ? { ...sessionQuery(pr, account), enabled: false, select: selectIncarnation }
+        : DISABLED_SESSION_QUERY_OPTIONS,
+    [pr?.locator, account],
+  );
+  return useQuery(queryOptions).data;
+};
+
+/**
+ * The repository and head commit of `pr`'s session, which its relative images are read at;
+ * undefined until the session is known. Observes the session without fetching it.
+ */
+export const useSessionImageBase = (
+  pr: PrLocated | null,
+): { repo: string; head: string } | undefined => {
+  const client = useQueryClient();
+  const account = useActivePrRevision(pr);
+  const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(
+    useContext(SessionContext),
+  );
+  const isMatch = Boolean(pr && ctxPrKey === prKey(pr) && ctxSession);
+  const queryOptions = useMemo(() => {
+    if (!pr || isMatch || account === undefined) return DISABLED_SESSION_QUERY_OPTIONS;
+    const query = sessionQuery(pr, account);
+    return {
+      ...query,
+      enabled: false,
+      select: selectImageBase,
+      placeholderData: () => previousGithubData<SessionPayload>(client, query.queryKey),
+    };
+  }, [pr?.locator, isMatch, account, client]);
+  const { data } = useQuery(queryOptions);
+  const joined = isMatch && ctxSession ? selectImageBase(ctxSession) : data;
+  return useMemo(() => {
+    if (typeof joined !== "string") return undefined;
+    const [repo = "", head = ""] = joined.split("\u0000");
+    return repo && head ? { repo, head } : undefined;
+  }, [joined]);
 };
 
 export const composeSession = (

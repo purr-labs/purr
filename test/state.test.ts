@@ -48,6 +48,41 @@ void test("load drops an epoch that is not a positive integer", (t) => {
   assert.equal(store.load("octo/smoke", 1).epoch, 4);
 });
 
+void test("a state file written before receipts were kept loads with none, its records untouched", (t) => {
+  const dir = inStateDir(t);
+  // As an earlier purr saved it: no recentOps key.
+  const saved = {
+    collapsed: ["a.ts"],
+    notes: [],
+    marks: [],
+    acks: [],
+    epoch: 2,
+    repo: "octo/smoke",
+    pr: 1,
+  };
+  writeFileSync(join(dir, "octo__smoke__1.json"), JSON.stringify(saved));
+  const loaded = store.load("octo/smoke", 1);
+  assert.equal(loaded.recentOps, undefined);
+  assert.deepEqual(loaded.collapsed, ["a.ts"]);
+  assert.equal(loaded.epoch, 2);
+  // A malformed receipt is dropped, a well-formed one kept.
+  writeFileSync(
+    join(dir, "octo__smoke__1.json"),
+    JSON.stringify({ ...saved, recentOps: [{ id: "op-1", committed: 3 }, { id: 4 }] }),
+  );
+  assert.deepEqual(store.load("octo/smoke", 1).recentOps, [{ id: "op-1", committed: 3 }]);
+});
+
+void test("withRecentOp keeps the last 256 receipts, a repeated id once", () => {
+  let ops: store.RecentOp[] = [];
+  for (let i = 0; i < 300; i += 1) ops = store.withRecentOp(ops, `op-${String(i)}`, i);
+  assert.equal(ops.length, store.RECENT_OPS_LIMIT);
+  assert.equal(ops[0]?.id, "op-44");
+  ops = store.withRecentOp(ops, "op-100", 999);
+  assert.equal(ops.filter((op) => op.id === "op-100").length, 1);
+  assert.deepEqual(ops.at(-1), { id: "op-100", committed: 999 });
+});
+
 void test("lock and owner files sit next to the state file and never list as sessions", (t) => {
   const dir = inStateDir(t);
   assert.equal(store.lockFileFor("Octo/Smoke", 1), join(dir, "octo__smoke__1.lock"));

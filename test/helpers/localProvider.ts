@@ -13,8 +13,14 @@
 //   checkout's index and files behind the ref.
 
 import { requireCapability } from "../../src/providers/capabilities.ts";
-import type { LocalChangeId, LocalProviderRegistration } from "../../src/providers/dispatch.ts";
-import { resolve } from "node:path";
+import type {
+  LocalChangeId,
+  LocalProviderRegistration,
+  LocalProviders,
+} from "../../src/providers/dispatch.ts";
+import { existsSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { builderGit } from "./fixtureGit.ts";
 import { execGit, localGitEnv, spawnGit } from "../../src/git.ts";
 import { fetchLocalRepository } from "../../src/providers/local/git.ts";
 import { canonicalPath } from "../../src/canonicalPath.ts";
@@ -1400,3 +1406,45 @@ export const localRegistration = (
     };
   },
 });
+
+/**
+ * The double registered as a server takes it, beside GitHub's PRs: change 1 of `local.name`, shown
+ * as `local.display`, `local.viewer` acting, over a repository in its own namespace (`main`, and
+ * `feature` one commit ahead), built on first use and kept for the next launch.
+ */
+export const sandboxProviders = (local: {
+  name: string;
+  viewer: string;
+  display: { owner: string; repo: string };
+}): LocalProviders => {
+  const dir = localOriginDir(TEST_PROVIDER, local.name);
+  if (!existsSync(join(dir, ".git"))) {
+    builderGit("init", "-q", "-b", "main", dir);
+    writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
+    builderGit("-C", dir, "add", "a.ts");
+    builderGit("-C", dir, "commit", "-q", "-m", "base");
+    builderGit("-C", dir, "checkout", "-q", "-b", "feature");
+    writeFileSync(join(dir, "a.ts"), "export const a = 2;\n");
+    builderGit("-C", dir, "commit", "-q", "-am", "change a");
+  }
+  const provider = createLocalProvider({
+    repo: dir,
+    name: local.name,
+    viewer: local.viewer,
+    now: () => "2026-12-01T00:00:00Z",
+  });
+  const seed = {
+    number: 1,
+    title: "Local change",
+    body: "",
+    author: local.viewer,
+    baseBranch: "main",
+    headBranch: "feature",
+  };
+  return new Map([
+    [
+      TEST_PROVIDER,
+      localRegistration(provider, { [local.name]: [seed] }, { display: local.display }),
+    ],
+  ]);
+};

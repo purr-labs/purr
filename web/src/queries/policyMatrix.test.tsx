@@ -3,8 +3,10 @@ import { queryClient } from "../queryClient.ts";
 import { retryThreadPlacement } from "../actions.ts";
 import { dependencyItem } from "../test/dependencyFixtures.tsx";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { GLOBAL_READ_SCOPE, prReadScope, type ReadScope } from "../lib/prRef.ts";
 import { actingQuery } from "./acting.ts";
 import { activityQuery } from "./activity.ts";
+import { assetUrlsQuery, globalAssetUrlsQuery } from "./assetUrls.ts";
 import { authQuery, ghAccountsQuery } from "./auth.ts";
 import { fileBlameQuery, repoFileBlameQuery } from "./blame.ts";
 import { prBlobQuery, repoBlobQuery } from "./blob.ts";
@@ -48,7 +50,7 @@ import {
 import { highlightSnippetQuery } from "./highlightSnippets.ts";
 import { historyQuery, repoHistoryQuery } from "./history.ts";
 import { identityQuery } from "./identity.ts";
-import { keyArea, type SearchParams } from "./keys.ts";
+import { keyArea, prKey, type SearchParams } from "./keys.ts";
 import { lineBeforeQuery } from "./lineBefore.ts";
 import {
   lineHistoryQuery,
@@ -87,11 +89,23 @@ import { storageQuery } from "./storage.ts";
 import { usageQuery } from "./usage.ts";
 import { userProfileQuery } from "./userProfile.ts";
 
+// oxlint-disable-next-line typescript/no-explicit-any
+type AnyQueryDef = BaseQueryDef<any, any, any, any>;
+
+/**
+ * A query definition factory. One that reads under a `ReadScope` gives `scoped`, which the
+ * table builds under the global scope and the dispatch census under a PR's.
+ */
+type PolicyEntry = { name: string; route?: string } & (
+  | { def: AnyQueryDef; scoped?: never }
+  | { scoped: (scope: ReadScope) => AnyQueryDef; def?: never }
+);
+
 interface PolicyRow {
   name: string;
   route?: string;
-  // oxlint-disable-next-line typescript/no-explicit-any
-  def: BaseQueryDef<any, any, any, any>;
+  def: AnyQueryDef;
+  scoped?: (scope: ReadScope) => AnyQueryDef;
 }
 
 const defaultSearchParams: SearchParams = {
@@ -103,7 +117,7 @@ const defaultSearchParams: SearchParams = {
   hideWhitespace: false,
 };
 
-const rows: PolicyRow[] = [
+const entries: PolicyEntry[] = [
   {
     name: "diffQuery",
     route: "GET diff",
@@ -268,18 +282,19 @@ const rows: PolicyRow[] = [
   },
   {
     name: "repoSearchQuery",
-    def: repoSearchQuery("octo/purr", "oid", "first", defaultSearchParams),
+    scoped: (scope) => repoSearchQuery(scope, "octo/purr", "oid", "first", defaultSearchParams),
   },
   {
     name: "repoDefinitionQuery",
-    def: repoDefinitionQuery("octo/purr", {
-      commit: "oid",
-      scope: "head",
-      path: "src/file.ts",
-      line: 1,
-      column: 0,
-      diffOid: "oid",
-    }),
+    scoped: (scope) =>
+      repoDefinitionQuery(scope, "octo/purr", {
+        commit: "oid",
+        scope: "head",
+        path: "src/file.ts",
+        line: 1,
+        column: 0,
+        diffOid: "oid",
+      }),
   },
   {
     name: "rabbitHoleQuery",
@@ -298,14 +313,15 @@ const rows: PolicyRow[] = [
   },
   {
     name: "repoRabbitHoleQuery",
-    def: repoRabbitHoleQuery("octo/purr", {
-      commit: "oid",
-      scope: "head",
-      path: "src/file.ts",
-      line: 1,
-      column: 0,
-      diffOid: "oid",
-    }),
+    scoped: (scope) =>
+      repoRabbitHoleQuery(scope, "octo/purr", {
+        commit: "oid",
+        scope: "head",
+        path: "src/file.ts",
+        line: 1,
+        column: 0,
+        diffOid: "oid",
+      }),
   },
   {
     name: "checkAnnotationsQuery",
@@ -345,8 +361,10 @@ const rows: PolicyRow[] = [
       unresolvedThreads: false,
     }),
   },
-  { name: "userProfileQuery", def: userProfileQuery("user") },
+  { name: "userProfileQuery", scoped: (scope) => userProfileQuery(scope, "user") },
   { name: "mentionableQuery", def: mentionableQuery(fixtureRef, "user") },
+  { name: "assetUrlsQuery", def: assetUrlsQuery(fixtureRef, "i1", ["https://x.test/a.png"]) },
+  { name: "globalAssetUrlsQuery", def: globalAssetUrlsQuery(["https://x.test/a.png"]) },
   { name: "mergeBoxQuery", def: mergeBoxQuery(fixtureRef) },
   { name: "mergeOperationsQuery", def: mergeOperationsQuery(fixtureRef) },
   { name: "dependencyInsightQuery", def: dependencyInsightQuery(dependencyItem().lookup!) },
@@ -354,57 +372,73 @@ const rows: PolicyRow[] = [
     name: "dependencyScreenBatchQuery",
     def: dependencyScreenBatchQuery(fixtureRef, [dependencyItem()]),
   },
-  { name: "repoBlobQuery", def: repoBlobQuery("octo/purr", "src/file.ts", "oid") },
+  {
+    name: "repoBlobQuery",
+    scoped: (scope) => repoBlobQuery(scope, "octo/purr", "src/file.ts", "oid"),
+  },
   {
     name: "repoBlobLinesQuery",
-    def: repoBlobLinesQuery("octo/purr", "oid", "src/file.ts", 1, 10),
+    scoped: (scope) => repoBlobLinesQuery(scope, "octo/purr", "oid", "src/file.ts", 1, 10),
   },
   {
     name: "repoSymbolsQuery",
-    def: repoSymbolsQuery("octo/purr", "oid", "src/file.ts", "shown"),
+    scoped: (scope) => repoSymbolsQuery(scope, "octo/purr", "oid", "src/file.ts", "shown"),
   },
   {
     name: "repoHistoryQuery",
-    def: repoHistoryQuery("octo/purr", "src/file.ts", "oid"),
+    scoped: (scope) => repoHistoryQuery(scope, "octo/purr", "src/file.ts", "oid"),
   },
   {
     name: "repoMovesQuery",
-    def: repoMovesQuery("octo/purr", "oid"),
+    scoped: (scope) => repoMovesQuery(scope, "octo/purr", "oid"),
   },
   {
     name: "repoMoveComparisonQuery",
-    def: repoMoveComparisonQuery("octo/purr", "oid", "move-1", "base", "oid"),
+    scoped: (scope) => repoMoveComparisonQuery(scope, "octo/purr", "oid", "move-1", "base", "oid"),
   },
   {
     name: "repoLineHistoryStepQuery",
-    def: repoLineHistoryStepQuery("octo/purr", "walk-1", false, 0, "oid"),
+    scoped: (scope) => repoLineHistoryStepQuery(scope, "octo/purr", "walk-1", false, 0, "oid"),
   },
   {
     name: "repoLineHistoryQuery",
-    def: repoLineHistoryQuery(
-      "octo/purr",
-      { rev: "oid", path: "src/file.ts", line: 1, side: "RIGHT" },
-      { deep: false, ws: "show", ignored: "collapse" },
-      0,
-      null,
-    ),
+    scoped: (scope) =>
+      repoLineHistoryQuery(
+        scope,
+        "octo/purr",
+        { rev: "oid", path: "src/file.ts", line: 1, side: "RIGHT" },
+        { deep: false, ws: "show", ignored: "collapse" },
+        0,
+        null,
+      ),
   },
-  { name: "repoFileBlameQuery", def: repoFileBlameQuery("octo/purr", "src/file.ts", "oid") },
-  { name: "repoNextCommitQuery", def: repoNextCommitQuery("octo/purr", "oid") },
-  { name: "repoCommitDetailQuery", def: repoCommitDetailQuery("octo/purr", "oid") },
+  {
+    name: "repoFileBlameQuery",
+    scoped: (scope) => repoFileBlameQuery(scope, "octo/purr", "src/file.ts", "oid"),
+  },
+  {
+    name: "repoNextCommitQuery",
+    scoped: (scope) => repoNextCommitQuery(scope, "octo/purr", "oid"),
+  },
+  {
+    name: "repoCommitDetailQuery",
+    scoped: (scope) => repoCommitDetailQuery(scope, "octo/purr", "oid"),
+  },
   {
     name: "repoCommitDiffQuery",
-    def: repoCommitDiffQuery("octo/purr", "oid", "src/file.ts", false),
+    scoped: (scope) => repoCommitDiffQuery(scope, "octo/purr", "oid", "src/file.ts", false),
   },
   {
     name: "lineBeforeQuery",
-    def: lineBeforeQuery({
-      repoPath: "octo/purr",
-      rev: "oid",
-      path: "src/file.ts",
-      line: 1,
-      history: "full",
-    }),
+    scoped: (scope) =>
+      lineBeforeQuery({
+        scope,
+        repoPath: "octo/purr",
+        rev: "oid",
+        path: "src/file.ts",
+        line: 1,
+        history: "full",
+      }),
   },
   {
     name: "commentAnchorQuery",
@@ -430,11 +464,14 @@ const rows: PolicyRow[] = [
   },
   {
     name: "repoHighlightQuery",
-    def: repoHighlightQuery("octo/purr", "blob", "rev", "src/file.ts"),
+    scoped: (scope) => repoHighlightQuery(scope, "octo/purr", "blob", "rev", "src/file.ts"),
   },
   {
     name: "repoHighlightBulkQuery",
-    def: repoHighlightBulkQuery("octo/purr", [{ blob: "blob", rev: "rev", path: "src/file.ts" }]),
+    scoped: (scope) =>
+      repoHighlightBulkQuery(scope, "octo/purr", [
+        { blob: "blob", rev: "rev", path: "src/file.ts" },
+      ]),
   },
   {
     name: "highlightDisabledQuery",
@@ -444,7 +481,20 @@ const rows: PolicyRow[] = [
     name: "highlightSnippetQuery",
     def: highlightSnippetQuery({ kind: "pr", pr: fixtureRef }, "typescript", "const x = 1;\n"),
   },
+  {
+    name: "highlightSnippetQuery",
+    scoped: (scope) =>
+      highlightSnippetQuery(
+        { kind: "repo", scope, repoPath: "octo/purr" },
+        "typescript",
+        "const x = 1;\n",
+      ),
+  },
 ];
+
+const rows: PolicyRow[] = entries.map((entry) =>
+  entry.scoped ? { ...entry, def: entry.scoped(GLOBAL_READ_SCOPE) } : entry,
+);
 
 const reconnect = new Set([
   "review",
@@ -473,6 +523,100 @@ const NOT_DEFINITIONS = new Set([
   "mutateNotesQuery",
   "observeMutationQuery",
 ]);
+
+/**
+ * The URL a definition's query function asks for first, or null when it asks nothing at once
+ * (a disabled definition, or one waiting on state this table does not seed).
+ */
+const firstRequest = async (def: AnyQueryDef): Promise<string | null> => {
+  const requests: string[] = [];
+  const controller = new AbortController();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) => {
+      requests.push(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      return new Promise<Response>(() => {});
+    }),
+  );
+  try {
+    const queryFn = def.queryFn;
+    if (typeof queryFn !== "function") return null;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a test's query context
+    const context = {
+      queryKey: def.queryKey,
+      signal: controller.signal,
+      meta: def.meta,
+      client: queryClient,
+      pageParam: "initialPageParam" in def ? def.initialPageParam : undefined,
+      direction: "forward",
+    } as Parameters<typeof queryFn>[0];
+    void Promise.resolve()
+      .then(() => queryFn(context))
+      .catch(() => undefined);
+    await vi
+      .waitFor(() => expect(requests.length).toBeGreaterThan(0), { timeout: 200 })
+      .catch(() => undefined);
+    return requests[0] ?? null;
+  } finally {
+    controller.abort();
+    vi.unstubAllGlobals();
+  }
+};
+
+const LOCATOR = prKey(fixtureRef);
+const PR_ROUTE = `/api/pr/${encodeURIComponent(LOCATOR)}/`;
+const GLOBAL_ROUTES = ["/api/repos/", "/api/user/", "/api/asset-proxy", "/api/asset-urls"];
+/** Whether a key names the PR: its locator, or (a highlight snippet's) the PR's route. */
+const keysLocator = (def: AnyQueryDef): boolean =>
+  def.queryKey.some(
+    (part: unknown) => part === LOCATOR || (typeof part === "string" && part.startsWith(PR_ROUTE)),
+  );
+
+// The client's scope census, by what each definition actually requests: a read under a PR's
+// scope asks the PR's route and is keyed by the PR; only the global scope asks a global route.
+it("every scoped read asks the PR's route under a PR's scope, and a global one only under the global scope", async () => {
+  const observed: Record<string, { pr: string | null; global: string | null }> = {};
+  for (const row of rows) {
+    if (!row.scoped) continue;
+    const underPr = row.scoped(prReadScope(fixtureRef));
+    const pr = await firstRequest(underPr);
+    const global = await firstRequest(row.def);
+    observed[row.name] = { pr, global };
+    expect.soft(pr?.startsWith(PR_ROUTE), `${row.name} under a PR asks ${pr}`).toBe(true);
+    expect.soft(keysLocator(underPr), `${row.name} under a PR keys its locator`).toBe(true);
+    expect
+      .soft(
+        global !== null && GLOBAL_ROUTES.some((route) => global.startsWith(route)),
+        `${row.name} under the global scope asks ${global}`,
+      )
+      .toBe(true);
+    expect.soft(keysLocator(row.def), `${row.name} under the global scope keys no PR`).toBe(false);
+  }
+  expect(Object.keys(observed).length).toBeGreaterThan(15);
+});
+
+it("every PR read is keyed by its PR, and no read keyed by a PR asks a global route", async () => {
+  for (const entry of entries) {
+    if (!entry.def) continue;
+    const url = await firstRequest(entry.def);
+    if (url === null) continue;
+    if (url.startsWith(PR_ROUTE)) {
+      expect
+        .soft(keysLocator(entry.def), `${entry.name} asks ${url} without its locator`)
+        .toBe(true);
+    }
+    if (keysLocator(entry.def)) {
+      expect
+        .soft(
+          GLOBAL_ROUTES.some((route) => url.startsWith(route)),
+          `${entry.name}, keyed by a PR, asks ${url}`,
+        )
+        .toBe(false);
+    }
+  }
+});
 
 it("the policy table covers every exported query definition factory", () => {
   const exported = new Set<string>();

@@ -5,7 +5,9 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   symlinkSync,
@@ -25,7 +27,6 @@ import {
   loadOutbox,
   mergeOutbox,
   outboxCount,
-  removeEntry,
   replayAllOutboxes,
   replayOutbox,
   resetReplayForTests,
@@ -33,6 +34,11 @@ import {
   updateEntryBody,
   adoptEntries,
   outboxOf,
+  OutboxUnreadableError,
+  removeEntries,
+  requeueEntries,
+  settleAbandonedSending,
+  type Outbox,
   type ReplayDeps,
 } from "../src/outbox.ts";
 import { onlySignedIn } from "./helpers/accountFakes.ts";
@@ -156,17 +162,17 @@ void test("listOutboxes survives repo names containing '__' (contents, not filen
   const loaded = loadOutbox(repo, 12);
   assert.ok(loaded);
   assert.equal(
-    removeEntry({ repo, number: 12, changeId: "PR_dunder" }, loaded.entries[0]!.id),
-    true,
+    removeEntries({ repo, number: 12, changeId: "PR_dunder" }, [loaded.entries[0]!.id]),
+    1,
   );
   assert.equal(listOutboxes().length, 0);
 });
 
-void test("removeEntry deletes the file once the outbox empties", (t) => {
+void test("removeEntries deletes the file once the outbox empties", (t) => {
   const dir = useTempStateDir(t);
   const entry = queueComment();
-  assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, entry.id), true);
-  assert.equal(removeEntry({ repo: REPO, number: PR, changeId: PR_ID }, entry.id), false);
+  assert.equal(removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [entry.id]), 1);
+  assert.equal(removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [entry.id]), 0);
   assert.equal(existsSync(join(dir, "octo__repo__7.outbox.json")), false);
   assert.equal(outboxCount(dir, onlySignedIn(TEST_OWNER)), 0);
 });
@@ -480,7 +486,7 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
   assert.deepEqual(merged.heldOutbox, [], "the other change's held entry is not offered");
 
   assert.equal(updateEntryBody(replacement, mine.id, "rewritten"), false);
-  assert.equal(removeEntry(replacement, mine.id), false);
+  assert.equal(removeEntries(replacement, [mine.id]), 0);
   assert.equal(adoptEntries(replacement, [heldThere.id], TEST_OWNER, store), "adopted");
   assert.deepEqual(
     outboxOf(original)?.entries.map((entry) => [entry.id, entry.owner?.login ?? null]),
@@ -491,7 +497,7 @@ void test("a change sees, edits, adopts and discards only its own entries at a s
   );
   assert.equal(adoptEntries(original, [heldThere.id], TEST_OWNER, store), "adopted");
   assert.equal(outboxOf(original)?.entries[1]?.owner?.login, TEST_OWNER.login);
-  assert.equal(removeEntry(original, mine.id), true);
+  assert.equal(removeEntries(original, [mine.id]), 1);
 });
 
 void test("the server reads and writes the outbox for a change, never by its address alone", () => {
@@ -501,7 +507,7 @@ void test("the server reads and writes the outbox for a change, never by its add
     assert.equal(server.includes(call), false, call);
   }
   for (const call of server.matchAll(
-    /outbox\.(removeEntry|updateEntryBody|adoptEntries)\(\s*([^,]+),/g,
+    /outbox\.(removeEntries|updateEntryBody|adoptEntries|requeueEntries)\(\s*([^,]+),/g,
   )) {
     assert.match(call[2]!, /^outboxChangeOf\(/, call[0]);
   }
@@ -671,11 +677,10 @@ void test("a real API failure keeps the entry with a syncError and continues", a
   assert.match(merged.threads[0]!.comments[0]!.syncError ?? "", /path diff too large/);
   // …and the user can delete the stuck local comment by its local id.
   assert.equal(
-    removeEntry(
-      { repo: REPO, number: PR, changeId: PR_ID },
+    removeEntries({ repo: REPO, number: PR, changeId: PR_ID }, [
       fromLocalId(merged.threads[0]!.comments[0]!.id),
-    ),
-    true,
+    ]),
+    1,
   );
   assert.equal(loadOutbox(REPO, PR), null);
 });
@@ -937,4 +942,134 @@ void test("retargeting a symlink alias while a post is awaiting must not leave t
   const deps2 = recordingDeps();
   await replayAllOutboxes(deps2, { stateDir: dirA, currentPrincipal: TEST_OWNER });
   assert.equal(deps2.log.length, 0, "no second post on the next replay");
+});
+
+void test("a removal from an outbox its directory will not let it read refuses, removing nothing", (t) => {
+  const store = join(tmpDir(t, "purr-outbox-locked-"), "state");
+  mkdirSync(store);
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  const entry = addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "conversation", body: "queued" },
+    TEST_OWNER,
+    store,
+  );
+  // No search permission: the file is there, but cannot be reached.
+  chmodSync(store, 0o600);
+  try {
+    assert.throws(() => removeEntries(change, [entry.id], store), OutboxUnreadableError);
+  } finally {
+    chmodSync(store, 0o700);
+  }
+  assert.deepEqual(
+    loadOutbox(REPO, PR, store)?.entries.map((kept) => kept.id),
+    [entry.id],
+  );
+});
+
+void test("a removal from an outbox whose entry has no identity purr writes refuses, touching nothing", (t) => {
+  const store = tmpDir(t, "purr-outbox-identity-");
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  const entry = addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "conversation", body: "queued" },
+    TEST_OWNER,
+    store,
+  );
+  const file = join(
+    store,
+    readdirSync(store).find((name) => name.endsWith(".outbox.json"))!,
+  );
+  const text = readFileSync(file, "utf8").replace(
+    /"changeId": ("[^"]*")/,
+    '"changeId": { "id": $1 }',
+  );
+  assert.notEqual(text, readFileSync(file, "utf8"));
+  writeFileSync(file, text);
+  assert.throws(() => removeEntries(change, [entry.id], store), OutboxUnreadableError);
+  assert.equal(readFileSync(file, "utf8"), text);
+});
+
+void test("a removal from a file that is JSON but no outbox refuses, leaving it as it is", (t) => {
+  const store = tmpDir(t, "purr-outbox-shape-");
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  const entry = addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "conversation", body: "queued" },
+    TEST_OWNER,
+    store,
+  );
+  const file = readdirSync(store).find((name) => name.endsWith(".outbox.json"))!;
+  writeFileSync(join(store, file), JSON.stringify({ entries: "not a list" }));
+  assert.throws(() => removeEntries(change, [entry.id], store), OutboxUnreadableError);
+  assert.equal(readFileSync(join(store, file), "utf8"), JSON.stringify({ entries: "not a list" }));
+});
+
+/**
+ * Two queued entries, the first given an object as its change id: a file purr never writes. Returns
+ * the outbox as queued, the second's id, and the file's path and text.
+ */
+const outboxWithForeignEntry = (
+  store: string,
+): { queued: Outbox; id: string; file: string; text: string } => {
+  for (const body of ["first", "second"]) {
+    addEntry(REPO, PR, PR_ID, { kind: "conversation", body }, TEST_OWNER, store);
+  }
+  const file = join(
+    store,
+    readdirSync(store).find((name) => name.endsWith(".outbox.json"))!,
+  );
+  const queued = loadOutbox(REPO, PR, store)!;
+  const id = queued.entries[1]!.id;
+  const text = readFileSync(file, "utf8").replace(
+    /"changeId": ("[^"]*")/,
+    '"changeId": { "id": $1 }',
+  );
+  assert.notEqual(text, readFileSync(file, "utf8"));
+  writeFileSync(file, text);
+  return { queued, id, file, text };
+};
+
+void test("every change to an outbox holding an entry purr never writes refuses, leaving the file as it is", (t) => {
+  const change = { repo: REPO, number: PR, changeId: PR_ID };
+  const changes: Record<string, (store: string, id: string) => unknown> = {
+    addEntry: (store) =>
+      addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "third" }, TEST_OWNER, store),
+    removeEntries: (store, id) => removeEntries(change, [id], store, TEST_OWNER),
+    updateEntryBody: (store, id) => updateEntryBody(change, id, "edited", store, TEST_OWNER),
+    adoptEntries: (store, id) => adoptEntries(change, [id], TEST_OWNER, store),
+    requeueEntries: (store, id) => requeueEntries(change, [id], store, TEST_OWNER),
+    settleAbandonedSending: (store) => settleAbandonedSending(REPO, PR, store),
+  };
+  for (const [name, run] of Object.entries(changes)) {
+    const store = tmpDir(t, `purr-outbox-foreign-${name}-`);
+    const { id, file, text } = outboxWithForeignEntry(store);
+    assert.throws(() => run(store, id), OutboxUnreadableError, name);
+    assert.equal(readFileSync(file, "utf8"), text, name);
+  }
+});
+
+void test("a replay of an outbox holding an entry purr never writes sends nothing, leaves it, and says so once", async (t) => {
+  const store = tmpDir(t, "purr-outbox-foreign-replay-");
+  resetReplayForTests();
+  const { queued, file, text } = outboxWithForeignEntry(store);
+  const errors: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => {
+    errors.push(args);
+  });
+  const deps = recordingDeps();
+  for (let run = 0; run < 2; run += 1) {
+    const outcome = await replayOutbox(queued, deps, TEST_OWNER, store);
+    assert.deepEqual(outcome, { synced: 0, failed: 0, aborted: false });
+  }
+  assert.deepEqual(deps.log, []);
+  assert.equal(readFileSync(file, "utf8"), text);
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]![0]), /outbox/);
 });

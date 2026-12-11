@@ -774,6 +774,7 @@ import {
   deleteComment,
   deleteNote,
   discardDraft,
+  discardOutbox,
   jumpToChangesSince,
   jumpToOriginalCommit,
   jumpToAnnotation,
@@ -786,6 +787,7 @@ import {
   renameNote,
   replyAndResolveThread,
   replyToThread,
+  requeueOutbox,
   resumeLineDraft,
   retryThreadPlacement,
   setThreadResolved,
@@ -801,6 +803,8 @@ import { DEFAULT_DIFF_SURFACE, DiffSurfaceContext } from "../lib/diffSurface.ts"
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
+import { commitTabScope, useReadScope } from "../lib/readScope.tsx";
+import type { ReadScope } from "../lib/prRef.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -1037,7 +1041,6 @@ import {
   useLineMaps,
   useCommentLinkContext,
   useCommentRepo,
-  useImageUrlResolver,
   useMentionUrlResolver,
   useMarks,
   useMoves,
@@ -1054,6 +1057,8 @@ import {
   prKey,
 } from "../queries.ts";
 import { useCapability } from "../queries/session.ts";
+import { useMintedRender } from "../queries/assetUrls.ts";
+import { useReviewIncarnation } from "../queries/review.ts";
 import { paneApi } from "../navRegistry.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
@@ -1298,20 +1303,25 @@ const provenanceTitles = (
  */
 const RenderedMarkdown = ({
   text,
+  incarnation,
   containerRef,
   ...rest
 }: {
   text: string;
+  /** The binding incarnation `text` was read under (`ContentIncarnation`). */
+  incarnation: string | null | undefined;
   containerRef: MentionHovercards["containerRef"];
 } & Omit<ComponentPropsWithoutRef<"div">, "ref" | "dangerouslySetInnerHTML">): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
-  const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
   const webUrl = useWebUrl();
-  const rendered = useMemo(
-    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
-    [text, resolveMentionUrl, resolveImageUrl, repo, webUrl],
+  const { rendered, retryImage } = useMintedRender(
+    (resolveImageUrl) => markdown(text, resolveMentionUrl, resolveImageUrl, repo, webUrl),
+    [text, resolveMentionUrl, repo, webUrl],
+    incarnation,
   );
+  const retryImageRef = useRef(retryImage);
+  retryImageRef.current = retryImage;
   const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const localRef = useRef<HTMLDivElement | null>(null);
   const fenceHighlighters = useFenceHighlight(localRef, rendered.fences, html);
@@ -1322,6 +1332,8 @@ const RenderedMarkdown = ({
     const handleError = (e: Event): void => {
       const target = e.target;
       if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
+        // A minted image is asked for once more before it shows as failed.
+        if (retryImageRef.current(target.getAttribute("src") ?? "")) return;
         if (!target.dataset.hasError) {
           target.dataset.hasError = "true";
           const altText = target.alt ? ` "${target.alt}"` : "";
@@ -1397,9 +1409,12 @@ const RenderedMarkdown = ({
  */
 export const CommentBody = ({
   text,
+  incarnation,
   url = null,
 }: {
   text: string;
+  /** The binding incarnation `text` was read under (`ContentIncarnation`). */
+  incarnation: string | null | undefined;
   url?: string | null;
 }): ReactNode => {
   const { containerRef, hovercard } = useMentionHovercards();
@@ -1413,14 +1428,25 @@ export const CommentBody = ({
   if (suggested && anchor !== null) {
     return (
       <>
-        <SuggestionBody text={text} anchor={anchor} url={url} containerRef={containerRef} />
+        <SuggestionBody
+          text={text}
+          incarnation={incarnation}
+          anchor={anchor}
+          url={url}
+          containerRef={containerRef}
+        />
         {hovercard}
       </>
     );
   }
   return (
     <>
-      <RenderedMarkdown text={text} containerRef={containerRef} className="comment-body" />
+      <RenderedMarkdown
+        text={text}
+        incarnation={incarnation}
+        containerRef={containerRef}
+        className="comment-body"
+      />
       {hovercard}
     </>
   );
@@ -1680,9 +1706,7 @@ export const CommentEditor = ({
   const save = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     draft.submitting(body);
-    void onSave(body).then((saved) => {
-      if (saved) draft.sent();
-    });
+    void onSave(body);
   };
   const cancel = (): void => {
     draft.discard();
@@ -1742,18 +1766,30 @@ export const CommentEditor = ({
   );
 };
 
+/** What an outbox comment's id (`local:<entry>`) names: its outbox entry. */
+const outboxEntryOf = (id: string): string => id.slice("local:".length);
+
 /**
  * The offline-outbox marker on a comment that only exists locally so far: a
  * cloud-off "pending sync" chip, or — when its replay failed with a real API
  * error — a "sync failed" chip carrying the error (the comment stays
- * editable and deletable, both of which operate on the outbox). An entry
- * another signed-in identity than the tab's owns also names who it posts as
- * (spec §8.3): its owner's replay posts it, not this tab's identity.
+ * editable and deletable, both of which operate on the outbox). A replay that
+ * may have reached GitHub and ended ambiguously reads "may not have been
+ * posted", and only the user sends it again (Post again) or drops it
+ * (Discard): nothing replays it on its own. An entry another signed-in
+ * identity than the tab's owns also names who it posts as: its owner's
+ * replay posts it, not this tab's identity.
  */
 export const LocalCommentChip = ({
   comment,
 }: {
-  comment: { local?: boolean; syncError?: string; ownerLogin?: string };
+  comment: {
+    id: string;
+    local?: boolean;
+    syncError?: string;
+    indeterminate?: boolean;
+    ownerLogin?: string;
+  };
 }): ReactNode => {
   if (!comment.local) return null;
   const owner =
@@ -1768,6 +1804,25 @@ export const LocalCommentChip = ({
         as @{comment.ownerLogin}
       </Text>
     );
+  if (comment.indeterminate) {
+    const entryIds = [outboxEntryOf(comment.id)];
+    return (
+      <>
+        <Tooltip content="Its sync may have reached GitHub — check the conversation, then post it again or discard it">
+          <Chip data-local-chip="" data-indeterminate="" tone="warning">
+            <CloudOffIcon /> may not have been posted
+          </Chip>
+        </Tooltip>
+        <Button size="sm" variant="ghost" onClick={() => void requeueOutbox(entryIds)}>
+          Post again
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => void discardOutbox(entryIds)}>
+          Discard
+        </Button>
+        {owner}
+      </>
+    );
+  }
   if (comment.syncError) {
     return (
       <>
@@ -1805,6 +1860,7 @@ export const ThreadComment = ({
   onQuoteReply?: (body: string) => void;
   copyLinkShortcut?: string;
 }): ReactNode => {
+  const incarnation = useReviewIncarnation();
   const [editing, setEditing] = useEditing(comment.id);
   const showEditor = editing && comment.viewerCanUpdate;
   // The SAME pending comment can be mid-edit from this row's own editor AND
@@ -1891,7 +1947,11 @@ export const ThreadComment = ({
           {/* A pending comment's `url` resolves to nothing until the review is
               submitted (see `CommentTime`), so no "Apply on GitHub" link
               for it — and a local (outbox) comment has no URL at all. */}
-          <CommentBody text={comment.body} url={comment.pending ? null : comment.url} />
+          <CommentBody
+            text={comment.body}
+            incarnation={incarnation}
+            url={comment.pending ? null : comment.url}
+          />
           {/* GitHub rejects reactions on pending comments, and a local
               (outbox) comment has no GitHub node id to react to — queued
               REPLIES synthesize pending: false, so both must be checked. */}
@@ -1958,7 +2018,7 @@ const ReplyBox = ({
       return;
     }
     draft.submitting(body);
-    if (await replyToThread(threadId, body)) draft.sent();
+    await replyToThread(threadId, body);
   };
   const hasSavedDraft = draft.initial !== "";
   const copyLiveDraft = (): void => {
@@ -2434,6 +2494,10 @@ export const useComposerDraft = (
   onSettled: (value: string) => void;
   bindUpload: (upload: { uploading: boolean; noteValue: (value: string) => void }) => void;
   submitting: (body: string) => void;
+  /**
+   * Its post went up and the action cleared the draft it sent: a composer that stays open saves
+   * what is typed next.
+   */
   sent: () => void;
   cancel: () => void;
   discard: () => void;
@@ -2520,9 +2584,18 @@ export const useComposerDraft = (
         );
       },
       flush: () => saveRef.current(),
-      clearDom: () => {
-        done.current = true;
+      clearDom: (sent?: string) => {
         const textarea = textareaRef.current;
+        // Written over since it was sent: what it holds now is another draft, kept.
+        if (
+          sent !== undefined &&
+          textarea &&
+          textarea.value.trim() !== "" &&
+          textarea.value.trim() !== sent.trim()
+        ) {
+          return;
+        }
+        done.current = true;
         if (textarea) {
           textarea.value = "";
           mountedValueRef.current = "";
@@ -2601,7 +2674,9 @@ export const useComposerDraft = (
       textareaRef.current?.blur();
       saveText(body);
     },
-    sent: finish,
+    sent: () => {
+      done.current = false;
+    },
     cancel,
     discard: finish,
   };
@@ -2870,12 +2945,9 @@ export const Composer = ({
     try {
       draft.submitting(body);
       const outcome = await addCommentAt(anchorFile, anchored, body, chosen, scope);
-      if (outcome.posted) {
-        draft.sent();
-        onDone?.();
-      } else {
-        setFailure(outcome.reason);
-      }
+      // The action closes the composer it was written in when its own draft was still here.
+      if (!outcome.posted) setFailure(outcome.reason);
+      else if (outcome.closes) onDone?.();
     } finally {
       setMode(null);
     }
@@ -3114,12 +3186,9 @@ export const FileComposer = ({
     try {
       draft.submitting(body);
       const outcome = await addFileComment(path, body, chosen, effectiveDraftKey, scope);
-      if (outcome.posted) {
-        draft.sent();
-        finishClose();
-      } else {
-        setFailure(outcome.reason);
-      }
+      // The action closes the composer it was written in when its own draft was still here.
+      if (!outcome.posted) setFailure(outcome.reason);
+      else if (outcome.closes) onDone?.();
     } finally {
       setMode(null);
     }
@@ -5305,11 +5374,15 @@ const BlameGutterHoverActions = ({
   line: number;
   history: CloneHistoryScope;
 }): ReactNode => {
+  const readScope = useReadScope();
   const atPath = blameLine.pathAtCommit ?? path;
   const atLine = blameLine.originalLine ?? line;
   const ask = useMemo(
-    () => (repoPath ? { repoPath, rev: blameLine.oid, path: atPath, line: atLine, history } : null),
-    [repoPath, blameLine.oid, atPath, atLine, history],
+    () =>
+      repoPath
+        ? { scope: readScope, repoPath, rev: blameLine.oid, path: atPath, line: atLine, history }
+        : null,
+    [readScope, repoPath, blameLine.oid, atPath, atLine, history],
   );
   const kept = useCachedLineBefore(ask);
   const why =
@@ -10328,7 +10401,7 @@ export const useCommitDiffSource = ({
   fullContext = false,
   panelId,
 }: {
-  commit: CommitRefPayload;
+  commit: CommitRefPayload & { scope?: ReadScope };
   path: string | null;
   detailFiles?: readonly FileView[];
   fullContext?: boolean;
@@ -10358,6 +10431,7 @@ export const useCommitDiffSource = ({
     context: activeContext === 3 ? undefined : activeContext,
     ws: hideWhitespace,
     enabled: Boolean(path && !gate.collapsed),
+    scope: commitTabScope(commit),
     ...(commit.parent ? { parent: commit.parent } : {}),
   });
 

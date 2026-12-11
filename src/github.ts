@@ -34,10 +34,13 @@ import type {
 } from "./providers/operations.ts";
 import { createIdentityContexts, type IdentityContexts } from "./identityContexts.ts";
 import {
+  currentMutationAttempt,
   fetchGitHubTransport,
   type GitHubTransport,
   type GitHubRequest,
   type GitHubResponse,
+  type MutationPhase,
+  mutationNotApplied,
 } from "./githubTransport.ts";
 import {
   apiErrorFrom,
@@ -2114,27 +2117,63 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     return { apiError, rateClass, refusedUntil: budget.snapshot(resource).exhaustedUntil };
   };
 
+  /**
+   * Whether a GraphQL error may have come after the mutation ran: GitHub's internal errors and
+   * timeouts ("Something went wrong while executing your query…"), and any error resolving a
+   * field of the mutation's result (its `path` goes past the mutation's own field, as
+   * `addComment.commentEdge.node.id` does): the mutation ran before its result was read, and a
+   * null result says nothing more. Its other errors are the resolver's own refusals, often with
+   * no `type` (verified live), and nothing was applied.
+   */
+  const mayHaveRun = (err: {
+    type?: string;
+    message: string;
+    path?: (string | number)[];
+  }): boolean =>
+    (err.path?.length ?? 0) > 1 ||
+    err.type === "INTERNAL" ||
+    err.type === "SERVICE_UNAVAILABLE" ||
+    err.type === "TIMEOUT" ||
+    err.type === "SOMETHING_WENT_WRONG" ||
+    /something went wrong|internal error|timed?\s*out|service unavailable/i.test(err.message);
+
+  /** Whether a mutation's 200 answer says it was not applied: errors only, each a refusal. */
+  const mutationRefused = (data: unknown, errors: GitHubApiError["errors"]): boolean =>
+    !hasMutationPayload(data) && errors.length > 0 && errors.every((e) => !mayHaveRun(e));
+
+  const hasMutationPayload = (data: unknown): boolean =>
+    isRecord(data) &&
+    Object.entries(data).some(
+      ([key, value]) => key !== "rateLimit" && value !== null && value !== undefined,
+    );
+
   // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- generic REST response json
   const rest = async <T>(
     lease: Lease,
     request: GitHubRequest,
     o?: { answers?: "ok" | "all"; bucket?: GitHubBucket },
   ): Promise<{ status: number; headers: Headers; json: T }> => {
+    const isWrite = request.write ?? request.method !== "GET";
+    const onPhase = isWrite ? (request.onPhase ?? currentMutationAttempt()?.set) : undefined;
     const req: GitHubRequest = {
       method: request.method,
       endpoint: request.endpoint ?? "rest",
       path: request.path,
-      write: request.write ?? request.method !== "GET",
+      write: isWrite,
       viewerOnly: request.viewerOnly,
       query: request.query,
       headers: request.headers,
       body: request.body,
       signal: request.signal,
       timeoutMs: request.timeoutMs,
+      ...(onPhase ? { onPhase } : {}),
     };
 
     const res = await trackedHttp(lease, req);
     const { apiError, rateClass, refusedUntil } = await settle(res, lease, o?.bucket ?? "core");
+    if (res.status >= 300 && res.status < 500) {
+      onPhase?.("refused");
+    }
     if (rateClass && o?.answers !== "all") {
       throw toRateLimitedError(apiError, rateClass, refusedUntil);
     }
@@ -2159,6 +2198,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       throw apiError;
     }
 
+    onPhase?.("accepted");
     return { status: res.status, headers: res.headers, json };
   };
 
@@ -2200,17 +2240,21 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       timeoutMs?: number;
       viewerOnly?: boolean;
       write?: boolean;
+      onPhase?: (phase: MutationPhase) => void;
     },
   ): Promise<{ data: T; errors?: GitHubApiError["errors"] }> => {
+    const isWrite = o?.write ?? false;
+    const onPhase = isWrite ? (o?.onPhase ?? currentMutationAttempt()?.set) : undefined;
     const queryWithLimit = withRateLimit(query);
     const res = await trackedHttp(lease, {
       method: "POST",
       endpoint: "graphql",
       path: "",
-      write: o?.write ?? false,
+      write: isWrite,
       viewerOnly: o?.viewerOnly,
       signal: o?.signal,
       timeoutMs: o?.timeoutMs,
+      ...(onPhase ? { onPhase } : {}),
       headers: {
         "content-type": "application/json",
       },
@@ -2220,11 +2264,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     });
 
     const { apiError, rateClass, refusedUntil } = await settle(res, lease, "graphql");
-    if (rateClass) {
-      throw toRateLimitedError(apiError, rateClass, refusedUntil);
+    if (res.status >= 300 && res.status < 500) {
+      onPhase?.("refused");
     }
 
     if (res.status < 200 || res.status >= 300) {
+      if (rateClass) {
+        throw toRateLimitedError(apiError, rateClass, refusedUntil);
+      }
       throw apiError;
     }
 
@@ -2236,7 +2283,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     try {
       parsed = JSON.parse(res.body);
     } catch {
+      if (rateClass) {
+        throw toRateLimitedError(apiError, rateClass, refusedUntil);
+      }
       throw apiError;
+    }
+
+    if (rateClass) {
+      if (isWrite && mutationRefused(parsed.data, apiError.errors)) onPhase?.("refused");
+      throw toRateLimitedError(apiError, rateClass, refusedUntil);
     }
 
     // In-band rateLimit
@@ -2260,6 +2315,12 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     };
 
     if (apiError.errors.length > 0) {
+      // A mutation's 200 with errors is never its acceptance; it is refused only when GitHub
+      // says it was not applied, and otherwise stays maybe sent.
+      if (isWrite) {
+        if (mutationRefused(parsed.data, apiError.errors)) onPhase?.("refused");
+        throw apiError;
+      }
       if (o?.usable && o.usable(envelope)) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- caller-approved partial recovery
         const data = envelope.data as unknown as T;
@@ -2275,6 +2336,15 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       throw new Error(o?.emptyMessage ?? "GraphQL returned no usable data", { cause: apiError });
     }
 
+    // Under a mutation attempt (a review write, an outbox replay) acceptance is the mutation's
+    // own payload: a 200 without one is not GitHub's acceptance.
+    if (onPhase !== undefined && !hasMutationPayload(parsed.data)) {
+      throw new Error(o?.emptyMessage ?? "GraphQL mutation returned no payload", {
+        cause: apiError,
+      });
+    }
+
+    onPhase?.("accepted");
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- successful graphql data
     const data = envelope.data as unknown as T;
     return { data };
@@ -5099,6 +5169,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       }
       const thread = result.data.addPullRequestReviewThread.thread;
       if (thread === null) {
+        mutationNotApplied();
         if (input.subjectType === "LINE") throw lineOutsideDiff(input);
         throw new Error(
           `GitHub didn't accept a comment on ${path}: it isn't one of this pull request's files.`,

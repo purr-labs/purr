@@ -13,6 +13,7 @@ import {
   seedRangeView,
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
+import { installPrScope } from "../queries/acting.ts";
 import { useUi } from "../store.ts";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
@@ -152,6 +153,45 @@ describe("CopyFileMenu", () => {
 
       await vi.waitFor(() => expect(useUi.getState().toast?.message).toBe("New version copied"));
       expect(writeText).toHaveBeenCalledWith("new content");
+    });
+
+    it("copies a local change's new version from its own repository, with no binding", async () => {
+      const local = {
+        locator: "testlocal:octo/purr#9",
+        repoPath: "octo/purr",
+        repoName: "purr",
+        repoOwner: "octo",
+        number: 9,
+        needsAccount: false,
+      };
+      const uninstall = installPrScope();
+      try {
+        resetUi({ pr: local, tabs: [local], scope: "head", path: "src/widget.ts" });
+        const asked: string[] = [];
+        vi.stubGlobal(
+          "fetch",
+          vi.fn((url: string) => {
+            asked.push(url);
+            return Promise.resolve(
+              url.includes("/raw?")
+                ? new Response(new TextEncoder().encode("local content"))
+                : new Response(JSON.stringify({})),
+            );
+          }),
+        );
+        renderWithData(<CopyFileMenu file={makeFile("src/widget.ts")} path="src/widget.ts" />, {
+          session: makeSession({ head: "head-sha-123", base: "base-sha-456" }),
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Copy…" }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Copy new version" }));
+        await vi.waitFor(() => expect(useUi.getState().toast?.message).toBe("New version copied"));
+        expect(writeText).toHaveBeenCalledWith("local content");
+        expect(asked.filter((url) => url.includes("/raw?"))).toEqual([
+          "/api/pr/testlocal%3Aocto%2Fpurr%239/repo/octo/purr/raw?path=src%2Fwidget.ts&rev=head-sha-123",
+        ]);
+      } finally {
+        uninstall();
+      }
     });
 
     it("copies old version with base revision", async () => {

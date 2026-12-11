@@ -9,7 +9,7 @@ import type {
   PrLocated,
   WhitespaceMode,
 } from "@purr/api-types";
-import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
+import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { formatScope, parseScope } from "../lib/scope.ts";
 import { nextMovesRequestSeq, tagMovesResponse } from "../lib/moveContext.ts";
@@ -31,9 +31,9 @@ import {
 } from "./keys.ts";
 import { sessionQuery, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
-import { repoApiPath } from "../lib/prRef.ts";
-
-import type { PrTab } from "../lib/prRef.ts";
+import { scopedRepoApi } from "./repoRead.ts";
+import { readScopeKey, type PrTab, type ReadScope } from "../lib/prRef.ts";
+import { commitTabScope } from "../lib/readScope.tsx";
 const movesRetry = (failures: number, error: unknown): boolean =>
   (isOwnerChanged(error) ||
     error instanceof SupersededAnswer ||
@@ -166,6 +166,7 @@ export const invalidateMovedSinceReview = (ref: PrLocated, snapshotId?: string):
 };
 
 export const repoMovesQuery = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   parent = "first",
@@ -175,7 +176,7 @@ export const repoMovesQuery = (
   return defineQuery({
     class: "resolution",
     account: "local",
-    queryKey: repoMovesKey(repoPath, oid, parent, mode),
+    queryKey: repoMovesKey(scope, repoPath, oid, parent, mode),
     staleTime: 5 * 60_000,
     // Phase A returns `complete: false` while Phase B finishes in the background worker;
     // SSE `move-index-updated` pushes completion immediately, and this short interval
@@ -188,10 +189,12 @@ export const repoMovesQuery = (
       if (parent && parent !== "first") params.set("parent", parent);
       if (mode === "hidden") params.set("ws", "hide");
       const qs = params.toString();
-      const scopeKey = `commit:${repoPath}@${oid}^${parent}\0${mode}`;
+      const scopeKey = `commit:${readScopeKey(scope)}:${repoPath}@${oid}^${parent}\0${mode}`;
       const seq = nextMovesRequestSeq(scopeKey);
-      const res = await api<MovesResponse>(
-        `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}/moves${qs ? `?${qs}` : ""}`,
+      const res = await scopedRepoApi<MovesResponse>(
+        scope,
+        repoPath,
+        `/commits/${encodeURIComponent(oid)}/moves${qs ? `?${qs}` : ""}`,
       );
       return tagMovesResponse(res, seq);
     },
@@ -199,6 +202,7 @@ export const repoMovesQuery = (
 };
 
 export const repoMoveComparisonQuery = (
+  scope: ReadScope,
   repoPath: string,
   oid: string,
   id: string,
@@ -211,15 +215,17 @@ export const repoMoveComparisonQuery = (
   return defineQuery({
     class: "resolution",
     account: "local",
-    queryKey: repoMoveComparisonKey(repoPath, oid, id, base, head, parent, mode),
+    queryKey: repoMoveComparisonKey(scope, repoPath, oid, id, base, head, parent, mode),
     staleTime: 5 * 60_000,
     retry: false,
     queryFn: (): Promise<MoveComparisonResponse> => {
       const params = new URLSearchParams({ id, base, head });
       if (parent && parent !== "first") params.set("parent", parent);
       if (mode === "hidden") params.set("ws", "hide");
-      return api<MoveComparisonResponse>(
-        `${repoApiPath(repoPath)}/commits/${encodeURIComponent(oid)}/moves/compare?${params}`,
+      return scopedRepoApi<MoveComparisonResponse>(
+        scope,
+        repoPath,
+        `/commits/${encodeURIComponent(oid)}/moves/compare?${params}`,
       );
     },
   });
@@ -248,11 +254,12 @@ export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<Mo
   const commitRepoPath = commitTarget?.repoPath ?? "";
   const commitOid = commitTarget?.oid ?? "";
   const commitParent = commitTarget?.parent ?? "first";
+  const commitScope = commitTabScope(commitTarget);
 
   const optionsResult = useMemo(() => {
     if (hasCommitIdentity) {
       return {
-        ...repoMovesQuery(commitRepoPath, commitOid, commitParent, ws),
+        ...repoMovesQuery(commitScope, commitRepoPath, commitOid, commitParent, ws),
         enabled: isEnabled,
       };
     }
@@ -269,6 +276,7 @@ export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<Mo
     };
   }, [
     hasCommitIdentity,
+    commitScope,
     commitRepoPath,
     commitOid,
     commitParent,
@@ -316,11 +324,21 @@ export const useMoveComparison = (
   const commitRepoPath = commitTarget?.repoPath ?? "";
   const commitOid = commitTarget?.oid ?? "";
   const commitParent = commitTarget?.parent ?? "first";
+  const commitScope = commitTabScope(commitTarget);
 
   const optionsResult = useMemo(() => {
     if (hasCommitInputs && id && base && head) {
       return {
-        ...repoMoveComparisonQuery(commitRepoPath, commitOid, id, base, head, commitParent, ws),
+        ...repoMoveComparisonQuery(
+          commitScope,
+          commitRepoPath,
+          commitOid,
+          id,
+          base,
+          head,
+          commitParent,
+          ws,
+        ),
         enabled: true,
       };
     }
@@ -337,6 +355,7 @@ export const useMoveComparison = (
     };
   }, [
     hasCommitInputs,
+    commitScope,
     commitRepoPath,
     commitOid,
     commitParent,

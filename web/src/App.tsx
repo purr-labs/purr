@@ -76,7 +76,11 @@ import {
   identityBannerClass,
 } from "./components/identityNoticeStyles.ts";
 import { ActivePrActingContext } from "./queries/acting.ts";
-import { servedByAnotherIdentity, useSignInScreen } from "./queries/auth.ts";
+import {
+  servedByAnotherIdentity,
+  useSignedOutRequirement,
+  useSignInScreen,
+} from "./queries/auth.ts";
 import { useAccountRevision } from "./queries/account.ts";
 import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
@@ -257,34 +261,24 @@ const routeToHash = (): AbortController | null => {
     settle();
     toast(`Could not open the link: ${reason}`);
   };
-  const text = hashPrText(next.pr);
-  // A discarded answer (the account settled while it was asked) is read again, as a query
-  // observer would; a few times at most, as the revision settles once.
-  const ask = (attempts: number): void => {
-    void resolvePr(text).then(
-      (result) => {
-        if (signal.aborted || location.hash !== asked) return;
-        if (!result.ref) {
-          refuse(result.reason);
-          return;
-        }
-        settle();
-        const canonical = new URLSearchParams(asked.slice(1));
-        canonical.set("pr", result.ref.locator);
-        history.replaceState(null, "", `#${canonical.toString()}`);
-        routeToPr(result.ref, next);
-      },
-      (error: unknown) => {
-        if (signal.aborted || location.hash !== asked) return;
-        if (error instanceof DiscardedResponseError && attempts > 1) {
-          ask(attempts - 1);
-          return;
-        }
-        refuse(error instanceof Error ? error.message : String(error));
-      },
-    );
-  };
-  ask(3);
+  void resolvePr(hashPrText(next.pr)).then(
+    (result) => {
+      if (signal.aborted || location.hash !== asked) return;
+      if (!result.ref) {
+        refuse(result.reason);
+        return;
+      }
+      settle();
+      const canonical = new URLSearchParams(asked.slice(1));
+      canonical.set("pr", result.ref.locator);
+      history.replaceState(null, "", `#${canonical.toString()}`);
+      routeToPr(result.ref, next);
+    },
+    (error: unknown) => {
+      if (signal.aborted || location.hash !== asked) return;
+      refuse(error instanceof Error ? error.message : String(error));
+    },
+  );
   return reading;
 };
 
@@ -1490,6 +1484,9 @@ const AppView = (): ReactNode => {
   const authQuery = useAuth();
   // The default account's sign-out replaces the view only when no other identity serves it.
   const signInScreen = useSignInScreen(authQuery.data, session.error);
+  // The notice stands on the screen's own requirement: no sign-in asked of a change that needs
+  // none, nor of one still opening.
+  const signedOutRequirement = useSignedOutRequirement(authQuery.data);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const viewport = useViewportWidth();
   // Budgeted before the pane so the two can't chase each other: the sidebar
@@ -1590,7 +1587,7 @@ const AppView = (): ReactNode => {
     <SignIn />
   ) : activeCommit !== null ? (
     <CommitViewer
-      key={`${activeCommit.repoPath}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
+      key={`${activeCommit.tab}:${activeCommit.repoPath}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
       commit={activeCommit}
     />
   ) : pr === null ? (
@@ -1740,9 +1737,9 @@ const AppView = (): ReactNode => {
     <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
       <Toolbar />
       <IdentityConfirmBanner />
-      {!signInScreen && authQuery.data?.state === "signed-out" && (
-        <DefaultSignInNotice auth={authQuery.data} />
-      )}
+      {!signInScreen &&
+        authQuery.data?.state === "signed-out" &&
+        signedOutRequirement === "needs-account" && <DefaultSignInNotice auth={authQuery.data} />}
       <TabIdentityNotice openAsShown={openAsShown} />
       <SessionTelemetry />
       {content}

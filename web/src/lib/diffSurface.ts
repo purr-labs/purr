@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import type { ReadScope } from "./prRef.ts";
 
 export type DiffSurface =
   | { readonly kind: "pr" }
@@ -7,6 +8,7 @@ export type DiffSurface =
       /** The repo as `owner/name`, used whole. */
       readonly repoPath: string;
       readonly oid: string;
+      readonly scope: ReadScope;
       readonly parent?: string;
       readonly generated?: boolean;
     };

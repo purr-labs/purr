@@ -8,6 +8,7 @@ import { openBlobPanel, useUi } from "../store.ts";
 import { FindBar } from "./FindBar.tsx";
 import { findController } from "../lib/findController.ts";
 import { capturePlace } from "../navRegistry.ts";
+import { commitTabScope, ReadScopeProvider } from "../lib/readScope.tsx";
 import { BlobPane } from "./BlobPane.tsx";
 
 // Lookups keep their answers in the shared query cache.
@@ -179,7 +180,7 @@ describe("BlobPane blame", () => {
       return { status: 200, ok: true, json: async () => blobData };
     });
 
-  it("shows each block's commit once, through the repository blame route", async () => {
+  it("shows each block's commit once, through the PR's repository blame route", async () => {
     resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const requests: string[] = [];
@@ -189,7 +190,7 @@ describe("BlobPane blame", () => {
     await waitFor(() => expect(screen.getByText("bbbbbbb")).toBeTruthy());
     expect(screen.getAllByText("bbbbbbb")).toHaveLength(1);
     const blameRequest = requests.find((url) => url.includes("/blame"))!;
-    expect(blameRequest).toContain("/api/repos/octo/purr/blame");
+    expect(blameRequest).toContain("/api/pr/L1/repo/octo/purr/blame");
     expect(blameRequest).toContain("ignoreRevs=1");
     // A root commit's block can't go back.
     const backs = screen.getAllByRole("button", { name: "Blame before this change" });
@@ -1047,7 +1048,12 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
       }),
     );
 
-    const { unmount } = renderWithData(<BlobPane panelId={panelId} />);
+    // As CommitViewer mounts it: under the commit tab's scope, global for a tab with none.
+    const { unmount } = renderWithData(
+      <ReadScopeProvider scope={commitTabScope(useUi.getState().activeCommit)}>
+        <BlobPane panelId={panelId} />
+      </ReadScopeProvider>,
+    );
     await screen.findByRole("table");
     // Every repo request targeted acme/lib, never octo/purr
     expect(urls.some((u) => u.includes("/octo/purr/"))).toBe(false);

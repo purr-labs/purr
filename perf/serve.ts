@@ -9,6 +9,7 @@ import { fileFingerprintStore } from "../src/account/fingerprints.ts";
 import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
 import { createGitHubContext } from "../src/github.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
+import type { LocalProviders } from "../src/providers/dispatch.ts";
 
 const { values } = parseArgs({
   args: process.argv.slice(2),
@@ -115,6 +116,17 @@ const smokeKeychain = (app: { userId: string; login: string }): SecretStore => {
   };
 };
 
+// Smoke scenarios with a `local` fixture only (`.smoke/run.sh` writes the file): the test double's
+// local change beside GitHub's PRs (`test/helpers/localProvider.ts`), so a scenario can open a
+// local-provider tab. Without the file no provider is registered, and the server is built exactly
+// as before.
+const localFile = path.join(resolvedDir, "local.json");
+const providers: LocalProviders | undefined = fs.existsSync(localFile)
+  ? (await import("../test/helpers/localProvider.ts")).sandboxProviders(
+      JSON.parse(fs.readFileSync(localFile, "utf8")),
+    )
+  : undefined;
+
 const context = createGitHubContext({
   host: "github.com",
   readGhToken: smokeIdentities
@@ -165,6 +177,7 @@ const { server, stopBackground } = await launchWeb({
   connectivity: context.connectivity,
   account: context.account,
   ...(smokeIdentities ? { identities: context.identities } : {}),
+  ...(providers ? { providers } : {}),
 });
 
 const shutdown = createShutdown(server, stopBackground);
