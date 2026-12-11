@@ -4281,6 +4281,16 @@ const settleOperation = async <T>(
   }
 };
 
+/**
+ * Answers a write its operation id already committed with what that id recorded, as its lookup
+ * reads it, and nothing else: a repeat send of the id, or a write whose answer is void (its
+ * identity was removed while it ran). Never a refusal: the write ran.
+ */
+const sendCommittedOperation = (
+  res: ServerResponse,
+  outcome: Extract<OperationStatus, { status: "committed" }>,
+): void => sendJson(res, 200, { ...outcome, duplicate: true });
+
 /** Answers a write whose change has another owner now: 409 `stale_epoch`, naming its epoch. */
 const sendStaleEpoch = (res: ServerResponse, epoch: number | null): void =>
   sendJson(res, 409, {
@@ -6822,7 +6832,7 @@ export const startServer = async ({
           error: responseError("this change may or may not have been saved").message,
         });
       } else {
-        sendJson(res, 200, { ...prior, duplicate: true });
+        sendCommittedOperation(res, prior);
       }
       return null;
     }
@@ -13516,8 +13526,11 @@ export const startServer = async ({
           )) ?? {
             ok: true,
           };
-          // The identity it was served as was removed while it ran: its answer is void.
+          // The identity it was served as was removed while it ran: its answer is void. A write
+          // its operation id committed is answered committed all the same, with nothing it read.
           if (servedCtx && !identities.isLive(servedCtx)) {
+            const settled = writeOpContext?.ops.peek(writeOpContext.id);
+            if (settled?.status === "committed") return sendCommittedOperation(res, settled);
             throw new AccountChangedError("account changed");
           }
           if (reqSnapshotId !== null) {

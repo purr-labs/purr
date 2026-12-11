@@ -321,6 +321,43 @@ void test("a request in flight when its identity is removed answers account-chan
   assert.equal(await codeOf(res), "account-changed");
 });
 
+void test("an outbox discard whose identity is removed during the review read after it answers committed", async (t) => {
+  const { pr, gh, ref, server, hubotCtx } = await start(t, "purr-writes-discard-removed-");
+  const session = sessionsOf(server)?.peek?.(ref);
+  assert.ok(session);
+  const store = outboxStoreFor(session);
+  const queued = addEntry(
+    session.repo,
+    session.pr.number,
+    session.pr.id,
+    { kind: "conversation", body: "queued comment" },
+    { host: "github.com", userId: hubot.userId, login: hubot.login },
+    store,
+  );
+  const gate = gh.respondWhenGated(
+    "reviewThreads(first:50",
+    pullRequest({ reviewThreads: emptyPage }),
+    { as: hubot.login },
+  );
+  const write = send(`${pr}/outbox/discard?op=op-discard&epoch=1`, hubotCtx.account.revision(), {
+    entryIds: [queued.id],
+  });
+  await gate.reached();
+  await gh.account.removeIdentity(hubot.userId);
+  gate.release();
+  const res = await write;
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = await jsonOf<{ status?: string; receipt?: unknown; threads?: unknown }>(res);
+  assert.equal(answer.status, "committed", "answered as its operation id recorded it");
+  assert.equal(answer.threads, undefined, "nothing read as the removed identity");
+  const lookup = await jsonOf<{ status: string; receipt?: unknown }>(
+    await fetch(`${pr}/review/ops/op-discard?epoch=1`),
+  );
+  assert.equal(lookup.status, "committed");
+  assert.deepEqual(answer.receipt, lookup.receipt, "the answer and the lookup agree");
+  assert.equal(loadOutbox(session.repo, session.pr.number, store), null, "the entry is gone");
+});
+
 void test("a comment accepted offline for a bound session is owned by its identity", async (t) => {
   const { pr, gh, ref, server, hubotCtx } = await start(t, "purr-writes-offline-");
   gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
