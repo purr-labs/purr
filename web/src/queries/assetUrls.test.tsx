@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import type { AssetUrlDisposition } from "@purr/api-types";
+import { escapeRegexLiteral } from "@purr/symbols";
 import { CommentBody } from "../components/DiffPane.tsx";
 import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
 import { ReadScopeProvider } from "../lib/readScope.tsx";
@@ -173,7 +174,7 @@ describe("a comment's images", () => {
     expect(images()[0]?.hasAttribute("src")).toBe(false);
     await waitFor(() => expect(images()[0]?.getAttribute("src")).toMatch(/^\/api\/pr\/L1\/asset/));
     expect(sources()[0]?.getAttribute("srcset")).toMatch(
-      new RegExp(`^${EXTERNAL.replace(/[.?/]/g, "\\$&")} 1x, /api/pr/L1/asset/.+ 2x$`),
+      new RegExp(`^${escapeRegexLiteral(EXTERNAL)} 1x, /api/pr/L1/asset/.+ 2x$`),
     );
     expect(sources()[1]?.getAttribute("srcset")).toMatch(/^\/api\/pr\/L1\/asset\//);
     expect(net.mints[0]?.urls).toEqual([EXTERNAL, dark, light]);
