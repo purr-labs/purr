@@ -1,0 +1,6 @@
+{
+  "commit": "cef5c55",
+  "recordedAt": "2026-12-05T13:53:39.655Z",
+  "by": "bun scripts/recordInstallFixture.ts F1",
+  "contents": "A build with identities: two identities (octocat through gh, hubot with a token in the file keychain), PR 1 marked, with a pending review in its viewer cache (no last review: the pinned build drops those fields when it rewrites the viewer file after a review read), PR 2's tab switched to hubot, a squash merge of PR 3 submitted and accepted by GitHub, still pending (a merge operation record), an unsaved review body and a reply draft owned by hubot, a tab group with an excluded tab, identity snapshots, the browse identity filter, and two instances writing one ui-state.json: the desktop app's strip on github.com and a CLI strip on an Enterprise host, whose PR it opened there."
+}

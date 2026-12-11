@@ -1,0 +1,140 @@
+blob
+mark :1
+data 502
+export const line1 = 1;
+export const line2 = 2;
+export const line3 = 3;
+export const line4 = 4;
+export const line5 = 5;
+export const line6 = 6;
+export const line7 = 7;
+export const line8 = 8;
+export const line9 = 9;
+export const line10 = 10;
+export const line11 = 11;
+export const line12 = 12;
+export const line13 = 13;
+export const line14 = 14;
+export const line15 = 15;
+export const line16 = 16;
+export const line17 = 17;
+export const line18 = 18;
+export const line19 = 19;
+export const line20 = 20;
+
+blob
+mark :2
+data 31
+# smoke
+
+A fixture repository.
+
+commit refs/heads/main
+mark :10
+author Octo Author <author@example.invalid> 1767225600 +0000
+committer Octo Author <author@example.invalid> 1767225600 +0000
+data 4
+base
+M 100644 :1 src/widget.ts
+M 100644 :2 README.md
+
+blob
+mark :3
+data 530
+export const line1 = 1;
+export const line2 = 2;
+export const line3 = 3;
+export const line4 = 4;
+export const line5 = 50;
+export const extra = true;
+export const line6 = 6;
+export const line7 = 7;
+export const line8 = 8;
+export const line9 = 9;
+export const line10 = 10;
+export const line11 = 11;
+export const line12 = 12;
+export const line13 = 13;
+export const line14 = 14;
+export const line15 = 15;
+export const line16 = 16;
+export const line17 = 17;
+export const line18 = 18;
+export const line19 = 19;
+export const line20 = 20;
+
+commit refs/pull/1/head
+mark :11
+author Octo Author <author@example.invalid> 1767229200 +0000
+committer Octo Author <author@example.invalid> 1767229200 +0000
+data 12
+change line5
+from :10
+M 100644 :3 src/widget.ts
+
+blob
+mark :4
+data 531
+export const line1 = 1;
+export const line2 = 2;
+export const line3 = 3;
+export const line4 = 4;
+export const line5 = 50;
+export const extra = true;
+export const line6 = 6;
+export const line7 = 7;
+export const line8 = 8;
+export const line9 = 9;
+export const line10 = 10;
+export const line11 = 11;
+export const line12 = 12;
+export const line13 = 13;
+export const line14 = 14;
+export const line15 = 150;
+export const line16 = 16;
+export const line17 = 17;
+export const line18 = 18;
+export const line19 = 19;
+export const line20 = 20;
+
+commit refs/pull/1/head
+mark :12
+author Octo Author <author@example.invalid> 1767232800 +0000
+committer Octo Author <author@example.invalid> 1767232800 +0000
+data 13
+change line15
+from :11
+M 100644 :4 src/widget.ts
+
+blob
+mark :5
+data 62
+# smoke
+
+A fixture repository.
+
+More words for the second PR.
+
+commit refs/pull/2/head
+mark :13
+author Octo Author <author@example.invalid> 1767236400 +0000
+committer Octo Author <author@example.invalid> 1767236400 +0000
+data 12
+readme words
+from :10
+M 100644 :5 README.md
+
+blob
+mark :6
+data 24
+Notes for the third PR.
+
+commit refs/pull/3/head
+mark :14
+author Octo Author <author@example.invalid> 1767240000 +0000
+committer Octo Author <author@example.invalid> 1767240000 +0000
+data 9
+add notes
+from :10
+M 100644 :6 NOTES.md
+

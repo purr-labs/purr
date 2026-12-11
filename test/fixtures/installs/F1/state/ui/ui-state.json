@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "global": {
+    "theme": "light",
+    "browseIdentities": ["U_hubot"]
+  },
+  "prs": {
+    "octo/smoke#2": {
+      "scope": "head",
+      "path": "README.md",
+      "dir": null,
+      "drafts": {
+        "review-body|U_hubot": "Looks fine, but say why in the README too.",
+        "reply|PRRT_readme": "Agreed, I will say why."
+      },
+      "draftMeta": {
+        "reply|PRRT_readme": {
+          "owner": "U_hubot"
+        }
+      }
+    }
+  },
+  "sessions": {
+    "desktop": {
+      "tabs": [
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 1
+        },
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 2
+        },
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 3
+        }
+      ],
+      "activeTab": "octo/smoke#1",
+      "tabIdentities": {
+        "octo/smoke#1": {
+          "title": "Widen the widget",
+          "asOf": "2026-12-05T13:53:40.715Z"
+        },
+        "octo/smoke#2": {
+          "title": "Say more in the README",
+          "asOf": "2026-12-05T13:53:40.773Z"
+        },
+        "octo/smoke#3": {
+          "title": "Add notes",
+          "asOf": "2026-12-05T13:53:40.865Z"
+        }
+      },
+      "tabActing": {
+        "octo/smoke#1": "U_octocat",
+        "octo/smoke#2": "U_hubot",
+        "octo/smoke#3": "U_octocat"
+      },
+      "tabGroups": [
+        {
+          "id": "group-widget-work",
+          "name": "Widget work",
+          "color": "blue",
+          "keys": ["octo/smoke#1", "octo/smoke#2"],
+          "excluded": ["octo/smoke#3"]
+        }
+      ]
+    },
+    "@@INSTALL_ROOT@@/work": {
+      "tabs": [
+        {
+          "owner": "faux-org",
+          "repo": "widgets",
+          "number": 7
+        }
+      ],
+      "activeTab": "faux-org/widgets#7",
+      "tabIdentities": {
+        "faux-org/widgets#7": {
+          "title": "Tune the widget",
+          "asOf": "2026-12-05T13:55:11.059Z"
+        }
+      },
+      "tabActing": {
+        "faux-org/widgets#7": "U_ghe_octocat"
+      }
+    }
+  },
+  "touched": {
+    "octo/smoke#2": 1796478910910
+  },
+  "sessionTouched": {
+    "desktop": 1796478911062,
+    "@@INSTALL_ROOT@@/work": 1796478911060
+  }
+}

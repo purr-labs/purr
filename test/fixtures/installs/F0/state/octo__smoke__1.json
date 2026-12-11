@@ -1,0 +1,45 @@
+{
+  "collapsed": [],
+  "notes": [
+    {
+      "id": "23587481-3158-4599-a227-65c87539f4cf",
+      "blobSha": "3c2fe713e1cdc906d7692dbe747a3ffe0910f886",
+      "line": 6,
+      "side": "RIGHT",
+      "name": "extra-flag",
+      "note": "Who reads extra?"
+    }
+  ],
+  "marks": [
+    {
+      "id": "6e9fd6ed-db90-40e2-a05a-429a6e7f5429",
+      "oldBlob": "d4ac3acb4718d5d28bc33121422da6139b252f2d",
+      "newBlob": "3c2fe713e1cdc906d7692dbe747a3ffe0910f886",
+      "oldRange": null,
+      "newRange": [5, 6],
+      "markedAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "path": "src/widget.ts",
+      "context": "all",
+      "identityAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "nameId": "7f8134f5-4ce5-47a1-9ecb-397e72b432ef"
+    }
+  ],
+  "acks": [],
+  "names": [
+    {
+      "id": "7f8134f5-4ce5-47a1-9ecb-397e72b432ef",
+      "seen": "src/widget.ts",
+      "path": "src/widget.ts",
+      "identityAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "markedAt": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "seenMode": "100644"
+    }
+  ],
+  "lastInteractionAt": "2026-12-05T13:53:39.272Z",
+  "epoch": 1,
+  "repo": "octo/smoke",
+  "pr": 1,
+  "repoPath": "@@INSTALL_ROOT@@/clone",
+  "title": "Widen the widget",
+  "heads": ["7b10eef94fb2fd4b7cbabbb05395c59650f00f92"]
+}

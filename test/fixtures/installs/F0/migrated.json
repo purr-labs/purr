@@ -1,0 +1,290 @@
+{
+  "uiState": {
+    "global": {
+      "theme": "dark"
+    },
+    "prs": {
+      "octo/smoke#1": {
+        "scope": "head",
+        "path": "src/widget.ts",
+        "dir": null,
+        "drafts": {
+          "file|src/widget.ts": "Half-written thought about the widget"
+        }
+      }
+    },
+    "session": {
+      "tabs": [
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 1
+        },
+        {
+          "owner": "octo",
+          "repo": "smoke",
+          "number": 2
+        }
+      ],
+      "activeTab": "octo/smoke#1"
+    }
+  },
+  "identities": [
+    {
+      "userId": "U_octocat",
+      "login": "octocat",
+      "source": "gh",
+      "status": "active",
+      "confirmed": true,
+      "color": "purple",
+      "label": null
+    }
+  ],
+  "acting": {
+    "octo/smoke#1": {
+      "userId": "U_octocat",
+      "login": "octocat",
+      "label": null,
+      "color": "purple",
+      "notice": null,
+      "choices": []
+    }
+  },
+  "session": {
+    "octo/smoke#1": {
+      "snapshotId": "bd3b5ea4-4c93-42a1-aa58-82caa6245026",
+      "repo": "octo/smoke",
+      "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+      "head": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+      "pr": {
+        "number": 1,
+        "title": "Widen the widget",
+        "body": "",
+        "url": "https://github.com/octo/smoke/pull/1",
+        "author": "author",
+        "authorIsBot": false,
+        "baseRefName": "main",
+        "headRefName": "widen-widget",
+        "isDraft": false,
+        "state": "OPEN",
+        "additions": 3,
+        "deletions": 2,
+        "checks": {
+          "overall": "none",
+          "checks": []
+        },
+        "review": {
+          "decision": "none",
+          "githubDecision": null,
+          "reviewRequired": false,
+          "approvedBy": [],
+          "changesRequestedBy": [],
+          "commentedBy": [],
+          "dismissed": [],
+          "awaiting": [],
+          "latest": null,
+          "reviewers": []
+        },
+        "lifecycle": {
+          "merged": null,
+          "closedAt": null
+        },
+        "assignees": []
+      },
+      "commits": [
+        {
+          "oid": "64c1b1043e89c852be0b5f213ec519d75283f855",
+          "short": "64c1b10",
+          "author": "Octo Author",
+          "date": "2026-01-01T01:00:00+00:00",
+          "parents": ["9421e837274a0b80c7bfd9e1f6550e83ee2f601d"],
+          "subject": "change line5",
+          "body": "",
+          "files": [
+            {
+              "status": "modified",
+              "oldPath": "src/widget.ts",
+              "path": "src/widget.ts",
+              "blob": "9c841189409bc5a7c1646439e993b97650602d30",
+              "additions": 2,
+              "deletions": 1,
+              "generated": false,
+              "leftCommit": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+              "reviewed": false,
+              "coverage": {
+                "covered": 2,
+                "total": 3
+              },
+              "survivesToHead": true
+            }
+          ],
+          "churn": {
+            "handwritten": {
+              "additions": 2,
+              "deletions": 1
+            },
+            "generated": {
+              "additions": 0,
+              "deletions": 0,
+              "totalFiles": 0,
+              "files": []
+            },
+            "suffixes": [
+              {
+                "ext": ".ts",
+                "files": 1,
+                "additions": 2,
+                "deletions": 1
+              }
+            ]
+          },
+          "left": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
+          "baseline": "exact",
+          "resolution": "330d4d188cc313d9",
+          "fileCount": 1,
+          "reviewedCount": 0,
+          "mode": "shown"
+        },
+        {
+          "oid": "7b10eef94fb2fd4b7cbabbb05395c59650f00f92",
+          "short": "7b10eef",
+          "author": "Octo Author",
+          "date": "2026-01-01T02:00:00+00:00",
+          "parents": ["64c1b1043e89c852be0b5f213ec519d75283f855"],
+          "subject": "change line15",
+          "body": "",
+          "files": [
+            {
+              "status": "modified",
+              "oldPath": "src/widget.ts",
+              "path": "src/widget.ts",
+              "blob": "3c2fe713e1cdc906d7692dbe747a3ffe0910f886",
+              "additions": 1,
+              "deletions": 1,
+              "generated": false,
+              "leftCommit": "64c1b1043e89c852be0b5f213ec519d75283f855",
+              "reviewed": false,
+              "coverage": {
+                "covered": 0,
+                "total": 2
+              },
+              "survivesToHead": true
+            }
+          ],
+          "churn": {
+            "handwritten": {
+              "additions": 1,
+              "deletions": 1
+            },
+            "generated": {
+              "additions": 0,
+              "deletions": 0,
+              "totalFiles": 0,
+              "files": []
+            },
+            "suffixes": [
+              {
+                "ext": ".ts",
+                "files": 1,
+                "additions": 1,
+                "deletions": 1
+              }
+            ]
+          },
+          "left": "64c1b1043e89c852be0b5f213ec519d75283f855",
+          "baseline": "exact",
+          "resolution": "bf33a7c1cfae1b44",
+          "fileCount": 1,
+          "reviewedCount": 0,
+          "mode": "shown"
+        }
+      ],
+      "commitsLoading": false,
+      "commitsTotal": 2,
+      "headFiles": [
+        {
+          "status": "modified",
+          "oldPath": "src/widget.ts",
+          "path": "src/widget.ts",
+          "blob": "3c2fe713e1cdc906d7692dbe747a3ffe0910f886",
+          "additions": 3,
+          "deletions": 2,
+          "generated": false,
+          "reviewed": false,
+          "coverage": {
+            "covered": 2,
+            "total": 5
+          },
+          "survivesToHead": true
+        }
+      ],
+      "summary": {
+        "total": 1,
+        "reviewed": 0,
+        "remaining": 1,
+        "size": {
+          "total": 5,
+          "reviewed": 2
+        },
+        "sizeExcludingGenerated": {
+          "total": 5,
+          "reviewed": 2
+        },
+        "changedSinceReview": [],
+        "unplacedReviews": 0,
+        "carryOver": null,
+        "mode": "shown"
+      },
+      "churn": {
+        "handwritten": {
+          "additions": 3,
+          "deletions": 2
+        },
+        "generated": {
+          "additions": 0,
+          "deletions": 0,
+          "totalFiles": 0,
+          "files": []
+        },
+        "suffixes": [
+          {
+            "ext": ".ts",
+            "files": 1,
+            "additions": 3,
+            "deletions": 2
+          }
+        ]
+      },
+      "sinceRevs": ["64c1b1043e89c852be0b5f213ec519d75283f855"],
+      "lastReview": {
+        "anchor": "c95634a770186939",
+        "reviewedOid": "64c1b1043e89c852be0b5f213ec519d75283f855",
+        "reviewedShort": "64c1b10",
+        "submittedAt": "2026-09-01T00:05:00Z",
+        "state": "COMMENTED",
+        "status": "changes",
+        "baseline": "exact",
+        "baseChanged": false
+      },
+      "viewerLogin": "octocat",
+      "clone": {
+        "managed": false,
+        "history": "full"
+      },
+      "identities": {
+        "head": "75586796fd564843",
+        "commits": {
+          "64c1b1043e89c852be0b5f213ec519d75283f855": "330d4d188cc313d9",
+          "7b10eef94fb2fd4b7cbabbb05395c59650f00f92": "bf33a7c1cfae1b44"
+        }
+      },
+      "complete": true,
+      "undoTop": null,
+      "mode": "shown",
+      "stamp": {
+        "epoch": 2,
+        "revision": 2
+      }
+    }
+  }
+}
