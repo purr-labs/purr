@@ -15,6 +15,8 @@ import {
 } from "node:fs";
 import { join, sep } from "node:path";
 
+import { escapeRegexLiteral } from "@purr/symbols";
+
 import {
   commitMeta,
   commitTree,
@@ -566,8 +568,6 @@ const launcherNames = (source: string): string[] => {
   return [...names];
 };
 
-const escapeName = (name: string): string => name.replace(/[.$]/g, "\\$&");
-
 /**
  * Each launch in `source` that names git as a literal "git" in one of the forms below, as
  * written. A command held in a constant, or an imported `$`, is not seen.
@@ -579,7 +579,7 @@ const gitLaunchesIn = (source: string): string[] => {
     /\bBun\s*\.\s*(?:spawn|spawnSync)\s*\(\s*\{[^}]*?\bcmd\s*:\s*\[\s*["'`]git["'`]/g,
     /\bBun\s*\.\s*\$\s*`\s*git\b/g,
     ...launcherNames(source).map(
-      (name) => new RegExp(`(?<![\\w.])${escapeName(name)}\\s*\\(\\s*["'\`]git["'\`]`, "g"),
+      (name) => new RegExp(`(?<![\\w.])${escapeRegexLiteral(name)}\\s*\\(\\s*["'\`]git["'\`]`, "g"),
     ),
   ];
   return forms.flatMap((form) => [...source.matchAll(form)].map((match) => match[0]));
