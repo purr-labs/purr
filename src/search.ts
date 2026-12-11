@@ -41,6 +41,7 @@ import {
   type SearchPrsPayload,
   type SearchResultPr,
 } from "@purr/api-types";
+import { legacyKey } from "./providers/github/prKeys.ts";
 
 import type { Account } from "./account/account.ts";
 import { isOnline as defaultIsOnline } from "./connectivity.ts";
@@ -538,7 +539,13 @@ export const createPrSearcher = ({
       })();
     }
 
-    const prs = mergeSearchPrs(recentResult.prs, yours?.prs ?? [], prefetch?.prs ?? [], text.prs);
+    const prs = mergeSearchPrs(
+      legacyKey,
+      recentResult.prs,
+      yours?.prs ?? [],
+      prefetch?.prs ?? [],
+      text.prs,
+    );
 
     // Whose failure the user hears about. The text tier is the one they are
     // waiting on: if it answered, the search is NOT degraded, even while a
