@@ -18,7 +18,7 @@ import { sessionIdentitiesOf, startServer } from "../src/server.ts";
 import { savePolicy } from "../src/storage.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { withEnv } from "./helpers/env.ts";
-import { makeScratchRemote, prJson } from "./helpers/scratchRemote.ts";
+import { addSecondPr, makeScratchRemote, prJson } from "./helpers/scratchRemote.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
@@ -320,4 +320,72 @@ void test("the clone route's deepen uses a live identity serving a PR of the rep
   });
   assert.equal(res.status, 200, await res.clone().text());
   assert.deepEqual(s.started, [s.hubotCtx.github]);
+});
+
+void test("a PR's scoped repo read downloads history as its binding, not another PR's identity", async (t) => {
+  const root = tmpDir(t, "purr-deepen-scoped-repo-");
+  mkdirSync(join(root, "cache", "repos"), { recursive: true });
+  withEnv(t, {
+    PURR_STATE_DIR: join(root, "state"),
+    PURR_CACHE_DIR: join(root, "cache"),
+    PURR_HISTORY: undefined,
+  });
+  resetConnectivity();
+  t.after(() => resetConnectivity());
+  const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 30, prCommits: 3 });
+  const second = addSecondPr(fixture, 2);
+  savePolicy({ idleDays: 30, maxBytes: 0, history: "on-demand" });
+  const gh = fakeGitHub(t, { defaultDeny: true, others: [hubot] });
+  const recorder = recordingDeepener();
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    deepen: recorder.deepen,
+    cloneRemoteUrl: () => fixture.originDir,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    identities: gh.identities,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const hook = sessionIdentitiesOf(server);
+  assert.ok(hook);
+  const origin = `http://127.0.0.1:${address.port}`;
+  /** PR `number` of the fixture's repository, by its locator route. */
+  const prAt = (number: number): string =>
+    `${origin}${prApiPath({ locator: builtLocator("github.com", { owner: fixture.owner, repo: fixture.repo, number }) })}`;
+  const compare = JSON.stringify({ merge_base_commit: { sha: fixture.mergeBase }, files: [] });
+  // PR 1 open as the default identity (octocat), which a global read would download as.
+  gh.respondWhen("query PurrPullRequest(", prJson(fixture), { as: "octocat" });
+  gh.respondWhen("compare/", compare, { as: "octocat" });
+  const first = await fetch(`${prAt(fixture.number)}/session`);
+  assert.equal(first.status, 200, await first.clone().text());
+  // PR 2, of the same repository, bound to and open as hubot.
+  const pr2 = { owner: fixture.owner, repo: fixture.repo, number: 2 };
+  await hook.rebind(pr2, asHubot);
+  const hubotCtx = gh.identities.contextFor(asHubot);
+  await hubotCtx.account.ready;
+  gh.respondWhen(
+    "query PurrPullRequest(",
+    prJson(fixture, {
+      number: 2,
+      headRefOid: second.headOid,
+      commits: second.prCommits.map((oid) => ({ oid })),
+    }),
+    { as: hubot.login },
+  );
+  gh.respondWhen("compare/", compare, { as: hubot.login });
+  const opened = await fetch(`${prAt(2)}/session`, {
+    headers: { "X-Purr-Identity": builtIdentityKey("github.com", hubot.userId) },
+  });
+  assert.equal(opened.status, 200, await opened.clone().text());
+  assert.deepEqual(recorder.started, [], "nothing downloads until something needs it");
+
+  const read = await fetch(
+    `${prAt(2)}/repo/${fixture.owner}/${fixture.repo}/blame?path=h.txt&rev=${second.headOid}&from=1&to=1`,
+  );
+  assert.equal(read.status, 200, await read.clone().text());
+  assert.deepEqual(recorder.started, [hubotCtx.github], "the PR's own binding downloads");
 });

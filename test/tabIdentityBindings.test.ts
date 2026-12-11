@@ -272,9 +272,9 @@ void test("a provisional binding is moved silently by the first request naming a
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   readyPr2(s.root, s.head.oid);
   answerBuildAs(s.gh, 2, s.head.oid, "octocat");
-  // An <img> raw read names no identity.
-  const raw = await fetch(`${s.pr2}/raw?path=file.txt&rev=${s.head.oid}`);
-  assert.equal(raw.status, 200, await raw.clone().text());
+  // A read naming no identity binds it provisionally.
+  const read = await fetch(`${s.pr2}/session`);
+  assert.equal(read.status, 200, await read.clone().text());
   assert.deepEqual(s.hook.identityOf(ref2), asOctocat);
 
   answerBuildAs(s.gh, 2, s.head.oid, hubot.login);

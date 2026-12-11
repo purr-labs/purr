@@ -40,6 +40,7 @@ const LOCAL_REF = {
   repoOwner: "octo",
   number: 1,
   needsAccount: false,
+  subjectsKey: "testlocal",
 };
 const GITHUB_REF = {
   locator: GITHUB_KEY,
@@ -48,6 +49,7 @@ const GITHUB_REF = {
   repoOwner: "octo",
   number: 1,
   needsAccount: true,
+  subjectsKey: "github",
 };
 
 /**

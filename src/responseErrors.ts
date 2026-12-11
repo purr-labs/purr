@@ -15,6 +15,7 @@ import {
 } from "./account/account.ts";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { DisposedError } from "./cache.ts";
+import { BindingGoneError } from "./scopedReadGuard.ts";
 import {
   IdentityChangedError,
   IdentityNotSignedInError,
@@ -156,6 +157,10 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
   // The request named another identity than its PR's tab acts as: the tab reads it again.
   if (error instanceof IdentityChangedError) {
     return { message: error.message, code: "identity-changed", status: 409 };
+  }
+  // A scoped read whose PR has no live binding, or whose binding ended before it answered.
+  if (error instanceof BindingGoneError) {
+    return { message: error.message, code: "binding-gone", status: 409 };
   }
   // A switch to an identity that cannot serve now: nothing moved.
   if (error instanceof IdentityNotSignedInError) {

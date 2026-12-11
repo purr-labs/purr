@@ -67,6 +67,7 @@ const located = (owner: string, repo: string, number: number) => ({
     repoOwner: owner,
     number,
     needsAccount: true,
+    subjectsKey: "github",
   },
 });
 
@@ -319,6 +320,7 @@ void test("resolve classifies a local locator before anything reads the served h
       repoOwner: "local",
       number: 1,
       needsAccount: false,
+      subjectsKey: "testlocal",
     },
   });
   // A location hash naming it by its locator is the dispatcher's too.
