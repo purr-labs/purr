@@ -17,12 +17,14 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { GitHub } from "../src/github.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { eventually } from "./helpers/multiAccountServer.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { AccountChangedError } from "../src/account/account.ts";
 import type { ViewedSync } from "../src/viewedSync.ts";
 import type { StoredIdentity } from "../src/account/settings.ts";
 import { importViewedStates, syncViewed, type Session } from "../src/review.ts";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
 import { fileReviewedAt } from "../src/coverage.ts";
 import * as store from "../src/state.ts";
@@ -1395,6 +1397,17 @@ const restartFixture = async (
     readdirSync(stateDir, { recursive: true })
       .map(String)
       .filter((name) => name.endsWith(".viewed.json"));
+  /** The paths the owed records on disk name. */
+  const owedPaths = (): string[] =>
+    records().flatMap((name) => {
+      const parsed: unknown = JSON.parse(readFileSync(join(stateDir, name), "utf8"));
+      return typeof parsed === "object" &&
+        parsed !== null &&
+        "paths" in parsed &&
+        Array.isArray(parsed.paths)
+        ? parsed.paths.filter((path): path is string => typeof path === "string")
+        : [];
+    });
   /** Imports GitHub's flag, then unchecks the file while its push cannot go out yet. */
   const uncheckWhileDeferred = async (sync: ViewedSync): Promise<Session> => {
     const session = make(sync);
@@ -1423,6 +1436,7 @@ const restartFixture = async (
     unmarks,
     marks,
     records,
+    owedPaths,
     uncheckWhileDeferred,
   };
 };
@@ -1592,6 +1606,7 @@ void test("a mark owed at one head is not sent after the file changes upstream",
     },
   );
   assert.deepEqual(before.syncStatus("o/r#1").failed, ["file.txt"]);
+  assert.deepEqual(f.owedPaths(), ["file.txt"], "the failed mark is owed on disk");
 
   // While purr is closed, the author changes the file.
   const newHead = commitFile(f.dir, "file.txt", "one\ntwo\nthree\n", "change").oid;
@@ -1601,7 +1616,8 @@ void test("a mark owed at one head is not sent after the file changes upstream",
   const reopened = f.make(after, newHead);
   assert.equal(await f.reviewed(reopened), false, "the new contents were never read");
   await importViewedStates(reopened);
-  await settleTick();
+  // The import settles the owed sync in the background; what it sent is judged once it has.
+  await eventually(() => after.syncStatus("o/r#1").pending.length === 0, "the owed sync to settle");
 
   assert.equal(f.marks("octocat"), 0, "the old mark is not sent for the new contents");
   assert.equal(f.remote.viewed, false);
