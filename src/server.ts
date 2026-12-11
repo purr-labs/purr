@@ -8628,6 +8628,25 @@ export const startServer = async ({
   };
 
   /**
+   * Acknowledges a change of `entry`'s outbox at the change, in the review's own stamp domain
+   * (as a posted write is): its receipt, the one its operation id records and its answer
+   * carries, whatever the review read after it answers. A change that leaves writes queued to be
+   * posted (`queued`) is included by every review answer that merges the outbox from now on
+   * (`outboxStamp`); a removal queues nothing, and every review read after it includes it.
+   */
+  const acknowledgeOutboxChange = (
+    entry: SessionEntry,
+    ref: PrRef,
+    queued: boolean,
+  ): WriteReceipt => {
+    const ack = acknowledgeReviewWrite(entry, ref);
+    const committed = entry.session.ledger.revision;
+    if (!queued) return { committed, ack };
+    entry.outboxAck = ack;
+    return { committed, ack, queued: true };
+  };
+
+  /**
    * Accepts one comment-ish mutation into the PR's outbox and answers with
    * the offline payload (last-known threads + the outbox as local comments)
    * — the same shape a successful online mutation returns, so the client
@@ -8649,14 +8668,8 @@ export const startServer = async ({
       owner,
       hostStateDir(session),
     );
-    // Acknowledged like a posted write, in the review's own stamp domain: a review answer that
-    // merges the outbox from now on includes it (`outboxStamp`).
-    const ack = acknowledgeReviewWrite(ownerEntry, ref);
-    ownerEntry.outboxAck = ack;
-    return {
-      ...getOfflineReviewPayload(ownerEntry),
-      receipt: { committed: session.ledger.revision, ack, queued: true },
-    };
+    const receipt = acknowledgeOutboxChange(ownerEntry, ref, true);
+    return { ...getOfflineReviewPayload(ownerEntry), receipt };
   };
 
   /**
@@ -9232,25 +9245,19 @@ export const startServer = async ({
     }
   };
 
-  /** An outbox write's answer: `payload`, the review read after it, its receipt queued. */
-  const queuedAnswer = (entry: SessionEntry, payload: ReviewPayload): ReviewWriteAnswer => ({
-    ...payload,
-    receipt: {
-      committed: entry.session.ledger.revision,
-      ...(payload.stamp === undefined ? {} : { ack: payload.stamp }),
-      queued: true,
-    },
-  });
-
   /**
    * The answer to a change of the outbox alone: the review read after it, best-effort (the
-   * last-known review with the outbox merged when the read fails), as an outbox write's.
+   * last-known review with the outbox merged when the read fails), carrying `receipt`, the one
+   * the change recorded (`acknowledgeOutboxChange`).
    */
-  const answerOutboxWrite = async (entry: SessionEntry, ref: PrRef): Promise<ReviewWriteAnswer> =>
-    queuedAnswer(
-      entry,
-      await updateReviewPayload(entry, ref).catch(() => getOfflineReviewPayload(entry)),
-    );
+  const answerOutboxWrite = async (
+    entry: SessionEntry,
+    ref: PrRef,
+    receipt: WriteReceipt,
+  ): Promise<ReviewWriteAnswer> => ({
+    ...(await updateReviewPayload(entry, ref).catch(() => getOfflineReviewPayload(entry))),
+    receipt,
+  });
 
   /**
    * Edits or deletes a local (unsynced) comment, `local:<entry id>`: an outbox write with no
@@ -9283,7 +9290,7 @@ export const startServer = async ({
             lease.principal,
           ) > 0;
     if (!changed) throw new BadRequest(`no local comment with id ${id}`);
-    return answerOutboxWrite(entry, ref);
+    return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
   };
 
   triggerBackgroundReviewRefresh = (entry: SessionEntry, ref: PrRef): void => {
@@ -10677,21 +10684,30 @@ export const startServer = async ({
           throw new OutboxConflictError("cannot adopt entries that already have an owner");
         }
         void runReplayFor(ctxOf(entry.session));
-        return queuedAnswer(entry, await updateReviewPayload(entry, ref));
+        return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
       }),
 
     // Settled at the durable removal, by its own disposition: committed, never queued, whatever
     // the review read after it answers. The read is best-effort, the outbox merged offline.
     // The batch is one removal: checked whole first, so a refusal removes nothing, and persisted
-    // once, so its answer and its lookup agree.
+    // once, so its answer, a repeat send and its lookup carry the one receipt it recorded.
     "POST outbox/discard": async (entry, ref, _url, body, _scopes, op, req, _gh, lease) => {
-      await settleOperation(op, entry, ledgerReceipt, async () => {
-        requireCurrent(entry, lease!);
-        const { entryIds } = asEntryIdsBody(body);
-        outbox.removeEntries(outboxChangeOf(entry.session), entryIds, hostStateDir(entry.session));
-        return { committed: entry.session.ledger.revision };
-      });
-      return answerOutboxWrite(entry, ref);
+      const receipt = await settleOperation(
+        op,
+        entry,
+        (recorded: WriteReceipt) => recorded,
+        async () => {
+          requireCurrent(entry, lease!);
+          const { entryIds } = asEntryIdsBody(body);
+          outbox.removeEntries(
+            outboxChangeOf(entry.session),
+            entryIds,
+            hostStateDir(entry.session),
+          );
+          return acknowledgeOutboxChange(entry, ref, false);
+        },
+      );
+      return answerOutboxWrite(entry, ref, receipt);
     },
 
     "POST outbox/requeue": async (entry, ref, _url, body, _scopes, op, _req, _gh, lease) =>
@@ -10709,7 +10725,7 @@ export const startServer = async ({
           repo: entry.session.repo,
           number: entry.session.pr.number,
         });
-        return answerOutboxWrite(entry, ref);
+        return answerOutboxWrite(entry, ref, acknowledgeOutboxChange(entry, ref, true));
       }),
 
     "GET review/description": async ({ session }, ref): Promise<DescriptionPayload> => {

@@ -927,22 +927,28 @@ void test("an outbox discard settles at the removal, whatever the review read af
     entryIds: [first],
   });
   assert.equal(refusedRead.status, 200, await refusedRead.clone().text());
+  const refusedReceipt = receiptIn(await parseJson(refusedRead));
+  assert.equal(refusedReceipt.queued, undefined);
   const afterRefused = await lookup("op-discard-1");
   assert.equal(afterRefused.status, "committed");
-  assert.equal(receiptIn(afterRefused).queued, undefined);
+  assert.deepEqual(receiptIn(afterRefused), refusedReceipt, "the lookup carries its receipt");
 
-  // The read succeeds: a completed deletion is never reported queued.
+  // The read succeeds: a completed deletion is never reported queued, and its answer, a repeat
+  // send and its lookup carry the one receipt it recorded.
   server.gh.respondAlways("reviewThreads(", emptyConn("reviewThreads"));
   const res = await sendWrite("POST", "outbox/discard", "op-discard-2", { entryIds: [second] });
   assert.equal(res.status, 200, await res.clone().text());
+  const answered = receiptIn(await parseJson(res));
+  assert.equal(answered.queued, undefined);
+  assert.ok(answered.ack, "the removal is acknowledged");
   const found = await lookup("op-discard-2");
   assert.equal(found.status, "committed");
-  assert.equal(receiptIn(found).queued, undefined);
+  assert.deepEqual(receiptIn(found), answered);
   const again = await parseJson(
     await sendWrite("POST", "outbox/discard", "op-discard-2", { entryIds: [second] }),
   );
   assert.equal(again.status, "committed");
-  assert.equal(receiptIn(again).queued, undefined);
+  assert.deepEqual(receiptIn(again), answered);
   assert.equal(loadOutbox("octo/smoke", 1, server.stateDirectory)?.entries.length ?? 0, 0);
 });
 
