@@ -8,10 +8,8 @@ import type {
   ActingChoice,
   ActingNeedsAuthorisingPayload,
   IdentityTone,
-  PrRefPayload,
   RememberedPayload,
   RememberScope,
-  TabNoticePayload,
   TabNoticeReason,
 } from "@purr/api-types";
 import type { Account, IdentityStatus } from "./account/account.ts";
@@ -20,8 +18,9 @@ import { DisposedError, type DisposerScope } from "./cache.ts";
 import type { GitHub } from "./github.ts";
 import { ssoAuthoriseUrl } from "./githubErrors.ts";
 import type { IdentityChoices, RememberedChoice } from "./identityChoices.ts";
-import { parsePrRef } from "@purr/github-refs";
+import { parsePrRef, type PrRef } from "@purr/github-refs";
 import { refKey } from "./processStamps.ts";
+import type { ByUserId, PrActingRead } from "./providers/github/wireKeys.ts";
 import { withheldSsoOrgsOf, type IdentityReachStore } from "./reach.ts";
 import {
   redecide,
@@ -60,7 +59,8 @@ export interface IdentityContext {
 }
 
 /** Why a PR's tab opened or was moved to its identity (spec §7, §8.1). */
-export type TabNotice = TabNoticePayload;
+/** A tab notice as the server keeps it: the identity moved off by user id. */
+export type TabNotice = PrActingRead["notice"] & object;
 
 /**
  * Why routing picked the identity it did, as a re-routed tab's notice says it (spec §7): a guess
@@ -82,7 +82,7 @@ const routedReason = ({
 };
 
 /** Whether `ref` is in the scope of a choice remembered for `of`'s repo, or for its owner. */
-const inScope = (ref: PrRefPayload, of: PrRefPayload, scope: RememberScope): boolean =>
+const inScope = (ref: PrRef, of: PrRef, scope: RememberScope): boolean =>
   ref.owner.toLowerCase() === of.owner.toLowerCase() &&
   (scope === "owner" || ref.repo.toLowerCase() === of.repo.toLowerCase());
 
@@ -489,18 +489,18 @@ export interface ActingAnswer {
   ctx: IdentityContext;
   notice: TabNotice | null;
   /** Other stored identities that could serve the tab now, in stored order (spec §8.2). */
-  choices: ActingChoice[];
+  choices: ByUserId<ActingChoice>[];
   /**
    * The choice remembered for the PR's repo (else its owner) when its identity is stored; null
    * when none applies, and always null with no `choices` (no choices file is read then).
    */
-  remembered: RememberedPayload | null;
+  remembered: ByUserId<RememberedPayload> | null;
   /**
    * The acting candidates whose stored reach records the PR's owner as needing SAML authorising
    * (any snapshot age, not from a replaced credential), each with its validated
    * `/orgs/<login>/sso` link; always empty with no `choices` (no reach file is read then).
    */
-  needsAuthorising: ActingNeedsAuthorisingPayload[];
+  needsAuthorising: ByUserId<ActingNeedsAuthorisingPayload>[];
 }
 
 /**
@@ -518,7 +518,7 @@ export interface RebindAnswer {
 
 /** Which identity serves each PR, and which context served it last. In memory per process; spec §5. */
 export interface SessionBindings {
-  identityOf(ref: PrRefPayload): SessionIdentity | undefined;
+  identityOf(ref: PrRef): SessionIdentity | undefined;
   /**
    * Binds an unbound PR (to `prefer` when usable, else the default identity), re-routes a
    * PR whose user is no longer stored, or an unbound or provisional one meeting an unusable
@@ -544,14 +544,14 @@ export interface SessionBindings {
    * for routing to choose (one identity), 4a's path.
    */
   resolve(
-    ref: PrRefPayload,
+    ref: PrRef,
     prefer?: SessionIdentity,
     options?: { exact?: boolean; route?: { via?: readonly string[] }; write?: "content" | "other" },
   ): Promise<IdentityContext>;
   /** The context recorded at the PR's last resolution; null when none. Builds nothing. */
-  servedBy(ref: PrRefPayload): IdentityContext | null;
+  servedBy(ref: PrRef): IdentityContext | null;
   /** The PRs whose recorded context is `ctx`. */
-  servedRefs(ctx: IdentityContext): PrRefPayload[];
+  servedRefs(ctx: IdentityContext): PrRef[];
   /**
    * The context for work no request resolved (polls, observations, acknowledgements; reads
    * only): the PR's record while that context is live, else its binding's context, else the
@@ -560,13 +560,13 @@ export interface SessionBindings {
    * binding itself moves, with its notice, only then. Records nothing; never throws
    * UnknownIdentityError.
    */
-  contextOf(ref: PrRefPayload): IdentityContext;
+  contextOf(ref: PrRef): IdentityContext;
   /**
    * The context that holds the PR's per-PR state: its record, else the context its binding
    * resolves to if that context exists (unbound: the live context its hint names, else the
    * default). Builds nothing.
    */
-  heldBy(ref: PrRefPayload): IdentityContext | null;
+  heldBy(ref: PrRef): IdentityContext | null;
   /**
    * The default changed users. `wasServing`: the user it served, not signed out, before the
    * change (null: it was signed out). Each PR recorded on the default whose bound user is
@@ -578,19 +578,19 @@ export interface SessionBindings {
    * A PR whose user is no longer stored is left for `resolve` to re-route in place.
    * Idempotent. Returns the PRs it moved off the default.
    */
-  migrateDefault(wasServing: string | null, opts?: { unconfirmed?: boolean }): PrRefPayload[];
-  notice(ref: PrRefPayload): TabNotice | null;
+  migrateDefault(wasServing: string | null, opts?: { unconfirmed?: boolean }): PrRef[];
+  notice(ref: PrRef): TabNotice | null;
   /**
    * Whether automatic background GitHub writes for this PR (such as migrating legacy local
    * drafts during session open) are safe to run: false while an unanswered notice stands or
    * while a multi-identity PR is still on an unrouted `"fallback"` binding.
    */
-  confirmedForWrites(ref: PrRefPayload): boolean;
+  confirmedForWrites(ref: PrRef): boolean;
   /**
    * What the PR's tab acts as now (call it right after `resolve`); null while it is unbound
    * (no default identity). Reads no credential.
    */
-  acting(ref: PrRefPayload): ActingAnswer | null;
+  acting(ref: PrRef): ActingAnswer | null;
   /**
    * The tab's explicit choice, single-flight with `resolve`. The PR is resolved first; `from`
    * (the identity the tab believes it acts as) must be its binding, else IdentityChangedError.
@@ -604,7 +604,7 @@ export interface SessionBindings {
    * other bound PRs in scope in the background, each in its own flight (see `settleScope`).
    */
   rebind(
-    ref: PrRefPayload,
+    ref: PrRef,
     identity: SessionIdentity,
     from?: SessionIdentity,
     remember?: RememberScope,
@@ -615,9 +615,9 @@ export interface SessionBindings {
    * and nothing is removed. The PRs in that scope then settle in the background, as after a
    * remember (`settleScope`). Nothing with one identity.
    */
-  forget(ref: PrRefPayload, expected: RememberedChoice): Promise<void>;
+  forget(ref: PrRef, expected: RememberedChoice): Promise<void>;
   /** Every bound PR. */
-  boundRefs(): PrRefPayload[];
+  boundRefs(): PrRef[];
   /**
    * The window's latest tab identities, called only for an accepted lease (an empty map when the
    * presence carried none): replaces that window's hints. A hint counts for an unbound PR some
@@ -630,14 +630,14 @@ export interface SessionBindings {
    * The binding and its record alone, with no per-PR reset: what a resolution that raced
    * this caller leaves behind (tests reproduce races with it).
    */
-  bind(ref: PrRefPayload, identity: SessionIdentity): void;
+  bind(ref: PrRef, identity: SessionIdentity): void;
   /**
    * A use of the PR's binding outside its resolution chain: a request served as what `resolve`
    * answered, from the resolve until its response ends. It counts as a flight in progress, so
    * no eviction drops the binding (and its notice) between the resolve and what the request
    * does with it. Answers the release; releasing evicts nothing (the next moment does).
    */
-  hold(ref: PrRefPayload): () => void;
+  hold(ref: PrRef): () => void;
   /**
    * Evicts, memory only, each PR in `refs` (default: every PR held here) that is evictable now:
    * no window shows it (`hooks.shown`), it has no session (`hooks.sessionKeys`) and no flight is
@@ -646,7 +646,7 @@ export interface SessionBindings {
    * included, stays). A reopen binds it again as at boot. Also run at each flight's end.
    * Answers the PRs evicted.
    */
-  evictIdle(refs?: Iterable<PrRefPayload>): PrRefPayload[];
+  evictIdle(refs?: Iterable<PrRef>): PrRef[];
 }
 
 export interface SessionBindingsHooks {
@@ -654,18 +654,18 @@ export interface SessionBindingsHooks {
    * `ref` leaves `from`, the context recorded as serving it (null: none recorded): the
    * server runs the PR's full per-PR reset there (controllers, viewer slice, session).
    */
-  leave(ref: PrRefPayload, from: IdentityContext | null): void;
+  leave(ref: PrRef, from: IdentityContext | null): void;
   /**
    * What the PR's tab acts as changed for another reason than its first binding: its user
    * (a switch, a re-route, a follow in place), its serving context (a migration), or its
    * notice. The server tells the tabs (`pr-acting`).
    */
-  changed?(ref: PrRefPayload): void;
+  changed?(ref: PrRef): void;
   /**
    * Whether some window shows a tab for the PR (the server: it leases the PR). Absent: every
    * PR counts as shown, so a remembered choice never drops a binding.
    */
-  shown?(ref: PrRefPayload): boolean;
+  shown?(ref: PrRef): boolean;
   /**
    * The keys (`refKey`) of the PRs with a session, open or opening (the server: its session
    * manager's). Read once per eviction sweep. Absent: every PR counts as having one, so nothing
@@ -679,13 +679,13 @@ export interface SessionBindingsHooks {
    * forgets them in the poller, reads them again as their new identity and tells their tabs.
    * Absent: nothing is tracked (and no lifecycle listener is registered).
    */
-  backgroundMoved?(refs: readonly PrRefPayload[]): void;
+  backgroundMoved?(refs: readonly PrRef[]): void;
   /** Whether a window's presence lease is live (`owners.windowLive`). Absent: every window is. */
   windowLive?(window: string): boolean;
 }
 
 interface Binding {
-  ref: PrRefPayload;
+  ref: PrRef;
   userId: string;
   /** false: named or chosen. "fallback": header-less default (4a). "routed": chosen by routing. */
   provisional: false | "fallback" | "routed";
@@ -716,7 +716,7 @@ export const createSessionBindings = (
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each PR's bound user, by ref key
   const bound = new Map<string, Binding>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: the context each PR's last resolution recorded, by ref key
-  const records = new Map<string, { ref: PrRefPayload; ctx: IdentityContext }>();
+  const records = new Map<string, { ref: PrRef; ctx: IdentityContext }>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: unanswered tab identity notices, by ref key
   const notices = new Map<string, TabNotice>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's resolution chain (single-flight)
@@ -731,7 +731,7 @@ export const createSessionBindings = (
    * server's lease registry (`prOwners`), asked through `hooks.windowLive`.
    */
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each window's tab identity hints, by window id
-  const hints = new Map<string, Map<string, { ref: PrRefPayload; userId: string }>>();
+  const hints = new Map<string, Map<string, { ref: PrRef; userId: string }>>();
   /** Background moves are tracked only for a host that hears of them. */
   const tracking = hooks.backgroundMoved !== undefined;
   /**
@@ -746,7 +746,7 @@ export const createSessionBindings = (
     storedIdentities().find((i) => i.userId === userId)?.login ?? null;
 
   const setBinding = (
-    ref: PrRefPayload,
+    ref: PrRef,
     userId: string,
     provisional: Binding["provisional"],
     reason?: TabNoticeReason,
@@ -767,7 +767,7 @@ export const createSessionBindings = (
   /** The user the most recent live window's hint names for the PR key; lapsed windows go. */
   const hintedUserOf = (key: string): string | null => {
     let userId: string | null = null;
-    const prunedRefs = new Map<string, PrRefPayload>();
+    const prunedRefs = new Map<string, PrRef>();
     for (const [window, acting] of hints) {
       if (!(hooks.windowLive?.(window) ?? true)) {
         for (const [refK, entry] of acting) {
@@ -794,7 +794,7 @@ export const createSessionBindings = (
    * A live context that is signed out (a refused keychain, a rejected token) or still loading
    * leaves the PR on the default; the PR moves once it serves (the `onCreated` listener below).
    */
-  const hinted = (ref: PrRefPayload): IdentityContext | null => {
+  const hinted = (ref: PrRef): IdentityContext | null => {
     if (hints.size === 0) return null;
     const userId = hintedUserOf(refKey(ref));
     if (userId === null || !(hooks.shown?.(ref) ?? true)) return null;
@@ -803,8 +803,8 @@ export const createSessionBindings = (
   };
 
   /** The unbound PRs whose winning hint names `userId`. */
-  const hintedRefsOf = (userId: string): PrRefPayload[] => {
-    const refs = new Map<string, PrRefPayload>();
+  const hintedRefsOf = (userId: string): PrRef[] => {
+    const refs = new Map<string, PrRef>();
     for (const acting of hints.values()) {
       for (const [key, hint] of acting) {
         if (hint.userId === userId && !bound.has(key)) refs.set(key, hint.ref);
@@ -813,7 +813,7 @@ export const createSessionBindings = (
     return [...refs].filter(([key]) => hintedUserOf(key) === userId).map(([, ref]) => ref);
   };
 
-  const contextOf = (ref: PrRefPayload): IdentityContext => {
+  const contextOf = (ref: PrRef): IdentityContext => {
     const key = refKey(ref);
     const recorded = records.get(key)?.ctx;
     if (recorded !== undefined && contexts.isLive(recorded)) return recorded;
@@ -828,7 +828,7 @@ export const createSessionBindings = (
   };
 
   /** `contextOf`, or null when none can be had now (the contexts are disposed). */
-  const contextNow = (ref: PrRefPayload): IdentityContext | null => {
+  const contextNow = (ref: PrRef): IdentityContext | null => {
     try {
       return contextOf(ref);
     } catch {
@@ -838,7 +838,7 @@ export const createSessionBindings = (
 
   /** Reports the PRs whose `contextOf` is no longer what `before` (in the same order) held. */
   const reportMoves = (
-    refs: readonly PrRefPayload[],
+    refs: readonly PrRef[],
     before: readonly (IdentityContext | null)[],
   ): void => {
     const moved = refs.filter((ref, i) => {
@@ -854,11 +854,11 @@ export const createSessionBindings = (
    * through `leaveRecord` or `drop`, whose `leave` resets it and whose `changed` tells its tabs.
    * What is left is a PR with no record: a first bind, or an unrecorded binding dropped.
    */
-  const contextBefore = (ref: PrRefPayload): IdentityContext | null =>
+  const contextBefore = (ref: PrRef): IdentityContext | null =>
     records.has(refKey(ref)) ? null : contextNow(ref);
 
   /** Runs `change` on the PR and reports it when its `contextOf` moved (by effect, I5). */
-  const moving = <T>(ref: PrRefPayload, change: () => T): T => {
+  const moving = <T>(ref: PrRef, change: () => T): T => {
     if (!tracking) return change();
     const before = contextBefore(ref);
     try {
@@ -867,7 +867,7 @@ export const createSessionBindings = (
       reportMoves([ref], [before]);
     }
   };
-  const movingAsync = async <T>(ref: PrRefPayload, change: () => Promise<T>): Promise<T> => {
+  const movingAsync = async <T>(ref: PrRef, change: () => Promise<T>): Promise<T> => {
     if (!tracking) return change();
     const key = refKey(ref);
     const before = contextBefore(ref);
@@ -881,18 +881,18 @@ export const createSessionBindings = (
   };
 
   /** The PR leaves its recorded context: its per-PR state there goes, and so does the record. */
-  const leaveRecord = (ref: PrRefPayload): void => {
+  const leaveRecord = (ref: PrRef): void => {
     const key = refKey(ref);
     hooks.leave(ref, records.get(key)?.ctx ?? null);
     records.delete(key);
     hooks.changed?.(ref);
   };
 
-  const clearNotice = (ref: PrRefPayload): void => {
+  const clearNotice = (ref: PrRef): void => {
     if (notices.delete(refKey(ref))) hooks.changed?.(ref);
   };
 
-  const record = (ref: PrRefPayload, ctx: IdentityContext): IdentityContext => {
+  const record = (ref: PrRef, ctx: IdentityContext): IdentityContext => {
     records.set(refKey(ref), { ref, ctx });
     return ctx;
   };
@@ -902,7 +902,7 @@ export const createSessionBindings = (
    * Read without a credential (`canActNow`): checking an identity no context serves for real
    * would read its keychain entry only to decide whether to show a notice.
    */
-  const choicesBesides = (userId: string): ActingChoice[] =>
+  const choicesBesides = (userId: string): ByUserId<ActingChoice>[] =>
     actingCandidates(contexts)
       .filter((i) => i.userId !== userId)
       .map((i) => ({
@@ -913,7 +913,7 @@ export const createSessionBindings = (
       }));
 
   /** Acting candidates whose stored reach says `ref.owner` withholds itself by SAML. */
-  const needsAuthorisingFor = (ref: PrRefPayload): ActingNeedsAuthorisingPayload[] => {
+  const needsAuthorisingFor = (ref: PrRef): ByUserId<ActingNeedsAuthorisingPayload>[] => {
     if (!deps?.reach) return [];
     const reach = deps.reach();
     const profile = contexts.default.account.host();
@@ -935,7 +935,7 @@ export const createSessionBindings = (
 
   /** A notice only when there is a choice: another usable identity than the one served. */
   const noticeIfChoice = (
-    ref: PrRefPayload,
+    ref: PrRef,
     from: Binding | SessionIdentity,
     to: string,
     reason: TabNoticeReason = "default",
@@ -959,7 +959,7 @@ export const createSessionBindings = (
    * winner is bound as is, and meets 4a's identity-signed-out).
    */
   const routeOf = async (
-    ref: PrRefPayload,
+    ref: PrRef,
     input: { via?: readonly string[]; exclude?: string },
   ): Promise<RouteOutcome | null> => {
     const routed = (await deps?.router?.route(ref, input)) ?? null;
@@ -980,7 +980,7 @@ export const createSessionBindings = (
    * request met the re-route, a write included.
    */
   const reroute = async (
-    ref: PrRefPayload,
+    ref: PrRef,
     from: Binding | SessionIdentity,
     before: Binding | undefined,
   ): Promise<boolean> => {
@@ -998,7 +998,7 @@ export const createSessionBindings = (
    * had nothing to choose; a binding that moved while routing ran is left as it is.
    */
   const routeUnrouted = async (
-    ref: PrRefPayload,
+    ref: PrRef,
     input: { via?: readonly string[] },
   ): Promise<boolean> => {
     const key = refKey(ref);
@@ -1021,7 +1021,7 @@ export const createSessionBindings = (
   };
 
   const resolveNow = async (
-    ref: PrRefPayload,
+    ref: PrRef,
     named: SessionIdentity | undefined,
     route?: { via?: readonly string[] },
     write?: "content" | "other",
@@ -1155,7 +1155,7 @@ export const createSessionBindings = (
   };
 
   /** `exact`: the PR must be bound to `named` (when bound at all). */
-  const requireBound = (ref: PrRefPayload, named: SessionIdentity, ctx: IdentityContext): void => {
+  const requireBound = (ref: PrRef, named: SessionIdentity, ctx: IdentityContext): void => {
     const binding = bound.get(refKey(ref));
     if (binding !== undefined && binding.userId !== named.userId) {
       throw new IdentityChangedError(ctx);
@@ -1163,7 +1163,7 @@ export const createSessionBindings = (
   };
 
   const rebindNow = async (
-    ref: PrRefPayload,
+    ref: PrRef,
     identity: SessionIdentity,
     from: SessionIdentity | undefined,
   ): Promise<IdentityContext> => {
@@ -1195,11 +1195,7 @@ export const createSessionBindings = (
    * Remembers `userId` for `ref`'s repo or owner. Skipped when there is nothing to choose
    * between (no other identity could serve: no choices file is touched, spec §12).
    */
-  const rememberChoice = (
-    ref: PrRefPayload,
-    userId: string,
-    scope: RememberScope,
-  ): RememberOutcome => {
+  const rememberChoice = (ref: PrRef, userId: string, scope: RememberScope): RememberOutcome => {
     if (!deps?.choices || choicesBesides(userId).length === 0) return "skipped";
     try {
       return deps.choices().remember(ref.owner, ref.repo, scope, userId) ? "written" : "refused";
@@ -1210,7 +1206,7 @@ export const createSessionBindings = (
   };
 
   /** The choice remembered for `ref`'s repo or owner, when its identity is stored. */
-  const rememberedFor = (ref: PrRefPayload): RememberedPayload | null => {
+  const rememberedFor = (ref: PrRef): ByUserId<RememberedPayload> | null => {
     const found = deps?.choices?.().lookup(ref.owner, ref.repo) ?? null;
     if (found === null) return null;
     const login = loginOf(found.userId);
@@ -1222,7 +1218,7 @@ export const createSessionBindings = (
    * it has one. Its next acting read routes it again. Clients holding its answer re-read it,
    * record or not.
    */
-  const drop = (ref: PrRefPayload): void => {
+  const drop = (ref: PrRef): void => {
     const key = refKey(ref);
     bound.delete(key);
     notices.delete(key);
@@ -1245,7 +1241,7 @@ export const createSessionBindings = (
    * `of` itself is the asking tab's PR, settled by its own answer: it only re-reads.
    * Each flight is queued before the first await, so a caller need not wait for them.
    */
-  const settleScope = async (of: PrRefPayload, scope: RememberScope): Promise<void> => {
+  const settleScope = async (of: PrRef, scope: RememberScope): Promise<void> => {
     const ofKey = refKey(of);
     const settling: Promise<void>[] = [];
     for (const [key, { ref }] of bound) {
@@ -1270,7 +1266,7 @@ export const createSessionBindings = (
   };
 
   /** Runs `step` after every earlier resolution of the PR: one at a time per PR. */
-  const inFlight = <T>(ref: PrRefPayload, step: () => Promise<T>): Promise<T> => {
+  const inFlight = <T>(ref: PrRef, step: () => Promise<T>): Promise<T> => {
     const key = refKey(ref);
     const run = (flights.get(key) ?? Promise.resolve()).catch(() => undefined).then(step);
     const settled = run.then(
@@ -1292,7 +1288,7 @@ export const createSessionBindings = (
    */
   const evictable = (
     key: string,
-    ref: PrRefPayload,
+    ref: PrRef,
     sessionKeys: () => ReadonlySet<string> | undefined,
   ): boolean =>
     !flights.has(key) &&
@@ -1318,7 +1314,7 @@ export const createSessionBindings = (
    * `leaveRecord`, whose `leave` resets the PR's per-PR state (owed Viewed records go with it).
    * Its next resolution binds it as at boot: a guess is routed and asked about again.
    */
-  const evict = (key: string): PrRefPayload | null => {
+  const evict = (key: string): PrRef | null => {
     const ref = bound.get(key)?.ref ?? records.get(key)?.ref ?? null;
     if (ref === null) return null;
     const before = tracking ? contextNow(ref) : null;
@@ -1331,7 +1327,7 @@ export const createSessionBindings = (
     return ref;
   };
 
-  const evictIfIdle = (key: string, sessionKeys = sessionKeysOnce()): PrRefPayload | null => {
+  const evictIfIdle = (key: string, sessionKeys = sessionKeysOnce()): PrRef | null => {
     const ref = bound.get(key)?.ref ?? records.get(key)?.ref;
     return ref !== undefined && evictable(key, ref, sessionKeys) ? evict(key) : null;
   };
@@ -1340,7 +1336,7 @@ export const createSessionBindings = (
    * The unbound PRs `hinted` gives `userId`'s context while it serves: its winning hint, shown,
    * and no record (which `contextOf` reads first).
    */
-  const hintServedRefsOf = (userId: string): PrRefPayload[] =>
+  const hintServedRefsOf = (userId: string): PrRef[] =>
     hintedRefsOf(userId).filter((ref) => !records.has(refKey(ref)) && (hooks.shown?.(ref) ?? true));
 
   // A pinned context starting or stopping serving (its first load settling, a sign-in, Try
@@ -1421,7 +1417,7 @@ export const createSessionBindings = (
       // The membership read refreshes the default's stored user before it is compared.
       const stored = new Set(storedIdentities().map((i) => i.userId));
       const storedDefault = contexts.default.account.storedUserId();
-      const moved: PrRefPayload[] = [];
+      const moved: PrRef[] = [];
       // Deleting the current entry while iterating a Map is safe.
       for (const [key, { ref, ctx }] of records) {
         if (ctx !== contexts.default) continue;
@@ -1539,7 +1535,7 @@ export const createSessionBindings = (
         refs === undefined
           ? new Set([...bound.keys(), ...records.keys()])
           : new Set([...refs].map(refKey));
-      const evicted: PrRefPayload[] = [];
+      const evicted: PrRef[] = [];
       // One read of the sessions per sweep (evicting a binding opens or drops none).
       const sessionKeys = sessionKeysOnce();
       for (const key of keys) {
@@ -1549,7 +1545,7 @@ export const createSessionBindings = (
       return evicted;
     },
     noteRemembered(window, acting) {
-      const next = new Map<string, { ref: PrRefPayload; userId: string }>();
+      const next = new Map<string, { ref: PrRef; userId: string }>();
       for (const [key, userId] of acting) {
         const ref = parsePrRef(key, { origin: contexts.default.account.host().web });
         if (ref !== null) next.set(refKey(ref), { ref, userId });

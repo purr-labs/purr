@@ -1,6 +1,6 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { expect, it } from "vitest";
-import { emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { emptyReview, fixtureRef, makeSession, resetUi, testRef } from "../test/fixtures.tsx";
 import { refreshPr, retryThreadPlacement } from "../actions.ts";
 import { sessionQuery } from "./session.ts";
 import { createProductionHarness } from "../test/productionHarness.tsx";
@@ -13,12 +13,12 @@ it("Refresh for PR A does not wait for a different PR's in-flight excerpt", asyn
   h.network.respond("/refresh", () => makeSession());
   h.network.respond("/review", () => emptyReview);
   h.network.respond("/api/activity", () => ({}));
-  const def = excerptQuery({ ...fixtureRef, number: 99 }, "pin", "src/file.ts");
+  const def = excerptQuery(testRef(99), "pin", "src/file.ts");
   const stop = new QueryObserver(h.client, def).subscribe(() => {});
   let done = false;
   try {
     await h.advance(0);
-    const request = h.network.pending(/\/99\/diff/).at(-1);
+    const request = h.network.pending(/\/L99\/diff/).at(-1);
     expect(request).toBeDefined();
     const refresh = refreshPr(fixtureRef, true).then(() => {
       done = true;

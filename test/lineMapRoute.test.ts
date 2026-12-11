@@ -22,6 +22,8 @@ import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 // The LIVE implementation the GET .../lines route calls (`review.blobLinesFor`):
 // there is no second copy of the split/clip rule any more — `git.blobLineArray`
@@ -297,7 +299,7 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/mapsmoke/1`;
+  const pr = `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "mapsmoke", number: 1 }) })}`;
 
   gh.respond(prJson(midOid, headOid));
   const opened = await fetch(`${pr}/session`);

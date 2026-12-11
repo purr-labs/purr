@@ -27,14 +27,12 @@ export const isLinkedTextToken = (token: Token): boolean => linkedTextTokens.has
  */
 export interface GithubPipelineOptions {
   /**
-   * Repository context for resolving bare issue/PR numbers like `#123` and `GH-123`.
+   * Repository context (`owner/name`, used whole) for resolving bare issue/PR numbers like
+   * `#123` and `GH-123`.
    * When omitted (e.g. in composer preview or context-free rendering), bare references
    * remain plain text rather than guessing a destination repository.
    */
-  repo?: {
-    owner: string;
-    repo: string;
-  };
+  repo?: string;
 
   /**
    * Builds links on the host's web origin (`useWebUrl`). Without it, issue/PR references
@@ -264,7 +262,7 @@ const settleRawHtml = (token: Token): void => {
  */
 export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = {}): void => {
   const repo = options.repo;
-  const hasRepo = Boolean(repo?.owner?.trim() && repo?.repo?.trim());
+  const hasRepo = Boolean(repo?.trim());
   const isFileMode = options.mode === "file";
   const webUrl = options.webUrl;
   const resolveMention = options.resolveMentionUrl ?? ((login: string) => webUrl?.(`/${login}`));
@@ -510,10 +508,10 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             pushReference(webUrl?.(`/${match[4]}/${match[5]}/issues/${match[6]}`));
           } else if (match[8] && repo) {
             // GH-123 reference against repository context
-            pushReference(webUrl?.(`/${repo.owner}/${repo.repo}/issues/${match[8]}`));
+            pushReference(webUrl?.(`/${repo}/issues/${match[8]}`));
           } else if (match[10] && repo) {
             // Bare #123 reference against repository context
-            pushReference(webUrl?.(`/${repo.owner}/${repo.repo}/issues/${match[10]}`));
+            pushReference(webUrl?.(`/${repo}/issues/${match[10]}`));
           }
 
           lastPos = linkEnd;

@@ -10,6 +10,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { postJson } from "./helpers/prServer.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -32,9 +33,12 @@ import type {
   MovesResponse,
   MoveComparisonResponse,
   MarkBatchResponse,
-  MoveIndexUpdatedEvent,
   CodeMove,
 } from "@purr/api-types";
+import type { PurrEventPayloadMap } from "../src/events.ts";
+
+/** A move-index event as the service publishes it (the PR's ref; the broker adds the locator). */
+type MoveIndexUpdatedEvent = PurrEventPayloadMap["move-index-updated"];
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -492,7 +496,7 @@ void test("worker timeout reschedules non-expired collateral tasks on replacemen
   }
 });
 
-void test("HTTP routes: GET /api/pr/:owner/:repo/:number/moves and moves/compare", async (t) => {
+void test("HTTP routes: GET /api/pr/:locator/moves and moves/compare", async (t) => {
   const root = tmpDir(t, "purr-moves-route-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
@@ -524,7 +528,7 @@ void test("HTTP routes: GET /api/pr/:owner/:repo/:number/moves and moves/compare
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const pr = `${baseUrl}/api/pr/octo/movesmoke/1`;
+  const pr = `${baseUrl}/api/pr/${encodeURIComponent(builtLocator("github.com", testPrRef))}`;
 
   // Respond to session request with 2 commits past base
   gh.respond(prJson(baseOid, c1Oid, c2Oid));
@@ -2188,7 +2192,7 @@ void test("whitespaceMode: hidden detects moves on the shown alignment and isola
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const prUrl = `http://127.0.0.1:${address.port}/api/pr/octo/movesmoke/1`;
+  const prUrl = `http://127.0.0.1:${address.port}/api/pr/${encodeURIComponent(builtLocator("github.com", testPrRef))}`;
 
   gh.respond(
     rawPrResponse({

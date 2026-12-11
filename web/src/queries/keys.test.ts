@@ -11,6 +11,7 @@ import {
   makeChecksPayload,
   makeSession,
   resetUi,
+  testRef,
 } from "../test/fixtures.tsx";
 import { commentAnchorQuery } from "../actions.ts";
 import { fetchLineMap } from "./linemap.ts";
@@ -190,76 +191,66 @@ import {
 } from "./keys.ts";
 
 describe("Contract 1 hierarchical query key shapes", () => {
-  const pr: PrRefPayload = { owner: "owner", repo: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   it("produces Contract 1 hierarchical shapes for all query keys", () => {
-    expect(prKey(pr)).toBe("owner/repo#42");
-    expect(prPrefix(pr)).toEqual(["pr", "owner/repo#42"]);
-    expect(sessionKey(pr)).toEqual(["pr", "owner/repo#42", "session", "account"]);
-    expect(sessionPrefix(pr)).toEqual(["pr", "owner/repo#42", "session"]);
-    expect(reviewKey(pr)).toEqual(["pr", "owner/repo#42", "review", "account"]);
-    expect(reviewPrefix(pr)).toEqual(["pr", "owner/repo#42", "review"]);
-    expect(notesKey(pr, "unbound")).toEqual(["pr", "owner/repo#42", "notes", "unbound"]);
-    expect(notesKey(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "notes", "snap-1"]);
-    expect(notesPrefix(pr)).toEqual(["pr", "owner/repo#42", "notes"]);
-    expect(notesPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "notes", "snap-1"]);
+    expect(prKey(pr)).toBe("L42");
+    expect(prPrefix(pr)).toEqual(["pr", "L42"]);
+    expect(sessionKey(pr)).toEqual(["pr", "L42", "session", "account"]);
+    expect(sessionPrefix(pr)).toEqual(["pr", "L42", "session"]);
+    expect(reviewKey(pr)).toEqual(["pr", "L42", "review", "account"]);
+    expect(reviewPrefix(pr)).toEqual(["pr", "L42", "review"]);
+    expect(notesKey(pr, "unbound")).toEqual(["pr", "L42", "notes", "unbound"]);
+    expect(notesKey(pr, "snap-1")).toEqual(["pr", "L42", "notes", "snap-1"]);
+    expect(notesPrefix(pr)).toEqual(["pr", "L42", "notes"]);
+    expect(notesPrefix(pr, "snap-1")).toEqual(["pr", "L42", "notes", "snap-1"]);
     expect(marksKey(pr, "snap-1", "head", "shown")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "marks",
       "snap-1",
       "head",
       "shown",
     ]);
-    expect(marksPrefix(pr)).toEqual(["pr", "owner/repo#42", "marks"]);
-    expect(marksPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "marks", "snap-1"]);
-    expect(marksPrefix(pr, "snap-1", "head")).toEqual([
-      "pr",
-      "owner/repo#42",
-      "marks",
-      "snap-1",
-      "head",
-    ]);
-    expect(statusKey(pr)).toEqual(["pr", "owner/repo#42", "status", "account"]);
-    expect(statusPrefix(pr)).toEqual(["pr", "owner/repo#42", "status"]);
-    expect(checksKey(pr)).toEqual(["pr", "owner/repo#42", "checks", "account"]);
-    expect(checksPrefix(pr)).toEqual(["pr", "owner/repo#42", "checks"]);
+    expect(marksPrefix(pr)).toEqual(["pr", "L42", "marks"]);
+    expect(marksPrefix(pr, "snap-1")).toEqual(["pr", "L42", "marks", "snap-1"]);
+    expect(marksPrefix(pr, "snap-1", "head")).toEqual(["pr", "L42", "marks", "snap-1", "head"]);
+    expect(statusKey(pr)).toEqual(["pr", "L42", "status", "account"]);
+    expect(statusPrefix(pr)).toEqual(["pr", "L42", "status"]);
+    expect(checksKey(pr)).toEqual(["pr", "L42", "checks", "account"]);
+    expect(checksPrefix(pr)).toEqual(["pr", "L42", "checks"]);
     expect(commitChecksKey(pr, "snap-1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "commit-checks",
       "snap-1",
       "account",
     ]);
-    expect(commitChecksPrefix(pr)).toEqual(["pr", "owner/repo#42", "commit-checks"]);
-    expect(commitChecksPrefix(pr, "snap-1")).toEqual([
-      "pr",
-      "owner/repo#42",
-      "commit-checks",
-      "snap-1",
-    ]);
-    expect(mergeBoxKey(pr)).toEqual(["pr", "owner/repo#42", "merge", "box", "account"]);
-    expect(mergeBoxPrefix(pr)).toEqual(["pr", "owner/repo#42", "merge", "box"]);
-    expect(mergeOperationsKey(pr)).toEqual(["pr", "owner/repo#42", "merge", "operations"]);
-    expect(mergeOperationsPrefix(pr)).toEqual(["pr", "owner/repo#42", "merge", "operations"]);
+    expect(commitChecksPrefix(pr)).toEqual(["pr", "L42", "commit-checks"]);
+    expect(commitChecksPrefix(pr, "snap-1")).toEqual(["pr", "L42", "commit-checks", "snap-1"]);
+    expect(mergeBoxKey(pr)).toEqual(["pr", "L42", "merge", "box", "account"]);
+    expect(mergeBoxPrefix(pr)).toEqual(["pr", "L42", "merge", "box"]);
+    expect(mergeOperationsKey(pr)).toEqual(["pr", "L42", "merge", "operations"]);
+    expect(mergeOperationsPrefix(pr)).toEqual(["pr", "L42", "merge", "operations"]);
     expect(checkAnnotationsKey(pr, "snap-1", "head")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "annotations",
       "snap-1",
       "head",
       "account",
     ]);
-    expect(checkAnnotationsPrefix(pr)).toEqual(["pr", "owner/repo#42", "annotations"]);
-    expect(checkAnnotationsPrefix(pr, "snap-1")).toEqual([
-      "pr",
-      "owner/repo#42",
-      "annotations",
-      "snap-1",
-    ]);
+    expect(checkAnnotationsPrefix(pr)).toEqual(["pr", "L42", "annotations"]);
+    expect(checkAnnotationsPrefix(pr, "snap-1")).toEqual(["pr", "L42", "annotations", "snap-1"]);
     expect(dependencyChangesKey(pr, "snap-1", "head", "base1", "head1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "dependencies",
       "changes",
       "snap-1",
@@ -268,10 +259,10 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "head1",
       "account",
     ]);
-    expect(dependencyChangesPrefix(pr)).toEqual(["pr", "owner/repo#42", "dependencies", "changes"]);
+    expect(dependencyChangesPrefix(pr)).toEqual(["pr", "L42", "dependencies", "changes"]);
     expect(dependencyChangesPrefix(pr, "snap-1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "dependencies",
       "changes",
       "snap-1",
@@ -318,7 +309,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       ]),
     ).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "dependencies",
       "screens",
       ["dependency-screen|npm|bar|2.0.0|^2.0.0||||||||"],
@@ -326,29 +317,24 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(rangeViewKey(pr, "snap-1", "head", "shown")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "range",
       "snap-1",
       "head",
       "shown",
       "account",
     ]);
-    expect(rangeViewsKey(pr)).toEqual(["pr", "owner/repo#42", "range"]);
-    expect(rangePrefix(pr)).toEqual(["pr", "owner/repo#42", "range"]);
-    expect(rangePrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "range", "snap-1"]);
-    expect(activityKey([pr])).toEqual(["global", "activity", "owner/repo#42", "account"]);
+    expect(rangeViewsKey(pr)).toEqual(["pr", "L42", "range"]);
+    expect(rangePrefix(pr)).toEqual(["pr", "L42", "range"]);
+    expect(rangePrefix(pr, "snap-1")).toEqual(["pr", "L42", "range", "snap-1"]);
+    expect(activityKey([pr])).toEqual(["global", "activity", "L42", "account"]);
     expect(activityPrefix).toEqual(["global", "activity"]);
-    expect(identityQueryKey("owner/repo#42")).toEqual([
-      "global",
-      "identity",
-      "owner/repo#42",
-      "account",
-    ]);
+    expect(identityQueryKey("prs", "L42")).toEqual(["global", "identity", "prs", "L42", "account"]);
     expect(identityPrefix).toEqual(["global", "identity"]);
     expect(connectivityKey).toEqual(["global", "connectivity"]);
     expect(diffKey(pr, "snap-1", "head", "file.ts", 3, true)).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "diff",
       "snap-1",
       "head",
@@ -357,11 +343,11 @@ describe("Contract 1 hierarchical query key shapes", () => {
       true,
     ]);
     expect(diffKeyPath(diffKey(pr, "snap-1", "head", "file.ts", 3, true))).toBe("file.ts");
-    expect(diffPrefix(pr)).toEqual(["pr", "owner/repo#42", "diff"]);
-    expect(diffPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "diff", "snap-1"]);
+    expect(diffPrefix(pr)).toEqual(["pr", "L42", "diff"]);
+    expect(diffPrefix(pr, "snap-1")).toEqual(["pr", "L42", "diff", "snap-1"]);
     expect(movesKey(pr, "snap-1", "head")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "moves",
       "snap-1",
       "head",
@@ -369,17 +355,17 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(movesKey(pr, "snap-1", "head", "hidden")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "moves",
       "snap-1",
       "head",
       "hidden",
     ]);
-    expect(movesPrefix(pr)).toEqual(["pr", "owner/repo#42", "moves"]);
-    expect(movesPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "moves", "snap-1"]);
+    expect(movesPrefix(pr)).toEqual(["pr", "L42", "moves"]);
+    expect(movesPrefix(pr, "snap-1")).toEqual(["pr", "L42", "moves", "snap-1"]);
     expect(moveComparisonKey(pr, "snap-1", "m1", "head", "base1", "head1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "move-compare",
       "snap-1",
       "m1",
@@ -390,7 +376,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(moveComparisonKey(pr, "snap-1", "m1", "head", "base1", "head1", "hidden")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "move-compare",
       "snap-1",
       "m1",
@@ -401,65 +387,60 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(movedSinceReviewKey(pr, "snap-1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "moves-since-review",
       "snap-1",
     ]);
-    expect(movedSinceReviewPrefix(pr)).toEqual(["pr", "owner/repo#42", "moves-since-review"]);
+    expect(movedSinceReviewPrefix(pr)).toEqual(["pr", "L42", "moves-since-review"]);
     expect(movedSinceReviewPrefix(pr, "snap-1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "moves-since-review",
       "snap-1",
     ]);
     expect(movedSinceReviewComparisonKey(pr, "snap-1", "m1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "moves-since-review-compare",
       "snap-1",
       "m1",
     ]);
-    expect(moveComparisonPrefix(pr)).toEqual(["pr", "owner/repo#42", "move-compare"]);
-    expect(moveComparisonPrefix(pr, "snap-1")).toEqual([
-      "pr",
-      "owner/repo#42",
-      "move-compare",
-      "snap-1",
-    ]);
+    expect(moveComparisonPrefix(pr)).toEqual(["pr", "L42", "move-compare"]);
+    expect(moveComparisonPrefix(pr, "snap-1")).toEqual(["pr", "L42", "move-compare", "snap-1"]);
     expect(shapeKey(pr, "snap-1", "head", "headOid", false)).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "shape",
       "snap-1",
       "head",
       "headOid",
       false,
     ]);
-    expect(shapePrefix(pr)).toEqual(["pr", "owner/repo#42", "shape"]);
-    expect(shapePrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "shape", "snap-1"]);
+    expect(shapePrefix(pr)).toEqual(["pr", "L42", "shape"]);
+    expect(shapePrefix(pr, "snap-1")).toEqual(["pr", "L42", "shape", "snap-1"]);
     expect(bulkDiffKey(pr, "snap-1", "head", 3, true)).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "diff-bulk",
       "snap-1",
       "head",
       3,
       true,
     ]);
-    expect(bulkDiffPrefix(pr)).toEqual(["pr", "owner/repo#42", "diff-bulk"]);
-    expect(bulkDiffPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "diff-bulk", "snap-1"]);
+    expect(bulkDiffPrefix(pr)).toEqual(["pr", "L42", "diff-bulk"]);
+    expect(bulkDiffPrefix(pr, "snap-1")).toEqual(["pr", "L42", "diff-bulk", "snap-1"]);
     expect(excerptKey(pr, "snap-1", "file.ts")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "excerpt",
       "snap-1",
       "file.ts",
     ]);
-    expect(excerptPrefix(pr)).toEqual(["pr", "owner/repo#42", "excerpt"]);
-    expect(excerptPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "excerpt", "snap-1"]);
+    expect(excerptPrefix(pr)).toEqual(["pr", "L42", "excerpt"]);
+    expect(excerptPrefix(pr, "snap-1")).toEqual(["pr", "L42", "excerpt", "snap-1"]);
     expect(lineMapKey(pr, "snap-1", { rev: "r1", path: "p1" }, { rev: "r2", path: "p2" })).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "linemap",
       "snap-1",
       "r1",
@@ -467,11 +448,11 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "r2",
       "p2",
     ]);
-    expect(lineMapPrefix(pr)).toEqual(["pr", "owner/repo#42", "linemap"]);
-    expect(lineMapPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "linemap", "snap-1"]);
+    expect(lineMapPrefix(pr)).toEqual(["pr", "L42", "linemap"]);
+    expect(lineMapPrefix(pr, "snap-1")).toEqual(["pr", "L42", "linemap", "snap-1"]);
     expect(blobLinesKey(pr, "snap-1", "r1", "p1", 1, 10)).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "lines",
       "snap-1",
       "r1",
@@ -479,13 +460,13 @@ describe("Contract 1 hierarchical query key shapes", () => {
       1,
       10,
     ]);
-    expect(blobLinesPrefix(pr)).toEqual(["pr", "owner/repo#42", "lines"]);
-    expect(blobLinesPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "lines", "snap-1"]);
+    expect(blobLinesPrefix(pr)).toEqual(["pr", "L42", "lines"]);
+    expect(blobLinesPrefix(pr, "snap-1")).toEqual(["pr", "L42", "lines", "snap-1"]);
     expect(cloneKey("owner/repo")).toEqual(["global", "clone", "owner/repo"]);
     expect(clonePrefix).toEqual(["global", "clone"]);
     expect(lineHistoryStepKey(pr, "snap-1", "w1", true, 0, "oid1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "lineHistory",
       "snap-1",
       "step",
@@ -501,100 +482,76 @@ describe("Contract 1 hierarchical query key shapes", () => {
         { rev: "r1", path: "p1", line: 1, side: "RIGHT" },
         { deep: false, ws: false, ignored: false },
       ),
-    ).toEqual([
-      "pr",
-      "owner/repo#42",
-      "lineHistory",
-      "snap-1",
-      "r1",
-      "p1",
-      1,
-      "RIGHT",
-      false,
-      false,
-      false,
-    ]);
-    expect(lineHistoryPrefix(pr)).toEqual(["pr", "owner/repo#42", "lineHistory"]);
+    ).toEqual(["pr", "L42", "lineHistory", "snap-1", "r1", "p1", 1, "RIGHT", false, false, false]);
+    expect(lineHistoryPrefix(pr)).toEqual(["pr", "L42", "lineHistory"]);
     expect(fileBlameKey(pr, "snap-1", "p1", "r1", true)).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "blame",
       "snap-1",
       "p1",
       "r1",
       "ignore",
     ]);
-    expect(fileBlamePrefix(pr)).toEqual(["pr", "owner/repo#42", "blame"]);
-    expect(repoFileBlameKey("owner", "repo", "p1", "r1", false)).toEqual([
+    expect(fileBlamePrefix(pr)).toEqual(["pr", "L42", "blame"]);
+    expect(repoFileBlameKey("owner/repo", "p1", "r1", false)).toEqual([
       "repo",
-      "owner",
-      "repo",
+      "owner/repo",
       "blame",
       "p1",
       "r1",
       "plain",
     ]);
-    expect(repoFileBlamePrefix("owner", "repo")).toEqual(["repo", "owner", "repo", "blame"]);
+    expect(repoFileBlamePrefix("owner/repo")).toEqual(["repo", "owner/repo", "blame"]);
     expect(
       lineBeforeKey({
-        owner: "owner",
-        repo: "repo",
+        repoPath: "owner/repo",
         rev: "r1",
         path: "p1",
         line: 10,
         history: "h1",
       }),
-    ).toEqual(["repo", "owner", "repo", "lineBefore", "r1", "p1", 10, "h1"]);
-    expect(blobKey(pr, "snap-1", "p1", "r1")).toEqual([
-      "pr",
-      "owner/repo#42",
-      "blob",
-      "snap-1",
-      "p1",
-      "r1",
-    ]);
-    expect(blobPrefix(pr)).toEqual(["pr", "owner/repo#42", "blob"]);
-    expect(repoBlobKey("owner", "repo", "p1", "r1")).toEqual([
+    ).toEqual(["repo", "owner/repo", "lineBefore", "r1", "p1", 10, "h1"]);
+    expect(blobKey(pr, "snap-1", "p1", "r1")).toEqual(["pr", "L42", "blob", "snap-1", "p1", "r1"]);
+    expect(blobPrefix(pr)).toEqual(["pr", "L42", "blob"]);
+    expect(repoBlobKey("owner/repo", "p1", "r1")).toEqual([
       "repo",
-      "owner",
-      "repo",
+      "owner/repo",
       "blob",
       "p1",
       "r1",
     ]);
     expect(nextCommitKey(pr, "snap-1", "oid1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "nextCommit",
       "snap-1",
       "oid1",
     ]);
-    expect(repoNextCommitKey("owner", "repo", "oid1")).toEqual([
+    expect(repoNextCommitKey("owner/repo", "oid1")).toEqual([
       "repo",
-      "owner",
-      "repo",
+      "owner/repo",
       "nextCommit",
       "oid1",
     ]);
     expect(commitDetailKey(pr, "snap-1", "oid1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "commit",
       "snap-1",
       "oid1",
       "first",
     ]);
-    expect(repoCommitDetailKey("owner", "repo", "oid1")).toEqual([
+    expect(repoCommitDetailKey("owner/repo", "oid1")).toEqual([
       "repo",
-      "owner",
-      "repo",
+      "owner/repo",
       "commit",
       "oid1",
       "first",
     ]);
     expect(commitDiffKey(pr, "snap-1", "oid1", "p1", false)).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "commitDiff",
       "snap-1",
       "oid1",
@@ -602,10 +559,9 @@ describe("Contract 1 hierarchical query key shapes", () => {
       false,
       "first",
     ]);
-    expect(repoCommitDiffKey("owner", "repo", "oid1", "p1", false)).toEqual([
+    expect(repoCommitDiffKey("owner/repo", "oid1", "p1", false)).toEqual([
       "repo",
-      "owner",
-      "repo",
+      "owner/repo",
       "commitDiff",
       "oid1",
       "p1",
@@ -614,21 +570,15 @@ describe("Contract 1 hierarchical query key shapes", () => {
     ]);
     expect(historyKey(pr, "snap-1", "p1", "r1")).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "history",
       "snap-1",
       "p1",
       "r1",
     ]);
-    expect(historyPrefix(pr)).toEqual(["pr", "owner/repo#42", "history"]);
-    expect(mentionableKey(pr, "q1")).toEqual([
-      "pr",
-      "owner/repo#42",
-      "mentionable",
-      "q1",
-      "account",
-    ]);
-    expect(mentionablePrefix(pr)).toEqual(["pr", "owner/repo#42", "mentionable"]);
+    expect(historyPrefix(pr)).toEqual(["pr", "L42", "history"]);
+    expect(mentionableKey(pr, "q1")).toEqual(["pr", "L42", "mentionable", "q1", "account"]);
+    expect(mentionablePrefix(pr)).toEqual(["pr", "L42", "mentionable"]);
     expect(userProfileKey("User1")).toEqual(["global", "user-profile", "user1", "account"]);
     expect(bootKey()).toEqual(["global", "boot", "account"]);
     expect(authKey()).toEqual(["global", "auth", "account"]);
@@ -650,8 +600,8 @@ describe("Contract 1 hierarchical query key shapes", () => {
         path: null,
         hideWhitespace: true,
       }),
-    ).toEqual(["pr", "owner/repo#42", "search", "snap-1", "foo", "diff", null, "head", null, true]);
-    expect(searchPrefix(pr)).toEqual(["pr", "owner/repo#42", "search"]);
+    ).toEqual(["pr", "L42", "search", "snap-1", "foo", "diff", null, "head", null, true]);
+    expect(searchPrefix(pr)).toEqual(["pr", "L42", "search"]);
     expect(
       definitionKey(pr, "snap-1", {
         commit: "c1",
@@ -660,23 +610,12 @@ describe("Contract 1 hierarchical query key shapes", () => {
         line: 5,
         column: 2,
       }),
-    ).toEqual([
-      "pr",
-      "owner/repo#42",
-      "definition",
-      "snap-1",
-      "head",
-      "c1",
-      "RIGHT",
-      "src/a.ts",
-      5,
-      2,
-    ]);
-    expect(definitionPrefix(pr)).toEqual(["pr", "owner/repo#42", "definition"]);
-    expect(definitionPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "definition", "snap-1"]);
+    ).toEqual(["pr", "L42", "definition", "snap-1", "head", "c1", "RIGHT", "src/a.ts", 5, 2]);
+    expect(definitionPrefix(pr)).toEqual(["pr", "L42", "definition"]);
+    expect(definitionPrefix(pr, "snap-1")).toEqual(["pr", "L42", "definition", "snap-1"]);
     expect(definitionDisabledKey()).toEqual(["pr", "none", "definition"]);
     expect(
-      repoSearchKey("owner", "repo", "oid1", "first", {
+      repoSearchKey("owner/repo", "oid1", "first", {
         q: "foo",
         mode: "context",
         ctx: 2,
@@ -684,11 +623,11 @@ describe("Contract 1 hierarchical query key shapes", () => {
         path: "src/",
         hideWhitespace: true,
       }),
-    ).toEqual(["repo", "owner", "repo", "search", "oid1", "", "foo", "context", 2, "src/", true]);
+    ).toEqual(["repo", "owner/repo", "search", "oid1", "", "foo", "context", 2, "src/", true]);
     // The first parent reads the same whether it is named "first" or left out;
     // the scope is not part of a commit search (the commit is the scope).
     expect(
-      repoSearchKey("owner", "repo", "oid1", "", {
+      repoSearchKey("owner/repo", "oid1", "", {
         q: "foo",
         mode: "repo",
         ctx: 2,
@@ -696,28 +635,28 @@ describe("Contract 1 hierarchical query key shapes", () => {
         path: null,
         hideWhitespace: true,
       }),
-    ).toEqual(["repo", "owner", "repo", "search", "oid1", "", "foo", "repo", null, null, null]);
+    ).toEqual(["repo", "owner/repo", "search", "oid1", "", "foo", "repo", null, null, null]);
     expect(
-      repoSearchKey("owner", "repo", "oid1", "p2", {
+      repoSearchKey("owner/repo", "oid1", "p2", {
         q: "foo",
         mode: "diff",
         ctx: 3,
         scope: "head",
         path: null,
         hideWhitespace: false,
-      })[5],
+      })[4],
     ).toBe("p2");
     expect(
-      repoDefinitionKey("owner", "repo", {
+      repoDefinitionKey("owner/repo", {
         commit: "c1",
         scope: "head",
         path: "src/a.ts",
         line: 5,
         column: 2,
       }),
-    ).toEqual(["repo", "owner", "repo", "definition", "c1", "RIGHT", "src/a.ts", 5, 2, "", ""]);
+    ).toEqual(["repo", "owner/repo", "definition", "c1", "RIGHT", "src/a.ts", 5, 2, "", ""]);
     expect(
-      repoDefinitionKey("owner", "repo", {
+      repoDefinitionKey("owner/repo", {
         commit: "p2",
         scope: "head",
         side: "LEFT",
@@ -727,19 +666,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
         diffOid: "oid1",
         parent: "p2",
       }),
-    ).toEqual([
-      "repo",
-      "owner",
-      "repo",
-      "definition",
-      "p2",
-      "LEFT",
-      "src/a.ts",
-      5,
-      2,
-      "oid1",
-      "p2",
-    ]);
+    ).toEqual(["repo", "owner/repo", "definition", "p2", "LEFT", "src/a.ts", 5, 2, "oid1", "p2"]);
     expect(repoParentParam(undefined)).toBe("");
     expect(repoParentParam("first")).toBe("");
     expect(repoParentParam("p2")).toBe("p2");
@@ -768,7 +695,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(highlightKey(pr, "b1", "r1", "p1")).toEqual([
       "global",
       "highlight",
-      "owner/repo#42",
+      "L42",
       "b1",
       "r1",
       "p1",
@@ -777,25 +704,23 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(highlightBulkKey(pr, [{ rev: "r1", path: "p1" }])).toEqual([
       "global",
       "highlight",
-      "owner/repo#42",
+      "L42",
       "bulk",
       ["r1:p1"],
       "account",
     ]);
-    expect(repoHighlightKey("owner", "repo", "b1", "r1", "p1")).toEqual([
+    expect(repoHighlightKey("owner/repo", "b1", "r1", "p1")).toEqual([
       "repo",
-      "owner",
-      "repo",
+      "owner/repo",
       "highlight",
       "b1",
       "r1",
       "p1",
     ]);
-    expect(repoHighlightPrefix("owner", "repo")).toEqual(["repo", "owner", "repo", "highlight"]);
-    expect(repoHighlightBulkKey("owner", "repo", [{ rev: "r1", path: "p1" }])).toEqual([
+    expect(repoHighlightPrefix("owner/repo")).toEqual(["repo", "owner/repo", "highlight"]);
+    expect(repoHighlightBulkKey("owner/repo", [{ rev: "r1", path: "p1" }])).toEqual([
       "repo",
-      "owner",
-      "repo",
+      "owner/repo",
       "highlight",
       "bulk",
       ["r1:p1"],
@@ -827,7 +752,7 @@ describe("Contract 1 hierarchical query key shapes", () => {
       ),
     ).toEqual([
       "pr",
-      "owner/repo#42",
+      "L42",
       "comment-anchor",
       "snap-1",
       "head",
@@ -836,12 +761,18 @@ describe("Contract 1 hierarchical query key shapes", () => {
       { path: "p1", oldPath: null, displayPath: "p1" },
       { side: "RIGHT", line: 1 },
     ]);
-    expect(commentAnchorPrefix(pr)).toEqual(["pr", "owner/repo#42", "comment-anchor"]);
+    expect(commentAnchorPrefix(pr)).toEqual(["pr", "L42", "comment-anchor"]);
   });
 });
 
 describe("key matchers", () => {
-  const pr: PrRefPayload = { owner: "owner", repo: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   it("extracts KeyArea correctly across areas", () => {
     expect(keyArea(sessionKey(pr))).toBe("session");
@@ -855,7 +786,7 @@ describe("key matchers", () => {
     expect(keyArea(dependencyChangesKey(pr, "snap-1", "head"))).toBe("dependency-changes");
     expect(keyArea(rangeViewKey(pr, "snap-1", "head", "shown"))).toBe("range");
     expect(keyArea(activityKey([pr]))).toBe("activity");
-    expect(keyArea(identityQueryKey("owner/repo#42"))).toBe("identity");
+    expect(keyArea(identityQueryKey("prs", "L42"))).toBe("identity");
     expect(keyArea(diffKey(pr, "snap-1", "head", "p.ts", 3, true))).toBe("diff");
     expect(keyArea(movesKey(pr, "snap-1", "head"))).toBe("moves");
     expect(keyWhitespace(movesKey(pr, "snap-1", "head", "hidden"))).toBe("hidden");
@@ -892,13 +823,13 @@ describe("key matchers", () => {
   });
 
   it("extracts keyPr correctly", () => {
-    expect(keyPr(sessionKey(pr))).toBe("owner/repo#42");
-    expect(keyPr(rangeViewKey(pr, "snap-1", "head", "shown"))).toBe("owner/repo#42");
-    expect(keyPr(diffKey(pr, "snap-1", "head", "p.ts", 3, false))).toBe("owner/repo#42");
-    expect(keyPr(blobKey(pr, "snap-1", "p.ts", "r1"))).toBe("owner/repo#42");
-    expect(keyPr(repoBlobKey("owner", "repo", "p.ts", "r1"))).toBeNull();
-    expect(keyPr(commitDetailKey(pr, "snap-1", "o1"))).toBe("owner/repo#42");
-    expect(keyPr(repoCommitDetailKey("owner", "repo", "o1"))).toBeNull();
+    expect(keyPr(sessionKey(pr))).toBe("L42");
+    expect(keyPr(rangeViewKey(pr, "snap-1", "head", "shown"))).toBe("L42");
+    expect(keyPr(diffKey(pr, "snap-1", "head", "p.ts", 3, false))).toBe("L42");
+    expect(keyPr(blobKey(pr, "snap-1", "p.ts", "r1"))).toBe("L42");
+    expect(keyPr(repoBlobKey("owner/repo", "p.ts", "r1"))).toBeNull();
+    expect(keyPr(commitDetailKey(pr, "snap-1", "o1"))).toBe("L42");
+    expect(keyPr(repoCommitDetailKey("owner/repo", "o1"))).toBeNull();
     expect(keyPr(bootKey())).toBeNull();
     expect(keyPr(connectivityKey)).toBeNull();
     expect(keyPr(cloneKey("owner/repo"))).toBeNull();
@@ -942,7 +873,13 @@ describe("key matchers", () => {
 });
 
 describe("matchers table test across all keys.ts exports", () => {
-  const pr: PrRefPayload = { owner: "owner", repo: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   const table: {
     name: string;
@@ -955,161 +892,161 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "prPrefix",
       key: prPrefix(pr),
       expectedArea: null,
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "sessionKey",
       key: sessionKey(pr),
       expectedArea: "session",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "sessionPrefix",
       key: sessionPrefix(pr),
       expectedArea: "session",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "reviewKey",
       key: reviewKey(pr),
       expectedArea: "review",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "reviewPrefix",
       key: reviewPrefix(pr),
       expectedArea: "review",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "notesKey",
       key: notesKey(pr, "unbound"),
       expectedArea: "notes",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "notesPrefix",
       key: notesPrefix(pr),
       expectedArea: "notes",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "marksKey",
       key: marksKey(pr, "snap-1", "head", "shown"),
       expectedArea: "marks",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "marksPrefix",
       key: marksPrefix(pr),
       expectedArea: "marks",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "statusKey",
       key: statusKey(pr),
       expectedArea: "status",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "statusPrefix",
       key: statusPrefix(pr),
       expectedArea: "status",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "checksKey",
       key: checksKey(pr),
       expectedArea: "checks",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "checksPrefix",
       key: checksPrefix(pr),
       expectedArea: "checks",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "commitChecksKey",
       key: commitChecksKey(pr, "snap-1"),
       expectedArea: "commit-checks",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "commitChecksPrefix",
       key: commitChecksPrefix(pr),
       expectedArea: "commit-checks",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "mergeBoxKey",
       key: mergeBoxKey(pr),
       expectedArea: "merge",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "mergeBoxPrefix",
       key: mergeBoxPrefix(pr),
       expectedArea: "merge",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "mergeOperationsKey",
       key: mergeOperationsKey(pr),
       expectedArea: "merge-operations",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "mergeOperationsPrefix",
       key: mergeOperationsPrefix(pr),
       expectedArea: "merge-operations",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "checkAnnotationsKey",
       key: checkAnnotationsKey(pr, "snap-1", "head"),
       expectedArea: "annotations",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "checkAnnotationsPrefix",
       key: checkAnnotationsPrefix(pr),
       expectedArea: "annotations",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "dependencyChangesKey",
       key: dependencyChangesKey(pr, "snap-1", "head"),
       expectedArea: "dependency-changes",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "dependencyChangesPrefix",
       key: dependencyChangesPrefix(pr),
       expectedArea: "dependency-changes",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1123,28 +1060,28 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "dependencyScreenBatchKey",
       key: dependencyScreenBatchKey(pr, []),
       expectedArea: "dependency-screens",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "rangeViewKey",
       key: rangeViewKey(pr, "snap-1", "head", "shown"),
       expectedArea: "range",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "rangeViewsKey",
       key: rangeViewsKey(pr),
       expectedArea: "range",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "rangePrefix",
       key: rangePrefix(pr),
       expectedArea: "range",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1163,7 +1100,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "identityQueryKey",
-      key: identityQueryKey("1"),
+      key: identityQueryKey("prs", "1"),
       expectedArea: "identity",
       expectedPr: null,
       expectedScope: null,
@@ -1186,126 +1123,126 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "diffKey",
       key: diffKey(pr, "snap-1", "head", "a.ts", 3, true),
       expectedArea: "diff",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "diffPrefix",
       key: diffPrefix(pr),
       expectedArea: "diff",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "movesKey",
       key: movesKey(pr, "snap-1", "head"),
       expectedArea: "moves",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "movesPrefix",
       key: movesPrefix(pr),
       expectedArea: "moves",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "moveComparisonKey",
       key: moveComparisonKey(pr, "snap-1", "m1", "head", "b", "h"),
       expectedArea: "move-compare",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "moveComparisonPrefix",
       key: moveComparisonPrefix(pr, "snap-1"),
       expectedArea: "move-compare",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "movedSinceReviewKey",
       key: movedSinceReviewKey(pr, "snap-1"),
       expectedArea: "moves-since-review",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "movedSinceReviewComparisonKey",
       key: movedSinceReviewComparisonKey(pr, "snap-1", "m1"),
       expectedArea: "moves-since-review-compare",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "shapeKey",
       key: shapeKey(pr, "snap-1", "head", "h", false),
       expectedArea: "shape",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "shapePrefix",
       key: shapePrefix(pr),
       expectedArea: "shape",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "bulkDiffKey",
       key: bulkDiffKey(pr, "snap-1", "head", 3, false),
       expectedArea: "diff-bulk",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "bulkDiffPrefix",
       key: bulkDiffPrefix(pr),
       expectedArea: "diff-bulk",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "excerptKey",
       key: excerptKey(pr, "snap-1", "a.ts"),
       expectedArea: "excerpt",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "excerptPrefix",
       key: excerptPrefix(pr),
       expectedArea: "excerpt",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "lineMapKey",
       key: lineMapKey(pr, "snap-1", { rev: "1", path: "a" }, { rev: "2", path: "b" }),
       expectedArea: "linemap",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "lineMapPrefix",
       key: lineMapPrefix(pr),
       expectedArea: "linemap",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "blobLinesKey",
       key: blobLinesKey(pr, "snap-1", "1", "a", 1, 10),
       expectedArea: "lines",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "blobLinesPrefix",
       key: blobLinesPrefix(pr),
       expectedArea: "lines",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1319,7 +1256,7 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "lineHistoryStepKey",
       key: lineHistoryStepKey(pr, "snap-1", "w1", true, 0, "o1"),
       expectedArea: "lineHistory",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1331,7 +1268,7 @@ describe("matchers table test across all keys.ts exports", () => {
         { deep: false, ws: false, ignored: false },
       ),
       expectedArea: "lineHistory",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1345,26 +1282,26 @@ describe("matchers table test across all keys.ts exports", () => {
         null,
       ),
       expectedArea: "lineHistory",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "lineHistoryPrefix",
       key: lineHistoryPrefix(pr),
       expectedArea: "lineHistory",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "fileBlameKey",
       key: fileBlameKey(pr, "snap-1", "a", "1", true),
       expectedArea: "fileBlame",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "repoFileBlameKey",
-      key: repoFileBlameKey("o", "r", "a", "1", true),
+      key: repoFileBlameKey("o/r", "a", "1", true),
       expectedArea: "fileBlame",
       expectedPr: null,
       expectedScope: null,
@@ -1373,12 +1310,12 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "fileBlamePrefix",
       key: fileBlamePrefix(pr),
       expectedArea: "fileBlame",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "lineBeforeKey",
-      key: lineBeforeKey({ owner: "o", repo: "r", rev: "1", path: "a", line: 1, history: "h" }),
+      key: lineBeforeKey({ repoPath: "o/r", rev: "1", path: "a", line: 1, history: "h" }),
       expectedArea: "lineBefore",
       expectedPr: null,
       expectedScope: null,
@@ -1387,12 +1324,12 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "blobKey",
       key: blobKey(pr, "snap-1", "a", "1"),
       expectedArea: "blob",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "repoBlobKey",
-      key: repoBlobKey("o", "r", "a", "1"),
+      key: repoBlobKey("o/r", "a", "1"),
       expectedArea: "blob",
       expectedPr: null,
       expectedScope: null,
@@ -1401,12 +1338,12 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "nextCommitKey",
       key: nextCommitKey(pr, "snap-1", "o1"),
       expectedArea: "nextCommit",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "repoNextCommitKey",
-      key: repoNextCommitKey("o", "r", "o1"),
+      key: repoNextCommitKey("o/r", "o1"),
       expectedArea: "nextCommit",
       expectedPr: null,
       expectedScope: null,
@@ -1415,12 +1352,12 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "commitDetailKey",
       key: commitDetailKey(pr, "snap-1", "o1"),
       expectedArea: "commitDetail",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "repoCommitDetailKey",
-      key: repoCommitDetailKey("o", "r", "o1"),
+      key: repoCommitDetailKey("o/r", "o1"),
       expectedArea: "commitDetail",
       expectedPr: null,
       expectedScope: null,
@@ -1429,12 +1366,12 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "commitDiffKey",
       key: commitDiffKey(pr, "snap-1", "o1", "a", false),
       expectedArea: "commitDiff",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "repoCommitDiffKey",
-      key: repoCommitDiffKey("o", "r", "o1", "a", false),
+      key: repoCommitDiffKey("o/r", "o1", "a", false),
       expectedArea: "commitDiff",
       expectedPr: null,
       expectedScope: null,
@@ -1443,14 +1380,14 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "historyKey",
       key: historyKey(pr, "snap-1", "a", "1"),
       expectedArea: "history",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "historyPrefix",
       key: historyPrefix(pr),
       expectedArea: "history",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1464,14 +1401,14 @@ describe("matchers table test across all keys.ts exports", () => {
         hideWhitespace: true,
       }),
       expectedArea: "search",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "searchPrefix",
       key: searchPrefix(pr),
       expectedArea: "search",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1484,14 +1421,14 @@ describe("matchers table test across all keys.ts exports", () => {
         column: 2,
       }),
       expectedArea: "definition",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
       name: "definitionPrefix",
       key: definitionPrefix(pr),
       expectedArea: "definition",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1503,7 +1440,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoDefinitionKey",
-      key: repoDefinitionKey("o", "r", {
+      key: repoDefinitionKey("o/r", {
         commit: "c1",
         scope: "head",
         path: "src/a.ts",
@@ -1517,7 +1454,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoSearchKey",
-      key: repoSearchKey("o", "r", "c1", "first", {
+      key: repoSearchKey("o/r", "c1", "first", {
         q: "foo",
         mode: "diff",
         ctx: 3,
@@ -1533,7 +1470,7 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "mentionableKey",
       key: mentionableKey(pr, "q"),
       expectedArea: "mentionable",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
@@ -1610,12 +1547,12 @@ describe("matchers table test across all keys.ts exports", () => {
       name: "highlightKey",
       key: highlightKey(pr, "b", "r", "p"),
       expectedArea: "highlight",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: null,
     },
     {
       name: "repoHighlightKey",
-      key: repoHighlightKey("o", "r", "b", "rev", "p"),
+      key: repoHighlightKey("o/r", "b", "rev", "p"),
       expectedArea: "highlight",
       expectedPr: null,
       expectedScope: null,
@@ -1633,7 +1570,7 @@ describe("matchers table test across all keys.ts exports", () => {
     },
     {
       name: "repoHighlightPrefix",
-      key: repoHighlightPrefix("o", "r"),
+      key: repoHighlightPrefix("o/r"),
       expectedArea: "highlight",
       expectedPr: null,
       expectedScope: null,
@@ -1650,7 +1587,7 @@ describe("matchers table test across all keys.ts exports", () => {
         { side: "RIGHT", line: 1 },
       ),
       expectedArea: "comment-anchor",
-      expectedPr: "owner/repo#42",
+      expectedPr: "L42",
       expectedScope: "head",
     },
     {
@@ -1897,7 +1834,13 @@ describe("matchers table test across all keys.ts exports", () => {
 });
 
 describe("accessors return fresh arrays per call without module-level caching", () => {
-  const pr: PrRefPayload = { owner: "owner", repo: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   it("returns fresh array instances", () => {
     expect(diffKey(pr, "snap-1", "head", "a.ts", 3, true)).not.toBe(
@@ -1996,7 +1939,7 @@ describe("disabled key accessors follow Contract 1 prefix hierarchy roots", () =
     expect(historyDisabledKey()).toEqual(["pr", "none", "history"]);
     expect(searchDisabledKey()).toEqual(["pr", "none", "search"]);
     expect(mentionableDisabledKey("foo")).toEqual(["pr", "none", "mentionable", "foo"]);
-    expect(lineBeforeDisabledKey()).toEqual(["repo", "none", "none", "lineBefore"]);
+    expect(lineBeforeDisabledKey()).toEqual(["repo", "none", "lineBefore"]);
     expect(nextCommitDisabledKey()).toEqual(["pr", "none", "nextCommit"]);
     expect(commentAnchorDisabledKey()).toEqual(["pr", "none", "comment-anchor"]);
     expect(highlightDisabledKey()).toEqual(["global", "highlight", "none"]);
@@ -2017,7 +1960,13 @@ describe("disabled key accessors follow Contract 1 prefix hierarchy roots", () =
 });
 
 describe("every accessor output starts with its hierarchy root", () => {
-  const pr: PrRefPayload = { owner: "owner", repo: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   const prScopedKeys: readonly (readonly unknown[])[] = [
     prPrefix(pr),
@@ -2178,18 +2127,18 @@ describe("every accessor output starts with its hierarchy root", () => {
   );
 
   const repoScopedKeys: readonly (readonly unknown[])[] = [
-    repoFileBlameKey("o", "r", "a", "1", true),
-    repoFileBlamePrefix("o", "r"),
-    lineBeforeKey({ owner: "o", repo: "r", rev: "1", path: "a", line: 1, history: "h" }),
-    repoBlobKey("o", "r", "a", "1"),
-    repoHighlightKey("o", "r", "b", "1", "a"),
-    repoHighlightPrefix("o", "r"),
-    repoHighlightBulkKey("o", "r", [{ rev: "1", path: "a" }]),
-    repoNextCommitKey("o", "r", "o1"),
-    repoCommitDetailKey("o", "r", "o1"),
-    repoCommitDiffKey("o", "r", "o1", "a", false),
-    repoDefinitionKey("o", "r", { commit: "c1", scope: "head", path: "a", line: 1, column: 0 }),
-    repoSearchKey("o", "r", "c1", "first", {
+    repoFileBlameKey("o/r", "a", "1", true),
+    repoFileBlamePrefix("o/r"),
+    lineBeforeKey({ repoPath: "o/r", rev: "1", path: "a", line: 1, history: "h" }),
+    repoBlobKey("o/r", "a", "1"),
+    repoHighlightKey("o/r", "b", "1", "a"),
+    repoHighlightPrefix("o/r"),
+    repoHighlightBulkKey("o/r", [{ rev: "1", path: "a" }]),
+    repoNextCommitKey("o/r", "o1"),
+    repoCommitDetailKey("o/r", "o1"),
+    repoCommitDiffKey("o/r", "o1", "a", false),
+    repoDefinitionKey("o/r", { commit: "c1", scope: "head", path: "a", line: 1, column: 0 }),
+    repoSearchKey("o/r", "c1", "first", {
       q: "q",
       mode: "repo",
       ctx: 3,
@@ -2210,7 +2159,7 @@ describe("every accessor output starts with its hierarchy root", () => {
   const globalScopedKeys: readonly (readonly unknown[])[] = [
     activityKey([pr]),
     activityPrefix,
-    identityQueryKey("1"),
+    identityQueryKey("prs", "1"),
     identityPrefix,
     connectivityKey,
     connectivityPrefix,
@@ -2301,36 +2250,42 @@ interface RoundTripCase {
 }
 
 describe("every decoder round-trips every accessor output", () => {
-  const pr: PrRefPayload = { owner: "owner", repo: "repo", number: 42 };
+  const pr: PrRefPayload = {
+    locator: "L42",
+    repoPath: "owner/repo",
+    repoName: "repo",
+    repoOwner: "owner",
+    number: 42,
+  };
 
   const roundTripCases: readonly RoundTripCase[] = [
     // Live PR-scoped
     {
       name: "sessionKey",
       key: sessionKey(pr),
-      expected: { family: "session", prKey: "owner/repo#42", scope: null, snapshotId: null },
+      expected: { family: "session", prKey: "L42", scope: null, snapshotId: null },
     },
     {
       name: "reviewKey",
       key: reviewKey(pr),
-      expected: { family: "review", prKey: "owner/repo#42", scope: null, snapshotId: null },
+      expected: { family: "review", prKey: "L42", scope: null, snapshotId: null },
     },
     {
       name: "notesKey(unbound)",
       key: notesKey(pr, "unbound"),
-      expected: { family: "notes", prKey: "owner/repo#42", scope: null, snapshotId: "unbound" },
+      expected: { family: "notes", prKey: "L42", scope: null, snapshotId: "unbound" },
     },
     {
       name: "notesKey(pinned)",
       key: notesKey(pr, "snap-1"),
-      expected: { family: "notes", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "notes", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "marksKey(shown)",
       key: marksKey(pr, "snap-1", "head", "shown"),
       expected: {
         family: "marks",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
         whitespace: "shown",
@@ -2341,7 +2296,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: marksKey(pr, "snap-1", "head", "hidden"),
       expected: {
         family: "marks",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
         whitespace: "hidden",
@@ -2350,19 +2305,19 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "statusKey",
       key: statusKey(pr),
-      expected: { family: "status", prKey: "owner/repo#42", scope: null, snapshotId: null },
+      expected: { family: "status", prKey: "L42", scope: null, snapshotId: null },
     },
     {
       name: "checksKey",
       key: checksKey(pr),
-      expected: { family: "checks", prKey: "owner/repo#42", scope: null, snapshotId: null },
+      expected: { family: "checks", prKey: "L42", scope: null, snapshotId: null },
     },
     {
       name: "commitChecksKey",
       key: commitChecksKey(pr, "snap-1"),
       expected: {
         family: "commit-checks",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: null,
         snapshotId: "snap-1",
       },
@@ -2370,14 +2325,14 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "mergeBoxKey",
       key: mergeBoxKey(pr),
-      expected: { family: "merge", prKey: "owner/repo#42", scope: null, snapshotId: null },
+      expected: { family: "merge", prKey: "L42", scope: null, snapshotId: null },
     },
     {
       name: "mergeOperationsKey",
       key: mergeOperationsKey(pr),
       expected: {
         family: "merge-operations",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: null,
         snapshotId: null,
       },
@@ -2387,7 +2342,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: checkAnnotationsKey(pr, "snap-1", "head"),
       expected: {
         family: "annotations",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
       },
@@ -2397,7 +2352,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: dependencyChangesKey(pr, "snap-1", "head", "b", "h"),
       expected: {
         family: "dependency-changes",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
       },
@@ -2412,7 +2367,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: dependencyScreenBatchKey(pr, []),
       expected: {
         family: "dependency-screens",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: null,
         snapshotId: null,
       },
@@ -2422,7 +2377,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: rangeViewKey(pr, "snap-1", "head", "shown"),
       expected: {
         family: "range",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
         whitespace: "shown",
@@ -2433,7 +2388,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: rangeViewKey(pr, "snap-1", "head", "hidden"),
       expected: {
         family: "range",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
         whitespace: "hidden",
@@ -2444,7 +2399,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: movesKey(pr, "snap-1", "head"),
       expected: {
         family: "moves",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
         whitespace: "shown",
@@ -2455,7 +2410,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: movesKey(pr, "snap-1", "head", "hidden"),
       expected: {
         family: "moves",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
         whitespace: "hidden",
@@ -2466,7 +2421,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: moveComparisonKey(pr, "snap-1", "m1", "head", "b", "h"),
       expected: {
         family: "move-compare",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
         whitespace: "shown",
@@ -2477,7 +2432,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: moveComparisonKey(pr, "snap-1", "m1", "head", "b", "h", "hidden"),
       expected: {
         family: "move-compare",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
         whitespace: "hidden",
@@ -2488,7 +2443,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: movedSinceReviewKey(pr, "snap-1"),
       expected: {
         family: "moves-since-review",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: null,
         snapshotId: "snap-1",
       },
@@ -2498,7 +2453,7 @@ describe("every decoder round-trips every accessor output", () => {
       key: movedSinceReviewComparisonKey(pr, "snap-1", "m1"),
       expected: {
         family: "moves-since-review-compare",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: null,
         snapshotId: "snap-1",
       },
@@ -2506,19 +2461,19 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "diffKey",
       key: diffKey(pr, "snap-1", "head", "a.ts", 3, true),
-      expected: { family: "diff", prKey: "owner/repo#42", scope: "head", snapshotId: "snap-1" },
+      expected: { family: "diff", prKey: "L42", scope: "head", snapshotId: "snap-1" },
     },
     {
       name: "shapeKey",
       key: shapeKey(pr, "snap-1", "head", "h", false),
-      expected: { family: "shape", prKey: "owner/repo#42", scope: "head", snapshotId: "snap-1" },
+      expected: { family: "shape", prKey: "L42", scope: "head", snapshotId: "snap-1" },
     },
     {
       name: "bulkDiffKey",
       key: bulkDiffKey(pr, "snap-1", "head", 3, false),
       expected: {
         family: "diff-bulk",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
       },
@@ -2526,24 +2481,24 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "excerptKey",
       key: excerptKey(pr, "snap-1", "a.ts"),
-      expected: { family: "excerpt", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "excerpt", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "lineMapKey",
       key: lineMapKey(pr, "snap-1", { rev: "1", path: "a" }, { rev: "2", path: "b" }),
-      expected: { family: "linemap", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "linemap", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "blobLinesKey",
       key: blobLinesKey(pr, "snap-1", "r1", "p1", 1, 10),
-      expected: { family: "lines", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "lines", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "lineHistoryStepKey",
       key: lineHistoryStepKey(pr, "snap-1", "w1", true, 0, "o1"),
       expected: {
         family: "lineHistory",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: null,
         snapshotId: "snap-1",
       },
@@ -2558,7 +2513,7 @@ describe("every decoder round-trips every accessor output", () => {
       ),
       expected: {
         family: "lineHistory",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: null,
         snapshotId: "snap-1",
       },
@@ -2566,24 +2521,24 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "fileBlameKey",
       key: fileBlameKey(pr, "snap-1", "a", "1", true),
-      expected: { family: "fileBlame", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "fileBlame", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "blobKey",
       key: blobKey(pr, "snap-1", "a", "1"),
-      expected: { family: "blob", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "blob", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "nextCommitKey",
       key: nextCommitKey(pr, "snap-1", "o1"),
-      expected: { family: "nextCommit", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "nextCommit", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "commitDetailKey",
       key: commitDetailKey(pr, "snap-1", "o1"),
       expected: {
         family: "commitDetail",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: null,
         snapshotId: "snap-1",
       },
@@ -2591,12 +2546,12 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "commitDiffKey",
       key: commitDiffKey(pr, "snap-1", "o1", "a", false),
-      expected: { family: "commitDiff", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "commitDiff", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "historyKey",
       key: historyKey(pr, "snap-1", "a", "1"),
-      expected: { family: "history", prKey: "owner/repo#42", scope: null, snapshotId: "snap-1" },
+      expected: { family: "history", prKey: "L42", scope: null, snapshotId: "snap-1" },
     },
     {
       name: "searchKey",
@@ -2608,7 +2563,7 @@ describe("every decoder round-trips every accessor output", () => {
         path: null,
         hideWhitespace: true,
       }),
-      expected: { family: "search", prKey: "owner/repo#42", scope: "head", snapshotId: "snap-1" },
+      expected: { family: "search", prKey: "L42", scope: "head", snapshotId: "snap-1" },
     },
     {
       name: "definitionKey",
@@ -2621,7 +2576,7 @@ describe("every decoder round-trips every accessor output", () => {
       }),
       expected: {
         family: "definition",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
       },
@@ -2629,7 +2584,7 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "mentionableKey",
       key: mentionableKey(pr, "q"),
-      expected: { family: "mentionable", prKey: "owner/repo#42", scope: null, snapshotId: null },
+      expected: { family: "mentionable", prKey: "L42", scope: null, snapshotId: null },
     },
     {
       name: "commentAnchorKey",
@@ -2644,7 +2599,7 @@ describe("every decoder round-trips every accessor output", () => {
       ),
       expected: {
         family: "comment-anchor",
-        prKey: "owner/repo#42",
+        prKey: "L42",
         scope: "head",
         snapshotId: "snap-1",
       },
@@ -2653,32 +2608,32 @@ describe("every decoder round-trips every accessor output", () => {
     // Live Repo-scoped
     {
       name: "repoFileBlameKey",
-      key: repoFileBlameKey("o", "r", "a", "1", true),
+      key: repoFileBlameKey("o/r", "a", "1", true),
       expected: { family: "fileBlame", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "lineBeforeKey",
-      key: lineBeforeKey({ owner: "o", repo: "r", rev: "1", path: "a", line: 1, history: "h" }),
+      key: lineBeforeKey({ repoPath: "o/r", rev: "1", path: "a", line: 1, history: "h" }),
       expected: { family: "lineBefore", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoBlobKey",
-      key: repoBlobKey("o", "r", "a", "1"),
+      key: repoBlobKey("o/r", "a", "1"),
       expected: { family: "blob", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoNextCommitKey",
-      key: repoNextCommitKey("o", "r", "o1"),
+      key: repoNextCommitKey("o/r", "o1"),
       expected: { family: "nextCommit", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoCommitDetailKey",
-      key: repoCommitDetailKey("o", "r", "o1"),
+      key: repoCommitDetailKey("o/r", "o1"),
       expected: { family: "commitDetail", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoDefinitionKey",
-      key: repoDefinitionKey("o", "r", {
+      key: repoDefinitionKey("o/r", {
         commit: "c1",
         scope: "head",
         path: "a",
@@ -2689,7 +2644,7 @@ describe("every decoder round-trips every accessor output", () => {
     },
     {
       name: "repoSearchKey",
-      key: repoSearchKey("o", "r", "c1", "first", {
+      key: repoSearchKey("o/r", "c1", "first", {
         q: "q",
         mode: "repo",
         ctx: 3,
@@ -2701,12 +2656,12 @@ describe("every decoder round-trips every accessor output", () => {
     },
     {
       name: "repoCommitDiffKey",
-      key: repoCommitDiffKey("o", "r", "o1", "a", false),
+      key: repoCommitDiffKey("o/r", "o1", "a", false),
       expected: { family: "commitDiff", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoHighlightKey",
-      key: repoHighlightKey("o", "r", "b", "rev", "a"),
+      key: repoHighlightKey("o/r", "b", "rev", "a"),
       expected: { family: "highlight", prKey: null, scope: null, snapshotId: null },
     },
 
@@ -2718,7 +2673,7 @@ describe("every decoder round-trips every accessor output", () => {
     },
     {
       name: "identityQueryKey",
-      key: identityQueryKey("owner/repo#42"),
+      key: identityQueryKey("prs", "L42"),
       expected: { family: "identity", prKey: null, scope: null, snapshotId: null },
     },
     {
@@ -2776,7 +2731,7 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "highlightKey",
       key: highlightKey(pr, "b", "r", "p"),
-      expected: { family: "highlight", prKey: "owner/repo#42", scope: null, snapshotId: null },
+      expected: { family: "highlight", prKey: "L42", scope: null, snapshotId: null },
     },
 
     // Disabled
@@ -3015,7 +2970,7 @@ describe("every decoder round-trips every accessor output", () => {
     const actKey = activityKey([pr]);
     expect(keyArea(actKey)).toBe("activity");
     expect(keyPr(actKey)).toBeNull();
-    expect(keyActivityPrs(actKey)).toBe("owner/repo#42");
+    expect(keyActivityPrs(actKey)).toBe("L42");
   });
 });
 
@@ -3024,8 +2979,20 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    const pr1: PrRefPayload = { owner: "owner", repo: "repo", number: 1 };
-    const pr2: PrRefPayload = { owner: "owner", repo: "repo", number: 2 };
+    const pr1: PrRefPayload = {
+      locator: "L1",
+      repoPath: "owner/repo",
+      repoName: "repo",
+      repoOwner: "owner",
+      number: 1,
+    };
+    const pr2: PrRefPayload = {
+      locator: "L2",
+      repoPath: "owner/repo",
+      repoName: "repo",
+      repoOwner: "owner",
+      number: 2,
+    };
 
     // Seed PR 1 queries across all areas
     const pr1Keys = [
@@ -3100,7 +3067,7 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
       connectivityKey,
       recentPrsKey(),
       activityKey([pr1, pr2]),
-      identityQueryKey("owner/repo#1"),
+      identityQueryKey("prs", "L1"),
       browseKey({
         scope: "head",
         filter: "author",
@@ -3119,14 +3086,13 @@ describe("pr-prefix invalidation reaches all areas of the target PR and nothing 
     // Seed repo queries
     const repoKeys = [
       lineBeforeKey({
-        owner: "owner",
-        repo: "repo",
+        repoPath: "owner/repo",
         rev: "r",
         path: "a.ts",
         line: 1,
         history: "full",
       }),
-      repoBlobKey("owner", "repo", "a.ts", "r"),
+      repoBlobKey("owner/repo", "a.ts", "r"),
     ];
 
     for (const key of repoKeys) {
@@ -3165,8 +3131,20 @@ describe("query-filter cross-PR sweep invalidation", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    const pr1: PrRefPayload = { owner: "owner", repo: "repo", number: 1 };
-    const pr2: PrRefPayload = { owner: "owner", repo: "repo", number: 2 };
+    const pr1: PrRefPayload = {
+      locator: "L1",
+      repoPath: "owner/repo",
+      repoName: "repo",
+      repoOwner: "owner",
+      number: 1,
+    };
+    const pr2: PrRefPayload = {
+      locator: "L2",
+      repoPath: "owner/repo",
+      repoName: "repo",
+      repoOwner: "owner",
+      number: 2,
+    };
 
     const review1 = reviewKey(pr1);
     const review2 = reviewKey(pr2);
@@ -3316,7 +3294,7 @@ describe("area matcher boundaries and predicate isolation", () => {
     async (operation) => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const pr = fixtureRef;
-      const refs = [pr, { ...pr, number: pr.number + 1 }];
+      const refs = [pr, testRef(pr.number + 1)];
       const defs = refs.map(checksQuery);
       const other = sessionQuery(pr);
       for (const d of defs) client.setQueryData(d.queryKey, makeChecksPayload());
@@ -3437,7 +3415,7 @@ describe("area matcher boundaries and predicate isolation", () => {
           targetLines: ["a", "b", "c"],
         },
       );
-      const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+      const other = testRef(fixtureRef.number + 1);
       const otherDef = blobLinesQuery(other, "B", "r", "other.ts", 1, 2);
       await client
         .fetchQuery({
@@ -3550,11 +3528,15 @@ describe("area matcher boundaries and predicate isolation", () => {
 
 describe("account segments follow the PR's identity", () => {
   const work: PrActingPayload = {
-    userId: "u-work",
+    identityKey: "u-work",
     login: "work",
     revision: "rev-work",
     notice: null,
     choices: [],
+    scopes: {
+      repo: { key: "octo/purr", label: "octo/purr" },
+      owner: { key: "octo", label: "octo" },
+    },
   };
 
   it("PR keys carry the PR's revision", async () => {
@@ -3572,7 +3554,7 @@ describe("account segments follow the PR's identity", () => {
       ])
         expect(key.at(-1)).toBe("account:rev-work");
       // A PR with no acting answer yet names no revision.
-      expect(sessionKey({ ...fixtureRef, number: 8 }).at(-1)).toBe("account");
+      expect(sessionKey(testRef(8)).at(-1)).toBe("account");
     } finally {
       uninstall();
       resetAccountRevisionForTests();

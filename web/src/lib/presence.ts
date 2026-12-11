@@ -6,23 +6,23 @@
 // names its tabs' identities, so the server reads restored tabs in the
 // background as the identity each remembers.
 
-import type { AuthPayload, PresenceBody, PrRefPayload } from "@purr/api-types";
+import type { AuthPayload, PresenceBody } from "@purr/api-types";
 import { send as sendJson } from "../api.ts";
 import { actingKey, type ActingAnswer } from "../queries/acting.ts";
 import { authKey, keyArea, prKey } from "../queries/keys.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
-import { canonicalRefKey } from "./prRef.ts";
 
+import type { PrTab } from "./prRef.ts";
 /** This window's id, stable for the page's lifetime. */
 export const windowId: string = crypto.randomUUID();
 
 const RESEND_MS = 30_000;
 
-const keysOf = (tabs: readonly PrRefPayload[]): string[] =>
-  [...new Set(tabs.map((t) => canonicalRefKey(t)))].toSorted();
+const keysOf = (tabs: readonly PrTab[]): string[] =>
+  [...new Set(tabs.map((t) => t.locator))].toSorted();
 
-const answerOf = (tab: PrRefPayload): ActingAnswer | undefined =>
+const answerOf = (tab: PrTab): ActingAnswer | undefined =>
   queryClient.getQueryData<ActingAnswer>(actingKey(tab));
 
 /**
@@ -31,7 +31,7 @@ const answerOf = (tab: PrRefPayload): ActingAnswer | undefined =>
  * listing two or more identities opens it, whatever their status (the server
  * counts a hint only while the identity it names can act), and so does an
  * open tab whose cached answer has choices. Named: each tab whose answer
- * has choices and no unanswered notice, by that answer's userId; each tab
+ * has choices and no unanswered notice, by that answer's identityKey; each tab
  * with no answer, by its `tabActing` entry. Both are read under the tab's
  * own spelling (`prKey`, where `adoptActing` stores them); the body names
  * each tab by its lowercase key, as `prs` does, and of two tabs with one key
@@ -39,7 +39,7 @@ const answerOf = (tab: PrRefPayload): ActingAnswer | undefined =>
  * identity it stays shut, on every send, and nothing more is done.
  */
 export const presenceActingOf = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   tabActing: Readonly<Record<string, string>>,
 ): Record<string, string> | undefined => {
   // The gate: two or more stored identities (the server decides which hint can act), or an
@@ -49,7 +49,7 @@ export const presenceActingOf = (
   const seen = new Set<string>();
   for (let index = tabs.length - 1; index >= 0; index--) {
     const tab = tabs[index]!;
-    const key = canonicalRefKey(tab);
+    const key = tab.locator;
     if (seen.has(key)) continue;
     seen.add(key);
     chosen ||= (answerOf(tab)?.choices.length ?? 0) > 0;
@@ -59,14 +59,14 @@ export const presenceActingOf = (
   const stored = Array.isArray(identities) ? identities.length : 0;
   if (!chosen && stored < 2) return undefined;
   const acting: Record<string, string> = {};
-  const byKey = new Map(tabs.map((tab) => [canonicalRefKey(tab), tab] as const));
+  const byKey = new Map(tabs.map((tab) => [tab.locator, tab] as const));
   for (const [key, tab] of [...byKey].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const answer = answerOf(tab);
-    const userId =
+    const identityKey =
       answer === undefined
         ? tabActing[prKey(tab)]
-        : answer.choices.length > 0 && !answer.notice && answer.userId;
-    if (userId) acting[key] = userId;
+        : answer.choices.length > 0 && !answer.notice && answer.identityKey;
+    if (identityKey) acting[key] = identityKey;
   }
   return acting;
 };

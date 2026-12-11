@@ -33,20 +33,21 @@
 //         `1..k` together (`deriveMergeStack` in `src/mergeBox.ts`). Every
 //         lower layer down to trunk must be accounted for and ready.
 
+import type { PrRef } from "@purr/github-refs";
 import type {
   BrowsePrRow,
   ChecksOverallState,
   MergeStateStatus,
   MergeableState,
   PrGithubState,
-  PrStack,
-  PrStackSummary,
+  PrStackRead,
+  PrStackSummaryRead,
 } from "@purr/api-types";
 
 import { legacyKeyNamesFolded } from "./providers/github/prKeys.ts";
 
 /** A stack's key in its repository: the legacy key (names folded), numbered by the stack. */
-const stackKey = (row: BrowsePrRow, stackNumber: number): string =>
+const stackKey = (row: BrowsePrRow<PrRef, PrStackSummaryRead>, stackNumber: number): string =>
   legacyKeyNamesFolded({ owner: row.owner, repo: row.repo, number: stackNumber });
 
 export const graphqlRollupToChecksOverall = (
@@ -165,7 +166,7 @@ export const areLowerStackLayersReady = ({
   baseRefName,
   siblings = [],
 }: {
-  stack: PrStack | PrStackSummary | null | undefined;
+  stack: PrStackRead | PrStackSummaryRead | null | undefined;
   stackLayers?: readonly StackLayerMergeFacts[];
   baseRefName?: string;
   siblings?: Iterable<LiveSiblingMergeFacts>;
@@ -227,9 +228,12 @@ export const areLowerStackLayersReady = ({
  * any lower hop is missing or not ready.
  */
 export const resolveBrowseStackReadiness = (
-  entries: readonly { row: BrowsePrRow; singleReady: boolean }[],
-): BrowsePrRow[] => {
-  const byStackHead = new Map<string, { row: BrowsePrRow; singleReady: boolean }>();
+  entries: readonly { row: BrowsePrRow<PrRef, PrStackSummaryRead>; singleReady: boolean }[],
+): BrowsePrRow<PrRef, PrStackSummaryRead>[] => {
+  const byStackHead = new Map<
+    string,
+    { row: BrowsePrRow<PrRef, PrStackSummaryRead>; singleReady: boolean }
+  >();
   for (const entry of entries) {
     const { row } = entry;
     if (row.stack && row.state === "OPEN" && row.headRefName.length > 0) {

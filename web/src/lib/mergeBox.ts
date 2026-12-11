@@ -133,6 +133,7 @@ export interface MergeBoxUi {
 
 /** What step 1 captured: which PR, which offered action, and that offer's pin. */
 export interface MergeConfirmSnapshot {
+  /** The PR's locator. */
   prKey: string;
   action: MergeStartAction;
   pin: string;
@@ -380,15 +381,18 @@ const ACTIVE_STATES: ReadonlySet<MergeOperationView["state"]> = new Set(["submit
 export const operationNotices = (
   operations: MergeOperationView[],
   pr: {
-    number: number;
-    owner: string;
-    repo: string;
-    /** The PR's page (GitHub's own URL, else one built on the host's origin); null while unknown. */
+    /** Absent while the tab is still opening: the operation shown names its own. */
+    number?: number;
+    /** The PR's locator: what an operation names its PR by. */
+    locator: string;
+    /**
+     * The PR's page (GitHub's own URL, else one built on the host's origin); null while unknown.
+     * The operation shown links to the page the server recorded with it first.
+     */
     url?: string | null;
   },
 ): MergeOperationNotice | null => {
-  const prKey = `${pr.owner}/${pr.repo}#${pr.number}`;
-  const mine = operations.filter((op) => op.prKey === prKey && op.origin !== "observed");
+  const mine = operations.filter((op) => op.locator === pr.locator && op.origin !== "observed");
   const active = mine.find((op) => ACTIVE_STATES.has(op.state));
   if (active !== undefined) {
     return {
@@ -397,7 +401,7 @@ export const operationNotices = (
       text:
         active.origin === "adopted"
           ? adoptedInProgress(
-              pr.number,
+              pr.number ?? active.number,
               active.adopted?.method ?? null,
               active.detectedAt ?? active.startedAt,
             )
@@ -429,10 +433,10 @@ export const operationNotices = (
   return {
     op: unsettled,
     tone: "warning",
-    text: outcomeUnknown(pr.number),
+    text: outcomeUnknown(pr.number ?? unsettled.number),
     lines: [],
     dismissible: true,
-    link: pr.url ?? null,
+    link: unsettled.url ?? pr.url ?? null,
     role: "alert",
   };
 };
@@ -561,7 +565,7 @@ const queueAwareStrip = (
 };
 
 /**
- * The whole view. `prNumber`/`owner`/`repo`/`commitCount` come from the session
+ * The whole view. `number`/`locator`/`repoPath`/`commitCount` come from the session
  * rather than the payload: the box says which PR it is about (§3.6) and spells out
  * the commit count in GitHub's explainer (§1.1), neither of which is a fact about
  * mergeability worth a second wire field.
@@ -570,8 +574,8 @@ export const mergeBoxView = (
   payload: MergeBoxPayload,
   ui: MergeBoxUi,
   pr: {
-    owner: string;
-    repo: string;
+    locator: string;
+    repoPath: string;
     number: number;
     commitCount: number;
     /** The poller's estimate for this PR's queue entry, in seconds (§3.10). */
@@ -682,8 +686,7 @@ export const mergeBoxView = (
     targetLine: mergeTargetLine({
       headRefName: payload.headRefName,
       baseRefName: target,
-      owner: pr.owner,
-      repo: pr.repo,
+      repoPath: pr.repoPath,
     }),
     // Every action whose text the user writes shows the editor, stacked PRs
     // included: the merge endpoint takes this PR's commit text, and the layers

@@ -6,7 +6,7 @@ import {
   type QueryClient,
   type Mutation,
 } from "@tanstack/react-query";
-import type { PrRefPayload, ReviewPayload } from "@purr/api-types";
+import type { PrLocated, ReviewPayload } from "@purr/api-types";
 import { DiscardedResponseError, revisionOfPr } from "../api.ts";
 import {
   applyPendingReviewEdits,
@@ -27,7 +27,7 @@ interface ReviewVariables {
   dispose: () => void;
 }
 
-const writeKey = (ref: PrRefPayload) => [...reviewKey(ref), "write"] as const;
+const writeKey = (ref: PrLocated) => [...reviewKey(ref), "write"] as const;
 
 const selectMutation = (mutation: Mutation) => ({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to review mutations
@@ -71,7 +71,7 @@ function pendingEdits(
 
 export function projectReview(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: ReviewPayload,
 ): ReviewPayload {
   const states = client
@@ -82,17 +82,17 @@ export function projectReview(
 }
 
 export function useReviewProjection(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: ReviewPayload,
   enabled?: boolean,
 ): ReviewPayload;
 export function useReviewProjection(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: ReviewPayload | undefined,
   enabled?: boolean,
 ): ReviewPayload | undefined;
 export function useReviewProjection(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: ReviewPayload | undefined,
   enabled = true,
 ): ReviewPayload | undefined {
@@ -100,7 +100,7 @@ export function useReviewProjection(
   const account = revisionOfPr(prKey(ref));
   const filters = useMemo(
     () => ({ mutationKey: writeKey(ref), exact: true as const }),
-    [ref.owner, ref.repo, ref.number, account],
+    [ref.locator, account],
   );
   const states = useMutationState({
     filters,
@@ -132,7 +132,7 @@ export function useReviewProjection(
         client.getMutationCache().remove(mutation);
       }
     }
-  }, [client, data, enabled, ref.owner, ref.repo, ref.number, states]);
+  }, [client, data, enabled, ref.locator, states]);
   return useMemo(
     () => data && (enabled ? applyPendingReviewEdits(data, pending) : data),
     [data, enabled, pending],
@@ -141,7 +141,7 @@ export function useReviewProjection(
 
 export function runReviewMutation(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   edit: ReviewEdit | undefined,
   fn: () => Promise<ReviewPayload>,
   scopeId?: string,

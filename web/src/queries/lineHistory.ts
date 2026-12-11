@@ -13,7 +13,7 @@ import type {
   CommitRefPayload,
   LineHistoryRecord,
   LineHistoryStart,
-  PrRefPayload,
+  PrLocated,
 } from "@purr/api-types";
 import { apiNdjson, SnapshotChangedError } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
@@ -34,9 +34,10 @@ import {
 } from "./keys.ts";
 import { useSnapshotId } from "./session.ts";
 import { buildSnapshotUrl, onSnapshotConflict } from "./snapshot.ts";
+import { isPrRepo, repoApiPath } from "../lib/prRef.ts";
 
 async function* snapshotApiNdjson<T extends { kind: string }>(
-  ref: PrRefPayload,
+  ref: PrLocated,
   url: string,
   signal: AbortSignal,
 ): AsyncGenerator<T> {
@@ -92,7 +93,7 @@ export interface LineHistoryStep {
 export const useArmClonePoll = (shallow: boolean, updatedAt: number): void => {
   const client = useQueryClient();
   const pr = useUi((state) => state.pr);
-  const repo = pr ? `${pr.owner}/${pr.repo}` : null;
+  const repo = pr?.repoPath ?? null;
   const armed = useRef(0);
   useEffect(() => {
     if (!shallow || repo === null || updatedAt === 0 || armed.current === updatedAt) return;
@@ -173,7 +174,7 @@ const runLineHistoryStep = async ({
 };
 
 export const lineHistoryStepQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   walkId: string,
   deep: boolean,
@@ -209,8 +210,7 @@ export const lineHistoryStepQuery = (
   });
 
 export const repoLineHistoryStepQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   walkId: string,
   deep: boolean,
   index: number,
@@ -223,15 +223,12 @@ export const repoLineHistoryStepQuery = (
     class: "snapshot",
     account: "local",
     historyDependent: true,
-    queryKey: repoLineHistoryStepKey(owner, repo, walkId, deep, index, oid),
+    queryKey: repoLineHistoryStepKey(repoPath, walkId, deep, index, oid),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: ({ signal }) =>
       runLineHistoryStep({
         readUrl: (params) =>
-          apiNdjson<LineHistoryRecord>(
-            `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/line-history?${params}`,
-            signal,
-          ),
+          apiNdjson<LineHistoryRecord>(`${repoApiPath(repoPath)}/line-history?${params}`, signal),
         walkId,
         deep,
         index,
@@ -252,10 +249,8 @@ export const useLineHistoryStep = (commit: CommitRefPayload): UseQueryResult<Lin
   const pr = useUi((state) => state.pr);
   const nav = commit.nav;
   const snapshotId = useSnapshotId(pr, { enabled: false });
-  const isPrBound = Boolean(
-    pr && pr.owner === commit.owner && pr.repo === commit.repo && snapshotId !== undefined,
-  );
-  const hasRepo = commit.owner !== "" && commit.repo !== "";
+  const isPrBound = isPrRepo(pr, commit.repoPath) && snapshotId !== undefined;
+  const hasRepo = commit.repoPath !== "";
   const options = useMemo(() => {
     if (!nav) return lineHistoryDisabledQueryOptions;
     if (isPrBound && pr && snapshotId !== undefined) {
@@ -272,8 +267,7 @@ export const useLineHistoryStep = (commit: CommitRefPayload): UseQueryResult<Lin
     }
     if (hasRepo) {
       return repoLineHistoryStepQuery(
-        commit.owner,
-        commit.repo,
+        commit.repoPath,
         nav.walk.id,
         nav.walk.deep,
         nav.index,
@@ -283,7 +277,7 @@ export const useLineHistoryStep = (commit: CommitRefPayload): UseQueryResult<Lin
       );
     }
     return lineHistoryDisabledQueryOptions;
-  }, [isPrBound, hasRepo, pr, snapshotId, nav, commit.owner, commit.repo, commit.oid]);
+  }, [isPrBound, hasRepo, pr, snapshotId, nav, commit.repoPath, commit.oid]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(options as UseQueryOptions<LineHistoryStep>);
 };
@@ -312,7 +306,7 @@ const lineHistoryParams = (
 };
 
 export const lineHistoryQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   snapshotId: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
@@ -341,8 +335,7 @@ export const lineHistoryQuery = (
   });
 
 export const repoLineHistoryQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   start: LineHistoryStart,
   options: LineHistoryKeyOptions,
   from: number,
@@ -353,13 +346,13 @@ export const repoLineHistoryQuery = (
     account: "local",
     stream: true,
     historyDependent: true,
-    queryKey: repoLineHistoryPageKey(owner, repo, start, options, from, walk),
+    queryKey: repoLineHistoryPageKey(repoPath, start, options, from, walk),
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: experimental_streamedQuery<LineHistoryRecord, PageState>({
       streamFn: ({ signal }) => {
         const params = lineHistoryParams(start, options, from, walk);
         return apiNdjson<LineHistoryRecord>(
-          `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/line-history?${params}`,
+          `${repoApiPath(repoPath)}/line-history?${params}`,
           signal,
         );
       },
@@ -379,15 +372,11 @@ export const useLineHistory = (
   const pr = useUi((state) => state.pr);
   const snapshotId = useSnapshotId(pr, { enabled: false });
   const effectiveSnapshotId = snapshotId ?? "unbound";
-  const hasCommitIdentity =
-    commitTarget !== null &&
-    commitTarget.owner !== "" &&
-    commitTarget.repo !== "" &&
-    start !== null;
+  const hasCommitIdentity = commitTarget !== null && commitTarget.repoPath !== "" && start !== null;
   const hasPrIdentity =
     commitTarget === null && pr !== null && start !== null && snapshotId !== undefined;
   const identity = hasCommitIdentity
-    ? JSON.stringify(["repo", commitTarget.owner, commitTarget.repo, start, options])
+    ? JSON.stringify(["repo", commitTarget.repoPath, start, options])
     : hasPrIdentity && pr
       ? JSON.stringify([prKey(pr), effectiveSnapshotId, start, options])
       : null;
@@ -401,14 +390,7 @@ export const useLineHistory = (
   const results = useQueries({
     queries: pages.map((page) => {
       if (hasCommitIdentity && start) {
-        return repoLineHistoryQuery(
-          commitTarget.owner,
-          commitTarget.repo,
-          start,
-          options,
-          page.from,
-          page.walk,
-        );
+        return repoLineHistoryQuery(commitTarget.repoPath, start, options, page.from, page.walk);
       }
       if (hasPrIdentity && pr && snapshotId !== undefined && start) {
         return lineHistoryQuery(pr, snapshotId, start, options, page.from, page.walk);
@@ -429,7 +411,7 @@ export const useLineHistory = (
     if (!stale || !start) return;
     if (hasCommitIdentity) {
       client.removeQueries({
-        queryKey: repoLineHistoryBase(commitTarget.owner, commitTarget.repo, start, options),
+        queryKey: repoLineHistoryBase(commitTarget.repoPath, start, options),
       });
     } else if (pr) {
       client.removeQueries({ queryKey: lineHistoryBase(pr, effectiveSnapshotId, start, options) });
@@ -442,8 +424,7 @@ export const useLineHistory = (
     stale,
     identity,
     hasCommitIdentity,
-    commitTarget?.owner,
-    commitTarget?.repo,
+    commitTarget?.repoPath,
     pr,
     effectiveSnapshotId,
     start,

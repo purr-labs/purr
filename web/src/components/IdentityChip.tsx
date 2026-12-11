@@ -4,18 +4,19 @@
 // and nothing mounts. Its caller keys it by the tab, so another PR remounts it
 // (and its error boundary) whole.
 import { useContext, type ReactNode } from "react";
-import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
+import type { PrActingPayload } from "@purr/api-types";
 
 import { failureToast } from "../actions.ts";
 import { ActivePrActingContext, useActing, useIdentityChoicesSeen } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
 import { getMultiIdentityLazy, IdentityUiBoundary } from "./multiIdentityLazy.tsx";
 
+import type { PrTab } from "../lib/prRef.ts";
 const IdentityChipView = ({
   pr,
   acting,
 }: {
-  pr: PrRefPayload;
+  pr: PrTab;
   acting: PrActingPayload | undefined;
 }): ReactNode => {
   if (!useIdentityChoicesSeen(acting)) return null;
@@ -27,12 +28,12 @@ const IdentityChipView = ({
   );
 };
 
-const IdentityChipStandalone = ({ pr }: { pr: PrRefPayload }): ReactNode => {
+const IdentityChipStandalone = ({ pr }: { pr: PrTab }): ReactNode => {
   const acting = useActing(pr);
   return <IdentityChipView pr={pr} acting={acting} />;
 };
 
-export const IdentityChip = ({ pr }: { pr: PrRefPayload }): ReactNode => {
+export const IdentityChip = ({ pr }: { pr: PrTab }): ReactNode => {
   const active = useContext(ActivePrActingContext);
   if (active !== null && (active.ref === pr || active.pr === prKey(pr))) {
     return <IdentityChipView pr={pr} acting={active.acting} />;

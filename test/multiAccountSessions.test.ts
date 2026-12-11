@@ -526,7 +526,9 @@ void test("a background review refresh of a bound session survives a default gen
   gate.release();
 
   const event = await waitForEvent(sse.events, "review-changed", 3_000);
-  assert.deepEqual(event.data, located({ owner: "octo", repo: "smoke", number: 1 }));
+  assert.deepEqual(event.data, {
+    locator: located({ owner: "octo", repo: "smoke", number: 1 }).locator,
+  });
   assert.equal(entry.reviewPayloadStale, false, "the refresh adopted");
   assert.equal(
     sse.events.some((e) => e.name === "status-changed"),

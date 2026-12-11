@@ -1357,8 +1357,8 @@ describe("RabbitHole M5 elementCarrier, returnStack, multi-hop below & Expand ch
         returnStack: [returnStack[0]!],
       }),
     );
-    expect(repoRabbitHoleKey("octo", "purr", elementEdgeKeyParams)).not.toEqual(
-      repoRabbitHoleKey("octo", "purr", { ...elementEdgeKeyParams, elementCarrier: false }),
+    expect(repoRabbitHoleKey("octo/purr", elementEdgeKeyParams)).not.toEqual(
+      repoRabbitHoleKey("octo/purr", { ...elementEdgeKeyParams, elementCarrier: false }),
     );
 
     const rootSeed: RabbitHoleSeed = {
@@ -1782,8 +1782,8 @@ describe("RabbitHole M6 partial-results, Load more & Scan deeper", () => {
     expect(rabbitHoleKey(fixtureRef, "unbound", baseParams)).not.toEqual(
       rabbitHoleKey(fixtureRef, "unbound", { ...baseParams, deepBelow: true }),
     );
-    expect(repoRabbitHoleKey("octo", "purr", baseParams)).not.toEqual(
-      repoRabbitHoleKey("octo", "purr", {
+    expect(repoRabbitHoleKey("octo/purr", baseParams)).not.toEqual(
+      repoRabbitHoleKey("octo/purr", {
         ...baseParams,
         maxCallsiteFiles: 64,
         maxCandidates: 24,

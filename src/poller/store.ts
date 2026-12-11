@@ -1,5 +1,11 @@
 import { nextChecksRevision, processEpoch } from "../processStamps.ts";
-import type { PrActivityEvent, PrActivityPayload, PrIdentity } from "@purr/api-types";
+import type {
+  PrActivityEvent,
+  PrActivityPayload,
+  PrIdentity,
+  PrStackRead,
+  PrStackSummaryRead,
+} from "@purr/api-types";
 import type { Account } from "../account/account.ts";
 import type { CurrencyCheck } from "../cache.ts";
 import {
@@ -92,7 +98,7 @@ export interface ObservationStore {
   statusRecord: (ref: PrRef) => StatusRecord | null;
   identityRecord: (ref: PrRef) => IdentityRecord | null;
   readyToMerge: (ref: PrRef) => boolean | undefined;
-  activity: (ref: PrRef) => PrActivityPayload;
+  activity: (ref: PrRef) => PrActivityPayload<PrStackSummaryRead, PrStackRead>;
   eventBaseline: (key: string) => EventBaseline | undefined;
   isReleasedAsOwn: (status: PrStatus) => boolean;
   /** Forgets the account-scoped records of the PRs `owns` selects (by ref key); absent, of every PR. */
@@ -137,7 +143,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     tier: "status" | "identity",
     ref: PrRef,
     seq: number,
-    value: PrStatus | (PrIdentity & { headRefOid: string }) | { inaccessible: true },
+    value: PrStatus | (PrIdentity<PrStackRead> & { headRefOid: string }) | { inaccessible: true },
     principal: { host: string; login: string } | null = null,
   ): boolean => {
     if (!currency.check()) return false;
@@ -285,7 +291,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
   const commit = (
     handle: ObservationHandle,
     tier: "status" | "identity",
-    value: PrStatus | (PrIdentity & { headRefOid: string }) | { inaccessible: true },
+    value: PrStatus | (PrIdentity<PrStackRead> & { headRefOid: string }) | { inaccessible: true },
     extras?: CommitExtras,
   ): boolean => {
     if (!observationCurrent(handle, tier)) return false;
@@ -621,7 +627,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     });
   };
 
-  const activity = (ref: PrRef): PrActivityPayload => {
+  const activity = (ref: PrRef): PrActivityPayload<PrStackSummaryRead, PrStackRead> => {
     const key = refKey(ref);
     const currentEvents = eventsByPr.get(key) ?? [];
     const events = pruneEvents(currentEvents, now());

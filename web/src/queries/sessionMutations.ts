@@ -5,7 +5,7 @@ import {
   type Mutation,
   type QueryClient,
 } from "@tanstack/react-query";
-import type { PrRefPayload, SessionPayload, LedgerStamp } from "@purr/api-types";
+import type { PrLocated, SessionPayload, LedgerStamp } from "@purr/api-types";
 import { DiscardedResponseError, revisionOfPr } from "../api.ts";
 import { includesLedgerRevision } from "../lib/stamp.ts";
 import { invalidateReviewViews } from "../lib/reviewDemand.ts";
@@ -25,7 +25,7 @@ interface Variables {
   closed: boolean;
   dispose: () => void;
 }
-const key = (ref: PrRefPayload) => [...sessionKey(ref), "description-write"] as const;
+const key = (ref: PrLocated) => [...sessionKey(ref), "description-write"] as const;
 const select = (mutation: Mutation) => ({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- this key belongs to description mutations
   variables: mutation.state.variables as Variables | undefined,
@@ -54,7 +54,7 @@ function project<T extends SessionPayload>(
 }
 export function projectSession<T extends SessionPayload>(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: T,
 ): T {
   const states = client
@@ -64,17 +64,17 @@ export function projectSession<T extends SessionPayload>(
   return project(data, states, revisionOfPr(prKey(ref)));
 }
 export function useSessionProjection<T extends SessionPayload>(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: T,
   enabled?: boolean,
 ): T;
 export function useSessionProjection<T extends SessionPayload>(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: T | undefined,
   enabled?: boolean,
 ): T | undefined;
 export function useSessionProjection<T extends SessionPayload>(
-  ref: PrRefPayload,
+  ref: PrLocated,
   data: T | undefined,
   enabled = true,
 ): T | undefined {
@@ -82,7 +82,7 @@ export function useSessionProjection<T extends SessionPayload>(
   const account = revisionOfPr(prKey(ref));
   const filters = useMemo(
     () => ({ mutationKey: key(ref), exact: true as const }),
-    [ref.owner, ref.repo, ref.number, account],
+    [ref.locator, account],
   );
   const states = useMutationState({ filters, select });
   useEffect(() => {
@@ -99,7 +99,7 @@ export function useSessionProjection<T extends SessionPayload>(
         client.getMutationCache().remove(mutation);
       }
     }
-  }, [client, data, enabled, filters, ref.owner, ref.repo, ref.number, states]);
+  }, [client, data, enabled, filters, ref.locator, states]);
   return useMemo(
     () => data && (enabled ? project(data, states, account) : data),
     [data, enabled, states, account],
@@ -107,7 +107,7 @@ export function useSessionProjection<T extends SessionPayload>(
 }
 export function runDescriptionMutation<T extends DescriptionResult>(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   body: string | undefined,
   fn: () => Promise<T>,
 ): Promise<T> {
@@ -177,7 +177,7 @@ export function runDescriptionMutation<T extends DescriptionResult>(
 
 export function runSessionRefresh(
   client: QueryClient,
-  ref: PrRefPayload,
+  ref: PrLocated,
   fn: () => Promise<SessionPayload>,
 ): Promise<SessionPayload | undefined> {
   const account = revisionOfPr(prKey(ref));

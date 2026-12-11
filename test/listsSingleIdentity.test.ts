@@ -25,6 +25,9 @@ import { sessionsOf } from "../src/server.ts";
 import type { SingleIdentity } from "./helpers/multiAccountServer.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 
+/** hubot as the wire names it: by its identity key. */
+const HUBOT_KEY = "github:github.com:U_hubot";
+
 /** Stores hubot through purr's app with no keychain entry, and loads it: it needs sign-in. */
 const addHubotNeedingSignIn = async (s: SingleIdentity): Promise<void> => {
   const saved = s.gh.account.settings.get();
@@ -136,7 +139,6 @@ const authKeysCase = async (s: SingleIdentity, addSecond: AddSecond | null): Pro
       "login",
       "source",
       "status",
-      "userId",
     ]);
   }
 };
@@ -296,7 +298,9 @@ const browseSearchCase = async (s: SingleIdentity, addSecond: AddSecond | null):
   assert.equal(searches.length, 1, "one load sends one search");
   assert.equal(searches[0]?.login, "octocat");
   const reads = totalSecretReads(s);
-  const named = await getJson(`${originOf(s)}/api/prs/browse?filter=involves&identities=U_hubot`);
+  const named = await getJson(
+    `${originOf(s)}/api/prs/browse?filter=involves&identities=${encodeURIComponent(HUBOT_KEY)}`,
+  );
   await s.gh.idle();
   assert.deepEqual(named.body, plain.body, "?identities= changed the answer");
   assert.equal(totalSecretReads(s), reads, "?identities= read a credential");
@@ -309,7 +313,9 @@ const browseSearchCase = async (s: SingleIdentity, addSecond: AddSecond | null):
 const routingCase = async (s: SingleIdentity, addSecond: AddSecond | null): Promise<void> => {
   await addSecond?.();
   const reads = totalSecretReads(s);
-  const acting = await getJson(`${s.pr}/acting?via=U_hubot&via=U_other`);
+  const acting = await getJson(
+    `${s.pr}/acting?via=${encodeURIComponent(HUBOT_KEY)}&via=${encodeURIComponent("github:github.com:U_other")}`,
+  );
   assert.equal(acting.status, 200);
   assert.deepEqual(Object.keys(acting.body).toSorted(), [
     "choices",
@@ -319,9 +325,9 @@ const routingCase = async (s: SingleIdentity, addSecond: AddSecond | null): Prom
     "login",
     "notice",
     "revision",
-    "userId",
+    "scopes",
   ]);
-  assert.equal(acting.body.userId, "U_octocat");
+  assert.equal(acting.body.identityKey, "github:github.com:U_octocat");
   assert.deepEqual(acting.body.choices, []);
   await s.gh.idle();
   for (const request of s.gh.requests()) {
@@ -341,7 +347,7 @@ const loadCase = async (s: SingleIdentity, addSecond: AddSecond | null): Promise
   const res = await fetch(`${originOf(s)}/api/auth/identities/load`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-    body: JSON.stringify(addSecond ? { userId: hubot.userId } : {}),
+    body: JSON.stringify(addSecond ? { identityKey: HUBOT_KEY } : {}),
   });
   assert.equal(res.status, addSecond ? 200 : 404, await res.clone().text());
   await s.gh.idle();

@@ -11,15 +11,37 @@
 // and in all three cases the OTHER saved tabs stay open.
 
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BootPayload, PrRefPayload, UiStatePayload } from "@purr/api-types";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
-const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
+const prA: PrRefPayload = {
+  locator: "L7",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
+const prB: PrRefPayload = {
+  locator: "L3",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  repoOwner: "octo",
+  number: 3,
+};
+const prC: PrRefPayload = {
+  locator: "L9",
+  repoPath: "octo/gadgets",
+  repoName: "gadgets",
+  repoOwner: "octo",
+  number: 9,
+};
 
-const key = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${repo}#${number}`;
+const key = (ref: PrRefPayload): string => ref.locator;
+
+/** Undoes `bootApp`'s `prScoped`. */
+let uninstallPrScope: (() => void) | null = null;
 
 /**
  * Each `bootApp` case re-imports the whole module graph (`vi.resetModules`) AND
@@ -73,10 +95,46 @@ const bootApp = async (
      * where the whole point is what the strip can paint with no session at
      * all. */
     seedSessions?: boolean;
+    /** The server's reading of the URL's `pr` when no saved tab is that PR. */
+    linkedRef?: PrRefPayload;
+    /** Answer `linkedRef` from `POST /api/prs/resolve` after mount, not from the cache. */
+    linkedOverWire?: boolean;
+    /** The cached boot answer says the account is signed in. */
+    signedIn?: boolean;
+    /** The first reading of the link is discarded (the account settled while it was asked). */
+    discardFirstReading?: boolean;
+    /** The server finds no PR the link names (with `linkedOverWire`). */
+    linkRefused?: boolean;
+    /** Render under React's StrictMode, which mounts every effect twice. */
+    strict?: boolean;
+    /** Answers a request itself, or leaves it to the stubs above (undefined). */
+    onFetch?: (path: string) => Promise<Response> | undefined;
+    /** Scope every PR request to its acting answer, as the app does outside tests. */
+    prScoped?: boolean;
   } = {},
 ): Promise<Store> => {
   const store = await bootStore(served, options.hash);
+  if (options.discardFirstReading) {
+    vi.doMock("./queries/resolve.ts", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./queries/resolve.ts")>();
+      const { DiscardedResponseError } = await import("./api.ts");
+      let discarded = false;
+      return {
+        ...actual,
+        resolvePr: (text: string) => {
+          if (discarded) return actual.resolvePr(text);
+          discarded = true;
+          return Promise.reject(new DiscardedResponseError());
+        },
+      };
+    });
+  }
   const { App } = await import("./App.tsx");
+  if (options.discardFirstReading) vi.doUnmock("./queries/resolve.ts");
+  if (options.prScoped) {
+    const { installPrScope } = await import("./queries/acting.ts");
+    uninstallPrScope = installPrScope();
+  }
   const { emptyReview, makeSession } = await import("./test/fixtures.tsx");
   const { bootKey, recentPrsKey, reviewKey, sessionKey } = await import("./queries.ts");
   const client = new QueryClient({
@@ -87,19 +145,52 @@ const bootApp = async (
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
+    ...(options.signedIn ? { state: "signed-in" as const } : {}),
   } satisfies BootPayload);
   client.setQueryData(recentPrsKey(), { prs: [] });
+  if (options.linkedRef && options.linkedOverWire) {
+    const answer = JSON.stringify(
+      options.linkRefused
+        ? { ref: null, refusal: "unresolved", reason: "no such PR" }
+        : { ref: options.linkedRef },
+    );
+    const passThrough = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: RequestInit) =>
+        path === "/api/prs/resolve"
+          ? new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(answer)), 50))
+          : passThrough(path, init),
+      ),
+    );
+  } else if (options.linkedRef && options.hash) {
+    const { resolvePrKey } = await import("./queries/keys.ts");
+    const { hashPrText } = await import("./queries/resolve.ts");
+    const { queryClient } = await import("./queryClient.ts");
+    const linked = new URLSearchParams(options.hash.slice(1)).get("pr") ?? "";
+    // The app's own client: the link is read through it (`resolvePr`).
+    queryClient.setQueryData(resolvePrKey(hashPrText(linked)), { ref: options.linkedRef });
+  }
+  if (options.onFetch) {
+    const { onFetch } = options;
+    const passThrough = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: RequestInit) => onFetch(path) ?? passThrough(path, init)),
+    );
+  }
   if (options.seedSessions !== false) {
     for (const ref of [prA, prB, prC]) {
-      client.setQueryData(sessionKey(ref), makeSession({ repo: `${ref.owner}/${ref.repo}` }));
+      client.setQueryData(sessionKey(ref), makeSession({ repo: ref.repoPath, ref }));
       client.setQueryData(reviewKey(ref), emptyReview);
     }
   }
-  render(
+  const app = (
     <QueryClientProvider client={client}>
       <App />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  render(options.strict ? <StrictMode>{app}</StrictMode> : app);
   return store;
 };
 
@@ -119,6 +210,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  uninstallPrScope?.();
+  uninstallPrScope = null;
   vi.unstubAllGlobals();
   location.hash = "";
 });
@@ -325,17 +418,31 @@ describe("restoring the saved session", () => {
 });
 
 describe("what wins the active tab", () => {
-  it("a #pr= deep link wins, and the saved tabs stay open beside it", async () => {
-    const { useUi, restoredActiveTab } = await bootStore(savedTwoTabs, "#pr=octo/gadgets/9");
-    expect(useUi.getState().pr).toEqual(prC);
-    expect(useUi.getState().tabs).toEqual([prA, prB, prC]);
+  it("a legacy #pr= link to no saved tab waits for the server's reading, restoring no active tab", async () => {
+    const { useUi, restoredActiveTab, unresolvedLinkedPr } = await bootStore(
+      savedTwoTabs,
+      "#pr=octo%2Fgadgets%2F9",
+    );
+    expect(unresolvedLinkedPr).toBe("octo/gadgets/9");
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().tabs).toEqual([prA, prB]);
     // A deep link is the user's own destination: it settles the route outright,
     // so `purr <pr>`'s pre-opened PR is never consulted (see usePrRoute).
     expect(restoredActiveTab).toBe(false);
   });
 
+  it(
+    "a #pr= deep link wins once read, and the saved tabs stay open beside it",
+    async () => {
+      const { useUi } = await bootApp(savedTwoTabs, { hash: "#pr=L9", linkedRef: prC });
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(useUi.getState().tabs).toEqual([prA, prB, prC]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
   it("a deep link to an ALREADY-saved tab activates it without duplicating the tab", async () => {
-    const { useUi } = await bootStore(savedTwoTabs, "#pr=octo/purr/7");
+    const { useUi } = await bootStore(savedTwoTabs, "#pr=L7");
     expect(useUi.getState().pr).toEqual(prA);
     expect(useUi.getState().tabs).toEqual([prA, prB]);
     // ...and it still lands on that tab's saved place.
@@ -344,7 +451,7 @@ describe("what wins the active tab", () => {
   });
 
   it("a deep link's own commit= scope outranks the tab's saved scope", async () => {
-    const { useUi } = await bootStore(savedTwoTabs, "#pr=octo/purr/7&commit=head");
+    const { useUi } = await bootStore(savedTwoTabs, "#pr=L7&commit=head");
     expect(useUi.getState().scope).toBe("head");
   });
 
@@ -534,10 +641,10 @@ describe("what wins the active tab", () => {
     // Once the CLI's PR wins, its session (and only its) is fetched.
     await waitFor(() => expect(store.useUi.getState().pr).toEqual(prC));
     await waitFor(() =>
-      expect(requested.some((path) => path.includes("/api/pr/octo/gadgets/9/session"))).toBe(true),
+      expect(requested.some((path) => path.includes("/api/pr/L9/session"))).toBe(true),
     );
     expect(
-      requested.some((path) => path.includes("/api/pr/octo/widgets/3/session")),
+      requested.some((path) => path.includes("/api/pr/L3/session")),
       "the provisional tab's session must never have been requested",
     ).toBe(false);
   });
@@ -734,31 +841,478 @@ describe("boot restore prunes scope memory against the loaded session", () => {
 // conversation", and the head scope is what that means now.
 describe("a legacy conversation-scope link at boot", () => {
   const savedOnACommit = {
-    global: { tabs: [prA], activeTab: key(prA) },
+    session: { tabs: [prA], activeTab: key(prA) },
     prs: { [key(prA)]: { scope: "c1oid", path: "src/widget.ts", dir: null } },
   };
 
   it("outranks the saved scope, landing on head", async () => {
-    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7&commit=overview");
+    const { useUi } = await bootStore(savedOnACommit, "#pr=L7&commit=overview");
     expect(useUi.getState().scope).toBe("head");
   });
 
   it("still lets an ordinary link's own commit= win", async () => {
-    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7&commit=c2oid");
+    const { useUi } = await bootStore(savedOnACommit, "#pr=L7&commit=c2oid");
     expect(useUi.getState().scope).toBe("c2oid");
   });
 
   it("leaves the saved scope alone when the link names no scope at all", async () => {
-    const { useUi } = await bootStore(savedOnACommit, "#pr=octo/purr/7");
+    const { useUi } = await bootStore(savedOnACommit, "#pr=L7");
     expect(useUi.getState().scope).toBe("c1oid");
   });
 
+  it(
+    "a legacy owner/repo/N link the server reads still lands on head with the pane open",
+    async () => {
+      // The tab was left on a commit with its pane closed: the link outranks both.
+      const saved = {
+        session: { tabs: [prA], activeTab: null },
+        prs: { [key(prA)]: { scope: "c1oid", path: "src/widget.ts", conversationOpen: false } },
+      };
+      const { useUi } = await bootApp(saved, {
+        hash: "#pr=octo%2Fpurr%2F7&commit=overview",
+        initialPr: null,
+        linkedRef: prA,
+        // The server's reading arrives after the app has mounted, as it does over the wire.
+        linkedOverWire: true,
+      });
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+      expect(useUi.getState().scope).toBe("head");
+      await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a link left for the landing before the server answers does not open when it does",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        { hash: "#pr=octo%2Fpurr%2F7", initialPr: null, linkedRef: prA, linkedOverWire: true },
+      );
+      // Back to the landing while the link is read.
+      history.replaceState(null, "", " ");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(useUi.getState().pr).toBeNull();
+      expect(useUi.getState().tabs).toEqual([]);
+      expect(useUi.getState().pendingLink).toBeNull();
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a signed-in boot answer already cached does not drop a link the server is reading",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        {
+          hash: "#pr=octo%2Fpurr%2F7",
+          initialPr: null,
+          signedIn: true,
+          linkedRef: prA,
+          linkedOverWire: true,
+        },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+      expect(useUi.getState().tabs).toEqual([prA]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a boot answer naming another PR waits for the link, which is the route",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        { hash: "#pr=octo%2Fpurr%2F7", initialPr: prB, linkedRef: prA, linkedOverWire: true },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(useUi.getState().tabs).toEqual([prA]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a link whose first reading is discarded is read again and opens",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        {
+          hash: "#pr=octo%2Fpurr%2F7",
+          initialPr: null,
+          linkedRef: prA,
+          linkedOverWire: true,
+          discardFirstReading: true,
+        },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
   it("opens the pane as well, once the app is mounted", async () => {
     const { useUi } = await bootApp(savedOnACommit, {
-      hash: "#pr=octo/purr/7&commit=overview",
+      hash: "#pr=L7&commit=overview",
       initialPr: null,
     });
     await waitFor(() => expect(useUi.getState().conversationOpen).toBe(true));
     expect(useUi.getState().scope).toBe("head");
   });
+});
+
+describe("a locator link opens its PR at once", () => {
+  /** Counts the server's link readings, answering any other request as the stubs below do. */
+  const countReadings = () => {
+    const readings: string[] = [];
+    const onFetch = (path: string): Promise<Response> | undefined => {
+      if (path === "/api/prs/resolve") readings.push(path);
+      return undefined;
+    };
+    return { readings, onFetch };
+  };
+
+  it("at boot, the store opens the link's tab by its locator alone, before anything mounts", async () => {
+    const { useUi } = await bootStore(
+      { session: { tabs: [prA], activeTab: key(prA) } },
+      "#pr=L9&view=split",
+    );
+    expect(useUi.getState().pr).toEqual({ locator: "L9" });
+    expect(useUi.getState().tabs).toEqual([prA, { locator: "L9" }]);
+    expect(useUi.getState().view).toBe("split");
+    expect(useUi.getState().pendingLink).toBeNull();
+  });
+
+  it(
+    "at boot, its tab takes the PR's details from its session, with no reading of the link",
+    async () => {
+      const { readings, onFetch } = countReadings();
+      const { useUi } = await bootApp(
+        { session: { tabs: [prA], activeTab: key(prA) } },
+        { hash: "#pr=L9", initialPr: null, onFetch },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(useUi.getState().tabs).toEqual([prA, prC]);
+      expect(readings).toEqual([]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "on a hash change, the tab opens in the same task, with no reading of the link",
+    async () => {
+      const { readings, onFetch } = countReadings();
+      const { useUi } = await bootApp(
+        { session: { tabs: [prA], activeTab: key(prA) } },
+        { initialPr: null, onFetch },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+      history.pushState(null, "", "#pr=L9");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      expect(useUi.getState().pr?.locator).toBe("L9");
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(readings).toEqual([]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a tab still waiting for its session is named Loading…, never undefined, in the strip and the finder",
+    async () => {
+      const { useUi, openExclusiveModal } = await bootApp(
+        { session: { tabs: [prA], activeTab: key(prA) } },
+        {
+          hash: "#pr=L9",
+          initialPr: null,
+          // The session never answers: the tab keeps loading.
+          onFetch: (path) =>
+            path.includes("/session") ? new Promise<Response>(() => {}) : undefined,
+          seedSessions: false,
+        },
+      );
+      expect(useUi.getState().pr).toEqual({ locator: "L9" });
+      await screen.findByText("Opening the PR…");
+      expect(screen.getAllByText("Loading…").length).toBeGreaterThan(0);
+      openExclusiveModal("selector");
+      await screen.findByRole("dialog");
+      const named = [
+        document.body.textContent ?? "",
+        ...[...document.querySelectorAll("[aria-label]")].map(
+          (node) => node.getAttribute("aria-label") ?? "",
+        ),
+        ...[...document.querySelectorAll("[title]")].map(
+          (node) => node.getAttribute("title") ?? "",
+        ),
+      ];
+      expect(named.filter((text) => /undefined|NaN/.test(text))).toEqual([]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["a malformed locator", 400, "invalid-locator", "invalid PR locator"],
+    [
+      "another host's locator",
+      404,
+      "unserved-host",
+      "this purr serves github.com, not ghe.example",
+    ],
+  ])(
+    "%s, refused when its acting answer is asked, closes its tab the way any PR that cannot open does",
+    async (_name, status, code, error) => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        {
+          hash: "#pr=bogus",
+          initialPr: null,
+          prScoped: true,
+          seedSessions: false,
+          onFetch: (path) =>
+            path === "/api/pr/bogus/acting"
+              ? Promise.resolve(new Response(JSON.stringify({ error, code }), { status }))
+              : path.startsWith("/api/pr/bogus/")
+                ? Promise.reject(new Error(`the refused PR was asked for ${path}`))
+                : undefined,
+        },
+      );
+      expect(useUi.getState().pr).toEqual({ locator: "bogus" });
+      const entries = history.length;
+      await waitFor(() => expect(useUi.getState().tabs).toEqual([]));
+      expect(useUi.getState().toast?.message).toBe(`Could not open the PR: ${error}`);
+      expect(location.hash).toBe("");
+      expect(history.length).toBe(entries);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it("a saved tab with only its locator restores as it was saved", async () => {
+    const { useUi } = await bootStore({ session: { tabs: [{ locator: "L9" }], activeTab: "L9" } });
+    expect(useUi.getState().tabs).toEqual([{ locator: "L9" }]);
+    expect(useUi.getState().pr).toEqual({ locator: "L9" });
+  });
+
+  it(
+    "a saved tab with only its locator loads and takes its details",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [{ locator: "L9" }], activeTab: "L9" } },
+        { initialPr: null },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(useUi.getState().tabs).toEqual([prC]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+});
+
+describe("a legacy owner/repo/number link is read by the server, leaving the screen alone", () => {
+  const LEGACY_L9 = "#pr=octo%2Fgadgets%2F9";
+  /** Boots on L7 (prA); the server reads a legacy link as L9 (prC) after 50 ms. */
+  const bootOnL7 = async (
+    options: { tabs?: PrRefPayload[]; linkRefused?: boolean; active?: PrRefPayload } = {},
+  ) => {
+    const active = options.active ?? prA;
+    const store = await bootApp(
+      { session: { tabs: options.tabs ?? [prA], activeTab: key(active) } },
+      {
+        initialPr: null,
+        linkedRef: prC,
+        linkedOverWire: true,
+        ...(options.linkRefused ? { linkRefused: true } : {}),
+      },
+    );
+    await waitFor(() => expect(store.useUi.getState().pr).toEqual(active));
+    await waitFor(() => expect(location.hash).toContain(`pr=${active.locator}`));
+    return store;
+  };
+  /** Follows a legacy link, as a click on it does: a new history entry, then a hash change. */
+  const follow = (hash: string): void => {
+    history.pushState(null, "", hash);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  };
+  /** Waits past the link's answer. */
+  const afterTheAnswer = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+  it(
+    "keeps the view on screen, mounted, while it is read, then opens the PR",
+    async () => {
+      const { useUi } = await bootOnL7();
+      const panel = document.getElementById("active-pr-panel");
+      follow(LEGACY_L9);
+      expect(useUi.getState().pr).toEqual(prA);
+      expect(useUi.getState().stash[key(prA)]).toBeUndefined();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(document.getElementById("active-pr-panel")).toBe(panel);
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(useUi.getState().tabs).toEqual([prA, prC]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "replaces its own history entry with the PR's locator, so the first Back leaves the PR",
+    async () => {
+      const { useUi } = await bootOnL7();
+      follow(LEGACY_L9);
+      const entries = history.length;
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      await waitFor(() => expect(new URLSearchParams(location.hash.slice(1)).get("pr")).toBe("L9"));
+      expect(history.length).toBe(entries);
+      const back = new Promise((resolve) =>
+        window.addEventListener("hashchange", resolve, { once: true }),
+      );
+      history.back();
+      await back;
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prA));
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "to the open PR, follows its view like any link within the PR",
+    async () => {
+      const { useUi } = await bootOnL7({ tabs: [prA, prC], active: prC });
+      expect(useUi.getState().view).toBe("unified");
+      const entries = history.length;
+      follow(`${LEGACY_L9}&view=split`);
+      await waitFor(() => expect(useUi.getState().view).toBe("split"));
+      expect(useUi.getState().pr).toEqual(prC);
+      expect(new URLSearchParams(location.hash.slice(1)).get("pr")).toBe("L9");
+      expect(history.length).toBe(entries + 1);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["selecting another tab", async ({ openTab }: Store) => openTab(prB)],
+    ["going to Browse", async ({ showLanding }: Store) => showLanding()],
+    ["switching the scope", async () => (await import("./actions.ts")).switchScope("c1oid")],
+  ])(
+    "is dropped once the reader navigates: %s",
+    async (_name, navigate) => {
+      const store = await bootOnL7({ tabs: [prA, prB] });
+      follow(LEGACY_L9);
+      await navigate(store);
+      await afterTheAnswer();
+      expect(store.useUi.getState().tabs).toEqual([prA, prB]);
+      expect(store.useUi.getState().pr?.locator).not.toBe("L9");
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a failed read says why and leaves the screen and history as they are",
+    async () => {
+      const { useUi } = await bootOnL7({ linkRefused: true });
+      follow(LEGACY_L9);
+      const entries = history.length;
+      await waitFor(() =>
+        expect(useUi.getState().toast?.message).toBe("Could not open the link: no such PR"),
+      );
+      expect(useUi.getState().pr).toEqual(prA);
+      expect(useUi.getState().tabs).toEqual([prA]);
+      expect(history.length).toBe(entries);
+      expect(location.hash).toBe(LEGACY_L9);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "at boot, opens the PR once read, in its own history entry",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [prA], activeTab: key(prA) } },
+        { hash: LEGACY_L9, initialPr: null, linkedRef: prC, linkedOverWire: true },
+      );
+      const entries = history.length;
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      await waitFor(() => expect(new URLSearchParams(location.hash.slice(1)).get("pr")).toBe("L9"));
+      expect(history.length).toBe(entries);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "at boot, waits behind the splash, where the reader's keys do nothing, then opens the PR",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [prA], activeTab: key(prA) } },
+        { hash: LEGACY_L9, initialPr: null, linkedRef: prC, linkedOverWire: true },
+      );
+      expect(screen.getByText("Starting purr…")).toBeDefined();
+      fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.getByText("Starting purr…")).toBeDefined();
+      expect(useUi.getState().activeModal).toBeNull();
+      expect(useUi.getState().pr).toBeNull();
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(useUi.getState().activeModal).toBeNull();
+      expect(screen.queryByText("Starting purr…")).toBeNull();
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "at boot, a refused link gives its history entry to the landing, so Back never returns to it",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [prA], activeTab: key(prA) } },
+        {
+          hash: LEGACY_L9,
+          initialPr: null,
+          linkedRef: prC,
+          linkedOverWire: true,
+          linkRefused: true,
+        },
+      );
+      const entries = history.length;
+      await waitFor(() =>
+        expect(useUi.getState().toast?.message).toBe("Could not open the link: no such PR"),
+      );
+      await waitFor(() => expect(useUi.getState().routeSettled).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(useUi.getState().pr).toBeNull();
+      expect(location.hash).toBe("");
+      expect(history.length).toBe(entries);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "later, a step that leaves the URL alone does not drop the answer (an accepted window: a localhost read of milliseconds)",
+    async () => {
+      const { useUi, openExclusiveModal } = await bootOnL7();
+      follow(LEGACY_L9);
+      openExclusiveModal("settings");
+      // The answer still opens its PR, over the step taken meanwhile.
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "at boot under StrictMode, whose second mount reads the link again, opens the PR",
+    async () => {
+      const { useUi } = await bootApp(
+        { session: { tabs: [], activeTab: null } },
+        { hash: LEGACY_L9, initialPr: null, linkedRef: prC, linkedOverWire: true, strict: true },
+      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(prC));
+      expect(useUi.getState().tabs).toEqual([prC]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
+
+  it(
+    "a reading under way when the app unmounts never navigates",
+    async () => {
+      const { useUi } = await bootOnL7();
+      follow(LEGACY_L9);
+      cleanup();
+      await afterTheAnswer();
+      expect(useUi.getState().pr).toEqual(prA);
+      expect(useUi.getState().tabs).toEqual([prA]);
+    },
+    BOOT_APP_TIMEOUT_MS,
+  );
 });

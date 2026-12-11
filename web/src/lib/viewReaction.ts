@@ -21,7 +21,6 @@ import {
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { getClientEpoch } from "../queries/clientEpoch.ts";
-import { parsePrRefKey } from "./prRef.ts";
 
 /**
  * A scope's resolution moved: its per-file diffs are invalidated (each stays
@@ -58,26 +57,24 @@ export const refreshMovedScope = (prKey: string, scope: string, snapshotId?: str
     for (const query of queries(family))
       void queryClient.resetQueries({ queryKey: query.queryKey });
   }
-  const ref = parsePrRefKey(prKey);
-  if (ref) {
-    const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
-    const effectiveSnapshotId = snapshotId ?? session?.snapshotId ?? "unbound";
-    void queryClient.invalidateQueries({
-      queryKey: rangeViewQuery(ref, effectiveSnapshotId, scope, "shown").queryKey,
-      exact: true,
-      refetchType: "none",
-    });
-    void queryClient.invalidateQueries({
-      queryKey: rangeViewQuery(ref, effectiveSnapshotId, scope, "hidden").queryKey,
-      exact: true,
-      refetchType: "none",
-    });
-    void queryClient.resetQueries({ queryKey: marksKey(ref, effectiveSnapshotId, scope, "shown") });
-    void queryClient.resetQueries({
-      queryKey: marksKey(ref, effectiveSnapshotId, scope, "hidden"),
-    });
-    void queryClient.invalidateQueries({ queryKey: searchPrefix(ref) });
-  }
+  const ref = { locator: prKey };
+  const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
+  const effectiveSnapshotId = snapshotId ?? session?.snapshotId ?? "unbound";
+  void queryClient.invalidateQueries({
+    queryKey: rangeViewQuery(ref, effectiveSnapshotId, scope, "shown").queryKey,
+    exact: true,
+    refetchType: "none",
+  });
+  void queryClient.invalidateQueries({
+    queryKey: rangeViewQuery(ref, effectiveSnapshotId, scope, "hidden").queryKey,
+    exact: true,
+    refetchType: "none",
+  });
+  void queryClient.resetQueries({ queryKey: marksKey(ref, effectiveSnapshotId, scope, "shown") });
+  void queryClient.resetQueries({
+    queryKey: marksKey(ref, effectiveSnapshotId, scope, "hidden"),
+  });
+  void queryClient.invalidateQueries({ queryKey: searchPrefix(ref) });
 };
 
 interface ViewReactionState {
@@ -173,8 +170,7 @@ export const installViewReaction = (
     lastSeen.set(key, resolution);
     // First sight only records: the view just loaded, nothing was derived yet.
     if (record || previous === undefined || previous === resolution) return;
-    const ref = parsePrRefKey(prKeyStr);
-    const session = ref ? queryClient.getQueryData(sessionQuery(ref).queryKey) : undefined;
+    const session = queryClient.getQueryData(sessionQuery({ locator: prKeyStr }).queryKey);
     const currentPin = session?.snapshotId ?? "unbound";
     if (snapshotId !== currentPin) return;
     refreshMovedScope(prKeyStr, scope, snapshotId);
@@ -184,8 +180,7 @@ export const installViewReaction = (
     const area = keyArea(queryKey);
     const prKeyVal = keyPr(queryKey);
     if (!area || !prKeyVal) return;
-    const pr = parsePrRefKey(prKeyVal);
-    if (!pr) return;
+    const pr = { locator: prKeyVal };
     if (area === "range") {
       const scope = keyScope(queryKey);
       const snapshotId = keySnapshotId(queryKey) ?? "unbound";

@@ -27,6 +27,7 @@ import {
 import { useUi } from "../store.ts";
 import { fileInScope } from "./files.ts";
 import type { SessionWithRanges } from "./scope.ts";
+import { isPrRepo } from "./prRef.ts";
 
 const NONE: readonly string[] | null = null;
 const HIGHLIGHT_NOTIFY_PROPS: NotifyOnChangeProps = ["data"];
@@ -38,8 +39,8 @@ const DISABLED_HIGHLIGHT_OPTIONS = {
 };
 
 export interface HighlightRepoRef {
-  owner: string;
-  repo: string;
+  /** The repo as `owner/name`, used whole. */
+  repoPath: string;
   generated?: boolean;
 }
 
@@ -69,8 +70,8 @@ export const useBlobHighlight = (
   requestOptions?: { priority?: HighlightRequestPriority },
 ): readonly string[] | null => {
   const pr = useUi((state) => state.pr);
-  const isPrBound = Boolean(pr && (!repo || (pr.owner === repo.owner && pr.repo === repo.repo)));
-  const hasRepo = Boolean(repo && repo.owner !== "" && repo.repo !== "");
+  const isPrBound = pr !== null && (!repo || isPrRepo(pr, repo.repoPath));
+  const hasRepo = Boolean(repo && repo.repoPath !== "");
   const enabled = side !== null && side.rev !== "" && side.path !== "" && (isPrBound || hasRepo);
   const priority = requestOptions?.priority;
   const options = useMemo(() => {
@@ -86,7 +87,7 @@ export const useBlobHighlight = (
     }
     if (hasRepo && repo) {
       return {
-        ...repoHighlightQuery(repo.owner, repo.repo, side.blob, side.rev, side.path, priority),
+        ...repoHighlightQuery(repo.repoPath, side.blob, side.rev, side.path, priority),
         enabled: true,
         notifyOnChangeProps: HIGHLIGHT_NOTIFY_PROPS,
       };
@@ -96,11 +97,8 @@ export const useBlobHighlight = (
     enabled,
     isPrBound,
     hasRepo,
-    pr?.owner,
-    pr?.repo,
-    pr?.number,
-    repo?.owner,
-    repo?.repo,
+    pr?.locator,
+    repo?.repoPath,
     side?.blob,
     side?.rev,
     side?.path,
@@ -180,7 +178,7 @@ export const useFileHighlight = (
           )?.generated,
         )
       : false;
-  const canHighlight = repo ? repo.owner !== "" && repo.repo !== "" : Boolean(session);
+  const canHighlight = repo ? repo.repoPath !== "" : Boolean(session);
   const sides = useMemo(
     () =>
       canHighlight && file && revs && !generated && !placeholder

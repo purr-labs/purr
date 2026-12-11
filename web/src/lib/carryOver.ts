@@ -1,8 +1,8 @@
-import type { CarryOverEntry, PrRefPayload } from "@purr/api-types";
+import type { CarryOverEntry, PrLocated } from "@purr/api-types";
 import { toast, useUi } from "../store.ts";
 
 type CarryOverListener = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   before: CarryOverEntry | null,
   after: CarryOverEntry | null,
   readToken?: number,
@@ -17,7 +17,7 @@ export const onNewCarryOver = (listener: CarryOverListener): (() => void) => {
 };
 
 export const handleNewCarryOver = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   before: CarryOverEntry | null,
   after: CarryOverEntry | null,
   readToken?: number,
@@ -66,16 +66,12 @@ export const sameCarryOver = (a: CarryOverEntry | null, b: CarryOverEntry | null
 
 /** Toasts `after` on its own tab when it is a carry-over `before` did not show. */
 export const toastNewCarryOver = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   before: CarryOverEntry | null,
   after: CarryOverEntry | null,
 ): void => {
   const currentPr = useUi.getState().pr;
-  const isCurrent =
-    currentPr !== null &&
-    currentPr.owner.toLowerCase() === pr.owner.toLowerCase() &&
-    currentPr.repo.toLowerCase() === pr.repo.toLowerCase() &&
-    currentPr.number === pr.number;
+  const isCurrent = currentPr !== null && currentPr.locator === pr.locator;
   if (after === null || sameCarryOver(before, after) || !isCurrent) return;
   toast(carryOverLine(after));
 };

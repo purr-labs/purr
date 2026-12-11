@@ -3,7 +3,8 @@
 // unchanged by every later task:
 //   - a differing viewer login (a review read, `GET /api/boot`) writes neither `settings.json`
 //     nor `fingerprints.json`, publishes no `pr-acting`, and leaves the auth login alone;
-//   - `GET …/acting` answers exactly `userId, login, revision, notice, choices`;
+//   - `GET …/acting` answers exactly `identityKey, login, label, color, revision, notice,
+//     choices, scopes`;
 //   - a keychain refusal answers today's signed-out payloads, and a tab naming the default
 //     identity reads no further credential;
 //   - the same holds with a second stored identity that needs sign-in.
@@ -21,6 +22,10 @@ import {
   startSingleIdentity,
   type SingleIdentity,
 } from "./helpers/multiAccountServer.ts";
+
+/** The identities as the wire names them: by their identity keys. */
+const OCTOCAT_KEY = "github:github.com:U_octocat";
+const HUBOT_KEY = "github:github.com:U_hubot";
 
 /** Counts the writes the account makes to its settings and fingerprint stores. */
 const watchWrites = (s: SingleIdentity) => {
@@ -112,7 +117,7 @@ void test("one identity: GET /api/boot whose viewer login differs (getViewerLogi
   await assertQuiet(s, writes, events);
 });
 
-void test("one identity: GET acting has exactly the keys userId, identityKey, login, label, color, revision, notice, choices", async (t) => {
+void test("one identity: GET acting has exactly the keys identityKey, login, label, color, revision, notice, choices, scopes", async (t) => {
   const s = await startSingleIdentity(t, "purr-followups-single-keys-");
   const keys = [
     "choices",
@@ -122,17 +127,17 @@ void test("one identity: GET acting has exactly the keys userId, identityKey, lo
     "login",
     "notice",
     "revision",
-    "userId",
+    "scopes",
   ];
   const plain = await getJson(`${s.pr}/acting`);
   assert.equal(plain.status, 200);
   assert.deepEqual(Object.keys(plain.body).toSorted(), keys);
-  assert.equal(plain.body.userId, "U_octocat");
+  assert.equal(plain.body.identityKey, OCTOCAT_KEY);
   assert.deepEqual(plain.body.choices, []);
-  const named = await getJson(`${s.pr}/acting`, { "x-purr-identity": "U_octocat" });
+  const named = await getJson(`${s.pr}/acting`, { "x-purr-identity": OCTOCAT_KEY });
   assert.equal(named.status, 200);
   assert.deepEqual(Object.keys(named.body).toSorted(), keys);
-  const via = await getJson(`${s.pr}/acting?via=U_octocat`);
+  const via = await getJson(`${s.pr}/acting?via=${encodeURIComponent(OCTOCAT_KEY)}`);
   assert.equal(via.status, 200);
   assert.deepEqual(Object.keys(via.body).toSorted(), keys);
 });
@@ -181,24 +186,24 @@ const keychainRefusedAnswers = async (s: SingleIdentity): Promise<string[]> => {
   };
   await answer("GET auth", `${origin}/api/auth`);
   await answer("GET acting", `${s.pr}/acting`);
-  await answer("GET acting named", `${s.pr}/acting`, { "x-purr-identity": "U_octocat" });
-  await answer("GET acting via", `${s.pr}/acting?via=U_octocat`);
-  await answer("GET session", `${s.pr}/session`, { "x-purr-identity": "U_octocat" });
-  await answer("GET review", `${s.pr}/review`, { "x-purr-identity": "U_octocat" });
+  await answer("GET acting named", `${s.pr}/acting`, { "x-purr-identity": OCTOCAT_KEY });
+  await answer("GET acting via", `${s.pr}/acting?via=${encodeURIComponent(OCTOCAT_KEY)}`);
+  await answer("GET session", `${s.pr}/session`, { "x-purr-identity": OCTOCAT_KEY });
+  await answer("GET review", `${s.pr}/review`, { "x-purr-identity": OCTOCAT_KEY });
   return seen;
 };
 
 const KEYCHAIN_MESSAGE =
   "The system keychain didn't let purr open your saved GitHub sign-in. Unlock it and choose Try again, or use GitHub CLI below, which doesn't need the keychain.";
 const authRefused = (identities: string, you?: readonly string[]): string =>
-  `GET auth → 200 {"state":"signed-out","reason":"keychain","error":${JSON.stringify(KEYCHAIN_MESSAGE)},"keychainRetry":true,"source":null,"host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"identities":[${identities}],"confirmed":true${you ? `,"anyCanAct":false` : ""}${you ? `,"you":${JSON.stringify(you)}` : ""}} keychainReads=0`;
+  `GET auth → 200 {"state":"signed-out","reason":"keychain","error":${JSON.stringify(KEYCHAIN_MESSAGE)},"keychainRetry":true,"source":null,"host":"github.com","webOrigin":"https://github.com","login":null,"credentialStorage":null,"device":null,"appAvailable":true,"confirmed":true${you ? `,"anyCanAct":false` : ""}${you ? `,"you":${JSON.stringify(you)}` : ""},"identities":[${identities}]} keychainReads=0`;
 const OCTOCAT_NEEDS_SIGN_IN =
-  '{"userId":"U_octocat","login":"octocat","source":"app","status":"needs-sign-in","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"}';
+  '{"login":"octocat","source":"app","status":"needs-sign-in","confirmed":true,"color":"purple","label":null,"identityKey":"github:github.com:U_octocat"}';
 /** hubot's context was built and settled signed out: it needs sign-in. */
 const HUBOT_NEEDS_SIGN_IN =
-  '{"userId":"U_hubot","login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null,"identityKey":"github:github.com:U_hubot"}';
+  '{"login":"hubot","source":"app","status":"needs-sign-in","confirmed":true,"color":"teal","label":null,"identityKey":"github:github.com:U_hubot"}';
 const ACTING_OCTOCAT =
-  '{"userId":"U_octocat","login":"octocat","label":null,"color":"purple","notice":null,"choices":[],"identityKey":"github:github.com:U_octocat"} keychainReads=0';
+  '{"login":"octocat","label":null,"color":"purple","scopes":{"repo":{"key":"octo/smoke","label":"octo/smoke"},"owner":{"key":"octo","label":"octo"}},"identityKey":"github:github.com:U_octocat","notice":null,"choices":[]} keychainReads=0';
 const SIGNED_OUT_401 =
   '401 {"error":"signed out","message":"signed out","code":"signed-out"} keychainReads=0';
 const keychainRefusedExpected = (identities: string, you?: readonly string[]): string[] => [
@@ -231,7 +236,7 @@ void test("a second identity that needs sign-in: the same hold", async (t) => {
     "login",
     "notice",
     "revision",
-    "userId",
+    "scopes",
   ];
   // Signed in as octocat, with a differing viewer login: nothing is written or published.
   const quiet = await startSingleIdentity(t, "purr-followups-single-hubot-quiet-");
@@ -265,7 +270,8 @@ void test("a second identity that needs sign-in: the same hold", async (t) => {
 });
 
 const TAB = { owner: "octo", repo: "smoke", number: 1 };
-const TAB_KEY = "octo/smoke#1";
+/** The tab's PR as the wire names it: by its locator. */
+const TAB_KEY = "github:github.com:octo/smoke#1";
 
 const putPresence = (origin: string, body: unknown): Promise<Response> =>
   fetch(`${origin}/api/presence`, {
@@ -306,8 +312,8 @@ void test("one identity: PUT /api/presence carrying acting changes no binding, b
   assert.equal(before.live, null);
   // Valid shape, naming a user this server never stored and the default itself.
   for (const [seq, acting] of [
-    [1, { [TAB_KEY]: hubot.userId }],
-    [2, { [TAB_KEY]: "U_octocat" }],
+    [1, { [TAB_KEY]: HUBOT_KEY }],
+    [2, { [TAB_KEY]: OCTOCAT_KEY }],
   ] as const) {
     const res = await putPresence(origin, { window: "w1", seq, prs: [TAB_KEY], acting });
     assert.equal(res.status, 200);
@@ -319,7 +325,7 @@ void test("one identity: PUT /api/presence carrying acting changes no binding, b
   assert.equal(totalSecretReads(s), before.reads, "a credential was read");
   assert.equal(s.gh.requests().length, before.requests, "a GitHub request was sent");
   const acting = await getJson(`${s.pr}/acting`);
-  assert.equal(acting.body.userId, "U_octocat");
+  assert.equal(acting.body.identityKey, OCTOCAT_KEY);
   assert.deepEqual(acting.body.choices, []);
 });
 

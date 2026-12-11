@@ -24,7 +24,19 @@ import { actingKey, installPrScope } from "./queries/acting.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 
-const prRef = { owner: "octo", repo: "sec", number: 1 };
+const prRef = {
+  locator: "L1",
+  repoPath: "octo/sec",
+  repoName: "sec",
+  repoOwner: "octo",
+  number: 1,
+};
+
+/** The remember scopes the server names for octo/sec. */
+const scopes: PrActingPayload["scopes"] = {
+  repo: { key: "octo/sec", label: "octo/sec" },
+  owner: { key: "octo", label: "octo" },
+};
 
 const toUrlString = (input: RequestInfo | URL): string =>
   typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -53,7 +65,7 @@ describe("Error rendering on web error surfaces", () => {
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const url = toUrlString(input);
-        if (acting && url.includes("/api/pr/octo/sec/1/acting")) {
+        if (acting && url.includes("/api/pr/L1/acting")) {
           return Promise.resolve(
             new Response(JSON.stringify(acting), {
               status: 200,
@@ -77,7 +89,7 @@ describe("Error rendering on web error surfaces", () => {
         if (url.includes("/api/connectivity")) {
           return Promise.resolve(jsonResponse(200, { online: true }));
         }
-        if (url.includes("/api/pr/octo/sec/1/session") || url.includes("/session")) {
+        if (url.includes("/api/pr/L1/session") || url.includes("/session")) {
           return Promise.resolve(jsonResponse(status, payload));
         }
         return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
@@ -143,11 +155,12 @@ describe("Error rendering on web error surfaces", () => {
           error: "doesn't exist, or @octocat can't see it",
         },
         {
-          userId: "u-octo",
+          identityKey: "u-octo",
           login: "octocat",
           revision: "rev-octo",
+          scopes,
           notice: null,
-          choices: [{ userId: "u-hubot", login: "hubot" }],
+          choices: [{ identityKey: "u-hubot", login: "hubot" }],
         },
       );
 
@@ -173,17 +186,18 @@ describe("Error rendering on web error surfaces", () => {
           error: "doesn't exist, or @octocat can't see it",
         },
         {
-          userId: "u-octo",
+          identityKey: "u-octo",
           login: "octocat",
           revision: "rev-octo",
+          scopes,
           notice: null,
           choices: [
-            { userId: "u-hubot", login: "hubot" },
-            { userId: "u-mona", login: "mona" },
+            { identityKey: "u-hubot", login: "hubot" },
+            { identityKey: "u-mona", login: "mona" },
           ],
           needsAuthorising: [
             {
-              userId: "u-mona",
+              identityKey: "u-mona",
               login: "mona",
               org: "octo",
               url: "https://github.com/orgs/octo/sso",
@@ -234,23 +248,24 @@ describe("Error rendering on web error surfaces", () => {
           error: "Authorize purr for octo's single sign-on.",
         },
         {
-          userId: "u-octo",
+          identityKey: "u-octo",
           login: "octocat",
           revision: "rev-octo",
+          scopes,
           notice: null,
           choices: [
-            { userId: "u-hubot", login: "hubot" },
-            { userId: "u-mona", login: "mona" },
+            { identityKey: "u-hubot", login: "hubot" },
+            { identityKey: "u-mona", login: "mona" },
           ],
           needsAuthorising: [
             {
-              userId: "u-octo",
+              identityKey: "u-octo",
               login: "octocat",
               org: "octo",
               url: "https://github.com/orgs/octo/sso",
             },
             {
-              userId: "u-mona",
+              identityKey: "u-mona",
               login: "mona",
               org: "octo",
               url: "https://github.com/orgs/octo/sso",
@@ -299,11 +314,12 @@ describe("Error rendering on web error surfaces", () => {
     const REFUSED =
       "The system keychain didn't let purr open the saved GitHub sign-in for @hubot. Unlock it and choose Try again.";
     const refusedActing: PrActingPayload = {
-      userId: "u-hubot",
+      identityKey: "u-hubot",
       login: "hubot",
       revision: "rev-hubot-out",
+      scopes,
       notice: null,
-      choices: [{ userId: "u-octo", login: "octocat" }],
+      choices: [{ identityKey: "u-octo", login: "octocat" }],
       keychainRefused: REFUSED,
     };
     const posts = (): string[] =>
@@ -504,7 +520,7 @@ describe("Error rendering on web error surfaces", () => {
         if (url.includes("/api/connectivity")) {
           return Promise.resolve(jsonResponse(200, { online: true }));
         }
-        if (url.includes("/api/pr/octo/sec/1/session") || url.includes("/session")) {
+        if (url.includes("/api/pr/L1/session") || url.includes("/session")) {
           return Promise.reject(new TypeError("Failed to fetch"));
         }
         return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
@@ -985,7 +1001,7 @@ describe("Error rendering on web error surfaces", () => {
         if (url.includes("/api/connectivity")) {
           return Promise.resolve(jsonResponse(200, { online: true }));
         }
-        if (url.includes("/api/pr/octo/sec/1/refresh")) {
+        if (url.includes("/api/pr/L1/refresh")) {
           refreshCalls++;
           failWithGone = false;
           return Promise.resolve(
@@ -995,7 +1011,7 @@ describe("Error rendering on web error surfaces", () => {
             }),
           );
         }
-        if (url.includes("/api/pr/octo/sec/1/session") || url.includes("/session")) {
+        if (url.includes("/api/pr/L1/session") || url.includes("/session")) {
           if (failWithGone) {
             return Promise.resolve(
               jsonResponse(503, {

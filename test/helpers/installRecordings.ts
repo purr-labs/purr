@@ -464,6 +464,145 @@ const reviewPr1Light = async (server: InstallServer, repo: InstallRepo): Promise
   );
 };
 
+/** A draft key with no identity after it: a review body saved while no identity was known. */
+export const OWNERLESS_REVIEW_BODY = "Saved before anyone signed in.";
+
+/** An acting answer from F2's build on: the identity's key beside its id. */
+interface KeyedActing extends Acting {
+  identityKey: string;
+}
+
+/**
+ * A PR write's headers as a client on the additive wire sends them: the identity named by its
+ * key.
+ */
+const keyedHeaders = (acting: KeyedActing): Record<string, string> => ({
+  "X-Purr-Account": acting.revision,
+  "X-Purr-Identity": acting.identityKey,
+});
+
+/**
+ * F2: the first build where all answers carry locators and identity keys beside the old names and
+ * PR routes also answer by locator. A client that held the server's refs: it reaches each PR by
+ * the locator an answer gave it and names its identity by key. The web client of that build still
+ * saved ui-state in the shapes before (owner and repo, identity ids).
+ */
+const recordF2: Recording = async ({ root, repo, entry, state, cache }) => {
+  const desktop = await startInstallServer({
+    entry,
+    cwd: repo.clone,
+    state,
+    cache,
+    home: root,
+    config: {
+      ...ghWorld("github.com", [OCTOCAT], "octocat", [{ token: "token_hubot", viewer: HUBOT }]),
+      shell: "desktop",
+    },
+  });
+  try {
+    await register(desktop, multiIdentityGitHub(repo, [OCTOCAT, HUBOT], { seeded: true }));
+    let auth = await authWhen(desktop, (a) => a.state === "signed-out");
+    auth = await call<AuthPayload>(
+      desktop,
+      "POST",
+      "/api/auth/gh",
+      { ghAccount: "octocat" },
+      { "X-Purr-Account": auth.revision },
+    );
+    auth = await call<AuthPayload>(
+      desktop,
+      "POST",
+      "/api/auth/token",
+      { token: "token_hubot" },
+      { "X-Purr-Account": auth.revision },
+    );
+    auth = await call<AuthPayload>(
+      desktop,
+      "POST",
+      "/api/auth/identities/activate",
+      { userId: OCTOCAT.id },
+      { "X-Purr-Account": auth.revision },
+    );
+    if (auth.login !== "octocat" || auth.identities?.length !== 2) {
+      throw new Error(`unexpected identities: ${JSON.stringify(auth)}`);
+    }
+
+    // Each PR's locator, from the server's reading of its text; then its session by locator.
+    const routeOf = async (pr: { owner: string; repo: string; number: number }) => {
+      const text = `${pr.owner}/${pr.repo}#${pr.number}`;
+      const resolved = await call<{ ref: { locator: string } | null }>(
+        desktop,
+        "POST",
+        "/api/prs/resolve",
+        { text },
+      );
+      if (resolved.ref === null) throw new Error(`no locator for ${text}`);
+      const route = `/api/pr/${encodeURIComponent(resolved.ref.locator)}`;
+      await call(desktop, "GET", `${route}/session`);
+      return route;
+    };
+    const route1 = await routeOf(PR1);
+    const route2 = await routeOf(PR2);
+
+    // PR 1, by its locator, as octocat named by key: a mark.
+    const acting1 = await call<KeyedActing>(desktop, "GET", `${route1}/acting`);
+    await call(desktop, "GET", `${route1}/review`, undefined, keyedHeaders(acting1));
+    await call(
+      desktop,
+      "POST",
+      `${route1}/marks`,
+      {
+        scope: "head",
+        expectedBase: repo.base,
+        expectedHead: prHead(repo, 1),
+        path: "src/widget.ts",
+        side: "RIGHT",
+        start: 5,
+        end: 6,
+        on: true,
+        mode: "shown",
+      },
+      keyedHeaders(acting1),
+    );
+
+    // PR 2, by its locator, switches to hubot.
+    const acting2 = await call<KeyedActing>(desktop, "GET", `${route2}/acting`);
+    const switched = await call<KeyedActing>(
+      desktop,
+      "PUT",
+      `${route2}/acting`,
+      { userId: HUBOT.id },
+      keyedHeaders(acting2),
+    );
+    if (switched.userId !== HUBOT.id) throw new Error("PR 2 did not switch to hubot");
+    await call(desktop, "GET", `${route2}/review`, undefined, keyedHeaders(switched));
+
+    // What that build's client saved, in the shapes before.
+    await call(desktop, "PUT", "/api/ui-state/session", {
+      tabs: [PR1, PR2],
+      activeTab: PR2_KEY,
+      tabActing: { [PR1_KEY]: OCTOCAT.id, [PR2_KEY]: HUBOT.id },
+    });
+    await call(desktop, "PUT", "/api/ui-state/pr/octo/smoke/2", {
+      scope: "head",
+      path: "README.md",
+      dir: null,
+      drafts: {
+        "review-body|": OWNERLESS_REVIEW_BODY,
+        [`review-body|${HUBOT.id}`]: UNSAVED_REVIEW_BODY,
+        [REPLY_DRAFT_KEY]: REPLY_DRAFT,
+      },
+      draftMeta: { [REPLY_DRAFT_KEY]: { owner: HUBOT.id }, "review-body|": { owner: null } },
+    });
+    await call(desktop, "PUT", "/api/ui-state/global", {
+      theme: "dark",
+      browseIdentities: [OCTOCAT.id],
+    });
+  } finally {
+    await desktop.stop();
+  }
+};
+
 export const FIXTURES: readonly InstallFixture[] = [
   {
     name: "F0",
@@ -488,5 +627,17 @@ export const FIXTURES: readonly InstallFixture[] = [
       "identity snapshots, the browse identity filter, and two instances writing one ui-state.json: " +
       "the desktop app's strip on github.com and a CLI strip on an Enterprise host, whose PR it opened there.",
     record: recordF1,
+  },
+  {
+    name: "F2",
+    commit: "b77f05a",
+    contents:
+      "The first build whose answers carry locators and identity keys beside the old names: " +
+      "two identities (octocat through gh, hubot with a token in the file keychain), " +
+      "PR 1 marked and PR 2's tab switched to hubot, both reached by the locator an answer gave " +
+      "and with the identity named by its key, and ui-state saved in the shapes before: " +
+      "a two-tab strip with each tab's identity by id, a review body saved with no identity beside " +
+      "hubot's and a reply draft, and the browse identity filter.",
+    record: recordF2,
   },
 ];

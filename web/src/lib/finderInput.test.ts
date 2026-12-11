@@ -10,18 +10,18 @@ describe("classifyFinderInput", () => {
   it("reads PR references: an origin URL (any scheme case), owner/repo#N, and #N or N against the repo", () => {
     expect(classifyFinderInput(`HTTPS://GHE.example:8443/a/b/pull/3`, on(ENTERPRISE))).toEqual({
       kind: "pr",
-      ref: { owner: "a", repo: "b", number: 3 },
+      text: "a/b#3",
       fromUrl: true,
     });
     expect(classifyFinderInput(`${ENTERPRISE}/a/b/pull/3`, on(ENTERPRISE))).toEqual({
       kind: "pr",
-      ref: { owner: "a", repo: "b", number: 3 },
+      text: "a/b#3",
       fromUrl: true,
     });
     expect(classifyFinderInput("a/b#3", on(ENTERPRISE))).toMatchObject({ kind: "pr" });
     expect(classifyFinderInput("#7", on(GITHUB))).toEqual({
       kind: "pr",
-      ref: { owner: "o", repo: "r", number: 7 },
+      text: "o/r#7",
       fromUrl: false,
     });
     expect(classifyFinderInput(" 7 ", on(GITHUB))).toMatchObject({ kind: "pr" });

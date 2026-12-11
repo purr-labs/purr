@@ -45,6 +45,7 @@ import {
 } from "../lib/mentions.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
+import { isEditableField } from "../lib/editableField.ts";
 import { useMentionable } from "../queries.ts";
 
 const REMOTE_SEARCH_DEBOUNCE_MS = 250;
@@ -256,6 +257,11 @@ export const useMentionAutocomplete = (): UseMentionAutocompleteResult => {
   const accept = useCallback(
     (user: MentionableUser): void => {
       if (!node || !trigger) return;
+      // Read at acceptance: an editor locked since the popup opened takes nothing.
+      if (!isEditableField(node)) {
+        setTrigger(null);
+        return;
+      }
       const { value, caret } = insertMention(node.value, trigger, user.login);
       node.value = value;
       node.selectionStart = caret;
@@ -270,7 +276,10 @@ export const useMentionAutocomplete = (): UseMentionAutocompleteResult => {
     if (!node) return undefined;
 
     const recompute = (): void => {
-      const found = findMentionTrigger(node.value, node.selectionStart ?? node.value.length);
+      // A read-only or disabled editor offers nobody: its text is not the reader's to change.
+      const found = isEditableField(node)
+        ? findMentionTrigger(node.value, node.selectionStart ?? node.value.length)
+        : null;
       setTrigger(found);
       setActiveIndex(0);
       if (found) {

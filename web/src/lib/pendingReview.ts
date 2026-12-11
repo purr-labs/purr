@@ -10,7 +10,7 @@ import type {
   FileViewUpdate,
   MarkChange,
   MarksPayload,
-  PrRefPayload,
+  PrLocated,
   WhitespaceMode,
   ReviewSummary,
   UndoTop,
@@ -18,7 +18,7 @@ import type {
 import { EMPTY_TREE_SHA } from "@purr/scope";
 
 import { filesInScope } from "./files.ts";
-import { prRefKey } from "./prRef.ts";
+
 import { scopeRevs, type SessionWithRanges } from "./scope.ts";
 
 /** A view's resolved diff: what an entry's effect is pinned to. */
@@ -85,17 +85,15 @@ const usePendingStore = create<{ byPr: Readonly<Record<string, readonly PendingR
 export const subscribePending = (listener: () => void): (() => void) =>
   usePendingStore.subscribe(listener);
 
-export const pendingFor = (ref: PrRefPayload): readonly PendingReview[] =>
-  usePendingStore.getState().byPr[prRefKey(ref)] ?? NO_PENDING;
+export const pendingFor = (ref: PrLocated): readonly PendingReview[] =>
+  usePendingStore.getState().byPr[ref.locator] ?? NO_PENDING;
 
 /** `ref`'s pending list, re-rendering only when that PR's list changes. */
-export const usePendingReview = (ref: PrRefPayload | null): readonly PendingReview[] =>
-  usePendingStore((state) =>
-    ref === null ? NO_PENDING : (state.byPr[prRefKey(ref)] ?? NO_PENDING),
-  );
+export const usePendingReview = (ref: PrLocated | null): readonly PendingReview[] =>
+  usePendingStore((state) => (ref === null ? NO_PENDING : (state.byPr[ref.locator] ?? NO_PENDING)));
 
-const setFor = (ref: PrRefPayload, list: readonly PendingReview[]): void => {
-  const key = prRefKey(ref);
+const setFor = (ref: PrLocated, list: readonly PendingReview[]): void => {
+  const key = ref.locator;
   usePendingStore.setState((state) => {
     const byPr = { ...state.byPr };
     if (list.length > 0) byPr[key] = list;
@@ -104,13 +102,13 @@ const setFor = (ref: PrRefPayload, list: readonly PendingReview[]): void => {
   });
 };
 
-export const addPending = (ref: PrRefPayload, entry: PendingReview): void => {
+export const addPending = (ref: PrLocated, entry: PendingReview): void => {
   const withSeq: PendingReview =
     entry.seq !== undefined ? entry : { ...entry, seq: nextPendingSeq() };
   setFor(ref, [...pendingFor(ref), withSeq]);
 };
 
-export const removePending = (ref: PrRefPayload, entry: PendingReview): void => {
+export const removePending = (ref: PrLocated, entry: PendingReview): void => {
   const list = pendingFor(ref);
   if (list.includes(entry))
     setFor(
@@ -139,7 +137,7 @@ export const normalizeRows = (
 };
 
 export const acknowledge = (
-  ref: PrRefPayload,
+  ref: PrLocated,
   entry: PendingReview,
   ack: NonNullable<PendingReview["ack"]>,
 ): PendingReview => {
@@ -156,7 +154,7 @@ export const acknowledge = (
   return acknowledged;
 };
 
-export const dropLayersUpTo = (ref: PrRefPayload, epoch: number, revision: number): void => {
+export const dropLayersUpTo = (ref: PrLocated, epoch: number, revision: number): void => {
   const list = pendingFor(ref);
   const remaining = list.filter((item) => {
     if (!item.ack) return true;
@@ -168,7 +166,7 @@ export const dropLayersUpTo = (ref: PrRefPayload, epoch: number, revision: numbe
   }
 };
 
-export const dropAllLayers = (ref: PrRefPayload): void => {
+export const dropAllLayers = (ref: PrLocated): void => {
   const list = pendingFor(ref);
   const remaining = list.filter((item) => !item.ack);
   if (remaining.length !== list.length) {
@@ -405,19 +403,21 @@ const setMarksMemo = (
   byPending.set(pending, result);
 };
 
-/**
- * The session with every pending entry applied in revision order for layers
- * and click order for intents, each only while the view it touches still
- * matches its identity or revisions; the input itself when nothing applies.
- * Copies only what changes.
- */
 const hasAck = (
   item: PendingReview,
 ): item is PendingReview & { ack: NonNullable<PendingReview["ack"]> } => item.ack !== undefined;
 
+/**
+ * The session with every pending entry applied in revision order for layers
+ * and click order for intents, each only while the view it touches still
+ * matches its identity or revisions; the input itself when nothing applies.
+ * Copies only what changes. Layers the session has outgrown are dropped from
+ * `pr`'s pending list (when given: the session itself does not name its PR).
+ */
 export const applyPendingReview = (
   session: SessionWithRanges,
   pending: readonly PendingReview[],
+  pr: PrLocated | null = null,
 ): SessionWithRanges => {
   if (pending.length === 0) return session;
 
@@ -460,15 +460,11 @@ export const applyPendingReview = (
     }
   }
 
-  if (hasOutdatedEpoch || hasOutdatedLayers) {
-    const [owner, repo] = (session.repo || "").split("/");
-    if (owner && repo && session.pr?.number) {
-      const prRef: PrRefPayload = { owner, repo, number: session.pr.number };
-      if (hasOutdatedEpoch) {
-        setTimeout(() => dropAllLayers(prRef), 0);
-      } else {
-        setTimeout(() => dropLayersUpTo(prRef, epoch, minRevision), 0);
-      }
+  if (pr !== null && (hasOutdatedEpoch || hasOutdatedLayers)) {
+    if (hasOutdatedEpoch) {
+      setTimeout(() => dropAllLayers(pr), 0);
+    } else {
+      setTimeout(() => dropLayersUpTo(pr, epoch, minRevision), 0);
     }
   }
 

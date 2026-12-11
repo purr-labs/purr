@@ -24,6 +24,12 @@ import { resetForTests as resetConnectivity, defaultConnectivity } from "../src/
 import { checkKeyOf } from "../src/checks.ts";
 import type { PrChecksPayload, PrStatusPayload, SessionPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's API path, named by its locator on the fake GitHub's host. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -170,7 +176,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prRoute("octo", "smoke", 1)}`;
 
   // 1. Open the session: one gh call (pr view) seeds checks/review/lifecycle,
   //    plus the best-effort last-review lookup's two calls. The poller's
@@ -332,7 +338,7 @@ void test("POST review/reviewers/request 503s offline, without calling requestRe
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prRoute("octo", "smoke", 1)}`;
 
   // Session build's own calls (pr view + the best-effort last-review lookup's
   // two calls) all answer generically — none of them matter to this test.
@@ -399,7 +405,7 @@ void test("GET status after an open answers from the poller's first check, not t
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  const pr = `http://127.0.0.1:${address.port}${prRoute("octo", "smoke", 1)}`;
 
   assert.equal((await fetch(`${pr}/session`)).status, 200);
   await firstCheck.reached();

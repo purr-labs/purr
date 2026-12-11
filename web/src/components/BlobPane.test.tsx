@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { BlobPayload } from "@purr/api-types";
 
-import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { makeSession, renderWithData, resetUi, testRef } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { openBlobPanel, useUi } from "../store.ts";
 import { FindBar } from "./FindBar.tsx";
@@ -34,7 +34,7 @@ const blobData: BlobPayload = {
 
 describe("BlobPane", () => {
   it("renders the historical file lines and line numbers", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", blobData.rev, 2);
 
     vi.stubGlobal(
@@ -57,7 +57,7 @@ describe("BlobPane", () => {
   });
 
   it("offers 'Commit changes' button that opens the commit session", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", blobData.rev, 2);
 
     vi.stubGlobal(
@@ -77,12 +77,11 @@ describe("BlobPane", () => {
     fireEvent.click(commitBtn);
 
     expect(useUi.getState().activeCommit?.oid).toBe(blobData.rev);
-    expect(useUi.getState().activeCommit?.owner).toBe("octo");
-    expect(useUi.getState().activeCommit?.repo).toBe("purr");
+    expect(useUi.getState().activeCommit?.repoPath).toBe("octo/purr");
   });
 
   it("handles binary file indication", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/logo.png", blobData.rev);
 
     vi.stubGlobal(
@@ -181,7 +180,7 @@ describe("BlobPane blame", () => {
     });
 
   it("shows each block's commit once, through the repository blame route", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const requests: string[] = [];
     vi.stubGlobal("fetch", routed(requests, null));
@@ -199,7 +198,7 @@ describe("BlobPane blame", () => {
   });
 
   it("Blame before this change opens the parent at the line, says how certain, and goes back and forward", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const requests: string[] = [];
     vi.stubGlobal(
@@ -242,7 +241,7 @@ describe("BlobPane blame", () => {
   });
 
   it("a nearest line says the line was rewritten", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     vi.stubGlobal("fetch", routed([], { kind: "nearest", parent, path: "src/widget.ts", line: 4 }));
     renderWithData(<BlobPane panelId={panelId} />, { session });
@@ -288,7 +287,7 @@ describe("BlobPane blame", () => {
   };
 
   it("a lookup that answers after the panel moved on is dropped", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const lookup = held();
     vi.stubGlobal("fetch", lookup.fetch([]));
@@ -313,7 +312,7 @@ describe("BlobPane blame", () => {
   });
 
   it("a lookup that answers after Back is dropped", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const lookup = held();
     const requests: string[] = [];
@@ -344,7 +343,7 @@ describe("BlobPane blame", () => {
   });
 
   it("a lookup that answers after Back and Forward is dropped, though the pane is back", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const lookup = held();
     const requests: string[] = [];
@@ -377,7 +376,7 @@ describe("BlobPane blame", () => {
   });
 
   it("a block one pane learns can't go back is disabled in every pane showing it", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const one = openBlobPanel("src/widget.ts", c1, 2);
     const two = openBlobPanel("src/widget.ts", "other-revision", 2);
     vi.stubGlobal("fetch", routed([], { kind: "none", reason: "binary" }));
@@ -405,7 +404,7 @@ describe("BlobPane blame", () => {
   });
 
   it("of two lookups in flight, the later click wins", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const pending: ((value: unknown) => void)[] = [];
     vi.stubGlobal(
@@ -445,7 +444,7 @@ describe("BlobPane blame", () => {
   });
 
   it("a lookup that ran out of time says to try again", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     vi.stubGlobal("fetch", routed([], { kind: "retry", reason: "paused" }));
     renderWithData(<BlobPane panelId={panelId} />, { session });
@@ -462,7 +461,7 @@ describe("BlobPane blame", () => {
   });
 
   it("splits one commit's lines into blocks where they weren't together in it", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const lines = blame().lines.map((line, i) => ({
       ...line,
@@ -489,7 +488,7 @@ describe("BlobPane blame", () => {
   });
 
   it("says when blame failed and retries", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     let failing = true;
     vi.stubGlobal(
@@ -514,7 +513,7 @@ describe("BlobPane blame", () => {
   });
 
   it("a block the server can't go back from is disabled, saying why", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     vi.stubGlobal("fetch", routed([], { kind: "none", reason: "created" }));
     renderWithData(<BlobPane panelId={panelId} />, { session, client: queryClient });
@@ -530,7 +529,7 @@ describe("BlobPane blame", () => {
   });
 
   it("scrolls the line it went back to into view", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
     const longer = { ...blobData, lines: ["one", "two", "three", "four", "five"], totalLines: 5 };
@@ -563,7 +562,7 @@ describe("BlobPane blame", () => {
   });
 
   it("capturePlace records the scrolled visible line when the reader scrolled away from targetLine", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", blobData.rev, 1);
     const longer: BlobPayload = {
       ...blobData,
@@ -614,7 +613,7 @@ describe("BlobPane blame", () => {
 
 describe("BlobPane server-side syntax highlighting", () => {
   it("renders escaped text before the server highlight resolves, then renders server HTML", async () => {
-    const pr = { owner: "octo", repo: "purr", number: 1 };
+    const pr = testRef(1);
     resetUi({ pr });
     const panelId = openBlobPanel("src/widget.ts", blobData.rev, 1);
 
@@ -657,7 +656,7 @@ describe("BlobPane server-side syntax highlighting", () => {
     // Verify PR-scoped highlight route was requested
     expect(
       requestedUrls.some((u) =>
-        u.startsWith(`/api/pr/octo/purr/1/highlight?rev=${blobData.rev}&path=src%2Fwidget.ts`),
+        u.startsWith(`/api/pr/L1/highlight?rev=${blobData.rev}&path=src%2Fwidget.ts`),
       ),
     ).toBe(true);
 
@@ -690,7 +689,7 @@ describe("BlobPane server-side syntax highlighting", () => {
   it("requests the repo-scoped highlight route when opened on a repo session (no PR)", async () => {
     resetUi({
       pr: null,
-      activeCommit: { owner: "octo", repo: "purr", oid: blobData.rev, tab: "tab-1" },
+      activeCommit: { repoPath: "octo/purr", oid: blobData.rev, tab: "tab-1" },
     });
     const panelId = openBlobPanel("src/widget.ts", blobData.rev, 1);
     const requestedUrls: string[] = [];
@@ -740,7 +739,7 @@ describe("BlobPane server-side syntax highlighting", () => {
 });
 
 it("finds whole-file matches, reveals next/previous, and omits whole-file handoff", async () => {
-  resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+  resetUi({ pr: testRef(1) });
   const panelId = openBlobPanel("src/widget.ts", blobData.rev);
   vi.stubGlobal(
     "fetch",
@@ -792,7 +791,7 @@ it("finds whole-file matches, reveals next/previous, and omits whole-file handof
 });
 
 it("reports 0 unloaded files on binary blobs and supports selection actions + F12 definition peek", async () => {
-  resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+  resetUi({ pr: testRef(1) });
   const binaryPanelId = openBlobPanel("src/logo.png", blobData.rev);
   const codeBlob: BlobPayload = {
     ...blobData,
@@ -896,8 +895,8 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
     const lastTouchOid = "e".repeat(40);
     resetUi({
       pr: null,
-      activeCommit: { owner: "octo", repo: "purr", oid: viewingOid, tab: "tab-1" },
-      commitTabs: [{ owner: "octo", repo: "purr", oid: viewingOid, tab: "tab-1" }],
+      activeCommit: { repoPath: "octo/purr", oid: viewingOid, tab: "tab-1" },
+      commitTabs: [{ repoPath: "octo/purr", oid: viewingOid, tab: "tab-1" }],
     });
     const panelId = openBlobPanel("src/untouched.ts", viewingOid, 4);
     expect(useUi.getState().panels.panels.some((p) => p.kind === "blob")).toBe(false);
@@ -959,8 +958,7 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
     const lastBtn = await screen.findByRole("button", { name: "Last commit" });
     fireEvent.click(lastBtn);
     expect(useUi.getState().activeCommit).toMatchObject({
-      owner: "octo",
-      repo: "purr",
+      repoPath: "octo/purr",
       oid: lastTouchOid,
       path: "src/old-untouched.ts",
     });
@@ -971,9 +969,9 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
     const c1 = "1".repeat(40);
     // Background PR is octo/purr#1, while CommitViewer is inspecting acme/lib@c2
     resetUi({
-      pr: { owner: "octo", repo: "purr", number: 1 },
-      activeCommit: { owner: "acme", repo: "lib", oid: c2, tab: "tab-acme" },
-      commitTabs: [{ owner: "acme", repo: "lib", oid: c2, tab: "tab-acme" }],
+      pr: testRef(1),
+      activeCommit: { repoPath: "acme/lib", oid: c2, tab: "tab-acme" },
+      commitTabs: [{ repoPath: "acme/lib", oid: c2, tab: "tab-acme" }],
     });
     const panelId = openBlobPanel("src/mod.ts", c2, 1);
     const urls: string[] = [];
@@ -1060,8 +1058,7 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
     expect(screen.queryByRole("button", { name: "Last commit" })).toBeNull();
     fireEvent.click(prevChangeBtn);
     expect(useUi.getState().activeCommit).toMatchObject({
-      owner: "acme",
-      repo: "lib",
+      repoPath: "acme/lib",
       oid: c1,
       path: "src/mod.ts",
     });
@@ -1069,7 +1066,7 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
 
     // Outside CommitViewer, when diff proves rev modified path, /history is NOT eagerly fetched
     urls.length = 0;
-    resetUi({ pr: { owner: "acme", repo: "lib", number: 2 }, activeCommit: null });
+    resetUi({ pr: testRef(2, { repoPath: "acme/lib" }), activeCommit: null });
     const prPanelId = openBlobPanel("src/mod.ts", c2, 1);
     renderWithData(<BlobPane panelId={prPanelId} />);
     await screen.findByRole("button", { name: "Open commit" });
@@ -1080,7 +1077,7 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
     const r0 = "9".repeat(40);
     const r1 = "8".repeat(40);
     const r2 = "7".repeat(40);
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, activeCommit: null });
+    resetUi({ pr: testRef(1), activeCommit: null });
     const panelId = openBlobPanel("src/widget.ts", r0, 1);
 
     vi.stubGlobal(
@@ -1196,7 +1193,7 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
     const snapOid = "f".repeat(40);
     const introOid = "b".repeat(40);
     const parentOid = "a".repeat(40);
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const panelId = openBlobPanel("src/widget.ts", snapOid, 2);
 
     vi.stubGlobal(
@@ -1309,8 +1306,7 @@ describe("BlobPane provenance, last-touching commit, history popover, and blame 
     await waitFor(() => expect(screen.getByText("@fffffff")).toBeTruthy());
     fireEvent.click(await screen.findByRole("button", { name: "bbbbbbb" }));
     expect(useUi.getState().activeCommit).toMatchObject({
-      owner: "octo",
-      repo: "purr",
+      repoPath: "octo/purr",
       oid: introOid,
       path: "src/legacy-widget.ts",
       focus: { path: "src/legacy-widget.ts", line: 10 },

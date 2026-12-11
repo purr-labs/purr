@@ -22,6 +22,7 @@ import {
 } from "../src/outbox.ts";
 import { outboxStoreFor } from "../src/server.ts";
 import * as store from "../src/state.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
   answerBuildAs,
@@ -33,6 +34,9 @@ import {
 import { tmpDir } from "./helpers/tmp.ts";
 
 const asOctocat = { userId: "U_octocat" };
+// The identities as requests name them: by identity key.
+const octocatKey = builtIdentityKey("github.com", asOctocat.userId);
+const hubotKey = builtIdentityKey("github.com", asHubot.userId);
 
 const codeOf = async (response: Response): Promise<unknown> => {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test boundary
@@ -99,14 +103,14 @@ void test("1a: GET .../session does not migrate legacy local drafts while unrout
   const acting = await fetch(`${pr}/acting`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ userId: asOctocat.userId }),
+    body: JSON.stringify({ identityKey: octocatKey }),
   });
   assert.equal(acting.status, 200);
   assert.equal(pendingCreates, 0, "PUT .../acting itself posts nothing to GitHub");
 
   // Next GET .../session sees confirmed identity and migrates the legacy drafts once.
   const confirmedOpen = await fetch(`${pr}/session`, {
-    headers: { "x-purr-identity": asOctocat.userId },
+    headers: { "x-purr-identity": octocatKey },
   });
   assert.equal(confirmedOpen.status, 200);
   assert.equal(pendingCreates, 1, "legacy drafts migrate once identity is confirmed");
@@ -124,17 +128,21 @@ void test("1b: every GitHub-mutating PR route is held by unanswered notice, whil
 
   // Trigger a re-route notice by asking GET .../acting for an unknown/unusable identity.
   const actingRes = await fetch(`${pr}/acting`, {
-    headers: { "x-purr-identity": "U_gone" },
+    headers: { "x-purr-identity": builtIdentityKey("github.com", "U_gone") },
   });
   assert.equal(actingRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test boundary
-  const acting = (await actingRes.json()) as { userId: string; revision: string; notice: unknown };
+  const acting = (await actingRes.json()) as {
+    identityKey: string;
+    revision: string;
+    notice: unknown;
+  };
   assert.ok(acting.notice !== null, "expected an unanswered notice");
 
   const headers = {
     "content-type": "application/json",
     "x-purr-account": acting.revision,
-    "x-purr-identity": acting.userId,
+    "x-purr-identity": acting.identityKey,
   };
 
   const gatedRequests: readonly [method: string, path: string, body: unknown][] = [
@@ -212,14 +220,14 @@ void test("1c: POST .../merge/ack enforces X-Purr-Account revision and X-Purr-Id
   const acting = await fetch(`${pr}/acting`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ userId: asOctocat.userId }),
+    body: JSON.stringify({ identityKey: octocatKey }),
   });
   assert.equal(acting.status, 200);
 
   // Missing X-Purr-Account -> 400 account-revision-required
   const missing = await fetch(`${pr}/merge/ack`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-purr-identity": asOctocat.userId },
+    headers: { "content-type": "application/json", "x-purr-identity": octocatKey },
     body: JSON.stringify({ opId: "op-1", revision: "rev-1" }),
   });
   assert.equal(missing.status, 400);
@@ -231,7 +239,7 @@ void test("1c: POST .../merge/ack enforces X-Purr-Account revision and X-Purr-Id
     headers: {
       "content-type": "application/json",
       "x-purr-account": "stale-rev",
-      "x-purr-identity": asOctocat.userId,
+      "x-purr-identity": octocatKey,
     },
     body: JSON.stringify({ opId: "op-1", revision: "rev-1" }),
   });
@@ -244,7 +252,7 @@ void test("1c: POST .../merge/ack enforces X-Purr-Account revision and X-Purr-Id
     headers: {
       "content-type": "application/json",
       "x-purr-account": octoRev,
-      "x-purr-identity": asHubot.userId,
+      "x-purr-identity": hubotKey,
     },
     body: JSON.stringify({ opId: "op-1", revision: "rev-1" }),
   });
@@ -257,7 +265,7 @@ void test("1c: POST .../merge/ack enforces X-Purr-Account revision and X-Purr-Id
     headers: {
       "content-type": "application/json",
       "x-purr-account": octoRev,
-      "x-purr-identity": asOctocat.userId,
+      "x-purr-identity": octocatKey,
     },
     body: JSON.stringify({ opId: "op-1", revision: "rev-1" }),
   });
@@ -277,13 +285,13 @@ void test("1d: adoptDescription aborts when tab switches identity mid-request", 
       await fetch(`${pr}/acting`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId: asOctocat.userId }),
+        body: JSON.stringify({ identityKey: octocatKey }),
       })
     ).status,
     200,
   );
   assert.equal(
-    (await fetch(`${pr}/session`, { headers: { "x-purr-identity": asOctocat.userId } })).status,
+    (await fetch(`${pr}/session`, { headers: { "x-purr-identity": octocatKey } })).status,
     200,
   );
 
@@ -295,7 +303,7 @@ void test("1d: adoptDescription aborts when tab switches identity mid-request", 
   );
 
   const descReq = fetch(`${pr}/review/description`, {
-    headers: { "x-purr-identity": asOctocat.userId },
+    headers: { "x-purr-identity": octocatKey },
   });
   await gate.reached();
 
@@ -306,15 +314,15 @@ void test("1d: adoptDescription aborts when tab switches identity mid-request", 
         method: "PUT",
         headers: {
           "content-type": "application/json",
-          "x-purr-identity": asOctocat.userId,
+          "x-purr-identity": octocatKey,
         },
-        body: JSON.stringify({ userId: asHubot.userId }),
+        body: JSON.stringify({ identityKey: hubotKey }),
       })
     ).status,
     200,
   );
   const hubotOpen = await fetch(`${pr}/session`, {
-    headers: { "x-purr-identity": asHubot.userId },
+    headers: { "x-purr-identity": hubotKey },
   });
   assert.equal(hubotOpen.status, 200, await hubotOpen.text());
   const hubotBodyBefore = sessions.peek(ref)?.pr.body;
@@ -388,13 +396,13 @@ void test("1d: acknowledgeAndReadReview does not return another identity's pendi
       await fetch(`${pr}/acting`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId: asOctocat.userId }),
+        body: JSON.stringify({ identityKey: octocatKey }),
       })
     ).status,
     200,
   );
   assert.equal(
-    (await fetch(`${pr}/session`, { headers: { "x-purr-identity": asOctocat.userId } })).status,
+    (await fetch(`${pr}/session`, { headers: { "x-purr-identity": octocatKey } })).status,
     200,
   );
 
@@ -410,7 +418,7 @@ void test("1d: acknowledgeAndReadReview does not return another identity's pendi
     headers: {
       "content-type": "application/json",
       "x-purr-account": identities.default.account.revision(),
-      "x-purr-identity": asOctocat.userId,
+      "x-purr-identity": octocatKey,
     },
     body: JSON.stringify({ body: "hello from octo" }),
   });
@@ -423,15 +431,15 @@ void test("1d: acknowledgeAndReadReview does not return another identity's pendi
         method: "PUT",
         headers: {
           "content-type": "application/json",
-          "x-purr-identity": asOctocat.userId,
+          "x-purr-identity": octocatKey,
         },
-        body: JSON.stringify({ userId: asHubot.userId }),
+        body: JSON.stringify({ identityKey: hubotKey }),
       })
     ).status,
     200,
   );
   const hubotOpen = await fetch(`${pr}/session`, {
-    headers: { "x-purr-identity": asHubot.userId },
+    headers: { "x-purr-identity": hubotKey },
   });
   assert.equal(hubotOpen.status, 200, await hubotOpen.text());
 
@@ -588,13 +596,13 @@ void test("1f: server rejects cross-identity outbox edit/delete and invalidates 
       await fetch(`${pr}/acting`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId: asHubot.userId }),
+        body: JSON.stringify({ identityKey: hubotKey }),
       })
     ).status,
     200,
   );
   const hubotOpen = await fetch(`${pr}/session`, {
-    headers: { "x-purr-identity": asHubot.userId },
+    headers: { "x-purr-identity": hubotKey },
   });
   assert.equal(hubotOpen.status, 200, await hubotOpen.text());
   const hubotCtx = identities.contextFor(asHubot);
@@ -616,7 +624,7 @@ void test("1f: server rejects cross-identity outbox edit/delete and invalidates 
     headers: {
       "content-type": "application/json",
       "x-purr-account": hubotCtx.account.revision(),
-      "x-purr-identity": asHubot.userId,
+      "x-purr-identity": hubotKey,
     },
     body: JSON.stringify({ id: toLocalId(octoEntry.id), body: "tampered" }),
   });
@@ -629,7 +637,7 @@ void test("1f: server rejects cross-identity outbox edit/delete and invalidates 
     headers: {
       "content-type": "application/json",
       "x-purr-account": hubotCtx.account.revision(),
-      "x-purr-identity": asHubot.userId,
+      "x-purr-identity": hubotKey,
     },
     body: JSON.stringify({ id: toLocalId(octoEntry.id) }),
   });
@@ -660,7 +668,7 @@ void test("1f: server rejects cross-identity outbox edit/delete and invalidates 
     headers: {
       "content-type": "application/json",
       "x-purr-account": hubotCtx.account.revision(),
-      "x-purr-identity": asHubot.userId,
+      "x-purr-identity": hubotKey,
     },
     body: JSON.stringify({ entryIds: [legacyEntry.id] }),
   });
@@ -705,19 +713,21 @@ void test("1g: /api/asset-proxy leases from the PR's pinned identity when pr que
       await origFetch(`${pr}/acting`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId: asHubot.userId }),
+        body: JSON.stringify({ identityKey: hubotKey }),
       })
     ).status,
     200,
   );
   assert.equal(
-    (await origFetch(`${pr}/session`, { headers: { "x-purr-identity": asHubot.userId } })).status,
+    (await origFetch(`${pr}/session`, { headers: { "x-purr-identity": hubotKey } })).status,
     200,
   );
 
   const assetUrl = "https://github.com/user-attachments/assets/pinned-shot";
+  // The client names the PR by its locator, as it names it everywhere.
+  const prLocator = builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 });
   const res = await origFetch(
-    `${baseUrl}/api/asset-proxy?url=${encodeURIComponent(assetUrl)}&pr=${encodeURIComponent("octo/smoke#1")}`,
+    `${baseUrl}/api/asset-proxy?url=${encodeURIComponent(assetUrl)}&pr=${encodeURIComponent(prLocator)}`,
   );
   assert.equal(res.status, 200);
   assert.equal(

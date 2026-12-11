@@ -5,7 +5,7 @@
 import { prApiPath, type MergeOperationView } from "@purr/api-types";
 
 import { send } from "../api.ts";
-import { parsePrRefKey } from "./prRef.ts";
+
 import { browsePrefix, checksKey, mergeBoxKey, mergeOperationsKey, reviewKey } from "../queries.ts";
 import { toast } from "../store.ts";
 import { queryClient } from "../queryClient.ts";
@@ -13,48 +13,39 @@ import { mergeFailed, mergeQueueNotice, mergedToast } from "./mergeCopy.ts";
 
 /** What settling an operation does, injectable for tests. */
 export interface SettleDeps {
-  /** Checks, timeline, dashboard and box for the op's PR. */
-  invalidate: (prKey: string) => void;
+  /** Checks, timeline, dashboard and box for the op's PR (its locator). */
+  invalidate: (locator: string) => void;
   /** The box only (pending revisions). */
-  invalidateBox: (prKey: string) => void;
+  invalidateBox: (locator: string) => void;
   toast: (op: MergeOperationView) => void;
   ack: (op: MergeOperationView) => Promise<void>;
 }
 
 /** Dismisses a settled operation at the revision this window saw (async-merge spec §3.6). */
 export const acknowledgeMergeOperation = async (op: MergeOperationView): Promise<void> => {
-  const ref = parsePrRefKey(op.prKey);
-  if (ref === null) return;
-  await send("POST", `${prApiPath(ref)}/merge/ack`, {
+  await send("POST", `${prApiPath(op)}/merge/ack`, {
     opId: op.opId,
     revision: op.revision,
   });
 };
 
 const defaultDeps = (): SettleDeps => ({
-  invalidate: (prKey) => {
-    const ref = parsePrRefKey(prKey);
-    if (ref === null) return;
+  invalidate: (ref) => {
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(ref) });
     void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
     void queryClient.invalidateQueries({ queryKey: checksKey(ref) });
     void queryClient.invalidateQueries({ queryKey: reviewKey(ref) });
     void queryClient.invalidateQueries({ queryKey: browsePrefix });
   },
-  invalidateBox: (prKey) => {
-    const ref = parsePrRefKey(prKey);
-    if (ref !== null) {
-      void queryClient.invalidateQueries({ queryKey: mergeBoxKey(ref) });
-      void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
-    }
+  invalidateBox: (ref) => {
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(ref) });
+    void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
   },
   toast: (op) => {
-    const ref = parsePrRefKey(op.prKey);
-    if (ref === null) return;
     if (op.state === "merged") {
       toast(
         mergedToast({
-          number: ref.number,
+          number: op.number,
           // The op's own target, resolved by the server at submission: an
           // SSE-first settle must not fall back to a stale layer base (§3.1).
           baseRefName: op.target,
@@ -106,12 +97,12 @@ export const settleMergeOperation = (
   const deps = isSettleDeps(depsOrOptions) ? depsOrOptions : (depsOrOptions?.deps ?? defaultDeps());
 
   if (!SETTLES.has(op.state)) {
-    deps.invalidateBox(op.prKey);
+    deps.invalidateBox(op.locator);
     return;
   }
   if (b.lastRevision.get(op.opId) !== op.revision) {
     b.lastRevision.set(op.opId, op.revision);
-    deps.invalidate(op.prKey);
+    deps.invalidate(op.locator);
   }
   if (
     DEFINITIVE.has(op.state) &&

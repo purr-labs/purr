@@ -16,8 +16,12 @@ import { createMergeOpStore, prKeyOf, refOfPrKey } from "../src/mergeOps.ts";
 import { refKey } from "../src/processStamps.ts";
 import { mergeRecentPrs } from "../src/sessions.ts";
 import { ledgerKey } from "../src/ledger.ts";
-import { prKey as uiPrKey } from "../src/uiState.ts";
-import { legacyKey, legacyKeyAsGiven, refFromLegacyKey } from "../src/providers/github/prKeys.ts";
+import {
+  legacyKey,
+  legacyKeyAsGiven,
+  legacyKeyNamesFolded,
+  refFromLegacyKey,
+} from "../src/providers/github/prKeys.ts";
 import * as prFiles from "../src/prFiles.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -192,7 +196,8 @@ for (const golden of GOLDEN) {
   void test(`PR keys stay byte-identical: ${name}`, () => {
     assert.equal(refKey(ref), golden.refKey);
     assert.equal(ledgerKey(slugOf(ref), ref.number), golden.ledgerKey);
-    assert.equal(uiPrKey(ref.owner, ref.repo, ref.number), golden.uiKey);
+    // The v1 ui-state bucket key (read back by the v2 import) and the browse stack key.
+    assert.equal(legacyKeyNamesFolded(ref), golden.uiKey);
     assert.equal(prKeyOf(ref), golden.mergeOpKey);
     assert.deepEqual(refOfPrKey(golden.mergeOpKey), ref);
   });
@@ -220,7 +225,7 @@ void test("odd inputs keep their old keys and paths", (t) => {
     "café/smoke#9007199254740992",
   );
   assert.equal(refKey({ owner: "O", repo: "R", number: Number.NaN }), "o/r#nan");
-  assert.equal(uiPrKey("O", "R", Number.NaN), "o/r#NaN");
+  assert.equal(legacyKeyNamesFolded({ owner: "O", repo: "R", number: Number.NaN }), "o/r#NaN");
   assert.equal(ledgerKey("Octo", 1), "octo#1");
   assert.equal(prKeyOf({ owner: "-x", repo: ".", number: -7 }), "-x/.#-7");
   assert.deepEqual(refOfPrKey("Octo/Smoke#0007"), { owner: "Octo", repo: "Smoke", number: 7 });

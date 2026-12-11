@@ -1,6 +1,9 @@
-// Hash-based location: `#pr=owner/repo/number&file=…&commit=…&view=…&dir=…`,
-// so a view can be bookmarked or shared. `pr` is the top-level route key —
-// without it the app shows the landing. Defaults ("head" scope, unified view,
+// Hash-based location: `#pr=<locator>&file=…&commit=…&view=…&dir=…`, so a
+// view can be bookmarked or shared. `pr` is the top-level route key — without
+// it the app shows the landing. It carries the PR's locator, which is only
+// ever compared and carried: a locator no open tab has opens a tab by it at
+// once. A legacy `owner/repo/number` value is the server's to read
+// (`POST /api/prs/resolve`), which names its locator. Defaults ("head" scope, unified view,
 // single-file view) are omitted. `commit` carries the scope verbatim: a
 // single oid, or a commit range `from..to` (lib/scope.ts) — old single-value
 // links keep working unchanged.
@@ -18,7 +21,7 @@
 // more; the pane's open state and width are display prefs, not location, so
 // they have no params of their own.
 
-import type { PrRefPayload } from "@purr/api-types";
+import type { PrLocated } from "@purr/api-types";
 import { parsePrParam } from "@purr/github-refs";
 
 export type ViewMode = "unified" | "split";
@@ -27,7 +30,8 @@ export const isViewMode = (value: string): value is ViewMode =>
   value === "unified" || value === "split";
 
 export interface HashLocation {
-  pr: PrRefPayload | null;
+  /** The `pr` value as written: a locator, or text naming a PR for the server to read. */
+  pr: string | null;
   file: string | null;
   commit: string | null;
   view: ViewMode | null;
@@ -37,13 +41,15 @@ export interface HashLocation {
   conversation: boolean;
 }
 
-export const buildPrParam = ({ owner, repo, number }: PrRefPayload): string =>
-  `${owner}/${repo}/${number}`;
+/**
+ * Whether a hash's `pr` is a legacy `owner/repo/number`, which only the server can turn into a
+ * locator. Any other value is a locator the server wrote, carried as it is.
+ */
+export const isLegacyPrParam = (value: string): boolean => parsePrParam(value) !== null;
 
-/** Whether two route keys name the same PR (or are both the landing). */
-export const samePrRef = (a: PrRefPayload | null, b: PrRefPayload | null): boolean =>
-  a === b ||
-  (a !== null && b !== null && a.owner === b.owner && a.repo === b.repo && a.number === b.number);
+/** Whether two refs name the same PR (or are both the landing). */
+export const samePrRef = (a: PrLocated | null, b: PrLocated | null): boolean =>
+  a === b || (a !== null && b !== null && a.locator === b.locator);
 
 /** `dir` on the wire: "/" stands for the root, since "" would read as absent. */
 const parseDirParam = (value: string | null): string | null => {
@@ -62,7 +68,7 @@ export const parseHash = (hash: string): HashLocation => {
   const scope = params.get("commit");
   const conversation = scope === LEGACY_OVERVIEW_SCOPE;
   return {
-    pr: parsePrParam(params.get("pr")),
+    pr: params.get("pr") || null,
     file: params.get("file"),
     commit: conversation ? null : scope,
     view: view && isViewMode(view) ? view : null,
@@ -72,14 +78,14 @@ export const parseHash = (hash: string): HashLocation => {
 };
 
 export const buildHash = (
-  pr: PrRefPayload | null,
+  pr: PrLocated | null,
   path: string | null,
   scope: string,
   view: ViewMode,
   dir: string | null = null,
 ): string => {
   const params = new URLSearchParams();
-  if (pr) params.set("pr", buildPrParam(pr));
+  if (pr) params.set("pr", pr.locator);
   if (path) params.set("file", path);
   if (scope !== "head") params.set("commit", scope);
   if (view !== "unified") params.set("view", view);

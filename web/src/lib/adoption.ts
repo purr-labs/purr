@@ -1,4 +1,4 @@
-import type { PrRefPayload, LedgerStamp } from "@purr/api-types";
+import type { PrLocated, LedgerStamp } from "@purr/api-types";
 import { seeEpoch } from "./reviewOwners.ts";
 
 export class SupersededAnswer extends Error {
@@ -14,7 +14,7 @@ export interface Stamped {
 }
 
 /** Whether `next` replaces `current` as the entry's snapshot (spec §3.2). */
-export const adopts = (pr: PrRefPayload, current: Stamped | undefined, next: Stamped): boolean => {
+export const adopts = (pr: PrLocated, current: Stamped | undefined, next: Stamped): boolean => {
   if (current?.stamp) {
     seeEpoch(pr, current.stamp.epoch);
   }

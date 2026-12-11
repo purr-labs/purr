@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import type { PrActingPayload } from "@purr/api-types";
+import { prApiPath, type PrActingPayload } from "@purr/api-types";
 import {
   ApiError,
   DiscardedResponseError,
@@ -28,26 +28,36 @@ import {
   type ActingAnswer,
 } from "./queries/acting.ts";
 
-const ref = { owner: "octo", repo: "purr", number: 7 };
-const PR = "/api/pr/octo/purr/7";
+// A PR route is scoped only when its segment names a provider (holds a `:`), so this
+// locator carries one; the client never reads what it names.
+const ref = { locator: "test:L1", repoPath: "octo/purr", repoName: "purr", number: 7 };
+const PR = prApiPath(ref);
 
 const acting = (over: Partial<PrActingPayload> = {}): PrActingPayload => ({
-  userId: "u-work",
+  identityKey: "u-work",
   login: "work",
   revision: "rev-work",
   notice: null,
   choices: [],
+  scopes: { repo: { key: "octo/purr", label: "octo/purr" }, owner: { key: "octo", label: "octo" } },
   ...over,
 });
 
-const json = (body: unknown, status = 200, revision?: string): Response =>
-  new Response(JSON.stringify(body), {
+const json = (body: unknown, status = 200, revision?: string): Response => {
+  const text = JSON.stringify(body);
+  const response = new Response(text, {
     status,
     headers: {
       "content-type": "application/json",
       ...(revision === undefined ? {} : { "x-purr-account": revision }),
     },
   });
+  // Parsed in the test's own realm: the platform Response parses into another realm's
+  // objects, which TanStack's structural sharing never treats as plain (nested objects such
+  // as `scopes` would never be kept), unlike a browser's.
+  response.json = () => Promise.resolve(JSON.parse(text));
+  return response;
+};
 
 const ndjson = (revision: string): Response =>
   new Response(`${JSON.stringify({ kind: "end" })}\n`, {
@@ -120,7 +130,11 @@ describe("PR-scoped requests", () => {
   it("an unbound PR's requests name no identity", async () => {
     const net = server((call) =>
       call.path === `${PR}/acting`
-        ? json(acting({ userId: null, login: null, revision: "rev-default" }), 200, "rev-default")
+        ? json(
+            acting({ identityKey: null, login: null, revision: "rev-default" }),
+            200,
+            "rev-default",
+          )
         : json({}, 200, "rev-default"),
     );
     await api(`${PR}/session`);
@@ -133,12 +147,15 @@ describe("PR-scoped requests", () => {
     const net = server((call) =>
       call.method === "GET" && call.path === `${PR}/acting` && gets++ === 0
         ? pending.promise
-        : json(acting({ userId: "u-home", revision: "rev-home" }), 200, "rev-home"),
+        : json(acting({ identityKey: "u-home", revision: "rev-home" }), 200, "rev-home"),
     );
     const first = ensureActing(ref);
     await vi.waitFor(() => expect(net.actingReads()).toHaveLength(1));
     // The answer is not in: neither another GET nor the PUT waits for it.
-    const switched = api(`${PR}/acting`, { method: "PUT", body: JSON.stringify({ userId: "x" }) });
+    const switched = api(`${PR}/acting`, {
+      method: "PUT",
+      body: JSON.stringify({ identityKey: "x" }),
+    });
     const read = api(`${PR}/acting`);
     await expect(switched).resolves.toMatchObject({ revision: "rev-home" });
     await expect(read).resolves.toMatchObject({ revision: "rev-home" });
@@ -221,7 +238,7 @@ describe("PR-scoped requests", () => {
     await vi.waitFor(() => expect(net.actingReads()).toHaveLength(2));
     expect(net.to("session")).toHaveLength(0);
     // The same account, another identity id: the read goes out naming it.
-    reread.resolve(json(acting({ userId: "u-work-2" }), 200, "rev-work"));
+    reread.resolve(json(acting({ identityKey: "u-work-2" }), 200, "rev-work"));
     await read;
     expect(net.to("session")[0]!.headers["X-Purr-Identity"]).toBe("u-work-2");
   });
@@ -239,7 +256,9 @@ describe("PR-scoped requests", () => {
       void queryClient.invalidateQueries({ queryKey: actingKey(ref), refetchType: "all" });
       await vi.waitFor(() => expect(net.actingReads()).toHaveLength(2));
       const move = () =>
-        reread.resolve(json(acting({ userId: "u-home", revision: "rev-home" }), 200, "rev-home"));
+        reread.resolve(
+          json(acting({ identityKey: "u-home", revision: "rev-home" }), 200, "rev-home"),
+        );
       return { net, move };
     };
 
@@ -315,11 +334,11 @@ describe("PR-scoped requests", () => {
     expect(net.to("review/comments")[0]!.headers["X-Purr-Identity"]).toBeUndefined();
   });
 
-  it("a case-variant PR path is scoped to the tab's own PR", async () => {
+  it("an unencoded locator path is scoped to the same PR as its encoded form", async () => {
     const net = server((call) =>
       call.path === `${PR}/acting` ? json(acting(), 200, "rev-work") : json({}, 200, "rev-work"),
     );
-    await api("/api/pr/Octo/PURR/7/session");
+    await api(`/api/pr/${ref.locator}/session`);
     expect(net.actingReads()).toHaveLength(1);
     expect(net.calls.at(-1)!.headers["X-Purr-Identity"]).toBe("u-work");
   });
@@ -348,7 +367,7 @@ describe("PR-scoped requests", () => {
     const net = server((call) => {
       if (call.path === "/api/auth") return json({ revision: "rev-2" }, 200, "rev-2");
       if (call.path === `${PR}/acting`)
-        return json(acting({ userId: "u-default", revision }), 200, revision);
+        return json(acting({ identityKey: "u-default", revision }), 200, revision);
       return json({}, 200, "rev-2");
     });
     await ensureActing(ref);
@@ -369,11 +388,11 @@ describe("PR-scoped requests", () => {
         return refused("rev-home");
       });
       await ensureActing(ref);
-      answer = acting({ userId: "u-home", revision: "rev-home" });
+      answer = acting({ identityKey: "u-home", revision: "rev-home" });
       await expect(api(`${PR}/session`)).rejects.toBeInstanceOf(DiscardedResponseError);
       expect(net.actingReads()).toHaveLength(2);
       expect(net.to("session")).toHaveLength(1);
-      expect(queryClient.getQueryData<ActingAnswer>(actingKey(ref))?.userId).toBe("u-home");
+      expect(queryClient.getQueryData<ActingAnswer>(actingKey(ref))?.identityKey).toBe("u-home");
     });
 
     it("a read whose revision still holds goes again, once, naming the new identity", async () => {
@@ -385,7 +404,7 @@ describe("PR-scoped requests", () => {
           : refused("rev-work");
       });
       await ensureActing(ref);
-      answer = acting({ userId: "u-other" });
+      answer = acting({ identityKey: "u-other" });
       await expect(api(`${PR}/session`)).resolves.toEqual({ ok: true });
       expect(net.to("session").map((c) => c.headers["X-Purr-Identity"])).toEqual([
         "u-work",
@@ -400,7 +419,7 @@ describe("PR-scoped requests", () => {
         return refused("rev-home");
       });
       await ensureActing(ref);
-      answer = acting({ userId: "u-home", revision: "rev-home" });
+      answer = acting({ identityKey: "u-home", revision: "rev-home" });
       const write = post(`${PR}/review/comments`, { body: "hi" });
       await expect(write).rejects.toBeInstanceOf(ApiError);
       await expect(write).rejects.toMatchObject({ status: 409, code: "identity-changed" });
@@ -415,14 +434,14 @@ describe("PR-scoped requests", () => {
       ["a write", () => post(`${PR}/review/comments`, { body: "hi" })],
     ])("%s of a default-served PR resyncs the account", async (_, send) => {
       await setAccountRevision("rev-1");
-      let answer = acting({ userId: "u-old", revision: "rev-1" });
+      let answer = acting({ identityKey: "u-old", revision: "rev-1" });
       const net = server((call) => {
         if (call.path === "/api/auth") return json({ revision: "rev-2" }, 200, "rev-2");
         if (call.path === `${PR}/acting`) return json(answer, 200, answer.revision);
         return refused("rev-2");
       });
       await ensureActing(ref);
-      answer = acting({ userId: "u-new", revision: "rev-2" });
+      answer = acting({ identityKey: "u-new", revision: "rev-2" });
       await expect(send()).rejects.toBeInstanceOf(Error);
       expect(net.calls.filter((c) => c.path === "/api/auth")).toHaveLength(1);
       expect(getAccountRevision()).toBe("rev-2");
@@ -436,7 +455,7 @@ describe("PR-scoped requests", () => {
         return refused("rev-home");
       });
       await ensureActing(ref);
-      answer = acting({ userId: "u-home", revision: "rev-home" });
+      answer = acting({ identityKey: "u-home", revision: "rev-home" });
       await expect(api(`${PR}/session`)).rejects.toBeInstanceOf(DiscardedResponseError);
       expect(net.calls.some((c) => c.path === "/api/auth")).toBe(false);
     });
@@ -448,7 +467,7 @@ describe("PR-scoped requests", () => {
         return refused("rev-home");
       });
       await ensureActing(ref);
-      answer = acting({ userId: "u-home", revision: "rev-home" });
+      answer = acting({ identityKey: "u-home", revision: "rev-home" });
       const outcome = await enqueue(ref, {
         intent: {
           scope: "head",

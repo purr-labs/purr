@@ -10,12 +10,13 @@ import { previousGithubData } from "./account.ts";
 import { actingKey, adoptActing, installPrScope } from "./acting.ts";
 import { statusKey } from "./keys.ts";
 
-const answer = (userId: string, revision: string): PrActingPayload => ({
-  userId,
-  login: userId,
+const answer = (identityKey: string, revision: string): PrActingPayload => ({
+  identityKey,
+  login: identityKey,
   revision,
   notice: null,
   choices: [],
+  scopes: { repo: { key: "octo/purr", label: "octo/purr" }, owner: { key: "octo", label: "octo" } },
 });
 
 /** What the acting query's `queryFn` stores for an answer. */

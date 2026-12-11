@@ -5,7 +5,7 @@
 // way the web app does, then saves the state and cache trees it wrote under
 // `test/fixtures/installs/<name>/`, with the run's temp root replaced by a token.
 //
-//   bun scripts/recordInstallFixture.ts F0|F1
+//   bun scripts/recordInstallFixture.ts F0|F1|F2
 //
 // Run once per fixture; the output is committed. Rerunning rewrites the fixture; run
 // `bun run fmt` after it (the files are read as JSON, so their layout doesn't matter), and

@@ -17,6 +17,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 import { answerBuildAs, hubot, queryOf, startWith } from "./helpers/multiAccountServer.ts";
 
 /* -------------------------------------------------------------------- 2a */
@@ -438,8 +439,8 @@ void test("2c: replacing sole unconfirmed identity via POST /api/auth/token rebi
 
   // Tab should now act as U_work (not stuck on unconfirmed U_octocat).
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test boundary
-  const acting = (await (await fetch(`${s.pr}/acting`)).json()) as { userId: string };
-  assert.equal(acting.userId, "U_work");
+  const acting = (await (await fetch(`${s.pr}/acting`)).json()) as { identityKey: string };
+  assert.equal(acting.identityKey, builtIdentityKey("github.com", "U_work"));
   assert.deepEqual(markLoginsOf(gh), [], "owed marks wait until refresh");
 
   // Refresh reconciles the owed Viewed mark as work!
@@ -517,7 +518,7 @@ void test("2c: switching a tab with live deferred pushes away from an unconfirme
   const switched = await fetch(`${pr}/acting`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ userId: hubot.userId }),
+    body: JSON.stringify({ identityKey: builtIdentityKey("github.com", hubot.userId) }),
   });
   assert.equal(switched.status, 200, await switched.text());
   assert.deepEqual(markLoginsOf(gh), [], "nothing pushed before refresh");
@@ -526,12 +527,16 @@ void test("2c: switching a tab with live deferred pushes away from an unconfirme
   answerBuildAs(gh, 1, head.oid, hubot.login);
   answerBuildAs(gh, 1, head.oid, hubot.login);
   assert.equal(
-    (await fetch(`${pr}/session`, { headers: { "x-purr-identity": hubot.userId } })).status,
+    (
+      await fetch(`${pr}/session`, {
+        headers: { "x-purr-identity": builtIdentityKey("github.com", hubot.userId) },
+      })
+    ).status,
     200,
   );
   const refreshed = await fetch(`${pr}/refresh`, {
     method: "POST",
-    headers: { "x-purr-identity": hubot.userId },
+    headers: { "x-purr-identity": builtIdentityKey("github.com", hubot.userId) },
   });
   assert.equal(refreshed.status, 200, await refreshed.text());
   for (let i = 0; i < 150 && markLoginsOf(gh).length === 0; i++) {

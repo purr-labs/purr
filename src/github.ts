@@ -72,7 +72,7 @@ export {
 } from "./githubErrors.ts";
 import type { GitHubBucket } from "./githubBudget.ts";
 import type { QueueObservation } from "./poller.ts";
-import { isOnOrigin, isUrlShaped, parsePrRef, splitRepoName } from "@purr/github-refs";
+import { isOnOrigin, isUrlShaped, parsePrRef, splitRepoName, type PrRef } from "@purr/github-refs";
 import { asMergeStateStatus } from "./mergeBox.ts";
 import {
   graphqlRollupToChecksOverall,
@@ -121,10 +121,8 @@ import type {
   PrGithubState,
   PrIdentity,
   PrInvolvement,
-  PrRefPayload,
-  PrStack,
-  PrStackLayer,
-  PrStackSummary,
+  PrStackRead,
+  PrStackSummaryRead,
   ReactionContent,
   ReactionGroup,
   ReviewCommentPayload,
@@ -323,7 +321,7 @@ export interface PullRequestStatus {
    */
   mergeStateStatus: MergeStateStatus | null;
   mergeable: MergeableState | null;
-  stack?: PrStackSummary | null;
+  stack?: PrStackSummaryRead | null;
   inMergeQueue?: boolean;
   autoMergeEnabled?: boolean;
   stackLayers?: StackLayerMergeFacts[];
@@ -571,7 +569,9 @@ export interface PrSearchRequest {
   withUnresolvedThreads?: boolean;
 }
 
-export interface PrSearchResult<Row extends SearchResultPr = BrowsePrRow> {
+export interface PrSearchResult<
+  Row extends SearchResultPr<PrRef> = BrowsePrRow<PrRef, PrStackSummaryRead>,
+> {
   rows: Row[];
   /** GitHub's `issueCount` — the FULL match count, not `rows.length`. */
   total: number;
@@ -739,7 +739,7 @@ interface WireSearchNode {
  */
 const finderNodeToRow = (
   node: WireSearchNode | null,
-): (SearchResultPr & { updatedAt: string; isDraft: boolean }) | null => {
+): (SearchResultPr<PrRef> & { updatedAt: string; isDraft: boolean }) | null => {
   // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
   if (!node || node.__typename !== "PullRequest") return null;
   if (typeof node.number !== "number") return null;
@@ -768,7 +768,7 @@ const finderNodeToRow = (
  * needs the header. Same three-state rule as `PrIdentity.stack` — see
  * `stackHeaderFromNode`.
  */
-const stackSummaryFromNode = (node: unknown): PrStackSummary | null | undefined =>
+const stackSummaryFromNode = (node: unknown): PrStackSummaryRead | null | undefined =>
   stackHeaderFromNode(node);
 
 /**
@@ -1059,7 +1059,7 @@ const PR_IDENTITY_FRAGMENT =
  * alone (it also skips any document that already `includes("rateLimit")`, so
  * the two compose).
  */
-export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
+export const prIdentitiesQuery = (refs: readonly PrRef[]): string => {
   const aliases = refs
     .map(
       (ref, index) =>
@@ -1075,7 +1075,7 @@ export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
 export type DetailedIdentityOutcome =
   | {
       kind: "ok";
-      identity: PrIdentity & {
+      identity: PrIdentity<PrStackRead> & {
         headRefOid: string;
         selfReady?: boolean;
         stackLayers?: StackLayerMergeFacts[];
@@ -1200,7 +1200,7 @@ interface WireStackNode {
  * can't see it) is skipped, not fatal; layers sort ascending by position,
  * GitHub's own order untrusted.
  */
-export const stackFromAlias = (node: unknown): PrStack | null | undefined => {
+export const stackFromAlias = (node: unknown): PrStackRead | null | undefined => {
   const header = stackHeaderFromNode(node);
   if (header === null || header === undefined) return header;
   const { number, size, baseRefName, position } = header;
@@ -1212,7 +1212,7 @@ export const stackFromAlias = (node: unknown): PrStack | null | undefined => {
     isRecord(stackNode.entries) && Array.isArray(stackNode.entries.nodes)
       ? stackNode.entries.nodes
       : [];
-  const layers: PrStackLayer[] = [];
+  const layers: PrStackRead["layers"] = [];
   for (const raw of nodes) {
     if (!isRecord(raw)) continue;
     const pr = raw.pullRequest;
@@ -1755,7 +1755,7 @@ const QUEUE_STATUS_FIELDS =
  * number are inlined as literals for the reason `prIdentitiesQuery` gives —
  * every ref has passed `makePrRef`'s validation, so none can escape a literal.
  */
-export const mergeQueueStatusQuery = (refs: readonly PrRefPayload[]): string => {
+export const mergeQueueStatusQuery = (refs: readonly PrRef[]): string => {
   const aliases = refs
     .map(
       (ref, index) =>
@@ -2031,7 +2031,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight search deduplication
   const inflightSearches = new Map<
     string,
-    Promise<PrSearchResult | PrSearchResult<SearchResultPr>>
+    Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>>
   >();
 
   const trackedHttp = async (lease: Lease, req: GitHubRequest): Promise<GitHubResponse> => {
@@ -3163,7 +3163,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     const searchNodeToEntry = (
       node: WireSearchNode | null,
-    ): { row: BrowsePrRow; singleReady: boolean } | null => {
+    ): { row: BrowsePrRow<PrRef, PrStackSummaryRead>; singleReady: boolean } | null => {
       const base = finderNodeToRow(node);
       if (!base || !node) return null;
       const headCommit = node.commits?.nodes?.[0]?.commit;
@@ -3184,7 +3184,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           if (!reviewer) return [];
           const asCodeOwner = request?.asCodeOwner === true;
           if (reviewer.login) return [{ login: reviewer.login, asCodeOwner }];
-          return reviewer.slug ? [{ team: reviewer.slug, asCodeOwner }] : [];
+          // A team requested on a PR belongs to the repo's owner: name it in full
+          // (`org/slug`), so no reader has to take the owner apart from a repo path.
+          return reviewer.slug ? [{ team: `${base.owner}/${reviewer.slug}`, asCodeOwner }] : [];
         },
       );
       const latestReviews = (node.latestReviews?.nodes ?? []).flatMap((entry) =>
@@ -3221,7 +3223,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         hasChangesRequestedReview,
         checks: graphqlRollupToChecksOverall(checks),
       });
-      const row: BrowsePrRow = {
+      const row: BrowsePrRow<PrRef, PrStackSummaryRead> = {
         ...base,
         source: "scope",
         createdAt: node.createdAt ?? "",
@@ -3299,7 +3301,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const runSearch = async (
       lease: Lease,
       request: PrSearchRequest,
-    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>> => {
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>> => {
       const selection = request.selection ?? "browse";
       const first = Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE);
       const query =
@@ -3383,16 +3385,16 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
     function searchPrs(
       request: PrSearchRequest & { selection: "finder" },
-    ): Promise<PrSearchResult<SearchResultPr>>;
+    ): Promise<PrSearchResult<SearchResultPr<PrRef>>>;
     function searchPrs(
       request: PrSearchRequest & { selection?: "browse" },
     ): Promise<PrSearchResult>;
     function searchPrs(
       request: PrSearchRequest,
-    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>>;
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>>;
     async function searchPrs(
       request: PrSearchRequest,
-    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>> {
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr<PrRef>>> {
       const lease = await getLease();
       const key = `${lease.generation}:${searchKey(request)}`;
       const pending = inflightSearches.get(key);
@@ -3648,7 +3650,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       value: unknown,
       asOf: string,
     ):
-      | (PrIdentity & {
+      | (PrIdentity<PrStackRead> & {
           headRefOid: string;
           selfReady?: boolean;
           stackLayers?: StackLayerMergeFacts[];
@@ -3697,7 +3699,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * Detailed identity outcomes per ref, mapping aliases and classifying NOT_FOUND vs other errors.
      */
     const pullRequestIdentitiesDetailed = async (
-      refs: readonly PrRefPayload[],
+      refs: readonly PrRef[],
     ): Promise<DetailedIdentitiesResult> => {
       if (refs.length === 0) return { byKey: {} };
       if (refs.length > MAX_IDENTITY_ALIASES) {
@@ -6414,7 +6416,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * answer is absent; the poller keeps its last observation for it.
      */
     const mergeQueueStatusFor = async (
-      refs: readonly PrRefPayload[],
+      refs: readonly PrRef[],
       options: { signal?: AbortSignal } = {},
     ): Promise<Map<string, QueueStatus>> => {
       const statuses = new Map<string, QueueStatus>();

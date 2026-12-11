@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "identities": {
+    "U_hubot": {
+      "refreshedAt": "2026-12-06T07:12:43.212Z",
+      "credentialAt": "2026-12-06T07:12:43.202Z-2fb67bfc-a93a-428e-b754-775d201685d5",
+      "complete": {
+        "orgs": true,
+        "repos": true,
+        "teams": true
+      },
+      "orgs": [],
+      "repos": ["octo/smoke"],
+      "privateRepos": [],
+      "teams": [],
+      "needsAuthorising": [],
+      "notVisibleRepos": {},
+      "checkedOwners": {},
+      "involvement": {}
+    },
+    "U_octocat": {
+      "refreshedAt": "2026-12-06T07:12:43.220Z",
+      "credentialAt": "2026-12-06T07:12:43.189Z-b4e9fcd7-3a86-4ad3-b308-38d1427e2c14",
+      "complete": {
+        "orgs": true,
+        "repos": true,
+        "teams": true
+      },
+      "orgs": [],
+      "repos": ["octo/smoke"],
+      "privateRepos": [],
+      "teams": [],
+      "needsAuthorising": [],
+      "notVisibleRepos": {},
+      "checkedOwners": {},
+      "involvement": {}
+    }
+  }
+}

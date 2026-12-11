@@ -10,11 +10,11 @@ import type {
   EnableAutoMergeRequestBody,
   EnableAutoMergeResultPayload,
   MergeBoxPayload,
-  MergeErrorPayload,
   MergeErrorCode,
+  MergeErrorPayload,
   MergeMethod,
-  MergeOperationView,
   MergeOperationsPayload,
+  MergeOperationView,
   MergeReadPayload,
   MergeRequestBody,
   MergeResultPayload,
@@ -29,6 +29,7 @@ import type {
 } from "@purr/api-types";
 
 import type { GitHub } from "./github.ts";
+import { wireMergeOp } from "./providers/github/wireKeys.ts";
 import type * as githubModule from "./github.ts";
 import { AccountChangedError } from "./account/account.ts";
 import {
@@ -57,6 +58,7 @@ import {
   prKeyOf,
   type MergeOpStore,
   type MergeStarter,
+  type MergeOperationRead,
   type MergeOpSubmitted,
 } from "./mergeOps.ts";
 import type { OwnMergeState, Poller } from "./poller.ts";
@@ -394,6 +396,8 @@ export interface MergeServiceTimeouts {
 }
 
 export interface MergeServiceDeps {
+  /** The served host, as `HostProfile.host`: what a merge operation's locator names it on. */
+  host: string;
   poller: Poller;
   sessions: SessionManager;
   mergeOpStore: MergeOpStore;
@@ -601,6 +605,11 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
   },
 };
 
+/** A served PR's operation that no locator names: a request can only name a PR by its locator. */
+const unreachableUnlocated = (prKey: string): never => {
+  throw new Error(`no locator names the merge operation's PR ${prKey}`);
+};
+
 /** The identity a merge posts as: the account of the client it is submitted through. */
 const startedByOf = (gh: GitHub): { startedBy?: MergeStarter } => {
   const state = gh.account.state();
@@ -618,7 +627,16 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
   const observeGetTimeoutMs = deps.timeouts?.observeGetTimeoutMs ?? 10_000;
   const stackEnrichTimeoutMs = deps.timeouts?.stackEnrichTimeoutMs ?? 5000;
 
-  const operationsOf = async (opsKey: string): Promise<MergeOperationView[]> => {
+  /** `view` as an answer carries it (`wireMergeOp`); left out for a PR no locator names. */
+  const wired = (view: MergeOperationRead): MergeOperationView | undefined =>
+    wireMergeOp(deps.host, view);
+  const wiredAll = (views: readonly MergeOperationRead[]): MergeOperationView[] =>
+    views.flatMap((view) => {
+      const one = wired(view);
+      return one === undefined ? [] : [one];
+    });
+
+  const operationsOf = async (opsKey: string): Promise<MergeOperationRead[]> => {
     try {
       return await deps.mergeOps.viewsFor(opsKey);
     } catch (error) {
@@ -641,9 +659,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
           "in_flight",
           "a merge of this pull request is already running",
           undefined,
-          {
-            operation: view,
-          },
+          { operation: wired(view) },
         );
       }
       if (blocking === "outcome_unknown") {
@@ -651,7 +667,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
           "outcome_unknown",
           "an earlier merge's outcome is unknown — check it on GitHub, then dismiss it",
           undefined,
-          { operation: view },
+          { operation: wired(view) },
         );
       }
     }
@@ -735,7 +751,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     return { box, wire };
   };
 
-  const operationView = async (opsKey: string, opId: string): Promise<MergeOperationView> => {
+  const operationView = async (opsKey: string, opId: string): Promise<MergeOperationRead> => {
     const view = (await deps.mergeOps.viewsFor(opsKey)).find(
       (candidate) => candidate.opId === opId,
     );
@@ -781,6 +797,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         deleteBranch: input.deleteBranch,
       },
       ...startedByOf(gh),
+      ...(session.pr.url ? { prUrl: session.pr.url } : {}),
     });
     await deps.mergeOps.publishChanged(opsKey);
 
@@ -908,7 +925,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         view.result?.code !== undefined
           ? { code: view.result.code, message: view.result.message ?? "the merge failed" }
           : classifyMergeError(new Error(view.result?.message ?? "the merge failed"));
-      throw new MergeRefused(refusal.code, refusal.message, undefined, { operation: view });
+      throw new MergeRefused(refusal.code, refusal.message, undefined, { operation: wired(view) });
     }
 
     let deletion: BranchDeletion = { deleted: false };
@@ -924,7 +941,8 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     }
     return {
       checks: withStackTrunkLifecycle(deps.poller.checks(ref), gate.box.stack),
-      operation: view,
+      // The request named this PR by its locator, so its operation has one.
+      operation: wired(view) ?? unreachableUnlocated(view.prKey),
       branchDeleted: deletion.deleted,
       ...(deletion.error !== undefined && { branchDeleteError: deletion.error }),
     };
@@ -1042,7 +1060,11 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       let box: MergeBoxPayload | null = null;
       let boxError: MergeErrorPayload | null = null;
       if (!deps.isOnline()) {
-        return { box, boxError: { error: "You're offline", code: "offline" }, operations };
+        return {
+          box,
+          boxError: { error: "You're offline", code: "offline" },
+          operations: wiredAll(operations),
+        };
       }
       if (!stillServes()) throw new AccountChangedError("binding moved");
       try {
@@ -1086,13 +1108,12 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       if (box !== null && operations.some((view) => isBlockingForAdmission(view) !== null)) {
         box = { ...box, startActions: [], updateBranchOffered: false, stackRebase: null };
       }
-      return { box, boxError, operations };
+      return { box, boxError, operations: wiredAll(operations) };
     },
 
     operations: async (ref: PrRef): Promise<MergeOperationsPayload> => {
       const opsKey = prKeyOf(ref);
-      const operations = await operationsOf(opsKey);
-      return { operations };
+      return { operations: wiredAll(await operationsOf(opsKey)) };
     },
 
     startMerge: async (

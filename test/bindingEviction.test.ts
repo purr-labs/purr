@@ -7,7 +7,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
-import type { PrActingPayload } from "@purr/api-types";
+import {
+  CLIENT_PROTOCOL,
+  CLIENT_PROTOCOL_HEADER,
+  prApiPath,
+  type PrActingPayload,
+} from "@purr/api-types";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
@@ -33,8 +38,13 @@ type Started = Awaited<ReturnType<typeof startWith>>;
 const octocat = { login: "octocat", userId: "U_octocat" };
 const refOf = (number: number): PrRef => ({ owner: "octo", repo: "smoke", number });
 const keyOf = (ref: PrRef): string => `${ref.owner}/${ref.repo}#${ref.number}`;
-const prUrl = (s: Started, { owner, repo, number }: PrRef): string =>
-  `${new URL(s.pr).origin}/api/pr/${owner}/${repo}/${number}`;
+/** `ref`'s locator, spelled out as the wire names it. */
+const locatorOf = (ref: PrRef): string =>
+  `github:github.com:${ref.owner}/${ref.repo}#${ref.number}`;
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const identityKeyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+const prUrl = (s: Started, ref: PrRef): string =>
+  `${new URL(s.pr).origin}${prApiPath({ locator: locatorOf(ref) })}`;
 
 const bodyOf = async <T>(response: Response): Promise<T> => {
   const text = await response.text();
@@ -46,7 +56,7 @@ const bodyOf = async <T>(response: Response): Promise<T> => {
 const getActing = (s: Started, ref: PrRef, userId?: string): Promise<Response> =>
   fetch(
     `${prUrl(s, ref)}/acting`,
-    userId === undefined ? {} : { headers: { "x-purr-identity": userId } },
+    userId === undefined ? {} : { headers: { "x-purr-identity": identityKeyOf(userId) } },
   );
 
 /** A window's presence: the PRs it shows a tab for. */
@@ -54,7 +64,7 @@ const show = async (s: Started, seq: number, refs: PrRef[], window = "w1"): Prom
   const res = await fetch(`${new URL(s.pr).origin}/api/presence`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ window, seq, prs: refs.map(keyOf) }),
+    body: JSON.stringify({ window, seq, prs: refs.map(locatorOf) }),
   });
   assert.equal(res.status, 200, await res.clone().text());
 };
@@ -80,7 +90,10 @@ void test("200 open/close cycles leave no binding for a PR with no presence and 
     const ref = refOf(n);
     await show(s, seq++, [ref]);
     // An acting-only tab: the tab strip's acting read binds it; no session is opened.
-    assert.equal((await bodyOf<PrActingPayload>(await getActing(s, ref))).userId, octocat.userId);
+    assert.equal(
+      (await bodyOf<PrActingPayload>(await getActing(s, ref))).identityKey,
+      identityKeyOf(octocat.userId),
+    );
     await show(s, seq++, []);
   }
   const sessions = withSession(s);
@@ -225,8 +238,8 @@ void test("a late poll result for an evicted PR lands as no one's: its binding s
   await s.identities.liveFor(asHubot)?.account.ready;
   await show(s, 1, [ref]);
   assert.equal(
-    (await bodyOf<PrActingPayload>(await getActing(s, ref, hubot.userId))).userId,
-    hubot.userId,
+    (await bodyOf<PrActingPayload>(await getActing(s, ref, hubot.userId))).identityKey,
+    identityKeyOf(hubot.userId),
   );
   assert.equal(s.hook.contextOf(ref), s.identities.liveFor(asHubot));
 
@@ -235,7 +248,7 @@ void test("a late poll result for an evicted PR lands as no one's: its binding s
     as: hubot.login,
   });
   const strip = fetch(
-    `${new URL(s.pr).origin}/api/prs/identity?prs=${encodeURIComponent(keyOf(ref))}`,
+    `${new URL(s.pr).origin}/api/prs/identity?prs=${encodeURIComponent(locatorOf(ref))}`,
   );
   await gate.reached();
   // The tab closes: PR 3 is evicted while hubot's read is in flight.
@@ -273,7 +286,13 @@ const slowWrite = (
 } => {
   const req = httpRequest(url, {
     method: "POST",
-    headers: { ...headers, "content-type": "application/json", "content-length": `${body.length}` },
+    // A raw request, not `fetch`: it names the client protocol itself, as the web client does.
+    headers: {
+      ...headers,
+      [CLIENT_PROTOCOL_HEADER]: CLIENT_PROTOCOL,
+      "content-type": "application/json",
+      "content-length": `${body.length}`,
+    },
   });
   const response = new Promise<{ status: number; text: string }>((resolve, reject) => {
     req.on("response", (res) => {
@@ -300,7 +319,7 @@ void test("an eviction racing a write's admission does not admit it under a drop
   await show(s, 1, [s.ref]);
   const write = slowWrite(
     `${s.pr}/review/conversation`,
-    { "x-purr-account": s.gh.account.revision(), "x-purr-identity": octocat.userId },
+    { "x-purr-account": s.gh.account.revision(), "x-purr-identity": identityKeyOf(octocat.userId) },
     JSON.stringify({ body: "hello" }),
   );
   write.response.catch(() => {});
@@ -412,7 +431,7 @@ void test("an unanswered guess is discarded with its binding: a reopen routes ag
     headers: {
       "content-type": "application/json",
       "x-purr-account": s.gh.account.revision(),
-      "x-purr-identity": octocat.userId,
+      "x-purr-identity": identityKeyOf(octocat.userId),
     },
     body: JSON.stringify({ body: "hello" }),
   });

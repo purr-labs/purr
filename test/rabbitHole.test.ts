@@ -30,6 +30,12 @@ import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { prApiPath } from "@purr/api-types";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** A PR's route prefix on github.com, named by its locator as the client names it. */
+const prRoute = (owner: string, repo: string, number: number): string =>
+  prApiPath({ locator: builtLocator("github.com", { owner, repo, number }) });
 
 const sharedEngine = createEngine({ grammarsDir: testGrammarsDir() });
 
@@ -564,7 +570,7 @@ void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:rep
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const prUrl = `${baseUrl}/api/pr/octo/rhsmoke/1`;
+  const prUrl = `${baseUrl}${prRoute("octo", "rhsmoke", 1)}`;
 
   gh.respond(
     rawPrResponse({
@@ -2162,11 +2168,11 @@ void test("Call-site file cap (> 16 callers) emits honest truncations and suppor
       updatedAt: "2026-09-01T00:01:00Z",
     }),
   );
-  const opened = await fetch(`${baseUrl}/api/pr/octo/rhcap/1/session`);
+  const opened = await fetch(`${baseUrl}${prRoute("octo", "rhcap", 1)}/session`);
   assert.equal(opened.status, 200);
 
   const httpDefaultRes = await fetch(
-    `${baseUrl}/api/pr/octo/rhcap/1/rabbit-hole?rev=head&path=src%2Flogger.ts&line=1&column=26&direction=up`,
+    `${baseUrl}${prRoute("octo", "rhcap", 1)}/rabbit-hole?rev=head&path=src%2Flogger.ts&line=1&column=26&direction=up`,
   );
   assert.equal(httpDefaultRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
@@ -2175,7 +2181,7 @@ void test("Call-site file cap (> 16 callers) emits honest truncations and suppor
   assert.deepEqual(httpDefault.truncations, expectedCap);
 
   const httpMoreRes = await fetch(
-    `${baseUrl}/api/pr/octo/rhcap/1/rabbit-hole?rev=head&path=src%2Flogger.ts&line=1&column=26&direction=up&maxCallsiteFiles=20`,
+    `${baseUrl}${prRoute("octo", "rhcap", 1)}/rabbit-hole?rev=head&path=src%2Flogger.ts&line=1&column=26&direction=up&maxCallsiteFiles=20`,
   );
   assert.equal(httpMoreRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
@@ -2431,11 +2437,11 @@ void test("Depth-4 horizon honesty: change at hop 5 marks below.complete=false w
       updatedAt: "2026-09-01T00:01:00Z",
     }),
   );
-  const opened = await fetch(`${baseUrl}/api/pr/octo/rhdeep/1/session`);
+  const opened = await fetch(`${baseUrl}${prRoute("octo", "rhdeep", 1)}/session`);
   assert.equal(opened.status, 200);
 
   const httpDeepRes = await fetch(
-    `${baseUrl}/api/pr/octo/rhdeep/1/rabbit-hole?rev=head&path=src%2Ff0.ts&line=2&column=19&direction=down&deepBelow=1`,
+    `${baseUrl}${prRoute("octo", "rhdeep", 1)}/rabbit-hole?rev=head&path=src%2Ff0.ts&line=2&column=19&direction=down&deepBelow=1`,
   );
   assert.equal(httpDeepRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
@@ -2571,10 +2577,10 @@ void test("HTTP includeBelow=0 skips edge.below computation while returning iden
       updatedAt: "2026-09-01T00:01:00Z",
     }),
   );
-  const opened = await fetch(`${baseUrl}/api/pr/octo/rhbelow0/1/session`);
+  const opened = await fetch(`${baseUrl}${prRoute("octo", "rhbelow0", 1)}/session`);
   assert.equal(opened.status, 200);
 
-  const baseQuery = `${baseUrl}/api/pr/octo/rhbelow0/1/rabbit-hole?rev=head&path=src%2Fentry.ts&line=2&column=22&direction=down`;
+  const baseQuery = `${baseUrl}${prRoute("octo", "rhbelow0", 1)}/rabbit-hole?rev=head&path=src%2Fentry.ts&line=2&column=22&direction=down`;
   const withBelowRes = await fetch(baseQuery);
   assert.equal(withBelowRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
@@ -2814,11 +2820,11 @@ void test("onlyDirection: true and HTTP ?direction=down resolve down cross-file 
       updatedAt: "2026-09-01T00:01:00Z",
     }),
   );
-  const opened = await fetch(`${baseUrl}/api/pr/octo/rhdir/1/session`);
+  const opened = await fetch(`${baseUrl}${prRoute("octo", "rhdir", 1)}/session`);
   assert.equal(opened.status, 200);
 
   const httpDownRes = await fetch(
-    `${baseUrl}/api/pr/octo/rhdir/1/rabbit-hole?rev=head&path=src%2Fhandler.ts&line=2&column=28&direction=down`,
+    `${baseUrl}${prRoute("octo", "rhdir", 1)}/rabbit-hole?rev=head&path=src%2Fhandler.ts&line=2&column=28&direction=down`,
   );
   assert.equal(httpDownRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
@@ -2830,7 +2836,7 @@ void test("onlyDirection: true and HTTP ?direction=down resolve down cross-file 
   );
 
   const httpUpRes = await fetch(
-    `${baseUrl}/api/pr/octo/rhdir/1/rabbit-hole?rev=head&path=src%2Fhandler.ts&line=2&column=28&direction=up`,
+    `${baseUrl}${prRoute("octo", "rhdir", 1)}/rabbit-hole?rev=head&path=src%2Fhandler.ts&line=2&column=28&direction=up`,
   );
   assert.equal(httpUpRes.status, 200);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON

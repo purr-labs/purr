@@ -9,14 +9,14 @@ import { authKey } from "../queries.ts";
 import { actingKey, installPrScope } from "../queries/acting.ts";
 import { useActingLogin } from "../queries/auth.ts";
 import { useUi } from "../store.ts";
-import { fixtureRef } from "../test/fixtures.tsx";
+import { fixtureRef, testRef } from "../test/fixtures.tsx";
 import { ActingAs } from "./ActingAs.tsx";
 import { IdentityTags } from "./multiIdentityUi.tsx";
 import { PrRevisionProvider } from "./PrRevisionProvider.tsx";
 
 const twoIdentities: AuthPayload["identities"] = [
-  { userId: "u-jane", login: "jane", source: "gh", status: "active", confirmed: true },
-  { userId: "u-work", login: "work", source: "app", status: "available", confirmed: true },
+  { identityKey: "u-jane", login: "jane", source: "gh", status: "active", confirmed: true },
+  { identityKey: "u-work", login: "work", source: "app", status: "available", confirmed: true },
 ];
 
 const auth = (over: Partial<AuthPayload>): AuthPayload => ({
@@ -110,7 +110,7 @@ describe("ActingAs", () => {
 });
 
 const actingAnswer = (over: Partial<PrActingPayload>) => ({
-  userId: "u-work",
+  identityKey: "u-work",
   login: "work",
   revision: "rev-work",
   notice: null,
@@ -132,7 +132,7 @@ describe("ActingAs follows the PR's tab identity", () => {
     uninstall = installPrScope();
     const client = clientWith(auth({}));
     client.setQueryData(actingKey(fixtureRef), actingAnswer({}));
-    client.setQueryData(actingKey({ ...fixtureRef, number: 8 }), actingAnswer({ login: "home" }));
+    client.setQueryData(actingKey(testRef(8)), actingAnswer({ login: "home" }));
     render(<ActingAs pr={fixtureRef} />, { wrapper: wrapperFor(client) });
     expect(screen.getByText("as @work")).toBeTruthy();
     expect(screen.queryByText("as @jane")).toBeNull();
@@ -141,7 +141,7 @@ describe("ActingAs follows the PR's tab identity", () => {
   it("names the active identity for an unbound PR, and nothing while signed out", async () => {
     uninstall = installPrScope();
     const client = clientWith(auth({}));
-    client.setQueryData(actingKey(fixtureRef), actingAnswer({ userId: null, login: null }));
+    client.setQueryData(actingKey(fixtureRef), actingAnswer({ identityKey: null, login: null }));
     const { unmount } = render(<ActingAs pr={fixtureRef} />, { wrapper: wrapperFor(client) });
     expect(screen.getByText("as @jane")).toBeTruthy();
     unmount();
@@ -207,7 +207,7 @@ describe("ActingAs rows add no observers", () => {
     const { unmount } = render(
       <>
         {Array.from({ length: 50 }, (_, index) => (
-          <IdentityTags key={index} userIds={["u-work"]} max={1} plain />
+          <IdentityTags key={index} identityKeys={["u-work"]} max={1} plain />
         ))}
       </>,
       { wrapper: wrapperFor(client) },

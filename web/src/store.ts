@@ -25,6 +25,7 @@ import type {
   BlobOutline,
   CommitRefPayload,
   PrIdentity,
+  PrLocated,
   PrRefPayload,
   RabbitHoleDirection,
   RabbitHoleFilterMode,
@@ -36,6 +37,7 @@ import type {
 import { findUsesQuery } from "@purr/symbols";
 
 import type { LastSeenMark } from "./lib/activity.ts";
+import { hasDetails, type PrTab } from "./lib/prRef.ts";
 import { FOCUSABLE } from "./lib/focusTrap.ts";
 import { mergeIdentity } from "./lib/tabIdentity.ts";
 import {
@@ -58,10 +60,10 @@ import {
   replyDraftKey,
   type DraftMeta,
 } from "./lib/drafts.ts";
-import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
+import { isLegacyPrParam, isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import type { InboxFilter } from "./lib/inbox.ts";
 import { panelLayoutOf } from "./lib/layoutStorage.ts";
-import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
+
 import {
   hadPriorGlobalWithoutReleases,
   isImageDiffMode,
@@ -191,7 +193,6 @@ export interface BlameTarget {
  * Defined in lib/prRef.ts so `lib/uiState.ts` — which this module imports — can
  * mint the same key without an import cycle.
  */
-export const prTabKey = prRefKey;
 
 export type { InspectorState, InspectorTab, TabGroupColor, TabGroupRecord };
 
@@ -602,11 +603,11 @@ export interface UiState extends PrSnapshot {
   /** One-shot search-sheet prefill consumed on the open edge. */
   searchPrefill: { query: string; path: string | null } | null;
   /** The open PR — the app's top-level route key. Null shows the landing. */
-  pr: PrRefPayload | null;
+  pr: PrTab | null;
   /** Image currently displayed in the in-app lightbox modal, or null when closed. */
   lightboxImage: LightboxImage | null;
   /** Every open PR tab, in strip order. `pr` is always one of these (or null). */
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
   /** Custom PR tab groups. */
   tabGroups: readonly TabGroupRecord[];
   /** Branch names dismissed from auto-grouping by headRefName. */
@@ -632,7 +633,7 @@ export interface UiState extends PrSnapshot {
    * foreground review session visited in memory. Cleared when that PR is closed
    * or when the last PR is closed, and never set on background-open or reorder.
    */
-  lastReviewRef: PrRefPayload | null;
+  lastReviewRef: PrTab | null;
   /**
    * Whether the top-level route is final. False only during boot, and only when
    * an active tab was RESTORED from the saved session: `purr <pr>` outranks it,
@@ -641,7 +642,13 @@ export interface UiState extends PrSnapshot {
    * `useRoutedPr` in queries.ts.
    */
   routeSettled: boolean;
-  /** Inactive tabs' UI state, keyed by `prTabKey`. */
+  /**
+   * The boot location hash whose legacy `owner/repo/number` link the server is reading
+   * (`routeToHash` in App.tsx), null when none is: until it is answered, nothing else routes
+   * (the boot answer, a restored tab, the hash's own sync).
+   */
+  pendingLink: string | null;
+  /** Inactive tabs' UI state, keyed by locator. */
   stash: Readonly<Record<string, PrSnapshot>>;
   view: ViewMode;
   /**
@@ -797,7 +804,7 @@ export interface UiState extends PrSnapshot {
    */
   editingPaths: ReadonlyMap<string, number>;
   /**
-   * The tab indicator's per-tab watermark, keyed by `prTabKey` — see
+   * The tab indicator's per-tab watermark, keyed by locator — see
    * `markSeen` for the advance rules and `lib/activity.ts` for what a tab's
    * dot/tooltip derive from it. A TOP-LEVEL map across every open tab (not
    * part of the flattened per-tab `PrSnapshot` above), because the tab strip
@@ -812,7 +819,7 @@ export interface UiState extends PrSnapshot {
   lastSeen: Readonly<Record<string, LastSeenMark>>;
   /**
    * Every OPEN tab's identity snapshot — title, author, state, branches —
-   * keyed by `prTabKey`. Restored from `SessionUiState.tabIdentities` at boot
+   * keyed by locator. Restored from `SessionUiState.tabIdentities` at boot
    * (synchronously, with the strip itself: the first paint already shows every
    * tab's title, online or offline, with zero requests) and updated only
    * through `upsertTabIdentity`. An absent key is a tab purr knows nothing
@@ -826,7 +833,7 @@ export interface UiState extends PrSnapshot {
   identities: Readonly<Record<string, PrIdentity>>;
   /**
    * The identity id each PR's tab is served as, from its acting answer, keyed
-   * by `prTabKey` — what a restored tab names on its first acting request
+   * by locator — what a restored tab names on its first acting request
    * (`SessionUiState.tabActing`). Written only by `adoptActing`
    * (`queries/acting.ts`) through `setTabActing`, and dropped when its tab
    * closes (which also removes the PR's acting answer). Kept for a PR with
@@ -838,7 +845,7 @@ export interface UiState extends PrSnapshot {
   tabActing: Readonly<Record<string, string>>;
   /**
    * One-shot row identities (`BrowsePrRow.via`, relayed unchanged) from the dashboard row that
-   * opened each PR's tab (spec §8.1 step 3), keyed by `prTabKey`. In memory
+   * opened each PR's tab (spec §8.1 step 3), keyed by locator. In memory
    * only — never persisted — and cleared only when `adoptActing` adopts an
    * answer or `closeTab` closes the tab, so `actingQuery` retries keep it.
    */
@@ -868,8 +875,8 @@ export interface RabbitHoleSeed {
   column: number;
   side?: Side;
   surface: "diff" | "blob" | "commit";
-  owner?: string;
-  repo?: string;
+  /** The repository the token was read in (`owner/name`), when the surface names one. */
+  repoPath?: string;
   diffOid?: string;
   parent?: string;
   symbolHint?: string;
@@ -1016,29 +1023,48 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
 /* ------------------------------------------------------- the boot session
  *
  * The saved tab strip and the URL, reconciled. A deep-linked PR is always the
- * active tab and is appended to the strip if it wasn't already in it; otherwise
- * the saved active tab is restored. `purr <pr>`'s pre-opened PR is NOT known
+ * active tab: the restored tab that is that PR, or else a tab opened by the
+ * link's locator at once, which loads like any tab whose session builds. A
+ * legacy `owner/repo/number` link is the one the server reads first
+ * (`unresolvedLinkedPr`), opened once it answers; otherwise the saved active
+ * tab is restored. `purr <pr>`'s pre-opened PR is NOT known
  * yet (it arrives from `GET /api/boot`) — see `restoredActiveTab` below.
  */
 
-const linkedPr = hashLocation.pr;
 // The strip is THIS instance's own (see `SessionUiState`), so two purr windows
 // running at once no longer overwrite each other's tabs.
 const savedSession = readSession();
 const savedTabs = savedSession.tabs ?? [];
 
-const initialTabs: readonly PrRefPayload[] =
-  linkedPr && !savedTabs.some((tab) => prTabKey(tab) === prTabKey(linkedPr))
+/**
+ * The URL's `pr` as a tab: the restored tab that is that PR, or a tab by the link's locator
+ * alone, whose details arrive with its session. Null for no link, or a legacy one.
+ */
+const linkedPr: PrTab | null =
+  hashLocation.pr === null
+    ? null
+    : (savedTabs.find((tab) => tab.locator === hashLocation.pr) ??
+      (isLegacyPrParam(hashLocation.pr) ? null : { locator: hashLocation.pr }));
+
+/**
+ * The URL's `pr` when it is a legacy `owner/repo/number` no restored tab is: text the server
+ * reads (`routeToHash` in App.tsx), which then opens it.
+ */
+export const unresolvedLinkedPr: string | null =
+  hashLocation.pr !== null && linkedPr === null ? hashLocation.pr : null;
+
+const initialTabs: readonly PrTab[] =
+  linkedPr !== null && !savedTabs.some((tab) => tab.locator === linkedPr.locator)
     ? [...savedTabs, linkedPr]
     : savedTabs;
 
 /** The saved active tab, but only if it is still one of the restored tabs. */
 const savedActive =
   initialTabs.find(
-    (tab) => savedSession.activeTab != null && prTabKey(tab) === savedSession.activeTab,
+    (tab) => savedSession.activeTab != null && tab.locator === savedSession.activeTab,
   ) ?? null;
 
-const initialPr: PrRefPayload | null = linkedPr ?? savedActive;
+const initialPr: PrTab | null = linkedPr ?? (unresolvedLinkedPr === null ? savedActive : null);
 
 /**
  * True when the tab active at boot came from the RESTORED session rather than
@@ -1047,10 +1073,10 @@ const initialPr: PrRefPayload | null = linkedPr ?? savedActive;
  * restored tab must still yield to `purr <pr>`'s pre-opened PR — which becomes
  * active while every other restored tab stays open.
  */
-export const restoredActiveTab: boolean = linkedPr === null && savedActive !== null;
+export const restoredActiveTab: boolean = hashLocation.pr === null && savedActive !== null;
 
 const initialSnapshot: PrSnapshot = initialPr
-  ? snapshotForNewTab(prTabKey(initialPr))
+  ? snapshotForNewTab(initialPr.locator)
   : freshSnapshot();
 
 /**
@@ -1063,7 +1089,7 @@ const initialSnapshot: PrSnapshot = initialPr
 const initialLastSeen = (): Readonly<Record<string, LastSeenMark>> => {
   const result: Record<string, LastSeenMark> = {};
   for (const tab of initialTabs) {
-    const key = prTabKey(tab);
+    const key = tab.locator;
     const mark = readPr(key).lastSeen;
     if (mark) result[key] = mark;
   }
@@ -1083,7 +1109,7 @@ const initialIdentities = (): Readonly<Record<string, PrIdentity>> => {
   if (!savedIdentities) return {};
   const result: Record<string, PrIdentity> = {};
   for (const tab of initialTabs) {
-    const key = prTabKey(tab);
+    const key = tab.locator;
     const identity = savedIdentities[key];
     if (identity) result[key] = identity;
   }
@@ -1100,9 +1126,9 @@ const initialTabActing = (): Readonly<Record<string, string>> => {
   if (!savedActing) return {};
   const result: Record<string, string> = {};
   for (const tab of initialTabs) {
-    const key = prTabKey(tab);
-    const userId = savedActing[key];
-    if (userId !== undefined) result[key] = userId;
+    const key = tab.locator;
+    const identityKey = savedActing[key];
+    if (identityKey !== undefined) result[key] = identityKey;
   }
   return result;
 };
@@ -1122,7 +1148,9 @@ export const useUi = create<UiState>(() => ({
   // waits for this, or the restored tab's session — and its cold clone, a
   // synchronous git call on the server — would start for a PR the CLI is about
   // to override.
-  routeSettled: !restoredActiveTab,
+  routeSettled: !restoredActiveTab && unresolvedLinkedPr === null,
+  // A boot link no restored tab is: read from the first render on, until the server answers.
+  pendingLink: unresolvedLinkedPr === null ? null : location.hash,
   stash: {},
   // A deep link or a restored tab brings that PR's saved scope, file, folder
   // view and split layout back with it.
@@ -1201,7 +1229,7 @@ export const useUi = create<UiState>(() => ({
 
 /* ------------------------------------------------------------ PR tabs */
 
-const sameKey = (a: PrRefPayload, b: PrRefPayload): boolean => prTabKey(a) === prTabKey(b);
+const sameKey = (a: PrLocated, b: PrLocated): boolean => a.locator === b.locator;
 
 /**
  * The `identities` half of an `openTab`/`openTabBackground` patch: the same
@@ -1211,11 +1239,11 @@ const sameKey = (a: PrRefPayload, b: PrRefPayload): boolean => prTabKey(a) === p
  */
 const identityPatch = (
   state: UiState,
-  ref: PrRefPayload,
+  ref: PrTab,
   identity: PrIdentity | undefined,
 ): Partial<Pick<UiState, "identities">> => {
   if (!identity) return {};
-  const key = prTabKey(ref);
+  const key = ref.locator;
   const merged = mergeIdentity(state.identities[key], identity);
   if (merged === state.identities[key]) return {};
   return { identities: { ...state.identities, [key]: merged } };
@@ -1223,10 +1251,10 @@ const identityPatch = (
 
 const routeViaPatch = (
   state: UiState,
-  ref: PrRefPayload,
+  ref: PrTab,
   via: readonly string[] | null | undefined,
 ): Partial<Pick<UiState, "tabRouteVia">> => {
-  const key = prTabKey(ref);
+  const key = ref.locator;
   if (!via || via.length === 0) {
     if (state.tabs.some((tab) => sameKey(tab, ref)) || !(key in state.tabRouteVia)) return {};
     const next = { ...state.tabRouteVia };
@@ -1234,13 +1262,14 @@ const routeViaPatch = (
     return { tabRouteVia: next };
   }
   const kept = state.tabRouteVia[key];
-  if (kept?.length === via.length && kept.every((userId, i) => userId === via[i])) return {};
+  if (kept?.length === via.length && kept.every((identityKey, i) => identityKey === via[i]))
+    return {};
   return { tabRouteVia: { ...state.tabRouteVia, [key]: via } };
 };
 
 /** Stashes the active tab's state (if a PR is open) so it can be restored. */
 const stashActive = (state: UiState): Record<string, PrSnapshot> =>
-  state.pr ? { ...state.stash, [prTabKey(state.pr)]: snapshotOf(state) } : { ...state.stash };
+  state.pr ? { ...state.stash, [state.pr.locator]: snapshotOf(state) } : { ...state.stash };
 
 /**
  * Opens (or re-activates) a PR tab. An already open PR is deduplicated: its
@@ -1259,14 +1288,14 @@ const stashActive = (state: UiState): Record<string, PrSnapshot> =>
  * an entry the next persist would then have to prune again.
  */
 const runAutoGroupRules = (state: {
-  tabs: readonly PrRefPayload[];
+  tabs: readonly PrTab[];
   identities: Readonly<Record<string, PrIdentity>>;
   tabGroups: readonly TabGroupRecord[];
   dismissedBranches: readonly string[];
   dismissedTitles: readonly string[];
   autoGroupByBranch: boolean;
   autoGroupByTitle: boolean;
-}): { tabs: readonly PrRefPayload[]; tabGroups: readonly TabGroupRecord[] } => {
+}): { tabs: readonly PrTab[]; tabGroups: readonly TabGroupRecord[] } => {
   let { tabs, tabGroups } = state;
   if (state.autoGroupByBranch) {
     const branchRes = applyBranchRules({
@@ -1293,10 +1322,10 @@ const runAutoGroupRules = (state: {
   return { tabs, tabGroups };
 };
 
-export const upsertTabIdentity = (ref: PrRefPayload, next: PrIdentity): void => {
+export const upsertTabIdentity = (ref: PrLocated, next: PrIdentity): void => {
   useUi.setState((state) => {
-    const key = prTabKey(ref);
-    if (!state.tabs.some((tab) => prTabKey(tab) === key)) return state;
+    const key = ref.locator;
+    if (!state.tabs.some((tab) => tab.locator === key)) return state;
     const merged = mergeIdentity(state.identities[key], next);
     if (merged === state.identities[key]) return state;
     const nextIdentities = { ...state.identities, [key]: merged };
@@ -1325,12 +1354,12 @@ export const upsertTabIdentity = (ref: PrRefPayload, next: PrIdentity): void => 
  * `adoptActing`, the single writer of the acting answer. The same value is a
  * no-op (same state, no render, no write).
  */
-export const setTabActing = (pr: string, userId: string | null): void => {
+export const setTabActing = (pr: string, identityKey: string | null): void => {
   useUi.setState((state) => {
-    if ((state.tabActing[pr] ?? null) === userId) return state;
+    if ((state.tabActing[pr] ?? null) === identityKey) return state;
     const tabActing = { ...state.tabActing };
-    if (userId === null) delete tabActing[pr];
-    else tabActing[pr] = userId;
+    if (identityKey === null) delete tabActing[pr];
+    else tabActing[pr] = identityKey;
     return { tabActing };
   });
 };
@@ -1348,7 +1377,7 @@ export const clearTabRouteVia = (pr: string): void => {
   });
 };
 
-type TabOpenListener = (pr: PrRefPayload) => void;
+type TabOpenListener = (pr: PrTab) => void;
 const tabOpenListeners = new Set<TabOpenListener>();
 export const onTabOpen = (listener: TabOpenListener): (() => void) => {
   tabOpenListeners.add(listener);
@@ -1358,7 +1387,7 @@ export const onTabOpen = (listener: TabOpenListener): (() => void) => {
 };
 
 export const openTab = (
-  ref: PrRefPayload,
+  ref: PrTab,
   identity?: PrIdentity,
   via?: readonly string[] | null,
 ): void => {
@@ -1384,7 +1413,7 @@ export const openTab = (
       };
     }
     const stash = stashActive(state);
-    const key = prTabKey(ref);
+    const key = ref.locator;
     const restored = stash[key];
     delete stash[key];
     const idPatch = identityPatch(state, ref, identity);
@@ -1441,7 +1470,7 @@ export const openTab = (
  * tab) or anyone's stash, unlike `openTab`, which always activates.
  */
 export const openTabBackground = (
-  ref: PrRefPayload,
+  ref: PrTab,
   identity?: PrIdentity,
   via?: readonly string[] | null,
 ): void => {
@@ -1481,7 +1510,7 @@ export const openTabBackground = (
   });
 };
 
-type TabCloseListener = (pr: PrRefPayload) => void;
+type TabCloseListener = (pr: PrTab) => void;
 const tabCloseListeners = new Set<TabCloseListener>();
 export const onTabClose = (listener: TabCloseListener): (() => void) => {
   tabCloseListeners.add(listener);
@@ -1493,7 +1522,7 @@ export const onTabClose = (listener: TabCloseListener): (() => void) => {
 /** Helper for closing multiple tabs and pruning tabGroups cleanly */
 const closeTabsInternal = (
   state: UiState,
-  predicate: (tab: PrRefPayload) => boolean,
+  predicate: (tab: PrTab) => boolean,
 ): Partial<UiState> => {
   const tabsToClose = state.tabs.filter(predicate);
   if (tabsToClose.length === 0) return state;
@@ -1504,8 +1533,8 @@ const closeTabsInternal = (
     }
   }
 
-  const closeKeys = new Set(tabsToClose.map(prTabKey));
-  const remainingTabs = state.tabs.filter((t) => !closeKeys.has(prTabKey(t)));
+  const closeKeys = new Set(tabsToClose.map((ref) => ref.locator));
+  const remainingTabs = state.tabs.filter((t) => !closeKeys.has(t.locator));
 
   const stash = { ...state.stash };
   const identities = { ...state.identities };
@@ -1531,11 +1560,9 @@ const closeTabsInternal = (
     }
   }
 
-  const isActiveClosed = state.pr !== null && closeKeys.has(prTabKey(state.pr));
+  const isActiveClosed = state.pr !== null && closeKeys.has(state.pr.locator);
   const lastReviewRef =
-    state.lastReviewRef && closeKeys.has(prTabKey(state.lastReviewRef))
-      ? null
-      : state.lastReviewRef;
+    state.lastReviewRef && closeKeys.has(state.lastReviewRef.locator) ? null : state.lastReviewRef;
 
   if (!isActiveClosed) {
     return {
@@ -1568,7 +1595,7 @@ const closeTabsInternal = (
     };
   }
 
-  const nextKey = prTabKey(next);
+  const nextKey = next.locator;
   const restored = stash[nextKey];
   delete stash[nextKey];
 
@@ -1592,7 +1619,7 @@ const closeTabsInternal = (
  * its right neighbor (else the left one); closing the last tab shows the
  * landing.
  */
-export const closeTab = (ref: PrRefPayload): void => {
+export const closeTab = (ref: PrTab): void => {
   useUi.setState((state) => closeTabsInternal(state, (tab) => sameKey(tab, ref)));
 };
 
@@ -1602,7 +1629,7 @@ export const closeTab = (ref: PrRefPayload): void => {
  * a swap would instead scramble.
  *
  * Deliberately the ONLY thing this touches is `tabs`. Everything else in the
- * store that is per-tab is keyed by `prTabKey`, never by position — `stash`,
+ * store that is per-tab is keyed by locator, never by position — `stash`,
  * `identities`, `lastSeen`, `pr` (the active tab is a REF, not an index) — so
  * reordering the strip is exactly a permutation of one array and nothing else
  * has to be kept in step. Persistence is the same: the subscription at the
@@ -1631,7 +1658,7 @@ export const moveTab = (from: number, to: number): void => {
 
 /**
  * The sibling `moveTab` needs for dragging a whole stack group (design
- * §4.2): removes every tab whose `prTabKey` is in `keys`, PRESERVING THEIR
+ * §4.2): removes every tab whose locator is in `keys`, PRESERVING THEIR
  * RELATIVE ORDER (not the order `keys` lists them in), then splices that
  * block back in at `to`, computed against the REMAINING array and clamped
  * to its bounds. Same scoping rule as `moveTab`: only `tabs` changes, since
@@ -1641,9 +1668,9 @@ export const moveTabs = (keys: readonly string[], to: number): void => {
   useUi.setState((state) => {
     const { tabs } = state;
     const keySet = new Set(keys);
-    const moving = tabs.filter((tab) => keySet.has(prTabKey(tab)));
+    const moving = tabs.filter((tab) => keySet.has(tab.locator));
     if (moving.length === 0) return state;
-    const remaining = tabs.filter((tab) => !keySet.has(prTabKey(tab)));
+    const remaining = tabs.filter((tab) => !keySet.has(tab.locator));
     const clamped = Math.max(0, Math.min(to, remaining.length));
     return { tabs: [...remaining.slice(0, clamped), ...moving, ...remaining.slice(clamped)] };
   });
@@ -1659,7 +1686,7 @@ export interface DropTabsParams {
 export const dropTabsAt = ({ keys, toIndex, joinGroupId, leaveGroup }: DropTabsParams): void => {
   useUi.setState((state) => {
     const keySet = new Set(keys);
-    const moving = state.tabs.filter((t) => keySet.has(prTabKey(t)));
+    const moving = state.tabs.filter((t) => keySet.has(t.locator));
     if (moving.length === 0) return state;
 
     let nextTabGroups = state.tabGroups;
@@ -1705,7 +1732,7 @@ export const dropTabsAt = ({ keys, toIndex, joinGroupId, leaveGroup }: DropTabsP
       nextTabGroups = updated;
     }
 
-    const remainingTabs = state.tabs.filter((t) => !keySet.has(prTabKey(t)));
+    const remainingTabs = state.tabs.filter((t) => !keySet.has(t.locator));
     const clamped = Math.max(0, Math.min(toIndex, remainingTabs.length));
     let nextTabs = [...remainingTabs.slice(0, clamped), ...moving, ...remainingTabs.slice(clamped)];
 
@@ -1714,7 +1741,7 @@ export const dropTabsAt = ({ keys, toIndex, joinGroupId, leaveGroup }: DropTabsP
       if (targetGroup) {
         const anchor = Math.min(
           ...targetGroup.keys
-            .map((k) => nextTabs.findIndex((t) => prTabKey(t) === k))
+            .map((k) => nextTabs.findIndex((t) => t.locator === k))
             .filter((idx) => idx !== -1),
         );
         if (anchor !== -1) {
@@ -1784,7 +1811,7 @@ export const createTabGroup = (
 ): string => {
   let createdId = "";
   useUi.setState((state) => {
-    const validKeySet = new Set(state.tabs.map(prTabKey));
+    const validKeySet = new Set(state.tabs.map((ref) => ref.locator));
     const filteredKeys = Array.from(new Set(keys.filter((k) => validKeySet.has(k))));
     if (filteredKeys.length === 0) return state;
 
@@ -1812,7 +1839,7 @@ export const createTabGroup = (
 
     const anchor = Math.min(
       ...filteredKeys
-        .map((k) => state.tabs.findIndex((t) => prTabKey(t) === k))
+        .map((k) => state.tabs.findIndex((t) => t.locator === k))
         .filter((idx) => idx !== -1),
     );
     const nextTabs = anchor !== -1 ? makeContiguous(state.tabs, filteredKeys, anchor) : state.tabs;
@@ -1848,7 +1875,7 @@ export const addTabsToGroup = (id: string, keys: readonly string[]): void => {
     const group = state.tabGroups.find((g) => g.id === id);
     if (!group) return state;
 
-    const validKeySet = new Set(state.tabs.map(prTabKey));
+    const validKeySet = new Set(state.tabs.map((ref) => ref.locator));
     const toAdd = Array.from(new Set(keys.filter((k) => validKeySet.has(k))));
     if (toAdd.length === 0) return state;
 
@@ -1873,7 +1900,7 @@ export const addTabsToGroup = (id: string, keys: readonly string[]): void => {
 
     const anchor = Math.min(
       ...combinedKeys
-        .map((k) => state.tabs.findIndex((t) => prTabKey(t) === k))
+        .map((k) => state.tabs.findIndex((t) => t.locator === k))
         .filter((idx) => idx !== -1),
     );
     const nextTabs = anchor !== -1 ? makeContiguous(state.tabs, combinedKeys, anchor) : state.tabs;
@@ -1911,11 +1938,11 @@ export const removeTabFromGroup = (key: string): void => {
 
     let nextTabs = state.tabs;
     if (remainingKeys.length > 0) {
-      const currentTabIndex = state.tabs.findIndex((t) => prTabKey(t) === key);
+      const currentTabIndex = state.tabs.findIndex((t) => t.locator === key);
       if (currentTabIndex !== -1) {
-        const withoutTab = state.tabs.filter((t) => prTabKey(t) !== key);
+        const withoutTab = state.tabs.filter((t) => t.locator !== key);
         const lastIndexInRemaining = Math.max(
-          ...remainingKeys.map((k) => withoutTab.findIndex((t) => prTabKey(t) === k)),
+          ...remainingKeys.map((k) => withoutTab.findIndex((t) => t.locator === k)),
         );
         const insertAt = lastIndexInRemaining + 1;
         const tab = state.tabs[currentTabIndex]!;
@@ -2000,11 +2027,11 @@ export const closeTabsInGroup = (id: string): void => {
       const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
       const matched = groups.find((g) => g.key === id || g.id === id);
       if (matched) {
-        keySet = new Set(matched.tabs.map(prTabKey));
+        keySet = new Set(matched.tabs.map((ref) => ref.locator));
       }
     }
     if (!keySet) return state;
-    return closeTabsInternal(state, (tab) => keySet.has(prTabKey(tab)));
+    return closeTabsInternal(state, (tab) => keySet.has(tab.locator));
   });
 };
 
@@ -2023,11 +2050,11 @@ export const closeMergedAndClosed = (groupId?: string): void => {
         const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
         const matched = groups.find((g) => g.key === groupId || g.id === groupId);
         if (!matched) return state;
-        candidateKeySet = new Set(matched.tabs.map(prTabKey));
+        candidateKeySet = new Set(matched.tabs.map((ref) => ref.locator));
       }
     }
     return closeTabsInternal(state, (tab) => {
-      const key = prTabKey(tab);
+      const key = tab.locator;
       if (candidateKeySet && !candidateKeySet.has(key)) return false;
       const identState = state.identities[key]?.state;
       return identState === "MERGED" || identState === "CLOSED";
@@ -2051,19 +2078,17 @@ export const moveGroup = (groupKey: string, direction: "up" | "down"): void => {
     const neighbour = direction === "up" ? groups[index - 1]! : groups[index + 1]!;
     if (neighbour.tabs.length === 0) return state;
 
-    const groupKeys = new Set(targetGroup.tabs.map(prTabKey));
-    const remaining = state.tabs.filter((t) => !groupKeys.has(prTabKey(t)));
+    const groupKeys = new Set(targetGroup.tabs.map((ref) => ref.locator));
+    const remaining = state.tabs.filter((t) => !groupKeys.has(t.locator));
 
     let insertIdx: number;
     if (direction === "up") {
       const firstTab = neighbour.tabs[0];
-      const foundIdx = firstTab
-        ? remaining.findIndex((t) => prTabKey(t) === prTabKey(firstTab))
-        : -1;
+      const foundIdx = firstTab ? remaining.findIndex((t) => t.locator === firstTab.locator) : -1;
       insertIdx = foundIdx === -1 ? 0 : foundIdx;
     } else {
       const lastTab = neighbour.tabs[neighbour.tabs.length - 1];
-      const foundIdx = lastTab ? remaining.findIndex((t) => prTabKey(t) === prTabKey(lastTab)) : -1;
+      const foundIdx = lastTab ? remaining.findIndex((t) => t.locator === lastTab.locator) : -1;
       insertIdx = foundIdx === -1 ? remaining.length : foundIdx + 1;
     }
 
@@ -2093,17 +2118,17 @@ export const moveGroupTo = (
     if (!sourceGroup || !targetGroup || sourceGroup === targetGroup) return state;
     if (sourceGroup.tabs.length === 0 || targetGroup.tabs.length === 0) return state;
 
-    const sourceKeys = new Set(sourceGroup.tabs.map(prTabKey));
-    const remaining = state.tabs.filter((t) => !sourceKeys.has(prTabKey(t)));
+    const sourceKeys = new Set(sourceGroup.tabs.map((ref) => ref.locator));
+    const remaining = state.tabs.filter((t) => !sourceKeys.has(t.locator));
 
     let insertIdx: number;
     if (placement === "before") {
       const firstTab = targetGroup.tabs[0]!;
-      const foundIdx = remaining.findIndex((t) => prTabKey(t) === prTabKey(firstTab));
+      const foundIdx = remaining.findIndex((t) => t.locator === firstTab.locator);
       insertIdx = foundIdx === -1 ? 0 : foundIdx;
     } else {
       const lastTab = targetGroup.tabs[targetGroup.tabs.length - 1]!;
-      const foundIdx = remaining.findIndex((t) => prTabKey(t) === prTabKey(lastTab));
+      const foundIdx = remaining.findIndex((t) => t.locator === lastTab.locator);
       insertIdx = foundIdx === -1 ? remaining.length : foundIdx + 1;
     }
 
@@ -2122,16 +2147,14 @@ export const sortTabs = (criterion: "unread" | "repo" | "updated"): void => {
 
     const sortedGroups = groups.toSorted((a, b) => {
       if (criterion === "unread") {
-        const unseenA = a.tabs.reduce((acc, t) => acc + (state.lastSeen[prTabKey(t)] ? 0 : 1), 0);
-        const unseenB = b.tabs.reduce((acc, t) => acc + (state.lastSeen[prTabKey(t)] ? 0 : 1), 0);
+        const unseenA = a.tabs.reduce((acc, t) => acc + (state.lastSeen[t.locator] ? 0 : 1), 0);
+        const unseenB = b.tabs.reduce((acc, t) => acc + (state.lastSeen[t.locator] ? 0 : 1), 0);
         if (unseenA !== unseenB) return unseenB - unseenA;
         const timeA = Math.max(
           ...a.tabs.map(
             (t) =>
               Date.parse(
-                state.identities[prTabKey(t)]?.updatedAt ??
-                  state.identities[prTabKey(t)]?.asOf ??
-                  "0",
+                state.identities[t.locator]?.updatedAt ?? state.identities[t.locator]?.asOf ?? "0",
               ) || 0,
           ),
         );
@@ -2139,17 +2162,15 @@ export const sortTabs = (criterion: "unread" | "repo" | "updated"): void => {
           ...b.tabs.map(
             (t) =>
               Date.parse(
-                state.identities[prTabKey(t)]?.updatedAt ??
-                  state.identities[prTabKey(t)]?.asOf ??
-                  "0",
+                state.identities[t.locator]?.updatedAt ?? state.identities[t.locator]?.asOf ?? "0",
               ) || 0,
           ),
         );
         return timeB - timeA;
       }
       if (criterion === "repo") {
-        const repoA = a.tabs[0] ? `${a.tabs[0].owner}/${a.tabs[0].repo}`.toLowerCase() : "";
-        const repoB = b.tabs[0] ? `${b.tabs[0].owner}/${b.tabs[0].repo}`.toLowerCase() : "";
+        const repoA = a.tabs[0]?.repoPath?.toLowerCase() ?? "";
+        const repoB = b.tabs[0]?.repoPath?.toLowerCase() ?? "";
         const cmp = repoA.localeCompare(repoB);
         if (cmp !== 0) return cmp;
         const numA = a.tabs[0]?.number ?? 0;
@@ -2161,9 +2182,7 @@ export const sortTabs = (criterion: "unread" | "repo" | "updated"): void => {
           ...a.tabs.map(
             (t) =>
               Date.parse(
-                state.identities[prTabKey(t)]?.updatedAt ??
-                  state.identities[prTabKey(t)]?.asOf ??
-                  "0",
+                state.identities[t.locator]?.updatedAt ?? state.identities[t.locator]?.asOf ?? "0",
               ) || 0,
           ),
         );
@@ -2171,9 +2190,7 @@ export const sortTabs = (criterion: "unread" | "repo" | "updated"): void => {
           ...b.tabs.map(
             (t) =>
               Date.parse(
-                state.identities[prTabKey(t)]?.updatedAt ??
-                  state.identities[prTabKey(t)]?.asOf ??
-                  "0",
+                state.identities[t.locator]?.updatedAt ?? state.identities[t.locator]?.asOf ?? "0",
               ) || 0,
           ),
         );
@@ -2191,14 +2208,39 @@ export const nextInGroup = (): void => {
   const state = useUi.getState();
   if (!state.pr) return;
   const groups = groupTabs(state.tabs, state.identities, state.tabGroups);
-  const activeKey = prTabKey(state.pr);
-  const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === activeKey));
+  const activeKey = state.pr.locator;
+  const group = groups.find((g) => g.tabs.some((t) => t.locator === activeKey));
   if (!group || group.tabs.length <= 1) return;
-  const currentIdx = group.tabs.findIndex((t) => prTabKey(t) === activeKey);
+  const currentIdx = group.tabs.findIndex((t) => t.locator === activeKey);
   const nextIdx = (currentIdx + 1) % group.tabs.length;
   const nextTab = group.tabs[nextIdx]!;
-  openTab(nextTab, state.identities[prTabKey(nextTab)]);
+  openTab(nextTab, state.identities[nextTab.locator]);
 };
+
+/**
+ * The active PR once the server has described it (its repo and number), null while none is
+ * active or its tab still opens by its locator alone: for whatever names the PR to a person.
+ */
+export const selectDescribedPr = (state: UiState): PrRefPayload | null =>
+  state.pr !== null && hasDetails(state.pr) ? state.pr : null;
+
+/**
+ * Gives a tab opened by its locator alone the details its session answered with (the server's
+ * own ref for it). A tab whose details are known keeps them.
+ */
+export const adoptPrDetails = (ref: PrRefPayload): void =>
+  useUi.setState((state) => {
+    const pending = (tab: PrTab | null): boolean =>
+      tab !== null && tab.locator === ref.locator && !hasDetails(tab);
+    if (!state.tabs.some(pending) && !pending(state.pr) && !pending(state.lastReviewRef)) {
+      return state;
+    }
+    return {
+      tabs: state.tabs.map((tab) => (pending(tab) ? ref : tab)),
+      pr: pending(state.pr) ? ref : state.pr,
+      lastReviewRef: pending(state.lastReviewRef) ? ref : state.lastReviewRef,
+    };
+  });
 
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
 export const showLanding = (): void => {
@@ -2231,14 +2273,11 @@ export const showLanding = (): void => {
  * use for global fields) rather than through the generic per-tab
  * subscription at the bottom of this file, which only ever watches the
  * ACTIVE tab's flattened `PrSnapshot` — `lastSeen` is neither flattened nor
- * active-tab-only. A malformed `key` (should never happen — every caller
- * derives it from `prTabKey`) just skips the persist; the in-memory
- * `lastSeen` map still updates either way.
+ * active-tab-only. `key` is the tab's locator.
  */
 export const markSeen = (key: string, mark: LastSeenMark): void => {
   useUi.setState((state) => ({ lastSeen: { ...state.lastSeen, [key]: mark } }));
-  const ref = parsePrRefKey(key);
-  if (ref) persistPr(ref, { lastSeen: mark });
+  persistPr({ locator: key }, { lastSeen: mark });
 };
 
 /**
@@ -2522,7 +2561,7 @@ export const closePanelById = (id: string): void => {
     const survivingId = panels.active;
     const isSameActive = state.panels.active === survivingId;
     const isSamePath = activePanelPath(panels) === state.path;
-    const prKey = state.pr ? prRefKey(state.pr) : "none";
+    const prKey = state.pr ? state.pr.locator : "none";
     const survivingAnchors =
       panelAnchors.get(`${prKey}|${survivingId}`) ?? panelAnchors.get(`${prKey}|main`);
     const nextFocusLine =
@@ -2592,12 +2631,7 @@ export const saveDraft = (key: string, text: string, meta?: DraftMeta): void => 
  * user switched PRs restores into. A PR with no tab any more has nowhere to
  * keep it.
  */
-export const saveDraftFor = (
-  pr: PrRefPayload,
-  key: string,
-  text: string,
-  meta?: DraftMeta,
-): void => {
+export const saveDraftFor = (pr: PrLocated, key: string, text: string, meta?: DraftMeta): void => {
   const state = useUi.getState();
   if (state.pr && sameKey(state.pr, pr)) {
     saveDraft(key, text, meta);
@@ -2605,7 +2639,7 @@ export const saveDraftFor = (
   }
   let persistedPatch: Partial<PrUiState> | null = null;
   useUi.setState((current) => {
-    const tab = prTabKey(pr);
+    const tab = pr.locator;
     const snapshot = current.stash[tab];
     if (!snapshot) return current;
     const isEmpty = text.trim().length === 0;
@@ -3102,7 +3136,7 @@ export const setIdentityMenuOpenFor = (prKey: string | null): void =>
 export const openSinceNotice = (only: readonly string[] | null = null): void => {
   const pr = useUi.getState().pr;
   if (!pr) return;
-  useUi.setState({ sinceNotice: { prKey: prTabKey(pr), only } });
+  useUi.setState({ sinceNotice: { prKey: pr.locator, only } });
 };
 
 /** Shows every entry in the open changed-since-review panel. */
@@ -3120,7 +3154,7 @@ export const closeSinceNotice = (): void => {
 
 /** The identity a source confirmation asks about: a PR tab's, by login; null for the active one. */
 export interface ConfirmIdentity {
-  readonly userId: string;
+  readonly identityKey: string;
   readonly login: string;
 }
 
@@ -3154,7 +3188,7 @@ export const awaitIdentityConfirmation = async (
 ): Promise<boolean> => {
   const pending = useUi.getState().pendingConfirmation;
   if (pending !== null) {
-    if (pending.identity?.userId === identity?.userId) return pending.promise;
+    if (pending.identity?.identityKey === identity?.identityKey) return pending.promise;
     await pending.promise;
     return awaitIdentityConfirmation(identity);
   }
@@ -3183,7 +3217,7 @@ export const settleIdentityConfirmation = (
 
 /** The shared answer to "who posts this PR's writes?": true for Post as, false otherwise. */
 export interface PendingIdentityQuestion {
-  readonly pr: PrRefPayload;
+  readonly pr: PrLocated;
   readonly promise: Promise<boolean>;
   readonly settle: (post: boolean) => void;
 }
@@ -3195,7 +3229,7 @@ export interface PendingIdentityQuestion {
  * pending promise; another PR's question waits for the open one to settle.
  * Registered by the question as `api()`'s unanswered-write handler.
  */
-export const awaitIdentityAnswer = async (pr: PrRefPayload): Promise<boolean> => {
+export const awaitIdentityAnswer = async (pr: PrLocated): Promise<boolean> => {
   const pending = useUi.getState().pendingIdentityQuestion;
   if (pending !== null) {
     if (sameKey(pending.pr, pr)) return pending.promise;
@@ -4041,7 +4075,7 @@ export const triggerRabbitHoleFromActiveCode = (): boolean => {
 const identitiesForTabs = (state: UiState): Readonly<Record<string, PrIdentity>> => {
   const out: Record<string, PrIdentity> = {};
   for (const tab of state.tabs) {
-    const key = prTabKey(tab);
+    const key = tab.locator;
     const identity = state.identities[key];
     if (identity) out[key] = identity;
   }
@@ -4052,9 +4086,9 @@ const identitiesForTabs = (state: UiState): Readonly<Record<string, PrIdentity>>
 const tabActingForTabs = (state: UiState): Readonly<Record<string, string>> => {
   const out: Record<string, string> = {};
   for (const tab of state.tabs) {
-    const key = prTabKey(tab);
-    const userId = state.tabActing[key];
-    if (userId !== undefined) out[key] = userId;
+    const key = tab.locator;
+    const identityKey = state.tabActing[key];
+    if (identityKey !== undefined) out[key] = identityKey;
   }
   return out;
 };
@@ -4080,7 +4114,7 @@ useUi.subscribe((state, previous) => {
   ) {
     persistSession({
       tabs: state.tabs,
-      activeTab: state.pr ? prTabKey(state.pr) : null,
+      activeTab: state.pr ? state.pr.locator : null,
       // Coalesced with the `tabs` write it belongs to: one PUT for the whole
       // strip, however many snapshots changed (§4.1's own reason for living in
       // the session bucket). `persistSession`'s `changedOnly` then drops the

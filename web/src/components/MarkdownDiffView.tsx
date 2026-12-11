@@ -116,6 +116,7 @@ import {
   type PlacementFile,
 } from "./DiffPane.tsx";
 import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
+import { repoApiPath } from "../lib/prRef.ts";
 
 export interface MarkdownDiffViewProps {
   file: DiffFile;
@@ -1920,23 +1921,22 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   const theme = useTheme((state) => state.effective);
   const session = useConsumerSession();
   const webUrl = useWebUrl();
-  const owner = surface.kind === "commit" ? surface.owner : (pr?.owner ?? "");
-  const repo = surface.kind === "commit" ? surface.repo : (pr?.repo ?? "");
-  const prNumber = surface.kind === "commit" ? 0 : (pr?.number ?? 0);
+  const repoPath = surface.kind === "commit" ? surface.repoPath : (pr?.repoPath ?? "");
+  const rawPr = surface.kind === "commit" ? null : pr;
 
   // The PR's own URL (GitHub supplied it), else built on the host's web origin; null while
   // neither is known, and file links then carry no `href`.
   const repoBaseUrl = useMemo(() => {
     const fromPrUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "");
     if (fromPrUrl) return fromPrUrl;
-    return webUrl?.(`/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`) ?? null;
-  }, [session?.pr.url, webUrl, owner, repo]);
+    return webUrl?.(`/${encodeURIComponent(repoPath).replace(/%2F/gi, "/")}`) ?? null;
+  }, [session?.pr.url, webUrl, repoPath]);
 
   const hasBefore = file.status !== "added" && Boolean(file.oldPath);
   const hasAfter = file.status !== "removed" && Boolean(file.path);
 
-  const beforeBlob = useBlob(owner, repo, hasBefore ? file.oldPath : null, revs.left, hasBefore);
-  const afterBlob = useBlob(owner, repo, hasAfter ? file.path : null, revs.right, hasAfter);
+  const beforeBlob = useBlob(repoPath, hasBefore ? file.oldPath : null, revs.left, hasBefore);
+  const afterBlob = useBlob(repoPath, hasAfter ? file.path : null, revs.right, hasAfter);
 
   const loadingRef = useRef<HTMLDivElement | null>(null);
   const isWaitingForBlobs =
@@ -1978,16 +1978,16 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       rev,
       resolveImageUrl: (p: string): string => {
         if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
-        return prNumber > 0
-          ? `${prApiPath({ owner, repo, number: prNumber })}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
-          : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
+        return rawPr
+          ? `${prApiPath(rawPr)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
+          : `${repoApiPath(repoPath)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
       resolveLinkUrl: (p: string, hash: string): string | null =>
         repoBaseUrl === null
           ? null
           : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
     };
-  }, [file.oldPath, revs.left, owner, repo, prNumber, repoBaseUrl]);
+  }, [file.oldPath, revs.left, repoPath, rawPr, repoBaseUrl]);
 
   const rightContext = useMemo(() => {
     if (!file.path) return undefined;
@@ -1998,16 +1998,16 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       rev,
       resolveImageUrl: (p: string): string => {
         if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
-        return prNumber > 0
-          ? `${prApiPath({ owner, repo, number: prNumber })}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
-          : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
+        return rawPr
+          ? `${prApiPath(rawPr)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
+          : `${repoApiPath(repoPath)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
       resolveLinkUrl: (p: string, hash: string): string | null =>
         repoBaseUrl === null
           ? null
           : `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
     };
-  }, [file.path, revs.right, owner, repo, prNumber, repoBaseUrl]);
+  }, [file.path, revs.right, repoPath, rawPr, repoBaseUrl]);
 
   const model = useMemo((): MarkdownDiffModel | null => {
     if (isWaitingForBlobs) return null;
@@ -2023,8 +2023,8 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
 
   const rawSnippetTarget = useHighlightSnippetsTarget();
   const snippetTarget = useMemo(
-    () => rawSnippetTarget ?? { kind: "repo" as const, owner, repo },
-    [rawSnippetTarget, owner, repo],
+    () => rawSnippetTarget ?? { kind: "repo" as const, repoPath },
+    [rawSnippetTarget, repoPath],
   );
   const fenceQueries = useMemo(
     () =>

@@ -40,7 +40,7 @@ const installSingleIdentityScope = (clients: readonly QueryClient[]): void => {
   uninstallScope ??= installPrScope();
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a test that never set a revision has none to name
   const answer = {
-    userId: null,
+    identityKey: null,
     login: null,
     revision: getAccountRevision(),
     notice: null,

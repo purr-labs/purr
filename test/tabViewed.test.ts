@@ -17,6 +17,9 @@ import {
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 
+/** The identity key the wire names `userId` by on github.com. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
 const withDebounce = (t: TestContext, ms: number): void => {
   const prev = process.env.PURR_VIEWED_DEBOUNCE_MS;
   process.env.PURR_VIEWED_DEBOUNCE_MS = String(ms);
@@ -55,7 +58,9 @@ const startOpen = async (t: TestContext, prefix: string) => {
 
 type Started = Awaited<ReturnType<typeof startOpen>>;
 
-const named = (userId: string): RequestInit => ({ headers: { "x-purr-identity": userId } });
+const named = (userId: string): RequestInit => ({
+  headers: { "x-purr-identity": keyOf(userId) },
+});
 
 const revisionOf = (s: Started, userId: string): string =>
   userId === octocat.userId
@@ -69,7 +74,7 @@ const mark = (s: Started, userId: string, reviewed = true): Promise<Response> =>
     headers: {
       "content-type": "application/json",
       "x-purr-account": revisionOf(s, userId),
-      "x-purr-identity": userId,
+      "x-purr-identity": keyOf(userId),
     },
     body: JSON.stringify({
       path: "file.txt",
@@ -84,12 +89,12 @@ const mark = (s: Started, userId: string, reviewed = true): Promise<Response> =>
 const switchToHubot = async (s: Started): Promise<void> => {
   const res = await fetch(`${s.pr}/acting`, {
     method: "PUT",
-    headers: { "content-type": "application/json", "x-purr-identity": octocat.userId },
-    body: JSON.stringify({ userId: hubot.userId }),
+    headers: { "content-type": "application/json", "x-purr-identity": keyOf(octocat.userId) },
+    body: JSON.stringify({ identityKey: keyOf(hubot.userId) }),
   });
   assert.equal(res.status, 200, await res.clone().text());
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
-  assert.equal(((await res.json()) as PrActingPayload).userId, hubot.userId);
+  assert.equal(((await res.json()) as PrActingPayload).identityKey, keyOf(hubot.userId));
   await s.identities.contextFor(asHubot).account.ready;
   answerBuildAs(s.gh, 1, s.head.oid, hubot.login);
   const opened = await fetch(`${s.pr}/session`, named(hubot.userId));
@@ -125,7 +130,7 @@ void test("a switch pushes nothing into the new identity's Viewed flags", async 
   answerBuildAs(s.gh, 1, s.head.oid, hubot.login);
   const refreshed = await fetch(`${s.pr}/refresh`, {
     method: "POST",
-    headers: { "x-purr-identity": hubot.userId },
+    headers: { "x-purr-identity": keyOf(hubot.userId) },
   });
   assert.equal(refreshed.status, 200, await refreshed.clone().text());
   await new Promise((resolve) => setTimeout(resolve, 100));

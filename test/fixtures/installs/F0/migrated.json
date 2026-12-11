@@ -4,7 +4,7 @@
       "theme": "dark"
     },
     "prs": {
-      "octo/smoke#1": {
+      "github:github.com:octo/smoke#1": {
         "scope": "head",
         "path": "src/widget.ts",
         "dir": null,
@@ -16,22 +16,25 @@
     "session": {
       "tabs": [
         {
-          "owner": "octo",
-          "repo": "smoke",
+          "locator": "github:github.com:octo/smoke#1",
+          "repoPath": "octo/smoke",
+          "repoName": "smoke",
+          "repoOwner": "octo",
           "number": 1
         },
         {
-          "owner": "octo",
-          "repo": "smoke",
+          "locator": "github:github.com:octo/smoke#2",
+          "repoPath": "octo/smoke",
+          "repoName": "smoke",
+          "repoOwner": "octo",
           "number": 2
         }
       ],
-      "activeTab": "octo/smoke#1"
+      "activeTab": "github:github.com:octo/smoke#1"
     }
   },
   "identities": [
     {
-      "userId": "U_octocat",
       "login": "octocat",
       "source": "gh",
       "status": "active",
@@ -42,18 +45,27 @@
     }
   ],
   "acting": {
-    "octo/smoke#1": {
-      "userId": "U_octocat",
+    "github:github.com:octo/smoke#1": {
       "login": "octocat",
       "label": null,
       "color": "purple",
+      "scopes": {
+        "repo": {
+          "key": "octo/smoke",
+          "label": "octo/smoke"
+        },
+        "owner": {
+          "key": "octo",
+          "label": "octo"
+        }
+      },
+      "identityKey": "github:github.com:U_octocat",
       "notice": null,
-      "choices": [],
-      "identityKey": "github:github.com:U_octocat"
+      "choices": []
     }
   },
   "session": {
-    "octo/smoke#1": {
+    "github:github.com:octo/smoke#1": {
       "snapshotId": "bd3b5ea4-4c93-42a1-aa58-82caa6245026",
       "repo": "octo/smoke",
       "base": "9421e837274a0b80c7bfd9e1f6550e83ee2f601d",
@@ -283,6 +295,13 @@
       "complete": true,
       "undoTop": null,
       "mode": "shown",
+      "ref": {
+        "locator": "github:github.com:octo/smoke#1",
+        "repoPath": "octo/smoke",
+        "repoName": "smoke",
+        "repoOwner": "octo",
+        "number": 1
+      },
       "stamp": {
         "epoch": 2,
         "revision": 2

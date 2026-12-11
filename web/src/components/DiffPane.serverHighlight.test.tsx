@@ -98,8 +98,7 @@ describe("server-side diff row highlighting", () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              owner: fixtureRef.owner,
-              repo: fixtureRef.repo,
+              repoPath: fixtureRef.repoPath,
               rev,
               oid: `blob-${rev}`,
               path: "README.md",

@@ -782,8 +782,7 @@ import {
   openBlame,
   openLineBeforeSnapshot,
   goToFileLine,
-  openPr,
-  openPrBackground,
+  openPrFromText,
   renameNote,
   replyAndResolveThread,
   replyToThread,
@@ -1105,12 +1104,12 @@ import {
   openFileComposer,
   openNoteForm,
   openLightbox,
-  prTabKey,
   pruneThreadCollapse,
   registerEditing,
   replyDraftKey,
   saveDraft,
   saveDraftFor,
+  selectDescribedPr,
   setActivePanel,
   setHoveredBlameOid,
   setMarkdownMode,
@@ -1167,8 +1166,11 @@ const handleCommentLinkClick = (
 
   if (target.kind === "pr") {
     event.preventDefault();
-    if (wantsNewTab) openPrBackground(target.ref);
-    else openPr(target.ref);
+    openPrFromText(target.text, { background: wantsNewTab }).catch((error: unknown) => {
+      toast(
+        `Couldn't open that pull request: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
     return;
   }
 
@@ -2450,7 +2452,7 @@ export const useComposerDraft = (
   const pinVisit = Boolean(options?.pinVisit);
   const uploadRef = useRef<{ uploading: boolean; noteValue: (value: string) => void } | null>(null);
   const done = useRef(false);
-  const prTab = prRef.current ? prTabKey(prRef.current) : null;
+  const prTab = prRef.current ? prRef.current.locator : null;
 
   useLayoutEffect(() => {
     if (pinVisit && prRef.current) {
@@ -2487,7 +2489,7 @@ export const useComposerDraft = (
       return;
     }
     const activePr = useUi.getState().pr;
-    if (pinVisit && prRef.current && activePr && prTabKey(activePr) === prTab) {
+    if (pinVisit && prRef.current && activePr && activePr.locator === prTab) {
       const livePlace = captureDraftPlace(key);
       if (!draftPlaceRef.current || (livePlace && sameDocument(draftPlaceRef.current, livePlace))) {
         draftPlaceRef.current = livePlace;
@@ -2556,7 +2558,7 @@ export const useComposerDraft = (
     done.current = true;
     // Mark all mounted sibling surfaces for `(prTab, key)` done BEFORE deleting
     // `state.drafts[key]`, so unmounting a sibling surface never resurrects it.
-    clearMountedDraftDom(key, prRef.current ? prTabKey(prRef.current) : null);
+    clearMountedDraftDom(key, prRef.current ? prRef.current.locator : null);
     saveText("");
     if (textareaRef.current) {
       textareaRef.current.value = "";
@@ -2839,8 +2841,12 @@ export const Composer = ({
   // An in-flight image upload blocks submission too: the body still holds the
   // upload's `![Uploading …]()` placeholder until it settles.
   const busy = posting || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
   const finishClose = onDone ?? closeComposer;
   const save = async (chosen: CommentMode): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -2985,7 +2991,7 @@ export const Composer = ({
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
           <Button
             onClick={() => void save("single")}
-            disabled={busy || singleRefusal !== null}
+            disabled={busy || singleRefusal !== null || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -2999,7 +3005,7 @@ export const Composer = ({
           <Button
             variant="primary"
             onClick={() => void save("review")}
-            disabled={busy || reviewRefusal !== null}
+            disabled={busy || reviewRefusal !== null || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -3066,6 +3072,8 @@ export const FileComposer = ({
   draft.bindUpload(attach);
   // An in-flight upload blocks submission: the body still holds its placeholder.
   const busy = posting || attach.uploading;
+  // A tab still opening keeps the draft editable, locally, and sends nothing until it is described.
+  const writable = useUi(selectDescribedPr) !== null;
   // A whole-file comment is always at head, on no range: only the
   // pending-review rule can refuse it.
   const singleRefusal = commentModes({
@@ -3077,6 +3085,8 @@ export const FileComposer = ({
   const [failure, setFailure] = useState<string | null>(null);
   const finishClose = onDone ?? (() => closeFileComposer(path));
   const save = async (chosen: CommentMode): Promise<void> => {
+    // First: a tab still opening sends nothing and leaves the draft exactly as it is.
+    if (!writable) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -3194,7 +3204,7 @@ export const FileComposer = ({
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
           <Button
             onClick={() => void save("single")}
-            disabled={busy || singleRefusal !== null}
+            disabled={busy || singleRefusal !== null || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -3208,7 +3218,7 @@ export const FileComposer = ({
           <Button
             variant="primary"
             onClick={() => void save("review")}
-            disabled={busy}
+            disabled={busy || !writable}
             aria-busy={busy || undefined}
           >
             <ButtonProgress
@@ -5248,8 +5258,8 @@ const BLAME_FILE_BEFORE_ICON = <Undo2 size={11} aria-hidden="true" />;
 export interface BlameGutterState {
   blameMap: Map<number, BlameLine> | null;
   active: boolean;
-  owner?: string;
-  repo?: string;
+  /** The repo blamed (`owner/name`, used whole). */
+  repoPath?: string;
   history?: CloneHistoryScope;
 }
 
@@ -5265,15 +5275,13 @@ export const BlameGutterContext = createContext<BlameGutterState>(DEFAULT_BLAME_
  * hook subscriptions or button DOM nodes across large diffs.
  */
 const BlameGutterHoverActions = ({
-  owner,
-  repo,
+  repoPath,
   path,
   blameLine,
   line,
   history,
 }: {
-  owner: string;
-  repo: string;
+  repoPath: string;
   path: string;
   blameLine: BlameLine;
   line: number;
@@ -5282,11 +5290,8 @@ const BlameGutterHoverActions = ({
   const atPath = blameLine.pathAtCommit ?? path;
   const atLine = blameLine.originalLine ?? line;
   const ask = useMemo(
-    () =>
-      owner && repo
-        ? { owner, repo, rev: blameLine.oid, path: atPath, line: atLine, history }
-        : null,
-    [owner, repo, blameLine.oid, atPath, atLine, history],
+    () => (repoPath ? { repoPath, rev: blameLine.oid, path: atPath, line: atLine, history } : null),
+    [repoPath, blameLine.oid, atPath, atLine, history],
   );
   const kept = useCachedLineBefore(ask);
   const why =
@@ -5340,8 +5345,7 @@ export const BlameGutterCell = ({
   const {
     blameMap,
     active: blameGutterOpen,
-    owner = "",
-    repo = "",
+    repoPath = "",
     history = "full",
   } = useContext(BlameGutterContext);
   const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
@@ -5407,14 +5411,14 @@ export const BlameGutterCell = ({
           {!showActions && (
             <span className="blame-col-date">{relativeTime(blameLine.authorTime)}</span>
           )}
-          {owner && repo ? (
+          {repoPath ? (
             <button
               type="button"
               className="blame-col-sha"
               title={`Open commit ${blameLine.short}: ${blameLine.summary}`}
               onClick={(event) => {
                 event.stopPropagation();
-                activateBlamedCommit(owner, repo, blameLine.oid, atPath, {
+                activateBlamedCommit(repoPath, blameLine.oid, atPath, {
                   ...(blameLine.previous ? { parent: blameLine.previous.oid } : {}),
                   focus: { path: atPath, line: atLine },
                   standalone: event.metaKey || event.ctrlKey || event.altKey,
@@ -5428,8 +5432,7 @@ export const BlameGutterCell = ({
           )}
           {showActions && (
             <BlameGutterHoverActions
-              owner={owner}
-              repo={repo}
+              repoPath={repoPath}
               path={path}
               blameLine={blameLine}
               line={line}
@@ -6486,12 +6489,11 @@ const UnifiedRows = memo(function UnifiedRows({
   const highlightRepo = useMemo(
     () =>
       surface.kind === "commit"
-        ? { owner: surface.owner, repo: surface.repo, generated: surface.generated }
+        ? { repoPath: surface.repoPath, generated: surface.generated }
         : undefined,
     [
       surface.kind,
-      surface.kind === "commit" ? surface.owner : "",
-      surface.kind === "commit" ? surface.repo : "",
+      surface.kind === "commit" ? surface.repoPath : "",
       surface.kind === "commit" ? surface.generated : false,
     ],
   );
@@ -6991,12 +6993,11 @@ const SplitRows = memo(function SplitRows({
   const highlightRepo = useMemo(
     () =>
       surface.kind === "commit"
-        ? { owner: surface.owner, repo: surface.repo, generated: surface.generated }
+        ? { repoPath: surface.repoPath, generated: surface.generated }
         : undefined,
     [
       surface.kind,
-      surface.kind === "commit" ? surface.owner : "",
-      surface.kind === "commit" ? surface.repo : "",
+      surface.kind === "commit" ? surface.repoPath : "",
       surface.kind === "commit" ? surface.generated : false,
     ],
   );
@@ -8068,7 +8069,6 @@ const useDiffTableGeometry = ({
 
 interface DiffTableDataAttrs {
   "data-panel-id"?: string;
-  "data-owner"?: string;
   "data-repo"?: string;
   "data-commit"?: string;
   "data-parent"?: string;
@@ -8495,8 +8495,7 @@ const DiffFileContent = ({
  * `FileDiffBody`, without PR review marks or comment composers.
  */
 export const CommitFileDiffBody = memo(function CommitFileDiffBody({
-  owner,
-  repo,
+  repoPath,
   oid,
   parent,
   path,
@@ -8506,8 +8505,7 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
   isPlaceholderData = false,
   panelId,
 }: {
-  owner: string;
-  repo: string;
+  repoPath: string;
   oid: string;
   parent?: string | null;
   path: string;
@@ -8647,25 +8645,24 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
       />
     ) : null;
 
-  const fileBlame = useRepoFileBlame(owner, repo, path, oid, blameGutterOpen);
+  const fileBlame = useRepoFileBlame(repoPath, path, oid, blameGutterOpen);
   const blameMap = useMemo(() => {
     if (!fileBlame.data?.lines) return null;
     return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
   }, [fileBlame.data]);
   const blameHistory = fileBlame.data?.history ?? "full";
   const blameGutter = useMemo(
-    () => ({ blameMap, active: blameGutterOpen, owner, repo, history: blameHistory }),
-    [blameMap, blameGutterOpen, owner, repo, blameHistory],
+    () => ({ blameMap, active: blameGutterOpen, repoPath, history: blameHistory }),
+    [blameMap, blameGutterOpen, repoPath, blameHistory],
   );
   const tableDataAttrs = useMemo(
     (): DiffTableDataAttrs => ({
       "data-panel-id": panelId,
-      "data-owner": owner,
-      "data-repo": repo,
+      "data-repo": repoPath,
       "data-commit": oid,
       "data-parent": parent ?? "",
     }),
-    [panelId, owner, repo, oid, parent],
+    [panelId, repoPath, oid, parent],
   );
 
   return (
@@ -8784,9 +8781,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     if (!fileBlame.data?.lines) return null;
     return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
   }, [fileBlame.data]);
-  const [sessionOwner = "", sessionRepo = ""] = (session?.repo ?? "").split("/");
-  const blameOwner = pr?.owner ?? sessionOwner;
-  const blameRepo = pr?.repo ?? sessionRepo;
+  const blameRepoPath = pr?.repoPath ?? session?.repo ?? "";
   const blameHistory = fileBlame.data?.history ?? "full";
   // Every mounted row and cell reads this context: a fresh object per render
   // re-rendered all of them whenever this body rendered for any reason (a
@@ -8795,11 +8790,10 @@ export const FileDiffBody = memo(function FileDiffBody({
     () => ({
       blameMap,
       active: blameGutterOpen,
-      owner: blameOwner,
-      repo: blameRepo,
+      repoPath: blameRepoPath,
       history: blameHistory,
     }),
-    [blameMap, blameGutterOpen, blameOwner, blameRepo, blameHistory],
+    [blameMap, blameGutterOpen, blameRepoPath, blameHistory],
   );
 
   const isHeadScope = !scope || scope === "head";
@@ -9273,7 +9267,7 @@ export const FileDiffBody = memo(function FileDiffBody({
 });
 
 /**
- * Diff scroll positions keyed `<prTabKey>|<panelId>|<contentKey>` — so a tab
+ * Diff scroll positions keyed `<locator>|<panelId>|<contentKey>` — so a tab
  * switch (which unmounts the whole PR view) comes back where it left off, AND
  * so does a scope switch: coming back to a commit restores not just the file
  * that scope was left on (`lib/scopeMemory.ts`) but the place in it. The
@@ -10138,12 +10132,12 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const movesContextValue = useMovesContextProjection(movesQuery, movedSinceReviewQuery);
   const sessionContextValue = useMemo(
     () => (session.data && pr ? { prKey: prKey(pr), session: session.data } : undefined),
-    [session.data, pr?.owner, pr?.repo, pr?.number],
+    [session.data, pr?.locator],
   );
   // One queue for every pane of this PR tab (lib/fullPrefetch.ts); this pane
   // contributes its in-view files as one owner, and takes them back on unmount.
   const prefetchOwner = useId();
-  const prefetchQueue = useMemo(() => (pr ? fullPrefetchQueueFor(prTabKey(pr)) : null), [pr]);
+  const prefetchQueue = useMemo(() => (pr ? fullPrefetchQueueFor(pr.locator) : null), [pr]);
   useEffect(() => () => prefetchQueue?.release(prefetchOwner), [prefetchQueue, prefetchOwner]);
   const queryClient = useQueryClient();
   const prefetchFiles = useCallback(
@@ -10180,7 +10174,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     prefetchFiles(file ? [file] : []);
   }, [path, scope, hideWhitespace, dir, prefetchFiles, session.data]);
 
-  const memoryKey = `${pr ? prTabKey(pr) : "none"}|${pane}`;
+  const memoryKey = `${pr ? pr.locator : "none"}|${pane}`;
   // Same mismatched-placeholder guard as FileDiffBody: keepPreviousData holds
   // the previous file's payload while a new file loads.
   const file =
@@ -10341,7 +10335,7 @@ export const useCommitDiffSource = ({
   }, [commit.focus, path, detailFiles]);
 
   const gate = useLargeDiffGate(path, undefined, detailFiles);
-  const commitDiff = useCommitDiff(commit.owner, commit.repo, commit.oid, {
+  const commitDiff = useCommitDiff(commit.repoPath, commit.oid, {
     path: !gate.collapsed ? (path ?? undefined) : undefined,
     context: activeContext === 3 ? undefined : activeContext,
     ws: hideWhitespace,
@@ -10366,7 +10360,7 @@ export const useCommitDiffSource = ({
   );
 
   const fileView = currentFile ? effectiveView(view, currentFile) : view;
-  const findDoc = `commit:${commit.owner}/${commit.repo}@${commit.oid}^${commit.parent ?? ""}:${path ?? ""}`;
+  const findDoc = `commit:${commit.repoPath}@${commit.oid}^${commit.parent ?? ""}:${path ?? ""}`;
   const findReady = (currentFile !== undefined && !commitDiff.isPlaceholderData) || gate.collapsed;
 
   const findSurface = useMemo(
@@ -10468,7 +10462,7 @@ export const CommitDiffPane = ({
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- once per focused line arrival
   }, [focus?.line, focus?.path, focus?.seq, focusSide, focusShown, view]);
 
-  const memoryKey = `commit:${commit.owner}/${commit.repo}@${commit.oid}^${commit.parent ?? ""}|${pane}`;
+  const memoryKey = `commit:${commit.repoPath}@${commit.oid}^${commit.parent ?? ""}|${pane}`;
   const navKey = `commit:${commit.oid} ${path ?? ""}`;
   const hasContent = currentFile !== undefined || gate.collapsed;
 
@@ -10532,8 +10526,7 @@ export const CommitDiffPane = ({
           ) : commitDiff.data ? (
             currentFile ? (
               <CommitFileDiffBody
-                owner={commit.owner}
-                repo={commit.repo}
+                repoPath={commit.repoPath}
                 oid={commit.oid}
                 parent={parent}
                 path={currentFilePath}
@@ -11486,7 +11479,7 @@ export const DiffRowsSlice = ({
   const path = slicedFile.displayPath ?? slicedFile.path ?? slicedFile.oldPath ?? "";
   const session = useSession().data;
   const sessionContextValue = useMemo(
-    () => (pr && session ? { prKey: prKey(pr), session } : session),
+    () => (pr && session ? { prKey: prKey(pr), session } : undefined),
     [pr, session],
   );
   const noteGroups = useNoteGroups(

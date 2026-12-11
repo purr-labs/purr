@@ -14,7 +14,7 @@
 //   identity than the active one serves it; the banner stays about the
 //   active identity.
 import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { AuthPayload, PrActingPayload, PrRefPayload } from "@purr/api-types";
+import type { AuthPayload, PrActingPayload, PrLocated } from "@purr/api-types";
 
 import { Button, Flex, Sheet, SheetHead, Stack, Text } from "@/ui";
 import {
@@ -54,7 +54,7 @@ const sourceLine = (auth: AuthPayload, identity: ConfirmIdentity | null = null):
   const asked =
     identity === null
       ? auth.identities.find((entry) => entry.status === "active")
-      : auth.identities.find((entry) => entry.userId === identity.userId);
+      : auth.identities.find((entry) => entry.identityKey === identity.identityKey);
   const source = asked?.source ?? (identity === null ? auth.source : null);
   const via = source === null ? "" : `, signed in via ${SOURCE_NAME[source]}`;
   const login = identity === null ? (auth.login ?? "") : identity.login;
@@ -69,12 +69,13 @@ const sourceLine = (auth: AuthPayload, identity: ConfirmIdentity | null = null):
 const useKeepSource = (identity: ConfirmIdentity | null = null) => {
   const auth = useAuth().data;
   const identities = auth?.identities ?? [];
-  const userId = identity?.userId ?? identities.find((entry) => entry.status === "active")?.userId;
+  const identityKey =
+    identity?.identityKey ?? identities.find((entry) => entry.status === "active")?.identityKey;
   const keep = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/confirm", { userId }),
+    () => post<AuthPayload>("/api/auth/confirm", { identityKey }),
     (_previous, data) => data,
   );
-  return { auth, canKeep: userId !== undefined && !keep.isPending, keep };
+  return { auth, canKeep: identityKey !== undefined && !keep.isPending, keep };
 };
 
 /**
@@ -83,15 +84,15 @@ const useKeepSource = (identity: ConfirmIdentity | null = null) => {
  * revision is not the global one), else the active identity (null), so one
  * identity asks exactly as before tabs had identities.
  */
-const confirmIdentityOf = (pr: PrRefPayload | null): ConfirmIdentity | null => {
+const confirmIdentityOf = (pr: PrLocated | null): ConfirmIdentity | null => {
   if (pr === null) return null;
   const acting = queryClient.getQueryData<PrActingPayload>(actingKey(pr));
-  if (!acting || acting.userId === null || acting.login === null) return null;
+  if (!acting || acting.identityKey === null || acting.login === null) return null;
   if (acting.revision === getAccountRevision()) return null;
-  return { userId: acting.userId, login: acting.login };
+  return { identityKey: acting.identityKey, login: acting.login };
 };
 
-const askAboutPr = (pr: PrRefPayload | null): Promise<boolean> =>
+const askAboutPr = (pr: PrLocated | null): Promise<boolean> =>
   awaitIdentityConfirmation(confirmIdentityOf(pr));
 
 const chooseAnother = (): void => openExclusiveModal("settings");
@@ -229,5 +230,7 @@ export const IdentityConfirmDialog = (): ReactNode => {
       settleIdentityConfirmation(false);
     };
   }, []);
-  return pending ? <ConfirmSheet key={pending.identity?.userId ?? ""} pending={pending} /> : null;
+  return pending ? (
+    <ConfirmSheet key={pending.identity?.identityKey ?? ""} pending={pending} />
+  ) : null;
 };

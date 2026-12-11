@@ -94,13 +94,13 @@ describe("loadUiState", () => {
   it("fetches the store once and exposes it to the synchronous reads", async () => {
     served = {
       global: { view: "split", wrap: false, sidebarWidth: 420 },
-      prs: { "octo/purr#7": { scope: "c1oid", path: "src/a.ts" } },
+      prs: { L7: { scope: "c1oid", path: "src/a.ts" } },
     };
     await loadUiState();
 
     expect(calls[0]).toMatchObject({ path: "/api/ui-state", method: "GET" });
     expect(readGlobal()).toMatchObject({ view: "split", wrap: false, sidebarWidth: 420 });
-    expect(readPr("octo/purr#7")).toMatchObject({ scope: "c1oid", path: "src/a.ts" });
+    expect(readPr("L7")).toMatchObject({ scope: "c1oid", path: "src/a.ts" });
   });
 
   it("round-trips the sidebar split percent", async () => {
@@ -250,18 +250,32 @@ describe("validated reads", () => {
       prs: {},
       session: {
         tabs: [
-          { owner: "octo", repo: "purr", number: 7 },
-          { owner: "octo", repo: "purr" }, // no number
-          { owner: "OCTO", repo: "Purr", number: 7 }, // same PR, different case
-          { owner: "octo", repo: "widgets", number: 3 },
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo" }, // no number
+          { repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 }, // no locator
+          { locator: "", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 }, // empty locator
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 }, // same locator again
+          {
+            locator: "L3",
+            repoPath: "octo/widgets",
+            repoName: "widgets",
+            repoOwner: "octo",
+            number: 3,
+          },
           "nope",
         ],
       },
     };
     await loadUiState();
     expect(readSession().tabs).toEqual([
-      { owner: "octo", repo: "purr", number: 7 },
-      { owner: "octo", repo: "widgets", number: 3 },
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+      {
+        locator: "L3",
+        repoPath: "octo/widgets",
+        repoName: "widgets",
+        repoOwner: "octo",
+        number: 3,
+      },
     ]);
   });
 
@@ -269,16 +283,16 @@ describe("validated reads", () => {
     served = {
       global: {},
       prs: {
-        "octo/purr#7": { layout: { dock: null, panels: [], active: "panel-1" } },
-        "octo/purr#8": {
+        L7: { layout: { dock: null, panels: [], active: "panel-1" } },
+        L8: {
           layout: { dock: null, panels: [{ id: "panel-1", path: "a.ts" }], active: "panel-1" },
         },
       },
     };
     await loadUiState();
-    expect(readPr("octo/purr#7").layout).toBeUndefined();
+    expect(readPr("L7").layout).toBeUndefined();
     // ...and the valid one comes back, with `dir` filled in for a pre-folder-view layout.
-    expect(readPr("octo/purr#8").layout).toEqual({
+    expect(readPr("L8").layout).toEqual({
       version: 2,
       dock: null,
       panels: [{ id: "panel-1", path: "a.ts", dir: null }],
@@ -290,11 +304,17 @@ describe("validated reads", () => {
 
   it("round-trips the open tabs' identity snapshots in ONE session PUT", async () => {
     const tabs = [
-      { owner: "octo", repo: "purr", number: 7 },
-      { owner: "octo", repo: "widgets", number: 3 },
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+      {
+        locator: "L3",
+        repoPath: "octo/widgets",
+        repoName: "widgets",
+        repoOwner: "octo",
+        number: 3,
+      },
     ];
     const tabIdentities = {
-      "octo/purr#7": {
+      L7: {
         title: "Add widgets to the settings modal",
         author: "alice",
         authorIsBot: false,
@@ -305,9 +325,9 @@ describe("validated reads", () => {
         updatedAt: "2026-09-02T10:00:00Z",
         asOf: "2026-09-02T11:59:00Z",
       },
-      "octo/widgets#3": { title: "Rework the gadget rail", asOf: "2026-09-02T11:00:00Z" },
+      L3: { title: "Rework the gadget rail", asOf: "2026-09-02T11:00:00Z" },
     };
-    persistSession({ tabs, activeTab: "octo/purr#7", tabIdentities });
+    persistSession({ tabs, activeTab: "L7", tabIdentities });
     await vi.advanceTimersByTimeAsync(400);
 
     // ONE request, carrying the snapshots ALONGSIDE `tabs` — the whole reason
@@ -316,23 +336,29 @@ describe("validated reads", () => {
     expect(puts()[0]?.path).toBe("/api/ui-state/session");
     expect(puts()[0]?.body).toMatchObject({ tabIdentities });
 
-    served = { global: {}, prs: {}, session: { tabs, activeTab: "octo/purr#7", tabIdentities } };
+    served = { global: {}, prs: {}, session: { tabs, activeTab: "L7", tabIdentities } };
     await loadUiState();
     expect(readSession().tabIdentities).toEqual(tabIdentities);
   });
 
   it("an old file with no tabIdentities key reads as undefined, with tabs intact", async () => {
     const tabs = [
-      { owner: "octo", repo: "purr", number: 7 },
-      { owner: "octo", repo: "widgets", number: 3 },
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+      {
+        locator: "L3",
+        repoPath: "octo/widgets",
+        repoName: "widgets",
+        repoOwner: "octo",
+        number: 3,
+      },
     ];
-    served = { global: {}, prs: {}, session: { tabs, activeTab: "octo/widgets#3" } };
+    served = { global: {}, prs: {}, session: { tabs, activeTab: "L3" } };
     await loadUiState();
     const session = readSession();
     expect(session.tabIdentities).toBeUndefined();
     expect("tabIdentities" in session).toBe(false);
     expect(session.tabs).toEqual(tabs);
-    expect(session.activeTab).toBe("octo/widgets#3");
+    expect(session.activeTab).toBe("L3");
   });
 
   it("drops a malformed entry, a bad field, and an entry keyed to a PR that isn't open", async () => {
@@ -341,22 +367,34 @@ describe("validated reads", () => {
       prs: {},
       session: {
         tabs: [
-          { owner: "octo", repo: "purr", number: 7 },
-          { owner: "octo", repo: "widgets", number: 3 },
-          { owner: "octo", repo: "gadgets", number: 9 },
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+          {
+            locator: "L3",
+            repoPath: "octo/widgets",
+            repoName: "widgets",
+            repoOwner: "octo",
+            number: 3,
+          },
+          {
+            locator: "L19",
+            repoPath: "octo/gadgets",
+            repoName: "gadgets",
+            repoOwner: "octo",
+            number: 9,
+          },
         ],
         tabIdentities: {
-          "octo/purr#7": { asOf: "2026-09-02T11:00:00Z" }, // no title
-          "octo/widgets#3": { title: "Kept", asOf: 12345 }, // asOf not a string
-          "octo/gadgets#9": { title: "Kept", asOf: "2026-09-02T11:00:00Z", state: "OPENED" },
-          "octo/nothing#1": { title: "Not an open tab", asOf: "2026-09-02T11:00:00Z" },
+          L7: { asOf: "2026-09-02T11:00:00Z" }, // no title
+          L3: { title: "Kept", asOf: 12345 }, // asOf not a string
+          L19: { title: "Kept", asOf: "2026-09-02T11:00:00Z", state: "OPENED" },
+          L99: { title: "Not an open tab", asOf: "2026-09-02T11:00:00Z" },
         },
       },
     };
     await loadUiState();
     expect(readSession().tabIdentities).toEqual({
       // The survivor keeps its title and simply has no `state` — invalid = absent.
-      "octo/gadgets#9": { title: "Kept", asOf: "2026-09-02T11:00:00Z" },
+      L19: { title: "Kept", asOf: "2026-09-02T11:00:00Z" },
     });
   });
 
@@ -364,22 +402,24 @@ describe("validated reads", () => {
     // Pins the "old purr reads a new file" argument from the new purr's side:
     // a key this version has never heard of is simply not looked at, and the
     // keys it does know are unaffected.
-    const tabs = [{ owner: "octo", repo: "purr", number: 7 }];
+    const tabs = [
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+    ];
     served = {
       global: {},
       prs: {},
       session: {
         tabs,
-        activeTab: "octo/purr#7",
-        tabIdentities: { "octo/purr#7": { title: "Add widgets", asOf: "2026-09-02T11:00:00Z" } },
+        activeTab: "L7",
+        tabIdentities: { L7: { title: "Add widgets", asOf: "2026-09-02T11:00:00Z" } },
         somethingFromTheFuture: { whatever: [1, 2, 3] },
       },
     };
     await loadUiState();
     expect(readSession()).toEqual({
       tabs,
-      activeTab: "octo/purr#7",
-      tabIdentities: { "octo/purr#7": { title: "Add widgets", asOf: "2026-09-02T11:00:00Z" } },
+      activeTab: "L7",
+      tabIdentities: { L7: { title: "Add widgets", asOf: "2026-09-02T11:00:00Z" } },
     });
   });
 
@@ -391,39 +431,65 @@ describe("validated reads", () => {
       prs: {},
       session: {
         tabs: [
-          { owner: "octo", repo: "purr", number: 7 },
-          { owner: "octo", repo: "widgets", number: 3 },
-          { owner: "octo", repo: "gadgets", number: 9 },
-          { owner: "octo", repo: "levers", number: 2 },
-          { owner: "octo", repo: "crlf", number: 4 },
-          { owner: "octo", repo: "wide", number: 5 },
-          { owner: "octo", repo: "spaced", number: 6 },
-          { owner: "octo", repo: "long", number: 8 },
+          { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+          {
+            locator: "L3",
+            repoPath: "octo/widgets",
+            repoName: "widgets",
+            repoOwner: "octo",
+            number: 3,
+          },
+          {
+            locator: "L19",
+            repoPath: "octo/gadgets",
+            repoName: "gadgets",
+            repoOwner: "octo",
+            number: 9,
+          },
+          {
+            locator: "L2",
+            repoPath: "octo/levers",
+            repoName: "levers",
+            repoOwner: "octo",
+            number: 2,
+          },
+          { locator: "L4", repoPath: "octo/crlf", repoName: "crlf", repoOwner: "octo", number: 4 },
+          { locator: "L5", repoPath: "octo/wide", repoName: "wide", repoOwner: "octo", number: 5 },
+          {
+            locator: "L6",
+            repoPath: "octo/spaced",
+            repoName: "spaced",
+            repoOwner: "octo",
+            number: 6,
+          },
+          { locator: "L18", repoPath: "octo/long", repoName: "long", repoOwner: "octo", number: 8 },
         ],
         tabActing: {
-          "octo/purr#7": "u-work",
-          "octo/widgets#3": 42, // not an identity id
-          "octo/gadgets#9": "", // empty: names nobody
-          "octo/levers#2": "U_kgDOA1b2c3",
-          "octo/nothing#1": "u-work", // not an open tab
+          L7: "u-work",
+          L3: 42, // not an identity id
+          L19: "", // empty: names nobody
+          L2: "U_kgDOA1b2c3",
+          L99: "u-work", // not an open tab
           // Not header-safe: fetch would throw on X-Purr-Identity.
-          "octo/crlf#4": "u-work\r\nX-Evil: 1",
-          "octo/wide#5": "u-\u0100",
-          "octo/spaced#6": " u-work",
-          "octo/long#8": "u".repeat(257),
+          L4: "u-work\r\nX-Evil: 1",
+          L5: "u-\u0100",
+          L6: " u-work",
+          L18: "u".repeat(257),
         },
       },
     };
     await loadUiState();
     expect(readSession().tabActing).toEqual({
-      "octo/purr#7": "u-work",
-      "octo/levers#2": "U_kgDOA1b2c3",
+      L7: "u-work",
+      L2: "U_kgDOA1b2c3",
     });
   });
 
   it("a file without tabActing restores tabs with no remembered identity", async () => {
-    const tabs = [{ owner: "octo", repo: "purr", number: 7 }];
-    served = { global: {}, prs: {}, session: { tabs, activeTab: "octo/purr#7" } };
+    const tabs = [
+      { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+    ];
+    served = { global: {}, prs: {}, session: { tabs, activeTab: "L7" } };
     await loadUiState();
     const session = readSession();
     expect("tabActing" in session).toBe(false);
@@ -438,19 +504,19 @@ describe("validated reads", () => {
     served = {
       global: {},
       prs: {
-        "octo/purr#7": { commentsMode: "collapsed", collapsedThreads: { A: true, B: false } },
-        "octo/purr#8": { commentsMode: "hidden", collapsedThreads: { A: "yes", B: true } },
-        "octo/purr#9": { collapsedThreads: ["A"] },
+        L7: { commentsMode: "collapsed", collapsedThreads: { A: true, B: false } },
+        L8: { commentsMode: "hidden", collapsedThreads: { A: "yes", B: true } },
+        L9: { collapsedThreads: ["A"] },
       },
     };
     await loadUiState();
-    expect(readPr("octo/purr#7")).toMatchObject({
+    expect(readPr("L7")).toMatchObject({
       commentsMode: "collapsed",
       collapsedThreads: { A: true, B: false },
     });
-    expect(readPr("octo/purr#8").commentsMode).toBeUndefined();
-    expect(readPr("octo/purr#8").collapsedThreads).toEqual({ B: true });
-    expect(readPr("octo/purr#9").collapsedThreads).toBeUndefined();
+    expect(readPr("L8").commentsMode).toBeUndefined();
+    expect(readPr("L8").collapsedThreads).toEqual({ B: true });
+    expect(readPr("L9").collapsedThreads).toBeUndefined();
   });
 
   it("an unknown PR key reads as empty, not as an error", () => {
@@ -461,25 +527,25 @@ describe("validated reads", () => {
     served = {
       global: {},
       prs: {
-        "octo/purr#7": {
+        L7: {
           lastSeen: {
             seenAt: "2026-09-02T12:00:00Z",
             updatedAt: "2026-09-02T11:00:00Z",
             headOid: "abc123",
           },
         },
-        "octo/purr#8": { lastSeen: { seenAt: "t0" /* missing updatedAt/headOid */ } },
-        "octo/purr#9": { lastSeen: { seenAt: 123, updatedAt: "t1", headOid: "aaa" } }, // wrong type
+        L8: { lastSeen: { seenAt: "t0" /* missing updatedAt/headOid */ } },
+        L9: { lastSeen: { seenAt: 123, updatedAt: "t1", headOid: "aaa" } }, // wrong type
       },
     };
     await loadUiState();
-    expect(readPr("octo/purr#7").lastSeen).toEqual({
+    expect(readPr("L7").lastSeen).toEqual({
       seenAt: "2026-09-02T12:00:00Z",
       updatedAt: "2026-09-02T11:00:00Z",
       headOid: "abc123",
     });
-    expect(readPr("octo/purr#8").lastSeen).toBeUndefined();
-    expect(readPr("octo/purr#9").lastSeen).toBeUndefined();
+    expect(readPr("L8").lastSeen).toBeUndefined();
+    expect(readPr("L9").lastSeen).toBeUndefined();
   });
 
   it("validates global markdown/svg rendered-vs-raw and image diff modes", async () => {
@@ -550,38 +616,35 @@ describe("debounce and coalescing", () => {
   });
 
   it("keeps per-PR patches in their own buckets, one PUT each", async () => {
-    persistPr({ owner: "octo", repo: "purr", number: 7 }, { scope: "c1oid" });
-    persistPr({ owner: "octo", repo: "widgets", number: 3 }, { path: "b.ts" });
-    persistPr({ owner: "octo", repo: "purr", number: 7 }, { path: "a.ts" });
+    persistPr({ locator: "L7" }, { scope: "c1oid" });
+    persistPr({ locator: "L3" }, { path: "b.ts" });
+    persistPr({ locator: "L7" }, { path: "a.ts" });
     await vi.advanceTimersByTimeAsync(300);
 
-    expect(puts().map((call) => call.path)).toEqual([
-      "/api/ui-state/pr/octo/purr/7",
-      "/api/ui-state/pr/octo/widgets/3",
-    ]);
+    expect(puts().map((call) => call.path)).toEqual(["/api/ui-state/pr/L7", "/api/ui-state/pr/L3"]);
     expect(puts()[0]?.body).toEqual({ scope: "c1oid", path: "a.ts" });
     expect(puts()[1]?.body).toEqual({ path: "b.ts" });
   });
 
   it("sends global, then session, then the per-PR patches in a mixed flush", async () => {
-    persistPr({ owner: "octo", repo: "purr", number: 7 }, { scope: "c1oid" });
-    persistSession({ activeTab: "octo/purr#7" });
+    persistPr({ locator: "L7" }, { scope: "c1oid" });
+    persistSession({ activeTab: "L7" });
     persistGlobal({ view: "split" });
     await vi.advanceTimersByTimeAsync(300);
     expect(puts().map((call) => call.path)).toEqual([
       "/api/ui-state/global",
       "/api/ui-state/session",
-      "/api/ui-state/pr/octo/purr/7",
+      "/api/ui-state/pr/L7",
     ]);
   });
 
   it("keeps the session bucket apart from the shared global one", async () => {
-    persistSession({ activeTab: "octo/purr#7" });
+    persistSession({ activeTab: "L7" });
     await vi.advanceTimersByTimeAsync(300);
     expect(puts()).toHaveLength(1);
     expect(puts()[0]).toMatchObject({
       path: "/api/ui-state/session",
-      body: { activeTab: "octo/purr#7" },
+      body: { activeTab: "L7" },
     });
   });
 
@@ -637,10 +700,10 @@ describe("flushUiState", () => {
     installUiStateFlush();
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     try {
-      persistPr({ owner: "octo", repo: "purr", number: 7 }, { path: "a.ts" });
+      persistPr({ locator: "L7" }, { path: "a.ts" });
       document.dispatchEvent(new Event("visibilitychange"));
       expect(puts()).toHaveLength(1);
-      expect(puts()[0]).toMatchObject({ path: "/api/ui-state/pr/octo/purr/7", keepalive: true });
+      expect(puts()[0]).toMatchObject({ path: "/api/ui-state/pr/L7", keepalive: true });
     } finally {
       visibility.mockRestore();
     }
@@ -673,17 +736,13 @@ describe("flushUiState", () => {
     });
 
     persistGlobal({ view: "split" });
-    persistPr({ owner: "octo", repo: "purr", number: 7 }, { path: "a.ts" });
-    persistPr({ owner: "octo", repo: "widgets", number: 3 }, { path: "b.ts" });
+    persistPr({ locator: "L7" }, { path: "a.ts" });
+    persistPr({ locator: "L3" }, { path: "b.ts" });
     const flushed = flushUiState(true);
 
     // All three are in flight while the first is still unresolved.
     await vi.waitFor(() => expect(started).toHaveLength(3));
-    expect(started).toEqual([
-      "/api/ui-state/global",
-      "/api/ui-state/pr/octo/purr/7",
-      "/api/ui-state/pr/octo/widgets/3",
-    ]);
+    expect(started).toEqual(["/api/ui-state/global", "/api/ui-state/pr/L7", "/api/ui-state/pr/L3"]);
     held.release();
     await flushed;
   });
@@ -695,12 +754,7 @@ describe("flushUiState", () => {
       return Promise.resolve(new Response("{}"));
     });
     // The server allows values up to 128KB; browsers reject keepalive bodies over 64KiB.
-    persistPr(
-      { owner: "octo", repo: "purr", number: 7 },
-      {
-        scope: "x".repeat(70 * 1024),
-      },
-    );
+    persistPr({ locator: "L7" }, { scope: "x".repeat(70 * 1024) });
     persistGlobal({ view: "split" });
     await flushUiState(true);
 
@@ -777,7 +831,7 @@ describe("failed writes", () => {
       );
     });
     try {
-      const ref = { owner: "octo", repo: "purr", number: 7 };
+      const ref = { locator: "L7" };
       persistPr(ref, { layout: HUGE_LAYOUT });
       persistPr(ref, { path: "a.ts" });
       await vi.advanceTimersByTimeAsync(300);
@@ -820,7 +874,7 @@ describe("failed writes", () => {
     try {
       persistGlobal({ view: "split" });
       await vi.advanceTimersByTimeAsync(300);
-      persistPr({ owner: "octo", repo: "purr", number: 7 }, { layout: HUGE_LAYOUT });
+      persistPr({ locator: "L7" }, { layout: HUGE_LAYOUT });
       await vi.advanceTimersByTimeAsync(300);
       // Two distinct (bucket, reason) pairs: a once-per-SESSION latch would have
       // swallowed the second and left the user unaware their layout is not saved.
@@ -888,7 +942,7 @@ describe("the debounce has a ceiling", () => {
 });
 
 describe("the one-time localStorage import", () => {
-  it("imports the legacy prefs and layouts when the server store is empty", async () => {
+  it("imports the legacy prefs when the server store is empty", async () => {
     localStorage.setItem("purr.theme", "dark");
     localStorage.setItem("purr.view", "split");
     localStorage.setItem("purr.wrap", "0");
@@ -899,14 +953,6 @@ describe("the one-time localStorage import", () => {
     localStorage.setItem("purr.railHeight", "55");
     localStorage.setItem("purr.searchMode", "repo");
     localStorage.setItem("purr.searchCtx", "7");
-    localStorage.setItem(
-      "purr.layout.octo/purr#7",
-      JSON.stringify({
-        dock: { grid: {} },
-        panels: [{ id: "panel-1", path: "a.ts" }],
-        active: "panel-1",
-      }),
-    );
 
     await loadUiState();
 
@@ -922,13 +968,10 @@ describe("the one-time localStorage import", () => {
       searchMode: "repo",
       searchCtx: 7,
     });
-    expect(readPr("octo/purr#7").layout).toMatchObject({ active: "panel-1" });
 
     // The import is PUT straight away rather than left on the debounce: a user
     // who closes the tab immediately still keeps their migrated prefs.
     expect(puts()[0]).toMatchObject({ path: "/api/ui-state/global" });
-    await vi.advanceTimersByTimeAsync(300);
-    expect(puts().map((call) => call.path)).toContain("/api/ui-state/pr/octo/purr/7");
   });
 
   it("does not run when the server store already has state — the server is the truth", async () => {
@@ -968,20 +1011,17 @@ describe("the one-time localStorage import", () => {
     expect(readGlobal().railHeight).toBeUndefined();
   });
 
-  it("ignores a legacy layout key that isn't a PR ref, or whose value is corrupt", async () => {
-    localStorage.setItem("purr.view", "split"); // something real to import
-    localStorage.setItem("purr.layout.not-a-ref", JSON.stringify({ panels: [], active: "x" }));
-    localStorage.setItem("purr.layout.octo/purr#7", "{not json");
-    await loadUiState();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(puts().map((call) => call.path)).toEqual(["/api/ui-state/global"]);
-  });
-
   describe("tabGroups, dismissedBranches, and autoGroupByBranch persistence", () => {
     it("validates and prunes tabGroups: prunes unknown keys, deduplicates, prunes empty groups", async () => {
       const tabs = [
-        { owner: "octo", repo: "purr", number: 7 },
-        { owner: "octo", repo: "widgets", number: 3 },
+        { locator: "L7", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+        {
+          locator: "L3",
+          repoPath: "octo/widgets",
+          repoName: "widgets",
+          repoOwner: "octo",
+          number: 3,
+        },
       ];
       served = {
         global: { autoGroupByBranch: true, autoGroupByTitle: true },
@@ -994,14 +1034,14 @@ describe("the one-time localStorage import", () => {
               name: "Backend",
               color: "blue",
               title: "Backend Title",
-              keys: ["octo/purr#7", "octo/widgets#3", "octo/unknown#99"],
+              keys: ["L7", "L3", "L98"],
             },
             {
               id: "group-2",
               name: "Duplicate tab",
               color: "green",
-              // octo/purr#7 is already in group-1, octo/unknown#100 is not in tabs -> empty -> pruned!
-              keys: ["octo/purr#7", "octo/unknown#100"],
+              // L7 is already in group-1, L100 is not in tabs -> empty -> pruned!
+              keys: ["L7", "L100"],
             },
             {
               id: "group-3",
@@ -1025,7 +1065,7 @@ describe("the one-time localStorage import", () => {
           name: "Backend",
           color: "blue",
           title: "Backend Title",
-          keys: ["octo/purr#7", "octo/widgets#3"],
+          keys: ["L7", "L3"],
         },
       ]);
       expect(session.dismissedBranches).toEqual(["feat/dismissed"]);

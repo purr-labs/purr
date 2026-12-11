@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, PenLine } from "lucide-react";
-import type { PrIdentity, PrLifecyclePayload, PrRefPayload } from "@purr/api-types";
+import type { PrIdentity, PrLifecyclePayload } from "@purr/api-types";
 import { css, cva, sva } from "styled-system/css";
 
 import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.ts";
@@ -27,7 +27,6 @@ import {
 } from "../queries.ts";
 import {
   openExclusiveModal,
-  prTabKey,
   setProgressMode,
   setSessionsMenuOpen,
   setView,
@@ -64,7 +63,7 @@ import { useActingLogin, useSignInScreen, useWebUrl } from "../queries/auth.ts";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
-import { prPagePath } from "../lib/prRef.ts";
+import { hasDetails, prLabel, prPagePath, PR_LOADING_LABEL, type PrTab } from "../lib/prRef.ts";
 
 const stateBadgeTone = (kind: string): BadgeTone => {
   switch (kind) {
@@ -690,11 +689,7 @@ export const lifecycleTooltip = (
   return null;
 };
 
-const handleOpenLayer = (
-  layerTargetRef: PrRefPayload,
-  identity: PrIdentity,
-  activate: boolean,
-): void => {
+const handleOpenLayer = (layerTargetRef: PrTab, identity: PrIdentity, activate: boolean): void => {
   if (activate) openPr(layerTargetRef, identity);
   else openPrBackground(layerTargetRef, identity);
 };
@@ -769,7 +764,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const notifiedDrift = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!activeRef || syncingOwnHead || (!status?.headMoved && !status?.baseMoved)) return;
-    const key = `${prTabKey(activeRef)}:${status.updatedAt}`;
+    const key = `${activeRef.locator}:${status.updatedAt}`;
     if (notifiedDrift.current.has(key)) return;
     notifiedDrift.current.add(key);
     toast(status.headMoved ? "New commits on this PR — refresh" : "PR retargeted — refresh");
@@ -779,19 +774,22 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const actingLogin = useActingLogin(activeRef);
   const signInScreen = useSignInScreen(auth, sessionQuery.error);
   const webUrl = useWebUrl();
-  const activeIdentity = activeRef ? identities[prTabKey(activeRef)] : undefined;
+  const activeIdentity = activeRef ? identities[activeRef.locator] : undefined;
   const effectivePrState = checks?.prState ?? activeIdentity?.state ?? pr?.state ?? null;
   const effectiveIsDraft = checks?.isDraft ?? activeIdentity?.isDraft ?? pr?.isDraft ?? false;
   const effectiveTitle = activeIdentity?.title ?? pr?.title ?? null;
-  const repoLabel = session?.repo ?? (activeRef ? `${activeRef.owner}/${activeRef.repo}` : "");
+  // A tab still opening by its locator alone has no repo to name or link yet.
+  const describedRef = activeRef && hasDetails(activeRef) ? activeRef : null;
+  const repoLabel = session?.repo ?? (activeRef ? (activeRef.repoPath ?? PR_LOADING_LABEL) : "");
   // GitHub's own PR URL first (a non-empty one); built on the host's web origin otherwise;
   // null while unknown.
   const suppliedPrUrl = pr?.url || undefined;
   const repoUrl =
     suppliedPrUrl?.replace(/\/pull\/\d+.*$/, "") ??
-    (activeRef ? webUrl?.(`/${activeRef.owner}/${activeRef.repo}`) : undefined) ??
+    (describedRef ? webUrl?.(`/${describedRef.repoPath}`) : undefined) ??
     null;
-  const prUrl = suppliedPrUrl ?? (activeRef ? webUrl?.(prPagePath(activeRef)) : undefined) ?? null;
+  const prUrl =
+    suppliedPrUrl ?? (describedRef ? webUrl?.(prPagePath(describedRef)) : undefined) ?? null;
   const displayNumber = pr?.number ?? (effectiveTitle ? activeRef?.number : null);
 
   const stateChip = effectivePrState ? prStatusChip(effectivePrState, effectiveIsDraft) : null;
@@ -819,7 +817,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       : null;
 
   const stack = activeIdentity?.stack;
-  const openKeys = useMemo(() => new Set(tabs.map(prTabKey)), [tabs]);
+  const openKeys = useMemo(() => new Set(tabs.map((ref) => ref.locator)), [tabs]);
 
   const courtVerdict = useMemo(() => {
     if (!pr || !review) return null;
@@ -875,8 +873,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
 
   const activeCommit = useUi((state) => state.activeCommit);
   const commitDetail = useCommitDetail(
-    activeCommit?.owner ?? "",
-    activeCommit?.repo ?? "",
+    activeCommit?.repoPath ?? "",
     activeCommit?.oid ?? null,
     activeCommit !== null,
   );
@@ -901,17 +898,16 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       lastReviewRef && tabs.some((tab) => samePrRef(tab, lastReviewRef))
         ? lastReviewRef
         : (tabs[0] ?? null);
-    const returnIdentity = returnTarget ? identities[prTabKey(returnTarget)] : undefined;
+    const returnIdentity = returnTarget ? identities[returnTarget.locator] : undefined;
     const returnTitle = returnIdentity?.title;
-    const returnTargetName = returnTarget
-      ? `${returnTarget.owner}/${returnTarget.repo}#${returnTarget.number}`
-      : "";
+    const returnTargetName = returnTarget ? prLabel(returnTarget) : "";
     const returnTooltip = returnTarget
       ? returnTitle
         ? `${returnTargetName} — ${returnTitle}`
         : returnTargetName
       : "";
-    const returnLabel = returnTarget ? `Return to PR #${returnTarget.number}` : "Return to PR";
+    const returnLabel =
+      returnTarget?.number !== undefined ? `Return to PR #${returnTarget.number}` : "Return to PR";
 
     return (
       <header className={toolbarClass} data-toolbar="" {...macDragToolbar} aria-label="Toolbar">
@@ -1018,11 +1014,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   if (activeRef === null) {
     const returnTarget =
       lastReviewRef && tabs.some((tab) => samePrRef(tab, lastReviewRef)) ? lastReviewRef : null;
-    const returnIdentity = returnTarget ? identities[prTabKey(returnTarget)] : undefined;
+    const returnIdentity = returnTarget ? identities[returnTarget.locator] : undefined;
     const returnTitle = returnIdentity?.title;
-    const returnTargetName = returnTarget
-      ? `${returnTarget.owner}/${returnTarget.repo}#${returnTarget.number}`
-      : "";
+    const returnTargetName = returnTarget ? prLabel(returnTarget) : "";
     const returnTooltip = returnTarget
       ? returnTitle
         ? `${returnTargetName} — ${returnTitle}`
@@ -1120,7 +1114,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       {/* Centre Activity Capsule */}
       <div data-centre="" className={centreClass}>
         <div data-capsule="" className={capsuleRecipe()}>
-          {activeRef && <IdentityChip key={prTabKey(activeRef)} pr={activeRef} />}
+          {activeRef && <IdentityChip key={activeRef.locator} pr={activeRef} />}
           {pr && (
             <PrDetailsPopover
               open={detailsOpen}
@@ -1141,7 +1135,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               progressTooltip={progressTooltip}
               progressPercent={progressPercent}
               cycleProgressMode={cycleProgressMode}
-              activeRef={activeRef ?? undefined}
+              activeRef={describedRef ?? undefined}
               stack={stack}
               stackAsOf={activeIdentity?.asOf}
               openKeys={openKeys}
@@ -1196,9 +1190,11 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
                         {repoLabel}{" "}
                       </span>
                     ) : null}
-                    <span data-pr-number="" className={prNumberClass}>
-                      #{displayNumber}
-                    </span>
+                    {displayNumber != null && (
+                      <span data-pr-number="" className={prNumberClass}>
+                        #{displayNumber}
+                      </span>
+                    )}
                     <span data-pr-title-text="" className={prTitleTextClass}>
                       {effectiveTitle}
                     </span>

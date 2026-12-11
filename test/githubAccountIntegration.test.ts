@@ -14,6 +14,8 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { listOutboxes } from "../src/outbox.ts";
 import { openFixture, mergeBody, boxJson } from "./helpers/mergeRouteFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 function createInMemoryFingerprintStore(): FingerprintStore {
   const store = new Map<string, Principal>();
@@ -224,13 +226,15 @@ void test("with verification failing (network), a foreground comment request ans
   if (addr === null || typeof addr === "string") throw new Error("no server address");
 
   // Open the session first so read-only PR setup is completed
-  const openRes = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/session`);
+  const openRes = await fetch(
+    `http://127.0.0.1:${addr.port}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}/session`,
+  );
   assert.equal(openRes.status, 200);
 
   const requestsBefore = gh.requests().length;
 
   const response = await fetch(
-    `http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/review/comments`,
+    `http://127.0.0.1:${addr.port}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}/review/comments`,
     {
       method: "POST",
       headers: {

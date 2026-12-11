@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
 
-import { fixtureRef, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeSession, renderWithData, resetUi, testRef } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { findController } from "../lib/findController.ts";
@@ -19,8 +19,7 @@ const session = makeSession({
 });
 
 const commitRef = {
-  owner: "octo",
-  repo: "purr",
+  repoPath: "octo/purr",
   oid: "abcdef1234567890abcdef1234567890abcdef12",
 };
 
@@ -103,7 +102,7 @@ describe("CommitViewer", () => {
   // Both waits fill the commit view (or its diff area): the kraken, not the
   // small spinner.
   it("shows the kraken while the commit itself is loading", () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise<Response>(() => {})),
@@ -115,7 +114,7 @@ describe("CommitViewer", () => {
   });
 
   it("shows the kraken while a file's diff is loading", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     vi.stubGlobal(
       "fetch",
       vi
@@ -132,7 +131,7 @@ describe("CommitViewer", () => {
   });
 
   it("renders commit metadata, changed files, and diff", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
 
     vi.stubGlobal(
       "fetch",
@@ -165,7 +164,7 @@ describe("CommitViewer", () => {
   });
 
   it("offers 'View file snapshot' which opens a pinned blob split panel", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
 
     vi.stubGlobal(
       "fetch",
@@ -193,7 +192,7 @@ describe("CommitViewer", () => {
 
   it("allows switching files when opened from a specific file (e.g. from blame)", async () => {
     resetUi({
-      pr: { owner: "octo", repo: "purr", number: 1 },
+      pr: testRef(1),
       activeCommit: { ...commitRef, path: "src/blame.ts", tab: "tab-1" },
     });
 
@@ -282,7 +281,7 @@ describe("CommitViewer", () => {
   });
 
   it("falls back to the first available file if the requested path is not in the commit", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
 
     vi.stubGlobal(
       "fetch",
@@ -305,7 +304,7 @@ describe("CommitViewer", () => {
   });
 
   it("updates selected path when commit prop changes", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
 
     vi.stubGlobal(
       "fetch",
@@ -347,7 +346,7 @@ describe("CommitViewer", () => {
   });
 
   it("isolates split view selection side via data-selecting-side", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, view: "split" });
+    resetUi({ pr: testRef(1), view: "split" });
 
     vi.stubGlobal(
       "fetch",
@@ -402,7 +401,7 @@ describe("CommitViewer previous and next commit", () => {
   it("are there without a line history, and change what the tab shows", async () => {
     const tab = { ...commitRef, path: "src/blame.ts", tab: "tab-1" };
     resetUi({
-      pr: { owner: "octo", repo: "purr", number: 1 },
+      pr: testRef(1),
       activeCommit: tab,
       commitTabs: [tab],
     });
@@ -424,7 +423,7 @@ describe("CommitViewer previous and next commit", () => {
   });
 
   it("previous is disabled at a root; next disables once the tip says there is none", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation(async (url: string) => ({
@@ -540,7 +539,7 @@ describe("CommitViewer stepping through a line's history", () => {
   };
 
   it("asks for the parent it was opened with, and says so when it isn't the first", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const requests: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -558,7 +557,7 @@ describe("CommitViewer stepping through a line's history", () => {
   });
 
   it("interleaves each hunk's header with its own lines, and flashes the focused line", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     vi.stubGlobal(
@@ -577,7 +576,7 @@ describe("CommitViewer stepping through a line's history", () => {
   });
 
   it("offers Show whitespace when hiding it hides the focused line's change", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, hideWhitespace: true });
+    resetUi({ pr: testRef(1), hideWhitespace: true });
     vi.stubGlobal(
       "fetch",
       routed([], [walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]),
@@ -595,7 +594,7 @@ describe("CommitViewer stepping through a line's history", () => {
 
   it("Earlier opens the step before at its line and parent; Later comes back", async () => {
     resetUi({
-      pr: { owner: "octo", repo: "purr", number: 1 },
+      pr: testRef(1),
       activeCommit: navRef,
       commitTabs: [navRef],
     });
@@ -643,7 +642,7 @@ describe("CommitViewer stepping through a line's history", () => {
   });
 
   it("at the end of the line's history, Earlier is disabled", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     vi.stubGlobal(
       "fetch",
       routed([], [walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]),
@@ -660,14 +659,14 @@ describe("CommitViewer stepping through a line's history", () => {
   });
 
   it("without navigation there are no Earlier and Later", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     vi.stubGlobal("fetch", routed([], []));
     renderWithData(<CommitViewer commit={{ ...commitRef, parent: "p".repeat(40) }} />, { session });
     await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
     expect(screen.queryByRole("button", { name: /Earlier change/ })).toBeNull();
   });
   it("offers Show whitespace when hiding it hides the whole commit's change", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, hideWhitespace: true });
+    resetUi({ pr: testRef(1), hideWhitespace: true });
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation(async (url: string) => {
@@ -687,7 +686,7 @@ describe("CommitViewer stepping through a line's history", () => {
   });
 
   it("scrolls to the focused line when the diff lands before the commit's details", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     const details: { release: () => void } = { release: () => {} };
@@ -717,7 +716,7 @@ describe("CommitViewer stepping through a line's history", () => {
   });
 
   it("a newly focused line selects its file again, whatever was picked meanwhile", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     vi.stubGlobal(
       "fetch",
       routed([], [walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]),
@@ -736,7 +735,7 @@ describe("CommitViewer stepping through a line's history", () => {
   });
 
   it("a paused read-ahead says so and retries", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    resetUi({ pr: testRef(1) });
     const requests: string[] = [];
     let paused = true;
     vi.stubGlobal(
@@ -777,7 +776,7 @@ describe("CommitViewer stepping through a line's history", () => {
 
   it("when a deepen replaced the walk, Earlier follows the new one from this entry", async () => {
     resetUi({
-      pr: { owner: "octo", repo: "purr", number: 1 },
+      pr: testRef(1),
       activeCommit: navRef,
       commitTabs: [navRef],
     });
@@ -824,8 +823,7 @@ describe("CommitViewer stepping through a line's history", () => {
 
 /** A commit tab opened from a line's history. */
 const tabOf = (oid: string, parent: string) => ({
-  owner: "octo",
-  repo: "purr",
+  repoPath: "octo/purr",
   oid,
   parent,
   nav: {
@@ -843,9 +841,9 @@ const tabOf = (oid: string, parent: string) => ({
 describe("commit tabs", () => {
   it("returning to a tab from the sessions menu keeps its parent and history", async () => {
     const { activateCommitTab, openCommitSession } = await import("../actions.ts");
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, commitTabs: [], activeCommit: null });
+    resetUi({ pr: testRef(1), commitTabs: [], activeCommit: null });
     const tab = tabOf("a".repeat(40), "p".repeat(40));
-    openCommitSession(tab.owner, tab.repo, tab.oid, undefined, {
+    openCommitSession(tab.repoPath, tab.oid, undefined, {
       parent: tab.parent,
       nav: tab.nav,
     });
@@ -857,10 +855,10 @@ describe("commit tabs", () => {
 
   it("closing one parent's view of a commit leaves the other's", async () => {
     const { closeCommitSession, openCommitSession } = await import("../actions.ts");
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, commitTabs: [], activeCommit: null });
+    resetUi({ pr: testRef(1), commitTabs: [], activeCommit: null });
     const oid = "a".repeat(40);
-    openCommitSession("octo", "purr", oid, undefined, { parent: "p".repeat(40) });
-    openCommitSession("octo", "purr", oid, undefined, { parent: "q".repeat(40) });
+    openCommitSession("octo/purr", oid, undefined, { parent: "p".repeat(40) });
+    openCommitSession("octo/purr", oid, undefined, { parent: "q".repeat(40) });
     const [first, second] = useUi.getState().commitTabs;
     closeCommitSession(first!);
     expect(useUi.getState().commitTabs).toEqual([second]);
@@ -869,13 +867,13 @@ describe("commit tabs", () => {
   it("stepping into a commit another tab shows changes only the active tab", async () => {
     const { openCommitSession, stepToEarlierCommit, stepToLaterCommit } =
       await import("../actions.ts");
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, commitTabs: [], activeCommit: null });
+    resetUi({ pr: testRef(1), commitTabs: [], activeCommit: null });
     const a = tabOf("a".repeat(40), "p".repeat(40));
     const b = tabOf("b".repeat(40), "q".repeat(40));
-    openCommitSession(b.owner, b.repo, b.oid, undefined, { parent: b.parent, nav: b.nav });
-    openCommitSession(a.owner, a.repo, a.oid, undefined, { parent: a.parent, nav: a.nav });
+    openCommitSession(b.repoPath, b.oid, undefined, { parent: b.parent, nav: b.nav });
+    openCommitSession(a.repoPath, a.oid, undefined, { parent: a.parent, nav: a.nav });
     const before = useUi.getState().commitTabs[0];
-    stepToEarlierCommit({ owner: b.owner, repo: b.repo, oid: b.oid, parent: b.parent, nav: b.nav });
+    stepToEarlierCommit({ repoPath: b.repoPath, oid: b.oid, parent: b.parent, nav: b.nav });
     stepToLaterCommit();
     const tabs = useUi.getState().commitTabs;
     expect(tabs).toHaveLength(2);
@@ -923,7 +921,7 @@ describe("CommitViewer server-side syntax highlighting", () => {
   };
 
   it("renders escaped text before server highlight resolves, then server HTML in unified and split views (PR session)", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, view: "unified" });
+    resetUi({ pr: testRef(1), view: "unified" });
     const leftGate = Promise.withResolvers<Response>();
     const rightGate = Promise.withResolvers<Response>();
     const requestedUrls: string[] = [];
@@ -968,12 +966,12 @@ describe("CommitViewer server-side syntax highlighting", () => {
     // PR-scoped highlight route was requested for both parent and commit
     expect(
       requestedUrls.some((u) =>
-        u.startsWith("/api/pr/octo/purr/1/highlight?rev=parent-commit-sha&path=src%2Fblame.ts"),
+        u.startsWith("/api/pr/L1/highlight?rev=parent-commit-sha&path=src%2Fblame.ts"),
       ),
     ).toBe(true);
     expect(
       requestedUrls.some((u) =>
-        u.startsWith(`/api/pr/octo/purr/1/highlight?rev=${commitRef.oid}&path=src%2Fblame.ts`),
+        u.startsWith(`/api/pr/L1/highlight?rev=${commitRef.oid}&path=src%2Fblame.ts`),
       ),
     ).toBe(true);
 
@@ -1975,9 +1973,8 @@ it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-h
     act(() => {
       handleMoveIndexUpdated(
         JSON.stringify({
-          owner: tab.owner,
-          repo: tab.repo,
-          number: 0,
+          locator: null,
+          repoPath: tab.repoPath,
           scope: `commit:${tab.oid}`,
           base: "parent-sha",
           head: tab.oid,
@@ -2014,7 +2011,7 @@ describe("CommitViewer historical exploration cohesiveness", () => {
     const mergeOid = "m".repeat(40);
     const p1 = "1".repeat(40);
     const p2 = "2".repeat(40);
-    const tab = { owner: "octo", repo: "purr", oid: mergeOid, path: "src/gone.ts", tab: "tab-m" };
+    const tab = { repoPath: "octo/purr", oid: mergeOid, path: "src/gone.ts", tab: "tab-m" };
     resetUi({ pr: fixtureRef, activeCommit: tab, commitTabs: [tab], view: "unified" });
 
     const mergeDetail: CommitDetailPayload = {
@@ -2263,10 +2260,10 @@ describe("CommitViewer historical exploration cohesiveness", () => {
 
   it("jumps in-place (fullContext) when opening a definition with prStatus 'none' inside a file modified by activeCommit", async () => {
     const oid = "d".repeat(40);
-    const tab = { owner: "octo", repo: "purr", oid, path: "src/a.ts", tab: "tab-d" };
+    const tab = { repoPath: "octo/purr", oid, path: "src/a.ts", tab: "tab-d" };
     resetUi({ pr: null, activeCommit: tab, commitTabs: [tab] });
     const { repoCommitDetailQuery } = await import("../queries/commits.ts");
-    queryClient.setQueryData(repoCommitDetailQuery("octo", "purr", oid).queryKey, {
+    queryClient.setQueryData(repoCommitDetailQuery("octo/purr", oid).queryKey, {
       ...commitDetail,
       oid,
       files: [
@@ -2298,7 +2295,7 @@ describe("CommitViewer historical exploration cohesiveness", () => {
     const c2 = "2".repeat(40);
     const c3 = "3".repeat(40);
     const c0 = "0".repeat(40);
-    const tab = { owner: "octo", repo: "purr", oid: c3, path: "src/c.ts", tab: "tab-r" };
+    const tab = { repoPath: "octo/purr", oid: c3, path: "src/c.ts", tab: "tab-r" };
     resetUi({ pr: null, activeCommit: tab, commitTabs: [tab] });
 
     const details: Record<string, CommitDetailPayload> = {
@@ -2436,8 +2433,7 @@ describe("CommitViewer historical exploration cohesiveness", () => {
     act(() =>
       useUi.setState({
         activeCommit: {
-          owner: "octo",
-          repo: "purr",
+          repoPath: "octo/purr",
           oid: c1,
           path: "src/a.ts",
           desiredPath: "src/a.ts",

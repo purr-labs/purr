@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { makeFile, makeMarks, makeRangeView, makeSession } from "../test/fixtures.tsx";
+import { makeFile, makeMarks, makeRangeView, makeSession, testRef } from "../test/fixtures.tsx";
 import { scopeRevs, type SessionWithRanges } from "./scope.ts";
 import type { MarkChange, MarksPayload, PrRefPayload } from "@purr/api-types";
 import { EMPTY_TREE_SHA } from "@purr/scope";
@@ -304,7 +304,7 @@ describe("acknowledged layers and composition", () => {
 
   it("a layer for another identity is not shown and is dropped once a snapshot at or above its revision arrives", async () => {
     vi.useFakeTimers();
-    const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
+    const pr: PrRefPayload = testRef(7);
     const s = makeSession({
       repo: "octo/purr",
       pr: { ...makeSession().pr, number: 7 },
@@ -331,7 +331,7 @@ describe("acknowledged layers and composition", () => {
     expect(composed.headFiles.find((f) => f.path === "a.ts")?.reviewed).toBe(false);
 
     const s2 = { ...s, stamp: { epoch: 1, revision: 2 } };
-    applyPendingReview(s2, pendingFor(pr));
+    applyPendingReview(s2, pendingFor(pr), pr);
 
     await vi.runAllTimersAsync();
     expect(pendingFor(pr)).toEqual([]);

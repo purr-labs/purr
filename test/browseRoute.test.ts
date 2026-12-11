@@ -137,6 +137,7 @@ void test("GET /api/prs/browse round-trips a row's stack membership over HTTP", 
     size: 6,
     position: 3,
     baseRefName: "main",
+    key: "github:github.com:faux-org/demo/stack:131",
   });
 });
 

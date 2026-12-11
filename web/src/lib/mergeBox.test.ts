@@ -827,7 +827,8 @@ const blockedBox = (over: Partial<MergeBoxPayload> = {}): MergeBoxPayload =>
   });
 const op = (over: Partial<MergeOperationView> = {}): MergeOperationView => ({
   opId: "op1",
-  prKey: "octo/purr#7",
+  locator: "L1",
+  number: 7,
   revision: "r1",
   clientToken: "tok",
   state: "pending",
@@ -1065,8 +1066,7 @@ describe("operation notices (§4.4)", () => {
   });
   it("operationNotices works without a box", () => {
     const notice = operationNotices([op({ state: "outcome_unknown" })], {
-      owner: "octo",
-      repo: "purr",
+      locator: "L1",
       number: 7,
     });
     expect(notice?.text).toBe(outcomeUnknown(7));

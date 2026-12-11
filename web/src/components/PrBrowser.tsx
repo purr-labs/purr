@@ -82,7 +82,7 @@ import {
 import { css, cva, sva } from "styled-system/css";
 import { Button, Chip, Kbd, Menu, Tooltip } from "@/ui";
 
-import { openPr, openPrBackground } from "../actions.ts";
+import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import { api, ApiError } from "../api.ts";
 import { useAccountRevision } from "../queries/account.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -102,6 +102,7 @@ import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { STATUS_MARK_ICON, StatusLineView } from "./statusIcons.tsx";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
+import { hasDetails, refOf } from "../lib/prRef.ts";
 import {
   canRunShortcutScope,
   createSequenceTracker,
@@ -164,12 +165,12 @@ import {
 } from "../lib/prFilters.ts";
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { sumDiffSizes } from "../lib/diffSize.ts";
-import { canonicalRefKey, prPagePath, prRefKey } from "../lib/prRef.ts";
+import { prPagePath } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
 import { browseRowState, sessionSince } from "../lib/sessionRow.ts";
 import { groupByStack, type StackGroupKey } from "../lib/stackGrouping.ts";
 import { stackChipLabel } from "../lib/stackLayers.ts";
-import { stackGroupKey, type TabGroupColor } from "../lib/tabGroups.ts";
+import type { TabGroupColor } from "../lib/tabGroups.ts";
 import { identityFromBrowseRow, overlayLiveActivityOnBrowseRow } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
@@ -834,18 +835,18 @@ const mutedNowrapCellClass = css({
  * width comes from the colgroup, so the empty fallback while the chunk loads shifts nothing.
  */
 const AsCell = ({
-  userIds,
+  identityKeys,
   compact,
   sources,
 }: {
-  userIds: readonly string[];
+  identityKeys: readonly string[];
   compact: boolean;
   sources?: readonly BrowseSource[];
 }): ReactNode => {
   const lazyUi = getMultiIdentityLazy();
   return (
     <IdentityUiBoundary lazyId={lazyUi.id}>
-      <lazyUi.IdentityTags userIds={userIds} max={compact ? 1 : 2} sources={sources} />
+      <lazyUi.IdentityTags identityKeys={identityKeys} max={compact ? 1 : 2} sources={sources} />
     </IdentityUiBoundary>
   );
 };
@@ -1400,20 +1401,6 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
   );
 };
 
-/** A row carries a lot more than a ref (title, checks, reviews…); `openTab`
- * stores whatever it's handed as `pr`, so this is what keeps the store's
- * active-PR ref a plain `{owner, repo, number}` rather than a whole row —
- * the same narrowing `PrSelector.tsx`'s own `open` does. */
-const refOf = ({
-  owner,
-  repo,
-  number,
-}: BrowsePrRow): { owner: string; repo: string; number: number } => ({
-  owner,
-  repo,
-  number,
-});
-
 /** Row click/Enter: plain click opens (non-blocking, activates the tab);
  * ⌘/Ctrl-click opens in the background and keeps the dashboard on screen
  * (design §3.4). The row's own title/author/state ride along as the new tab's
@@ -1446,12 +1433,12 @@ const pagingChainOutdated = (
   started: ReadonlySet<string>,
   sources: readonly BrowseSource[] | undefined,
 ): boolean => {
-  const statusOf = new Map((sources ?? []).map((source) => [source.userId, source.status]));
-  for (const [userId, status] of statusOf) {
-    if (status === "ok" && !started.has(userId)) return true;
+  const statusOf = new Map((sources ?? []).map((source) => [source.identityKey, source.status]));
+  for (const [identityKey, status] of statusOf) {
+    if (status === "ok" && !started.has(identityKey)) return true;
   }
-  for (const userId of started) {
-    const status = statusOf.get(userId);
+  for (const identityKey of started) {
+    const status = statusOf.get(identityKey);
     if (
       status === undefined ||
       status === "unselected" ||
@@ -1607,19 +1594,7 @@ const yourRole = (pr: BrowsePrRow, you: readonly string[], filter: PrInvolvement
   if (you.length === 0) return "";
   const parts: string[] = [];
   if (isYou(pr.author, you)) parts.push("A");
-  if (
-    pr.reviewRequests.some((r) =>
-      isYou(
-        r.login ??
-          (r.team
-            ? r.team.includes("/")
-              ? `team:${r.team}`
-              : `team:${pr.owner}/${r.team}`
-            : null),
-        you,
-      ),
-    )
-  ) {
+  if (pr.reviewRequests.some((r) => isYou(r.login ?? (r.team ? `team:${r.team}` : null), you))) {
     parts.push("R");
   }
   if (pr.latestReviews.some((r) => isYou(r.author, you))) parts.push("V");
@@ -1702,7 +1677,7 @@ const openRowsAsNamedGroup = (
   const keys: string[] = [];
   for (const pr of groupRows) {
     const ref = refOf(pr);
-    const key = prRefKey(ref);
+    const key = ref.locator;
     keys.push(key);
     openPrBackground(ref, identityFromBrowseRow(pr, rowsAt), pr.via);
   }
@@ -2109,7 +2084,7 @@ const Row = ({
   const url = prUrl(useWebUrl(), pr);
   const tabGroups = useUi((state) => state.tabGroups);
   const key = keyOf(pr);
-  const ref = `${pr.owner}/${pr.repo}#${pr.number}`;
+  const ref = `${pr.repoPath}#${pr.number}`;
   const isInCustomGroup = useMemo(
     () => tabGroups.some((g) => g.keys.includes(key)),
     [tabGroups, key],
@@ -2166,10 +2141,8 @@ const Row = ({
          * see `tableClass`) would otherwise silently eat the tail
          * of a long `owner/repo`, so the full ref is one hover away, the
          * same treatment the title gets. */}
-        <Tooltip content={`${pr.owner}/${pr.repo}`}>
-          <span className={repoTextClass}>
-            {pr.owner}/{pr.repo}
-          </span>
+        <Tooltip content={pr.repoPath}>
+          <span className={repoTextClass}>{pr.repoPath}</span>
         </Tooltip>
       </td>
     ),
@@ -2284,7 +2257,7 @@ const Row = ({
     as: (
       <td key="as" className={mutedNowrapCellClass}>
         {pr.as !== undefined && pr.as.length > 0 ? (
-          <AsCell userIds={pr.as} compact={compact} sources={sources} />
+          <AsCell identityKeys={pr.as} compact={compact} sources={sources} />
         ) : null}
       </td>
     ),
@@ -2447,18 +2420,17 @@ const initialPrefs = () => {
   };
 };
 
-const keyOf = (pr: BrowsePrRow): string => prRefKey(pr);
+const keyOf = (pr: BrowsePrRow): string => pr.locator;
 
 /** A row's `groupByStack` key (task 5): a row joins a group only when its
  * OWN `stack` is a real object — `null`/`undefined` both fall through to
  * `groupByStack`'s own singleton handling, same rule `groupTabs` uses for
- * tabs. `stackGroupKey` is `tabGroups.ts`'s — the group key two rows share
- * exactly when they're the same (owner, repo, stack.number) must be
- * spelled once, not re-derived here. */
+ * tabs. The group key is the stack's own key, named by the server (the same
+ * one a tab's stack group takes), never re-derived here. */
 const rowStackKeyOf = (pr: BrowsePrRow): StackGroupKey | null =>
   pr.stack
     ? {
-        groupKey: stackGroupKey(pr, pr.stack.number),
+        groupKey: pr.stack.key,
         position: pr.stack.position,
         stack: { number: pr.stack.number, size: pr.stack.size, baseRefName: pr.stack.baseRefName },
       }
@@ -2556,12 +2528,10 @@ export const PrBrowser = (): ReactNode => {
   const scope =
     chosenScope ??
     initialScope({
-      currentPrRepo: null,
+      currentPr: null,
       remembered,
       bootRepo: currentRepo,
-      recentRepo: recents.data?.prs[0]
-        ? `${recents.data.prs[0].owner}/${recents.data.prs[0].repo}`
-        : null,
+      recent: recents.data?.prs[0] ?? null,
     });
 
   const setAuthors = (next: readonly string[]): void => {
@@ -2669,15 +2639,15 @@ export const PrBrowser = (): ReactNode => {
   const selectedIdentities = useMemo(() => {
     if (storedIdentities === undefined) return undefined;
     if (isAllFilter) {
-      if (allIdentity !== null && storedIdentities.some((i) => i.userId === allIdentity)) {
+      if (allIdentity !== null && storedIdentities.some((i) => i.identityKey === allIdentity)) {
         return [allIdentity];
       }
       return undefined;
     }
     // In stored order, so one set is one cache key whatever order it was clicked in.
     const known = storedIdentities
-      .map((identity) => identity.userId)
-      .filter((userId) => prefs.identities.includes(userId));
+      .map((identity) => identity.identityKey)
+      .filter((identityKey) => prefs.identities.includes(identityKey));
     return known.length > 0 ? known : undefined;
   }, [storedIdentities, isAllFilter, allIdentity, prefs.identities]);
   const identitiesKey = (selectedIdentities ?? []).join(",");
@@ -2699,9 +2669,9 @@ export const PrBrowser = (): ReactNode => {
       setAllIdentity(next && next.length === 1 ? next[0]! : null);
       return;
     }
-    const userIds = next === null ? [] : [...next];
-    setPrefs((prev) => ({ ...prev, identities: userIds }));
-    persistGlobal({ browseIdentities: userIds });
+    const identityKeys = next === null ? [] : [...next];
+    setPrefs((prev) => ({ ...prev, identities: identityKeys }));
+    persistGlobal({ browseIdentities: identityKeys });
   };
   const browseParams: BrowseParams = useMemo(
     () => ({
@@ -2808,7 +2778,7 @@ export const PrBrowser = (): ReactNode => {
     const okSources = new Set(
       (browse.data?.sources ?? [])
         .filter((source) => source.status === "ok")
-        .map((source) => source.userId),
+        .map((source) => source.identityKey),
     );
     setChainOkSources((started) => started ?? okSources);
     setLoadingMore(true);
@@ -2841,7 +2811,7 @@ export const PrBrowser = (): ReactNode => {
   // Sources that failed on the latest Load more: its caption names them (they continue next click).
   const loadMoreFailed = (shownExtraPages.at(-1)?.sources ?? [])
     .filter((source) => DEGRADED_REMOTE_STATUSES.has(source.status))
-    .map((source) => source.userId);
+    .map((source) => source.identityKey);
   // A merged answer (one with `sources`) is its own last good: the server serves each degraded
   // source's last good rows, without a `via`, so a stale window never decides. Only an answer
   // without `sources` (one identity) falls back to the client's last good page.
@@ -2864,8 +2834,10 @@ export const PrBrowser = (): ReactNode => {
       // The request, until its answer lands, minus any identity the answer shown reports as
       // signed out: such a toggle never reads as selected over another identity's rows.
       const requested = (selectedIdentities ?? []).filter(
-        (userId) =>
-          !sources?.some((source) => source.userId === userId && source.status === "signed-out"),
+        (identityKey) =>
+          !sources?.some(
+            (source) => source.identityKey === identityKey && source.status === "signed-out",
+          ),
       );
       return requested.length > 0 ? requested : null;
     }
@@ -2883,13 +2855,13 @@ export const PrBrowser = (): ReactNode => {
             source.status !== "signed-out" &&
             !(hasLiveActive && source.status === "not-live"),
         )
-        .map((source) => source.userId);
+        .map((source) => source.identityKey);
       return active.length > 0 ? active : null;
     }
     if (!sources.some((source) => source.status === "unselected")) return null;
     const ids = sources
       .filter((source) => source.status !== "unselected" && source.status !== "signed-out")
-      .map((source) => source.userId);
+      .map((source) => source.identityKey);
     return ids.length > 0 ? ids : null;
   }, [sources, browse.isPlaceholderData, selectedIdentities, isAllFilter]);
   // Every selected source still loading (and none answered): a loading line, not the empty state.
@@ -2921,7 +2893,7 @@ export const PrBrowser = (): ReactNode => {
   // rows' cells for a frame. With sources the helper also unions `as` and drops a `via` that no
   // longer matches; a row Load more adds mid-list is re-sorted below.
   const rows = useMemo(
-    () => mergeBrowsePages([firstPage, ...shownExtraPages], prRefKey),
+    () => mergeBrowsePages([firstPage, ...shownExtraPages], (row) => row.locator),
     [firstPage, shownExtraPages],
   );
   // When these rows were fetched — what an identity snapshot taken from one is
@@ -2964,7 +2936,7 @@ export const PrBrowser = (): ReactNode => {
       !remoteSearchEnabled || !remoteSearch.data?.rows.length
         ? rows
         : mergeSearchPrs(
-            canonicalRefKey,
+            (pr) => pr.locator,
             rows,
             trimmedSearch !== debouncedSearch
               ? remoteSearch.data.rows.map(({ searchRank: _dropped, ...rest }) => rest)
@@ -3169,7 +3141,7 @@ export const PrBrowser = (): ReactNode => {
   const activeIndex = activeKey === null ? 0 : rowKeys.indexOf(activeKey);
   const activeRow = activeIndex >= 0 ? (displayRows[activeIndex] ?? null) : null;
 
-  const openTabKeys = useMemo(() => new Set(tabs.map(prRefKey)), [tabs]);
+  const openTabKeys = useMemo(() => new Set(tabs.map((ref) => ref.locator)), [tabs]);
   // Free consistency (tab-identity design §5's "dashboard rows render" row):
   // every fetched row that happens to BE an open tab refreshes that tab's
   // identity snapshot. The dashboard paid for these rows already, and the
@@ -3256,7 +3228,13 @@ export const PrBrowser = (): ReactNode => {
     if (typingInSearch && event.key === "Enter" && isUrlInput(classifiedSearch)) {
       event.preventDefault();
       if (classifiedSearch.kind === "external") openInBrowser(classifiedSearch.url);
-      else if (classifiedSearch.kind === "pr") openPr(classifiedSearch.ref);
+      else if (classifiedSearch.kind === "pr") {
+        openPrFromText(classifiedSearch.text).catch((error: unknown) => {
+          toast(
+            `Couldn't open ${classifiedSearch.text}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      }
       return;
     }
 
@@ -3329,7 +3307,7 @@ export const PrBrowser = (): ReactNode => {
   // `scopeMenuChoices` — the two menus' CONTENTS can't drift the way they
   // had before this extraction (this menu had no owner-level entry at all).
   const menuChoices = useMemo(
-    () => scopeMenuChoices(scope, tabs, recents.data?.prs ?? [], chooseScope),
+    () => scopeMenuChoices(scope, tabs.filter(hasDetails), recents.data?.prs ?? [], chooseScope),
     // `chooseScope` is stable enough for this: it closes over setState
     // setters only (mirrors `PrSelector.tsx`'s identical memo).
     // oxlint-disable-next-line react-hooks/exhaustive-deps
@@ -4093,7 +4071,7 @@ export const PrBrowser = (): ReactNode => {
                 <>
                   {" ("}
                   <IdentityUiBoundary lazyId={lazyIdentityUi.id}>
-                    <lazyIdentityUi.BrowseLoadMoreNote userIds={loadMoreFailed} />
+                    <lazyIdentityUi.BrowseLoadMoreNote identityKeys={loadMoreFailed} />
                   </IdentityUiBoundary>
                   {")"}
                 </>

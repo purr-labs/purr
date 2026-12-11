@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { prApiPath, type PrRefPayload } from "@purr/api-types";
+
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { refKey } from "../src/processStamps.ts";
@@ -146,8 +148,18 @@ void test("a server that owns a PR again reads the owed record another owner wro
 void test("a mixed-case PR's owed unmark is written under its canonical name", async (t) => {
   withDebounce(t, 60_000);
   const { s, toggle, record } = await open(t, "purr-viewed-srv-mixed-", false);
-  const mixed = s.pr.replace("/octo/smoke/", "/Octo/Smoke/");
-  assert.notEqual(mixed, s.pr);
+  // The other spelling enters as text; the server answers the PR's one locator.
+  const origin = new URL(s.pr).origin;
+  const opened = await fetch(`${origin}/api/pr/open`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ref: "Octo/Smoke#1" }),
+  });
+  assert.equal(opened.status, 200, await opened.clone().text());
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const { ref } = (await opened.json()) as { ref: PrRefPayload };
+  const mixed = `${origin}${prApiPath(ref)}`;
+  assert.equal(mixed, s.pr, "the other spelling names the PR by the same locator");
   await toggle(true, mixed);
   await toggle(false, mixed);
   await s.close();

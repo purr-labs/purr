@@ -67,7 +67,7 @@ it("account reset clears active snapshot notices and holds", async () => {
   expect(useUi.getState().snapshotUi[key]?.refresh).toBeUndefined();
 });
 it("real UI close updates the closed scope and preserves another PR", () => {
-  const other = { ...pr, number: pr.number + 1 };
+  const other = { ...pr, locator: "L-other", number: pr.number + 1 };
   resetUi({ pr, tabs: [pr, other] });
   markPrefetchedRangeScope(pr, "head");
   markPrefetchedRangeScope(other, "head");

@@ -76,8 +76,7 @@ describe("deriveCourtForRow", () => {
   it("a team-only request resolves to 'yours' only when team:<owner>/<slug> is in you (never bare user 'core' or another org)", () => {
     const pr: CourtInputs = {
       ...BASE,
-      owner: "acme",
-      reviewRequests: [{ team: "core", asCodeOwner: false }],
+      reviewRequests: [{ team: "acme/core", asCodeOwner: false }],
     };
     // A viewer literally named "core" or on another org's "core" team must not match.
     expect(deriveCourtForRow(pr, ["core"]).yours).toBe(false);

@@ -25,8 +25,12 @@ import { AccountChangedError, SignedOutError, type Account } from "../src/accoun
 import { RateLimitedError } from "../src/github.ts";
 import { AccountNotWritableError } from "../src/githubTransport.ts";
 import { legacyKey } from "../src/providers/github/prKeys.ts";
+import type { PrRef } from "@purr/github-refs";
 
-const result = (overrides: Partial<SearchResultPr> = {}): SearchResultPr => ({
+/** A search result as the server reads it, before the wire names it by locator. */
+type ResultRead = SearchResultPr<PrRef>;
+
+const result = (overrides: Partial<ResultRead> = {}): ResultRead => ({
   owner: "octo",
   repo: "purr",
   number: 1,
@@ -158,16 +162,16 @@ const stubSearcher = ({
   rows = () => [result()],
   total = () => 1,
   budget = openBudget(now),
-  recents = [] as SearchResultPr[],
+  recents = [] as ResultRead[],
   account = fakeAccount(),
   scope = createDisposerScope(),
 }: {
   t?: import("node:test").TestContext;
   now?: () => number;
-  rows?: (request: RemoteSearchRequest) => SearchResultPr[];
+  rows?: (request: RemoteSearchRequest) => ResultRead[];
   total?: (request: RemoteSearchRequest) => number;
   budget?: ReturnType<typeof createGitHubBudget>;
-  recents?: SearchResultPr[];
+  recents?: ResultRead[];
   account?: Account;
   scope?: DisposerScope;
 } = {}) => {

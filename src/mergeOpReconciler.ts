@@ -6,12 +6,11 @@
 // known, and refreshes stack layers. Each change reaches this process's own browser
 // windows as a `merge-operation` SSE event carrying the full derived op.
 
-import type { MergeLayerOutcome, MergeOperationView } from "@purr/api-types";
+import type { MergeLayerOutcome } from "@purr/api-types";
 
 import { AccountChangedError } from "./account/account.ts";
 import { RepositoryMovedError, type AsyncMergeResponse, type PrTarget } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
-import { locator } from "./providers/github/prKeys.ts";
 import {
   captureCurrency,
   registerAccountScoped,
@@ -25,6 +24,7 @@ import {
   MergeOpStoreError,
   prKeyOf,
   refOfPrKey,
+  type MergeOperationRead,
   type MergeOpFiles,
   type MergeOpObservation,
   type MergeOpStore,
@@ -53,9 +53,7 @@ export interface MergeOpReconcilerDeps {
     timeoutMs: number,
     startedBy?: MergeStarter,
   ) => Promise<MergeLayerOutcome[]>;
-  publish: (view: MergeOperationView) => void;
-  /** The served host, as `HostProfile.host`: every view's `locator` names a PR on it. */
-  host: string;
+  publish: (view: MergeOperationRead) => void;
   account: CacheAccount;
   scope: DisposerScope;
   now?: () => number;
@@ -80,7 +78,7 @@ export interface MergeOpReconciler {
   /** One layer refresh for one definitive stacked op lacking layers. */
   enrich: (prKey: string, opId: string, timeoutMs: number) => Promise<void>;
   /** Readable ops for a PR; throws MergeOpStoreError. */
-  viewsFor: (prKey: string) => Promise<MergeOperationView[]>;
+  viewsFor: (prKey: string) => Promise<MergeOperationRead[]>;
   /** Re-derive one PR's ops and publish those whose revision changed. */
   publishChanged: (prKey: string) => Promise<void>;
 }
@@ -283,16 +281,11 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     }
   };
 
-  const viewsFor = async (prKey: string): Promise<MergeOperationView[]> => {
+  const viewsFor = async (prKey: string): Promise<MergeOperationRead[]> => {
     const at = now();
     return (await deps.store.list(prKey))
       .filter((files) => isReadable(files, at))
-      .map((files) => {
-        const view = deriveMergeOp(files, at);
-        // Left out for a PR no locator can name (`locator` answers undefined).
-        const located = locator(deps.host, refOfPrKey(files.prKey));
-        return located === undefined ? view : { ...view, locator: located };
-      });
+      .map((files) => deriveMergeOp(files, at));
   };
 
   const publishChanged = async (

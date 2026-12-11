@@ -38,6 +38,10 @@ import {
   type SingleIdentity,
 } from "./helpers/multiAccountServer.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
+import { siblingPrUrl } from "./helpers/prServer.ts";
+
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
 
 const asOctocat: SessionIdentity = { userId: "U_octocat" };
 const carol = { login: "carol", userId: "U_carol" };
@@ -105,7 +109,7 @@ const signOut = async (s: SingleIdentity): Promise<void> => {
 
 const prRef = (number: number): PrRef => ({ owner: "octo", repo: "smoke", number });
 
-const named = (userId: string): RequestInit => ({ headers: { "x-purr-identity": userId } });
+const named = (userId: string): RequestInit => ({ headers: { "x-purr-identity": keyOf(userId) } });
 
 const viewerReviewsOf = (gh: FakeGitHub, ctx: IdentityContext) =>
   getOrCreateAppDispatch(ctx.github, gh.connectivity, { owns: () => true }).viewerReviews;
@@ -363,8 +367,8 @@ void test("one identity signed out: a restored tab naming the default user answe
 
   // PRs 2 and 3 were never opened in this process: a restored tab's first request names
   // the default user (PR 2); one restored from an old file names none (PR 3, today).
-  const pr2 = s.pr.replace(/\/1$/, "/2");
-  const pr3 = s.pr.replace(/\/1$/, "/3");
+  const pr2 = siblingPrUrl(s.pr, 2);
+  const pr3 = siblingPrUrl(s.pr, 3);
   const acting = await fetch(`${pr2}/acting`, named("U_octocat"));
   const unnamed = await fetch(`${pr3}/acting`);
   assert.equal(acting.status, unnamed.status, await acting.clone().text());
@@ -384,7 +388,7 @@ void test("one identity replaced by another: a restored tab naming the old user 
   // Restored before the change: PR 1's first read names octocat, as remembered.
   const first = await fetch(`${s.pr}/acting`, named("U_octocat"));
   assert.equal(first.status, 200, await first.clone().text());
-  assert.equal((await actingOf(first)).userId, "U_octocat");
+  assert.equal((await actingOf(first)).identityKey, keyOf("U_octocat"));
   assert.equal(hook.servedBy(s.ref), s.identities.default);
 
   s.knowToken("token_hubot", { id: "U_hubot", login: "hubot" });
@@ -394,17 +398,17 @@ void test("one identity replaced by another: a restored tab naming the old user 
   const reread = await fetch(`${s.pr}/acting`, named("U_octocat"));
   assert.equal(reread.status, 200, await reread.clone().text());
   const answer = await actingOf(reread);
-  assert.equal(answer.userId, "U_hubot", "followed in place");
+  assert.equal(answer.identityKey, keyOf("U_hubot"), "followed in place");
   assert.equal(answer.notice, null, "no notice");
   assert.deepEqual(answer.choices, []);
   assert.equal(hook.servedBy(s.ref), s.identities.default);
 
   // Restored after the change: PR 2 remembers octocat, who is no longer stored.
-  const pr2 = s.pr.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(s.pr, 2);
   const restored = await fetch(`${pr2}/acting`, named("U_octocat"));
   assert.equal(restored.status, 200, await restored.clone().text());
   const restoredAnswer = await actingOf(restored);
-  assert.equal(restoredAnswer.userId, "U_hubot");
+  assert.equal(restoredAnswer.identityKey, keyOf("U_hubot"));
   assert.equal(restoredAnswer.notice, null, "no notice");
   assert.equal(hook.notice(prRef(2)), null);
   assert.equal(s.identities.live().length, 1, "no pinned context exists");

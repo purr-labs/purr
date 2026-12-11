@@ -4,8 +4,8 @@ export type DiffSurface =
   | { readonly kind: "pr" }
   | {
       readonly kind: "commit";
-      readonly owner: string;
-      readonly repo: string;
+      /** The repo as `owner/name`, used whole. */
+      readonly repoPath: string;
       readonly oid: string;
       readonly parent?: string;
       readonly generated?: boolean;

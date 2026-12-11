@@ -492,8 +492,7 @@ const LineSteps = ({ commit }: { commit: CommitRefPayload }): ReactNode => {
     if (!next || !step.data) return;
     const focusLine = next.after.focusLine;
     stepToEarlierCommit({
-      owner: commit.owner,
-      repo: commit.repo,
+      repoPath: commit.repoPath,
       oid: next.commit.oid,
       path: next.after.path,
       ...(next.parent ? { parent: next.parent } : {}),
@@ -555,7 +554,7 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const baseContext = useUi(effectiveContext);
   const historyButtonRef = useRef<HTMLButtonElement | null>(null);
-  const detailQuery = useCommitDetail(commit.owner, commit.repo, commit.oid, true, commit.parent);
+  const detailQuery = useCommitDetail(commit.repoPath, commit.oid, true, commit.parent);
   const [selectedPath, setSelectedPath] = useState<string | null>(
     commit.focus?.path ?? commit.path ?? null,
   );
@@ -682,13 +681,12 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const commitSurface = useMemo(
     (): DiffSurface => ({
       kind: "commit",
-      owner: commit.owner,
-      repo: commit.repo,
+      repoPath: commit.repoPath,
       oid: commit.oid,
       ...(commit.parent ? { parent: commit.parent } : {}),
       generated: currentFileGenerated,
     }),
-    [commit.owner, commit.repo, commit.oid, commit.parent, currentFileGenerated],
+    [commit.repoPath, commit.oid, commit.parent, currentFileGenerated],
   );
 
   const openBlobId = useUi((s) =>
@@ -750,7 +748,7 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const goToNext = async (): Promise<void> => {
     const from = commit.oid;
     try {
-      const next = await fetchNextCommit(commit.owner, commit.repo, from);
+      const next = await fetchNextCommit(commit.repoPath, from);
       if (!next) {
         setNextAsked({ oid: from, why: "This is the latest commit in this branch" });
         return;

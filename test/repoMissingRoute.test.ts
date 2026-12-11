@@ -20,8 +20,9 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import type { SessionPayload } from "@purr/api-types";
+import { prApiPath, type SessionPayload } from "@purr/api-types";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -134,7 +135,9 @@ void test("a clone evicted out from under a live session never serves a silent 2
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
+  const pr = `${base}${prApiPath({
+    locator: builtLocator(gh.account.host().host, { owner: "octo", repo: "smoke", number: 1 }),
+  })}`;
 
   // 1. Open the session for real — this is a LIVE session holding `cloneDir`.
   queueNext(prJson(headOid));

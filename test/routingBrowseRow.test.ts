@@ -18,7 +18,16 @@ import {
   startSingleIdentity,
   startWith,
 } from "./helpers/multiAccountServer.ts";
-import { keyed } from "./helpers/wireKeys.ts";
+import { siblingPrUrl } from "./helpers/prServer.ts";
+
+/** `userId`'s identity key on github.com, spelled out as the wire names it. */
+const keyOf = (userId: string): string => `github:github.com:${encodeURIComponent(userId)}`;
+
+/** `value` as the wire names its identity: the identity key in place of the user id. */
+const wireIdentity = <T extends { userId: string }>({
+  userId,
+  ...rest
+}: T): Omit<T, "userId"> & { identityKey: string } => ({ ...rest, identityKey: keyOf(userId) });
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 
@@ -74,7 +83,7 @@ void test("an involvement page is merged: no page-level as, and each row says wh
   for (const filter of involvementFilters) {
     const page = await getBrowse(s.pr, `filter=${filter}`);
     assert.ok(!("as" in page), `filter=${filter} carries a page-level as`);
-    assert.deepEqual(page.rows[0]?.as, [octocat.userId], `filter=${filter} row as`);
+    assert.deepEqual(page.rows[0]?.as, [keyOf(octocat.userId)], `filter=${filter} row as`);
   }
 });
 
@@ -152,11 +161,11 @@ void test("a tab opened from a row asks with via and binds to it without a notic
   const page = await getBrowse(s.pr, "filter=involves");
   // hubot is live and answered empty, so octocat's row is complete and carries its via.
   const via = page.rows[0]?.via;
-  assert.deepEqual(via, [octocat.userId]);
+  assert.deepEqual(via, [keyOf(octocat.userId)]);
 
   const actingRes = await fetch(`${s.pr}/acting?via=${encodeURIComponent(via?.[0] ?? "")}`);
   const acting = await bodyOf<PrActingPayload>(actingRes);
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.equal(acting.notice, null);
   assert.equal(routingReads(s.gh).length, 0);
   assert.equal(permissionReads(s.gh).length, 0);
@@ -167,15 +176,16 @@ void test("a tab opened from a row asks with via and binds to it without a notic
     headers: {
       "content-type": "application/json",
       "x-purr-account": acting.revision,
-      "x-purr-identity": octocat.userId,
+      "x-purr-identity": keyOf(octocat.userId),
     },
     body: JSON.stringify({ body: "looks good" }),
   });
   assert.equal(commentRes.status, 200);
 });
 
-const viaQuery = (...ids: string[]): string =>
-  ids.map((id) => `via=${encodeURIComponent(id)}`).join("&");
+/** `?via=` for each of `userIds`, named by identity key as a row names them. */
+const viaQuery = (...userIds: string[]): string =>
+  userIds.map((id) => `via=${encodeURIComponent(keyOf(id))}`).join("&");
 
 void test("a row carrying octocat and hubot (complete) does not decide: routing reads involvement (step 4) and binds the involved identity", async (t) => {
   const s = await startWith(t, "purr-route-via-two-", { others: [hubot] });
@@ -186,7 +196,7 @@ void test("a row carrying octocat and hubot (complete) does not decide: routing 
     await fetch(`${s.pr}/acting?${viaQuery(octocat.userId, hubot.userId)}`),
   );
   assert.ok(routingReads(s.gh).length > 0, "step 4 read involvement");
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
 });
 
 void test("a request with no via (an incomplete or Load-more row) reads involvement", async (t) => {
@@ -196,7 +206,7 @@ void test("a request with no via (an incomplete or Load-more row) reads involvem
 
   const acting = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
   assert.ok(routingReads(s.gh).length > 0);
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
 });
 
 void test("a complete single-chip row decides at step 3 with no request (list form)", async (t) => {
@@ -206,7 +216,7 @@ void test("a complete single-chip row decides at step 3 with no request (list fo
   const acting = await bodyOf<PrActingPayload>(
     await fetch(`${s.pr}/acting?${viaQuery(octocat.userId)}`),
   );
-  assert.equal(acting.userId, octocat.userId);
+  assert.equal(acting.identityKey, keyOf(octocat.userId));
   assert.equal(acting.notice, null);
   assert.equal(routingReads(s.gh).length, 0);
 });
@@ -218,7 +228,7 @@ void test("a row carrying hubot and a signed-out mona decides hubot: only candid
   const acting = await bodyOf<PrActingPayload>(
     await fetch(`${s.pr}/acting?${viaQuery("U_mona", hubot.userId)}`),
   );
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.notice, null);
   assert.equal(routingReads(s.gh).length, 0);
 });
@@ -232,25 +242,25 @@ void test("via params: a repeated id counts once, an unsafe id is ignored, and u
   const twice = await bodyOf<PrActingPayload>(
     await fetch(`${s.pr}/acting?${viaQuery(hubot.userId, hubot.userId)}`),
   );
-  assert.equal(twice.userId, hubot.userId);
+  assert.equal(twice.identityKey, keyOf(hubot.userId));
   assert.equal(routingReads(s.gh).length, 0);
 
   // An unsafe value is ignored: the one safe candidate decides.
-  const pr2 = s.pr.replace(/\/1$/, "/2");
+  const pr2 = siblingPrUrl(s.pr, 2);
   const unsafe = await bodyOf<PrActingPayload>(
     await fetch(`${pr2}/acting?${viaQuery(octocat.userId)}&via=${encodeURIComponent("a b\n")}`),
   );
-  assert.equal(unsafe.userId, octocat.userId);
+  assert.equal(unsafe.identityKey, keyOf(octocat.userId));
   assert.equal(routingReads(s.gh).length, 0);
 
   // Many unknown ids between two candidates: both still count, so routing reads involvement.
-  const pr3 = s.pr.replace(/\/1$/, "/3");
+  const pr3 = siblingPrUrl(s.pr, 3);
   const unknown = Array.from({ length: 12 }, (_, i) => `U_unknown${i}`);
   const flooded = await bodyOf<PrActingPayload>(
     await fetch(`${pr3}/acting?${viaQuery(octocat.userId, ...unknown, hubot.userId)}`),
   );
   assert.ok(routingReads(s.gh).length > 0);
-  assert.equal(flooded.userId, octocat.userId);
+  assert.equal(flooded.identityKey, keyOf(octocat.userId));
 });
 
 void test("a restored tab's remembered identity and a repo choice win over via", async (t) => {
@@ -258,11 +268,14 @@ void test("a restored tab's remembered identity and a repo choice win over via",
 
   // 1. A restored tab sends X-Purr-Identity (`hubot`); even if `?via=` names `octocat`, the
   //    preference wins without routing.
-  const restoredRes = await fetch(`${s.pr}/acting?via=${octocat.userId}`, {
-    headers: { "x-purr-identity": hubot.userId },
-  });
+  const restoredRes = await fetch(
+    `${s.pr}/acting?via=${encodeURIComponent(keyOf(octocat.userId))}`,
+    {
+      headers: { "x-purr-identity": keyOf(hubot.userId) },
+    },
+  );
   const restored = await bodyOf<PrActingPayload>(restoredRes);
-  assert.equal(restored.userId, hubot.userId);
+  assert.equal(restored.identityKey, keyOf(hubot.userId));
   assert.equal(restored.notice, null);
   assert.equal(routingReads(s.gh).length, 0);
 
@@ -272,21 +285,21 @@ void test("a restored tab's remembered identity and a repo choice win over via",
     method: "PUT",
     headers: {
       "content-type": "application/json",
-      "x-purr-identity": hubot.userId,
+      "x-purr-identity": keyOf(hubot.userId),
     },
-    body: JSON.stringify({ userId: hubot.userId, remember: "repo" }),
+    body: JSON.stringify({ identityKey: keyOf(hubot.userId), remember: "repo" }),
   });
   assert.equal(putRes.status, 200);
 
-  const pr2Url = s.pr.replace(/\/1$/, "/2");
+  const pr2Url = siblingPrUrl(s.pr, 2);
   const pr2Acting = await bodyOf<PrActingPayload>(
-    await fetch(`${pr2Url}/acting?via=${octocat.userId}`),
+    await fetch(`${pr2Url}/acting?via=${encodeURIComponent(keyOf(octocat.userId))}`),
   );
-  assert.equal(pr2Acting.userId, hubot.userId);
+  assert.equal(pr2Acting.identityKey, keyOf(hubot.userId));
   assert.equal(pr2Acting.notice, null);
   assert.deepEqual(
     pr2Acting.remembered,
-    keyed({
+    wireIdentity({
       scope: "repo",
       userId: hubot.userId,
       login: hubot.login,

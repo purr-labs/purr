@@ -22,6 +22,7 @@ import {
   makeAuth,
   makeThread,
   resetUi,
+  testRef,
 } from "../test/fixtures.tsx";
 import { resetAccountRevisionForTests, setAccountRevision } from "../api.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
@@ -50,30 +51,40 @@ vi.mock("../lib/prSort.ts", async (importOriginal) => {
 
 const source = readFileSync(join(dirname(__filename), "PrBrowser.tsx"), "utf-8");
 
-const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
-  owner: "octo",
-  repo: "purr",
-  number: 1,
-  source: "scope",
-  title: "Fix the bug",
-  createdAt: "2026-08-01T00:00:00Z",
-  updatedAt: "2026-08-30T00:00:00Z",
-  isDraft: false,
-  headRefName: "fix-bug",
-  reviewDecision: null,
-  checks: null,
-  mergeable: "UNKNOWN",
-  state: "OPEN",
-  closedAt: null,
-  mergedAt: null,
-  baseRefName: "main",
-  commentsCount: 0,
-  labels: [],
-  reviewRequests: [],
-  latestReviews: [],
-  lastCommitAt: null,
-  ...overrides,
-});
+/**
+ * A browse row. Its locator is arbitrary but distinct per PR: `L<number>` in `octo/purr` (as
+ * `testRef` names it), otherwise prefixed with the repo path.
+ */
+const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => {
+  const repoPath = overrides.repoPath ?? "octo/purr";
+  const number = overrides.number ?? 1;
+  return {
+    locator: repoPath === "octo/purr" ? `L${number}` : `L:${repoPath}#${number}`,
+    repoPath,
+    repoName: repoPath.slice(repoPath.indexOf("/") + 1),
+    repoOwner: repoPath.slice(0, repoPath.indexOf("/")),
+    number,
+    source: "scope",
+    title: "Fix the bug",
+    createdAt: "2026-08-01T00:00:00Z",
+    updatedAt: "2026-08-30T00:00:00Z",
+    isDraft: false,
+    headRefName: "fix-bug",
+    reviewDecision: null,
+    checks: null,
+    mergeable: "UNKNOWN",
+    state: "OPEN",
+    closedAt: null,
+    mergedAt: null,
+    baseRefName: "main",
+    commentsCount: 0,
+    labels: [],
+    reviewRequests: [],
+    latestReviews: [],
+    lastCommitAt: null,
+    ...overrides,
+  };
+};
 
 const okPayload = (rows: BrowsePrRow[], total = rows.length): BrowsePayload => ({
   rows,
@@ -209,7 +220,7 @@ describe("PrBrowser", () => {
     expect(browser).not.toBeNull();
     expect(document.activeElement).toBe(browser);
     fireEvent.keyDown(document.activeElement!, { key: "Enter" });
-    expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 });
+    expect(useUi.getState().pr).toEqual(testRef(1));
   });
 
   it("copies and opens the row's link on the Enterprise origin, by button and by shortcut", async () => {
@@ -342,11 +353,11 @@ describe("PrBrowser", () => {
 
     fireEvent.click(tr!, { metaKey: true });
     expect(useUi.getState().pr).toBeNull();
-    expect(useUi.getState().tabs).toEqual([{ owner: "octo", repo: "purr", number: 1 }]);
+    expect(useUi.getState().tabs).toEqual([testRef(1)]);
     // The row's own facts ride along as the new tab's identity snapshot
     // (tab-identity design §5) — free, and the only thing a BACKGROUND tab
     // (no session, possibly ever) has to name itself with.
-    expect(useUi.getState().identities["octo/purr#1"]).toMatchObject({ title: "Fix the bug" });
+    expect(useUi.getState().identities["L1"]).toMatchObject({ title: "Fix the bug" });
   });
 
   it("a PLAIN click seeds the identity even when the dashboard unmounts immediately", async () => {
@@ -371,10 +382,10 @@ describe("PrBrowser", () => {
     const tr = title.closest("tr");
     fireEvent.click(tr!);
 
-    expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 });
+    expect(useUi.getState().pr).toEqual(testRef(1));
     // The dashboard is gone, so no row-render effect can be responsible.
     expect(screen.queryByText("Fix the bug")).toBeNull();
-    expect(useUi.getState().identities["octo/purr#1"]).toMatchObject({ title: "Fix the bug" });
+    expect(useUi.getState().identities["L1"]).toMatchObject({ title: "Fix the bug" });
   });
 
   it("a fetched row that is ALREADY an open tab refreshes that tab's snapshot", async () => {
@@ -382,17 +393,15 @@ describe("PrBrowser", () => {
     // open with a STALE snapshot; rendering the row it belongs to updates it.
     resetUi({
       pr: null,
-      tabs: [{ owner: "octo", repo: "purr", number: 1 }],
+      tabs: [testRef(1)],
       identities: {
-        "octo/purr#1": { title: "An old title", asOf: "2026-09-01T00:00:00Z" },
+        L1: { title: "An old title", asOf: "2026-09-01T00:00:00Z" },
       },
     });
     stubBrowseFetch(() => okPayload([row()]));
     renderBrowser();
     await screen.findByText("Fix the bug");
-    await waitFor(() =>
-      expect(useUi.getState().identities["octo/purr#1"]?.title).toBe("Fix the bug"),
-    );
+    await waitFor(() => expect(useUi.getState().identities["L1"]?.title).toBe("Fix the bug"));
   });
 
   it("empty copy names both the filter and the scope", async () => {
@@ -418,8 +427,8 @@ describe("PrBrowser", () => {
   it("a group header's colSpan matches the real column count, not off by one (F11)", async () => {
     stubBrowseFetch(() =>
       okPayload([
-        row({ number: 1, repo: "one", title: "In repo one" }),
-        row({ number: 2, repo: "two", title: "In repo two" }),
+        row({ number: 1, repoPath: "octo/one", title: "In repo one" }),
+        row({ number: 2, repoPath: "octo/two", title: "In repo two" }),
       ]),
     );
     renderBrowser();
@@ -600,7 +609,7 @@ describe("PrBrowser", () => {
    * Now shared via `components/ScopeMenu.tsx`, so the two can't drift again.
    */
   it("the scope menu is fully keyboard-operable: focused on open, arrows walk and wrap", async () => {
-    resetUi({ pr: null, tabs: [{ owner: "acme", repo: "widgets", number: 3 }] });
+    resetUi({ pr: null, tabs: [testRef(3, { repoPath: "acme/widgets" })] });
     stubBrowseFetch(() => okPayload([row()]));
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
@@ -678,7 +687,7 @@ describe("PrBrowser", () => {
     // which `browseCourt.ts`'s adapter never has. Two different verdicts
     // for the SAME PR would show up on screen (the header vs. this row)
     // without the fix.
-    const openTabRef = { owner: "octo", repo: "purr", number: 7 };
+    const openTabRef = testRef(7);
     stubBrowseFetch(() =>
       okPayload([
         row({
@@ -1051,7 +1060,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         okPayload([
           row({
             title: "Layer two",
-            stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+            stack: { key: "S131", number: 131, size: 2, position: 2, baseRefName: "main" },
           }),
         ]),
       );
@@ -1067,7 +1076,7 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(screen.queryByText(/^Stack #/)).toBeNull();
     });
 
-    it("rows sharing (owner, repo, stack.number) render adjacent as one card, top layer first, anchored at the first member's index", async () => {
+    it("rows sharing a stack key render adjacent as one card, top layer first, anchored at the first member's index", async () => {
       // Fetch/sort order (updated desc): B (newest), X (no stack), A
       // (oldest) — the group must still land ADJACENT, TOP layer first so
       // the layers read down to the base branch, anchored where B (the
@@ -1076,7 +1085,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         number: 2,
         title: "Row B",
         updatedAt: "2026-08-30T00:00:00Z",
-        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 2, baseRefName: "main" },
       });
       const rowX = row({
         number: 3,
@@ -1087,7 +1096,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         number: 1,
         title: "Row A",
         updatedAt: "2026-08-10T00:00:00Z",
-        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 1, baseRefName: "main" },
       });
       stubBrowseFetch(() => okPayload([rowB, rowX, rowA]));
       const { container } = renderBrowser();
@@ -1145,7 +1154,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         additions: 20,
         deletions: 5,
         changedFiles: 2,
-        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 2, baseRefName: "main" },
       });
       const bigLayer = row({
         number: 2,
@@ -1154,7 +1163,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         additions: 300,
         deletions: 50,
         changedFiles: 8,
-        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 1, baseRefName: "main" },
       });
       stubBrowseFetch(() => okPayload([smallLayer, bigLayer]));
       const { container } = renderBrowser();
@@ -1187,12 +1196,12 @@ describe("PrBrowser toolbar refresh icon", () => {
       const rowA = row({
         title: "Row A",
         number: 101,
-        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 1, baseRefName: "main" },
       });
       const rowB = row({
         title: "Row B",
         number: 102,
-        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 2, baseRefName: "main" },
       });
       stubBrowseFetch(() => okPayload([rowA, rowB]));
       const { container } = renderBrowser();
@@ -1215,13 +1224,13 @@ describe("PrBrowser toolbar refresh icon", () => {
         number: 2,
         title: "Row B",
         updatedAt: "2026-08-30T00:00:00Z",
-        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 2, baseRefName: "main" },
       });
       const rowA = row({
         number: 1,
         title: "Row A",
         updatedAt: "2026-08-10T00:00:00Z",
-        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 1, baseRefName: "main" },
       });
       stubBrowseFetch(() => okPayload([rowB, rowA]));
       const { container } = renderBrowser();
@@ -1245,7 +1254,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         okPayload([
           row({
             title: "Lone layer",
-            stack: { number: 131, size: 3, position: 2, baseRefName: "main" },
+            stack: { key: "S131", number: 131, size: 3, position: 2, baseRefName: "main" },
           }),
         ]),
       );
@@ -1262,7 +1271,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         okPayload([
           row({
             title: "Lone layer",
-            stack: { number: 131, size: 3, position: 2, baseRefName: "main" },
+            stack: { key: "S131", number: 131, size: 3, position: 2, baseRefName: "main" },
           }),
         ]),
       );
@@ -1282,7 +1291,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         number: 2,
         title: "Row B",
         updatedAt: "2026-08-30T00:00:00Z",
-        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 2, baseRefName: "main" },
       });
       const rowX = row({
         number: 3,
@@ -1293,7 +1302,7 @@ describe("PrBrowser toolbar refresh icon", () => {
         number: 1,
         title: "Row A",
         updatedAt: "2026-08-10T00:00:00Z",
-        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+        stack: { key: "S131", number: 131, size: 2, position: 1, baseRefName: "main" },
       });
       stubBrowseFetch(() => okPayload([rowB, rowX, rowA]));
       const { container } = renderBrowser();
@@ -1323,7 +1332,7 @@ describe("PrBrowser toolbar refresh icon", () => {
     });
 
     it("renders a clear Open session badge and data-open-tab on rows that are already open in a session", async () => {
-      const openRef: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
+      const openRef: PrRefPayload = testRef(1);
       resetUi({
         pr: null,
         tabs: [openRef],
@@ -1376,7 +1385,7 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(state.pr).toBeNull(); // Still on browse view, not navigated away!
       expect(state.tabs).toHaveLength(1);
       expect(state.tabs[0]?.number).toBe(1);
-      expect(state.tabGroups[0]?.keys).toContain("octo/purr#1");
+      expect(state.tabGroups[0]?.keys).toContain("L1");
     });
   });
 });
@@ -2136,18 +2145,33 @@ describe("PrBrowser author filter and remote typed search", () => {
       fireEvent.change(filterBox(), { target: { value: "fix" } });
       await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
       fireEvent.keyDown(filterBox(), { key: "Enter" });
-      await waitFor(() =>
-        expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 }),
-      );
+      await waitFor(() => expect(useUi.getState().pr).toEqual(testRef(1)));
     });
 
     it("opens a PR URL on the origin from the filter's Enter", async () => {
       incomplete();
+      // The server names the PR the text refers to; the client opens the ref it answers.
+      const opened = testRef(9, { repoPath: "a/b" });
+      const browse = vi.mocked(fetch);
+      const openBodies: unknown[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string, init?: RequestInit) => {
+          if (path !== "/api/pr/open") return browse(path);
+          if (typeof init?.body === "string") openBodies.push(JSON.parse(init.body));
+          return Promise.resolve(
+            new Response(JSON.stringify({ ref: opened }), {
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }),
+      );
       renderBrowser();
       await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
       fireEvent.change(filterBox(), { target: { value: "https://github.com/a/b/pull/9" } });
       fireEvent.keyDown(filterBox(), { key: "Enter" });
-      expect(useUi.getState().pr).toEqual({ owner: "a", repo: "b", number: 9 });
+      await waitFor(() => expect(useUi.getState().pr).toEqual(opened));
+      expect(openBodies).toEqual([{ ref: "a/b#9" }]);
     });
   });
 
@@ -2344,33 +2368,33 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     stubBrowseFetch(() =>
       okPayload([
         row({
-          repo: "alpha",
+          repoPath: "octo/alpha",
           number: 10,
           title: "Alpha ready",
           readyToMerge: true,
           updatedAt: "2026-09-02T10:00:00Z",
         }),
         row({
-          repo: "alpha",
+          repoPath: "octo/alpha",
           number: 11,
           title: "Alpha failing",
           checks: "FAILURE",
           updatedAt: "2026-09-02T09:00:00Z",
         }),
         row({
-          repo: "beta",
+          repoPath: "octo/beta",
           number: 20,
           title: "Beta stack L1",
           updatedAt: "2026-09-02T08:00:00Z",
-          stack: { number: 7, size: 2, position: 1, baseRefName: "main" },
+          stack: { key: "S7", number: 7, size: 2, position: 1, baseRefName: "main" },
         }),
         row({
-          repo: "beta",
+          repoPath: "octo/beta",
           number: 21,
           title: "Beta stack L2",
           readyToMerge: true,
           updatedAt: "2026-09-02T08:30:00Z",
-          stack: { number: 7, size: 2, position: 2, baseRefName: "main" },
+          stack: { key: "S7", number: 7, size: 2, position: 2, baseRefName: "main" },
         }),
       ]),
     );
@@ -2411,13 +2435,13 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
   });
 
   it("bridges live open-session unseen activity, live state updates, and context-aware row menu actions", async () => {
-    const openRef: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
+    const openRef: PrRefPayload = testRef(1);
     resetUi({
       pr: null,
       tabs: [openRef],
-      tabGroups: [{ id: "g1", name: "Already In", color: "blue", keys: ["octo/purr#1"] }],
+      tabGroups: [{ id: "g1", name: "Already In", color: "blue", keys: ["L1"] }],
       lastSeen: {
-        "octo/purr#1": {
+        L1: {
           seenAt: "2026-08-30T00:00:00Z",
           updatedAt: "2026-08-30T00:00:00Z",
           headOid: "old-head",
@@ -2437,7 +2461,7 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     const { client } = renderBrowser();
     act(() => {
       client.setQueryData(activityQuery([openRef]).queryKey, {
-        "octo/purr#1": {
+        L1: {
           headOid: "new-head",
           updatedAt: "2099-01-01T00:00:00Z",
           prState: "OPEN",
@@ -2494,12 +2518,12 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     expect(state.tabs.map((t) => t.number)).toEqual([1, 2, 3]);
     expect(state.tabGroups).toHaveLength(1);
     expect(state.tabGroups[0]?.name).toBe("Triage Batch");
-    expect(state.tabGroups[0]?.keys).toEqual(["octo/purr#1", "octo/purr#2", "octo/purr#3"]);
+    expect(state.tabGroups[0]?.keys).toEqual(["L1", "L2", "L3"]);
     expect(screen.queryByText(/selected/)).toBeNull();
   });
 
   it("reconciles fresher open-session activity upstream so Ready to merge chip, ChecksGlyph, and conflict badge agree", async () => {
-    const openRef: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
+    const openRef: PrRefPayload = testRef(1);
     resetUi({ pr: null, tabs: [openRef] });
     stubBrowseFetch(() =>
       okPayload([
@@ -2516,7 +2540,7 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     const { client } = renderBrowser();
     act(() => {
       client.setQueryData(activityQuery([openRef]).queryKey, {
-        "octo/purr#1": {
+        L1: {
           headOid: "new-head",
           updatedAt: "2099-01-01T00:00:00Z",
           prState: "OPEN",
@@ -2542,9 +2566,24 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
   it("supports keyboard k-from-unfocused, x / Shift+x selection, and idempotent Open all as group", async () => {
     stubBrowseFetch(() =>
       okPayload([
-        row({ repo: "alpha", number: 1, title: "Alpha One", updatedAt: "2026-09-03T00:00:00Z" }),
-        row({ repo: "alpha", number: 2, title: "Alpha Two", updatedAt: "2026-09-02T00:00:00Z" }),
-        row({ repo: "alpha", number: 3, title: "Alpha Three", updatedAt: "2026-09-01T00:00:00Z" }),
+        row({
+          repoPath: "octo/alpha",
+          number: 1,
+          title: "Alpha One",
+          updatedAt: "2026-09-03T00:00:00Z",
+        }),
+        row({
+          repoPath: "octo/alpha",
+          number: 2,
+          title: "Alpha Two",
+          updatedAt: "2026-09-02T00:00:00Z",
+        }),
+        row({
+          repoPath: "octo/alpha",
+          number: 3,
+          title: "Alpha Three",
+          updatedAt: "2026-09-01T00:00:00Z",
+        }),
       ]),
     );
     const { container } = renderBrowser();
@@ -2595,8 +2634,8 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
   });
 });
 
-const sourcesOf = (...userIds: string[]) =>
-  userIds.map((userId) => ({ userId, status: "ok" as const }));
+const sourcesOf = (...identityKeys: string[]) =>
+  identityKeys.map((identityKey) => ({ identityKey, status: "ok" as const }));
 
 describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
   beforeEach(() => {
@@ -2626,8 +2665,8 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
             const filter = url.searchParams.get("filter") ?? "involves";
             // A complete row carries its `via` (the server decided); an incomplete one, and
             // every row of the All page, carries none.
-            const decided = (userIds: string[]): Partial<BrowsePrRow> =>
-              filter === "all" ? {} : { as: userIds, via: userIds };
+            const decided = (identityKeys: string[]): Partial<BrowsePrRow> =>
+              filter === "all" ? {} : { as: identityKeys, via: identityKeys };
             const payload = {
               ...okPayload([
                 row({ number: 1, title: "Row one", ...decided(["u-work"]) }),
@@ -2639,8 +2678,8 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
                 }),
               ]),
               sources: [
-                { userId: "u-work", status: "ok" as const },
-                { userId: "u-home", status: "ok" as const },
+                { identityKey: "u-work", status: "ok" as const },
+                { identityKey: "u-home", status: "ok" as const },
               ],
             };
             return Promise.resolve(new Response(JSON.stringify(payload)));
@@ -2649,11 +2688,11 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
             actingCalls.push(url.pathname + url.search);
             const via = url.searchParams.get("via");
             const payload = {
-              userId: via ?? "u-work",
+              identityKey: via ?? "u-work",
               login: "work",
               revision: "rev-work",
               notice: via ? null : { reason: "default", from: null },
-              choices: [{ userId: "u-home", login: "home" }],
+              choices: [{ identityKey: "u-home", login: "home" }],
               remembered: null,
             };
             return Promise.resolve(
@@ -2668,7 +2707,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
           }
           if (url.pathname === "/api/pr/open") {
             return Promise.resolve(
-              new Response(JSON.stringify({ ref: { owner: "octo", repo: "purr", number: 9 } }), {
+              new Response(JSON.stringify({ ref: testRef(9) }), {
                 status: 200,
                 headers: { "content-type": "application/json" },
               }),
@@ -2689,30 +2728,30 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
       fireEvent.click(screen.getByText("Row one").closest("tr")!);
 
       expect(useUi.getState().tabRouteVia).toEqual({
-        "octo/purr#1": ["u-work"],
-        "octo/purr#2": ["u-work", "u-home"],
+        L1: ["u-work"],
+        L2: ["u-work", "u-home"],
       });
       expect("tabRouteVia" in readSession()).toBe(false);
 
-      const answer1 = await ensureActing({ owner: "octo", repo: "purr", number: 1 });
-      expect(actingCalls).toEqual(["/api/pr/octo/purr/1/acting?via=u-work"]);
-      expect(answer1?.userId).toBe("u-work");
+      const answer1 = await ensureActing(testRef(1));
+      expect(actingCalls).toEqual(["/api/pr/L1/acting?via=u-work"]);
+      expect(answer1?.identityKey).toBe("u-work");
       expect(answer1?.notice).toBeNull();
 
       // Activating background tab #2 without passing `via` still consumes its row `via`.
-      openPr({ owner: "octo", repo: "purr", number: 2 });
-      const answer2 = await ensureActing({ owner: "octo", repo: "purr", number: 2 });
+      openPr(testRef(2));
+      const answer2 = await ensureActing(testRef(2));
       expect(actingCalls).toEqual([
-        "/api/pr/octo/purr/1/acting?via=u-work",
-        "/api/pr/octo/purr/2/acting?via=u-work&via=u-home",
+        "/api/pr/L1/acting?via=u-work",
+        "/api/pr/L2/acting?via=u-work&via=u-home",
       ]);
       expect(answer2?.notice).toBeNull();
 
       // An incomplete row sends no via: routing runs as for a directly opened PR.
       actingCalls.length = 0;
-      openPr({ owner: "octo", repo: "purr", number: 3 });
-      await ensureActing({ owner: "octo", repo: "purr", number: 3 });
-      expect(actingCalls).toEqual(["/api/pr/octo/purr/3/acting"]);
+      openPr(testRef(3));
+      await ensureActing(testRef(3));
+      expect(actingCalls).toEqual(["/api/pr/L3/acting"]);
 
       // The All page, finder hits (`openPr`), and typed URLs (`openPrFromText`) send no `via`.
       queryClient.clear();
@@ -2732,18 +2771,14 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
       );
       await act(async () => {});
       fireEvent.click(screen.getByText("Row one").closest("tr")!);
-      openPr({ owner: "octo", repo: "purr", number: 8 });
+      openPr(testRef(8));
       await openPrFromText("octo/purr#9");
 
       actingCalls.length = 0;
-      await ensureActing({ owner: "octo", repo: "purr", number: 1 });
-      await ensureActing({ owner: "octo", repo: "purr", number: 8 });
-      await ensureActing({ owner: "octo", repo: "purr", number: 9 });
-      expect(actingCalls).toEqual([
-        "/api/pr/octo/purr/1/acting",
-        "/api/pr/octo/purr/8/acting",
-        "/api/pr/octo/purr/9/acting",
-      ]);
+      await ensureActing(testRef(1));
+      await ensureActing(testRef(8));
+      await ensureActing(testRef(9));
+      expect(actingCalls).toEqual(["/api/pr/L1/acting", "/api/pr/L8/acting", "/api/pr/L9/acting"]);
     } finally {
       queryClient.clear();
       uninstall();
@@ -2793,7 +2828,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     fireEvent.click(screen.getByText("Second-only row").closest("tr")!, { metaKey: true });
     fireEvent.click(screen.getByText("First-only row").closest("tr")!, { metaKey: true });
 
-    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#3": ["u-work"] });
+    expect(useUi.getState().tabRouteVia).toEqual({ L3: ["u-work"] });
     // The last page (no cursor) ends Load more: no button, no footer.
     expect(screen.queryByRole("button", { name: "load more" })).toBeNull();
     expect(screen.queryByText(/Showing the/)).toBeNull();
@@ -2849,8 +2884,8 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
                   viewer: "octo",
                   remote: { status: "ok" as const },
                   sources: [
-                    { userId: "u-work", status: "ok" as const },
-                    { userId: "u-home", status: "rate-limited" as const },
+                    { identityKey: "u-work", status: "ok" as const },
+                    { identityKey: "u-home", status: "rate-limited" as const },
                   ],
                 }
               : {
@@ -2904,8 +2939,8 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
               viewer: "octo",
               remote: { status: "rate-limited" as const },
               sources: [
-                { userId: "u-work", status: "rate-limited" as const },
-                { userId: "u-home", status: "rate-limited" as const },
+                { identityKey: "u-work", status: "rate-limited" as const },
+                { identityKey: "u-home", status: "rate-limited" as const },
               ],
             }
           : {
@@ -2956,8 +2991,8 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
                   viewer: "octo",
                   remote: { status: "rate-limited" as const },
                   sources: [
-                    { userId: "u-work", status: "rate-limited" as const },
-                    { userId: "u-home", status: "rate-limited" as const },
+                    { identityKey: "u-work", status: "rate-limited" as const },
+                    { identityKey: "u-home", status: "rate-limited" as const },
                   ],
                 }
               : {
@@ -2992,8 +3027,8 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
   it("keyboard open, multi-select, group open, row menu open and remote search all forward via", async () => {
     resetUi({
       pr: null,
-      tabs: [{ owner: "octo", repo: "purr", number: 99 }],
-      tabGroups: [{ id: "g1", name: "Existing", color: "teal", keys: ["octo/purr#99"] }],
+      tabs: [testRef(99)],
+      tabGroups: [{ id: "g1", name: "Existing", color: "teal", keys: ["L99"] }],
     });
     vi.stubGlobal(
       "fetch",
@@ -3016,7 +3051,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
                   updatedAt: "2026-09-04T00:00:00Z",
                   as: ["u-work"],
                   via: ["u-work"],
-                  stack: { number: 9, size: 2, position: 2, baseRefName: "main" },
+                  stack: { key: "S9", number: 9, size: 2, position: 2, baseRefName: "main" },
                 }),
                 row({
                   number: 2,
@@ -3024,7 +3059,7 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
                   updatedAt: "2026-09-03T00:00:00Z",
                   as: ["u-work"],
                   via: ["u-work"],
-                  stack: { number: 9, size: 2, position: 1, baseRefName: "main" },
+                  stack: { key: "S9", number: 9, size: 2, position: 1, baseRefName: "main" },
                 }),
                 row({
                   number: 3,
@@ -3059,19 +3094,19 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     )!;
     fireEvent.click(stackOpenBtn);
     expect(useUi.getState().tabRouteVia).toEqual({
-      "octo/purr#1": ["u-work"],
-      "octo/purr#2": ["u-work"],
+      L1: ["u-work"],
+      L2: ["u-work"],
     });
 
     // 2. Multi-select (#3) + "Open in background" forwards `via`.
     fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#3" }));
     fireEvent.click(screen.getByRole("button", { name: "Open in background" }));
-    expect(useUi.getState().tabRouteVia["octo/purr#3"]).toEqual(["u-work"]);
+    expect(useUi.getState().tabRouteVia["L3"]).toEqual(["u-work"]);
 
     // 3. Row ⋯ menu ("Add to group" → Existing) on unopened #4 calls `onEnsureOpen` with `via`.
     fireEvent.click(screen.getByRole("button", { name: "Actions for octo/purr#4" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Existing" }));
-    expect(useUi.getState().tabRouteVia["octo/purr#4"]).toEqual(["u-work"]);
+    expect(useUi.getState().tabRouteVia["L4"]).toEqual(["u-work"]);
 
     // 4. A remote search hit (#5) is a ranked text answer: it carries no `via`, so opening it by
     //    keyboard `⇧Enter` and `Enter` relays none.
@@ -3081,11 +3116,11 @@ describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
     await waitFor(() => expect(screen.getByText("Remote hit")).toBeDefined());
     const browserRoot = container.querySelector('[tabindex="-1"]')!;
     fireEvent.keyDown(browserRoot, { key: "Enter", shiftKey: true });
-    expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBeUndefined();
+    expect(useUi.getState().tabRouteVia["L5"]).toBeUndefined();
 
     resetUi({ pr: null, tabs: [] });
     fireEvent.keyDown(browserRoot, { key: "Enter" });
-    expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBeUndefined();
+    expect(useUi.getState().tabRouteVia["L5"]).toBeUndefined();
   });
 });
 
@@ -3216,24 +3251,24 @@ describe("PrBrowser: you as every identity (spec §4)", () => {
 // The identity list UI (PR 5b, Task B3): the As column, the Identity filter row with each
 // source's status, Load, and the prompt. A merged answer is one with `sources`.
 const octo = {
-  userId: "u-octo",
+  identityKey: "u-octo",
   login: "octo",
   source: "gh" as const,
   status: "active" as const,
   confirmed: true,
 };
 const hubot = {
-  userId: "u-hubot",
+  identityKey: "u-hubot",
   login: "hubot",
   source: "token" as const,
   status: "available" as const,
   confirmed: true,
 };
-const carol = { ...hubot, userId: "u-carol", login: "carol" };
+const carol = { ...hubot, identityKey: "u-carol", login: "carol" };
 const twoAuth = (extra: Partial<Parameters<typeof makeAuth>[0]> = {}) =>
   makeAuth({ login: "octo", you: ["octo", "hubot"], identities: [octo, hubot], ...extra });
-const src = (userId: string, rest: Partial<BrowseSource> = {}): BrowseSource => ({
-  userId,
+const src = (identityKey: string, rest: Partial<BrowseSource> = {}): BrowseSource => ({
+  identityKey,
   status: "ok",
   ...rest,
 });
@@ -3379,7 +3414,9 @@ describe("PrBrowser identity list (merged answers)", () => {
     const before = calls.length;
     fireEvent.click(load);
     await waitFor(() =>
-      expect(posts).toEqual([{ path: "/api/auth/identities/load", body: { userId: "u-hubot" } }]),
+      expect(posts).toEqual([
+        { path: "/api/auth/identities/load", body: { identityKey: "u-hubot" } },
+      ]),
     );
     await waitFor(() => expect(calls.length).toBeGreaterThan(before));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Load @hubot" })).toBeNull());
@@ -3815,7 +3852,7 @@ describe("PrBrowser identity list (merged answers)", () => {
       ...twoAuth(),
       identities: [
         {
-          userId: "u-octo",
+          identityKey: "u-octo",
           login: "octo",
           source: "gh",
           status: "active",
@@ -3824,7 +3861,7 @@ describe("PrBrowser identity list (merged answers)", () => {
           label: null,
         },
         {
-          userId: "u-hubot",
+          identityKey: "u-hubot",
           login: "hubot",
           source: "gh",
           status: "available",
@@ -3981,7 +4018,9 @@ describe("PrBrowser identity list (merged answers)", () => {
     const loadBtn = within(identityRow()!).getByRole("button", { name: "Load @hubot" });
     fireEvent.click(loadBtn);
     await waitFor(() =>
-      expect(posts).toEqual([{ path: "/api/auth/identities/load", body: { userId: "u-hubot" } }]),
+      expect(posts).toEqual([
+        { path: "/api/auth/identities/load", body: { identityKey: "u-hubot" } },
+      ]),
     );
     await waitFor(() => expect(screen.getByText("Hubot all row")).toBeDefined());
     expect(calls.at(-1)).toContain("filter=all");

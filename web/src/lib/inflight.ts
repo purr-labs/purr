@@ -16,10 +16,9 @@
 // are two views of one fact rather than two mechanisms that can disagree.
 
 import { create } from "zustand";
-import type { PrRefPayload, ReactionContent, Side } from "@purr/api-types";
+import type { ReactionContent, Side } from "@purr/api-types";
 
-import { prTabKey } from "../store.ts";
-
+import type { PrTab } from "./prRef.ts";
 /**
  * The live map of in-flight mutation keys → the promise of the run that owns
  * the key. Module level (not per-component, not part of the per-PR UI
@@ -224,8 +223,8 @@ export const deleteCommentKey = (id: string): string => `deleteComment:${id}`;
  * PR, so the PR ref is part of the key (the house origin-PR-keyed pattern) —
  * the same anchor in two open tabs is two independent mutations.
  */
-export const commentKey = (ref: PrRefPayload, path: string, side: Side, line: number): string =>
-  `comment:${prTabKey(ref)}:${path}:${side}:${line}`;
+export const commentKey = (ref: PrTab, path: string, side: Side, line: number): string =>
+  `comment:${ref.locator}:${path}:${side}:${line}`;
 
 /**
  * A whole-file (`subjectType: FILE`) comment on one path. The `:file` tail is
@@ -236,48 +235,47 @@ export const commentKey = (ref: PrRefPayload, path: string, side: Side, line: nu
  * diff, and the cost of a collision is one dropped duplicate click, not a wrong
  * write.
  */
-export const fileCommentKey = (ref: PrRefPayload, path: string): string =>
-  `comment:${prTabKey(ref)}:${path}:file`;
+export const fileCommentKey = (ref: PrTab, path: string): string =>
+  `comment:${ref.locator}:${path}:file`;
 
 /** A new conversation (issue) comment — at most one per PR at a time. */
-export const conversationCommentKey = (ref: PrRefPayload): string =>
-  `conversationComment:${prTabKey(ref)}`;
+export const conversationCommentKey = (ref: PrTab): string => `conversationComment:${ref.locator}`;
 
-export const reviewBodyKey = (ref: PrRefPayload): string => `reviewBody:${prTabKey(ref)}`;
+export const reviewBodyKey = (ref: PrTab): string => `reviewBody:${ref.locator}`;
 
-export const submitKey = (ref: PrRefPayload): string => `submit:${prTabKey(ref)}`;
+export const submitKey = (ref: PrTab): string => `submit:${ref.locator}`;
 
-export const discardKey = (ref: PrRefPayload): string => `discard:${prTabKey(ref)}`;
+export const discardKey = (ref: PrTab): string => `discard:${ref.locator}`;
 
 /** Any review write in one PR — file check, bulk check, single line, hunk, or batch write. */
-export const marksWriteKey = (ref: PrRefPayload): string => `marksWrite:${prTabKey(ref)}`;
+export const marksWriteKey = (ref: PrTab): string => `marksWrite:${ref.locator}`;
 export const reviewWriteKey = marksWriteKey;
 
 /**
  * Whether a key is one of `ref`'s review writes — the writes an Undo must wait for (spec §7.2).
  */
-export const isReviewWriteOf = (ref: PrRefPayload): ((key: string) => boolean) => {
+export const isReviewWriteOf = (ref: PrTab): ((key: string) => boolean) => {
   const marks = marksWriteKey(ref);
   return (key) => key === marks;
 };
 
 /** One PR's Undo presses, queued: each goes one step further back. */
-export const undoKey = (ref: PrRefPayload): string => `undo:${prTabKey(ref)}`;
+export const undoKey = (ref: PrTab): string => `undo:${ref.locator}`;
 
 /** Renaming or deleting one purr-local note (ids are purr-local and unique). */
 export const noteKey = (id: string): string => `note:${id}`;
 
 /** Creating a note at one line of one PR's active file. */
-export const createNoteKey = (ref: PrRefPayload, side: Side, line: number): string =>
-  `createNote:${prTabKey(ref)}:${side}:${line}`;
+export const createNoteKey = (ref: PrTab, side: Side, line: number): string =>
+  `createNote:${ref.locator}:${side}:${line}`;
 
 /**
  * Re-requesting a review from one login on one PR. PR-scoped, not login-scoped:
  * the same person can be a reviewer on several open PRs at once, and asking them
  * again on PR #7 must not make the chip inert on PR #8.
  */
-export const reviewerKey = (ref: PrRefPayload, login: string): string =>
-  `reviewer:${prTabKey(ref)}:${login}`;
+export const reviewerKey = (ref: PrTab, login: string): string =>
+  `reviewer:${ref.locator}:${login}`;
 
 /**
  * Adding a NEW reviewer, or removing one's still-pending request, for one
@@ -289,13 +287,13 @@ export const reviewerKey = (ref: PrRefPayload, login: string): string =>
  * Distinct from `reviewerKey` above (re-requesting a review from someone who
  * already reviewed) — that is a third, equally exclusive state.
  */
-export const reviewerAddKey = (ref: PrRefPayload, login: string): string =>
-  `reviewer-add:${prTabKey(ref)}:${login}`;
+export const reviewerAddKey = (ref: PrTab, login: string): string =>
+  `reviewer-add:${ref.locator}:${login}`;
 
 /** Assigning or unassigning one login on one PR — both directions share the
  * key, same reasoning as `reviewerAddKey` above. */
-export const assigneeKey = (ref: PrRefPayload, login: string): string =>
-  `assignee:${prTabKey(ref)}:${login}`;
+export const assigneeKey = (ref: PrTab, login: string): string =>
+  `assignee:${ref.locator}:${login}`;
 
 /**
  * Merging one PR. One key for the whole box, deliberately NOT per method: the
@@ -307,21 +305,21 @@ export const assigneeKey = (ref: PrRefPayload, login: string): string =>
  * reads the same key through `useInflight` for its "Merging…" state, so "the
  * button is busy" and "a duplicate cannot be issued" are one fact.
  */
-export const mergeKey = (ref: PrRefPayload): string => `merge:${prTabKey(ref)}`;
+export const mergeKey = (ref: PrTab): string => `merge:${ref.locator}`;
 
 /**
  * Enabling or disabling auto-merge on one PR.
  */
-export const autoMergeKey = (ref: PrRefPayload): string => `autoMerge:${prTabKey(ref)}`;
+export const autoMergeKey = (ref: PrTab): string => `autoMerge:${ref.locator}`;
 
 /** Removing the PR from its merge queue (async-merge spec §4.7): a cancellation with its own key. */
-export const dequeueKey = (ref: PrRefPayload): string => `dequeue:${prTabKey(ref)}`;
+export const dequeueKey = (ref: PrTab): string => `dequeue:${ref.locator}`;
 
 /** Bringing the branch up to date from base via merge or rebase (update-branch design §4). */
-export const updateBranchKey = (ref: PrRefPayload): string => `updateBranch:${prTabKey(ref)}`;
+export const updateBranchKey = (ref: PrTab): string => `updateBranch:${ref.locator}`;
 
 /** Rebasing the unmerged stack layers onto their bases (rebase-stack design §5). */
-export const rebaseStackKey = (ref: PrRefPayload): string => `rebaseStack:${prTabKey(ref)}`;
+export const rebaseStackKey = (ref: PrTab): string => `rebaseStack:${ref.locator}`;
 
 /**
  * Deleting the head branch after a merge — its own key, not `mergeKey`'s. The
@@ -329,9 +327,9 @@ export const rebaseStackKey = (ref: PrRefPayload): string => `rebaseStack:${prTa
  * flight, and a merge that requested deletion inline performs it inside the
  * merge's own key rather than through this one, so the two never contend.
  */
-export const deleteBranchKey = (ref: PrRefPayload): string => `deleteBranch:${prTabKey(ref)}`;
+export const deleteBranchKey = (ref: PrTab): string => `deleteBranch:${ref.locator}`;
 
-export const refreshKey = (ref: PrRefPayload): string => `refresh:${prTabKey(ref)}`;
+export const refreshKey = (ref: PrTab): string => `refresh:${ref.locator}`;
 
 /**
  * Retrying one PR's failed thread-placement lookups (the unplaced block's
@@ -341,7 +339,7 @@ export const refreshKey = (ref: PrRefPayload): string => `refresh:${prTabKey(ref
  * click) would otherwise issue a second round of requests. PR-scoped: two open
  * tabs retry independently, and every pane of one PR shares the one gesture.
  */
-export const placementRetryKey = (ref: PrRefPayload): string => `placementRetry:${prTabKey(ref)}`;
+export const placementRetryKey = (ref: PrTab): string => `placementRetry:${ref.locator}`;
 
 /** Opening a PR from free text — keyed by the text, so two different refs can race. */
 export const openPrKey = (text: string): string => `openPr:${text}`;
@@ -352,5 +350,5 @@ export const authDeviceStartKey = "auth:device-start";
 export const authDeviceCancelKey = "auth:device-cancel";
 export const authTokenKey = "auth:token";
 export const authSignOutKey = "auth:sign-out";
-export const authIdentityKey = (op: "activate" | "remove", userId: string): string =>
-  `auth:identity:${op}:${userId}`;
+export const authIdentityKey = (op: "activate" | "remove", identityKey: string): string =>
+  `auth:identity:${op}:${identityKey}`;

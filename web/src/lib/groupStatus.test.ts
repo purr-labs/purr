@@ -3,7 +3,6 @@ import { QueryClient } from "@tanstack/react-query";
 import type { BrowsePrRow, PrChecksPayload, PrIdentity, PrRefPayload } from "@purr/api-types";
 import { computeBrowseGroupStatusCounts, computeGroupStatusCounts } from "./groupStatus.ts";
 import { checksKey } from "../queries.ts";
-import { prRefKey } from "./prRef.ts";
 import {
   makeCheckStatus,
   makeChecksPayload,
@@ -12,12 +11,26 @@ import {
   makeSession,
 } from "../test/fixtures.tsx";
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 2 };
+const prA: PrRefPayload = {
+  locator: "L1",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 1,
+};
+const prB: PrRefPayload = {
+  locator: "L2",
+  repoPath: "octo/widgets",
+  repoName: "widgets",
+  repoOwner: "octo",
+  number: 2,
+};
 
 const baseBrowseRow = (overrides: Partial<BrowsePrRow>): BrowsePrRow => ({
-  owner: "octo",
-  repo: "purr",
+  locator: `L${overrides.number ?? 1}`,
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
   number: 1,
   title: "PR",
   branch: "feat/x",
@@ -46,12 +59,12 @@ describe("computeGroupStatusCounts", () => {
   it("detects CI check failures and review changes requested with repo, branch, and check names", () => {
     const queryClient = new QueryClient();
     const identities: Record<string, PrIdentity> = {
-      [prRefKey(prA)]: {
+      [prA.locator]: {
         title: "PR A",
         headRefName: "feat/purr-feature",
         asOf: new Date().toISOString(),
       },
-      [prRefKey(prB)]: {
+      [prB.locator]: {
         title: "PR B",
         headRefName: "fix/widget-bug",
         asOf: new Date().toISOString(),
@@ -92,8 +105,8 @@ describe("computeGroupStatusCounts", () => {
     queryClient.setQueryData(checksKey(prB), checksB);
 
     const counts = computeGroupStatusCounts([prA, prB], identities, {
-      [prRefKey(prA)]: checksA,
-      [prRefKey(prB)]: checksB,
+      [prA.locator]: checksA,
+      [prB.locator]: checksB,
     });
 
     expect(counts.checksFailed).toBe(1);
@@ -121,12 +134,12 @@ describe("computeGroupStatusCounts", () => {
 
   it("detects approved and merged statuses", () => {
     const identities: Record<string, PrIdentity> = {
-      [prRefKey(prA)]: {
+      [prA.locator]: {
         title: "PR A",
         headRefName: "feat/approved-branch",
         asOf: new Date().toISOString(),
       },
-      [prRefKey(prB)]: {
+      [prB.locator]: {
         title: "PR B",
         headRefName: "main",
         state: "MERGED",
@@ -141,7 +154,7 @@ describe("computeGroupStatusCounts", () => {
     });
 
     const counts = computeGroupStatusCounts([prA, prB], identities, {
-      [prRefKey(prA)]: checksA,
+      [prA.locator]: checksA,
     });
 
     expect(counts.approved).toBe(1);
@@ -157,21 +170,19 @@ describe("computeGroupStatusCounts", () => {
       ...s,
       pr: { ...s.pr, review: { ...s.pr.review, decision: "approved" as const } },
     };
-    expect(computeGroupStatusCounts([prA], {}, null, { [prRefKey(prA)]: session }).approved).toBe(
-      1,
-    );
+    expect(computeGroupStatusCounts([prA], {}, null, { [prA.locator]: session }).approved).toBe(1);
   });
 
   it("buckets ready PRs separately from approved and surfaces merge conflicts in failingItems", () => {
     const identities: Record<string, PrIdentity> = {
-      [prRefKey(prA)]: {
+      [prA.locator]: {
         title: "Ready PR",
         headRefName: "feat/ready",
         state: "OPEN",
         isDraft: false,
         asOf: new Date().toISOString(),
       },
-      [prRefKey(prB)]: {
+      [prB.locator]: {
         title: "Conflict PR",
         headRefName: "feat/conflict",
         state: "OPEN",
@@ -189,8 +200,8 @@ describe("computeGroupStatusCounts", () => {
     };
 
     const counts = computeGroupStatusCounts([prA, prB], identities, {
-      [prRefKey(prA)]: checksA,
-      [prRefKey(prB)]: checksB,
+      [prA.locator]: checksA,
+      [prB.locator]: checksB,
     });
     expect(counts.ready).toBe(1);
     expect(counts.approved).toBe(0);

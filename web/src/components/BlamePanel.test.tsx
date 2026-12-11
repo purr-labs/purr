@@ -440,8 +440,7 @@ describe("BlamePanel", () => {
 
     expect(useUi.getState().blamePanelOpen).toBe(false);
     expect(useUi.getState().activeCommit?.oid).toBe("c1oid");
-    expect(useUi.getState().activeCommit?.owner).toBe("octo");
-    expect(useUi.getState().activeCommit?.repo).toBe("purr");
+    expect(useUi.getState().activeCommit?.repoPath).toBe("octo/purr");
   });
 
   it("Escape closes the panel (blameTarget survives, so reopening remembers it)", () => {
@@ -502,8 +501,7 @@ describe("BlamePanel", () => {
     fireEvent.click(shaBtn);
     expect(useUi.getState().scope).toBe("head");
     expect(useUi.getState().activeCommit).toMatchObject({
-      owner: "octo",
-      repo: "purr",
+      repoPath: "octo/purr",
       oid: "before-pr-oid",
     });
   });
@@ -1311,8 +1309,7 @@ describe("how this line got here", () => {
     const openBtns = await waitFor(() => screen.getAllByRole("button", { name: "Open commit" }));
     fireEvent.click(openBtns[0]!);
     expect(useUi.getState().activeCommit).toMatchObject({
-      owner: "octo",
-      repo: "purr",
+      repoPath: "octo/purr",
       oid: "a1".padEnd(40, "0"),
       nav: {
         index: 0,
@@ -1322,7 +1319,10 @@ describe("how this line got here", () => {
   });
 
   it("offers 'File before' on modified HistoryRow entries and omits it on added entries", async () => {
-    resetUi({ pr: { owner: "octo", repo: "purr", number: 7 }, activeCommit: null });
+    resetUi({
+      pr: { locator: "L1", repoPath: "octo/purr", repoName: "purr", repoOwner: "octo", number: 7 },
+      activeCommit: null,
+    });
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(

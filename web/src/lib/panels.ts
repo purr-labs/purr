@@ -3,10 +3,9 @@
 // (PrDock) mirrors this state into real dockview panels; keeping the
 // transitions here keeps them testable without Dockview's DOM machinery.
 
-import type { PrRefPayload } from "@purr/api-types";
 import { cssEscape } from "./cssEscape.ts";
-import { prRefKey } from "./prRef.ts";
 
+import type { PrTab } from "./prRef.ts";
 export type PanelKind = "diff" | "blob";
 
 export interface BlobVisit {
@@ -866,12 +865,12 @@ const firstCardInView = (row: Element, containerRect: DOMRect): Element | null =
 };
 
 export const copyPanelScrollMemory = (
-  prRef: PrRefPayload | null,
+  prRef: PrTab | null,
   sourcePanelId: string | null,
   targetPanelId: string,
   targetPath?: string | null,
 ): string | null => {
-  const prKey = prRef ? prRefKey(prRef) : "none";
+  const prKey = prRef ? prRef.locator : "none";
   const sourceMemoryKey = `${prKey}|${sourcePanelId ?? "main"}`;
   const targetMemoryKey = `${prKey}|${targetPanelId}`;
   const sourcePrefix = `${sourceMemoryKey}|`;

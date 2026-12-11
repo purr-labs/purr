@@ -1,5 +1,5 @@
 import type { DefaultError, QueryClient, QueryKey } from "@tanstack/react-query";
-import type { HighlightBulkPayload, HighlightPayload, PrRefPayload } from "@purr/api-types";
+import type { HighlightBulkPayload, HighlightPayload, PrLocated } from "@purr/api-types";
 import { MAX_HIGHLIGHT_BULK_SIDES, prApiPath } from "@purr/api-types";
 import { api } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
@@ -13,11 +13,9 @@ import {
   repoHighlightBulkKey,
   repoHighlightKey,
 } from "./keys.ts";
+import { repoApiPath } from "../lib/prRef.ts";
 
 export type HighlightRequestPriority = "foreground" | "background";
-
-const repoPath = (owner: string, repo: string): string =>
-  `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
 const highlightParams = (
   rev: string,
@@ -29,7 +27,7 @@ const highlightParams = (
     : new URLSearchParams({ rev, path });
 
 export const fetchHighlight = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   rev: string,
   path: string,
   signal?: AbortSignal,
@@ -40,15 +38,14 @@ export const fetchHighlight = (
   });
 
 export const fetchRepoHighlight = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   rev: string,
   path: string,
   signal?: AbortSignal,
   priority?: HighlightRequestPriority,
 ): Promise<HighlightPayload> =>
   api<HighlightPayload>(
-    `${repoPath(owner, repo)}/highlight?${highlightParams(rev, path, priority)}`,
+    `${repoApiPath(repoPath)}/highlight?${highlightParams(rev, path, priority)}`,
     { signal },
   );
 
@@ -66,7 +63,7 @@ const runHighlightBulkQuery = async ({
   sides: readonly { blob: string; rev: string; path: string }[];
   itemKey: (blob: string, rev: string, path: string) => QueryKey;
   /** The PR the batch is read for, whose reset fences it; undefined for a repo batch. */
-  pr: PrRefPayload | undefined;
+  pr: PrLocated | undefined;
 }): Promise<readonly string[]> => {
   const current = captureAccountFence(pr === undefined ? undefined : prKey(pr));
   const batch = await api<HighlightBulkPayload>(url, {
@@ -95,7 +92,7 @@ const runHighlightBulkQuery = async ({
 
 /* oxlint-disable @tanstack/query/exhaustive-deps -- priority is a queue hint; foreground and background share one cache entry */
 export const highlightQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   blob: string,
   rev: string,
   path: string,
@@ -110,8 +107,7 @@ export const highlightQuery = (
   });
 
 export const repoHighlightQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   blob: string,
   rev: string,
   path: string,
@@ -120,13 +116,13 @@ export const repoHighlightQuery = (
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoHighlightKey(owner, repo, blob, rev, path),
-    queryFn: ({ signal }) => fetchRepoHighlight(owner, repo, rev, path, signal, priority),
+    queryKey: repoHighlightKey(repoPath, blob, rev, path),
+    queryFn: ({ signal }) => fetchRepoHighlight(repoPath, rev, path, signal, priority),
   });
 /* oxlint-enable @tanstack/query/exhaustive-deps */
 
 export const highlightBulkQuery = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   sides: readonly { blob: string; rev: string; path: string }[],
 ): QueryDef<readonly string[], DefaultError, ReturnType<typeof highlightBulkKey>> =>
   defineQuery({
@@ -148,24 +144,23 @@ export const highlightBulkQuery = (
   });
 
 export const repoHighlightBulkQuery = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   sides: readonly { blob: string; rev: string; path: string }[],
 ): QueryDef<readonly string[], DefaultError, ReturnType<typeof repoHighlightBulkKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoHighlightBulkKey(owner, repo, sides),
+    queryKey: repoHighlightBulkKey(repoPath, sides),
     staleTime: 0,
     retry: false,
     queryFn: ({ client, signal }) =>
       runHighlightBulkQuery({
         client,
         signal,
-        url: `${repoPath(owner, repo)}/highlight/bulk`,
+        url: `${repoApiPath(repoPath)}/highlight/bulk`,
         pr: undefined,
         sides,
-        itemKey: (blob, rev, path) => repoHighlightKey(owner, repo, blob, rev, path),
+        itemKey: (blob, rev, path) => repoHighlightKey(repoPath, blob, rev, path),
       }),
   });
 
@@ -200,7 +195,7 @@ const runPrefetchHighlights = async (
 };
 
 export const prefetchHighlights = async (
-  pr: PrRefPayload,
+  pr: PrLocated,
   sides: readonly { blob: string; rev: string; path: string }[],
 ): Promise<void> =>
   runPrefetchHighlights(
@@ -210,19 +205,18 @@ export const prefetchHighlights = async (
   );
 
 export const prefetchRepoHighlights = async (
-  owner: string,
-  repo: string,
+  repoPath: string,
   sides: readonly { blob: string; rev: string; path: string }[],
 ): Promise<void> =>
   runPrefetchHighlights(
     sides,
-    (side) => repoHighlightKey(owner, repo, side.blob, side.rev, side.path),
-    (chunk) => queryClient.fetchQuery(repoHighlightBulkQuery(owner, repo, chunk)),
+    (side) => repoHighlightKey(repoPath, side.blob, side.rev, side.path),
+    (chunk) => queryClient.fetchQuery(repoHighlightBulkQuery(repoPath, chunk)),
   );
 
 /** Whether `side`'s highlighting is neither cached nor already being fetched. */
 export const lacksHighlight = (
-  pr: PrRefPayload,
+  pr: PrLocated,
   side: { blob: string; rev: string; path: string },
 ): boolean => {
   const def = highlightQuery(pr, side.blob, side.rev, side.path);
@@ -232,11 +226,10 @@ export const lacksHighlight = (
 };
 
 export const lacksRepoHighlight = (
-  owner: string,
-  repo: string,
+  repoPath: string,
   side: { blob: string; rev: string; path: string },
 ): boolean => {
-  const def = repoHighlightQuery(owner, repo, side.blob, side.rev, side.path);
+  const def = repoHighlightQuery(repoPath, side.blob, side.rev, side.path);
   const data = queryClient.getQueryData(def.queryKey);
   const state = queryClient.getQueryState(def.queryKey);
   return data === undefined && state?.fetchStatus !== "fetching";

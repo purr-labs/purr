@@ -14,13 +14,15 @@
 //    every other identity's list was read now and reaches past it (`isCovered`). Load-more rows
 //    never carry it.
 
+import type { PrRef } from "@purr/github-refs";
 import {
-  isHeaderSafeId,
-  mergeBrowsePages,
   type BrowsePage,
   type BrowsePrRow,
   type BrowseSource,
   type FinderScope,
+  isHeaderSafeId,
+  mergeBrowsePages,
+  type PrStackSummaryRead,
   type RemoteSearchState,
   type RemoteSearchStatus,
 } from "@purr/api-types";
@@ -74,6 +76,11 @@ export interface MergedBrowseDeps {
   loaded: (ctx: IdentityContext) => boolean;
   /** The context's own browser: memoized per context, built in its scope. */
   browserOf: (ctx: IdentityContext) => PrBrowser;
+  /**
+   * A user id's identity key (`identityKey` on the served host): what the answer names each source
+   * and each row's `as`/`via` by. Undefined for an identity no key names: it is left out of them.
+   */
+  identityKeyOf: (userId: string) => string | undefined;
   graceMs?: number;
   now?: () => number;
 }
@@ -262,7 +269,7 @@ export const pickAllBrowseIdentity = ({
 };
 
 export interface MergedBrowseOutcome {
-  rows: BrowsePrRow[];
+  rows: BrowsePrRow<PrRef, PrStackSummaryRead>[];
   total: number;
   totalExact?: false;
   cursor?: string;
@@ -270,10 +277,13 @@ export interface MergedBrowseOutcome {
   sources: BrowseSource[];
 }
 
+/** A source as this module tracks it: by its user id, before the answer names it by its key. */
+type TrackedSource = Omit<BrowseSource, "identityKey"> & { userId: string };
+
 /** What one identity's read gave this answer. Server-only: watermarks never go on the wire. */
 export interface SourceRead {
   status: BrowseSource["status"];
-  rows: readonly BrowsePrRow[];
+  rows: readonly BrowsePrRow<PrRef, PrStackSummaryRead>[];
   /** When its page was read from GitHub (ms); null when nothing was read now. */
   readAt: number | null;
   /** The sort key of its page's last row; null with no rows. */
@@ -284,7 +294,7 @@ export interface SourceRead {
 
 type Sort = "updated" | "created";
 
-const sortKeyOf = (row: BrowsePrRow, sort: Sort): number =>
+const sortKeyOf = (row: BrowsePrRow<PrRef, PrStackSummaryRead>, sort: Sort): number =>
   Date.parse(sort === "created" ? row.createdAt : row.updatedAt);
 
 /**
@@ -296,7 +306,7 @@ const sortKeyOf = (row: BrowsePrRow, sort: Sort): number =>
  * Equal keys are not covered.
  */
 export const isCovered = (
-  row: BrowsePrRow,
+  row: BrowsePrRow<PrRef, PrStackSummaryRead>,
   source: SourceRead,
   sort: Sort,
   ranked: boolean,
@@ -344,7 +354,7 @@ export const decodeBrowseCursor = (raw: string | undefined): Record<string, stri
 
 /** A source's last ok first page for one request, and when it was read. */
 interface LastGood {
-  rows: BrowsePrRow[];
+  rows: BrowsePrRow<PrRef, PrStackSummaryRead>[];
   readAt: number;
 }
 
@@ -353,7 +363,7 @@ type Settled = { outcome: PrBrowseOutcome } | { error: unknown };
 
 /** One candidate's plan: an answer fixed without a read, or its read in flight. */
 type Plan =
-  | { userId: string; fixed: BrowseSource }
+  | { userId: string; fixed: TrackedSource }
   | { userId: string; ctx: IdentityContext; read: Promise<Settled> };
 
 /**
@@ -376,7 +386,7 @@ const errorDetailsOf = ({
 
 /** One candidate's part in this answer. */
 interface SourcePart {
-  source: BrowseSource;
+  source: TrackedSource;
   read: SourceRead;
   /** The source's own remote state, when it was read (for the all-degraded `remote`). */
   remote?: RemoteSearchState;
@@ -456,6 +466,7 @@ export const createMergedBrowser = ({
   liveFor,
   loaded,
   browserOf,
+  identityKeyOf,
   graceMs = BROWSE_FANOUT_GRACE_MS,
   now = Date.now,
 }: MergedBrowseDeps): ((request: MergedBrowseRequest) => Promise<MergedBrowseOutcome>) => {
@@ -494,7 +505,7 @@ export const createMergedBrowser = ({
 
     // Planned synchronously, so a context's liveness is read when the request arrives.
     const plans = stored().map(({ userId }): Plan => {
-      const fixed = (status: BrowseSource["status"], extra: Partial<BrowseSource> = {}) => ({
+      const fixed = (status: BrowseSource["status"], extra: Partial<TrackedSource> = {}) => ({
         userId,
         fixed: { userId, status, ...extra },
       });
@@ -564,7 +575,7 @@ export const createMergedBrowser = ({
       const degraded = (
         status: BrowseSource["status"],
         remote: RemoteSearchState | undefined,
-        extra: Partial<BrowseSource> = {},
+        extra: Partial<TrackedSource> = {},
       ): SourcePart => {
         // An identity that signed out says so. Its rows drop out: signing out moves its
         // account's generation, which empties its last good pages.
@@ -628,9 +639,17 @@ export const createMergedBrowser = ({
       };
     });
 
-    const sources = parts.map((part) => part.source);
-    const pages: BrowsePage[] = parts.map((part) => ({
-      rows: part.read.rows.map((row) => ({ ...row, as: [part.source.userId] })),
+    // The answer names identities by key: sources, and each row's `as` (so `via`).
+    const keyed = parts.flatMap((part) => {
+      const sourceKey = identityKeyOf(part.source.userId);
+      return sourceKey === undefined ? [] : [{ part, sourceKey }];
+    });
+    const sources: BrowseSource[] = keyed.map(({ part, sourceKey }) => {
+      const { userId: _userId, ...source } = part.source;
+      return { ...source, identityKey: sourceKey };
+    });
+    const pages: BrowsePage<PrRef, PrStackSummaryRead>[] = keyed.map(({ part, sourceKey }) => ({
+      rows: part.read.rows.map((row) => ({ ...row, as: [sourceKey] })),
       sources,
     }));
     const merged = mergeBrowsePages(pages, legacyKeyAsGiven);
@@ -645,7 +664,8 @@ export const createMergedBrowser = ({
       ? rows.map((row) => {
           const as = row.as ?? [];
           const complete = parts.every(({ source, read }) => {
-            if (as.includes(source.userId)) return read.status === "ok";
+            const sourceKey = identityKeyOf(source.userId);
+            if (sourceKey !== undefined && as.includes(sourceKey)) return read.status === "ok";
             if (read.status === "signed-out") return true;
             return isCovered(row, read, sort, ranked);
           });
@@ -693,14 +713,18 @@ export const createMergedBrowser = ({
  * Newest first by the sort key (a row without one last); a ranked answer by `searchRank`. Ties
  * keep the merge's order, which is stored order.
  */
-const sortRows = (rows: BrowsePrRow[], sort: Sort, ranked: boolean): BrowsePrRow[] => {
+const sortRows = (
+  rows: BrowsePrRow<PrRef, PrStackSummaryRead>[],
+  sort: Sort,
+  ranked: boolean,
+): BrowsePrRow<PrRef, PrStackSummaryRead>[] => {
   if (ranked) {
     return rows.toSorted(
       (a, b) =>
         (a.searchRank ?? Number.MAX_SAFE_INTEGER) - (b.searchRank ?? Number.MAX_SAFE_INTEGER),
     );
   }
-  const keyOf = (row: BrowsePrRow): number => {
+  const keyOf = (row: BrowsePrRow<PrRef, PrStackSummaryRead>): number => {
     const key = sortKeyOf(row, sort);
     return Number.isFinite(key) ? key : Number.NEGATIVE_INFINITY;
   };

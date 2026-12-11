@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ClonePayload } from "@purr/api-types";
+import { prApiPath, type ClonePayload } from "@purr/api-types";
 import { createDeepener, type Deepener, type StepHandle } from "../src/deepen.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import type { GitHub } from "../src/github.ts";
@@ -21,6 +21,7 @@ import { withEnv } from "./helpers/env.ts";
 import { makeScratchRemote, prJson } from "./helpers/scratchRemote.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 import {
   answerBuildAs,
   asHubot,
@@ -117,8 +118,11 @@ void test("the after-open deepen of a shallow open fetches as the session's iden
     { as: hubot.login },
   );
 
-  const pr = `http://127.0.0.1:${address.port}/api/pr/${ref.owner}/${ref.repo}/${ref.number}`;
-  const opened = await fetch(`${pr}/session`, { headers: { "X-Purr-Identity": hubot.userId } });
+  const host = gh.account.host().host;
+  const pr = `http://127.0.0.1:${address.port}${prApiPath({ locator: builtLocator(host, ref) })}`;
+  const opened = await fetch(`${pr}/session`, {
+    headers: { "X-Purr-Identity": builtIdentityKey(host, hubot.userId) },
+  });
   assert.equal(opened.status, 200, await opened.clone().text());
   await eventually(() => recorder.started.length > 0, "the after-open deepen started");
   assert.deepEqual(recorder.started, [hubotCtx.github]);

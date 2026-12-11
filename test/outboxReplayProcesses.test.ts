@@ -12,6 +12,8 @@ import { join } from "node:path";
 
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+import { prApiPath } from "@purr/api-types";
 
 const OCTOCAT = { host: "github.com", userId: "U_octocat", login: "octocat" };
 
@@ -63,7 +65,11 @@ const startChild = (t: TestContext, env: NodeJS.ProcessEnv): Promise<Child> =>
       const match = /PORT=(\d+)/.exec(buffered);
       if (match) {
         const base = `http://127.0.0.1:${match[1]}`;
-        resolve({ base, pr: `${base}/api/pr/octo/smoke/1`, proc });
+        resolve({
+          base,
+          pr: `${base}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}`,
+          proc,
+        });
       }
     });
     proc.on("exit", (code) => reject(new Error(`child exited before listening (${code})`)));

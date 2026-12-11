@@ -10,14 +10,31 @@ import type { PrRefPayload } from "@purr/api-types";
 
 import f0 from "../../test/fixtures/installs/F0/migrated.json";
 import f1 from "../../test/fixtures/installs/F1/migrated.json";
+import f2 from "../../test/fixtures/installs/F2/migrated.json";
 
-const pr = (number: number): PrRefPayload => ({ owner: "octo", repo: "smoke", number });
-const key = (number: number): string => `octo/smoke#${number}`;
+/** The server's own locator for a smoke PR, as the recorded answers carry it. */
+const key = (number: number): string => `github:github.com:octo/smoke#${number}`;
+const pr = (number: number): PrRefPayload => ({
+  locator: key(number),
+  repoPath: "octo/smoke",
+  repoName: "smoke",
+  repoOwner: "octo",
+  number,
+});
+/** The server's identity key for a recorded user id. */
+const identityKey = (userId: string): string => `github:github.com:${userId}`;
+/** The PR a request path names, by its (encoded) locator segment. */
+const prOfPath = (path: string, tail: RegExp): string | undefined => {
+  const match = new RegExp(`^/api/pr/([^/]+)/${tail.source}`).exec(path);
+  return match ? decodeURIComponent(match[1]!) : undefined;
+};
+const actingPathOf = (number: number): string =>
+  `/api/pr/${encodeURIComponent(key(number))}/acting`;
 
 /** The recorded answers, sent as they are: JSON widens their literals, so only what the stub reads is typed. */
 interface Migrated {
   uiState: unknown;
-  acting: Record<string, { userId: string }>;
+  acting: Record<string, { identityKey: string }>;
   session: Record<string, unknown>;
 }
 
@@ -40,15 +57,15 @@ const boot = async (migrated: Migrated) => {
       if (path === "/api/ui-state") {
         return Promise.resolve(new Response(JSON.stringify(migrated.uiState)));
       }
-      const acting = /^\/api\/pr\/octo\/smoke\/(\d+)\/acting$/.exec(path);
-      const answer = acting ? migrated.acting[key(Number(acting[1]))] : undefined;
+      const acting = prOfPath(path, /acting$/);
+      const answer = acting ? migrated.acting[acting] : undefined;
       if (answer) {
         return Promise.resolve(
-          new Response(JSON.stringify({ ...answer, revision: `rev-${answer.userId}.1` })),
+          new Response(JSON.stringify({ ...answer, revision: `rev-${answer.identityKey}.1` })),
         );
       }
-      const session = /^\/api\/pr\/octo\/smoke\/(\d+)\/session(\?|$)/.exec(path);
-      const restored = session ? migrated.session[key(Number(session[1]))] : undefined;
+      const session = prOfPath(path, /session(\?|$)/);
+      const restored = session ? migrated.session[session] : undefined;
       if (restored) return Promise.resolve(new Response(JSON.stringify(restored)));
       return Promise.reject(new Error(`unexpected fetch: ${path}`));
     }),
@@ -88,12 +105,12 @@ describe("a window relaunched on an upgraded install", () => {
 
     // The tab names no identity on its first acting request; the server's answer binds it.
     const answer = await queryClient.fetchQuery(acting.actingQuery(pr(1)));
-    expect(answer.userId).toBe("U_octocat");
-    expect(sent.find((r) => r.path.endsWith("/1/acting"))?.identity).toBeNull();
+    expect(answer.identityKey).toBe(identityKey("U_octocat"));
+    expect(sent.find((r) => r.path === actingPathOf(1))?.identity).toBeNull();
 
     // The active tab's session, as the server restored it from the cache.
     const session = await queryClient.fetchQuery(sessionQuery(pr(1), answer.revision));
-    const restored = f0.session["octo/smoke#1"];
+    const restored = f0.session["github:github.com:octo/smoke#1"];
     expect(session.snapshotId).toBe(restored.snapshotId);
     expect(session.head).toBe(restored.head);
     expect(session.lastReview?.reviewedOid).toBe(restored.lastReview.reviewedOid);
@@ -111,11 +128,11 @@ describe("a window relaunched on an upgraded install", () => {
     expect(Object.keys(state.identities).toSorted()).toEqual([key(1), key(2), key(3)]);
     expect(snapshotsOf(state.identities)).toEqual(f1.uiState.session.tabIdentities);
     expect(state.tabActing).toEqual({
-      [key(1)]: "U_octocat",
-      [key(2)]: "U_hubot",
-      [key(3)]: "U_octocat",
+      [key(1)]: identityKey("U_octocat"),
+      [key(2)]: identityKey("U_hubot"),
+      [key(3)]: identityKey("U_octocat"),
     });
-    expect(uiState.readGlobal().browseIdentities).toEqual(["U_hubot"]);
+    expect(uiState.readGlobal().browseIdentities).toEqual([identityKey("U_hubot")]);
 
     // PR 2's unsaved review body, hubot's, comes back when its tab is shown.
     store.openTab(pr(2));
@@ -123,22 +140,45 @@ describe("a window relaunched on an upgraded install", () => {
     expect(onPr2.pr).toEqual(pr(2));
     expect(onPr2.path).toBe("README.md");
     expect(onPr2.drafts).toEqual({
-      "review-body|U_hubot": "Looks fine, but say why in the README too.",
+      [`review-body|${identityKey("U_hubot")}`]: "Looks fine, but say why in the README too.",
       "reply|PRRT_readme": "Agreed, I will say why.",
     });
-    expect(onPr2.draftMeta).toEqual({ "reply|PRRT_readme": { owner: "U_hubot" } });
+    expect(onPr2.draftMeta).toEqual({ "reply|PRRT_readme": { owner: identityKey("U_hubot") } });
 
     // The restored tab names its remembered identity before the server has bound it.
     const answer = await queryClient.fetchQuery(acting.actingQuery(pr(2)));
-    expect(answer.userId).toBe("U_hubot");
-    expect(sent.find((r) => r.path.endsWith("/2/acting"))?.identity).toBe("U_hubot");
+    expect(answer.identityKey).toBe(identityKey("U_hubot"));
+    expect(sent.find((r) => r.path === actingPathOf(2))?.identity).toBe(identityKey("U_hubot"));
 
     // PR 1's session, as the server restored it from the cache.
     const octocat = await queryClient.fetchQuery(acting.actingQuery(pr(1)));
     const session = await queryClient.fetchQuery(sessionQuery(pr(1), octocat.revision));
-    const restored = f1.session["octo/smoke#1"];
+    const restored = f1.session["github:github.com:octo/smoke#1"];
     expect(session.snapshotId).toBe(restored.snapshotId);
     expect(session.head).toBe(restored.head);
     expect(session.viewerLogin).toBe("octocat");
+  });
+  it("restores F2's strip on PR 2, with the review body saved with no identity beside hubot's", async () => {
+    const { store, uiState, acting, queryClient } = await boot(f2);
+    const state = store.useUi.getState();
+    expect(state.tabs).toEqual([pr(1), pr(2)]);
+    expect(state.pr).toEqual(pr(2));
+    expect(state.path).toBe("README.md");
+    expect(state.tabActing).toEqual({
+      [key(1)]: identityKey("U_octocat"),
+      [key(2)]: identityKey("U_hubot"),
+    });
+    expect(uiState.readGlobal().browseIdentities).toEqual([identityKey("U_octocat")]);
+    expect(state.drafts).toEqual({
+      "review-body|": "Saved before anyone signed in.",
+      [`review-body|${identityKey("U_hubot")}`]: "Looks fine, but say why in the README too.",
+      "reply|PRRT_readme": "Agreed, I will say why.",
+    });
+    // Metadata naming no owner carries nothing for the client.
+    expect(state.draftMeta).toEqual({ "reply|PRRT_readme": { owner: identityKey("U_hubot") } });
+
+    const answer = await queryClient.fetchQuery(acting.actingQuery(pr(2)));
+    expect(answer.identityKey).toBe(identityKey("U_hubot"));
+    expect(sent.find((r) => r.path === actingPathOf(2))?.identity).toBe(identityKey("U_hubot"));
   });
 });

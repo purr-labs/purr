@@ -16,6 +16,7 @@ import {
   makeChecksRollup,
   makeSession,
   resetUi,
+  testRef,
 } from "../test/fixtures.tsx";
 import { activityKey, checksKey, sessionKey } from "../queries.ts";
 import { markSeen, upsertTabIdentity, useUi } from "../store.ts";
@@ -27,9 +28,12 @@ const currentDir = dirname(fileURLToPath(import.meta.url));
 const sessionsSrc = readFileSync(join(currentDir, "SessionsMenu.tsx"), "utf-8");
 const ledgerSrc = readFileSync(join(currentDir, "SessionLedger.tsx"), "utf-8");
 
-const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
-const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
-const prC: PrRefPayload = { owner: "octo", repo: "gadgets", number: 9 };
+/** A row's `repo#N` ref (the visible label), not other text that happens to match. */
+const ROW_REF = { selector: "[data-session-row-ref]" };
+
+const prA: PrRefPayload = testRef(7);
+const prB: PrRefPayload = testRef(3, { repoPath: "octo/widgets" });
+const prC: PrRefPayload = testRef(9, { repoPath: "octo/gadgets" });
 
 const stackSharedLayers = [
   {
@@ -39,6 +43,7 @@ const stackSharedLayers = [
     state: "OPEN" as const,
     isDraft: false,
     headRefName: "v2",
+    locator: "L7",
   },
   {
     number: 129,
@@ -47,10 +52,12 @@ const stackSharedLayers = [
     state: "OPEN" as const,
     isDraft: false,
     headRefName: "v3",
+    locator: "L129",
   },
 ];
 const stackFor = (position: number, layers = stackSharedLayers) => ({
   number: 131,
+  key: "S1",
   size: 5,
   position,
   baseRefName: "main",
@@ -148,8 +155,8 @@ describe("SessionsMenu commit tabs", () => {
       index: 2,
       label: null,
     };
-    const second = { owner: "octo", repo: "purr", oid, parent: "p".repeat(40), nav, tab: "t2" };
-    const first = { owner: "octo", repo: "purr", oid, parent: "q".repeat(40), tab: "t1" };
+    const second = { repoPath: "octo/purr", oid, parent: "p".repeat(40), nav, tab: "t2" };
+    const first = { repoPath: "octo/purr", oid, parent: "q".repeat(40), tab: "t1" };
     resetUi({
       pr: prA,
       tabs: [prA],
@@ -210,12 +217,12 @@ describe("SessionsMenu", () => {
     it("displays badge and updates aria-label when unseen activity exists", () => {
       const future = new Date(Date.now() + 60_000).toISOString();
       const activity = {
-        "octo/widgets#3": emptyPayload({
+        L3: emptyPayload({
           events: [{ type: "commits", at: future, from: "aaa", to: "bbb" }],
           headOid: "bbb",
         }),
       };
-      markSeen("octo/widgets#3", {
+      markSeen("L3", {
         seenAt: "2026-09-01T00:00:00Z",
         updatedAt: "2026-09-01T00:00:00Z",
         headOid: "aaa",
@@ -285,7 +292,7 @@ describe("SessionsMenu", () => {
         pr: prA,
         tabs: [prA, prB],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "Fix crash on reload",
             author: "alice",
             state: "OPEN",
@@ -293,7 +300,7 @@ describe("SessionsMenu", () => {
             headRefName: "main",
             asOf: new Date().toISOString(),
           },
-          "octo/widgets#3": {
+          L3: {
             title: "Rework gadget rail",
             author: "bob",
             state: "OPEN",
@@ -312,8 +319,8 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const rowA = screen.getByText("purr#7").closest("[data-session-row]");
-      const rowB = screen.getByText("widgets#3").closest("[data-session-row]");
+      const rowA = screen.getByText("purr#7", ROW_REF).closest("[data-session-row]");
+      const rowB = screen.getByText("widgets#3", ROW_REF).closest("[data-session-row]");
       expect(rowA).toBeTruthy();
       expect(rowB).toBeTruthy();
 
@@ -341,7 +348,7 @@ describe("SessionsMenu", () => {
         pr: prA,
         tabs: [prA],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: longTitle,
             author: "alice",
             state: "OPEN",
@@ -357,7 +364,7 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const rowA = screen.getByText("purr#7").closest("[data-session-row]");
+      const rowA = screen.getByText("purr#7", ROW_REF).closest("[data-session-row]");
       const mainA = rowA?.querySelector('[data-sessions-part="row-main"]');
       expect(mainA?.getAttribute("aria-label")).toBe(`octo/purr#7 — ${longTitle}`);
     });
@@ -379,7 +386,9 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const mainB = screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]')!;
+      const mainB = screen
+        .getByText("widgets#3", ROW_REF)
+        .closest('[data-sessions-part="row-main"]')!;
       fireEvent.click(mainB);
 
       expect(openPrSpy).toHaveBeenCalledWith(prB, expect.anything());
@@ -397,7 +406,7 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const rowB = screen.getByText("widgets#3").closest("[data-session-row]")!;
+      const rowB = screen.getByText("widgets#3", ROW_REF).closest("[data-session-row]")!;
       Object.defineProperty(rowB, "setPointerCapture", {
         value: captureSpy,
         configurable: true,
@@ -431,7 +440,7 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const rowB = screen.getByText("widgets#3").closest("[data-session-row]")!;
+      const rowB = screen.getByText("widgets#3", ROW_REF).closest("[data-session-row]")!;
       fireEvent(rowB, new MouseEvent("auxclick", { button: 1, bubbles: true }));
 
       expect(useUi.getState().tabs).toEqual([prA]);
@@ -485,13 +494,13 @@ describe("SessionsMenu", () => {
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
 
       const mainA = asElement(
-        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("purr#7", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       const mainB = asElement(
-        screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("widgets#3", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       const mainC = asElement(
-        screen.getByText("gadgets#9").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("gadgets#9", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       const browseBtn = screen.getByRole("button", { name: "Browse all pull requests" });
       const findBtn = screen.getByRole("button", { name: /Find a pull request…/ });
@@ -546,7 +555,7 @@ describe("SessionsMenu", () => {
       // ArrowDown inside the portaled menu must not be hijacked by SessionsMenu's focus walk
       fireEvent.keyDown(autoGroupItem, { key: "ArrowDown" });
       const mainA = asElement(
-        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("purr#7", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       expect(document.activeElement).not.toBe(mainA);
       expect(screen.getByRole("menu")).toContain(document.activeElement);
@@ -566,7 +575,7 @@ describe("SessionsMenu", () => {
       const liveRegion = popup.querySelector('[role="status"]');
 
       const mainA = asElement(
-        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("purr#7", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       mainA.focus();
 
@@ -618,7 +627,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -642,7 +651,7 @@ describe("SessionsMenu", () => {
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
 
       // Move past threshold to row 1
@@ -670,7 +679,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -688,7 +697,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -735,7 +744,7 @@ describe("SessionsMenu", () => {
         configurable: true,
       });
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
 
       // Move past DRAG_THRESHOLD_PX into bottom autoscroll band (bottom is 200, edge is 36, so > 164)
@@ -806,7 +815,9 @@ describe("SessionsMenu", () => {
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
       expect(popup).toBeTruthy();
 
-      const rowMain = screen.getByText("purr#7").closest('[data-sessions-part="row-main"]')!;
+      const rowMain = screen
+        .getByText("purr#7", ROW_REF)
+        .closest('[data-sessions-part="row-main"]')!;
       vi.useFakeTimers();
       fireEvent.mouseEnter(rowMain);
       act(() => {
@@ -859,7 +870,9 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const rowMain = screen.getByText("purr#7").closest('[data-sessions-part="row-main"]')!;
+      const rowMain = screen
+        .getByText("purr#7", ROW_REF)
+        .closest('[data-sessions-part="row-main"]')!;
       vi.useFakeTimers();
       fireEvent.mouseEnter(rowMain);
       act(() => {
@@ -893,7 +906,9 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const rowMain = screen.getByText("purr#7").closest('[data-sessions-part="row-main"]')!;
+      const rowMain = screen
+        .getByText("purr#7", ROW_REF)
+        .closest('[data-sessions-part="row-main"]')!;
       vi.useFakeTimers();
       fireEvent.mouseEnter(rowMain);
       act(() => {
@@ -975,7 +990,9 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const rowMain = screen.getByText("purr#7").closest('[data-sessions-part="row-main"]')!;
+      const rowMain = screen
+        .getByText("purr#7", ROW_REF)
+        .closest('[data-sessions-part="row-main"]')!;
       vi.useFakeTimers();
       fireEvent.mouseEnter(rowMain);
       act(() => {
@@ -1019,19 +1036,19 @@ describe("SessionsMenu", () => {
   });
 
   describe("Stack groups", () => {
-    const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+    const prD: PrRefPayload = testRef(129);
 
     beforeEach(() => {
       resetUi({
         pr: prA,
         tabs: [prA, prB, prD],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             stack: stackFor(2),
           },
-          "octo/purr#129": {
+          L129: {
             title: "top layer",
             asOf: new Date().toISOString(),
             stack: stackFor(3),
@@ -1050,11 +1067,11 @@ describe("SessionsMenu", () => {
         .getByRole("button", { name: "octo/purr#7 — current layer" })
         .closest("[data-session-row]")!;
       expect(memberRow.hasAttribute("data-group-member")).toBe(true);
-      expect(screen.getByText("purr#7")).toBeTruthy();
+      expect(screen.getByText("purr#7", ROW_REF)).toBeTruthy();
       expect(screen.getByLabelText("Layer 2").textContent).toBe("2");
-      expect(screen.getByText("purr#129")).toBeTruthy();
+      expect(screen.getByText("purr#129", ROW_REF)).toBeTruthy();
       expect(screen.getByLabelText("Layer 3").textContent).toBe("3");
-      expect(screen.getByText("widgets#3")).toBeTruthy();
+      expect(screen.getByText("widgets#3", ROW_REF)).toBeTruthy();
     });
 
     it("dragging one stack member moves the whole group as a contiguous block", async () => {
@@ -1062,14 +1079,14 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
         new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
       );
       expect(rowA.classList.contains("dragging")).toBe(true);
-      const rowD = asElement(screen.getByText("purr#129").closest("[data-session-row]"));
+      const rowD = asElement(screen.getByText("purr#129", ROW_REF).closest("[data-session-row]"));
       expect(rowD.classList.contains("dragging")).toBe(true);
 
       fireEvent(
@@ -1080,17 +1097,17 @@ describe("SessionsMenu", () => {
     });
 
     it("lands a dragged group directly after the row it passed, mid-list (downward drag)", async () => {
-      const prExtra: PrRefPayload = { owner: "octo", repo: "extra", number: 55 };
+      const prExtra: PrRefPayload = testRef(55, { repoPath: "octo/extra" });
       resetUi({
         pr: prA,
         tabs: [prC, prA, prD, prB, prExtra],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             stack: stackFor(2),
           },
-          "octo/purr#129": {
+          L129: {
             title: "top layer",
             asOf: new Date().toISOString(),
             stack: stackFor(3),
@@ -1102,7 +1119,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(1), button: 0 });
       fireEvent(
         window,
@@ -1117,17 +1134,17 @@ describe("SessionsMenu", () => {
     });
 
     it("lands a dragged group directly before the row it passed, mid-list (upward drag)", async () => {
-      const prExtra2: PrRefPayload = { owner: "octo", repo: "extra2", number: 66 };
+      const prExtra2: PrRefPayload = testRef(66, { repoPath: "octo/extra2" });
       resetUi({
         pr: prA,
         tabs: [prB, prExtra2, prA, prD, prC],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             stack: stackFor(2),
           },
-          "octo/purr#129": {
+          L129: {
             title: "top layer",
             asOf: new Date().toISOString(),
             stack: stackFor(3),
@@ -1139,7 +1156,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
       fireEvent(
         window,
@@ -1166,12 +1183,12 @@ describe("SessionsMenu", () => {
           pr: prA,
           tabs: nonContiguous,
           identities: {
-            "octo/purr#7": {
+            L7: {
               title: "current layer",
               asOf: new Date().toISOString(),
               stack: stackFor(2),
             },
-            "octo/purr#129": {
+            L129: {
               title: "top layer",
               asOf: new Date().toISOString(),
               stack: stackFor(3),
@@ -1187,11 +1204,7 @@ describe("SessionsMenu", () => {
         layOutRows();
         // Sanity: the rows really do render regrouped, not in tabs[] order.
         const rows = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
-        expect(rows.map((row) => row.dataset.sessionKey)).toEqual([
-          "octo/purr#7",
-          "octo/purr#129",
-          "octo/widgets#3",
-        ]);
+        expect(rows.map((row) => row.dataset.sessionKey)).toEqual(["L7", "L129", "L3"]);
       };
 
       it("drags a singleton onto a group row instead of swallowing the gesture", async () => {
@@ -1199,7 +1212,9 @@ describe("SessionsMenu", () => {
 
         // prB is display row 2 but tabs[] index 1 — exactly the collision
         // that used to make `to === from` and drop the move on the floor.
-        const rowB = asElement(screen.getByText("widgets#3").closest("[data-session-row]"));
+        const rowB = asElement(
+          screen.getByText("widgets#3", ROW_REF).closest("[data-session-row]"),
+        );
         fireEvent.pointerDown(rowB, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
         fireEvent(
           window,
@@ -1214,17 +1229,13 @@ describe("SessionsMenu", () => {
         // before the whole group, both in tabs[] and on screen.
         expect(useUi.getState().tabs).toEqual([prB, prD, prA]);
         const rowsAfter = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
-        expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
-          "octo/widgets#3",
-          "octo/purr#7",
-          "octo/purr#129",
-        ]);
+        expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual(["L3", "L7", "L129"]);
       });
 
       it("drags the whole group past the singleton below it", async () => {
         await renderNonContiguous();
 
-        const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+        const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
         fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
         fireEvent(
           window,
@@ -1237,18 +1248,16 @@ describe("SessionsMenu", () => {
 
         expect(useUi.getState().tabs).toEqual([prB, prD, prA]);
         const rowsAfter = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
-        expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
-          "octo/widgets#3",
-          "octo/purr#7",
-          "octo/purr#129",
-        ]);
+        expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual(["L3", "L7", "L129"]);
       });
 
       it("highlights the row the pointer is actually over", async () => {
         await renderNonContiguous();
 
-        const rowB = asElement(screen.getByText("widgets#3").closest("[data-session-row]"));
-        const rowD = asElement(screen.getByText("purr#129").closest("[data-session-row]"));
+        const rowB = asElement(
+          screen.getByText("widgets#3", ROW_REF).closest("[data-session-row]"),
+        );
+        const rowD = asElement(screen.getByText("purr#129", ROW_REF).closest("[data-session-row]"));
         fireEvent.pointerDown(rowB, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
         fireEvent(
           window,
@@ -1256,7 +1265,7 @@ describe("SessionsMenu", () => {
         );
 
         expect(rowD.classList.contains("drop-before")).toBe(true);
-        const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+        const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
         expect(rowA.classList.contains("drop-before")).toBe(false);
         expect(rowA.classList.contains("drop-after")).toBe(false);
 
@@ -1272,12 +1281,12 @@ describe("SessionsMenu", () => {
         pr: prA,
         tabs: [prA, prD, prB],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             stack: stackFor(2),
           },
-          "octo/purr#129": {
+          L129: {
             title: "top layer",
             asOf: new Date().toISOString(),
             stack: stackFor(3),
@@ -1307,11 +1316,7 @@ describe("SessionsMenu", () => {
       fireEvent.keyDown(popup, { key: "ArrowUp", altKey: true, shiftKey: true });
       expect(useUi.getState().tabs).toEqual([prA, prD, prB]);
       const rowsAfter = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
-      expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
-        "octo/purr#7",
-        "octo/purr#129",
-        "octo/widgets#3",
-      ]);
+      expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual(["L7", "L129", "L3"]);
     });
 
     it("still uses the plain single-tab move when only one layer of a stack is open", async () => {
@@ -1319,7 +1324,7 @@ describe("SessionsMenu", () => {
         pr: prA,
         tabs: [prA, prB],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             stack: stackFor(2),
@@ -1335,7 +1340,7 @@ describe("SessionsMenu", () => {
       // open, so the group has exactly one member — groupKeys stays [prA's
       // key], the same as Task 105's literal, and the drop still goes
       // through commitMove/moveTab rather than moveTabs.
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -1361,12 +1366,12 @@ describe("SessionsMenu", () => {
             name: "Backend Auth",
             color: "teal",
             branch: "feat/auth",
-            keys: ["octo/purr#7", "octo/widgets#3"],
+            keys: ["L7", "L3"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString(), state: "MERGED" },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString(), state: "MERGED" },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1384,8 +1389,8 @@ describe("SessionsMenu", () => {
       ).toBe(true);
 
       // Both rows are rendered as indented group members
-      const rowA = screen.getByText("purr#7").closest("[data-session-row]");
-      const rowB = screen.getByText("widgets#3").closest("[data-session-row]");
+      const rowA = screen.getByText("purr#7", ROW_REF).closest("[data-session-row]");
+      const rowB = screen.getByText("widgets#3", ROW_REF).closest("[data-session-row]");
       expect(rowA?.hasAttribute("data-group-member")).toBe(true);
       expect(rowB?.hasAttribute("data-group-member")).toBe(true);
 
@@ -1396,7 +1401,7 @@ describe("SessionsMenu", () => {
 
       // Re-render menu with collapsed group
       // Rows should be hidden when collapsed
-      expect(screen.queryByText("purr#7")).toBeNull();
+      expect(screen.queryByText("purr#7", ROW_REF)).toBeNull();
     });
 
     it("keyboard shortcuts ⌥⇧← removes from group and ⌥⇧→ joins group above", async () => {
@@ -1407,12 +1412,12 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7"],
+            keys: ["L7"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1422,7 +1427,7 @@ describe("SessionsMenu", () => {
 
       // ⌥⇧← on prA removes it from group-1
       const mainA = asElement(
-        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("purr#7", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       mainA.focus();
       fireEvent.keyDown(popup, { key: "ArrowLeft", altKey: true, shiftKey: true });
@@ -1431,17 +1436,17 @@ describe("SessionsMenu", () => {
 
       // Now re-create group with prA
       useUi.setState({
-        tabGroups: [{ id: "group-1", name: "Core", keys: ["octo/purr#7"] }],
+        tabGroups: [{ id: "group-1", name: "Core", keys: ["L7"] }],
       });
 
       // ⌥⇧→ on prB joins group-1 (the group above it)
       const mainB = asElement(
-        screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("widgets#3", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       mainB.focus();
       fireEvent.keyDown(popup, { key: "ArrowRight", altKey: true, shiftKey: true });
 
-      expect(useUi.getState().tabGroups[0]?.keys).toContain("octo/widgets#3");
+      expect(useUi.getState().tabGroups[0]?.keys).toContain("L3");
     });
 
     it("custom group menu has Move group up and Move group down actions", async () => {
@@ -1452,12 +1457,12 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7"],
+            keys: ["L7"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1490,12 +1495,12 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7"],
+            keys: ["L7"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1520,12 +1525,12 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7"],
+            keys: ["L7"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1556,12 +1561,12 @@ describe("SessionsMenu", () => {
         pr: prA,
         tabs: [prA, prB],
         tabGroups: [
-          { id: "g1", name: "Group 1", keys: ["octo/purr#7"] },
-          { id: "g2", name: "Group 2", keys: ["octo/widgets#3"] },
+          { id: "g1", name: "Group 1", keys: ["L7"] },
+          { id: "g2", name: "Group 2", keys: ["L3"] },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1594,11 +1599,11 @@ describe("SessionsMenu", () => {
       resetUi({
         pr: prA,
         tabs: [prC, prA, prB],
-        tabGroups: [{ id: "g1", name: "Group 1", keys: ["octo/purr#7"] }],
+        tabGroups: [{ id: "g1", name: "Group 1", keys: ["L7"] }],
         identities: {
-          "octo/gadgets#9": { title: "Gadgets", asOf: new Date().toISOString() },
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L9: { title: "Gadgets", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1606,10 +1611,10 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prC, prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const rowC = asElement(screen.getByText("gadgets#9").closest("[data-session-row]"));
+      const rowC = asElement(screen.getByText("gadgets#9", ROW_REF).closest("[data-session-row]"));
       const header1 = screen.getByTestId("group-header-g1");
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
-      const rowB = asElement(screen.getByText("widgets#3").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
+      const rowB = asElement(screen.getByText("widgets#3", ROW_REF).closest("[data-session-row]"));
 
       rowC.getBoundingClientRect = () => new DOMRect(0, 0, 360, 30);
       header1.getBoundingClientRect = () => new DOMRect(0, 30, 360, 30);
@@ -1641,12 +1646,12 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7", "octo/widgets#3"],
+            keys: ["L7", "L3"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1655,7 +1660,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowA = asElement(screen.getByText("purr#7", ROW_REF).closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -1678,12 +1683,12 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7", "octo/widgets#3"],
+            keys: ["L7", "L3"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1693,10 +1698,10 @@ describe("SessionsMenu", () => {
 
       const header = screen.getByTestId("group-header-group-1");
       const mainA = asElement(
-        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("purr#7", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       const mainB = asElement(
-        screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("widgets#3", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
 
       header.focus();
@@ -1727,12 +1732,12 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7", "octo/widgets#3"],
+            keys: ["L7", "L3"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1761,7 +1766,7 @@ describe("SessionsMenu", () => {
 
       // ArrowRight on expanded header enters group (focuses first member row)
       const mainA = asElement(
-        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("purr#7", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
       fireEvent.keyDown(header, { key: "ArrowRight" });
       expect(document.activeElement).toBe(mainA);
@@ -1775,12 +1780,12 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7", "octo/widgets#3"],
+            keys: ["L7", "L3"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: new Date().toISOString() },
-          "octo/widgets#3": { title: "Widgets PR", asOf: new Date().toISOString() },
+          L7: { title: "Auth PR", asOf: new Date().toISOString() },
+          L3: { title: "Widgets PR", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1790,7 +1795,7 @@ describe("SessionsMenu", () => {
 
       const header = screen.getByTestId("group-header-group-1");
       const mainB = asElement(
-        screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]'),
+        screen.getByText("widgets#3", ROW_REF).closest('[data-sessions-part="row-main"]'),
       );
 
       mainB.focus();
@@ -1809,16 +1814,16 @@ describe("SessionsMenu", () => {
           {
             id: "group-1",
             name: "Core",
-            keys: ["octo/purr#7", "octo/widgets#3"],
+            keys: ["L7", "L3"],
           },
         ],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "Auth PR",
             headRefName: "feat/auth",
             asOf: new Date().toISOString(),
           },
-          "octo/widgets#3": {
+          L3: {
             title: "Widgets PR",
             headRefName: "fix/widgets",
             asOf: new Date().toISOString(),
@@ -1871,25 +1876,25 @@ describe("SessionsMenu", () => {
     });
 
     it("stack group header has actions menu with move, close, and sweep", async () => {
-      const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      const prD: PrRefPayload = testRef(129);
       resetUi({
         pr: prA,
         tabs: [prA, prD, prB],
         tabGroups: [],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             state: "MERGED",
             stack: stackFor(2),
           },
-          "octo/purr#129": {
+          L129: {
             title: "top layer",
             asOf: new Date().toISOString(),
             state: "OPEN",
             stack: stackFor(3),
           },
-          "octo/widgets#3": { title: "other", asOf: new Date().toISOString() },
+          L3: { title: "other", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1927,23 +1932,23 @@ describe("SessionsMenu", () => {
     });
 
     it("keyboard ⌥⇧↑ / ⌥⇧↓ on stack header moves the stack", async () => {
-      const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      const prD: PrRefPayload = testRef(129);
       resetUi({
         pr: prA,
         tabs: [prA, prD, prB],
         tabGroups: [],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             stack: stackFor(2),
           },
-          "octo/purr#129": {
+          L129: {
             title: "top layer",
             asOf: new Date().toISOString(),
             stack: stackFor(3),
           },
-          "octo/widgets#3": { title: "other", asOf: new Date().toISOString() },
+          L3: { title: "other", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1951,7 +1956,7 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prA, prD, prB]);
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const stackHeader = screen.getByTestId("stack-group-header-octo/purr/stack:131");
+      const stackHeader = screen.getByTestId("stack-group-header-S1");
       stackHeader.focus();
       fireEvent.keyDown(popup, { key: "ArrowDown", altKey: true, shiftKey: true });
       expect(useUi.getState().tabs).toEqual([prB, prA, prD]);
@@ -1961,23 +1966,23 @@ describe("SessionsMenu", () => {
     });
 
     it("dragging stack header reorders the entire stack", async () => {
-      const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      const prD: PrRefPayload = testRef(129);
       resetUi({
         pr: prA,
         tabs: [prA, prD, prB],
         tabGroups: [],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             stack: stackFor(2),
           },
-          "octo/purr#129": {
+          L129: {
             title: "top layer",
             asOf: new Date().toISOString(),
             stack: stackFor(3),
           },
-          "octo/widgets#3": { title: "other", asOf: new Date().toISOString() },
+          L3: { title: "other", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -1986,7 +1991,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const stackHeader = screen.getByTestId("stack-group-header-octo/purr/stack:131");
+      const stackHeader = screen.getByTestId("stack-group-header-S1");
       stackHeader.getBoundingClientRect = () => new DOMRect(0, 0, 360, 24);
 
       fireEvent.pointerDown(stackHeader, { pointerId: 1, clientY: 10, button: 0 });
@@ -2004,23 +2009,23 @@ describe("SessionsMenu", () => {
     });
 
     it("stack header allows collapsing the stack, displaying the repo name in collapsed view and hiding members", async () => {
-      const prD: PrRefPayload = { owner: "octo", repo: "purr", number: 129 };
+      const prD: PrRefPayload = testRef(129);
       resetUi({
         pr: prA,
         tabs: [prA, prD, prB],
         tabGroups: [],
         identities: {
-          "octo/purr#7": {
+          L7: {
             title: "current layer",
             asOf: new Date().toISOString(),
             stack: stackFor(2),
           },
-          "octo/purr#129": {
+          L129: {
             title: "top layer",
             asOf: new Date().toISOString(),
             stack: stackFor(3),
           },
-          "octo/widgets#3": { title: "other", asOf: new Date().toISOString() },
+          L3: { title: "other", asOf: new Date().toISOString() },
         },
         sessionsMenuOpen: true,
       });
@@ -2029,27 +2034,27 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
       // Before collapse: members are visible
-      expect(screen.getByText("purr#7")).toBeTruthy();
+      expect(screen.getByText("purr#7", ROW_REF)).toBeTruthy();
       expect(screen.getByLabelText("Layer 2").textContent).toBe("2");
 
       // Collapse stack
       const collapseBtn = screen.getByRole("button", { name: "Collapse Stack #131" });
       fireEvent.click(collapseBtn);
 
-      expect(useUi.getState().collapsedStackKeys).toContain("octo/purr/stack:131");
+      expect(useUi.getState().collapsedStackKeys).toContain("S1");
 
       // Collapsed view shows repo name prefix in meta!
       expect(screen.getByText("Stack #131")).toBeTruthy();
       expect(screen.getByText("octo/purr · 2 of 5 open · lands on main")).toBeTruthy();
 
       // Member rows are hidden
-      expect(screen.queryByText("purr#7")).toBeNull();
+      expect(screen.queryByText("purr#7", ROW_REF)).toBeNull();
 
       // Expand again
       const expandBtn = screen.getByRole("button", { name: "Expand Stack #131" });
       fireEvent.click(expandBtn);
-      expect(useUi.getState().collapsedStackKeys).not.toContain("octo/purr/stack:131");
-      expect(screen.getByText("purr#7")).toBeTruthy();
+      expect(useUi.getState().collapsedStackKeys).not.toContain("S1");
+      expect(screen.getByText("purr#7", ROW_REF)).toBeTruthy();
     });
 
     it("typing in Rename & Color… preserves draft name and color across background identity updates", async () => {
@@ -2061,12 +2066,12 @@ describe("SessionsMenu", () => {
             id: "group-1",
             name: "Core",
             color: "teal",
-            keys: ["octo/purr#7"],
+            keys: ["L7"],
           },
         ],
         identities: {
-          "octo/purr#7": { title: "Auth PR", asOf: "2026-09-01T00:00:00Z" },
-          "octo/widgets#3": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+          L7: { title: "Auth PR", asOf: "2026-09-01T00:00:00Z" },
+          L3: { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
         },
         sessionsMenuOpen: true,
       });
@@ -2117,12 +2122,12 @@ describe("SessionsMenu", () => {
         pr: prA,
         tabs: [prA, prB],
         tabGroups: [
-          { id: "g1", name: "Group 1", color: "teal", keys: ["octo/purr#7"] },
-          { id: "g2", name: "Group 2", color: "coral", keys: ["octo/widgets#3"] },
+          { id: "g1", name: "Group 1", color: "teal", keys: ["L7"] },
+          { id: "g2", name: "Group 2", color: "coral", keys: ["L3"] },
         ],
         identities: {
-          "octo/purr#7": { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
-          "octo/widgets#3": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+          L7: { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
+          L3: { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
         },
         sessionsMenuOpen: true,
       });
@@ -2144,10 +2149,10 @@ describe("SessionsMenu", () => {
       resetUi({
         pr: prA,
         tabs: [prA, prB],
-        tabGroups: [{ id: "g1", name: "Core", color: "teal", keys: ["octo/purr#7"] }],
+        tabGroups: [{ id: "g1", name: "Core", color: "teal", keys: ["L7"] }],
         identities: {
-          "octo/purr#7": { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
-          "octo/widgets#3": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+          L7: { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
+          L3: { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
         },
         sessionsMenuOpen: true,
       });
@@ -2171,19 +2176,19 @@ describe("SessionsMenu", () => {
         pr: prA,
         tabs: [prA, prB],
         identities: {
-          "octo/purr#7": { title: "Merged PR", state: "MERGED", asOf: "2026-09-01T00:00:00Z" },
-          "octo/widgets#3": { title: "Active PR", state: "OPEN", asOf: "2026-09-01T00:00:00Z" },
+          L7: { title: "Merged PR", state: "MERGED", asOf: "2026-09-01T00:00:00Z" },
+          L3: { title: "Active PR", state: "OPEN", asOf: "2026-09-01T00:00:00Z" },
         },
         sessionsMenuOpen: true,
       });
-      markSeen("octo/widgets#3", {
+      markSeen("L3", {
         seenAt: "2026-09-01T00:00:00Z",
         updatedAt: "2026-09-01T00:00:00Z",
         headOid: "aaa",
       });
 
       const view = renderMenu("capsule", [prA, prB], {
-        "octo/widgets#3": emptyPayload({
+        L3: emptyPayload({
           updatedAt: future,
           headOid: "bbb",
           checksOverall: "success",

@@ -45,6 +45,8 @@ export interface MergeOpClaim {
   };
   /** The identity that started the merge; absent on records from older builds. */
   startedBy?: MergeStarter;
+  /** The PR's page, as GitHub gave it when the merge started; absent on records from older builds. */
+  prUrl?: string;
 }
 /** Who started a merge: its observations read as this identity while it is stored. */
 export interface MergeStarter {
@@ -109,7 +111,7 @@ const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 const isEnoent = (error: unknown): boolean => hasCode(error, "ENOENT");
 
-/** A merge op's PR key, on disk and on the wire (`MergeOperationView.prKey`): case as given. */
+/** A merge op's PR key, on disk (`MergeOperationRead.prKey`): case as given. */
 export const prKeyOf = (ref: PrKeyRef): string => legacyKeyAsGiven(ref);
 export const refOfPrKey = (prKey: string): PrKeyRef => {
   const ref = refFromLegacyKey(prKey);
@@ -345,7 +347,8 @@ const isClaim = (v: unknown): v is MergeOpClaim =>
   typeof v.requested.bypass === "boolean" &&
   typeof v.requested.deleteBranch === "boolean" &&
   (v.startedBy === undefined ||
-    (isObject(v.startedBy) && isStr(v.startedBy.host) && isStr(v.startedBy.userId)));
+    (isObject(v.startedBy) && isStr(v.startedBy.host) && isStr(v.startedBy.userId))) &&
+  (v.prUrl === undefined || isStr(v.prUrl));
 const isSubmitted = (v: unknown): v is MergeOpSubmitted =>
   isObject(v) &&
   oneOf(v.outcome, ["accepted", "already", "rejected", "indeterminate"]) &&
@@ -378,7 +381,13 @@ const TERMINAL = new Set(["merged", "enqueued", "failed"]);
 type StatusObservation = Extract<MergeOpObservation, { kind: "status" }>;
 const at = (o: { observedAt: string }) => Date.parse(o.observedAt);
 
-export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationView => {
+/**
+ * A merge operation as the server derives it: the wire's `MergeOperationView` with the op's PR
+ * key (`prKeyOf`, as on disk) in place of the locator the answer names it by.
+ */
+export type MergeOperationRead = Omit<MergeOperationView, "locator" | "number"> & { prKey: string };
+
+export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationRead => {
   const { claim, submitted } = files;
   const startedAt = Date.parse(claim.startedAt);
   const terminal = files.observations
@@ -389,7 +398,7 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationV
     .toSorted((a, b) => at(a) - at(b))
     .at(-1);
 
-  let state: MergeOperationView["state"];
+  let state: MergeOperationRead["state"];
   let result: MergeOperationView["result"];
   let observation: MergeOperationView["observation"];
   if (terminal) {
@@ -430,13 +439,14 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationV
   // Layers describe a definitive outcome only; an unknown outcome is never enriched.
   const layersUnavailable = claim.stacked && TERMINAL.has(state) && goodLayers === undefined;
 
-  const view: Omit<MergeOperationView, "revision"> = {
+  const view: Omit<MergeOperationRead, "revision"> = {
     opId: files.opId,
     prKey: files.prKey,
     clientToken: claim.clientToken,
     state,
     origin: submitted?.origin ?? "ours",
     startedAt: claim.startedAt,
+    ...(claim.prUrl !== undefined && { url: claim.prUrl }),
     ...(submitted?.origin === "adopted" && { detectedAt: submitted.detectedAt }),
     requested: {
       action: claim.requested.action,
@@ -465,7 +475,7 @@ export const deriveMergeOp = (files: MergeOpFiles, now: number): MergeOperationV
 };
 
 export const isBlockingForAdmission = (
-  view: MergeOperationView,
+  view: MergeOperationRead,
 ): "in_flight" | "outcome_unknown" | null => {
   if (view.state === "submitting" || view.state === "pending") return "in_flight";
   if (view.state === "outcome_unknown" && !view.acked) return "outcome_unknown";

@@ -27,12 +27,43 @@ import type {
   WhitespaceModeChangedEvent,
 } from "@purr/api-types";
 
-import { locatedRef } from "./providers/github/wireKeys.ts";
+import type { PrKeyRef } from "./providers/github/prKeys.ts";
+import { locator } from "./providers/github/prKeys.ts";
+import { wireMergeOp } from "./providers/github/wireKeys.ts";
+import type { MergeOperationRead } from "./mergeOps.ts";
 
 /** This server process's id, sent as each event stream opens (`hello`). */
 export const BOOT_ID = randomUUID();
 
+/**
+ * A PR event as the server publishes it: the PR's owner, repo and number in place of the locator
+ * the wire names it by (the broker adds it, `toWire`).
+ */
+export type PrEventOf<T extends { locator: string }> = Omit<T, "locator"> & PrKeyRef;
+
+/** Every event as the server publishes it. */
 export type PurrEventPayloadMap = {
+  "merge-operation": MergeOperationRead;
+  /** Number 0: a commit's index, which belongs to the repo rather than a PR. */
+  "move-index-updated": Omit<MoveIndexUpdatedEvent, "locator" | "repoPath"> & PrKeyRef;
+  /** Number 0: a commit's scope, which belongs to the repo rather than a PR. */
+  "formatting-updated": Omit<FormattingUpdatedEvent, "locator" | "repoPath"> & PrKeyRef;
+  "check-annotations-updated": PrEventOf<CheckAnnotationsUpdatedEvent>;
+  "review-records-updated": PrEventOf<ReviewRecordsUpdatedEvent>;
+  "scope-baseline-changed": PrEventOf<ScopeBaselineChangedEvent>;
+  "last-review-changed": PrEventOf<LastReviewChangedEvent>;
+  "review-published": PrEventOf<ReviewPublishedEvent>;
+  "whitespace-mode": WhitespaceModeChangedEvent;
+  "review-changed": PrEventOf<ReviewChangedEvent>;
+  "status-changed": PrEventOf<StatusChangedEvent>;
+  "snapshot-changed": PrEventOf<SnapshotChangedEvent>;
+  "pr-acting": PrEventOf<PrActingEvent>;
+  /** The auth answer (identities, the "you" set) changed server-side; no payload. */
+  "auth-changed": Record<string, never>;
+};
+
+/** Every event as the wire carries it (`@purr/api-types`). */
+type WireEventPayloadMap = {
   "merge-operation": MergeOperationEvent;
   "move-index-updated": MoveIndexUpdatedEvent;
   "formatting-updated": FormattingUpdatedEvent;
@@ -46,8 +77,49 @@ export type PurrEventPayloadMap = {
   "status-changed": StatusChangedEvent;
   "snapshot-changed": SnapshotChangedEvent;
   "pr-acting": PrActingEvent;
-  /** The auth answer (identities, the "you" set) changed server-side; no payload. */
   "auth-changed": Record<string, never>;
+};
+
+const isPrKeyed = (data: object): data is PrKeyRef =>
+  "owner" in data &&
+  typeof data.owner === "string" &&
+  "repo" in data &&
+  typeof data.repo === "string" &&
+  "number" in data &&
+  typeof data.number === "number";
+
+/**
+ * `data` as the wire carries event `name` on `host`: a PR's owner, repo and number become its
+ * locator (and, for a move index or formatting, `repoPath` beside it; a commit's has no
+ * locator). An event for a PR no locator names is not sent: undefined.
+ */
+export const toWire = <K extends PurrEventName>(
+  host: string,
+  name: K,
+  data: PurrEventPayloadMap[K],
+): WireEventPayloadMap[K] | undefined => {
+  if (name === "merge-operation") {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- narrowed by the event name above
+    return wireMergeOp(host, data as MergeOperationRead) as WireEventPayloadMap[K] | undefined;
+  }
+  if (!isPrKeyed(data)) {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- an event without a PR is the same on both sides
+    return data as unknown as WireEventPayloadMap[K];
+  }
+  const { owner, repo, number, ...rest } = data;
+  const located = locator(host, { owner, repo, number });
+  if (name === "move-index-updated" || name === "formatting-updated") {
+    if (number !== 0 && located === undefined) return undefined;
+    // oxlint-disable-next-line no-unsafe-type-assertion -- built to the repo-scoped event shape
+    return {
+      locator: number === 0 ? null : located,
+      repoPath: `${owner.toLowerCase()}/${repo.toLowerCase()}`,
+      ...rest,
+    } as unknown as WireEventPayloadMap[K];
+  }
+  if (located === undefined) return undefined;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- every other PR event: the locator in place of the ref
+  return { locator: located, ...rest } as unknown as WireEventPayloadMap[K];
 };
 
 export interface EventConnection {
@@ -179,7 +251,9 @@ export class EventBroker {
 
   broadcast<K extends PurrEventName>(eventName: K, data: PurrEventPayloadMap[K]): void {
     if (this.closed || this.connections.size === 0) return;
-    const chunk = `event: ${eventName}\ndata: ${JSON.stringify(this.located(data))}\n\n`;
+    const wire = toWire(this.host, eventName, data);
+    if (wire === undefined) return;
+    const chunk = `event: ${eventName}\ndata: ${JSON.stringify(wire)}\n\n`;
     for (const conn of Array.from(this.connections)) {
       if (conn.res.writableEnded || conn.res.destroyed) {
         conn.cleanup();
@@ -195,67 +269,50 @@ export class EventBroker {
     }
   }
 
-  /** `data` with its PR's locator added, when it names a PR (owner, repo and number). */
-  private located(data: object): object {
-    if (
-      !("owner" in data && typeof data.owner === "string") ||
-      !("repo" in data && typeof data.repo === "string") ||
-      !("number" in data && typeof data.number === "number")
-    ) {
-      return data;
-    }
-    return locatedRef(this.host, {
-      ...data,
-      owner: data.owner,
-      repo: data.repo,
-      number: data.number,
-    });
-  }
-
-  publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void {
+  publishMoveIndexUpdated(event: PurrEventPayloadMap["move-index-updated"]): void {
     this.broadcast("move-index-updated", event);
   }
 
-  publishFormattingUpdated(event: FormattingUpdatedEvent): void {
+  publishFormattingUpdated(event: PurrEventPayloadMap["formatting-updated"]): void {
     this.broadcast("formatting-updated", event);
   }
 
-  publishCheckAnnotationsUpdated(event: CheckAnnotationsUpdatedEvent): void {
+  publishCheckAnnotationsUpdated(event: PurrEventPayloadMap["check-annotations-updated"]): void {
     this.broadcast("check-annotations-updated", event);
   }
 
-  publishReviewRecordsUpdated(event: ReviewRecordsUpdatedEvent): void {
+  publishReviewRecordsUpdated(event: PurrEventPayloadMap["review-records-updated"]): void {
     this.broadcast("review-records-updated", event);
   }
 
-  publishScopeBaselineChanged(event: ScopeBaselineChangedEvent): void {
+  publishScopeBaselineChanged(event: PurrEventPayloadMap["scope-baseline-changed"]): void {
     this.broadcast("scope-baseline-changed", event);
   }
 
-  publishLastReviewChanged(event: LastReviewChangedEvent): void {
+  publishLastReviewChanged(event: PurrEventPayloadMap["last-review-changed"]): void {
     this.broadcast("last-review-changed", event);
   }
 
-  publishReviewPublished(event: ReviewPublishedEvent): void {
+  publishReviewPublished(event: PurrEventPayloadMap["review-published"]): void {
     this.broadcast("review-published", event);
   }
 
   publishWhitespaceModeChanged(event: WhitespaceModeChangedEvent): void {
     this.broadcast("whitespace-mode", event);
   }
-  publishReviewChanged(event: ReviewChangedEvent): void {
+  publishReviewChanged(event: PurrEventPayloadMap["review-changed"]): void {
     this.broadcast("review-changed", event);
   }
 
-  publishStatusChanged(event: StatusChangedEvent): void {
+  publishStatusChanged(event: PurrEventPayloadMap["status-changed"]): void {
     this.broadcast("status-changed", event);
   }
 
-  publishSnapshotChanged(event: SnapshotChangedEvent): void {
+  publishSnapshotChanged(event: PurrEventPayloadMap["snapshot-changed"]): void {
     this.broadcast("snapshot-changed", event);
   }
 
-  publishPrActing(event: PrActingEvent): void {
+  publishPrActing(event: PurrEventPayloadMap["pr-acting"]): void {
     this.broadcast("pr-acting", event);
   }
 
@@ -291,28 +348,32 @@ export function broadcastEvent<K extends PurrEventName>(
  * Exact signature called by MoveService:
  * `publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void`
  */
-export function publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void {
+export function publishMoveIndexUpdated(event: PurrEventPayloadMap["move-index-updated"]): void {
   broadcastEvent("move-index-updated", event);
 }
 
 /**
  * Publish a `formatting-updated` event to all active SSE streams across all running brokers.
  */
-export function publishFormattingUpdated(event: FormattingUpdatedEvent): void {
+export function publishFormattingUpdated(event: PurrEventPayloadMap["formatting-updated"]): void {
   broadcastEvent("formatting-updated", event);
 }
 
 /**
  * Publish a `check-annotations-updated` event to all active SSE streams across all running brokers.
  */
-export function publishCheckAnnotationsUpdated(event: CheckAnnotationsUpdatedEvent): void {
+export function publishCheckAnnotationsUpdated(
+  event: PurrEventPayloadMap["check-annotations-updated"],
+): void {
   broadcastEvent("check-annotations-updated", event);
 }
 
 /**
  * Publish a `review-records-updated` event to all active SSE streams across all running brokers.
  */
-export function publishReviewRecordsUpdated(event: ReviewRecordsUpdatedEvent): void {
+export function publishReviewRecordsUpdated(
+  event: PurrEventPayloadMap["review-records-updated"],
+): void {
   broadcastEvent("review-records-updated", event);
 }
 
@@ -326,7 +387,7 @@ export function publishWhitespaceModeChanged(event: WhitespaceModeChangedEvent):
 /**
  * Publish a `snapshot-changed` event to all active SSE streams across all running brokers.
  */
-export function publishSnapshotChanged(event: SnapshotChangedEvent): void {
+export function publishSnapshotChanged(event: PurrEventPayloadMap["snapshot-changed"]): void {
   broadcastEvent("snapshot-changed", event);
 }
 

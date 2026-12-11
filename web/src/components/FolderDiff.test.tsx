@@ -765,8 +765,8 @@ describe("FolderDiff", () => {
     queryClient.setQueryData(
       prBlobQuery(fixtureRef, "unbound", "src/README.md", "head-sha").queryKey,
       {
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
+        owner: "octo",
+        repo: "purr",
         path: "src/README.md",
         rev: "head-sha",
         oid: "n".repeat(40),

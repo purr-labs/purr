@@ -28,6 +28,7 @@ import { commitTree } from "./helpers/reviewScenario.ts";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
 import { emptyReviewState } from "./helpers/ledger.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 import {
   answerBuildAs,
   asHubot,
@@ -544,7 +545,7 @@ void test("removing the identity whose review was the baseline re-reads every op
   const removed = await fetch(`${origin}/api/auth/identities/remove`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-    body: JSON.stringify({ userId: hubot.userId }),
+    body: JSON.stringify({ identityKey: builtIdentityKey("github.com", hubot.userId) }),
   });
   assert.equal(removed.status, 200, await removed.clone().text());
   // The removal marked the session stale: a re-read with the remaining set is owed. Waiting
@@ -588,7 +589,7 @@ void test("removing an identity while a baseline re-read with the old set is in 
     const res = await fetch(`${origin}/api/auth/identities/remove`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-purr-account": s.gh.account.revision() },
-      body: JSON.stringify({ userId }),
+      body: JSON.stringify({ identityKey: builtIdentityKey("github.com", userId) }),
     });
     assert.equal(res.status, 200, await res.clone().text());
   };

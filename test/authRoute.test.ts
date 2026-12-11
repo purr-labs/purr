@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import type { AuthPayload, BootPayload } from "@purr/api-types";
+import { prApiPath, type AuthPayload, type BootPayload } from "@purr/api-types";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { startServer } from "../src/server.ts";
@@ -8,7 +8,10 @@ import { createGitHub } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { startPrServer, initRepo, commitFile } from "./helpers/prServer.ts";
-import { keyed } from "./helpers/wireKeys.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
+
+/** An identity's key on github.com, as the wire names it. */
+const key = (userId: string): string => `github:github.com:${userId}`;
 
 const startTestServer = async (fake: FakeGitHub) => {
   const server = await startServer({
@@ -185,7 +188,9 @@ void test("server sets X-Purr-Account on a 500 response", async (t) => {
   const addr = server.address();
   assert.ok(addr && typeof addr !== "string");
 
-  const res = await fetch(`http://127.0.0.1:${addr.port}/api/pr/octo/smoke/1/session`);
+  const res = await fetch(
+    `http://127.0.0.1:${addr.port}${prApiPath({ locator: builtLocator("github.com", { owner: "octo", repo: "smoke", number: 1 }) })}/session`,
+  );
   assert.equal(res.status, 500);
   assert.equal(res.headers.get("x-purr-account"), gh.account.revision());
 });
@@ -427,29 +432,29 @@ void test("identities: list, activate and remove round trip", async (t) => {
 
   const listed = await json<AuthPayload>(await fetch(`${base}/api/auth`));
   assert.deepEqual(listed.identities, [
-    keyed({
-      userId: "U_octocat",
+    {
+      identityKey: key("U_octocat"),
       login: "octocat",
       source: "gh",
       status: "active",
       confirmed: true,
       color: "purple",
       label: null,
-    }),
-    keyed({
-      userId: "U_B",
+    },
+    {
+      identityKey: key("U_B"),
       login: "B",
       source: "gh",
       status: "available",
       confirmed: true,
       color: "purple",
       label: null,
-    }),
+    },
   ]);
   assert.equal(listed.confirmed, true);
 
   const activatedRes = await postAuth(base, "identities/activate", listed.revision, {
-    userId: "U_B",
+    identityKey: key("U_B"),
   });
   assert.equal(activatedRes.status, 200);
   const activated = await json<AuthPayload>(activatedRes);
@@ -465,14 +470,14 @@ void test("identities: list, activate and remove round trip", async (t) => {
   );
 
   const stale = await postAuth(base, "identities/remove", listed.revision, {
-    userId: "U_octocat",
+    identityKey: key("U_octocat"),
   });
   assert.equal(stale.status, 409);
   assert.equal((await json<{ code?: string }>(stale)).code, "account-changed");
   assert.equal(gh.account.identities().length, 2, "a stale request removes nothing");
 
   const removedRes = await postAuth(base, "identities/remove", activated.revision, {
-    userId: "U_octocat",
+    identityKey: key("U_octocat"),
   });
   assert.equal(removedRes.status, 200);
   const removed = await json<AuthPayload>(removedRes);
@@ -496,18 +501,18 @@ void test("POST /api/auth/confirm confirms a stored identity and refuses an unkn
   assert.equal(before.confirmed, false);
   assert.equal(before.identities[0]?.confirmed, false);
 
-  const unknown = await postAuth(base, "confirm", before.revision, { userId: "U_ghost" });
+  const unknown = await postAuth(base, "confirm", before.revision, { identityKey: key("U_ghost") });
   assert.equal(unknown.status, 409);
   assert.equal((await json<{ code?: string }>(unknown)).code, "account-changed");
   assert.equal(gh.account.confirmed(), false);
 
   // Another stored identity is confirmed for its own tabs; the active one stays unconfirmed.
-  const other = await postAuth(base, "confirm", before.revision, { userId: "U_B" });
+  const other = await postAuth(base, "confirm", before.revision, { identityKey: key("U_B") });
   assert.equal(other.status, 200);
   assert.equal((await json<AuthPayload>(other)).revision, before.revision);
   assert.equal(gh.account.confirmed(), false);
 
-  const res = await postAuth(base, "confirm", before.revision, { userId: "U_octocat" });
+  const res = await postAuth(base, "confirm", before.revision, { identityKey: key("U_octocat") });
   assert.equal(res.status, 200);
   const after = await json<AuthPayload>(res);
   assert.equal(after.confirmed, true);
@@ -544,16 +549,16 @@ void test("POST /api/auth/identities/profile updates label and color without bum
 
   const before = await json<AuthPayload>(await fetch(`${base}/api/auth`));
   assert.deepEqual(
-    before.identities.map((i) => [i.userId, i.color, i.label]),
+    before.identities.map((i) => [i.identityKey, i.color, i.label]),
     [
-      ["U_octocat", "purple", null],
-      ["U_B", "teal", null],
+      [key("U_octocat"), "purple", null],
+      [key("U_B"), "teal", null],
     ],
   );
 
   // Stale revision is rejected with 409.
   const stale = await postAuth(base, "identities/profile", "stale.rev", {
-    userId: "U_B",
+    identityKey: key("U_B"),
     label: "Work",
     color: "amber",
   });
@@ -561,20 +566,20 @@ void test("POST /api/auth/identities/profile updates label and color without bum
 
   // Invalid color or too-long label is rejected with 400.
   const badColor = await postAuth(base, "identities/profile", before.revision, {
-    userId: "U_B",
+    identityKey: key("U_B"),
     color: "neon-green",
   });
   assert.equal(badColor.status, 400);
 
   const badLabel = await postAuth(base, "identities/profile", before.revision, {
-    userId: "U_B",
+    identityKey: key("U_B"),
     label: "x".repeat(25),
   });
   assert.equal(badLabel.status, 400);
 
   // Valid update persists label and color without changing account revision.
   const updatedRes = await postAuth(base, "identities/profile", before.revision, {
-    userId: "U_B",
+    identityKey: key("U_B"),
     label: "  Work  ",
     color: "amber",
   });
@@ -582,22 +587,22 @@ void test("POST /api/auth/identities/profile updates label and color without bum
   const updated = await json<AuthPayload>(updatedRes);
   assert.equal(updated.revision, before.revision, "profile update does not bump generation");
   assert.deepEqual(
-    updated.identities.map((i) => [i.userId, i.color, i.label]),
+    updated.identities.map((i) => [i.identityKey, i.color, i.label]),
     [
-      ["U_octocat", "purple", null],
-      ["U_B", "amber", "Work"],
+      [key("U_octocat"), "purple", null],
+      [key("U_B"), "amber", "Work"],
     ],
   );
 
   // Removing the first identity keeps U_B's configured color and label stable.
   const removedRes = await postAuth(base, "identities/remove", updated.revision, {
-    userId: "U_octocat",
+    identityKey: key("U_octocat"),
   });
   assert.equal(removedRes.status, 200);
   const afterRemove = await json<AuthPayload>(removedRes);
   assert.deepEqual(
-    afterRemove.identities.map((i) => [i.userId, i.color, i.label]),
-    [["U_B", "amber", "Work"]],
+    afterRemove.identities.map((i) => [i.identityKey, i.color, i.label]),
+    [[key("U_B"), "amber", "Work"]],
   );
 });
 

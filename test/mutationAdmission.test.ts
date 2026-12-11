@@ -7,6 +7,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
+import { builtIdentityKey } from "./helpers/builtKeys.ts";
 
 void test("mutation admission: switch source to B, advance TTL, POST reaction with A revision -> 409 and zero remote writes", async (t) => {
   const gh = fakeGitHub(t);
@@ -190,7 +191,7 @@ void test("mutation admission: an unconfirmed identity's mutation is refused 409
   const confirmed = await fetch(`${new URL(s.pr).origin}/api/auth/confirm`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
-    body: JSON.stringify({ userId: "U_octocat" }),
+    body: JSON.stringify({ identityKey: builtIdentityKey("github.com", "U_octocat") }),
   });
   assert.equal(confirmed.status, 200, await confirmed.text());
 
@@ -219,7 +220,9 @@ void test("default-bound responses keep the default revision", async (t) => {
   const confirmed = await fetch(`${s.pr}/acting`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ userId: gh.account.storedUserId() }),
+    body: JSON.stringify({
+      identityKey: builtIdentityKey("github.com", gh.account.storedUserId()!),
+    }),
   });
   assert.equal(confirmed.status, 200, await confirmed.text());
 

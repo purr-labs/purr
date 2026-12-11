@@ -5,15 +5,16 @@
 // query. The URL rules are the shared ones (`urlInput`, `parsePrRef`), never a
 // second copy.
 
-import type { PrRefPayload } from "@purr/api-types";
-import { parsePrRef, urlInput } from "@purr/github-refs";
+import { parsePrRef, urlInput, type PrRef } from "@purr/github-refs";
 
 export type FinderInput =
   /**
    * A PR reference purr opens itself: a PR URL on the origin (`fromUrl`), or typed
-   * `owner/repo#N`, `#N` or `N`.
+   * `owner/repo#N`, `#N` or `N`. `text` is the reference spelled out in full (`owner/repo#N`,
+   * a bare number already given its repo): what the server is asked to open (`openPrFromText`)
+   * and what the row shows. The client never builds the PR's locator from it.
    */
-  | { kind: "pr"; ref: PrRefPayload; fromUrl: boolean }
+  | { kind: "pr"; text: string; fromUrl: boolean }
   /**
    * A well-formed http(s) link that is not a PR on the origin (another host, or a page that
    * is not a PR): offered as Open in browser.
@@ -28,6 +29,12 @@ export type FinderInput =
   | { kind: "search" };
 
 const SEARCH: FinderInput = { kind: "search" };
+
+const prInput = (ref: PrRef, fromUrl: boolean): FinderInput => ({
+  kind: "pr",
+  text: `${ref.owner}/${ref.repo}#${ref.number}`,
+  fromUrl,
+});
 const HELD: FinderInput = { kind: "held" };
 
 /**
@@ -43,12 +50,12 @@ export const classifyFinderInput = (
   const link = urlInput(trimmed);
   if (link.kind === "text") {
     const ref = parsePrRef(trimmed, { currentRepo: repo });
-    return ref ? { kind: "pr", ref, fromUrl: false } : SEARCH;
+    return ref ? prInput(ref, false) : SEARCH;
   }
   // A URL: never search text.
   if (link.kind === "unusable" || !origin) return HELD;
   const ref = parsePrRef(trimmed, { origin });
-  return ref ? { kind: "pr", ref, fromUrl: true } : { kind: "external", url: link.url.href };
+  return ref ? prInput(ref, true) : { kind: "external", url: link.url.href };
 };
 
 /**

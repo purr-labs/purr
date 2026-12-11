@@ -5,7 +5,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import type { PrActingPayload } from "@purr/api-types";
+import { prApiPath, type PrActingPayload } from "@purr/api-types";
 import {
   api,
   apiBytes,
@@ -16,7 +16,7 @@ import {
 } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
-import { fixtureRef, makeReview, makeSession, makeStatus, resetUi } from "../test/fixtures.tsx";
+import { makeReview, makeSession, makeStatus, resetUi } from "../test/fixtures.tsx";
 import { discardOutbox, openPr, openPrBackground } from "../actions.ts";
 import { TabCard } from "../components/TabCard.tsx";
 import {
@@ -50,14 +50,27 @@ import { closeTab, useUi } from "../store.ts";
 import { readSession } from "../lib/uiState.ts";
 import { OpenTabRevisionsProvider, PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 
-const PR = "/api/pr/octo/purr/7";
+// A PR route is scoped only when its segment names a provider (holds a `:`), so these
+// locators carry one; the client never reads what they name.
+const testPr = {
+  locator: "test:L7",
+  repoPath: "octo/purr",
+  repoName: "purr",
+  repoOwner: "octo",
+  number: 7,
+};
+const PR = prApiPath(testPr);
 
 const acting = (over: Partial<PrActingPayload> = {}): PrActingPayload => ({
-  userId: "u-work",
+  identityKey: "u-work",
   login: "work",
   revision: "rev-work",
   notice: null,
   choices: [],
+  scopes: {
+    repo: { key: "octo/purr", label: "octo/purr" },
+    owner: { key: "octo", label: "octo" },
+  },
   ...over,
 });
 
@@ -123,7 +136,7 @@ const appWrapper = ({ children }: { children: ReactNode }) =>
 let uninstall: () => void = () => {};
 beforeEach(() => {
   uninstall = installPrScope();
-  resetUi({ pr: fixtureRef, routeSettled: true });
+  resetUi({ pr: testPr, tabs: [testPr], routeSettled: true });
 });
 afterEach(() => {
   uninstall();
@@ -146,16 +159,16 @@ describe("the acting query", () => {
     await vi.waitFor(() => expect(result.current.data).toBeDefined());
     expect(net.count("status")).toBe(1);
     expect(net.count("acting")).toBe(1);
-    expect(queryClient.getQueryData(statusKey(fixtureRef))).toBeDefined();
-    expect(statusKey(fixtureRef).at(-1)).toBe("account:rev-work");
+    expect(queryClient.getQueryData(statusKey(testPr))).toBeDefined();
+    expect(statusKey(testPr).at(-1)).toBe("account:rev-work");
   });
 
   it("with one identity a PR's session is fetched once", async () => {
     await setAccountRevision("rev-1");
-    const todaysKey = ["pr", "octo/purr#7", "session", "account:rev-1"];
+    const todaysKey = ["pr", "test:L7", "session", "account:rev-1"];
     const net = server((path) =>
       path === `${PR}/acting`
-        ? json(acting({ userId: "u-1", revision: "rev-1" }), "rev-1")
+        ? json(acting({ identityKey: "u-1", revision: "rev-1" }), "rev-1")
         : path.startsWith(`${PR}/session`)
           ? json(makeSession(), "rev-1")
           : json({}, "rev-1"),
@@ -168,7 +181,7 @@ describe("the acting query", () => {
     expect(net.count("session")).toBe(1);
     expect(net.count("acting")).toBe(1);
     // The same key as before tabs had identities.
-    expect(sessionKey(fixtureRef)).toEqual(todaysKey);
+    expect(sessionKey(testPr)).toEqual(todaysKey);
     expect(queryClient.getQueryData(todaysKey)).toBeDefined();
   });
 
@@ -178,14 +191,12 @@ describe("the acting query", () => {
     const net = server((path) =>
       path === `${PR}/acting` ? json(acting(), "rev-work") : json(makeReview(), "rev-work"),
     );
-    await ensureActing(fixtureRef);
-    await queryClient.fetchQuery({ ...reviewQuery(fixtureRef), staleTime: 0 });
+    await ensureActing(testPr);
+    await queryClient.fetchQuery({ ...reviewQuery(testPr), staleTime: 0 });
     expect(net.count("acting")).toBe(1);
     expect(net.count("review")).toBe(1);
-    expect(reviewKey(fixtureRef).at(-1)).toBe("account:rev-work");
-    expect(
-      queryClient.getQueryData(["pr", "octo/purr#7", "review", "account:rev-work"]),
-    ).toBeDefined();
+    expect(reviewKey(testPr).at(-1)).toBe("account:rev-work");
+    expect(queryClient.getQueryData(["pr", "test:L7", "review", "account:rev-work"])).toBeDefined();
   });
 
   it("a PR hook re-renders when its PR's revision changes", async () => {
@@ -197,19 +208,19 @@ describe("the acting query", () => {
     );
     const { result } = renderHook(() => useStatus(), { wrapper });
     await vi.waitFor(() => expect(result.current.data?.updatedAt).toBe("rev-work"));
-    answer = acting({ userId: "u-home", login: "home", revision: "rev-home" });
+    answer = acting({ identityKey: "u-home", login: "home", revision: "rev-home" });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     await vi.waitFor(() => expect(result.current.data?.updatedAt).toBe("rev-home"));
     expect(net.count("status")).toBe(2);
-    expect(statusKey(fixtureRef).at(-1)).toBe("account:rev-home");
+    expect(statusKey(testPr).at(-1)).toBe("account:rev-home");
   });
 
   it("a global account change re-reads the acting answers of the PRs the default served", async () => {
     resetUi({ pr: null, tabs: [] });
     await setAccountRevision("rev-1");
-    const other = { ...fixtureRef, number: 8 };
+    const other = { ...testPr, locator: "test:L8", number: 8 };
     const reads: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -217,16 +228,16 @@ describe("the acting query", () => {
         const path = urlOf(input);
         reads.push(path);
         if (path === `${PR}/acting`) return Promise.resolve(json(acting({ revision: "rev-1" })));
-        return Promise.resolve(json(acting({ userId: "u-home", revision: "rev-home" })));
+        return Promise.resolve(json(acting({ identityKey: "u-home", revision: "rev-home" })));
       }),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     await ensureActing(other);
     reads.length = 0;
     await setAccountRevision("rev-2");
     await handleAccountRevisionChange();
     await vi.waitFor(() => expect(reads).toContain(`${PR}/acting`));
-    expect(reads).not.toContain("/api/pr/octo/purr/8/acting");
+    expect(reads).not.toContain(`${prApiPath(other)}/acting`);
   });
 
   it("a global account change re-reads a PR whose last re-read failed, even after a second change", async () => {
@@ -248,10 +259,10 @@ describe("the acting query", () => {
         );
       }),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     refuse = true;
-    await queryClient.refetchQueries({ queryKey: actingKey(fixtureRef) }).catch(() => {});
-    expect(queryClient.getQueryState(actingKey(fixtureRef))?.status).toBe("error");
+    await queryClient.refetchQueries({ queryKey: actingKey(testPr) }).catch(() => {});
+    expect(queryClient.getQueryState(actingKey(testPr))?.status).toBe("error");
     refuse = false;
     reads.length = 0;
     // Two quick changes: the first handler is overtaken while it waits.
@@ -276,11 +287,11 @@ describe("the acting query", () => {
           return Promise.resolve(json(acting(), "rev-work"));
         }),
       );
-      const { result } = renderHook(() => usePrRevision(fixtureRef), { wrapper });
+      const { result } = renderHook(() => usePrRevision(testPr), { wrapper });
       // The quick retries give out: no answer, and no focus event to come.
       await act(() => vi.advanceTimersByTimeAsync(4_000));
       expect(result.current).toBeUndefined();
-      expect(queryClient.getQueryState(actingKey(fixtureRef))?.status).toBe("error");
+      expect(queryClient.getQueryState(actingKey(testPr))?.status).toBe("error");
       await act(() => vi.advanceTimersByTimeAsync(ACTING_RECOVERY_MS + 100));
       expect(result.current).toBe("rev-work");
     } finally {
@@ -331,7 +342,7 @@ describe("the acting query", () => {
 
   it("a tab card reads its tab's identity from the cache and never asks for it", async () => {
     const net = server(() => json({}));
-    render(createElement(TabCard, { tab: fixtureRef, viewerLogin: null, you: [], active: false }), {
+    render(createElement(TabCard, { tab: testPr, viewerLogin: null, you: [], active: false }), {
       wrapper: openTabsWrapper,
     });
     await act(async () => {
@@ -348,7 +359,7 @@ describe("the acting query", () => {
         ? json(acting(), "rev-work")
         : json(makeReview({ stamp: { epoch: 1, revision: 1 } }), "rev-work"),
     );
-    await expect(discardOutbox(["entry-1"], fixtureRef)).resolves.not.toBeNull();
+    await expect(discardOutbox(["entry-1"], testPr)).resolves.not.toBeNull();
     expect(net.count("acting")).toBe(1);
     expect(net.count("outbox/discard")).toBe(1);
   });
@@ -371,15 +382,15 @@ describe("the acting query", () => {
           return Promise.resolve(json({}, "rev-2"));
         }),
       );
-      await ensureActing(fixtureRef);
+      await ensureActing(testPr);
       reread = Promise.withResolvers<Response>();
       await expect(api(`${PR}/session`)).rejects.toThrow();
       await vi.waitFor(() => expect(reads).toContain("/api/auth"));
       reread.resolve(json(acting({ revision: "rev-2" }), "rev-2"));
       await vi.waitFor(() =>
-        expect(
-          queryClient.getQueryData<{ revision: string }>(actingKey(fixtureRef))?.revision,
-        ).toBe("rev-2"),
+        expect(queryClient.getQueryData<{ revision: string }>(actingKey(testPr))?.revision).toBe(
+          "rev-2",
+        ),
       );
       expect(reads.filter((path) => path === `${PR}/acting`)).toHaveLength(2);
     } finally {
@@ -397,17 +408,17 @@ describe("the acting query", () => {
           })
         : json({}),
     );
-    await expect(ensureActing(fixtureRef)).resolves.toBeNull();
-    await expect(ensureActing(fixtureRef)).resolves.toBeNull();
+    await expect(ensureActing(testPr)).resolves.toBeNull();
+    await expect(ensureActing(testPr)).resolves.toBeNull();
     expect(net.count("acting")).toBe(1);
     actingStatus = 200;
-    void queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" });
+    void queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" });
     await vi.waitFor(() => expect(net.count("acting")).toBe(2));
   });
 });
 
-const OTHER = "/api/pr/octo/purr/8";
-const otherRef = { ...fixtureRef, number: 8 };
+const otherRef = { ...testPr, locator: "test:L8", number: 8 };
+const OTHER = prApiPath(otherRef);
 
 const fakeIntent = {
   scope: "head",
@@ -418,7 +429,7 @@ const fakeIntent = {
 };
 
 /** A queued intent whose request never answers; reports whether it was settled (dropped). */
-const queueIntent = (ref: typeof fixtureRef) => {
+const queueIntent = (ref: typeof testPr) => {
   let outcome: WriteOutcome<unknown> | null = null;
   void enqueue(ref, {
     intent: fakeIntent,
@@ -431,7 +442,7 @@ const queueIntent = (ref: typeof fixtureRef) => {
 };
 
 /** A pending mutation of the PR, as a review write leaves it while it posts. */
-const pendingMutation = (ref: typeof fixtureRef) => {
+const pendingMutation = (ref: typeof testPr) => {
   const key = [...reviewKey(ref), "write"];
   const mutation = queryClient.getMutationCache().build(queryClient, {
     mutationKey: key,
@@ -469,7 +480,7 @@ const gcTime = (): number => {
 
 describe("the acting answer's lifetime", () => {
   it("follows the client's default gcTime, so the perf build's short one applies", () => {
-    expect(actingQuery(fixtureRef).gcTime).toBeUndefined();
+    expect(actingQuery(testPr).gcTime).toBeUndefined();
   });
 
   it("an answer read for a PR with no tab goes after gcTime", async () => {
@@ -477,11 +488,11 @@ describe("the acting answer's lifetime", () => {
     try {
       server(() => json(acting(), "rev-work"));
       await act(async () => {
-        await ensureActing(fixtureRef);
+        await ensureActing(testPr);
       });
-      expect(queryClient.getQueryData(actingKey(fixtureRef))).toBeDefined();
+      expect(queryClient.getQueryData(actingKey(testPr))).toBeDefined();
       await act(() => vi.advanceTimersByTimeAsync(gcTime() + 1));
-      expect(queryClient.getQueryData(actingKey(fixtureRef))).toBeUndefined();
+      expect(queryClient.getQueryData(actingKey(testPr))).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
@@ -492,22 +503,22 @@ describe("the acting answer's lifetime", () => {
     try {
       const net = server(() => json(acting(), "rev-work"));
       const { rerender } = renderHook(
-        ({ tabs }: { tabs: readonly (typeof fixtureRef)[] }) => useOpenTabRevisionsValue(tabs),
-        { wrapper: clientWrapper, initialProps: { tabs: [fixtureRef] } },
+        ({ tabs }: { tabs: readonly (typeof testPr)[] }) => useOpenTabRevisionsValue(tabs),
+        { wrapper: clientWrapper, initialProps: { tabs: [testPr] } },
       );
       // The keeper itself asks for nothing.
       await act(() => vi.advanceTimersByTimeAsync(10));
       expect(net.count("acting")).toBe(0);
       await act(async () => {
-        await ensureActing(fixtureRef);
+        await ensureActing(testPr);
       });
       // A background tab: nothing else observes its answer.
       await act(() => vi.advanceTimersByTimeAsync(gcTime() * 2));
-      expect(prRevisionOf(fixtureRef)).toBe("rev-work");
+      expect(prRevisionOf(testPr)).toBe("rev-work");
       expect(net.count("acting")).toBe(1);
       rerender({ tabs: [] });
       await act(() => vi.advanceTimersByTimeAsync(gcTime() + 1));
-      expect(queryClient.getQueryData(actingKey(fixtureRef))).toBeUndefined();
+      expect(queryClient.getQueryData(actingKey(testPr))).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
@@ -516,14 +527,14 @@ describe("the acting answer's lifetime", () => {
 
 describe("the open tabs' revisions", () => {
   it("observe every open tab's acting answer once, fetching nothing, however many hooks read them", async () => {
-    resetUi({ pr: null, tabs: [fixtureRef, otherRef] });
+    resetUi({ pr: null, tabs: [testPr, otherRef] });
     const net = server(() => json(acting(), "rev-work"));
     const { result } = renderHook(
       () =>
         [
-          usePrRevisions([fixtureRef, otherRef]),
-          usePrRevisions([fixtureRef]),
-          usePrRevisions([otherRef, fixtureRef]),
+          usePrRevisions([testPr, otherRef]),
+          usePrRevisions([testPr]),
+          usePrRevisions([otherRef, testPr]),
         ] as const,
       { wrapper: openTabsWrapper },
     );
@@ -532,21 +543,21 @@ describe("the open tabs' revisions", () => {
     });
     expect(net.count("acting")).toBe(0);
     expect(result.current).toEqual([",", "", ","]);
-    for (const tab of [fixtureRef, otherRef]) {
+    for (const tab of [testPr, otherRef]) {
       const query = queryClient.getQueryCache().find({ queryKey: actingKey(tab), exact: true });
       expect(query?.getObserversCount()).toBe(1);
     }
   });
 
   it("re-render their readers when a tab's answer lands or moves", async () => {
-    resetUi({ pr: null, tabs: [fixtureRef, otherRef] });
+    resetUi({ pr: null, tabs: [testPr, otherRef] });
     server(() => json({}));
-    const { result } = renderHook(() => usePrRevisions([otherRef, fixtureRef]), {
+    const { result } = renderHook(() => usePrRevisions([otherRef, testPr]), {
       wrapper: openTabsWrapper,
     });
     expect(result.current).toBe(",");
     act(() => {
-      queryClient.setQueryData(actingKey(fixtureRef), { ...acting(), previousRevision: null });
+      queryClient.setQueryData(actingKey(testPr), { ...acting(), previousRevision: null });
     });
     await vi.waitFor(() => expect(result.current).toBe(",rev-work"));
     act(() => {
@@ -561,9 +572,9 @@ describe("the open tabs' revisions", () => {
   it("a reader outside their provider throws while PR scoping is installed", () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      expect(() =>
-        renderHook(() => usePrRevisions([fixtureRef]), { wrapper: clientWrapper }),
-      ).toThrow(/usePrRevisions rendered outside an OpenTabRevisionsProvider/);
+      expect(() => renderHook(() => usePrRevisions([testPr]), { wrapper: clientWrapper })).toThrow(
+        /usePrRevisions rendered outside an OpenTabRevisionsProvider/,
+      );
     } finally {
       quiet.mockRestore();
     }
@@ -576,9 +587,9 @@ describe("a background tab's acting answer, when told to re-read", () => {
   // skips (`Query.isDisabled()`): the re-read must still go out at once.
   const backgroundTabs = async (
     answer: (path: string) => PrActingPayload = () => acting(),
-    read: readonly (typeof fixtureRef)[] = [fixtureRef, otherRef],
+    read: readonly (typeof testPr)[] = [testPr, otherRef],
   ): Promise<string[]> => {
-    resetUi({ pr: null, tabs: [fixtureRef, otherRef] });
+    resetUi({ pr: null, tabs: [testPr, otherRef] });
     const reads: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -588,11 +599,11 @@ describe("a background tab's acting answer, when told to re-read", () => {
         return Promise.resolve(json(answer(path)));
       }),
     );
-    renderHook(() => usePrRevisions([fixtureRef, otherRef]), { wrapper: openTabsWrapper });
+    renderHook(() => usePrRevisions([testPr, otherRef]), { wrapper: openTabsWrapper });
     await act(async () => {
       for (const tab of read) await ensureActing(tab);
     });
-    for (const tab of [fixtureRef, otherRef]) {
+    for (const tab of [testPr, otherRef]) {
       const query = queryClient.getQueryCache().find({ queryKey: actingKey(tab), exact: true });
       expect(query?.observers.every((observer) => !observer.options.enabled)).toBe(true);
     }
@@ -627,7 +638,7 @@ describe("a background tab's acting answer, when told to re-read", () => {
     const reads = await backgroundTabs((path) =>
       path === `${PR}/acting`
         ? acting({ revision: "rev-1" })
-        : acting({ userId: "u-home", revision: "rev-home" }),
+        : acting({ identityKey: "u-home", revision: "rev-home" }),
     );
     await setAccountRevision("rev-2");
     await act(() => handleAccountRevisionChange());
@@ -639,7 +650,7 @@ describe("a background tab's acting answer, when told to re-read", () => {
   // as TanStack leaves an unobserved query that never fetched.
   it("staleActing does not read another open tab's answer that something else invalidated", async () => {
     const reads = await backgroundTabs();
-    await queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "none" });
+    await queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "none" });
     await act(async () => {
       staleActing(prKey(otherRef));
     });
@@ -649,7 +660,7 @@ describe("a background tab's acting answer, when told to re-read", () => {
   });
 
   it("staleActing does not read a never-read open tab", async () => {
-    const reads = await backgroundTabs(undefined, [fixtureRef]);
+    const reads = await backgroundTabs(undefined, [testPr]);
     await act(async () => {
       staleActing(prKey(otherRef));
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -658,7 +669,7 @@ describe("a background tab's acting answer, when told to re-read", () => {
   });
 
   it("rereadActing does not read a never-read open tab", async () => {
-    const reads = await backgroundTabs(undefined, [fixtureRef]);
+    const reads = await backgroundTabs(undefined, [testPr]);
     await act(() => rereadActing());
     expect(reads).toEqual([`${PR}/acting`]);
   });
@@ -667,7 +678,7 @@ describe("a background tab's acting answer, when told to re-read", () => {
     const reads = await backgroundTabs(
       (path) =>
         path === `${PR}/acting` ? acting({ notice: { reason: "default", from: null } }) : acting(),
-      [fixtureRef],
+      [testPr],
     );
     await act(() => rereadUnansweredGuesses());
     expect(reads).toEqual([`${PR}/acting`]);
@@ -675,7 +686,7 @@ describe("a background tab's acting answer, when told to re-read", () => {
 
   it("a global account change does not read a never-read open tab", async () => {
     await setAccountRevision("rev-1");
-    const reads = await backgroundTabs(() => acting({ revision: "rev-1" }), [fixtureRef]);
+    const reads = await backgroundTabs(() => acting({ revision: "rev-1" }), [testPr]);
     await setAccountRevision("rev-2");
     await act(() => handleAccountRevisionChange());
     await vi.waitFor(() => expect(reads).toContain(`${PR}/acting`));
@@ -702,7 +713,7 @@ describe("the active PR's revision", () => {
           useSession(),
           useStatus(),
           useReview(),
-          useSnapshotId(fixtureRef),
+          useSnapshotId(testPr),
           useConsumerSession(),
         ] as const,
       { wrapper },
@@ -710,11 +721,11 @@ describe("the active PR's revision", () => {
     await vi.waitFor(() => expect(result.current[0].data).toBeDefined());
     await vi.waitFor(() => expect(result.current[2].data).toBeDefined());
     expect(net.count("acting")).toBe(1);
-    expect(sessionKey(fixtureRef).at(-1)).toBe("account:rev-work");
+    expect(sessionKey(testPr).at(-1)).toBe("account:rev-work");
     expect(
       queryClient
         .getQueryCache()
-        .find({ queryKey: actingKey(fixtureRef), exact: true })
+        .find({ queryKey: actingKey(testPr), exact: true })
         ?.getObserversCount(),
     ).toBe(1);
   });
@@ -724,7 +735,7 @@ describe("the active PR's revision", () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(() => renderHook(() => useStatus(), { wrapper: clientWrapper })).toThrow(
-        /octo\/purr#7: a PR hook rendered outside a PrRevisionProvider/,
+        /test:L7: a PR hook rendered outside a PrRevisionProvider/,
       );
     } finally {
       quiet.mockRestore();
@@ -732,8 +743,14 @@ describe("the active PR's revision", () => {
   });
 
   it("when PrRevisionProvider is mounted for another PR, useActivePrRevision falls back to cached actingOf(ref)", async () => {
-    const secondRef = { owner: "octo", repo: "purr", number: 8 };
-    const secondPr = "/api/pr/octo/purr/8";
+    const secondRef = {
+      locator: "test:L8",
+      repoPath: "octo/purr",
+      repoName: "purr",
+      repoOwner: "octo",
+      number: 8,
+    };
+    const secondPr = prApiPath(secondRef);
     server((path) => {
       if (path === `${secondPr}/acting`)
         return json(acting({ revision: "rev-other" }), "rev-other");
@@ -749,28 +766,28 @@ describe("a tab's remembered identity", () => {
   it("adoptActing records the tab's identity", async () => {
     let answer = acting();
     server((path) => (path === `${PR}/acting` ? json(answer, answer.revision) : json({})));
-    await ensureActing(fixtureRef);
-    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-work" });
-    expect(readSession().tabActing).toEqual({ "octo/purr#7": "u-work" });
+    await ensureActing(testPr);
+    expect(useUi.getState().tabActing).toEqual({ "test:L7": "u-work" });
+    expect(readSession().tabActing).toEqual({ "test:L7": "u-work" });
 
     // The same identity again changes nothing (no render, no write).
     const before = useUi.getState();
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     expect(useUi.getState()).toBe(before);
 
     // Re-routed to another identity: the tab remembers that one.
-    answer = acting({ userId: "u-home", login: "home", revision: "rev-home" });
+    answer = acting({ identityKey: "u-home", login: "home", revision: "rev-home" });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
-    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-home" });
+    expect(useUi.getState().tabActing).toEqual({ "test:L7": "u-home" });
 
     // An answer naming no identity (the default user not known yet) forgets it.
-    answer = acting({ userId: null, login: null, revision: "rev-none" });
+    answer = acting({ identityKey: null, login: null, revision: "rev-none" });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     expect(useUi.getState().tabActing).toEqual({});
     expect(readSession().tabActing).toEqual({});
@@ -782,25 +799,28 @@ describe("a tab's remembered identity", () => {
       vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
         Promise.resolve(
           urlOf(input) === `${PR}/acting` && init?.method === "PUT"
-            ? json(acting({ userId: "u-home", login: "home", revision: "rev-home" }), "rev-home")
+            ? json(
+                acting({ identityKey: "u-home", login: "home", revision: "rev-home" }),
+                "rev-home",
+              )
             : json(acting(), "rev-work"),
         ),
       ),
     );
-    await ensureActing(fixtureRef);
-    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    await act(() => result.current.mutateAsync({ userId: "u-home" }));
-    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-home" });
+    await ensureActing(testPr);
+    const { result } = renderHook(() => useSwitchActing(testPr), { wrapper });
+    await act(() => result.current.mutateAsync({ identityKey: "u-home" }));
+    expect(useUi.getState().tabActing).toEqual({ "test:L7": "u-home" });
   });
 
   it("a restored tab names its remembered identity on its first acting request", async () => {
-    resetUi({ pr: fixtureRef, routeSettled: true, tabActing: { "octo/purr#7": "u-home" } });
+    resetUi({ pr: testPr, tabs: [testPr], routeSettled: true, tabActing: { "test:L7": "u-home" } });
     const sent = identityServer((path) =>
       path === `${PR}/acting`
-        ? json(acting({ userId: "u-home", login: "home", revision: "rev-home" }), "rev-home")
+        ? json(acting({ identityKey: "u-home", login: "home", revision: "rev-home" }), "rev-home")
         : json(makeStatus(), "rev-home"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     await api(`${PR}/status`);
     expect(sent).toEqual([
       { path: `${PR}/acting`, identity: "u-home" },
@@ -809,25 +829,25 @@ describe("a tab's remembered identity", () => {
   });
 
   it("once answered, the tab names the answer's identity, not the remembered one", async () => {
-    resetUi({ pr: fixtureRef, routeSettled: true, tabActing: { "octo/purr#7": "u-gone" } });
+    resetUi({ pr: testPr, tabs: [testPr], routeSettled: true, tabActing: { "test:L7": "u-gone" } });
     // The remembered identity was removed: the server re-routed the tab.
     const sent = identityServer((path) =>
       path === `${PR}/acting` ? json(acting(), "rev-work") : json(makeStatus(), "rev-work"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     await api(`${PR}/status`);
     expect(sent.map((s) => s.identity)).toEqual(["u-gone", "u-work"]);
-    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-work" });
+    expect(useUi.getState().tabActing).toEqual({ "test:L7": "u-work" });
   });
 
   it("an answer naming no identity outranks a remembered one on a re-read", async () => {
-    resetUi({ pr: fixtureRef, routeSettled: true, tabActing: { "octo/purr#7": "u-home" } });
-    queryClient.setQueryData(actingKey(fixtureRef), {
-      ...acting({ userId: null, login: null }),
+    resetUi({ pr: testPr, tabs: [testPr], routeSettled: true, tabActing: { "test:L7": "u-home" } });
+    queryClient.setQueryData(actingKey(testPr), {
+      ...acting({ identityKey: null, login: null }),
       previousRevision: null,
     });
-    const sent = identityServer(() => json(acting({ userId: null, login: null }), "rev-work"));
-    await queryClient.fetchQuery({ ...actingQuery(fixtureRef), staleTime: 0 });
+    const sent = identityServer(() => json(acting({ identityKey: null, login: null }), "rev-work"));
+    await queryClient.fetchQuery({ ...actingQuery(testPr), staleTime: 0 });
     expect(sent).toEqual([{ path: `${PR}/acting`, identity: null }]);
   });
 
@@ -835,12 +855,12 @@ describe("a tab's remembered identity", () => {
     const sent = identityServer((path) =>
       path === `${PR}/acting` ? json(acting(), "rev-work") : json({}, "rev-work"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(sent).toEqual([{ path: `${PR}/acting`, identity: null }]);
   });
 
   it("a PR request whose acting answer could not be read names no identity, remembered or not", async () => {
-    resetUi({ pr: fixtureRef, routeSettled: true, tabActing: { "octo/purr#7": "u-home" } });
+    resetUi({ pr: testPr, tabs: [testPr], routeSettled: true, tabActing: { "test:L7": "u-home" } });
     const sent = identityServer((path) =>
       path === `${PR}/acting`
         ? new Response(JSON.stringify({ error: "signed out", code: "signed-out" }), {
@@ -849,7 +869,7 @@ describe("a tab's remembered identity", () => {
           })
         : json({}),
     );
-    await expect(ensureActing(fixtureRef)).resolves.toBeNull();
+    await expect(ensureActing(testPr)).resolves.toBeNull();
     await api(`${PR}/status`).catch(() => {});
     expect(sent).toEqual([
       { path: `${PR}/acting`, identity: "u-home" },
@@ -862,7 +882,7 @@ describe("a tab's remembered identity", () => {
 const guessed = (over: Partial<PrActingPayload> = {}): PrActingPayload =>
   acting({
     notice: { reason: "default", from: null },
-    choices: [{ userId: "u-home", login: "home" }],
+    choices: [{ identityKey: "u-home", login: "home" }],
     remembered: null,
     ...over,
   });
@@ -891,22 +911,24 @@ describe("unanswered guesses and remembered choices", () => {
   it("an unanswered notice is not saved as the tab's identity", async () => {
     let answer = guessed();
     server((path) => (path === `${PR}/acting` ? json(answer, answer.revision) : json({})));
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(useUi.getState().tabActing).toEqual({});
     expect(readSession().tabActing ?? {}).toEqual({});
 
     // Keep answers it: the notice is gone, and the tab records its identity.
     answer = guessed({ notice: null });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
-    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-work" });
-    expect(readSession().tabActing).toEqual({ "octo/purr#7": "u-work" });
+    expect(useUi.getState().tabActing).toEqual({ "test:L7": "u-work" });
+    expect(readSession().tabActing).toEqual({ "test:L7": "u-work" });
 
     // An unanswered re-route notice (`from` set) also forgets it until answered.
-    answer = guessed({ notice: { reason: "default", from: { userId: "u-gone", login: "gone" } } });
+    answer = guessed({
+      notice: { reason: "default", from: { identityKey: "u-gone", login: "gone" } },
+    });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     expect(useUi.getState().tabActing).toEqual({});
     expect(readSession().tabActing ?? {}).toEqual({});
@@ -914,52 +936,52 @@ describe("unanswered guesses and remembered choices", () => {
     // Answered again: recorded; a guess again forgets it; Keep records it.
     answer = guessed({ notice: null });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
-    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-work" });
+    expect(useUi.getState().tabActing).toEqual({ "test:L7": "u-work" });
 
     answer = guessed();
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     expect(useUi.getState().tabActing).toEqual({});
 
     answer = guessed({ notice: null });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
-    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-work" });
-    expect(readSession().tabActing).toEqual({ "octo/purr#7": "u-work" });
+    expect(useUi.getState().tabActing).toEqual({ "test:L7": "u-work" });
+    expect(readSession().tabActing).toEqual({ "test:L7": "u-work" });
   });
 
   it("a relaunched tab with an unanswered re-route notice sends no identity on its first acting GET", async () => {
     resetUi({
-      pr: fixtureRef,
-      tabs: [fixtureRef],
+      pr: testPr,
+      tabs: [testPr],
       routeSettled: true,
-      tabActing: { "octo/purr#7": "u-gone" },
+      tabActing: { "test:L7": "u-gone" },
     });
     const calls = callServer(() =>
       json(
-        guessed({ notice: { reason: "default", from: { userId: "u-gone", login: "gone" } } }),
+        guessed({ notice: { reason: "default", from: { identityKey: "u-gone", login: "gone" } } }),
         "rev-work",
       ),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, "u-gone"]]);
     expect(useUi.getState().tabActing).toEqual({});
     expect(readSession().tabActing ?? {}).toEqual({});
 
     // Relaunch: restore persisted session state with a fresh query cache.
-    queryClient.removeQueries({ queryKey: actingKey(fixtureRef), exact: true });
+    queryClient.removeQueries({ queryKey: actingKey(testPr), exact: true });
     resetUi({
-      pr: fixtureRef,
-      tabs: [fixtureRef],
+      pr: testPr,
+      tabs: [testPr],
       routeSettled: true,
       tabActing: readSession().tabActing ?? {},
     });
     calls.length = 0;
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
   });
 
@@ -969,55 +991,55 @@ describe("unanswered guesses and remembered choices", () => {
         ? json(
             guessed({
               notice: null,
-              remembered: { scope: "owner", userId: "u-work", login: "work" },
+              remembered: { scope: "owner", identityKey: "u-work", login: "work" },
             }),
             "rev-work",
           )
         : json(guessed(), "rev-work"),
     );
-    await ensureActing(fixtureRef);
-    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    await act(() => result.current.mutateAsync({ userId: "u-work", remember: "owner" }));
-    await act(() => result.current.mutateAsync({ userId: "u-work" }));
+    await ensureActing(testPr);
+    const { result } = renderHook(() => useSwitchActing(testPr), { wrapper });
+    await act(() => result.current.mutateAsync({ identityKey: "u-work", remember: "owner" }));
+    await act(() => result.current.mutateAsync({ identityKey: "u-work" }));
     expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
-      { userId: "u-work", remember: "owner" },
-      { userId: "u-work" },
+      { identityKey: "u-work", remember: "owner" },
+      { identityKey: "u-work" },
     ]);
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered).toEqual({
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.remembered).toEqual({
       scope: "owner",
-      userId: "u-work",
+      identityKey: "u-work",
       login: "work",
     });
   });
 
   it("forget adopts the answer without a remembered choice", async () => {
-    const remembered = { scope: "repo" as const, userId: "u-work", login: "work" };
+    const remembered = { scope: "repo" as const, identityKey: "u-work", login: "work" };
     const calls = callServer((method, path) =>
       method === "DELETE" && path === `${PR}/acting/remembered`
         ? json(guessed({ notice: null, remembered: null }), "rev-work")
         : json(guessed({ notice: null, remembered }), "rev-work"),
     );
-    await ensureActing(fixtureRef);
-    const { result } = renderHook(() => useForgetRemembered(fixtureRef), { wrapper });
+    await ensureActing(testPr);
+    const { result } = renderHook(() => useForgetRemembered(testPr), { wrapper });
     await act(() => result.current.mutateAsync(remembered));
     // The choice the tab shows: forgotten only while it is still the one remembered.
     expect(calls.filter((call) => call.method === "DELETE")).toEqual([
       {
         method: "DELETE",
         path: `${PR}/acting/remembered`,
-        body: { scope: "repo", userId: "u-work" },
+        body: { scope: "repo", identityKey: "u-work" },
         identity: "u-work",
       },
     ]);
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered).toBeNull();
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.remembered).toBeNull();
     expect(
-      queryClient.getMutationCache().find({ mutationKey: actingSwitchKey(fixtureRef) }),
+      queryClient.getMutationCache().find({ mutationKey: actingSwitchKey(testPr) }),
     ).toBeDefined();
   });
 
   it("forget sends the choice shown when the user acted, not one adopted while it waited", async () => {
-    const shown = { scope: "repo" as const, userId: "u-work", login: "work" };
-    const other = { scope: "owner" as const, userId: "u-home", login: "home" };
+    const shown = { scope: "repo" as const, identityKey: "u-work", login: "work" };
+    const other = { scope: "owner" as const, identityKey: "u-home", login: "home" };
     const { promise: putHeld, resolve: releasePut } = Promise.withResolvers<void>();
     const calls: { method: string; body: unknown }[] = [];
     vi.stubGlobal(
@@ -1039,14 +1061,14 @@ describe("unanswered guesses and remembered choices", () => {
         return json(guessed({ notice: null, remembered: shown }), "rev-work");
       }),
     );
-    await ensureActing(fixtureRef);
-    const keep = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    const forget = renderHook(() => useForgetRemembered(fixtureRef), { wrapper });
+    await ensureActing(testPr);
+    const keep = renderHook(() => useSwitchActing(testPr), { wrapper });
+    const forget = renderHook(() => useForgetRemembered(testPr), { wrapper });
     // A Keep is in flight; Forget, clicked meanwhile, waits behind it (one scope per PR).
     let kept: Promise<unknown> = Promise.resolve();
     let forgot: Promise<unknown> = Promise.resolve();
     act(() => {
-      kept = keep.result.current.mutateAsync({ userId: "u-work" });
+      kept = keep.result.current.mutateAsync({ identityKey: "u-work" });
       forgot = forget.result.current.mutateAsync(shown);
     });
     releasePut();
@@ -1057,12 +1079,12 @@ describe("unanswered guesses and remembered choices", () => {
     // The DELETE names what the user saw (repo → work), never the owner choice adopted later,
     // so the server can refuse it as changed instead of forgetting a choice nobody was shown.
     expect(calls.filter((call) => call.method === "DELETE").map((call) => call.body)).toEqual([
-      { scope: "repo", userId: "u-work" },
+      { scope: "repo", identityKey: "u-work" },
     ]);
   });
 
   it("a forget refused because the remembered choice changed re-reads the answer", async () => {
-    const shown = { scope: "repo" as const, userId: "u-work", login: "work" };
+    const shown = { scope: "repo" as const, identityKey: "u-work", login: "work" };
     let remembered = shown;
     const calls = callServer((method) =>
       method === "DELETE"
@@ -1072,14 +1094,14 @@ describe("unanswered guesses and remembered choices", () => {
           )
         : json(guessed({ notice: null, remembered }), "rev-work"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     // Another window remembered someone else meanwhile.
-    remembered = { scope: "repo", userId: "u-home", login: "home" };
-    const { result } = renderHook(() => useForgetRemembered(fixtureRef), { wrapper });
+    remembered = { scope: "repo", identityKey: "u-home", login: "home" };
+    const { result } = renderHook(() => useForgetRemembered(testPr), { wrapper });
     await act(() => expect(result.current.mutateAsync(shown)).rejects.toThrow());
     await vi.waitFor(() =>
       expect(
-        queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered?.userId,
+        queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.remembered?.identityKey,
       ).toBe("u-home"),
     );
     expect(calls.filter((call) => call.method === "GET")).toHaveLength(2);
@@ -1090,7 +1112,7 @@ describe("unanswered guesses and remembered choices", () => {
     const calls = callServer((_method, path) =>
       path === `${PR}/acting` ? json(answer, answer.revision) : json(makeStatus(), "rev-work"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     calls.length = 0;
 
     // The stream reconnects (a restarted server lost the binding): the guess is read again,
@@ -1103,11 +1125,11 @@ describe("unanswered guesses and remembered choices", () => {
     // Answered (another window kept it): the answer is re-read, then names its identity.
     answer = guessed({ notice: null });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     calls.length = 0;
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     await api(`${PR}/status`);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([
@@ -1124,13 +1146,13 @@ describe("unanswered guesses and remembered choices", () => {
 
 describe("a guessed tab's requests", () => {
   it("its reads name no identity, and its writes, switch and forget name it", async () => {
-    const remembered = { scope: "repo" as const, userId: "u-work", login: "work" };
+    const remembered = { scope: "repo" as const, identityKey: "u-work", login: "work" };
     const calls = callServer((method, path) =>
       path === `${PR}/acting` || path === `${PR}/acting/remembered`
         ? json(guessed({ remembered, ...(method === "GET" ? {} : { notice: null }) }), "rev-work")
         : json({}, "rev-work"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     calls.length = 0;
 
     // Sent before any reconnect re-read: a server that lost the binding must not bind the
@@ -1147,12 +1169,12 @@ describe("a guessed tab's requests", () => {
 
     // Forget and Keep name it too: the server checks them against the tab's binding.
     calls.length = 0;
-    const forget = renderHook(() => useForgetRemembered(fixtureRef), { wrapper });
+    const forget = renderHook(() => useForgetRemembered(testPr), { wrapper });
     await act(() =>
-      forget.result.current.mutateAsync({ scope: "repo", userId: "u-work", login: "work" }),
+      forget.result.current.mutateAsync({ scope: "repo", identityKey: "u-work", login: "work" }),
     );
-    const keep = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    await act(() => keep.result.current.mutateAsync({ userId: "u-work" }));
+    const keep = renderHook(() => useSwitchActing(testPr), { wrapper });
+    await act(() => keep.result.current.mutateAsync({ identityKey: "u-work" }));
     expect(calls.map((call) => [call.method, call.path, call.identity])).toEqual([
       ["DELETE", `${PR}/acting/remembered`, "u-work"],
       ["PUT", `${PR}/acting`, "u-work"],
@@ -1161,12 +1183,12 @@ describe("a guessed tab's requests", () => {
 
   it("a re-routed tab's reads name no identity while its notice is unanswered", async () => {
     const answer = guessed({
-      notice: { reason: "default", from: { userId: "u-gone", login: "gone" } },
+      notice: { reason: "default", from: { identityKey: "u-gone", login: "gone" } },
     });
     const calls = callServer((_method, path) =>
       path === `${PR}/acting` ? json(answer, answer.revision) : json({}, "rev-work"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     calls.length = 0;
     await api(`${PR}/status`);
     await post(`${PR}/review/conversation`, { body: "hi" });
@@ -1188,7 +1210,7 @@ describe("a guessed tab's requests", () => {
     const calls = callServer((_method, path) =>
       path === `${PR}/acting` ? json(guessed(), "rev-work") : json({}, "rev-work"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     // Hold the re-read so the read below waits on it.
     vi.mocked(fetch).mockImplementationOnce((input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({
@@ -1199,7 +1221,7 @@ describe("a guessed tab's requests", () => {
       });
       return reread.promise;
     });
-    void queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" });
+    void queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" });
     const read = api(`${PR}/status`);
     await flush();
     reread.resolve(json(guessed({ notice: null }), "rev-work"));
@@ -1221,38 +1243,41 @@ describe("a PR's own account reset", () => {
         if (path === `${PR}/acting` && init?.method === "PUT") {
           bodies.push(typeof init.body === "string" ? JSON.parse(init.body) : null);
           return Promise.resolve(
-            json(acting({ userId: "u-home", login: "home", revision: "rev-home" }), "rev-home"),
+            json(
+              acting({ identityKey: "u-home", login: "home", revision: "rev-home" }),
+              "rev-home",
+            ),
           );
         }
         return Promise.resolve(json(acting(), "rev-work"));
       }),
     );
-    await ensureActing(fixtureRef);
-    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    await act(() => result.current.mutateAsync({ userId: "u-home" }));
-    expect(bodies).toEqual([{ userId: "u-home" }]);
+    await ensureActing(testPr);
+    const { result } = renderHook(() => useSwitchActing(testPr), { wrapper });
+    await act(() => result.current.mutateAsync({ identityKey: "u-home" }));
+    expect(bodies).toEqual([{ identityKey: "u-home" }]);
     const answer = queryClient.getQueryData<PrActingPayload & { previousRevision: string | null }>(
-      actingKey(fixtureRef),
+      actingKey(testPr),
     );
     expect(answer).toMatchObject({
-      userId: "u-home",
+      identityKey: "u-home",
       login: "home",
       revision: "rev-home",
       previousRevision: "rev-work",
     });
-    expect(statusKey(fixtureRef).at(-1)).toBe("account:rev-home");
+    expect(statusKey(testPr).at(-1)).toBe("account:rev-home");
   });
 
   it("a revision change removes the PR's viewer queries of the old revision", async () => {
     let answer = acting();
     server((path) => (path === `${PR}/acting` ? json(answer, answer.revision) : json({})));
-    await ensureActing(fixtureRef);
-    const oldReview = reviewKey(fixtureRef);
-    const oldStatus = statusKey(fixtureRef);
+    await ensureActing(testPr);
+    const oldReview = reviewKey(testPr);
+    const oldStatus = statusKey(testPr);
     queryClient.setQueryData(oldReview, makeReview());
     queryClient.setQueryData(oldStatus, makeStatus());
-    answer = acting({ userId: "u-home", login: "home", revision: "rev-home" });
-    await queryClient.refetchQueries({ queryKey: actingKey(fixtureRef) });
+    answer = acting({ identityKey: "u-home", login: "home", revision: "rev-home" });
+    await queryClient.refetchQueries({ queryKey: actingKey(testPr) });
     await vi.waitFor(() => expect(queryClient.getQueryState(oldReview)).toBeUndefined());
     // Shared GitHub data stays: the switched tab shows it until its own answers land.
     expect(queryClient.getQueryData(oldStatus)).toBeDefined();
@@ -1264,29 +1289,29 @@ describe("a PR's own account reset", () => {
       path === `${PR}/acting`
         ? json(answer, answer.revision)
         : path === `${OTHER}/acting`
-          ? json(acting({ userId: "u-x", revision: "rev-x" }), "rev-x")
+          ? json(acting({ identityKey: "u-x", revision: "rev-x" }), "rev-x")
           : json({}),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     await ensureActing(otherRef);
     const otherReview = reviewKey(otherRef);
     queryClient.setQueryData(otherReview, makeReview());
     const otherMutation = pendingMutation(otherRef);
-    const ownMutation = pendingMutation(fixtureRef);
+    const ownMutation = pendingMutation(testPr);
     const otherIntent = queueIntent(otherRef);
-    const ownIntent = queueIntent(fixtureRef);
-    const otherEpoch = getClientEpoch("octo/purr#8");
-    const ownEpoch = getClientEpoch("octo/purr#7");
-    answer = acting({ userId: "u-home", login: "home", revision: "rev-home" });
-    await queryClient.refetchQueries({ queryKey: actingKey(fixtureRef) });
+    const ownIntent = queueIntent(testPr);
+    const otherEpoch = getClientEpoch("test:L8");
+    const ownEpoch = getClientEpoch("test:L7");
+    answer = acting({ identityKey: "u-home", login: "home", revision: "rev-home" });
+    await queryClient.refetchQueries({ queryKey: actingKey(testPr) });
     await flush();
     expect(ownMutation()).toBe(false);
     expect(ownIntent.outcome()).toMatchObject({ kind: "refused", code: "account-changed" });
-    expect(getClientEpoch("octo/purr#7")).toBe(ownEpoch + 1);
+    expect(getClientEpoch("test:L7")).toBe(ownEpoch + 1);
     expect(otherMutation()).toBe(true);
     expect(otherIntent.outcome()).toBeNull();
     expect(queryClient.getQueryData(otherReview)).toBeDefined();
-    expect(getClientEpoch("octo/purr#8")).toBe(otherEpoch);
+    expect(getClientEpoch("test:L8")).toBe(otherEpoch);
   });
 
   it("a global reset moves the epoch of a default-served PR and not of a PR served by another identity", async () => {
@@ -1296,19 +1321,19 @@ describe("a PR's own account reset", () => {
       path === `${PR}/acting`
         ? json(acting({ revision: "rev-1" }), "rev-1")
         : path === `${OTHER}/acting`
-          ? json(acting({ userId: "u-x", revision: "rev-x" }), "rev-x")
+          ? json(acting({ identityKey: "u-x", revision: "rev-x" }), "rev-x")
           : json({}),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     await ensureActing(otherRef);
-    const served = getClientEpoch("octo/purr#7");
-    const elsewhere = getClientEpoch("octo/purr#8");
+    const served = getClientEpoch("test:L7");
+    const elsewhere = getClientEpoch("test:L8");
     const global = getClientEpoch();
     await setAccountRevision("rev-2");
     await handleAccountRevisionChange();
     expect(getClientEpoch()).toBe(global + 1);
-    expect(getClientEpoch("octo/purr#7")).toBeGreaterThan(served);
-    expect(getClientEpoch("octo/purr#8")).toBe(elsewhere);
+    expect(getClientEpoch("test:L7")).toBeGreaterThan(served);
+    expect(getClientEpoch("test:L8")).toBe(elsewhere);
   });
 
   it("a revision change does not cancel the acting query or the switch that caused it", async () => {
@@ -1321,30 +1346,26 @@ describe("a PR's own account reset", () => {
           : Promise.resolve(json(acting(), "rev-work")),
       ),
     );
-    await ensureActing(fixtureRef);
-    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
+    await ensureActing(testPr);
+    const { result } = renderHook(() => useSwitchActing(testPr), { wrapper });
     let switched: PrActingPayload | undefined;
     const done = act(async () => {
-      switched = await result.current.mutateAsync({ userId: "u-home" });
+      switched = await result.current.mutateAsync({ identityKey: "u-home" });
     });
     await vi.waitFor(() =>
       expect(
-        queryClient.getMutationCache().find({ mutationKey: actingSwitchKey(fixtureRef) }),
+        queryClient.getMutationCache().find({ mutationKey: actingSwitchKey(testPr) }),
       ).toBeDefined(),
     );
     put.resolve(
-      json(acting({ userId: "u-home", login: "home", revision: "rev-home" }), "rev-home"),
+      json(acting({ identityKey: "u-home", login: "home", revision: "rev-home" }), "rev-home"),
     );
     await done;
     await flush();
     expect(switched?.revision).toBe("rev-home");
-    const mutation = queryClient
-      .getMutationCache()
-      .find({ mutationKey: actingSwitchKey(fixtureRef) });
+    const mutation = queryClient.getMutationCache().find({ mutationKey: actingSwitchKey(testPr) });
     expect(mutation?.state.status).toBe("success");
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.revision).toBe(
-      "rev-home",
-    );
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.revision).toBe("rev-home");
   });
 });
 
@@ -1355,7 +1376,7 @@ describe("PR-scoped answers across a global change", () => {
     const batch = Promise.withResolvers<Response>();
     server((path) =>
       path === `${OTHER}/acting`
-        ? json(acting({ userId: "u-x", revision: "rev-x" }), "rev-x")
+        ? json(acting({ identityKey: "u-x", revision: "rev-x" }), "rev-x")
         : path === `${OTHER}/highlight/bulk`
           ? batch.promise
           : json({}),
@@ -1377,33 +1398,33 @@ describe("PR-scoped answers across a global change", () => {
 describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
   it("a restored tab's remembered identity wins over via", async () => {
     resetUi({
-      pr: fixtureRef,
-      tabs: [fixtureRef],
+      pr: testPr,
+      tabs: [testPr],
       routeSettled: true,
-      tabActing: { "octo/purr#7": "u-home" },
+      tabActing: { "test:L7": "u-home" },
     });
-    openPr(fixtureRef, undefined, ["u-work"]);
-    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": ["u-work"] });
+    openPr(testPr, undefined, ["u-work"]);
+    expect(useUi.getState().tabRouteVia).toEqual({ "test:L7": ["u-work"] });
 
     const calls = callServer(() =>
-      json(acting({ userId: "u-home", login: "home", revision: "rev-home" }), "rev-home"),
+      json(acting({ identityKey: "u-home", login: "home", revision: "rev-home" }), "rev-home"),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, "u-home"]]);
     expect(useUi.getState().tabRouteVia).toEqual({});
   });
 
   it("via is sent only until the first acting answer", async () => {
     resetUi({ pr: null, tabs: [], routeSettled: true });
-    openPr(fixtureRef, undefined, ["u-work+1="]);
-    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": ["u-work+1="] });
+    openPr(testPr, undefined, ["u-work+1="]);
+    expect(useUi.getState().tabRouteVia).toEqual({ "test:L7": ["u-work+1="] });
     expect("tabRouteVia" in readSession()).toBe(false);
 
     let answer = guessed();
     const calls = callServer((_method, path) =>
       path.startsWith(`${PR}/acting`) ? json(answer, answer.revision) : json({}),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([
       [`${PR}/acting?via=u-work%2B1%3D`, null],
     ]);
@@ -1412,54 +1433,54 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
 
     calls.length = 0;
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
 
     calls.length = 0;
-    queryClient.removeQueries({ queryKey: actingKey(fixtureRef) });
-    await ensureActing(fixtureRef);
+    queryClient.removeQueries({ queryKey: actingKey(testPr) });
+    await ensureActing(testPr);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
 
     // Re-opening a tab that already has an acting answer cached (even an unanswered guess, where
     // `tabActing` is empty) skips setting `tabRouteVia`, so neither a re-read nor a fetch after
     // cache eviction sends `?via=`.
-    openPr(fixtureRef, undefined, ["u-work"]);
-    openPrBackground(fixtureRef, undefined, ["u-work"]);
+    openPr(testPr, undefined, ["u-work"]);
+    openPrBackground(testPr, undefined, ["u-work"]);
     expect(useUi.getState().tabRouteVia).toEqual({});
-    queryClient.removeQueries({ queryKey: actingKey(fixtureRef) });
+    queryClient.removeQueries({ queryKey: actingKey(testPr) });
     calls.length = 0;
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
-    openPr(fixtureRef, undefined, ["u-work"]);
+    openPr(testPr, undefined, ["u-work"]);
     expect(useUi.getState().tabRouteVia).toEqual({});
     calls.length = 0;
     answer = guessed({ notice: null });
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: actingKey(testPr), refetchType: "all" }),
     );
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
 
     // `closeTab` also clears `tabRouteVia` when a tab closes before any acting answer is adopted.
-    queryClient.removeQueries({ queryKey: actingKey(fixtureRef) });
+    queryClient.removeQueries({ queryKey: actingKey(testPr) });
     resetUi({ pr: null, tabs: [], routeSettled: true });
-    openPr(fixtureRef, undefined, ["u-work"]);
-    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": ["u-work"] });
-    closeTab(fixtureRef);
+    openPr(testPr, undefined, ["u-work"]);
+    expect(useUi.getState().tabRouteVia).toEqual({ "test:L7": ["u-work"] });
+    closeTab(testPr);
     expect(useUi.getState().tabRouteVia).toEqual({});
-    openPr(fixtureRef);
+    openPr(testPr);
     calls.length = 0;
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
   });
 
   it("a row with two identities sends both as repeated via params", async () => {
-    resetUi({ pr: fixtureRef, tabs: [fixtureRef], routeSettled: true });
-    openPr(fixtureRef, undefined, ["u-work", "u-home"]);
+    resetUi({ pr: testPr, tabs: [testPr], routeSettled: true });
+    openPr(testPr, undefined, ["u-work", "u-home"]);
     const calls = callServer((_method, path) =>
       path.startsWith(`${PR}/acting`) ? json(guessed(), guessed().revision) : json({}),
     );
-    await ensureActing(fixtureRef);
+    await ensureActing(testPr);
     expect(calls.map((call) => call.path)).toEqual([`${PR}/acting?via=u-work&via=u-home`]);
   });
 
@@ -1467,7 +1488,7 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
     vi.useFakeTimers();
     try {
       resetUi({ pr: null, tabs: [], routeSettled: true });
-      openPr(fixtureRef, undefined, ["u-work"]);
+      openPr(testPr, undefined, ["u-work"]);
 
       let reachable = false;
       let discardedOnce = false;
@@ -1487,12 +1508,12 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
         }),
       );
 
-      const { result } = renderHook(() => usePrRevision(fixtureRef), { wrapper });
+      const { result } = renderHook(() => usePrRevision(testPr), { wrapper });
       await act(() => vi.advanceTimersByTimeAsync(4_000));
       expect(result.current).toBeUndefined();
       expect(paths.length).toBeGreaterThan(0);
       expect(paths.every((p) => p === `${PR}/acting?via=u-work`)).toBe(true);
-      expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": ["u-work"] });
+      expect(useUi.getState().tabRouteVia).toEqual({ "test:L7": ["u-work"] });
 
       const callsDuringOutage = paths.length;
       reachable = true;
@@ -1511,8 +1532,8 @@ describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
 });
 
 describe("a switch against acting reads in flight", () => {
-  const home = acting({ userId: "u-home", login: "home", revision: "rev-home" });
-  const work = acting({ choices: [{ userId: "u-home", login: "home" }] });
+  const home = acting({ identityKey: "u-home", login: "home", revision: "rev-home" });
+  const work = acting({ choices: [{ identityKey: "u-home", login: "home" }] });
 
   /** GETs answer from `gets` in order (each held until released); PUT answers the switch. */
   const heldServer = (put: () => Promise<Response>) => {
@@ -1534,22 +1555,26 @@ describe("a switch against acting reads in flight", () => {
 
   it("an older read landing after the switch keeps the switched identity", async () => {
     const net = heldServer(() => Promise.resolve(json(work, work.revision)));
-    const first = ensureActing(fixtureRef);
+    const first = ensureActing(testPr);
     await vi.waitFor(() => expect(net.gets.length).toBe(1));
-    net.gets[0]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+    net.gets[0]!.release({ ...home, choices: [{ identityKey: "u-work", login: "work" }] });
     await first;
-    staleActing(prKey(fixtureRef));
+    staleActing(prKey(testPr));
     await vi.waitFor(() => expect(net.gets.length).toBe(2));
-    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    await act(() => result.current.mutateAsync({ userId: "u-work" }));
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe("u-work");
+    const { result } = renderHook(() => useSwitchActing(testPr), { wrapper });
+    await act(() => result.current.mutateAsync({ identityKey: "u-work" }));
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.identityKey).toBe(
+      "u-work",
+    );
     // The read started before the switch answers last, with the old identity.
     await act(async () => {
-      net.gets[1]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+      net.gets[1]!.release({ ...home, choices: [{ identityKey: "u-work", login: "work" }] });
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe("u-work");
-    expect(useUi.getState().tabActing[prKey(fixtureRef)]).toBe("u-work");
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.identityKey).toBe(
+      "u-work",
+    );
+    expect(useUi.getState().tabActing[prKey(testPr)]).toBe("u-work");
   });
 
   it("a re-read asked for while the switch posts is read again after it", async () => {
@@ -1558,18 +1583,18 @@ describe("a switch against acting reads in flight", () => {
       await putHeld;
       return json(work, work.revision);
     });
-    const first = ensureActing(fixtureRef);
+    const first = ensureActing(testPr);
     await vi.waitFor(() => expect(net.gets.length).toBe(1));
-    net.gets[0]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+    net.gets[0]!.release({ ...home, choices: [{ identityKey: "u-work", login: "work" }] });
     await first;
-    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
+    const { result } = renderHook(() => useSwitchActing(testPr), { wrapper });
     let switched: Promise<unknown> = Promise.resolve();
     act(() => {
-      switched = result.current.mutateAsync({ userId: "u-work" });
+      switched = result.current.mutateAsync({ identityKey: "u-work" });
     });
     await vi.waitFor(() => expect(net.methods).toContain("PUT"));
     // A `pr-acting` re-read arrives while the PUT is posting; its answer predates the switch.
-    staleActing(prKey(fixtureRef));
+    staleActing(prKey(testPr));
     await vi.waitFor(() => expect(net.gets.length).toBe(2));
     releasePut();
     await act(async () => {
@@ -1578,17 +1603,19 @@ describe("a switch against acting reads in flight", () => {
     // The in-flight read is superseded by a fresh one, sent after the switch.
     await vi.waitFor(() => expect(net.gets.length).toBe(3));
     await act(async () => {
-      net.gets[1]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+      net.gets[1]!.release({ ...home, choices: [{ identityKey: "u-work", login: "work" }] });
       net.gets[2]!.release(work);
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe("u-work");
-    expect(useUi.getState().tabActing[prKey(fixtureRef)]).toBe("u-work");
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.identityKey).toBe(
+      "u-work",
+    );
+    expect(useUi.getState().tabActing[prKey(testPr)]).toBe("u-work");
   });
 
   it("a switch answering after the tab went to the background re-reads a newer answer that landed meanwhile", async () => {
-    resetUi({ pr: fixtureRef, routeSettled: true, tabs: [fixtureRef, otherRef] });
-    let current: PrActingPayload = { ...home, choices: [{ userId: "u-work", login: "work" }] };
+    resetUi({ pr: testPr, routeSettled: true, tabs: [testPr, otherRef] });
+    let current: PrActingPayload = { ...home, choices: [{ identityKey: "u-work", login: "work" }] };
     const { promise: putHeld, resolve: releasePut } = Promise.withResolvers<void>();
     const methods: string[] = [];
     vi.stubGlobal(
@@ -1603,23 +1630,23 @@ describe("a switch against acting reads in flight", () => {
         return json(current, current.revision);
       }),
     );
-    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper: appWrapper });
+    const { result } = renderHook(() => useSwitchActing(testPr), { wrapper: appWrapper });
     await act(async () => {
-      await ensureActing(fixtureRef);
+      await ensureActing(testPr);
     });
     let switched: Promise<unknown> = Promise.resolve();
     act(() => {
-      switched = result.current.mutateAsync({ userId: "u-work" });
+      switched = result.current.mutateAsync({ identityKey: "u-work" });
     });
     await vi.waitFor(() => expect(methods).toContain("PUT"));
     // The user moves to another tab; another window then switches this PR again.
     act(() => useUi.setState({ pr: otherRef }));
-    current = acting({ userId: "u-carol", login: "carol", revision: "rev-carol" });
+    current = acting({ identityKey: "u-carol", login: "carol", revision: "rev-carol" });
     await act(async () => {
-      staleActing(prKey(fixtureRef));
+      staleActing(prKey(testPr));
     });
     await vi.waitFor(() =>
-      expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe(
+      expect(queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.identityKey).toBe(
         "u-carol",
       ),
     );
@@ -1628,10 +1655,10 @@ describe("a switch against acting reads in flight", () => {
       await switched;
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.userId).toBe(
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(testPr))?.identityKey).toBe(
       "u-carol",
     );
-    expect(useUi.getState().tabActing[prKey(fixtureRef)]).toBe("u-carol");
+    expect(useUi.getState().tabActing[prKey(testPr)]).toBe("u-carol");
   });
 
   it("a failed switch reads again in place of the read it cancelled", async () => {
@@ -1643,14 +1670,14 @@ describe("a switch against acting reads in flight", () => {
         }),
       ),
     );
-    const first = ensureActing(fixtureRef);
+    const first = ensureActing(testPr);
     await vi.waitFor(() => expect(net.gets.length).toBe(1));
-    net.gets[0]!.release({ ...home, choices: [{ userId: "u-work", login: "work" }] });
+    net.gets[0]!.release({ ...home, choices: [{ identityKey: "u-work", login: "work" }] });
     await first;
-    staleActing(prKey(fixtureRef));
+    staleActing(prKey(testPr));
     await vi.waitFor(() => expect(net.gets.length).toBe(2));
-    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    await act(() => result.current.mutateAsync({ userId: "u-work" }).catch(() => undefined));
+    const { result } = renderHook(() => useSwitchActing(testPr), { wrapper });
+    await act(() => result.current.mutateAsync({ identityKey: "u-work" }).catch(() => undefined));
     await vi.waitFor(() => expect(net.gets.length).toBe(3));
   });
 });

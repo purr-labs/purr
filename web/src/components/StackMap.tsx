@@ -9,7 +9,7 @@ import type { PrIdentity, PrRefPayload, PrStack } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
 
 import { Text } from "@/ui";
-import { prRefKey } from "../lib/prRef.ts";
+
 import { prStatusChip } from "../lib/prState.ts";
 import { layerIdentity, layerRef } from "../lib/stackLayers.ts";
 import { CopyBranchButton } from "./CopyBranchButton.tsx";
@@ -178,7 +178,7 @@ export const StackMap = ({
       <ul className={stackMapListClass}>
         {layersTopFirst.map((layer) => {
           const isCurrent = layer.number === activeRef.number;
-          const key = prRefKey(layerRef(activeRef, layer));
+          const key = layer.locator;
           const isOpen = !isCurrent && openKeys.has(key);
           const chip = prStatusChip(layer.state, layer.isDraft);
           const dotKind =

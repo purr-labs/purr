@@ -19,6 +19,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { builtLocator } from "./helpers/builtKeys.ts";
 import { pollerOf } from "../src/server.ts";
 import { createPoller, type PrStatus, type QueueObservation } from "../src/poller.ts";
 import { AccountChangedError, type Account } from "../src/account/account.ts";
@@ -70,10 +71,13 @@ const identitiesAnswer = (numbers: number[], headOid: string): string =>
     },
   });
 
+const smokeLocator = (number: number): string =>
+  builtLocator("github.com", { owner: "octo", repo: "smoke", number });
+
 const identityBatch = (s: { pr1: string }, numbers: number[]): Promise<Response> =>
   fetch(
     `${new URL(s.pr1).origin}/api/prs/identity?prs=${encodeURIComponent(
-      numbers.map((n) => `octo/smoke#${n}`).join(","),
+      numbers.map((n) => smokeLocator(n)).join(","),
     )}`,
   );
 
@@ -375,7 +379,7 @@ void test("GET /api/prs/identity in flight while the active tab's first bind for
   const res = await strip;
   assert.equal(res.status, 200, await res.clone().text());
   const body = await jsonOf<PrIdentitiesPayload>(res);
-  assert.equal(body.identities["octo/smoke#2"]?.title, "PR 2");
+  assert.equal(body.identities[smokeLocator(2)]?.title, "PR 2");
   assert.equal(poller.identityRecord(ref1), null, "what octocat read for PR 1 was dropped");
 });
 
@@ -434,7 +438,7 @@ void test("with the default signed out, GET /api/prs/identity reads PRs bound to
   const res = await identityBatch(s, [1, 2]);
   assert.equal(res.status, 200, await res.clone().text());
   const body = await jsonOf<PrIdentitiesPayload>(res);
-  assert.equal(body.identities["octo/smoke#2"]?.title, "PR 2", "hubot's PR was read");
+  assert.equal(body.identities[smokeLocator(2)]?.title, "PR 2", "hubot's PR was read");
   assert.equal(body.remote.status, "ok");
   assert.deepEqual(
     s.gh

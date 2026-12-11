@@ -203,9 +203,8 @@ describe("usePurrEvents EventSource client", () => {
 
     // 1. Non-matching owner/repo/number
     instance.emit("move-index-updated", {
-      owner: "other-owner",
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: "L99",
+      repoPath: "other-owner/purr",
       scope: "head",
       base: "base-1111",
       head: "head-2222",
@@ -214,9 +213,8 @@ describe("usePurrEvents EventSource client", () => {
 
     // 2. Non-matching scope
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "different-scope",
       base: "base-1111",
       head: "head-2222",
@@ -225,9 +223,8 @@ describe("usePurrEvents EventSource client", () => {
 
     // 3. Matching event
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "head",
       base: "base-1111",
       head: "head-2222",
@@ -242,9 +239,8 @@ describe("usePurrEvents EventSource client", () => {
     // 4. Matching hidden-whitespace event invalidates the hidden variant
     invalidateSpy.mockClear();
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "head",
       base: "base-1111",
       head: "head-2222",
@@ -260,18 +256,16 @@ describe("usePurrEvents EventSource client", () => {
     // 5. Concurrent hidden + shown events within the same coalesce window invalidate BOTH (neither clobbers the other)
     invalidateSpy.mockClear();
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "head",
       base: "base-1111",
       head: "head-2222",
       mode: "hidden",
     });
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "head",
       base: "base-1111",
       head: "head-2222",
@@ -304,25 +298,22 @@ describe("usePurrEvents EventSource client", () => {
 
     // Emit 3 checkpoint events in rapid succession (e.g. 5ms apart)
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "head",
       base: "base-1111",
       head: "head-2222",
     });
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "head",
       base: "base-1111",
       head: "head-2222",
     });
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "head",
       base: "base-1111",
       head: "head-2222",
@@ -354,9 +345,8 @@ describe("usePurrEvents EventSource client", () => {
 
     const startTime = Date.now();
     instance.emit("move-index-updated", {
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
       scope: "head",
       base: "base-1111",
       head: "head-2222",
@@ -403,13 +393,18 @@ describe("usePurrEvents EventSource client", () => {
       const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
       renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
-      const background = { owner: "other-owner", repo: "other", number: 3 };
+      const background = {
+        locator: "L3",
+        repoPath: "other-owner/other",
+        repoName: "other",
+        repoOwner: "other-owner",
+        number: 3,
+      };
 
       instance.emit("check-annotations-updated", { ...background, commit: "b1" });
       instance.emit("check-annotations-updated", {
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
+        repoPath: fixtureRef.repoPath,
         commit: "head123",
       });
 
@@ -441,15 +436,13 @@ describe("usePurrEvents EventSource client", () => {
       const instance = MockEventSource.instances[0]!;
 
       instance.emit("check-annotations-updated", {
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
+        repoPath: fixtureRef.repoPath,
         commit: "head123",
       });
       instance.emit("check-annotations-updated", {
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
+        repoPath: fixtureRef.repoPath,
         commit: "head123",
       });
 
@@ -465,7 +458,7 @@ describe("usePurrEvents EventSource client", () => {
       expect(handleCheckAnnotationsUpdated("invalid json")).toBe(false);
       expect(
         handleCheckAnnotationsUpdated(
-          JSON.stringify({ owner: fixtureRef.owner, repo: fixtureRef.repo }),
+          JSON.stringify({ repoPath: fixtureRef.repoPath, commit: 42 }),
         ),
       ).toBe(false);
     });
@@ -476,8 +469,14 @@ describe("usePurrEvents EventSource client", () => {
       const updated = vi.spyOn(actions, "reviewRecordsUpdated").mockResolvedValue(undefined);
       renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
-      const background = { owner: "other-owner", repo: "other", number: 3 };
-      const own = { owner: fixtureRef.owner, repo: fixtureRef.repo, number: fixtureRef.number };
+      const background = {
+        locator: "L3",
+        repoPath: "other-owner/other",
+        repoName: "other",
+        repoOwner: "other-owner",
+        number: 3,
+      };
+      const own = { locator: fixtureRef.locator };
 
       instance.emit("review-records-updated", own);
       instance.emit("review-records-updated", background);
@@ -485,7 +484,7 @@ describe("usePurrEvents EventSource client", () => {
 
       await waitFor(() => expect(updated).toHaveBeenCalledTimes(2));
       expect(updated).toHaveBeenCalledWith(own);
-      expect(updated).toHaveBeenCalledWith(background);
+      expect(updated).toHaveBeenCalledWith({ locator: background.locator });
     });
 
     it("rechecks the PR on screen when the stream REopens, not on its first open", () => {
@@ -501,7 +500,13 @@ describe("usePurrEvents EventSource client", () => {
     });
 
     it("on reconnect, every open tab rechecks: the one on screen first, then the rest one at a time", async () => {
-      const background = { owner: "other-owner", repo: "other", number: 3 };
+      const background = {
+        locator: "L3",
+        repoPath: "other-owner/other",
+        repoName: "other",
+        repoOwner: "other-owner",
+        number: 3,
+      };
       seedSession(queryClient, fixtureRef, makeSession());
       seedSession(queryClient, background, makeSession());
       useUi.setState({ tabs: [background, fixtureRef] });
@@ -527,7 +532,7 @@ describe("usePurrEvents EventSource client", () => {
       const updated = vi.spyOn(actions, "reviewRecordsUpdated").mockResolvedValue(undefined);
       expect(handleReviewRecordsUpdated("invalid json")).toBe(false);
       expect(
-        handleReviewRecordsUpdated(JSON.stringify({ owner: fixtureRef.owner, repo: "purr" })),
+        handleReviewRecordsUpdated(JSON.stringify({ repoPath: fixtureRef.repoPath, number: 7 })),
       ).toBe(false);
       expect(updated).not.toHaveBeenCalled();
     });
@@ -537,9 +542,8 @@ describe("usePurrEvents EventSource client", () => {
       const { unmount } = renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
       instance.emit("review-records-updated", {
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
+        repoPath: fixtureRef.repoPath,
       });
       unmount();
       await new Promise((resolve) => setTimeout(resolve, COALESCE_WINDOW_MS * 2));
@@ -592,9 +596,8 @@ describe("usePurrEvents EventSource client", () => {
       const instance = MockEventSource.instances[0]!;
       act(() => {
         instance.emit("snapshot-changed", {
-          owner: fixtureRef.owner,
-          repo: fixtureRef.repo,
-          number: fixtureRef.number,
+          locator: fixtureRef.locator,
+          repoPath: fixtureRef.repoPath,
           snapshotId: "B",
         });
       });
@@ -626,9 +629,8 @@ describe("usePurrEvents EventSource client", () => {
       const instance = MockEventSource.instances[0]!;
 
       instance.emit("move-index-updated", {
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
+        repoPath: fixtureRef.repoPath,
         scope: "head",
         base: "base-1111",
         head: "head-2222",
@@ -827,7 +829,13 @@ describe("handleStatusChanged", () => {
 
   it("leaves a PR without an open tab alone", () => {
     const client = newClient();
-    const other = { owner: "other-owner", repo: "other", number: 99 };
+    const other = {
+      locator: "L99",
+      repoPath: "other-owner/other",
+      repoName: "other",
+      repoOwner: "other-owner",
+      number: 99,
+    };
     useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
     client.setQueryData(statusKey(other), status);
 
@@ -881,21 +889,31 @@ describe("handlePrActing", () => {
         );
         return Promise.resolve(
           new Response(
-            JSON.stringify({ userId: "u", login: "u", revision: "r", notice: null, choices: [] }),
+            JSON.stringify({
+              identityKey: "u",
+              login: "u",
+              revision: "r",
+              notice: null,
+              choices: [],
+            }),
             { status: 200, headers: { "content-type": "application/json", "x-purr-account": "r" } },
           ),
         );
       }),
     );
-    const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+    const other = {
+      ...fixtureRef,
+      locator: `L${fixtureRef.number + 1}`,
+      number: fixtureRef.number + 1,
+    };
     const uninstall = installPrScope();
     await ensureActing(fixtureRef);
     await ensureActing(other);
     reads.length = 0;
     try {
       expect(handlePrActing(JSON.stringify(fixtureRef))).toBe(true);
-      await waitFor(() => expect(reads).toContain(`/api/pr/octo/purr/${fixtureRef.number}/acting`));
-      expect(reads).not.toContain(`/api/pr/octo/purr/${other.number}/acting`);
+      await waitFor(() => expect(reads).toContain(`/api/pr/${fixtureRef.locator}/acting`));
+      expect(reads).not.toContain(`/api/pr/${other.locator}/acting`);
       expect(handlePrActing("{}")).toBe(false);
     } finally {
       uninstall();
@@ -948,16 +966,30 @@ describe("handlePrActing", () => {
         );
         return Promise.resolve(
           new Response(
-            JSON.stringify({ userId: "u", login: "u", revision: "r", notice: null, choices: [] }),
+            JSON.stringify({
+              identityKey: "u",
+              login: "u",
+              revision: "r",
+              notice: null,
+              choices: [],
+            }),
             { status: 200, headers: { "content-type": "application/json", "x-purr-account": "r" } },
           ),
         );
       }),
     );
-    const restored = { ...fixtureRef, number: fixtureRef.number + 1 };
-    const closed = { ...fixtureRef, number: fixtureRef.number + 2 };
+    const restored = {
+      ...fixtureRef,
+      locator: `L${fixtureRef.number + 1}`,
+      number: fixtureRef.number + 1,
+    };
+    const closed = {
+      ...fixtureRef,
+      locator: `L${fixtureRef.number + 2}`,
+      number: fixtureRef.number + 2,
+    };
     useUi.setState({ pr: fixtureRef, tabs: [fixtureRef, restored] });
-    const strip = identityQueryKey("octo/purr#7,octo/purr#8");
+    const strip = identityQueryKey("prs", `${fixtureRef.locator},${restored.locator}`);
     const seedStrip = (): void => {
       queryClient.setQueryData(strip, { identities: {}, nextAttemptAt: null });
     };
@@ -974,26 +1006,14 @@ describe("handlePrActing", () => {
       // The active tab has an answer: only its acting answer is read again.
       expect(handlePrActing(JSON.stringify(fixtureRef))).toBe(true);
       expect(stripInvalidated()).toBe(false);
-      await waitFor(() => expect(reads).toContain(`/api/pr/octo/purr/${fixtureRef.number}/acting`));
+      await waitFor(() => expect(reads).toContain(`/api/pr/${fixtureRef.locator}/acting`));
       // A restored tab never opened has none: the tab strip identities are read again.
       expect(handlePrActing(JSON.stringify(restored))).toBe(true);
       expect(stripInvalidated()).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(reads).not.toContain(`/api/pr/octo/purr/${restored.number}/acting`);
+      expect(reads).not.toContain(`/api/pr/${restored.locator}/acting`);
     } finally {
       uninstall();
-    }
-  });
-
-  it("pr-acting finds an open tab whatever case its owner and repo are spelled in", () => {
-    const strip = identityQueryKey("octo/purr#9");
-    queryClient.setQueryData(strip, { identities: {}, nextAttemptAt: null });
-    useUi.setState({ pr: null, tabs: [{ owner: "Octo", repo: "Purr", number: 9 }] });
-    try {
-      expect(handlePrActing(JSON.stringify({ owner: "octo", repo: "purr", number: 9 }))).toBe(true);
-      expect(queryClient.getQueryState(strip)?.isInvalidated).toBe(true);
-    } finally {
-      useUi.setState({ tabs: [] });
     }
   });
 });
@@ -1010,9 +1030,8 @@ describe("handleReviewChanged", () => {
     useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
 
     const event = JSON.stringify({
-      owner: fixtureRef.owner,
-      repo: fixtureRef.repo,
-      number: fixtureRef.number,
+      locator: fixtureRef.locator,
+      repoPath: fixtureRef.repoPath,
     });
     expect(handleReviewChanged(event)).toBe(true);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(fixtureRef) });
@@ -1021,13 +1040,17 @@ describe("handleReviewChanged", () => {
   it("invalidates the review query for a background open tab", () => {
     const client = newClient();
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
-    const background = { owner: "other-owner", repo: "other", number: 3 };
+    const background = {
+      locator: "L3",
+      repoPath: "other-owner/other",
+      repoName: "other",
+      repoOwner: "other-owner",
+      number: 3,
+    };
     useUi.setState({ tabs: [fixtureRef, background], pr: fixtureRef });
 
     const event = JSON.stringify({
-      owner: background.owner,
-      repo: background.repo,
-      number: background.number,
+      locator: background.locator,
     });
     expect(handleReviewChanged(event)).toBe(true);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(background) });
@@ -1038,7 +1061,13 @@ describe("handleReviewChanged", () => {
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
     useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
 
-    const otherPr = { owner: "other-owner", repo: "other", number: 99 };
+    const otherPr = {
+      locator: "L99",
+      repoPath: "other-owner/other",
+      repoName: "other",
+      repoOwner: "other-owner",
+      number: 99,
+    };
     const event = JSON.stringify(otherPr);
     expect(handleReviewChanged(event)).toBe(true);
     expect(invalidateSpy).not.toHaveBeenCalled();
@@ -1053,7 +1082,13 @@ describe("handleReviewChanged", () => {
   it("on reconnect, review queries for every open tab are invalidated", () => {
     const client = newClient();
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
-    const background = { owner: "other-owner", repo: "other", number: 3 };
+    const background = {
+      locator: "L3",
+      repoPath: "other-owner/other",
+      repoName: "other",
+      repoOwner: "other-owner",
+      number: 3,
+    };
     useUi.setState({ tabs: [fixtureRef, background], pr: fixtureRef });
 
     // FIRST open (reconnect = false) does not invalidate review queries
@@ -1309,7 +1344,13 @@ describe("reconnect and restart", () => {
   });
 
   const twoSessions = (client: QueryClient) => {
-    const otherRef = { owner: "octo", repo: "other", number: 9 };
+    const otherRef = {
+      locator: "L9",
+      repoPath: "octo/other",
+      repoName: "other",
+      repoOwner: "octo",
+      number: 9,
+    };
     seedSession(client, fixtureRef, makeSession({ clone: { managed: true, history: "shallow" } }));
     seedRangeView(client, fixtureRef, SINCE, makeRangeView({ resolution: "p" }));
     seedSession(client, otherRef, makeSession({ repo: "octo/other" }));
@@ -1328,9 +1369,9 @@ describe("reconnect and restart", () => {
     observeVisible(client);
     rereadCachedSessions({ kind: "restart" });
     await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
-    expect(sessionCalls(calls)[0]).toContain("/pr/octo/other/9/");
+    expect(sessionCalls(calls)[0]).toContain("/pr/L9/");
     await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
-    expect(rangeCalls(calls)[0]).toContain("/pr/octo/other/");
+    expect(rangeCalls(calls)[0]).toContain("/pr/L9/");
     client.clear();
   });
 
@@ -1347,7 +1388,7 @@ describe("reconnect and restart", () => {
     await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
     // Only the provisional session's views are asked again.
     await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
-    expect(rangeCalls(calls)[0]).toContain(`/pr/${fixtureRef.owner}/${fixtureRef.repo}/`);
+    expect(rangeCalls(calls)[0]).toContain(`/pr/${fixtureRef.locator}/`);
 
     // Switching to the settled session re-reads it.
     useUi.setState({ pr: otherRef, scope: SINCE });
@@ -1355,7 +1396,7 @@ describe("reconnect and restart", () => {
       console.log("ALL CALLS:", JSON.stringify(calls));
       expect(sessionCalls(calls)).toHaveLength(2);
     });
-    expect(sessionCalls(calls).some((url) => url.includes("/pr/octo/other/9/"))).toBe(true);
+    expect(sessionCalls(calls).some((url) => url.includes("/pr/L9/"))).toBe(true);
     client.clear();
   });
 
@@ -1425,7 +1466,7 @@ describe("reconnect and restart", () => {
     expect(calls).toEqual([]);
     handleEventsHello(JSON.stringify({ bootId: "boot-2" }));
     await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
-    expect(sessionCalls(calls)[0]).toContain("/pr/octo/other/9/");
+    expect(sessionCalls(calls)[0]).toContain("/pr/L9/");
   });
 });
 
@@ -1437,7 +1478,13 @@ describe("isCurrentScopeMatch", () => {
     // status banner stayed at "Move analysis is still running…" indefinitely.
     const parentOid = "53d8cd8e16c9df5beef135dc0e1b32f0733b2d9c";
     const commitOid = "abcd64b91b355d55863a1a518df40062b46c472f";
-    const pr = { owner: "octo", repo: "smoke", number: 42 };
+    const pr = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      repoOwner: "octo",
+      number: 42,
+    };
     const base = makeSession();
     const session = {
       ...base,
@@ -1456,21 +1503,39 @@ describe("isCurrentScopeMatch", () => {
   });
 
   it("ignores an event for a different scope of the same pull request", () => {
-    const pr = { owner: "octo", repo: "smoke", number: 42 };
+    const pr = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      repoOwner: "octo",
+      number: 42,
+    };
     const session = makeSession();
     const payload = { ...pr, scope: "deadbeef", base: "a", head: "b" };
     expect(isCurrentScopeMatch(payload, pr, "head", session)).toBe(false);
   });
 
   it("treats an empty scope as the whole pull request", () => {
-    const pr = { owner: "octo", repo: "smoke", number: 42 };
+    const pr = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      repoOwner: "octo",
+      number: 42,
+    };
     const session = makeSession();
     const payload = { ...pr, scope: "head", base: "a", head: "b" };
     expect(isCurrentScopeMatch(payload, pr, "", session)).toBe(true);
   });
 
   it("event matching still works for head, commit, range and since scopes", () => {
-    const pr = { owner: "octo", repo: "smoke", number: 42 };
+    const pr = {
+      locator: "L42",
+      repoPath: "octo/smoke",
+      repoName: "smoke",
+      repoOwner: "octo",
+      number: 42,
+    };
     const session = makeSession();
 
     // 1. Head scope
@@ -1523,7 +1588,7 @@ describe("isCurrentScopeMatch", () => {
   });
 
   it("a malformed event payload is rejected by the schema", () => {
-    const pr = { owner: "octo", repo: "purr", number: 7 };
+    const pr = fixtureRef;
     const session = makeSession();
     queryClient.setQueryData(sessionKey(pr), session);
     resetUi({ scope: "head", path: "src/widget.ts", booted: true });
@@ -1531,24 +1596,23 @@ describe("isCurrentScopeMatch", () => {
     // Missing scope field
     expect(
       handleMoveIndexUpdated(
-        JSON.stringify({ owner: pr.owner, repo: pr.repo, number: pr.number, base: "b", head: "h" }),
+        JSON.stringify({ locator: pr.locator, repoPath: pr.repoPath, base: "b", head: "h" }),
       ),
     ).toBe(false);
 
-    // Missing owner field
+    // Missing repoPath field
     expect(
       handleMoveIndexUpdated(
-        JSON.stringify({ repo: pr.repo, number: pr.number, scope: "head", base: "b", head: "h" }),
+        JSON.stringify({ locator: pr.locator, scope: "head", base: "b", head: "h" }),
       ),
     ).toBe(false);
 
-    // Number is not a number
+    // Locator is not a string
     expect(
       handleMoveIndexUpdated(
         JSON.stringify({
-          owner: pr.owner,
-          repo: pr.repo,
-          number: "7",
+          locator: 7,
+          repoPath: pr.repoPath,
           scope: "head",
           base: "b",
           head: "h",
@@ -1573,7 +1637,7 @@ describe("isCurrentScopeMatch", () => {
       try {
         resetReviewDemandForTests();
         resetReviewOwners();
-        const pr = { owner: "octo", repo: "purr", number: 7 };
+        const pr = fixtureRef;
         resetUi({ pr, scope: "head" });
         seedSession(queryClient, pr, makeSession({ stamp: { epoch: 1, revision: 1 } }));
         seeEpoch(pr, 1);
@@ -1601,9 +1665,8 @@ describe("isCurrentScopeMatch", () => {
         // Event from another window arrives.
         handleReviewPublished(
           JSON.stringify({
-            owner: pr.owner,
-            repo: pr.repo,
-            number: pr.number,
+            locator: pr.locator,
+            repoPath: pr.repoPath,
             stamp: { epoch: 1, revision: 2 },
           }),
         );
@@ -1623,7 +1686,7 @@ describe("isCurrentScopeMatch", () => {
       try {
         resetReviewDemandForTests();
         resetReviewOwners();
-        const pr = { owner: "octo", repo: "purr", number: 7 };
+        const pr = fixtureRef;
         resetUi({ pr, scope: "head" });
         seedSession(queryClient, pr, makeSession({ stamp: { epoch: 2, revision: 5 } }));
         seeEpoch(pr, 2);
@@ -1646,9 +1709,8 @@ describe("isCurrentScopeMatch", () => {
         // Lower-epoch event from another window arrives.
         handleReviewPublished(
           JSON.stringify({
-            owner: pr.owner,
-            repo: pr.repo,
-            number: pr.number,
+            locator: pr.locator,
+            repoPath: pr.repoPath,
             stamp: { epoch: 1, revision: 10 },
           }),
         );
@@ -1666,8 +1728,14 @@ describe("isCurrentScopeMatch", () => {
       try {
         resetReviewDemandForTests();
         resetReviewOwners();
-        const prA = { owner: "octo", repo: "purr", number: 7 };
-        const prB = { owner: "octo", repo: "other", number: 9 };
+        const prA = fixtureRef;
+        const prB = {
+          locator: "L9",
+          repoPath: "octo/other",
+          repoName: "other",
+          repoOwner: "octo",
+          number: 9,
+        };
         // User is viewing prA on scope "head"
         resetUi({ pr: prA, scope: "head", tabs: [prA, prB] });
         seedSession(queryClient, prA, makeSession({ stamp: { epoch: 1, revision: 1 } }));
@@ -1682,7 +1750,7 @@ describe("isCurrentScopeMatch", () => {
         vi.stubGlobal(
           "fetch",
           vi.fn((url: string) => {
-            if (url.includes("/pr/octo/purr/7/session")) {
+            if (url.includes("/pr/L1/session")) {
               prASessionReads++;
               return Promise.resolve({
                 ok: true,
@@ -1696,7 +1764,7 @@ describe("isCurrentScopeMatch", () => {
                 json: () => Promise.resolve(makeRangeView({ stamp: { epoch: 1, revision: 2 } })),
               });
             }
-            if (url.includes("/pr/octo/other/9/session")) {
+            if (url.includes("/pr/L9/session")) {
               prBSessionReads++;
               return Promise.resolve({
                 ok: true,
@@ -1733,7 +1801,7 @@ describe("isCurrentScopeMatch", () => {
       try {
         resetReviewDemandForTests();
         resetReviewOwners();
-        const pr = { owner: "octo", repo: "purr", number: 7 };
+        const pr = fixtureRef;
         resetUi({ pr, scope: "head", tabs: [pr] });
 
         let sessionReads = 0;
@@ -1785,7 +1853,7 @@ describe("isCurrentScopeMatch", () => {
       try {
         resetReviewDemandForTests();
         resetReviewOwners();
-        const pr = { owner: "octo", repo: "purr", number: 7 };
+        const pr = fixtureRef;
         resetUi({ pr, scope: "head", tabs: [pr] });
         seedSession(queryClient, pr, makeSession({ stamp: { epoch: 1, revision: 1 } }));
         seeEpoch(pr, 1);

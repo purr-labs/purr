@@ -12,11 +12,13 @@ import type {
   PrStackSummary,
 } from "@purr/api-types";
 
-/** The `PrRefPayload` for one layer of `ref`'s own stack — same owner/repo,
- * the layer's own PR number. */
+/** The `PrRefPayload` for one layer of `ref`'s own stack: the same repo, the
+ * layer's own number, and the locator the server named the layer with. */
 export const layerRef = (ref: PrRefPayload, layer: PrStackLayer): PrRefPayload => ({
-  owner: ref.owner,
-  repo: ref.repo,
+  locator: layer.locator,
+  repoPath: ref.repoPath,
+  repoName: ref.repoName,
+  repoOwner: ref.repoOwner,
   number: layer.number,
 });
 

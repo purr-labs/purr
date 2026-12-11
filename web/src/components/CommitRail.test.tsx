@@ -868,9 +868,7 @@ describe("CommitRail per-commit checks glyph", () => {
     };
     handleCheckAnnotationsUpdated(
       JSON.stringify({
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
         commit: c1,
       }),
     );
@@ -938,9 +936,7 @@ describe("CommitRail per-commit checks glyph", () => {
     };
     handleCheckAnnotationsUpdated(
       JSON.stringify({
-        owner: fixtureRef.owner,
-        repo: fixtureRef.repo,
-        number: fixtureRef.number,
+        locator: fixtureRef.locator,
         commit: c1,
       }),
     );

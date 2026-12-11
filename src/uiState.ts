@@ -5,7 +5,7 @@
 // localStorage is keyed by ORIGIN. Every relaunch is therefore a brand new
 // origin, so anything kept in the browser is lost the moment you close and
 // reopen purr — which is exactly the state this store exists to preserve.
-// `~/.local/state/purr/ui-state.json` is origin-independent and sits next to
+// `~/.local/state/purr/ui/` is origin-independent and sits next to
 // the review state it belongs with.
 //
 // This module is deliberately schema-AGNOSTIC about what the buckets hold: a
@@ -13,8 +13,14 @@
 // individually, per bucket, and in aggregate. `web/src/lib/uiState.ts` owns the
 // schema; declaring a new key there needs NO change here.
 //
-// Two buckets: `global` (app-wide prefs plus the open-tab list) and `prs`,
-// keyed `owner/repo#number` — the same key the web store's `prTabKey` mints.
+// Buckets: `global` (app-wide prefs), `prs` keyed by the PR's locator, and
+// `sessions` (each instance's open-tab strip).
+//
+// Two files. `ui/ui-state.json` is v1, keyed by host-less legacy keys and bare
+// user ids; `ui/ui-state.v2.json` is v2, keyed by locators and identity keys.
+// This server reads and writes only v2. It builds v2 once from v1 (see
+// src/uiStateImport.ts) and never writes or deletes a v1 file afterwards, so a
+// downgraded purr still finds its own state where it left it.
 
 import {
   mkdirSync,
@@ -23,13 +29,21 @@ import {
   renameSync,
   writeFileSync,
   existsSync,
+  linkSync,
   unlinkSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
-import { legacyKeyNamesFolded } from "./providers/github/prKeys.ts";
+import { refFromLocator } from "./providers/github/prKeys.ts";
 import { stateDir } from "./state.ts";
+import {
+  fsImportEvidence,
+  ImportInputUnreadable,
+  importInput,
+  translateUiState,
+  type UiStateShape,
+} from "./uiStateImport.ts";
 
 /** One bucket of UI state: opaque JSON values keyed by the client's schema names. */
 export type UiBucket = Record<string, unknown>;
@@ -47,17 +61,9 @@ export interface UiStateBuckets {
  * the client's per-PR bucket free of reserved key names — every key a client
  * writes is its own.
  */
-interface StoredUiState {
-  version: number;
-  global: UiBucket;
-  prs: Record<string, UiBucket>;
-  /** Per-instance session buckets (the open-tab strip), keyed by `instanceKey`. */
-  sessions: Record<string, UiBucket>;
-  touched: Record<string, number>;
-  sessionTouched: Record<string, number>;
-}
+type StoredUiState = UiStateShape;
 
-const VERSION = 1;
+const VERSION = 2;
 
 /* ------------------------------------------------------------------- caps
  *
@@ -137,16 +143,23 @@ const UI_SUBDIR = "ui";
 
 const uiDir = (): string => join(stateDir(), UI_SUBDIR);
 
-const uiStateFile = (): string => join(uiDir(), "ui-state.json");
+/** The v2 store: the only file this server writes. */
+const uiStateFile = (): string => join(uiDir(), "ui-state.v2.json");
+
+/** The v1 store, read once by the import and never written or deleted here. */
+const v1UiStateFile = (): string => join(uiDir(), "ui-state.json");
 
 /**
- * Where this file lived before it moved into `ui/` — read once, then deleted by
- * the first `save`, so an install that ran the earlier version keeps its tabs
- * and layouts instead of silently starting over.
+ * Where the v1 file lived before it moved into `ui/`: the import's fallback
+ * when `ui/ui-state.json` is missing. Never deleted here, so a downgrade to the
+ * purr that last wrote it still reads it.
  */
 const legacyUiStateFile = (): string => join(stateDir(), "ui-state.json");
 
-/** Temp files from a `save` that died between write and rename (see `save`). */
+/**
+ * Temp files from a `save` that died between write and rename (see `save`), and
+ * from an import that died between write and publish (`.ui-state.import.*`).
+ */
 const reapTempFiles = (dir: string): void => {
   try {
     for (const name of readdirSync(dir)) {
@@ -194,9 +207,9 @@ const asClockMap = (value: unknown): Record<string, number> => {
 };
 
 /** Keeps only well-shaped buckets — a hand-edited or truncated file degrades to empty. */
-const asStored = (parsed: unknown, instance: string): StoredUiState => {
+const asShaped = (parsed: unknown): StoredUiState => {
   if (!isRecord(parsed)) return EMPTY();
-  const stored: StoredUiState = {
+  return {
     version: VERSION,
     global: isRecord(parsed.global) ? parsed.global : {},
     prs: asBucketMap(parsed.prs),
@@ -204,6 +217,14 @@ const asStored = (parsed: unknown, instance: string): StoredUiState => {
     touched: asClockMap(parsed.touched),
     sessionTouched: asClockMap(parsed.sessionTouched),
   };
+};
+
+/**
+ * A v1 file as THIS instance reads it: well-shaped buckets, with the strip of a
+ * file older than per-instance sessions adopted (see `adoptDesktopRoot` too).
+ */
+const asStoredV1 = (parsed: unknown, instance: string): StoredUiState => {
+  const stored = asShaped(parsed);
   // Written before the tab strip became per-instance: `tabs`/`activeTab` lived in
   // the shared global bucket. Adopt them as THIS instance's session, so an
   // upgrade keeps the strip it had, and drop them from `global` so the two never
@@ -217,6 +238,14 @@ const asStored = (parsed: unknown, instance: string): StoredUiState => {
       ...stored.sessions[instance],
     };
   }
+  return adoptDesktopRoot(stored, instance);
+};
+
+/**
+ * Applies to v1 and v2 alike: a v2 imported by a CLI server keeps the `/`
+ * strip under its own key until the desktop app first loads it.
+ */
+const adoptDesktopRoot = (stored: StoredUiState, instance: string): StoredUiState => {
   // The earlier desktop shell ran its server at `/`, so its strip was saved
   // under that cwd key. Adopt it as the desktop app's own, once.
   if (
@@ -233,17 +262,128 @@ const asStored = (parsed: unknown, instance: string): StoredUiState => {
   return stored;
 };
 
+/** Options for `load`; tests inject the import's clock. */
+export interface LoadOptions {
+  /** The time an imported bucket with no clock of its own is stamped with. */
+  now?: () => number;
+}
+
+const isErrnoException = (error: unknown): error is NodeJS.ErrnoException =>
+  error instanceof Error && "code" in error;
+
+/**
+ * The v1 file the import reads: `ui/`, else the pre-move path. `absent` when neither exists
+ * (an install with no UI state: an empty import). `corrupt` when one reads but is not JSON: it
+ * imports as empty, as an older purr loads such a file, and stays on disk as it is. `failed`
+ * when one exists but does not read (EACCES, EISDIR, EIO…): its content may be fine and read
+ * later, so it must not become a completed, empty v2.
+ */
+type V1Read =
+  | { status: "absent" }
+  | { status: "read"; value: unknown }
+  | { status: "corrupt"; path: string; error: unknown }
+  | { status: "failed"; path: string; error: unknown };
+
+const readV1 = (): V1Read => {
+  for (const path of [v1UiStateFile(), legacyUiStateFile()]) {
+    let text: string | undefined;
+    try {
+      text = importInput.text(path);
+    } catch (error) {
+      return { status: "failed", path, error };
+    }
+    if (text === undefined) continue;
+    try {
+      return { status: "read", value: JSON.parse(text) };
+    } catch (error) {
+      return { status: "corrupt", path, error };
+    }
+  }
+  return { status: "absent" };
+};
+
+/**
+ * Stores served while the import waits on a v1 file that did not read: `save` refuses them, so
+ * no write publishes a v2 that would stand in for the user's state. The next load tries again.
+ * An older purr would write over such a file only where it can replace a file it cannot read,
+ * losing it; an empty v2 would hide it the same way, as no import runs once v2 exists.
+ */
+const awaitingImport = new WeakSet<StoredUiState>();
+
+/**
+ * Builds v2 from v1 and publishes it, unless another process published first.
+ *
+ * The publish is an EXCLUSIVE link of a complete temp file to the v2 name: a
+ * link fails with EEXIST when the name exists, so of two processes importing at
+ * once exactly one lands, whole, and the other discards its own import and
+ * reads the winner's. A rename would replace the winner's file (and any write
+ * made to it since) with the loser's.
+ *
+ * Returns the import when it could not be published and no v2 exists either
+ * (an unwritable state dir): the UI still gets its state, and the next load
+ * tries again.
+ */
+const importV1 = (instance: string, now: number): StoredUiState | "unread" | undefined => {
+  const v1 = readV1();
+  if (v1.status === "failed" || v1.status === "corrupt") {
+    const reason = v1.error instanceof Error ? v1.error.message : String(v1.error);
+    if (v1.status === "failed") {
+      console.warn(
+        `purr: ${v1.path} did not read (${reason}); its UI state is imported once it does`,
+      );
+      return "unread";
+    }
+    console.warn(`purr: ${v1.path} is not valid JSON (${reason}); UI state starts empty`);
+  }
+  const value = v1.status === "read" ? v1.value : {};
+  let imported: UiStateShape;
+  try {
+    imported = translateUiState(asStoredV1(value, instance), fsImportEvidence(), now);
+  } catch (error) {
+    if (!(error instanceof ImportInputUnreadable)) throw error;
+    console.warn(`purr: ${error.message}; UI state is imported once it does`);
+    return "unread";
+  }
+  const dir = uiDir();
+  const temp = join(dir, `.ui-state.import.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(temp, JSON.stringify(imported, null, 2));
+    linkSync(temp, uiStateFile());
+    return undefined;
+  } catch (error) {
+    if (isErrnoException(error) && error.code === "EEXIST") return undefined;
+    // Lost some other way (a reaper took the temp file, say): a published v2
+    // still wins over this process's own import.
+    return existsSync(uiStateFile()) ? undefined : imported;
+  } finally {
+    try {
+      if (existsSync(temp)) unlinkSync(temp);
+    } catch {
+      // Left for `reapTempFiles`.
+    }
+  }
+};
+
 /**
  * The whole store, or empty when nothing is saved (or the file is unreadable).
  * `instance` (see `instanceKey`) adopts a pre-per-instance file's strip.
+ *
+ * The first load that finds no v2 file imports v1 into it (`importV1`); every
+ * load after that reads v2 only, whatever an older purr writes to v1 since.
  */
-export const load = (instance: string): StoredUiState => {
-  // The new location wins; the pre-move one is the fallback for one boot, until
-  // the next `save` migrates and removes it.
-  const path = existsSync(uiStateFile()) ? uiStateFile() : legacyUiStateFile();
-  if (!existsSync(path)) return EMPTY();
+export const load = (instance: string, options: LoadOptions = {}): StoredUiState => {
+  if (!existsSync(uiStateFile())) {
+    const unpublished = importV1(instance, (options.now ?? Date.now)());
+    if (unpublished === "unread") {
+      const waiting = EMPTY();
+      awaitingImport.add(waiting);
+      return waiting;
+    }
+    if (unpublished) return unpublished;
+  }
   try {
-    return asStored(JSON.parse(readFileSync(path, "utf8")), instance);
+    return adoptDesktopRoot(asShaped(JSON.parse(readFileSync(uiStateFile(), "utf8"))), instance);
   } catch {
     // A corrupt file must not brick the UI — a fresh store is a better answer
     // than a 500 on every boot, and the next write repairs it.
@@ -266,6 +406,9 @@ export const load = (instance: string): StoredUiState => {
  * rewrites anyway. Review state (src/state.ts) does not fsync either.
  */
 export const save = (state: StoredUiState): void => {
+  if (awaitingImport.has(state)) {
+    throw new Error("UI state is not saved until the earlier UI state file reads");
+  }
   const dir = uiDir();
   mkdirSync(dir, { recursive: true });
   reapTempFiles(dir);
@@ -273,9 +416,6 @@ export const save = (state: StoredUiState): void => {
   try {
     writeFileSync(temp, JSON.stringify({ ...state, version: VERSION }, null, 2));
     renameSync(temp, uiStateFile());
-    // The pre-move copy is now superseded. It must go, or it stays in the
-    // session namespace forever as a phantom-PR-shaped filename.
-    if (existsSync(legacyUiStateFile())) unlinkSync(legacyUiStateFile());
   } catch (error) {
     // A failed rename leaves the temp file behind; don't litter the state dir.
     try {
@@ -435,13 +575,12 @@ export const patchGlobal = (state: StoredUiState, patch: UiBucket): MergeResult 
 };
 
 /**
- * The canonical per-PR bucket key — `owner/repo#number`, lowercased, matching
- * the web store's `prTabKey` and `state.ts`'s case-folding rule (GitHub repo
- * names are case-insensitive, so case-variant refs must not split one PR's
- * state across two buckets).
+ * The per-PR bucket key for a locator: the locator itself when it is one
+ * `refFromLocator` reads (so one PR has one bucket, whatever its spelling was),
+ * else null.
  */
-export const prKey = (owner: string, repo: string, number: number): string =>
-  legacyKeyNamesFolded({ owner, repo, number });
+export const prBucketKey = (value: string): string | null =>
+  refFromLocator(value) === null ? null : value;
 
 /** Applies a validated patch to one PR's bucket, evicting stale PRs if needed. */
 export const patchPr = (state: StoredUiState, key: string, patch: UiBucket): MergeResult => {
@@ -490,11 +629,7 @@ const openPrKeys = (state: StoredUiState): Set<string> => {
   for (const session of Object.values(state.sessions)) {
     if (!Array.isArray(session.tabs)) continue;
     for (const tab of session.tabs) {
-      if (!isRecord(tab)) continue;
-      const { owner, repo, number } = tab;
-      if (typeof owner !== "string" || typeof repo !== "string") continue;
-      if (typeof number !== "number") continue;
-      open.add(prKey(owner, repo, number));
+      if (isRecord(tab) && typeof tab.locator === "string") open.add(tab.locator);
     }
   }
   return open;

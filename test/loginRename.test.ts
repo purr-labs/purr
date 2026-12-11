@@ -31,7 +31,7 @@ import {
 } from "./helpers/multiAccountServer.ts";
 import { openEvents } from "./helpers/sseClient.ts";
 import type { FakeGitHub } from "./helpers/fakeGitHub.ts";
-import { keyed } from "./helpers/wireKeys.ts";
+import { builtIdentityKey, builtLocator } from "./helpers/builtKeys.ts";
 
 const octocat = { login: "octocat", userId: "U_octocat" };
 const RENAMED_HUBOT = "hubot-renamed";
@@ -44,13 +44,22 @@ const bodyOf = async <T>(response: Response): Promise<T> => {
   return JSON.parse(text) as T;
 };
 
-const numberOf = (data: unknown): unknown =>
-  typeof data === "object" && data !== null && "number" in data ? data.number : undefined;
+const locatorOf = (data: unknown): unknown =>
+  typeof data === "object" && data !== null && "locator" in data ? data.locator : undefined;
+
+/** The locator of `octo/smoke#number` on github.com: what an event names a PR by. */
+const prLocator = (number: number): string =>
+  builtLocator("github.com", { owner: "octo", repo: "smoke", number });
+
+/** An identity's key on github.com: what the wire names it by. */
+const keyOf = (userId: string): string => builtIdentityKey("github.com", userId);
 
 const storedLogin = (gh: FakeGitHub, userId: string): string | undefined =>
   gh.account.settings.get().identities?.find((i) => i.userId === userId)?.login;
 
-const asIdentity = (userId: string): RequestInit => ({ headers: { "x-purr-identity": userId } });
+const asIdentity = (userId: string): RequestInit => ({
+  headers: { "x-purr-identity": keyOf(userId) },
+});
 
 const hubotKey = `github.com:${hubot.userId}`;
 /** The token hubot's expired credential refreshes to: its fingerprint is not on record. */
@@ -163,19 +172,19 @@ void test("a renamed pinned identity: its first session read answering viewer hu
   const state = hubotCtx.account.state();
   assert.equal(state.kind === "signed-in" ? state.principal.login : state.kind, RENAMED_HUBOT);
   await eventually(
-    () => events.events.some((e) => e.name === "pr-acting" && numberOf(e.data) === 2),
+    () => events.events.some((e) => e.name === "pr-acting" && locatorOf(e.data) === prLocator(2)),
     "a pr-acting event for PR 2",
   );
 
   const acting = await bodyOf<PrActingPayload>(
     await fetch(`${s.pr2}/acting`, asIdentity(hubot.userId)),
   );
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.login, RENAMED_HUBOT);
   // The default identity's tab offers the renamed login as its choice.
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
   assert.deepEqual(pr1.choices, [
-    keyed({ userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null }),
+    { identityKey: keyOf(hubot.userId), login: RENAMED_HUBOT, color: "teal", label: null },
   ]);
 });
 
@@ -244,7 +253,7 @@ void test("a rename keeps the account revision, the session, the outbox holding 
   assert.deepEqual(loadOutbox("octo/smoke", 2, stateDir), outboxBefore);
   const review = await bodyOf<ReviewPayload>(
     await fetch(`${s.pr2}/review`, {
-      headers: { "x-purr-identity": hubot.userId, "x-purr-account": hubotRevision },
+      headers: { "x-purr-identity": keyOf(hubot.userId), "x-purr-account": hubotRevision },
     }),
   );
   assert.equal(review.pending?.id, "PRR_hubot");
@@ -383,7 +392,7 @@ void test("after a rename, routing counts the renamed reviewer as involved (step
     routingAnswer({ author: "author", requestedReviewers: [RENAMED_HUBOT] }),
   );
   const acting = await bodyOf<PrActingPayload>(await fetch(`${s.pr2}/acting`));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.login, RENAMED_HUBOT);
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
 });
@@ -550,16 +559,19 @@ void test("a renamed app identity whose expired token refreshes and verifies at 
     "hubot's stored login follows the verified login",
   );
   await eventually(
-    () => events.events.some((e) => e.name === "pr-acting" && numberOf(e.data) === 1),
+    () => events.events.some((e) => e.name === "pr-acting" && locatorOf(e.data) === prLocator(1)),
     "a pr-acting event for PR 1",
   );
   await s.gh.idle();
   assert.equal(
-    events.events.filter((e) => e.name === "pr-acting" && numberOf(e.data) === 1).length,
+    events.events.filter((e) => e.name === "pr-acting" && locatorOf(e.data) === prLocator(1))
+      .length,
     1,
     "one pr-acting for the default's PR",
   );
-  assert.ok(events.events.some((e) => e.name === "pr-acting" && numberOf(e.data) === 2));
+  assert.ok(
+    events.events.some((e) => e.name === "pr-acting" && locatorOf(e.data) === prLocator(2)),
+  );
   assert.equal(s.gh.account.revision(), defaultRevision);
   assert.equal(storedLogin(s.gh, octocat.userId), octocat.login);
   const entry = s.gh.account.settings.get().identities?.find((i) => i.userId === hubot.userId);
@@ -568,11 +580,11 @@ void test("a renamed app identity whose expired token refreshes and verifies at 
   const acting = await bodyOf<PrActingPayload>(
     await fetch(`${s.pr2}/acting`, asIdentity(hubot.userId)),
   );
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.login, RENAMED_HUBOT);
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
   assert.deepEqual(pr1.choices, [
-    keyed({ userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null }),
+    { identityKey: keyOf(hubot.userId), login: RENAMED_HUBOT, color: "teal", label: null },
   ]);
 });
 
@@ -590,7 +602,7 @@ void test("after a rename adopted at verification, routing counts the renamed re
     routingAnswer({ author: "author", requestedReviewers: [RENAMED_HUBOT] }),
   );
   const acting = await bodyOf<PrActingPayload>(await fetch(`${s.pr2}/acting`));
-  assert.equal(acting.userId, hubot.userId);
+  assert.equal(acting.identityKey, keyOf(hubot.userId));
   assert.equal(acting.login, RENAMED_HUBOT);
   assert.deepEqual(s.hook.identityOf(ref2), asHubot);
 });
@@ -600,7 +612,7 @@ void test("a refused renamed identity revived by keychain Try again: the refresh
   const before = await bodyOf<PrActingPayload>(
     await fetch(`${s.pr2}/acting`, asIdentity(hubot.userId)),
   );
-  assert.equal(before.userId, hubot.userId);
+  assert.equal(before.identityKey, keyOf(hubot.userId));
   assert.equal(before.login, hubot.login);
   assert.ok(before.keychainRefused);
   const hubotCtx = s.identities.liveFor(asHubot);
@@ -625,12 +637,12 @@ void test("a refused renamed identity revived by keychain Try again: the refresh
   const after = await bodyOf<PrActingPayload>(
     await fetch(`${s.pr2}/acting`, asIdentity(hubot.userId)),
   );
-  assert.equal(after.userId, hubot.userId);
+  assert.equal(after.identityKey, keyOf(hubot.userId));
   assert.equal(after.login, RENAMED_HUBOT);
   assert.equal("keychainRefused" in after, false);
   const pr1 = await bodyOf<PrActingPayload>(await fetch(`${s.pr}/acting`));
   assert.deepEqual(pr1.choices, [
-    keyed({ userId: hubot.userId, login: RENAMED_HUBOT, color: "teal", label: null }),
+    { identityKey: keyOf(hubot.userId), login: RENAMED_HUBOT, color: "teal", label: null },
   ]);
 });
 

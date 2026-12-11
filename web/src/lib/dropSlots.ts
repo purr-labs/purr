@@ -2,10 +2,9 @@
 // Gaps are what drop line indicators actually depict. Every pixel belongs to exactly one nearest gap.
 
 import type { TabGroup } from "./tabGroups.ts";
-import { prRefKey as prTabKey } from "./prRef.ts";
 
 export interface DragItem {
-  key: string; // group.key for headers, prTabKey for rows
+  key: string; // group.key for headers, the locator for rows
   kind: "header" | "row";
   groupKey: string; // the owning group's key
   groupKind: "custom" | "stack" | "singleton";
@@ -164,7 +163,7 @@ export const collectDragItems = (
       tabKeys = [key];
     } else if (isCollapsed) {
       const g = groups.find((grp) => grp.key === groupKey);
-      tabKeys = g ? g.tabs.map(prTabKey) : [];
+      tabKeys = g ? g.tabs.map((ref) => ref.locator) : [];
     }
 
     let rect = el.getBoundingClientRect();

@@ -7,7 +7,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import type { PrActivityPayload } from "@purr/api-types";
 import { api } from "../api.ts";
 import { isTrackedActivity } from "../lib/tabCard.ts";
 import { useUi } from "../store.ts";
@@ -16,8 +16,9 @@ import { defineQuery, type QueryDef } from "./define.ts";
 import { activityDisabledKey, activityKey, keyActivityPrs, prKey } from "./keys.ts";
 import { STATUS_POLL_INTERVAL_MS, statusDisabledQueryOptions, statusQuery } from "./status.ts";
 
+import type { PrTab } from "../lib/prRef.ts";
 export const activityQuery = (
-  tabs: readonly (PrRefPayload | string)[],
+  tabs: readonly (PrTab | string)[],
 ): QueryDef<Record<string, PrActivityPayload>, DefaultError, ReturnType<typeof activityKey>> =>
   defineQuery({
     class: "live",
@@ -62,7 +63,7 @@ const getVisibility = (): boolean =>
   typeof document === "undefined" || document.visibilityState === "visible";
 
 export const useActivity = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
 ): UseQueryResult<Record<string, PrActivityPayload>> => {
   const hasTabs = tabs.length > 0;
   const client = useQueryClient();
@@ -112,7 +113,7 @@ export const useActivity = (
   const activeRevision = useActivePrRevision(active);
   const statusObserver = useMemo(
     () => (active ? { ...statusQuery(active), enabled: false } : statusDisabledQueryOptions),
-    [active?.owner, active?.repo, active?.number, activeRevision],
+    [active?.locator, activeRevision],
   );
   const statusAt = useQuery(statusObserver).dataUpdatedAt;
   const seenStatus = useRef({ activeKey, statusAt });

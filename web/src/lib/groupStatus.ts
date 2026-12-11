@@ -4,29 +4,27 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
-  PrRefPayload,
   SessionPayload,
 } from "@purr/api-types";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { effectiveReviewDecision } from "./browseCourt.ts";
-import { prRefKey } from "./prRef.ts";
+
 import { isFailingCheck, isRunningCheck } from "./checks.ts";
+import { prLabel, refOf, type PrTab } from "./prRef.ts";
 import { sessionRowState } from "./sessionRow.ts";
 import { usePrRevisions } from "../queries/acting.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { checksQuery } from "../queries/checks.ts";
 import { projectChecks, useChecksMutationUpdates } from "../queries/checksMutations.ts";
 
-export const useGroupStatusChecks = (
-  tabs: readonly PrRefPayload[],
-): Record<string, PrChecksPayload> => {
+export const useGroupStatusChecks = (tabs: readonly PrTab[]): Record<string, PrChecksPayload> => {
   const client = useQueryClient();
   const combine = useCallback(
     (results: readonly { data?: PrChecksPayload }[]) => {
       const record: Record<string, PrChecksPayload> = {};
       for (let i = 0; i < tabs.length; i++) {
         const data = results[i]?.data;
-        if (data) record[prRefKey(tabs[i]!)] = data;
+        if (data) record[tabs[i]!.locator] = data;
       }
       return record;
     },
@@ -49,7 +47,7 @@ export const useGroupStatusChecks = (
   return useMemo(() => {
     const result: Record<string, PrChecksPayload> = {};
     for (const tab of tabs) {
-      const key = prRefKey(tab);
+      const key = tab.locator;
       const value = projectChecks(client, tab, data[key]);
       if (value) result[key] = value;
     }
@@ -57,16 +55,14 @@ export const useGroupStatusChecks = (
   }, [client, data, tabs, updates]);
 };
 
-export const useGroupStatusSessions = (
-  tabs: readonly PrRefPayload[],
-): Record<string, SessionPayload> => {
+export const useGroupStatusSessions = (tabs: readonly PrTab[]): Record<string, SessionPayload> => {
   const client = useQueryClient();
   const combine = useCallback(
     (results: readonly { data?: SessionPayload }[]) => {
       const record: Record<string, SessionPayload> = {};
       for (let i = 0; i < tabs.length; i++) {
         const data = results[i]?.data;
-        if (data) record[prRefKey(tabs[i]!)] = data;
+        if (data) record[tabs[i]!.locator] = data;
       }
       return record;
     },
@@ -88,7 +84,7 @@ export const useGroupStatusSessions = (
 };
 
 export interface GroupStatusItem {
-  tab: PrRefPayload;
+  tab: PrTab;
   repo: string;
   branch?: string;
   title?: string;
@@ -111,7 +107,7 @@ export interface GroupStatusCounts {
 }
 
 export const computeGroupStatusCounts = (
-  tabs: readonly PrRefPayload[],
+  tabs: readonly PrTab[],
   identities: Readonly<Record<string, PrIdentity>>,
   checks?: Readonly<Record<string, PrChecksPayload>> | null,
   sessions?: Readonly<Record<string, SessionPayload>> | null,
@@ -129,11 +125,11 @@ export const computeGroupStatusCounts = (
   const mergedItems: GroupStatusItem[] = [];
 
   for (const tab of tabs) {
-    const key = prRefKey(tab);
+    const key = tab.locator;
     const identity = identities[key];
     const act = activity?.[key];
     const branch = identity?.headRefName;
-    const repo = `${tab.owner}/${tab.repo}#${tab.number}`;
+    const repo = prLabel(tab);
 
     let isMerged = identity?.state === "MERGED" || act?.prState === "MERGED";
     let isClosed = identity?.state === "CLOSED" || act?.prState === "CLOSED";
@@ -247,8 +243,8 @@ export const computeBrowseGroupStatusCounts = (rows: readonly BrowsePrRow[]): Gr
   const mergedItems: GroupStatusItem[] = [];
 
   for (const pr of rows) {
-    const tab: PrRefPayload = { owner: pr.owner, repo: pr.repo, number: pr.number };
-    const repo = `${pr.owner}/${pr.repo}#${pr.number}`;
+    const tab = refOf(pr);
+    const repo = `${pr.repoPath}#${pr.number}`;
     const branch = pr.headRefName || undefined;
     const rev = effectiveReviewDecision(pr);
     const reviewDecision: "approved" | "changes_requested" | undefined =
