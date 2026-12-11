@@ -938,9 +938,13 @@ void test("an outbox discard settles at the removal, whatever the review read af
   server.gh.respondAlways("reviewThreads(", emptyConn("reviewThreads"));
   const res = await sendWrite("POST", "outbox/discard", "op-discard-2", { entryIds: [second] });
   assert.equal(res.status, 200, await res.clone().text());
-  const answered = receiptIn(await parseJson(res));
+  const answerBody = await parseJson(res);
+  const answered = receiptIn(answerBody);
   assert.equal(answered.queued, undefined);
+  assert.equal(answered.outbox, true, "a change of the outbox alone");
   assert.ok(answered.ack, "the removal is acknowledged");
+  // The outbox snapshot advances to it: a later review merging the outbox includes it.
+  assert.deepEqual(answerBody.outboxStamp, answered.ack);
   const found = await lookup("op-discard-2");
   assert.equal(found.status, "committed");
   assert.deepEqual(receiptIn(found), answered);

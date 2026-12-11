@@ -4675,12 +4675,16 @@ export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.obj
  * What a committed write recorded of itself, kept for a lookup after its answer was lost: the
  * change's ledger revision it committed at (`committed`), the review read stamp its answer
  * acknowledged (`ack`, in the review's process domain, never the ledger's), and whether it was
- * queued to the outbox rather than sent (`queued`). A write answered with a review carries it.
+ * queued to the outbox rather than sent (`queued`), or changed the outbox alone with nothing
+ * queued to be sent (`outbox`, a discard). A review whose merged outbox is at or past `ack`
+ * (`ReviewPayload.outboxStamp`) includes a write of either kind. A write answered with a review
+ * carries it.
  */
 export interface WriteReceipt {
   committed: number;
   ack?: ProcessStamp;
   queued?: true;
+  outbox?: true;
 }
 
 /**

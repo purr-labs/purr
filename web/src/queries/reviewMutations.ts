@@ -15,6 +15,7 @@ import {
 } from "../api.ts";
 import {
   applyPendingReviewEdits,
+  changedOutbox,
   isReviewEditConfirmed,
   reviewResponsePatch,
   type PendingReviewEdit,
@@ -73,14 +74,14 @@ function pendingEdits(
     const variables = state.variables;
     if (!variables || variables.closed || variables.account !== account) continue;
     const ack = state.result?.receipt?.ack;
-    const queued = state.result?.receipt?.queued === true;
+    const outbox = changedOutbox(state.result?.receipt);
     if (state.status === "success" && withoutReview(state.result) && variables.temporary)
-      accepted.push({ edit: variables.temporary, ack, queued });
+      accepted.push({ edit: variables.temporary, ack, outbox });
     if (state.status === "success" && variables.responseEdit)
-      accepted.push({ edit: variables.responseEdit, ack, queued });
+      accepted.push({ edit: variables.responseEdit, ack, outbox });
     if (variables.edit && state.status === "pending") optimistic.push({ edit: variables.edit });
     if (variables.edit && state.status === "success")
-      optimistic.push({ edit: variables.edit, ack, queued });
+      optimistic.push({ edit: variables.edit, ack, outbox });
   }
   accepted.sort((a, b) =>
     a.ack && b.ack && a.ack.epoch === b.ack.epoch ? a.ack.revision - b.ack.revision : 0,
@@ -145,7 +146,7 @@ export function useReviewProjection(
         isReviewEditConfirmed(authoritative, {
           edit,
           ack: result?.receipt?.ack,
-          queued: result?.receipt?.queued === true,
+          outbox: changedOutbox(result?.receipt),
         })
       ) {
         variables?.dispose();

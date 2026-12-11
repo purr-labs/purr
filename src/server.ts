@@ -8640,9 +8640,9 @@ export const startServer = async ({
   /**
    * Acknowledges a change of `entry`'s outbox at the change, in the review's own stamp domain
    * (as a posted write is): its receipt, the one its operation id records and its answer
-   * carries, whatever the review read after it answers. A change that leaves writes queued to be
-   * posted (`queued`) is included by every review answer that merges the outbox from now on
-   * (`outboxStamp`); a removal queues nothing, and every review read after it includes it.
+   * carries, whatever the review read after it answers. Every review answer that merges the
+   * outbox from now on includes it (`outboxStamp`). A change that leaves writes queued to be
+   * posted is `queued`; a removal queues nothing, and is the outbox's alone (`outbox`).
    */
   const acknowledgeOutboxChange = (
     entry: SessionEntry,
@@ -8650,10 +8650,9 @@ export const startServer = async ({
     queued: boolean,
   ): WriteReceipt => {
     const ack = acknowledgeReviewWrite(entry, ref);
-    const committed = entry.session.ledger.revision;
-    if (!queued) return { committed, ack };
     entry.outboxAck = ack;
-    return { committed, ack, queued: true };
+    const committed = entry.session.ledger.revision;
+    return queued ? { committed, ack, queued: true } : { committed, ack, outbox: true };
   };
 
   /**

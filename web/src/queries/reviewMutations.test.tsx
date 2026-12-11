@@ -462,6 +462,37 @@ it("shows a committed comment once when its receipt names no review stamp", asyn
   vi.unstubAllGlobals();
 });
 
+it("retires an outbox discard once a later outbox snapshot includes it, though nothing was queued", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  client.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "s" }));
+  const first = { owner: { login: "alice" }, count: 1, entryIds: ["one"] };
+  const second = { owner: { login: "alice" }, count: 1, entryIds: ["two"] };
+  const base = makeReview({ stamp: { epoch: 1, revision: 3 }, heldOutbox: [first, second] });
+  client.setQueryData(reviewQuery(fixtureRef).queryKey, base);
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("read failed")));
+  // This window discards the first group: its answer still holds the second.
+  await runReviewMutation(client, fixtureRef, undefined, async () => ({
+    ...base,
+    stamp: { epoch: 1, revision: 5 },
+    outboxStamp: { epoch: 1, revision: 4 },
+    heldOutbox: [second],
+    receipt: { committed: 2, ack: { epoch: 1, revision: 4 }, outbox: true },
+  }));
+  // Another window discards the second offline; this one reads the review offline: its GitHub
+  // data is older than the discard, its outbox snapshot is past it.
+  const offline = {
+    ...base,
+    offline: true,
+    outboxStamp: { epoch: 1, revision: 6 },
+    heldOutbox: [],
+  };
+  expect(projectReview(client, fixtureRef, offline).heldOutbox).toEqual([]);
+  client.clear();
+  vi.unstubAllGlobals();
+});
+
 it("retains an accepted comment edit until its stamped read arrives", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
