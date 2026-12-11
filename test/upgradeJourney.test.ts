@@ -342,6 +342,32 @@ const assertOpensFromCache = async (
 const tokenized = (j: Journey, value: unknown): unknown =>
   JSON.parse(JSON.stringify(value).split(j.root).join(ROOT_TOKEN));
 
+/** A UTC date-time written with a `+00:00` offset. */
+const ZERO_OFFSET = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?)\+00:00$/;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * A copy of `answers` with each session commit's `date` in UTC ending in `Z`. That date is git's
+ * `%aI`, which prints UTC as `+00:00` before git 2.45 and as `Z` from 2.45 on. Every other value
+ * keeps its spelling.
+ */
+const withCommitDatesInZ = (answers: unknown): unknown => {
+  const copy: unknown = JSON.parse(JSON.stringify(answers));
+  const sessions = isRecord(copy) && isRecord(copy.session) ? Object.values(copy.session) : [];
+  for (const session of sessions) {
+    const commits: unknown[] =
+      isRecord(session) && Array.isArray(session.commits) ? session.commits : [];
+    for (const commit of commits) {
+      if (isRecord(commit) && typeof commit.date === "string") {
+        commit.date = commit.date.replace(ZERO_OFFSET, "$1Z");
+      }
+    }
+  }
+  return copy;
+};
+
 /** The answers right after the upgrade, against the committed copy the web suite reads. */
 const checkMigrated = (name: string, answers: unknown): void => {
   const file = join(INSTALLS_DIR, name, "migrated.json");
@@ -350,8 +376,8 @@ const checkMigrated = (name: string, answers: unknown): void => {
   }
   assert.ok(existsSync(file), `${file} exists (PURR_WRITE_MIGRATED=1 writes it)`);
   assert.deepEqual(
-    JSON.parse(readFileSync(file, "utf8")),
-    JSON.parse(JSON.stringify(answers)),
+    withCommitDatesInZ(JSON.parse(readFileSync(file, "utf8"))),
+    withCommitDatesInZ(answers),
     "the migrated answers match the committed copy",
   );
 };
